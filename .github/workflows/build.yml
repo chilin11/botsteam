@@ -67,9 +67,14 @@ jobs:
         run: |
           pip install Pillow
 
+      - name: Validate App Icon Assets
+        run: python3 scripts/icon-regression.test.py
+
       - name: Build macOS App Bundle
         run: |
           ./scripts/build-app.sh
+          cmp resources/packaging/AppIcon.icns BotsTeam.app/Contents/Resources/AppIcon.icns
+          codesign --verify --deep --strict BotsTeam.app
 
       - name: Package DMG Installer
         run: |

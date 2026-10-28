@@ -40,4 +40,5 @@
     <string>BotsTeam 需要访问文档目录以管理工作区与持久知识库。</string>
     <key>NSDownloadsFolderUsageDescription</key>
     <string>BotsTeam 需要访问下载目录以导入模型配置与工程素材。</string>
+</dict>
 </plist>

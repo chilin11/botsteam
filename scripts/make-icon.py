@@ -1,64 +1,52 @@
 #!/usr/bin/env python3
-import os
+"""Export the committed BotsTeam artwork as a standard macOS icon set."""
+from pathlib import Path
 import subprocess
-from PIL import Image, ImageDraw, ImageFont
 
-def make_icon():
-    size = 1024
-    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(img)
+from PIL import Image
 
-    # Rounded rectangle background with modern dark purple-blue gradient
-    margin = 48
-    corner = 200
-    for y in range(margin, size - margin):
-        ratio = (y - margin) / (size - 2 * margin)
-        r = int(24 + ratio * 30)
-        g = int(24 + ratio * 45)
-        b = int(45 + ratio * 150)
-        draw.line([(margin, y), (size - margin, y)], fill=(r, g, b, 255))
+ROOT = Path(__file__).resolve().parent.parent
+SOURCE = ROOT / "resources/packaging/AppIcon-source.png"
+ICON_SIZES = ((16, 1), (16, 2), (32, 1), (32, 2), (128, 1),
+              (128, 2), (256, 1), (256, 2), (512, 1), (512, 2))
 
-    # Mask with rounded corners
-    mask = Image.new("L", (size, size), 0)
-    mask_draw = ImageDraw.Draw(mask)
-    mask_draw.rounded_rectangle([margin, margin, size - margin, size - margin], radius=corner, fill=255)
-    img.putalpha(mask)
 
-    # Draw Inner Glow and Border
-    draw = ImageDraw.Draw(img)
-    draw.rounded_rectangle([margin, margin, size - margin, size - margin], radius=corner, outline=(96, 165, 250, 180), width=8)
+def render_icon(source=SOURCE):
+    with Image.open(source) as original:
+        image = original.convert("RGBA")
+    # Remove nearly invisible generation noise before centering the artwork.
+    alpha = image.getchannel("A").point(lambda value: 0 if value < 16 else value)
+    bounds = alpha.getbbox()
+    if bounds is None:
+        raise ValueError("App icon source must contain visible artwork")
+    image.putalpha(alpha)
+    artwork = image.crop(bounds)
+    artwork.thumbnail((920, 920), Image.Resampling.LANCZOS)
+    icon = Image.new("RGBA", (1024, 1024), (0, 0, 0, 0))
+    icon.alpha_composite(artwork, ((1024 - artwork.width) // 2,
+                                 (1024 - artwork.height) // 2))
+    return icon
 
-    # Core Logo: Stylized Rocket / Robot glyph with Glowing Chevron
-    center_x, center_y = size // 2, size // 2 - 20
-    # Wing Left
-    draw.polygon([(center_x - 180, center_y + 160), (center_x - 70, center_y + 90), (center_x - 70, center_y + 240)], fill=(79, 70, 229, 230))
-    # Wing Right
-    draw.polygon([(center_x + 180, center_y + 160), (center_x + 70, center_y + 90), (center_x + 70, center_y + 240)], fill=(79, 70, 229, 230))
-    # Rocket Body
-    draw.polygon([(center_x, center_y - 240), (center_x + 110, center_y + 180), (center_x, center_y + 130), (center_x - 110, center_y + 180)], fill=(244, 244, 247, 255))
-    # Thruster flame
-    draw.polygon([(center_x - 45, center_y + 150), (center_x + 45, center_y + 150), (center_x, center_y + 290)], fill=(244, 63, 94, 240))
-    draw.polygon([(center_x - 22, center_y + 150), (center_x + 22, center_y + 150), (center_x, center_y + 240)], fill=(251, 191, 36, 255))
-    # Central Core Porthole (Cyan eye)
-    draw.ellipse([center_x - 44, center_y - 44, center_x + 44, center_y + 44], fill=(6, 182, 212, 255), outline=(255, 255, 255, 255), width=6)
-    draw.ellipse([center_x - 20, center_y - 20, center_x + 20, center_y + 20], fill=(255, 255, 255, 255))
 
-    iconset_dir = "build/AppIcon.iconset"
-    os.makedirs(iconset_dir, exist_ok=True)
-    base_png = "build/icon_1024.png"
-    img.save(base_png)
+def make_icon(source=SOURCE, output_dir=ROOT / "build"):
+    output_dir = Path(output_dir)
+    iconset = output_dir / "AppIcon.iconset"
+    iconset.mkdir(parents=True, exist_ok=True)
+    # Older versions emitted nonstandard 64px names; do not retain stale slots.
+    for old_png in iconset.glob("*.png"):
+        old_png.unlink()
+    icon = render_icon(source)
+    icon.save(output_dir / "icon_1024.png")
+    for points, scale in ICON_SIZES:
+        suffix = "@2x" if scale == 2 else ""
+        pixels = points * scale
+        icon.resize((pixels, pixels), Image.Resampling.LANCZOS).save(
+            iconset / f"icon_{points}x{points}{suffix}.png")
+    destination = output_dir / "AppIcon.icns"
+    subprocess.run(["iconutil", "-c", "icns", str(iconset), "-o",
+                    str(destination)], check=True)
+    print(f"Generated {destination}")
 
-    sizes = [16, 32, 64, 128, 256, 512, 1024]
-    for s in sizes:
-        resized = img.resize((s, s), Image.LANCZOS)
-        if s <= 512:
-            resized.save(f"{iconset_dir}/icon_{s}x{s}.png")
-        if s >= 32 and (s // 2) in sizes:
-            half = s // 2
-            resized.save(f"{iconset_dir}/icon_{half}x{half}@2x.png")
-
-    subprocess.run(["iconutil", "-c", "icns", iconset_dir, "-o", "build/AppIcon.icns"], check=True)
-    print("Generated build/AppIcon.icns successfully")
 
 if __name__ == "__main__":
     make_icon()

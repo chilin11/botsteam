@@ -18,18 +18,14 @@ echo "原生 App 窗口启动器编译完成: $(du -h build/BotsTeam)"
 
 echo "=== 3. 准备应用图标与元数据 (AppIcon & Plist) ==="
 mkdir -p build
-if [ ! -f "build/Info.plist" ] && [ -f "resources/packaging/Info.plist" ]; then
-    cp resources/packaging/Info.plist build/Info.plist
-fi
-if [ ! -f "build/PkgInfo" ] && [ -f "resources/packaging/PkgInfo" ]; then
-    cp resources/packaging/PkgInfo build/PkgInfo
-fi
-if [ ! -f "build/AppIcon.icns" ]; then
-    if [ -f "resources/packaging/AppIcon.icns" ]; then
-        cp resources/packaging/AppIcon.icns build/AppIcon.icns
-    elif command -v python3 >/dev/null 2>&1; then
-        python3 scripts/make-icon.py
-    fi
+cp resources/packaging/Info.plist build/Info.plist
+cp resources/packaging/PkgInfo build/PkgInfo
+plutil -lint build/Info.plist
+# Always refresh the tracked icon; a previous local build may contain old art.
+if [ -f "resources/packaging/AppIcon.icns" ]; then
+    cp resources/packaging/AppIcon.icns build/AppIcon.icns
+else
+    python3 scripts/make-icon.py
 fi
 echo "=== 4. 构造 macOS 原生 App Bundle 目录结构 ==="
 APP_NAME="BotsTeam.app"
