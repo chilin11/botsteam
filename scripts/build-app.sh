@@ -8,7 +8,8 @@ cd "$ROOT_DIR"
 
 echo "=== 1. 编译 Go 核心控制面服务 (BotsTeam-backend) ==="
 mkdir -p build
-/opt/homebrew/bin/go build -ldflags="-s -w" -o build/BotsTeam-backend .
+GO_BIN="${GO:-$(command -v go 2>/dev/null || echo "/opt/homebrew/bin/go")}"
+"$GO_BIN" build -ldflags="-s -w" -o build/BotsTeam-backend .
 echo "Go 核心编译完成: $(du -h build/BotsTeam-backend)"
 
 echo "=== 2. 编译 macOS 原生沉浸式桌面客户端窗口 (Cocoa + WKWebView) ==="
