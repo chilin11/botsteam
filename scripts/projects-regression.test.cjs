@@ -1,0 +1,85 @@
+const fs = require('node:fs');
+const vm = require('node:vm');
+const path = require('node:path');
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+const root = path.resolve(__dirname, '..');
+
+function fixture(picker) {
+  const elements = new Map(), requests = [], opened = [], notices = [], modals = [];
+  const document = { getElementById(id) {
+    if (!elements.has(id)) elements.set(id, { value: '', textContent: '', disabled: false, attrs: {}, listeners: {}, setAttribute(k, v) { this.attrs[k] = v; }, removeAttribute(k) { delete this.attrs[k]; }, focus() {}, addEventListener(k, fn) { this.listeners[k] = fn; } });
+    return elements.get(id);
+  } };
+  const window = picker ? { webkit: { messageHandlers: { chooseProjectDirectory: { postMessage: picker } } } } : {};
+  const context = { window, document };
+  vm.createContext(context);
+  vm.runInContext(fs.readFileSync(path.join(root, 'web/projects.js'), 'utf8'), context);
+  let response = async body => ({ ok: true, json: async () => ({ id: 'local', root_path: body.root_path, name: 'My project' }) });
+  const manager = new window.BotsTeamProjects({
+    language: () => 'zh', onOpen: p => opened.push(p), notice: (...args) => notices.push(args),
+    showModal: id => modals.push(['show', id]), hideModal: id => modals.push(['hide', id]),
+    api: async (url, options) => { requests.push({ url, options }); return response(options.body); }
+  });
+  manager.init();
+  return { manager, document, requests, opened, notices, modals, setResponse: fn => { response = fn; } };
+}
+
+test('native project picker uses the selected absolute path, not a name prompt or dot root', async () => {
+  const f = fixture(async options => { assert.equal(options.language, 'zh'); return { path: '/Users/test/本地项目 with spaces' }; });
+  await f.manager.open();
+  assert.equal(f.requests.length, 1);
+  assert.equal(f.requests[0].options.body.root_path, '/Users/test/本地项目 with spaces');
+  assert.equal(Object.hasOwn(f.requests[0].options.body, 'name'), false);
+  assert.equal(f.opened.length, 1); assert.equal(f.manager.busy, false);
+});
+
+test('cancelling the native picker creates no record and shows no error', async () => {
+  const f = fixture(async () => ({ cancelled: true })); await f.manager.open();
+  assert.equal(f.requests.length, 0); assert.equal(f.notices.length, 0); assert.equal(f.opened.length, 0);
+  assert.equal(f.document.getElementById('btn-new-project').disabled, false);
+});
+
+test('native picker prevents duplicate requests while the sheet is open', async () => {
+  let finish, calls = 0;
+  const f = fixture(() => { calls++; return new Promise(resolve => { finish = resolve; }); });
+  const first = f.manager.open(); await f.manager.open();
+  assert.equal(calls, 1); assert.equal(f.document.getElementById('btn-new-project').disabled, true);
+  finish({ cancelled: true }); await first; assert.equal(f.manager.busy, false);
+});
+
+test('native picker and API errors surface instead of silently succeeding', async () => {
+  for (const response of [async () => { throw new Error('picker unavailable'); }, async () => ({ path: '/valid/folder' })]) {
+    const f = fixture(response);
+    f.setResponse(async () => ({ ok: false, status: 400, json: async () => ({ error: 'folder missing' }) }));
+    await f.manager.open(); assert.equal(f.notices.length, 1); assert.equal(f.opened.length, 0); assert.equal(f.manager.busy, false);
+  }
+});
+
+test('browser fallback opens an explicit path form and does not upload directory contents', async () => {
+  const f = fixture(); await f.manager.open();
+  assert.deepEqual(f.modals, [['show', 'project-folder-modal']]); assert.equal(f.requests.length, 0);
+  await f.manager.submit('.'); assert.equal(f.requests.length, 0);
+  assert.match(f.document.getElementById('project-folder-error').textContent, /绝对路径/);
+  await f.manager.submit('/Users/test/My project');
+  assert.equal(f.opened.length, 1); assert.equal(f.modals.at(-1)[0], 'hide');
+});
+
+test('browser fallback retains the folder path and stays open on validation failure', async () => {
+  const f = fixture(); f.document.getElementById('project-folder-path').value = '/missing/folder';
+  f.setResponse(async () => ({ ok: false, status: 400, json: async () => ({ error: 'folder missing' }) }));
+  await f.manager.open(); await f.manager.submit('/missing/folder');
+  assert.equal(f.document.getElementById('project-folder-path').value, '/missing/folder');
+  assert.match(f.document.getElementById('project-folder-error').textContent, /folder missing/);
+  assert.equal(f.modals.some(([action]) => action === 'hide'), false); assert.equal(f.manager.busy, false);
+});
+
+test('project module DOM hooks exist and native bridge is main-frame origin restricted', () => {
+  const source = fs.readFileSync(path.join(root, 'web/projects.js'), 'utf8');
+  const html = fs.readFileSync(path.join(root, 'web/index.html'), 'utf8');
+  const ids = new Set([...html.matchAll(/id="([^"]+)"/g)].map(match => match[1]));
+  for (const [, id] of source.matchAll(/this\.el\("([^"]+)"\)/g)) assert.ok(ids.has(id), id);
+  const swift = fs.readFileSync(path.join(root, 'scripts/app_launcher.swift'), 'utf8');
+  for (const check of ['message.frameInfo.isMainFrame', 'origin.host == targetURL.host', 'origin.port == targetURL.port', 'panel.canChooseFiles = false', 'panel.canCreateDirectories = true']) assert.ok(swift.includes(check), check);
+  assert.equal(/root_path:\s*["']\.["']/.test(fs.readFileSync(path.join(root, 'web/app.js'), 'utf8')), false);
+});

@@ -17,6 +17,7 @@
       <div class="status-indicator" role="status"><span class="pulse-dot" aria-hidden="true"></span><span id="active-runs-label">就绪</span></div>
     </div>
   </header>
+  <div class="workspace-notice" id="workspace-notice" role="status" hidden><span id="workspace-notice-text"></span><button type="button" class="icon-btn" id="btn-dismiss-notice" aria-label="关闭提示 / Dismiss notification"><span data-icon="close" data-icon-size="16"></span></button></div>
 
   <section class="approval-floating-container" id="approval-banner" aria-label="权限审批 / Permission requests" aria-live="polite">
     <div class="approval-title-box"><span data-icon="shield" class="approval-warning-icon"></span><strong data-i18n="approvalTitle">需要你的授权</strong><span class="approval-tip" data-i18n="approvalTip">操作以当前宿主账号执行，不在沙箱中。</span></div>
@@ -29,7 +30,7 @@
       <div class="sidebar-search-box"><span data-icon="search" data-icon-size="16"></span><input type="search" id="sidebar-search-input" class="sidebar-search-input" placeholder="搜索项目或成员" aria-label="搜索项目或成员 / Search projects or team" autocomplete="off"></div>
       <div class="sidebar-scroll">
         <section class="sidebar-section">
-          <div class="sidebar-section-header"><h2 class="sidebar-section-title" data-i18n="sidebarProjects">项目</h2><button type="button" class="sidebar-icon-btn" id="btn-new-project" aria-label="新建项目 / New project" title="新建项目 / New project"><span data-icon="plus" data-icon-size="16"></span></button></div>
+          <div class="sidebar-section-header"><h2 class="sidebar-section-title" data-i18n="sidebarProjects">项目</h2><button type="button" class="sidebar-icon-btn" id="btn-new-project" aria-label="打开本地文件夹 / Open local folder" title="打开本地文件夹 / Open local folder"><span data-icon="plus" data-icon-size="16"></span></button></div>
           <div class="sidebar-list" id="sidebar-project-list"></div>
         </section>
         <section class="sidebar-section sidebar-team-section">
@@ -46,28 +47,29 @@
     <main class="chat-workspace">
       <header class="workspace-context-bar" id="workspace-context-bar">
         <div class="context-bar-left"><span class="context-avatar" id="context-view-avatar" data-icon="folder" data-icon-size="24"></span><div class="context-titles"><h1 class="context-title" id="context-view-title">工作区</h1><div class="context-subtitle" id="context-view-subtitle">选择项目，开始协作</div></div></div>
-        <div class="context-bar-right"><span class="context-pill" id="context-mode-pill">团队对话</span><button type="button" class="grok-btn grok-btn-subtle" id="btn-context-files" aria-controls="files-drawer"><span data-icon="folder" data-icon-size="16"></span><span data-i18n="files">文件</span></button></div>
+        <div class="context-bar-right"><span class="context-pill" id="context-mode-pill">团队对话</span><button type="button" class="grok-btn grok-btn-subtle" id="btn-context-files" aria-controls="files-drawer" aria-expanded="false" disabled><span data-icon="folder" data-icon-size="16"></span><span data-i18n="files">文件</span></button></div>
       </header>
 
       <div class="chat-scroll-container" id="chat-timeline" role="log" aria-label="对话 / Conversation" aria-live="polite">
         <section class="grok-hero-card" id="welcome-hero-card">
           <div class="hero-mark" data-icon="mark" data-icon-size="40"></div>
-          <h2 class="hero-title" data-i18n="heroTitle">一起，把想法变成现实。</h2>
-          <p class="hero-desc" id="hero-desc-el" data-i18n="heroDesc">描述你的目标，让团队协作完成。也可以选择一位成员，直接开始对话。</p>
+          <h2 class="hero-title" id="hero-title-el" data-i18n="heroTitle">一起，把想法变成现实。</h2>
+          <p class="hero-desc" id="hero-desc-el" data-i18n="heroDesc">先选择本地文件夹，让团队在真实项目中工作。</p>
+          <button type="button" class="grok-btn grok-btn-primary hero-project-action" id="btn-welcome-project"><span data-icon="folder" data-icon-size="18"></span><span data-i18n="openLocalFolder">打开本地文件夹</span></button>
         </section>
       </div>
 
       <div class="dispatcher-island-wrapper">
         <div class="dispatcher-island">
           <label class="sr-only" for="chat-input-text" data-i18n="taskInputLabel">消息或任务目标</label>
-          <textarea id="chat-input-text" class="grok-textarea composer-input" rows="2" placeholder="有什么想一起完成？"></textarea>
+          <textarea id="chat-input-text" class="grok-textarea composer-input" rows="2" placeholder="先打开本地文件夹" disabled></textarea>
           <div class="dispatcher-bottom-bar">
             <div class="dispatcher-left-controls">
               <button type="button" class="grok-action-btn btn-attach" id="btn-quick-attach" title="工作区工具 / Workspace tools" aria-label="工作区工具 / Workspace tools" aria-controls="quick-attach-menu" aria-expanded="false"><span data-icon="plus" data-icon-size="20"></span></button>
               <label class="sr-only" for="dispatch-target-select" data-i18n="dispatchTarget">对话对象</label>
-              <div class="target-picker-wrapper"><select id="dispatch-target-select" class="grok-select target-select" aria-label="对话对象 / Conversation target"></select></div>
+              <div class="target-picker-wrapper"><select id="dispatch-target-select" class="grok-select target-select" aria-label="对话对象 / Conversation target" disabled></select></div>
             </div>
-            <div class="dispatcher-right-actions"><span class="dispatcher-hint-text" id="dispatcher-hint-text">Enter 发送</span><button type="button" class="grok-action-btn btn-send" id="btn-send-stop" title="发送 / Send" aria-labelledby="action-btn-label"><span class="action-btn-icon" id="action-btn-icon" data-icon="arrowUp" data-icon-size="20"></span><span class="sr-only action-btn-label" id="action-btn-label" data-i18n="send">发送</span></button></div>
+            <div class="dispatcher-right-actions"><span class="dispatcher-hint-text" id="dispatcher-hint-text">Enter 发送</span><button type="button" class="grok-action-btn btn-send" id="btn-send-stop" title="发送 / Send" aria-labelledby="action-btn-label" disabled><span class="action-btn-icon" id="action-btn-icon" data-icon="arrowUp" data-icon-size="20"></span><span class="sr-only action-btn-label" id="action-btn-label" data-i18n="send">发送</span></button></div>
           </div>
           <div class="quick-attach-menu" id="quick-attach-menu" style="display: none;" aria-label="工作区工具 / Workspace tools">
             <button type="button" class="quick-attach-item" id="btn-attach-files"><span data-icon="folder"></span><span data-i18n="files">工作区文件</span></button>
@@ -81,8 +83,20 @@
 
     <aside class="files-drawer" id="files-drawer" aria-label="工作区文件 / Workspace files">
       <div class="drawer-header"><h2 class="drawer-title" data-i18n="drawerTitle">工作区文件</h2><button type="button" class="close-drawer-btn" id="btn-close-files" aria-label="收起文件 / Close files"><span data-icon="close"></span></button></div>
-      <div class="drawer-content"><div class="file-list" id="file-list"></div><div class="editor-pane" id="editor-pane" style="display: none;"><div class="editor-toolbar"><span id="editor-current-path" class="editor-file-path"></span><button type="button" class="grok-btn grok-btn-primary" id="btn-save-file" data-i18n="save">保存</button></div><label for="code-content" class="sr-only">File content</label><textarea id="code-content" class="code-textarea" spellcheck="false" placeholder="// File content"></textarea></div></div>
+      <div class="drawer-content"><div class="file-list" id="file-list"></div><div class="editor-pane" id="editor-pane" style="display: none;"><div class="editor-toolbar"><span id="editor-current-path" class="editor-file-path"></span><span id="editor-save-status" class="editor-save-status" role="status"></span><button type="button" class="grok-btn grok-btn-primary" id="btn-save-file" data-i18n="save">保存</button></div><label for="code-content" class="sr-only">File content</label><textarea id="code-content" class="code-textarea" spellcheck="false" placeholder="// File content"></textarea></div></div>
     </aside>
+  </div>
+
+  <div class="grok-modal-overlay" id="project-folder-modal">
+    <form class="grok-modal-dialog project-folder-dialog" id="project-folder-form" role="dialog" aria-modal="true" aria-labelledby="project-folder-title" aria-describedby="project-folder-description" tabindex="-1" novalidate>
+      <header class="grok-modal-header"><h2 class="grok-modal-title" id="project-folder-title" data-i18n="openLocalFolder">打开本地文件夹</h2><button type="button" class="grok-modal-close" id="btn-close-project-folder" aria-label="关闭 / Close"><span data-icon="close"></span></button></header>
+      <div class="grok-modal-body">
+        <p class="grok-tip-text" id="project-folder-description" data-i18n="folderBrowserHint">浏览器不能读取本地文件夹的绝对路径。请填写本机路径，或使用桌面 App 的系统文件夹选择器。文件不会上传或复制。</p>
+        <div class="grok-form-group"><label for="project-folder-path" data-i18n="localFolderPath">本地文件夹路径</label><input id="project-folder-path" class="grok-input folder-path-input" type="text" placeholder="/Users/you/Projects/my-app" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="project-folder-error"><p class="field-hint" data-i18n="folderNameHint">使用文件夹名称作为项目名；已添加的文件夹会直接打开。</p></div>
+        <p class="project-folder-error" id="project-folder-error" role="alert"></p>
+      </div>
+      <footer class="grok-modal-footer"><button type="button" class="grok-btn grok-btn-subtle" id="btn-cancel-project-folder" data-i18n="cancel">取消</button><button type="submit" class="grok-btn grok-btn-primary" id="btn-open-project-folder" data-i18n="openProject">打开项目</button></footer>
+    </form>
   </div>
 
   <div class="grok-modal-overlay" id="bot-config-modal">
@@ -172,6 +186,7 @@
   <script src="appearance.js"></script>
   <script src="knowledge.js"></script>
   <script src="settings.js"></script>
+  <script src="projects.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

@@ -29,6 +29,11 @@
   let sidebarSearchQuery = "";
   let configuredProviders = [];
   let settingsManager = null;
+  let projectManager = null;
+  let fileListSequence = 0;
+  let dispatchBusy = false;
+  let fileSaveBusy = false;
+  const composerDrafts = new Map();
   // --- Bilingual Localization (i18n) ---\n
   let currentLang = localStorage.getItem("botsteam_lang") || (navigator.language.startsWith("zh") ? "zh" : "en");
 
@@ -80,6 +85,20 @@
     imageGeneration: "Image generation", imageUnavailableDescription: "No image model is connected. No demo results are generated.", notConnected: "Not connected",
     appearanceDescription: "Make the workspace feel right for you.", appearanceTheme: "Theme", appearanceThemeHint: "Choose light, dark, or match your system.", appearanceLanguage: "Language", appearanceLanguageHint: "The workspace display language.", themeDark: "Dark", themeLight: "Light", themeSystem: "System", settingsNextTaskHint: "Provider and role changes apply to subsequent tasks."
   });
+  Object.assign(i18n.zh, {
+    openLocalFolder: "打开本地文件夹", openProject: "打开项目", localFolderPath: "本地文件夹路径", cancel: "取消",
+    folderBrowserHint: "浏览器不能读取本地文件夹的绝对路径。请填写本机路径，或使用桌面 App 的系统文件夹选择器。文件不会上传或复制。",
+    folderNameHint: "使用文件夹名称作为项目名；已添加的文件夹会直接打开。", chooseFolderTitle: "从本地项目开始", chooseFolderDescription: "打开一个本地文件夹，或在系统选择器中新建文件夹。团队将在这里读取文件和完成任务。",
+    chooseFolderFirst: "先打开本地文件夹，再开始对话…", noProjects: "还没有项目，点击 + 打开文件夹。", noMatches: "没有匹配结果", searchPlaceholder: "搜索项目或成员", ready: "就绪",
+    projectLoadError: "无法加载项目：", filesLoadError: "无法加载文件：", sendError: "发送失败，草稿已保留：", stopError: "停止失败：", saveError: "保存失败，修改已保留：", fileOpenError: "无法打开文件：", unsaved: "未保存"
+  });
+  Object.assign(i18n.en, {
+    openLocalFolder: "Open local folder", openProject: "Open project", localFolderPath: "Local folder path", cancel: "Cancel",
+    folderBrowserHint: "Browsers cannot provide an absolute local folder path. Enter a path on this computer, or use the desktop app's system folder picker. Files are not uploaded or copied.",
+    folderNameHint: "The folder name becomes the project name. Existing folders open without duplicates.", chooseFolderTitle: "Start with a local project", chooseFolderDescription: "Open a local folder, or create one in the system picker. Your team will read files and work in that folder.",
+    chooseFolderFirst: "Open a local folder to start a conversation…", noProjects: "No projects yet. Click + to open a folder.", noMatches: "No matching results", searchPlaceholder: "Search projects or team", ready: "Ready",
+    projectLoadError: "Could not load projects: ", filesLoadError: "Could not load files: ", sendError: "Send failed; your draft was kept: ", stopError: "Could not stop tasks: ", saveError: "Save failed; your edits were kept: ", fileOpenError: "Could not open file: ", unsaved: "Unsaved"
+  });
 
   function t(key) {
     const dict = i18n[currentLang] || i18n.zh;
@@ -111,8 +130,11 @@
       hint.textContent = currentLang === "en" ? "Enter to send · Shift+Enter for newline" : "Enter 发送 · Shift+Enter 换行";
     }
 
-    updateContextBarUI();
-    updateSendStopButton();
+    document.getElementById("sidebar-search-input").placeholder = t("searchPlaceholder");
+    const openProjectButton = document.getElementById("btn-new-project");
+    openProjectButton.title = t("openLocalFolder");
+    openProjectButton.setAttribute("aria-label", t("openLocalFolder"));
+    updateWorkspaceUI();
 
     Object.keys(taskCards).forEach(taskId => {
       const tc = taskCards[taskId];
@@ -204,6 +226,30 @@
     return await fetch(path, opts);
   }
 
+  function showNotice(message, error = false) {
+    const notice = document.getElementById("workspace-notice");
+    document.getElementById("workspace-notice-text").textContent = message;
+    notice.hidden = !message;
+    notice.classList.toggle("is-error", error);
+    notice.setAttribute("role", error ? "alert" : "status");
+  }
+
+  function updateWorkspaceUI() {
+    const hasProject = !!currentProject;
+    const input = document.getElementById("chat-input-text");
+    input.disabled = !hasProject;
+    input.placeholder = t(hasProject ? "inputPlaceholder" : "chooseFolderFirst");
+    ["dispatch-target-select", "btn-context-files", "btn-attach-files", "btn-sidebar-knowledge"].forEach(id => {
+      document.getElementById(id).disabled = !hasProject;
+    });
+    document.getElementById("btn-welcome-project").hidden = hasProject;
+    document.getElementById("hero-title-el").textContent = t(hasProject ? "heroTitle" : "chooseFolderTitle");
+    document.getElementById("hero-desc-el").textContent = t(hasProject ? "heroDesc" : "chooseFolderDescription");
+    updateContextBarUI();
+    updateSendStopButton();
+    updateEditorState();
+  }
+
   // --- Session & Bootstrap (Seamless Desktop Auth) ---
 
   async function initSession() {
@@ -245,26 +291,25 @@
   async function loadProjects() {
     try {
       const res = await apiFetch("/api/projects");
-      projects = await res.json();
-
-      // Legacy select sync for backwards compatibility
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      projects = Array.isArray(data) ? data : [];
       const legacySelect = document.getElementById("project-select");
       if (legacySelect) {
         legacySelect.replaceChildren();
         projects.forEach(p => {
           const opt = document.createElement("option");
           opt.value = p.id;
-          opt.textContent = `📁 ${p.name || p.id}`;
+          opt.textContent = p.name || p.id;
           legacySelect.appendChild(opt);
         });
       }
-
       renderSidebarProjects();
-
-      if (projects.length > 0 && !currentProject) {
-        switchProject(projects[0].id);
-      }
-    } catch (e) {}
+      if (projects.length && !currentProject) {
+        const saved = localStorage.getItem("botsteam_project");
+        switchProject((projects.find(project => project.id === saved) || projects[0]).id);
+      } else updateWorkspaceUI();
+    } catch (error) { showNotice(t("projectLoadError") + error.message, true); }
   }
 
   function renderSidebarProjects() {
@@ -274,14 +319,23 @@
 
     const filtered = projects.filter(p => {
       if (!sidebarSearchQuery) return true;
-      return (p.name || p.id || "").toLowerCase().includes(sidebarSearchQuery);
+      return `${p.name || p.id || ""} ${p.root_path || ""}`.toLowerCase().includes(sidebarSearchQuery);
     });
+    if (!filtered.length) {
+      const empty = document.createElement("p");
+      empty.className = "sidebar-empty";
+      empty.textContent = t(sidebarSearchQuery ? "noMatches" : "noProjects");
+      list.appendChild(empty);
+    }
 
     filtered.forEach(p => {
-      const item = document.createElement("div");
+      const item = document.createElement("button");
+      item.type = "button";
       const isSelected = (currentView.type === "project" && currentProject?.id === p.id);
       item.className = "sidebar-item" + (isSelected ? " is-active" : "");
       item.dataset.projectId = p.id;
+      item.title = p.root_path || p.name || p.id;
+      if (isSelected) item.setAttribute("aria-current", "page");
 
       const avatar = document.createElement("span");
       avatar.className = "sidebar-item-avatar";
@@ -291,15 +345,18 @@
       name.className = "sidebar-item-name";
       name.textContent = p.name || p.id;
 
+      const info = document.createElement("span");
+      info.className = "project-item-info";
+      info.appendChild(name);
+      if (p.root_path) {
+        const path = document.createElement("span");
+        path.className = "sidebar-project-path";
+        path.textContent = p.root_path;
+        info.appendChild(path);
+      }
       item.appendChild(avatar);
-      item.appendChild(name);
-
-      item.addEventListener("click", () => {
-        if (currentProject?.id !== p.id) {
-          switchProject(p.id);
-        }
-        switchView({ type: "project", id: p.id });
-      });
+      item.appendChild(info);
+      item.addEventListener("click", () => switchProject(p.id));
       list.appendChild(item);
     });
   }
@@ -314,14 +371,22 @@
       return (emp.name || "").toLowerCase().includes(sidebarSearchQuery) ||
              (emp.role || "").toLowerCase().includes(sidebarSearchQuery);
     });
+    if (!filtered.length) {
+      const empty = document.createElement("p");
+      empty.className = "sidebar-empty";
+      empty.textContent = t("noMatches");
+      list.appendChild(empty);
+    }
 
     filtered.forEach(emp => {
-      const item = document.createElement("div");
+      const item = document.createElement("button");
+      item.type = "button";
       const isSelected = (currentView.type === "bot" && currentView.id === emp.id);
       const isRunning = isEmployeeRunning(emp.id);
 
       item.className = "sidebar-item sidebar-bot-item" + (isSelected ? " is-active" : "") + (isRunning ? " is-running" : "");
       item.dataset.botId = emp.id;
+      if (isSelected) item.setAttribute("aria-current", "page");
 
       const avatar = document.createElement("span");
       avatar.className = "sidebar-item-avatar";
@@ -346,9 +411,7 @@
 
       const sub = document.createElement("div");
       sub.className = "sidebar-bot-sub";
-      sub.textContent = emp.role === "leader"
-        ? (currentLang === "en" ? "Leader · Team Coordinator" : "主管 · 团队协作中枢")
-        : (currentLang === "en" ? `${emp.role} · Specialist` : `${emp.role} · 领域工程师`);
+      sub.textContent = roleLabel(emp.role);
 
       info.appendChild(topRow);
       info.appendChild(sub);
@@ -379,7 +442,7 @@
     currentView = view;
     renderSidebarProjects();
     renderSidebarBots();
-    updateContextBarUI();
+    updateWorkspaceUI();
     syncTargetPickerWithView();
     filterAndRenderTimeline(lastLoadedTasks);
   }
@@ -394,16 +457,17 @@
       const bot = employees.find(e => e.id === currentView.id);
       if (bot) {
         if (avatar) mountBotAvatar(avatar, bot, 32);
-        if (title) title.textContent = `${bot.name} (${bot.role})`;
-        if (subtitle) subtitle.textContent = `${bot.model_id || "default"} · ${t("botSub")}`;
+        if (title) title.textContent = bot.name;
+        if (subtitle) subtitle.textContent = `${roleLabel(bot.role)} · ${currentProject?.name || t("chooseFolderFirst")}`;
         if (pill) pill.textContent = t("botDirectChat");
       }
     } else {
       if (avatar) mountIcon(avatar, "folder", 22);
-      if (title) title.textContent = currentProject ? (currentProject.name || currentProject.id) : "Workspace";
-      if (subtitle) subtitle.textContent = currentProject?.root_path || "Project Workspace · Multi-agent collaboration";
+      if (title) title.textContent = currentProject ? (currentProject.name || currentProject.id) : t("brandTag");
+      if (subtitle) subtitle.textContent = currentProject?.root_path || t("chooseFolderFirst");
       if (pill) pill.textContent = t("projectMode");
     }
+    if (subtitle) subtitle.title = currentProject?.root_path || "";
   }
 
   function syncTargetPickerWithView() {
@@ -420,24 +484,33 @@
 
   function switchProject(projectID) {
     const next = projects.find(p => p.id === projectID);
-    if (!next || next.id === currentProject?.id) {
-      if (next) currentProject = next;
-      return;
+    if (!next) return false;
+    if (next.id === currentProject?.id) {
+      currentProject = next;
+      switchView({ type: "project", id: next.id });
+      return true;
     }
     if (currentFile && document.getElementById("code-content").value !== currentFileContent &&
         !confirm(currentLang === "zh" ? "有未保存的文件修改，丢弃并切换项目？" : "Discard unsaved edits and switch project?")) {
       const legacySelect = document.getElementById("project-select");
       if (legacySelect && currentProject) legacySelect.value = currentProject.id;
-      return;
+      return false;
     }
+    const composer = document.getElementById("chat-input-text");
+    if (currentProject) composerDrafts.set(currentProject.id, composer.value);
+    composer.value = composerDrafts.get(next.id) || "";
     currentProject = next;
     currentView = { type: "project", id: next.id };
+    localStorage.setItem?.("botsteam_project", next.id);
 
     const legacySelect = document.getElementById("project-select");
     if (legacySelect) legacySelect.value = next.id;
 
     fileOpenSequence++;
     currentFile = currentFileVersion = currentFileProject = currentFileContent = "";
+    fileListSequence++;
+    taskLoadSequence++;
+    lastLoadedTasks = [];
     document.getElementById("code-content").value = "";
     document.getElementById("editor-current-path").textContent = "";
     document.getElementById("editor-pane").style.display = "none";
@@ -447,13 +520,19 @@
     if (document.getElementById("knowledge-modal").classList.contains("active")) loadKnowledgeList();
     taskStreams = {};
 
+    document.getElementById("approval-banner").classList.remove("active");
+    document.getElementById("approval-inbox").replaceChildren();
+    document.getElementById("file-list").replaceChildren();
     renderSidebarProjects();
-    updateContextBarUI();
-    updateSendStopButton();
+    renderSidebarBots();
+    renderTargetPicker();
+    renderTimeline([]);
+    updateWorkspaceUI();
 
     startSSE();
     loadTasks();
     loadFiles();
+    return true;
   }
 
   async function pollStatus() {
@@ -463,7 +542,7 @@
       const label = document.getElementById("active-runs-label");
       const activeCount = data.active_runs || 0;
       if (label) {
-        label.textContent = `${activeCount} ${t("runsRunning")}`;
+        label.textContent = activeCount ? `${activeCount} ${t("runsRunning")}` : t("ready");
       }
       const indicator = document.querySelector(".status-indicator");
       if (indicator) {
@@ -482,10 +561,11 @@
 
   async function pollPermissions() {
     if (!currentProject) return;
+    const projectID = currentProject.id;
     try {
-      const res = await apiFetch(`/api/permissions?project_id=${encodeURIComponent(currentProject.id)}`);
+      const res = await apiFetch(`/api/permissions?project_id=${encodeURIComponent(projectID)}`);
       const reqs = await res.json();
-      renderPermissions(reqs);
+      if (res.ok && projectID === currentProject?.id) renderPermissions(reqs);
     } catch (e) {}
   }
 
@@ -852,6 +932,8 @@
     if (!btn || !icon || !label) return;
 
     const isRunning = activeTaskIDs.size > 0;
+    btn.disabled = !currentProject || dispatchBusy || (!isRunning && !document.getElementById("chat-input-text").value.trim());
+    btn.setAttribute("aria-busy", String(dispatchBusy));
     btn.classList.toggle("btn-stop", isRunning);
     btn.classList.toggle("btn-send", !isRunning);
     if (isRunning) {
@@ -868,6 +950,7 @@
   }
 
   async function handleSendOrStop() {
+    if (dispatchBusy) return;
     if (activeTaskIDs.size > 0) {
       await stopCurrentTasks();
     } else {
@@ -876,72 +959,58 @@
   }
 
   async function stopCurrentTasks() {
-    if (!currentProject) return;
-
-    // Trigger pivot / cancel on running tasks
-    const runningList = Array.from(activeTaskIDs);
+    if (!currentProject || dispatchBusy) return;
+    const projectID = currentProject.id;
+    dispatchBusy = true;
+    updateSendStopButton();
     try {
-      await Promise.all(runningList.map(id => apiFetch(`/api/tasks/${encodeURIComponent(id)}/cancel`, { method: "POST" })));
-      await apiFetch("/api/team/pivot", {
-        method: "POST",
-        body: { project_id: currentProject.id, new_goal: "User requested task stop." }
+      const responses = await Promise.all(Array.from(activeTaskIDs).map(id => apiFetch(`/api/tasks/${encodeURIComponent(id)}/cancel`, { method: "POST" })));
+      const response = await apiFetch("/api/team/pivot", {
+        method: "POST", body: { project_id: projectID, new_goal: "User requested task stop." }
       });
-    } catch (e) {}
-
-    pollStatus();
-    loadTasks();
+      if (!response.ok || responses.some(res => !res.ok)) throw new Error(`HTTP ${response.status}`);
+    } catch (error) { showNotice(t("stopError") + error.message, true); }
+    finally {
+      dispatchBusy = false;
+      updateSendStopButton();
+      pollStatus();
+      if (projectID === currentProject?.id) loadTasks();
+    }
   }
 
   async function submitCurrentTask() {
     const input = document.getElementById("chat-input-text");
-    const desc = input.value.trim();
-    if (!desc || !currentProject) return;
-    const targetSelect = document.getElementById("dispatch-target-select");
-    let target = targetSelect ? targetSelect.value : "team";
-
-    // In bot view, always default to that bot
-    if (currentView.type === "bot" && currentView.id) {
-      target = currentView.id;
+    const draft = input.value;
+    const desc = draft.trim();
+    if (!desc || !currentProject || dispatchBusy) return;
+    const project = currentProject;
+    const selected = document.getElementById("dispatch-target-select").value || "team";
+    const target = currentView.type === "bot" ? currentView.id : selected;
+    let taskDesc = desc;
+    if (target !== "team" && currentView.type === "bot") {
+      const prevTask = lastLoadedTasks.slice().reverse().find(task => task.assigned_employee_id === target && task.status === "completed");
+      if (prevTask?.result_summary) taskDesc = `[Context from previous dialogue: "${prevTask.title}" -> "${prevTask.result_summary.slice(0, 300)}"]\n\nUser continued:\n${desc}`;
     }
-
-    input.value = "";
-
+    dispatchBusy = true;
+    updateSendStopButton();
     try {
-      if (target === "team") {
-        await apiFetch("/api/tasks", {
-          method: "POST",
-          body: {
-            project_id: currentProject.id,
-            assigned_employee_id: currentProject.leader_employee_id || "bot_leader",
-            title: desc.slice(0, 60),
-            description: desc,
-            mode: "leader"
-          }
-        });
-      } else {
-        // Direct specialist task / ongoing conversation with bot
-        const botId = target;
-        // Check if there was a previous completed task with this bot to provide continuity
-        const prevTask = lastLoadedTasks.slice().reverse().find(t => t.assigned_employee_id === botId && t.status === "completed");
-        let taskDesc = desc;
-        if (prevTask && prevTask.result_summary && currentView.type === "bot") {
-          taskDesc = `[Context from previous dialogue: "${prevTask.title}" -> "${prevTask.result_summary.slice(0, 300)}"]\n\nUser continued:\n${desc}`;
+      const response = await apiFetch("/api/tasks", {
+        method: "POST", body: {
+          project_id: project.id,
+          assigned_employee_id: target === "team" ? (project.leader_employee_id || "bot_leader") : target,
+          title: desc.slice(0, 60), description: taskDesc, mode: target === "team" ? "leader" : "direct"
         }
-
-        await apiFetch("/api/tasks", {
-          method: "POST",
-          body: {
-            project_id: currentProject.id,
-            assigned_employee_id: botId,
-            title: desc.slice(0, 60),
-            description: taskDesc,
-            mode: "direct"
-          }
-        });
+      });
+      if (!response.ok) {
+        const error = await response.json();
+        throw new Error(error.error || `HTTP ${response.status}`);
       }
+      if (project.id === currentProject?.id && input.value === draft) input.value = "";
+      if (composerDrafts.get(project.id) === draft) composerDrafts.delete(project.id);
+      if (project.id === currentProject?.id) loadTasks();
       pollStatus();
-      loadTasks();
-    } catch (e) {}
+    } catch (error) { showNotice(t("sendError") + error.message, true); }
+    finally { dispatchBusy = false; updateSendStopButton(); }
   }
 
   // Backwards compatible functions for existing tests
@@ -1337,123 +1406,165 @@
 
   async function loadFiles() {
     if (!currentProject) return;
+    const projectID = currentProject.id, sequence = ++fileListSequence;
     try {
-      const res = await apiFetch(`/api/files?project_id=${encodeURIComponent(currentProject.id)}`);
+      const res = await apiFetch(`/api/files?project_id=${encodeURIComponent(projectID)}`);
       const files = await res.json();
-      renderFileList(files);
-    } catch (e) {}
+      if (sequence !== fileListSequence || projectID !== currentProject?.id) return;
+      if (!res.ok) throw new Error(files.error || `HTTP ${res.status}`);
+      renderFileList(Array.isArray(files) ? files : []);
+    } catch (error) {
+      if (sequence === fileListSequence && projectID === currentProject?.id) showNotice(t("filesLoadError") + error.message, true);
+    }
   }
 
   function renderFileList(files) {
     const list = document.getElementById("file-list");
     list.replaceChildren();
-
-    if (!files || files.length === 0) {
-      const empty = document.createElement("div");
-      empty.className = "file-item";
-      empty.textContent = currentLang === "en" ? "No files in workspace" : "工作区暂无文件";
+    if (!files?.length) {
+      const empty = document.createElement("p");
+      empty.className = "empty-state";
+      empty.textContent = currentLang === "en" ? "No files in this folder yet" : "此文件夹暂无文件";
       list.appendChild(empty);
       return;
     }
-
-    files.forEach(f => {
-      const item = document.createElement("div");
-      item.className = "file-item";
-
+    files.forEach(file => {
+      const f = typeof file === "string" ? { path: file, name: file } : file;
+      const item = document.createElement("button");
+      item.type = "button";
+      item.className = "file-item" + (f.path === currentFile ? " active" : "");
+      item.dataset.filePath = f.path;
+      item.title = f.path;
       const icon = document.createElement("span");
       icon.className = "file-icon";
       mountIcon(icon, f.is_dir ? "folder" : "file", 16);
-
       const name = document.createElement("span");
       name.className = "file-name";
-      name.textContent = f.name;
-
+      name.textContent = f.name || f.path;
       item.appendChild(icon);
       item.appendChild(name);
-
-      if (!f.is_dir) {
-        item.addEventListener("click", () => openFile(f.path));
-      }
+      if (!f.is_dir) item.addEventListener("click", () => openFile(f.path));
       list.appendChild(item);
     });
   }
 
-  async function openFile(filePath) {
-    if (!currentProject) return;
-    const reqProject = currentProject.id;
-    const reqSeq = ++fileOpenSequence;
+  function updateEditorState() {
+    const dirty = !!currentFile && document.getElementById("code-content").value !== currentFileContent;
+    document.getElementById("editor-save-status").textContent = dirty ? t("unsaved") : "";
+    const save = document.getElementById("btn-save-file");
+    save.disabled = !currentFile || fileSaveBusy;
+    save.setAttribute("aria-busy", String(fileSaveBusy));
+  }
 
+  async function openFile(filePath) {
+    if (!currentProject || !filePath || filePath === currentFile) return;
+    if (currentFile && document.getElementById("code-content").value !== currentFileContent &&
+        !confirm(currentLang === "en" ? "Discard unsaved edits and open another file?" : "丢弃未保存的修改并打开其他文件？")) return;
+    const reqProject = currentProject.id, reqSeq = ++fileOpenSequence;
     try {
       const res = await apiFetch(`/api/file?project_id=${encodeURIComponent(reqProject)}&path=${encodeURIComponent(filePath)}`);
-      if (res.ok) {
-        const data = await res.json();
-        if (reqSeq !== fileOpenSequence || reqProject !== currentProject?.id) return;
-
-        currentFile = filePath;
-        currentFileVersion = data.version;
-        currentFileProject = reqProject;
-        currentFileContent = data.content;
-
-        document.getElementById("editor-current-path").textContent = filePath;
-        document.getElementById("code-content").value = data.content;
-        document.getElementById("editor-pane").style.display = "flex";
-      }
-    } catch (e) {}
+      const data = await res.json();
+      if (reqSeq !== fileOpenSequence || reqProject !== currentProject?.id) return;
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      currentFile = filePath;
+      currentFileVersion = data.version;
+      currentFileProject = reqProject;
+      currentFileContent = data.content;
+      document.getElementById("editor-current-path").textContent = filePath;
+      document.getElementById("code-content").value = data.content;
+      document.getElementById("editor-pane").style.display = "flex";
+      document.getElementById("btn-save-file").textContent = t("save");
+      document.querySelectorAll("[data-file-path]").forEach(item => item.classList.toggle("active", item.dataset.filePath === filePath));
+      updateEditorState();
+    } catch (error) {
+      if (reqSeq === fileOpenSequence && reqProject === currentProject?.id) showNotice(t("fileOpenError") + error.message, true);
+    }
   }
 
   async function saveCurrentFile() {
-    if (!currentFile || !currentFileProject) return;
-    const projectID = currentFileProject;
-    const path = currentFile;
-    const content = document.getElementById("code-content").value;
-    const version = currentFileVersion;
-
+    if (!currentFile || !currentFileProject || fileSaveBusy) return;
+    const projectID = currentFileProject, path = currentFile, sequence = fileOpenSequence;
+    const content = document.getElementById("code-content").value, version = currentFileVersion;
+    fileSaveBusy = true;
+    updateEditorState();
     try {
-      const res = await apiFetch("/api/file", {
-        method: "POST",
-        body: {
-          project_id: projectID,
-          path: path,
-          content: content,
-          expected_version: version
-        }
-      });
-      if (res.ok) {
-        const data = await res.json();
-        currentFileVersion = data.version;
-        currentFileContent = content;
-        const btn = document.getElementById("btn-save-file");
-        btn.textContent = t("saved");
-        setTimeout(() => { btn.textContent = t("save"); }, 2000);
-      }
-    } catch (e) {}
+      const res = await apiFetch("/api/file", { method: "POST", body: { project_id: projectID, path, content, expected_version: version } });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      if (sequence !== fileOpenSequence || path !== currentFile || projectID !== currentFileProject) return;
+      currentFileVersion = data.version;
+      currentFileContent = content;
+      const btn = document.getElementById("btn-save-file");
+      btn.textContent = t("saved");
+      setTimeout(() => { if (sequence === fileOpenSequence) btn.textContent = t("save"); }, 2000);
+    } catch (error) { showNotice(t("saveError") + error.message, true); }
+    finally { fileSaveBusy = false; updateEditorState(); }
   }
 
   // --- Modals & Drawer Management ---
 
   const modalFocus = new Map();
+  function activeModals() { return Array.from(document.querySelectorAll(".grok-modal-overlay.active")); }
+
+  function syncModalState() {
+    const viewport = document.querySelector(".app-viewport");
+    if (viewport) viewport.inert = activeModals().length > 0;
+  }
+
   function showModal(id) {
     const modal = document.getElementById(id);
     if (!modal) return;
-    modalFocus.set(id, document.activeElement);
+    if (!modal.classList.contains("active")) modalFocus.set(id, document.activeElement);
     modal.classList.add("active");
+    syncModalState();
     modal.querySelector?.('[role="dialog"]')?.focus();
   }
 
   function hideModal(id) {
-    const modal = document.getElementById(id);
-    if (id === "bot-config-modal" && settingsManager?.busy) return;
-    if (modal) modal.classList.remove("active");
+    if ((id === "bot-config-modal" && settingsManager?.busy) || (id === "project-folder-modal" && projectManager?.busy)) return;
+    document.getElementById(id)?.classList.remove("active");
+    syncModalState();
     modalFocus.get(id)?.focus?.();
+    modalFocus.delete(id);
+  }
+
+  function setAttachMenu(open) {
+    document.getElementById("quick-attach-menu").style.display = open ? "flex" : "none";
+    document.getElementById("btn-quick-attach").setAttribute("aria-expanded", String(open));
   }
 
   function toggleFilesDrawer() {
+    if (!currentProject) return;
     const drawer = document.getElementById("files-drawer");
-    if (drawer) {
-      drawer.classList.toggle("open");
-      if (drawer.classList.contains("open")) {
-        loadFiles();
+    const open = !drawer.classList.contains("open");
+    drawer.classList.toggle("open", open);
+    document.getElementById("btn-context-files").setAttribute("aria-expanded", String(open));
+    if (open) { loadFiles(); document.getElementById("btn-close-files").focus?.(); }
+    else document.getElementById("btn-context-files").focus?.();
+  }
+
+  function handleWorkspaceKeydown(event) {
+    const modal = activeModals().at(-1);
+    if (modal) {
+      if (event.key === "Escape") { event.preventDefault(); hideModal(modal.id); }
+      if (event.key === "Tab") {
+        const focusable = Array.from(modal.querySelectorAll('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex="0"]')).filter(el => el.getClientRects().length);
+        const first = focusable[0], last = focusable.at(-1);
+        if (!first) { event.preventDefault(); return; }
+        if (event.shiftKey && (document.activeElement === first || !focusable.includes(document.activeElement))) { event.preventDefault(); last.focus(); }
+        else if (!event.shiftKey && (document.activeElement === last || !focusable.includes(document.activeElement))) { event.preventDefault(); first.focus(); }
       }
+      return;
+    }
+    if (event.key === "Escape" && document.getElementById("quick-attach-menu").style.display !== "none") {
+      setAttachMenu(false); document.getElementById("btn-quick-attach").focus();
+    } else if (event.key === "Escape" && document.getElementById("files-drawer").classList.contains("open")) toggleFilesDrawer();
+  }
+
+  function handleComposerKeydown(event) {
+    if (event.key === "Enter" && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
+      event.preventDefault();
+      handleSendOrStop();
     }
   }
 
@@ -1532,26 +1643,29 @@
     document.getElementById("btn-close-files").addEventListener("click", toggleFilesDrawer);
     document.getElementById("btn-context-files")?.addEventListener("click", toggleFilesDrawer);
     document.getElementById("btn-save-file").addEventListener("click", saveCurrentFile);
+    document.getElementById("code-content").addEventListener("input", updateEditorState);
+    document.getElementById("btn-dismiss-notice").addEventListener("click", () => showNotice(""));
+    document.addEventListener("keydown", handleWorkspaceKeydown);
+    document.querySelectorAll(".grok-modal-overlay").forEach(modal => {
+      modal.addEventListener("click", event => { if (event.target === modal) hideModal(modal.id); });
+    });
 
     // Language Toggle
     document.getElementById("btn-toggle-lang").addEventListener("click", () => setLanguage(currentLang === "zh" ? "en" : "zh"));
 
     // Sidebar Actions
-    document.getElementById("btn-new-project").addEventListener("click", async () => {
-      const name = prompt(t("newProjectPrompt"), "Project-" + Math.floor(Math.random() * 900 + 100));
-      if (!name || !name.trim()) return;
-      try {
-        const res = await apiFetch("/api/projects", {
-          method: "POST",
-          body: { name: name.trim(), root_path: "." }
-        });
-        if (res.ok) {
-          const p = await res.json();
-          await loadProjects();
-          switchProject(p.id);
-        }
-      } catch (e) {}
+    projectManager = new window.BotsTeamProjects({
+      api: apiFetch, language: () => currentLang, showModal, hideModal, notice: showNotice,
+      onOpen: project => {
+        const index = projects.findIndex(item => item.id === project.id);
+        if (index === -1) projects.unshift(project); else projects[index] = project;
+        sidebarSearchQuery = "";
+        document.getElementById("sidebar-search-input").value = "";
+        renderSidebarProjects();
+        switchProject(project.id);
+      }
     });
+    projectManager.init();
 
     document.getElementById("btn-sidebar-cfg-bots").addEventListener("click", () => openBotSettings("bots"));
     document.getElementById("btn-sidebar-knowledge").addEventListener("click", () => {
@@ -1581,10 +1695,10 @@
     const attachMenu = document.getElementById("quick-attach-menu");
     attachBtn?.addEventListener("click", e => {
       e.stopPropagation();
-      if (attachMenu) attachMenu.style.display = attachMenu.style.display === "none" ? "flex" : "none";
+      setAttachMenu(attachMenu?.style.display === "none");
     });
     document.addEventListener("click", () => {
-      if (attachMenu) attachMenu.style.display = "none";
+      setAttachMenu(false);
     });
     document.getElementById("btn-attach-imagegen")?.addEventListener("click", () => openBotSettings("skills"));
     document.getElementById("btn-attach-files")?.addEventListener("click", () => {
@@ -1649,14 +1763,13 @@
 
     // Unified Send / Stop Action Button
     document.getElementById("btn-send-stop").addEventListener("click", handleSendOrStop);
+    document.getElementById("chat-input-text").addEventListener("input", updateSendStopButton);
+    document.getElementById("dispatch-target-select").addEventListener("change", event => {
+      switchView(event.target.value === "team" ? { type: "project", id: currentProject?.id } : { type: "bot", id: event.target.value });
+    });
 
     // Enter key dispatching
-    document.getElementById("chat-input-text").addEventListener("keydown", e => {
-      if (e.key === "Enter" && !e.shiftKey) {
-        e.preventDefault();
-        handleSendOrStop();
-      }
-    });
+    document.getElementById("chat-input-text").addEventListener("keydown", handleComposerKeydown);
 
     // Hidden backward-compatibility elements listeners
     document.getElementById("btn-solo-dispatch")?.addEventListener("click", submitSoloTask);

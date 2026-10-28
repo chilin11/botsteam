@@ -8,6 +8,7 @@ const root = path.resolve(__dirname, '..');
 class Element {
   constructor(tag = 'div') {
     this.tagName = tag; this.children = []; this.value = ''; this._text = ''; this.style = {}; this.dataset = {};
+    this.listeners = {}; this.attributes = {};
     this.scrollHeight = 500; this.scrollTop = 0; this.clientHeight = 500;
     const classes = new Set();
     this.classList = { add: v => classes.add(v), remove: v => classes.delete(v), contains: v => classes.has(v), toggle: (v, on) => on ? classes.add(v) : classes.delete(v) };
@@ -16,30 +17,39 @@ class Element {
   get textContent() { return this._text + this.children.map(c => c.textContent).join(''); }
   get firstElementChild() { return this.children[0]; }
   get lastChild() { return this.children.at(-1); }
+  get options() { return this.children; }
   appendChild(child) { this.children.push(child); return child; }
   append(...children) { this.children.push(...children); }
   replaceChildren(...children) { this.children = children; this._text = ''; }
-  addEventListener() {}
-  setAttribute() {}
+  addEventListener(name, callback) { this.listeners[name] = callback; }
+  setAttribute(name, value) { this.attributes[name] = value; }
+  getAttribute(name) { return this.attributes[name]; }
+  removeAttribute(name) { delete this.attributes[name]; }
+  focus() {}
 }
 
 function fixture() {
-  const elements = new Map(); const writes = []; let accept = true; let fileResponse;
+  const elements = new Map(); const writes = []; const taskWrites = []; let accept = true; let fileResponse, listResponse, saveResponse, taskResponse;
   const document = { getElementById(id) { if (!elements.has(id)) elements.set(id, new Element()); return elements.get(id); }, createElement: tag => new Element(tag), querySelectorAll: () => [], querySelector: () => null };
   document.getElementById('chat-timeline').appendChild(new Element());
   const pending = () => new Promise(() => {});
   const context = { console, document, navigator: { language: 'en' }, localStorage: { getItem: () => 'en' }, setTimeout() {}, alert() {}, confirm: () => accept, EventSource: class { close() {} }, FormData: class {}, fetch: async (url, options = {}) => {
     if (url.startsWith('/api/file?')) return fileResponse ? fileResponse(url) : { ok: true, json: async () => ({ content: 'original common content', version: 'sha-common' }) };
-    if (url === '/api/file') { writes.push(JSON.parse(options.body)); return { ok: true, json: async () => ({ version: 'sha-edited' }) }; }
+    if (url.startsWith('/api/files?')) return listResponse ? listResponse(url) : pending();
+    if (url === '/api/tasks' && options.method === 'POST') { taskWrites.push(JSON.parse(options.body)); return taskResponse ? taskResponse(url, options) : { ok: true, json: async () => ({ id: 'submitted' }) }; }
+    if (url === '/api/file') { writes.push(JSON.parse(options.body)); return saveResponse ? saveResponse(url, options) : { ok: true, json: async () => ({ version: 'sha-edited' }) }; }
     return pending();
   } };
   let source = fs.readFileSync(path.join(root, 'web/app.js'), 'utf8');
   const marker = '  initSession();'; assert.equal(source.split(marker).length, 2, 'test entry point must be uniquely anchored');
   source = source.replace(marker, `  globalThis.harness = { switchProject, switchView, filterAndRenderTimeline, openFile, saveCurrentFile, renderTimeline, handleStreamEvent,
+    renderFileList, loadFiles, updateWorkspaceUI, handleComposerKeydown, submitCurrentTask, updateSendStopButton,
+    project: () => currentProject, view: () => currentView, setCurrentProject: p => { currentProject = p; },
     setProjects: p => { projects = p; }, setEmployees: e => { employees = e; }, refs: () => taskCards, activeTasks: () => activeTaskIDs };`);
   vm.createContext(context); vm.runInContext(source, context);
   context.harness.setProjects([{ id: 'A' }, { id: 'B' }]); context.harness.switchProject('A');
-  return { ...context.harness, document, writes, setConfirm: value => { accept = value; }, setFileResponse: value => { fileResponse = value; } };
+  return { ...context.harness, document, writes, taskWrites, setConfirm: value => { accept = value; }, setFileResponse: value => { fileResponse = value; },
+    setListResponse: value => { listResponse = value; }, setSaveResponse: value => { saveResponse = value; }, setTaskResponse: value => { taskResponse = value; } };
 }
 
 const task = status => ({ id: 'task', assigned_employee_id: 'bot', status, title: 'Goal', description: 'original goal', result_summary: status === 'completed' ? 'final answer' : '' });
@@ -208,4 +218,84 @@ test('settings modal contains providers, bots, and skills tabs with all controls
   assert.ok(f.document.getElementById('btn-prov-test'));
   assert.ok(f.document.getElementById('btn-prov-save'));
   assert.ok(f.document.getElementById('btn-quick-attach'));
+});
+
+test('cancelled sidebar project click does not change selected project or view', async () => {
+  const f = fixture(); await f.openFile('README.md'); f.document.getElementById('code-content').value = 'unsaved A';
+  f.setConfirm(false);
+  const button = f.document.getElementById('sidebar-project-list').children.find(item => item.dataset.projectId === 'B');
+  button.listeners.click(); assert.equal(f.project().id, 'A'); assert.equal(f.view().id, 'A');
+});
+
+test('project switches preserve independent composer drafts and clear old task caches', () => {
+  const f = fixture(); const input = f.document.getElementById('chat-input-text');
+  input.value = 'draft A'; f.filterAndRenderTimeline([task('completed')]); f.switchProject('B');
+  assert.equal(input.value, ''); f.switchView({ type: 'project', id: 'B' });
+  assert.equal(f.document.getElementById('chat-timeline').children.length, 1);
+  input.value = 'draft B'; f.switchProject('A'); assert.equal(input.value, 'draft A');
+  f.switchProject('B'); assert.equal(input.value, 'draft B');
+});
+
+test('file list consumes real API string paths and opens a keyboard-accessible file button', async () => {
+  const f = fixture(); f.renderFileList(['src/hello.js', 'README.md']);
+  const button = f.document.getElementById('file-list').children[0];
+  assert.equal(button.tagName, 'button'); assert.equal(button.type, 'button'); assert.equal(button.textContent, 'src/hello.js');
+  await button.listeners.click(); assert.equal(f.document.getElementById('editor-current-path').textContent, 'src/hello.js');
+});
+
+test('late file-list response is ignored after switching projects', async () => {
+  const f = fixture(); let finish;
+  f.setListResponse(() => new Promise(resolve => { finish = resolve; }));
+  const loading = f.loadFiles(); const finishA = finish; f.switchProject('B');
+  finishA({ ok: true, json: async () => ['private-A.txt'] }); await loading;
+  assert.equal(f.document.getElementById('file-list').textContent.includes('private-A.txt'), false);
+});
+
+test('opening another file asks before discarding unsaved edits', async () => {
+  const f = fixture(); await f.openFile('first.txt'); f.document.getElementById('code-content').value = 'unsaved first'; f.setConfirm(false);
+  await f.openFile('second.txt'); assert.equal(f.document.getElementById('editor-current-path').textContent, 'first.txt');
+  assert.equal(f.document.getElementById('code-content').value, 'unsaved first');
+});
+
+test('late save response cannot overwrite another project file version', async () => {
+  const f = fixture(); await f.openFile('README.md'); f.document.getElementById('code-content').value = 'save A';
+  let finish; f.setSaveResponse(() => new Promise(resolve => { finish = resolve; })); const saving = f.saveCurrentFile();
+  f.switchProject('B'); await f.openFile('README.md'); finish({ ok: true, json: async () => ({ version: 'late-A-version' }) }); await saving;
+  f.setSaveResponse(null); await f.saveCurrentFile(); assert.equal(f.writes[1].expected_version, 'sha-common');
+});
+
+test('failed file save retains text and reports the error', async () => {
+  const f = fixture(); await f.openFile('README.md'); f.document.getElementById('code-content').value = 'keep my edits';
+  f.setSaveResponse(async () => ({ ok: false, status: 409, json: async () => ({ error: 'version conflict' }) }));
+  await f.saveCurrentFile(); assert.equal(f.document.getElementById('code-content').value, 'keep my edits');
+  assert.match(f.document.getElementById('workspace-notice-text').textContent, /version conflict/);
+});
+
+test('no project disables file and composer actions while exposing folder onboarding', () => {
+  const f = fixture(); f.setCurrentProject(null); f.updateWorkspaceUI();
+  for (const id of ['chat-input-text', 'btn-send-stop', 'btn-context-files', 'dispatch-target-select']) assert.equal(f.document.getElementById(id).disabled, true);
+  assert.equal(f.document.getElementById('btn-welcome-project').hidden, false);
+});
+
+test('IME confirmation and Shift+Enter never submit a message', () => {
+  const f = fixture(); f.document.getElementById('chat-input-text').value = '中文输入';
+  for (const properties of [{ isComposing: true }, { keyCode: 229 }, { shiftKey: true }]) {
+    f.handleComposerKeydown({ key: 'Enter', preventDefault() { assert.fail('composition/newline was intercepted'); }, ...properties });
+  }
+  assert.equal(f.taskWrites.length, 0);
+});
+
+test('failed task submission keeps the draft and reports a recoverable error', async () => {
+  const f = fixture(); f.document.getElementById('chat-input-text').value = 'keep this draft';
+  f.setTaskResponse(async () => ({ ok: false, status: 400, json: async () => ({ error: 'configure a model first' }) }));
+  await f.submitCurrentTask(); assert.equal(f.document.getElementById('chat-input-text').value, 'keep this draft');
+  assert.match(f.document.getElementById('workspace-notice-text').textContent, /configure a model first/);
+});
+
+test('pending task submission prevents duplicates and does not clear a new project draft', async () => {
+  const f = fixture(); const input = f.document.getElementById('chat-input-text'); input.value = 'A request';
+  let finish; f.setTaskResponse(() => new Promise(resolve => { finish = resolve; }));
+  const sending = f.submitCurrentTask(); await f.submitCurrentTask(); assert.equal(f.taskWrites.length, 1);
+  f.switchProject('B'); input.value = 'B draft'; finish({ ok: true }); await sending;
+  assert.equal(input.value, 'B draft'); f.switchProject('A'); assert.equal(input.value, '');
 });

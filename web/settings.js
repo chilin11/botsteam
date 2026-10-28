@@ -46,6 +46,15 @@
     init() {
       ["providers", "bots", "skills", "appearance"].forEach(tab => {
         this.el(`tab-btn-${tab}`).addEventListener("click", () => this.selectTab(tab));
+        this.el(`tab-btn-${tab}`).addEventListener("keydown", event => {
+          const tabs = ["providers", "bots", "skills", "appearance"];
+          const offset = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
+          if (!offset && event.key !== "Home" && event.key !== "End") return;
+          event.preventDefault();
+          const next = event.key === "Home" ? tabs[0] : event.key === "End" ? tabs.at(-1) : tabs[(tabs.indexOf(tab) + offset + tabs.length) % tabs.length];
+          this.selectTab(next);
+          this.el(`tab-btn-${next}`).focus();
+        });
       });
       this.el("btn-provider-new").addEventListener("click", () => this.edit(null));
       this.el("prov-preset-select").addEventListener("change", e => this.applyPreset(e.target.value));
@@ -63,7 +72,7 @@
       this.el("btn-prov-delete").addEventListener("click", () => this.remove());
       this.el("btn-prov-add-model").addEventListener("click", () => this.addModel());
       this.el("prov-model-add-input").addEventListener("keydown", event => {
-        if (event.key === "Enter") { event.preventDefault(); this.addModel(); }
+        if (event.key === "Enter" && !event.isComposing && event.keyCode !== 229) { event.preventDefault(); this.addModel(); }
       });
       this.el("btn-settings-knowledge").addEventListener("click", this.options.openKnowledge);
       this.el("btn-settings-plugins").addEventListener("click", this.options.openPlugins);
@@ -92,6 +101,8 @@
         const button = this.el(`tab-btn-${key}`);
         button.classList.toggle("active", active);
         button.setAttribute("aria-selected", String(active));
+        button.tabIndex = active ? 0 : -1;
+        this.el(`pane-${key}`).setAttribute("role", "tabpanel");
         this.el(`pane-${key}`).style.display = active ? "block" : "none";
       });
     }

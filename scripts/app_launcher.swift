@@ -1,11 +1,12 @@
 import Cocoa
 import WebKit
 
-class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelegate {
+class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelegate, WKScriptMessageHandlerWithReply {
     var window: NSWindow!
     var webView: WKWebView!
     var backendProcess: Process?
     let targetURL = URL(string: "http://127.0.0.1:8099")!
+    var folderPanel: NSOpenPanel?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         setupWindow()
@@ -87,7 +88,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelega
         window.delegate = self
 
         let config = WKWebViewConfiguration()
+        if ProcessInfo.processInfo.environment["BOTSTEAM_DATA_HOME"] != nil {
+            config.websiteDataStore = .nonPersistent()
+        }
         config.preferences.setValue(true, forKey: "developerExtrasEnabled")
+        config.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "chooseProjectDirectory")
 
         webView = WKWebView(frame: rect, configuration: config)
         webView.uiDelegate = self
@@ -97,6 +102,43 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelega
         window.contentView?.addSubview(webView)
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    // Only the local app's main frame can request a user-driven folder sheet.
+    func userContentController(_ userContentController: WKUserContentController,
+                               didReceive message: WKScriptMessage,
+                               replyHandler: @escaping (Any?, String?) -> Void) {
+        let origin = message.frameInfo.securityOrigin
+        guard message.name == "chooseProjectDirectory", message.frameInfo.isMainFrame,
+              message.webView === webView, origin.protocol == targetURL.scheme,
+              origin.host == targetURL.host, origin.port == targetURL.port else {
+            replyHandler(nil, "Folder selection is only available in the local app")
+            return
+        }
+        guard folderPanel == nil else {
+            replyHandler(nil, "A folder selection is already open")
+            return
+        }
+        let english = (message.body as? [String: Any])?["language"] as? String == "en"
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.canCreateDirectories = true
+        panel.resolvesAliases = true
+        panel.title = english ? "Open project folder" : "打开项目文件夹"
+        panel.message = english ? "Choose a local folder, or create a new folder here. Files stay on your Mac." : "选择本地文件夹，也可以在此新建文件夹。文件始终保留在你的 Mac 上。"
+        panel.prompt = english ? "Open project" : "打开项目"
+        folderPanel = panel
+        panel.beginSheetModal(for: window) { [weak self] response in
+            self?.folderPanel = nil
+            guard response == .OK, let url = panel.url else {
+                replyHandler(["cancelled": true], nil)
+                return
+            }
+            let folder = url.resolvingSymlinksInPath().standardizedFileURL
+            replyHandler(["path": folder.path], nil)
+        }
     }
 
     func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping () -> Void) {

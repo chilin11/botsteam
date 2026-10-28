@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"botsteam/internal/core"
@@ -26,6 +27,7 @@ type Server struct {
 	mux           *http.ServeMux
 	security      *securityState
 	services      Services
+	projectMu     sync.Mutex
 }
 
 // NewServer configures HTTP routing using standard library http.NewServeMux.
@@ -115,33 +117,6 @@ func (s *Server) handleListProjects(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, projects)
 }
 
-func (s *Server) handleUpsertProject(w http.ResponseWriter, r *http.Request) {
-	var p core.Project
-	if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request body")
-		return
-	}
-	if p.ID == "" {
-		p.ID = core.NewID("proj")
-	}
-	if p.Mode == "" {
-		p.Mode = core.ModeLeader // default to teamwork
-	}
-	if p.RootPath == "" {
-		p.RootPath = "."
-	}
-	if p.LeaderEmployeeID == "" {
-		p.LeaderEmployeeID = "bot_leader"
-	}
-	if p.DefaultEmployeeID == "" {
-		p.DefaultEmployeeID = "bot_backend_senior"
-	}
-	if err := s.store.UpsertProject(r.Context(), &p); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	writeJSON(w, http.StatusOK, p)
-}
 
 func (s *Server) handleListEmployees(w http.ResponseWriter, r *http.Request) {
 	employees, err := s.store.ListEmployees(r.Context())

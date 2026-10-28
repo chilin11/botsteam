@@ -11,6 +11,7 @@
 - 第三方原生插件采用目录指纹校验、手动启用与单次授权。Shell/插件以宿主账号执行，**不是 OS 沙箱**。
 - **任务级全新上下文**：每个 Run 独立 Pi 进程、Session ID、私有配置/扩展快照。同一前端 Bot 可并行处理不同项目；相同/嵌套工作区仍串行，避免写冲突。
 - **固定前缀**：系统只放固定工作合同和角色规则；项目、路径、目标、交接与项目指令快照放初始任务消息。运行中不重载系统/工具、不自动改写 `AGENTS.md` 等文件，记忆和 Skills 只通过工具进入后续上下文。
+- **本地文件夹即项目**：侧栏 `+` 打开 macOS 文件夹选择器，可选择已有目录或在选择器中新建文件夹；以文件夹名建项目，同目录/别名重复打开复用原项目。文件留在原地，不上传、不复制。浏览器使用明确的本机绝对路径输入；空路径、相对路径和不存在的目录会被拒绝。已有项目及历史保留，切换时保护未保存文件，并分别保留各项目的输入草稿。
 
 ## 本机认证与数据
 
@@ -58,7 +59,7 @@ open BotsTeam.app
 # 明确测试项目内自带 Pi，而非 Homebrew Pi
 BOTSTEAM_PI_PATH="$PWD/resources/pi-engine/pi" /opt/homebrew/bin/go test -count=1 -race ./...
 /opt/homebrew/bin/go vet ./...
-node --test scripts/web-regression.test.cjs
+node --test scripts/web-regression.test.cjs scripts/settings-regression.test.cjs scripts/projects-regression.test.cjs
 swiftc -typecheck -framework Cocoa -framework WebKit scripts/app_launcher.swift
 ```
 
