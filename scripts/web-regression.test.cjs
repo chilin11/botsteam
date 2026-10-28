@@ -18,9 +18,9 @@ class Element {
   get firstElementChild() { return this.children[0]; }
   get lastChild() { return this.children.at(-1); }
   get options() { return this.children; }
-  appendChild(child) { this.children.push(child); return child; }
-  append(...children) { this.children.push(...children); }
-  replaceChildren(...children) { this.children = children; this._text = ''; }
+  appendChild(child) { if(child.parentElement)child.parentElement.children=child.parentElement.children.filter(node=>node!==child);this.children.push(child);child.parentElement=this;return child; }
+  append(...children) { for(const child of children)this.appendChild(child); }
+  replaceChildren(...children) { for(const child of this.children)child.parentElement=null;this.children=[];this._text='';this.append(...children); }
   addEventListener(name, callback) { this.listeners[name] = callback; }
   setAttribute(name, value) { this.attributes[name] = value; }
   getAttribute(name) { return this.attributes[name]; }
@@ -29,7 +29,7 @@ class Element {
 }
 
 function fixture(initialStorage = {}) {
-  const elements = new Map(); const writes = []; const taskWrites = []; let accept = true; let fileResponse, listResponse, saveResponse, taskResponse;
+  const elements = new Map(); const writes = []; const taskWrites = []; const cancelWrites = []; let accept = true; let fileResponse, listResponse, saveResponse, taskResponse;
   const storage = new Map([['botsteam_lang','en'], ...Object.entries(initialStorage)]);
   const document = { getElementById(id) { if (!elements.has(id)) elements.set(id, new Element()); return elements.get(id); }, createElement: tag => new Element(tag), querySelectorAll: () => [], querySelector: () => null };
   document.getElementById('chat-timeline').appendChild(new Element());
@@ -39,7 +39,7 @@ function fixture(initialStorage = {}) {
     if (url.startsWith('/api/files?')) return listResponse ? listResponse(url) : pending();
     if (url === '/api/tasks' && options.method === 'POST') { taskWrites.push(JSON.parse(options.body)); return taskResponse ? taskResponse(url, options) : { ok: true, json: async () => ({ id: 'submitted' }) }; }
     if (url === '/api/team/stop') { taskWrites.push({url, ...JSON.parse(options.body)}); return {ok:true,json:async()=>({ok:true,stopped_count:1})}; }
-    if (/^\/api\/tasks\/[^/]+\/cancel$/.test(url)) { taskWrites.push({url}); return {ok:true,json:async()=>({ok:true})}; }
+    if (/^\/api\/tasks\/[^/]+\/cancel$/.test(url)) { taskWrites.push({url});cancelWrites.push({url,body:JSON.parse(options.body)});return {ok:true,json:async()=>({ok:true})}; }
     if (url === '/api/file') { writes.push(JSON.parse(options.body)); return saveResponse ? saveResponse(url, options) : { ok: true, json: async () => ({ version: 'sha-edited' }) }; }
     return pending();
   } };
@@ -51,9 +51,9 @@ function fixture(initialStorage = {}) {
     setLanguageForTest: value => { currentLang = value; }, setProviders: value => { configuredProviders = value; },
     project: () => currentProject, view: () => currentView, setCurrentProject: p => { currentProject = p; },
     setProjects: p => { projects = p; }, setEmployees: e => { employees = e; }, refs: () => taskCards, activeTasks: () => activeTaskIDs };`);
-  context.window={};vm.createContext(context);for(const file of ['messages.js','activity.js'])vm.runInContext(fs.readFileSync(path.join(root,'web',file),'utf8'),context);vm.runInContext(source, context);
+  context.window={};vm.createContext(context);for(const file of ['messages.js','activity.js','pipeline.js','team-rail.js'])vm.runInContext(fs.readFileSync(path.join(root,'web',file),'utf8'),context);vm.runInContext(source, context);
   context.harness.setProjects([{ id: 'A' }, { id: 'B' }]); context.harness.switchProject('A');
-  return { ...context.harness, document, writes, taskWrites, storage, setConfirm: value => { accept = value; }, setFileResponse: value => { fileResponse = value; },
+  return { ...context.harness, document, writes, taskWrites, cancelWrites, storage, setConfirm: value => { accept = value; }, setFileResponse: value => { fileResponse = value; },
     setListResponse: value => { listResponse = value; }, setSaveResponse: value => { saveResponse = value; }, setTaskResponse: value => { taskResponse = value; } };
 }
 
@@ -80,7 +80,7 @@ test('terminal list refresh preserves existing card and full streamed output', (
   f.handleStreamEvent({ id: 1, task_id: 'task', type: 'text_delta', payload: 'full streamed output' });
   f.handleStreamEvent({ id: 2, task_id: 'task', type: 'task_completed', payload: JSON.stringify({ summary: 'final answer' }) });
   f.renderTimeline([task('completed')]); assert.equal(f.refs().task.card, original);
-  f.refs().task.details.open=true;f.refs().task.details.listeners.toggle();
+  f.refs().task.detailsHeader.listeners.click();
   assert.match(f.refs().task.detailsBody.textContent, /full streamed output/); assert.equal(f.refs().task.sumTextNode.textContent, 'final answer');
   assert.equal(f.refs().task.card.classList.contains('is-running'), false);
 });
@@ -88,7 +88,7 @@ test('terminal list refresh preserves existing card and full streamed output', (
 test('SSE before task list is retained and duplicate event IDs do not repeat output', () => {
   const f = fixture(); const event = { id: 1, task_id: 'task', type: 'text_delta', payload: 'early stream' };
   f.handleStreamEvent(event); f.handleStreamEvent(event); f.renderTimeline([task('completed')]);
-  f.refs().task.details.open=true;f.refs().task.details.listeners.toggle();
+  f.refs().task.detailsHeader.listeners.click();
   assert.equal(f.refs().task.detailsBody.textContent.split('early stream').length, 2);
 });
 
@@ -379,13 +379,21 @@ test('late context stats cannot revive a cancelled ring', () => {
   assert.match(f.refs().task.sumTextNode.textContent, /Stopped · incomplete \/ unverified/);
 });
 
-test('persisted team plan displays exact members, dependencies and acceptance once', () => {
+test('persisted team plan renders once as a live pipeline; the reviewer visibly waits, then updates in place', () => {
   const f = fixture(); f.setEmployees([{id:'bot_frontend',name:'Frontend Fixture'},{id:'bot_reviewer',name:'Reviewer Fixture'}]);
-  const plan = {summary:'Build and review', tasks:[{key:'page',assigned_employee_id:'bot_frontend',title:'Real page',acceptance:'Read actual file'},{key:'review',assigned_employee_id:'bot_reviewer',title:'Review page',acceptance:'Report findings',depends_on:['page']}]};
+  const plan = {summary:'Build and review', tasks:[{key:'page',task_id:'child-page',assigned_employee_id:'bot_frontend',title:'Real page',acceptance:'Read actual file'},{key:'review_gate',task_id:'child-review',assigned_employee_id:'bot_reviewer',title:'Review',acceptance:'Report findings',depends_on:['page'],kind:'review'}]};
   const event = {id:9,task_id:'task',type:'team_plan',payload:JSON.stringify(plan),created_at:'2026-01-01T00:00:01Z'};
-  f.handleStreamEvent(event); f.handleStreamEvent(event); f.renderTimeline([task('completed')]);
-  const cards = f.document.getElementById('chat-timeline').children.filter(node => node.className==='team-plan');
-  assert.equal(cards.length,1); assert.match(cards[0].textContent,/Frontend Fixture/); assert.match(cards[0].textContent,/After: Real page/); assert.match(cards[0].textContent,/Acceptance: Read actual file/);
+  const child = (id, status, extra={}) => ({...task(status), id, parent_id:'task', channel:'project', ...extra});
+  f.handleStreamEvent(event); f.handleStreamEvent(event);
+  f.renderTimeline([task('running'), child('child-page','running'), child('child-review','pending',{assigned_employee_id:'bot_reviewer'})]);
+  const cards = descendants(f.document.getElementById('chat-timeline')).filter(node => node.className==='team-plan');
+  assert.equal(cards.length,1); const board = cards[0];
+  assert.match(board.textContent,/Team pipeline/); assert.match(board.textContent,/Frontend Fixture/); assert.match(board.textContent,/Waiting for Frontend Fixture/); assert.match(board.textContent,/0\/2 settled/);
+  const buttons = descendants(board).filter(node => node.className==='pipeline-node');
+  assert.equal(buttons.length,2); assert.equal(buttons[0].dataset.state,'running'); assert.equal(buttons[1].dataset.state,'waiting'); assert.match(buttons[0].title,/Acceptance: Read actual file/);
+  f.renderTimeline([task('running'), child('child-page','completed'), child('child-review','completed',{assigned_employee_id:'bot_reviewer',result_summary:'APPROVE\nNo defects.'})]);
+  const again = descendants(f.document.getElementById('chat-timeline')).filter(node => node.className==='team-plan');
+  assert.equal(again[0], board); assert.equal(buttons[0].dataset.state,'done'); assert.equal(buttons[1].dataset.state,'approved'); assert.match(board.textContent,/All settled/);
 });
 
 test('each Bot remembers its workspace without rebinding the project group', () => {
@@ -419,4 +427,41 @@ test('late send success cannot clear another Bot draft in the same workspace', a
 test('direct stop ignores team and other Bots tasks in the same workspace', async () => {
   const f=fixture();f.switchView({type:'bot',id:'frontend'});const all=[{...task('running'),id:'team',assigned_employee_id:'frontend',channel:'project'},{...task('running'),id:'mine',assigned_employee_id:'frontend',channel:'direct'},{...task('running'),id:'other',assigned_employee_id:'backend',channel:'direct'}];
   f.filterAndRenderTimeline(all);assert.deepEqual([...f.activeTasks()],['mine']);await f.stopCurrentTasks();assert.deepEqual(f.taskWrites,[{url:'/api/tasks/mine/cancel'}]);
+});
+
+test('one disclosure and adjacent Stop preserve the observed task/run; recovery stays inside details', async () => {
+  const f=fixture(),child={...task('running'),parent_id:'parent',channel:'project',run_id:'observed-run'};f.renderTimeline([child]);const ref=f.refs().task;
+  assert.equal(ref.details.hidden,true);assert.equal(ref.detailsHeader.getAttribute('aria-expanded'),'false');assert.equal(ref.detailsHeader.getAttribute('aria-controls'),ref.details.id);
+  assert.deepEqual(ref.actions.children,[ref.detailsHeader,ref.interruptBtn]);assert.equal(ref.interruptBtn.textContent,'Stop');assert.equal(ref.interruptBtn.hidden,false);
+  assert.equal(ref.ctxBox.parentElement,ref.details);assert.equal(ref.continueBtn.parentElement,ref.recoveryActions);assert.equal(ref.recoveryActions.parentElement,ref.details);assert.equal(ref.toolsBtn,undefined);
+  ref.detailsHeader.listeners.click();assert.equal(ref.details.hidden,false);assert.equal(ref.detailsHeader.getAttribute('aria-expanded'),'true');assert.equal(ref.detailsHeader.textContent,'Collapse details');
+  f.renderTimeline([child]);assert.equal(f.refs().task,ref);assert.equal(ref.details.hidden,false);
+  ref.detailsHeader.listeners.click();await ref.interruptBtn.listeners.click();assert.equal(ref.details.hidden,true);assert.equal(f.cancelWrites[0].url,'/api/tasks/task/cancel');assert.equal(f.cancelWrites[0].body.expected_run_id,'observed-run');
+  f.renderTimeline([{...child,status:'cancelled',control:{user_interrupted:true}}]);assert.equal(ref.interruptBtn.hidden,true);assert.equal(ref.recoveryActions.hidden,false);assert.equal(ref.continueBtn.hidden,false);
+});
+
+test('long child delivery has a short excerpt and one shared details panel; full reply is never lost', () => {
+  const f=fixture(),child={...task('completed'),parent_id:'parent',result_summary:'Short delivery'};f.renderTimeline([child]);const ref=f.refs().task;
+  // Only the moved message/panel nodes need insertion in this flat legacy DOM fixture.
+  for(const parent of [ref.sumContent,ref.details])parent.insertBefore=function(child,before){if(child.parentElement)child.parentElement.children=child.parentElement.children.filter(node=>node!==child);const index=this.children.indexOf(before);this.children.splice(index<0?this.children.length:index,0,child);child.parentElement=this;};
+  const full='Actual member delivery. '.repeat(40)+'[result.txt](./result.txt)';f.renderTimeline([{...child,result_summary:full}]);
+  assert.ok(ref.memberPreview.textContent.length<=241);assert.equal(ref.memberPreview.hidden,false);assert.equal(ref.sumTextNode.parentElement,ref.fullReply);assert.equal(ref.sumTextNode.textContent,full);assert.equal(ref.fullReply.parentElement,ref.details);
+  assert.equal(descendants(ref.card).filter(node=>node.tagName==='details').length,0);ref.detailsHeader.listeners.click();f.renderTimeline([{...child,result_summary:full}]);assert.equal(ref.details.hidden,false);assert.equal(ref.sumTextNode.textContent,full);
+  f.renderTimeline([child]);assert.equal(ref.memberPreview.hidden,true);assert.equal(ref.sumTextNode.parentElement,ref.sumContent);assert.equal(ref.sumTextNode.textContent,'Short delivery');
+});
+
+test('member rail shows the turn beside chat; Stop interrupts only that member; Bot view hides it', async () => {
+  const f = fixture(); f.setEmployees([{id:'bot_frontend',name:'Frontend Fixture'},{id:'bot_backend',name:'Backend Fixture'}]);
+  const child = (id, emp, extra={}) => ({...task('running'), id, parent_id:'task', channel:'project', assigned_employee_id:emp, run_id:`run-${id}`, ...extra});
+  f.renderTimeline([task('running'), child('fe','bot_frontend'), child('be','bot_backend')]);
+  const rail = f.document.getElementById('team-rail');
+  assert.equal(rail.hidden, false); assert.match(rail.textContent, /Frontend Fixture/); assert.match(rail.textContent, /Backend Fixture/); assert.match(rail.textContent, /2 running/);
+  const stops = descendants(rail).filter(node => node.className === 'rail-stop');
+  assert.equal(stops.length, 2); assert.equal(stops[0].hidden, false);
+  await stops[0].listeners.click({ stopPropagation() {} });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(f.cancelWrites.length, 1); assert.equal(f.cancelWrites[0].url, '/api/tasks/fe/cancel'); assert.equal(f.cancelWrites[0].body.expected_run_id, 'run-fe');
+  assert.equal(f.taskWrites.some(write => write.url === '/api/team/stop'), false);
+  f.switchView({type:'bot', id:'bot_frontend'}); f.filterAndRenderTimeline([task('running'), child('fe','bot_frontend')]);
+  assert.equal(rail.hidden, true);
 });

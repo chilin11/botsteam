@@ -106,6 +106,9 @@ type HandoffContract struct {
 const ChannelProject = "project"
 const ChannelDirect = "direct"
 
+// TaskKindReview marks a review gate appended by the engine after implementation work.
+const TaskKindReview = "review"
+
 // Task represents a durable unit of engineering work.
 type Task struct {
 	ID                 string           `json:"id"`
@@ -115,7 +118,8 @@ type Task struct {
 	Description        string           `json:"description"`
 	AssignedEmployeeID string           `json:"assigned_employee_id"`
 	Mode               ExecutionMode    `json:"mode"`
-	Channel            string           `json:"channel"` // project chat or a direct Bot conversation
+	Channel            string           `json:"channel"`        // project chat or a direct Bot conversation
+	Kind               string           `json:"kind,omitempty"` // "" for normal work; TaskKindReview for an engine-appended review gate
 	Status             TaskStatus       `json:"status"`
 	ResultSummary      string           `json:"result_summary,omitempty"`
 	ResultCommitSHA    string           `json:"result_commit_sha,omitempty"`

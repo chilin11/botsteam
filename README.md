@@ -42,7 +42,11 @@
 - 先检查必要项目事实，再选最小有效分拆；小任务可直接处理，用户明确要求成员时才指定调用。按成员职责、级别和自定义要求匹配，不按模型价格臆测能力，也不暗改成员模型。
 - 整批计划包含 1–8 个任务：真实成员 ID、明确范围、交付物、验收标准及依赖键。Go 校验无环与权限后，将任务及计划事件原子落库；相同 `plan_id` 与内容重试不重复派发，每个 Leader 任务最多 32 个批量/已有子任务。
 - 下游只在前置成功后运行，收到实际持久化结果和版本化交接；失败/取消阻止下游。Leader 恢复时直接接收最多 8 份终态交付，每份序列化 ≤2048 字节、总计 ≤12KiB；只对省略/截断细节按需调用 `task_result`，不重复轮询完整结果。成员不能递归派工。
-- 同一或嵌套目录仍独占串行，独立目录可并行。不为“团队感”重复拆任务，也不承诺不安全的共享目录并发写入。
+- **成员并行**：同一 Leader 回合的独立子任务在同一工作区内同时运行（受全局执行位上限，默认 4）；其他对话（单聊、另一轮群聊）与之重叠时仍排队。并行时写入按文件归属：某成员第一次写入的文件在其运行期间归它所有，队友写同一文件会被拒绝并要求上报 Leader；写入只按文件串行，Shell 不再全项目串行。Shell 造成的文件改动无法按路径约束，Leader 被要求分配互不重叠的文件范围，并只让一个任务安装依赖/迁移/起服务。
+- 成员目录给 Leader 提供 `focus`（角色指令第一段，≤240 字节），用户新增的 Bot 按职责、级别（专家/高级/中级/初级）和专长参与委派，与预设成员同等对待。
+- **审查由 Leader 决定**：团队存在职责为 `reviewer` 的成员时，Leader 对较复杂或有风险的改动在 `delegate_tasks` 设 `review: true`，引擎在计划末尾追加一个依赖全部实现任务的只读审查（小改动、文档、调研不审查；计划已含审查成员时不追加）。审查首行给出 `APPROVE` / `CHANGES_REQUESTED`，Leader 最多再派一轮针对性修复；上游没有任何成功的 write/edit 或 Shell 操作时，审查直接跳过、不启动模型。
+- 交接里的 `changed_files` 来自引擎实际观察到的成功 write/edit 调用，不是模型自报；Shell 造成的文件变化不追踪，会在证据中注明。下游依赖交付每份摘要只出现一次（≤4000 字节），不再重复携带交接副本。
+- **成员栏（类 Codex）**：群聊右侧固定一栏列出本轮子 Bot，按计划阶段分组并标注“N 个并行”，实时显示执行中（含当前工具）/等待某成员/等待执行位/等待授权/完成/审查结论；悬停可单独停止该成员，点击定位其消息。成员栏与右侧工作台（浏览器预览、文件、工具活动）是独立的列，工作台展开或窗口较窄时自动收为头像条，也可手动收起。聊天内的计划卡默认收起，可展开完整流水线。状态只取持久化任务状态，不按时长猜测。
 - 计划卡是可观察的工作安排，不是模型内部推理。模型决定如何拆分，Go 保证校验、队列和取消；离线夹具通过不代表真实模型的复杂规划质量已验证。
 
 ### 打断、继续与停止范围
@@ -103,7 +107,7 @@ open BotsTeam.app
 # 明确测试项目内自带 Pi，而非 Homebrew Pi
 BOTSTEAM_PI_PATH="$PWD/resources/pi-engine/pi" /opt/homebrew/bin/go test -count=1 -race ./...
 /opt/homebrew/bin/go vet ./...
-node --test scripts/web-regression.test.cjs scripts/settings-regression.test.cjs scripts/projects-regression.test.cjs scripts/workbench-regression.test.cjs scripts/messages-regression.test.cjs
+node --test scripts/web-regression.test.cjs scripts/settings-regression.test.cjs scripts/projects-regression.test.cjs scripts/workbench-regression.test.cjs scripts/messages-regression.test.cjs scripts/pipeline-regression.test.cjs scripts/rail-regression.test.cjs
 swiftc -typecheck -framework Cocoa -framework WebKit scripts/app_launcher.swift
 ```
 

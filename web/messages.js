@@ -13,7 +13,7 @@
       state.lastID = event.id || state.lastID;
       const data=parse(event.payload);
       if (event.type === "team_plan") {
-        if (Array.isArray(data.tasks) && data.tasks.length <= 8 && data.tasks.every(work => work && typeof work.title === "string" && (!work.depends_on || Array.isArray(work.depends_on)))) state.plans.set(event.id, {id:`plan:${event.id}`,kind:"plan",plan:data,time:event.created_at,eventID:event.id});
+        if (Array.isArray(data.tasks) && data.tasks.length <= 9 && data.tasks.every(work => work && typeof work.title === "string" && (!work.depends_on || Array.isArray(work.depends_on)))) state.plans.set(event.id, {id:`plan:${event.id}`,kind:"plan",plan:data,time:event.created_at,eventID:event.id});
       }
       if (!["run_starting","run_ready","text_delta","task_phase","tool_execution_start","tool_execution_end","task_completed","task_failed","task_cancelled","task_interrupted"].includes(event.type)&&!event.type.startsWith("permission_")) return true;
       const key = event.run_id || "legacy";
@@ -26,6 +26,10 @@
       if(event.type==="task_phase")run.phase=data.phase;
       if(event.type==="tool_execution_start") {run.tools.set(data.toolCallId||event.id,data.toolName||"");run.phase="tool";}
       if(event.type==="tool_execution_end") {run.tools.delete(data.toolCallId||event.id);if(run.phase!=="waiting_children")run.phase=run.tools.size?"tool":"responding";}
+      if(["tool_execution_start","tool_execution_end"].includes(event.type)) {
+        const at=Date.parse(event.created_at);
+        if(Number.isFinite(at)&&(!run.lastActivity||at>=run.lastActivity.at))run.lastActivity={at,tool:data.toolName||"",ended:event.type==="tool_execution_end",error:!!data.isError};
+      }
       if(["permission_requested","permission_pending"].includes(event.type))run.approvals.add(data.id||event.id);
       else if(event.type.startsWith("permission_"))run.approvals.delete(data.id||event.id);
       if(event.type==="task_phase"&&data.phase==="waiting_children")run.tools.clear();
@@ -36,7 +40,7 @@
       if(!latest||run?.terminal||terminal(task.status))return null;
       if(task.control?.dispatch_paused)return {kind:"dispatch_paused"};
       if(run?.approvals?.size||task.phase==="waiting_approval")return {kind:"waiting_approval"};
-      if(["waiting_children","waiting_dependency","workspace_queue","queued"].includes(run?.phase||task.phase))return {kind:run?.phase||task.phase};
+      if(["waiting_children","waiting_dependency","workspace_queue","run_slot_queue","queued"].includes(run?.phase||task.phase))return {kind:run?.phase||task.phase};
       if(run?.tools?.size)return {kind:"tool",tool:[...run.tools.values()].at(-1)};
       if(run?.phase==="typing"&&now-(run.textAt||0)>=0&&now-run.textAt<1600)return {kind:"typing"};
       if(task.status==="pending")return {kind:"queued"};
@@ -50,7 +54,7 @@
         if (!task.parent_id) entries.push({id:`user:${task.id}`,kind:"user",task,time:task.created_at,eventID:0});
         for (const plan of state.plans.values()) entries.push({...plan,task});
         let runs=[...state.runs.values()];
-        if (!runs.length) runs=[{id:`reply:${task.id}:legacy`,kind:"reply",text:"",time:task.created_at,eventID:0}];
+        if (!runs.length) runs=[{id:`reply:${task.id}:legacy`,kind:"reply",text:"",time:task.created_at,eventID:task.parent_id?Number.MAX_SAFE_INTEGER:0}];
         const last=runs.at(-1);
         for (const run of runs) {
           const latest=run===last;
@@ -82,12 +86,30 @@
   class ConversationUI {
     constructor(){this.scope="";this.turns=new Map();this.calls=new Map();}
     update(ref,entry,english=false){
-      if(!ref.presence){ref.presence=node("div","chat-response-state");ref.presence.setAttribute("role","status");const dots=node("span","response-dots");dots.setAttribute("aria-hidden","true");for(let i=0;i<3;i++)dots.appendChild(node("i",""));ref.presenceLabel=node("span","");ref.presence.append(dots,ref.presenceLabel);ref.sumContent.appendChild(ref.presence);}
+      if(!ref.presence){
+        ref.presence=node("div","chat-response-state");ref.presence.setAttribute("role","status");
+        const dots=node("span","response-dots");dots.setAttribute("aria-hidden","true");for(let i=0;i<3;i++)dots.appendChild(node("i",""));
+        ref.presenceLabel=node("span","response-label");ref.presenceTime=node("time","response-last-time");ref.presence.append(dots,ref.presenceLabel,ref.presenceTime);ref.authorInfo.appendChild(ref.presence);
+      }
       const state=entry.activity;ref.presence.hidden=!state;ref.typingCursor.style.display=state?.kind==="typing"&&entry.text?"inline-block":"none";
-      if(entry.task.parent_id&&entry.text?.length>320&&!ref.delivery){const delivery=node("details","member-delivery"),summary=node("summary","");delivery.append(summary);ref.sumContent.insertBefore(delivery,ref.sumTextNode);delivery.appendChild(ref.sumTextNode);delivery.open=["pending","running"].includes(entry.status);ref.delivery=delivery;ref.deliveryLabel=summary;}
-      if(ref.deliveryLabel)ref.deliveryLabel.textContent=english?"Member delivery · show full reply":"成员交付 · 展开完整回复";
+      // Long member deliveries share the same disclosure as execution details.
+      const abbreviated=!!entry.task.parent_id&&entry.text?.length>320;
+      if(abbreviated&&!ref.memberPreview){
+        ref.memberPreview=node("p","member-reply-preview");ref.sumContent.insertBefore(ref.memberPreview,ref.typingCursor);
+        ref.fullReply=node("div","member-full-reply");ref.fullReplyLabel=node("h4","");ref.fullReply.appendChild(ref.fullReplyLabel);ref.details.insertBefore(ref.fullReply,ref.detailsBody);
+      }
+      if(ref.memberPreview){
+        ref.memberPreview.hidden=ref.fullReply.hidden=!abbreviated;
+        if(abbreviated){ref.memberPreview.textContent=entry.text.replace(/\s+/g," ").trim().slice(0,240)+"…";ref.fullReplyLabel.textContent=english?"Full member reply":"成员完整回复";if(ref.sumTextNode.parentElement!==ref.fullReply)ref.fullReply.appendChild(ref.sumTextNode);}
+        else if(ref.sumTextNode.parentElement!==ref.sumContent)ref.sumContent.insertBefore(ref.sumTextNode,ref.memberPreview);
+      }
+      const last=entry.lastActivity,view=last&&window.BotsTeamActivity?.describe({name:last.tool,args:{},ended:last.ended,error:last.error},english,entry.status);
+      const observed=last&&view?`${english?"Last observed":"最近活动"}：${view.title} · ${view.outcome} · ${new Date(last.at).toLocaleTimeString(english?"en-GB":"zh-CN",{hour12:false})}`:"";
+      ref.lastActivityLabel.textContent=observed;
+      ref.presenceTime.hidden=!observed||!["responding","tool"].includes(state?.kind);
+      if(observed){ref.presenceTime.textContent=`· ${new Date(last.at).toLocaleTimeString(english?"en-GB":"zh-CN",{hour12:false})}`;ref.presenceTime.dateTime=new Date(last.at).toISOString();ref.presenceTime.title=observed;}
       if(!state)return;
-      const labels={typing:["正在回复","Replying"],responding:["正在响应","Waiting for response"],starting:["正在启动","Starting"],queued:["已收到 · 等待执行","Received · queued"],waiting_children:["等待本轮成员交付","Waiting for this turn’s members"],waiting_dependency:["等待前置交付","Waiting for dependency"],workspace_queue:["等待工作区","Waiting for workspace"],waiting_approval:["等待你的授权","Waiting for your approval"],dispatch_paused:["自动派工已暂停","Auto-dispatch paused"]};
+      const labels={typing:["正在回复","Replying"],responding:["等待响应","Waiting for response"],starting:["正在启动","Starting"],queued:["已收到 · 等待执行","Received · queued"],waiting_children:["等待本轮成员交付","Waiting for this turn’s members"],waiting_dependency:["等待前置交付","Waiting for dependency"],workspace_queue:["等待工作区","Waiting for workspace"],run_slot_queue:["等待空闲执行位","Waiting for a run slot"],waiting_approval:["等待你的授权","Waiting for your approval"],dispatch_paused:["自动派工已暂停","Auto-dispatch paused"]};
       const label=state.kind==="tool"?(window.BotsTeamActivity?.describe({name:state.tool,args:{}},english).title||(english?"Using tool":"正在使用工具")):(labels[state.kind]||labels.responding)[english?1:0];
       if(ref.presenceLabel.textContent!==label)ref.presenceLabel.textContent=label;ref.presence.dataset.state=state.kind;
     }
@@ -101,7 +123,7 @@
           if(!children.has(entry.task.id)){items.push(rendered.get(entry.id));continue;}
           if(added)continue;added=true;
           let call=this.calls.get(group.id);
-          if(!call){const el=node("details","team-call-group"),summary=node("summary","team-call-heading"),title=node("span","team-call-title"),status=node("span","team-call-progress"),body=node("div","team-call-body");summary.append(title,status);el.append(summary,body);el.open=group.children.some(task=>!terminal(task.status));call={el,title,status,body};this.calls.set(group.id,call);}
+          if(!call){const el=node("details","team-call-group"),summary=node("summary","team-call-heading"),title=node("span","team-call-title"),status=node("span","team-call-progress"),body=node("div","team-call-body");summary.append(title,status);el.append(summary,body);el.open=false;call={el,title,status,body};this.calls.set(group.id,call);}
           const members=new Set(group.children.map(task=>task.assigned_employee_id)),settled=group.children.filter(task=>terminal(task.status)).length,failed=group.children.filter(task=>["failed","cancelled","interrupted"].includes(task.status)).length;
           call.title.textContent=english?`Team activity · ${members.size} Bots`:`本轮成员活动 · ${members.size} 位 Bot`;
           call.status.textContent=english?`${settled}/${group.children.length} settled${failed?` · ${failed} incomplete`:""}`:`${settled}/${group.children.length} 已结算${failed?` · ${failed} 未完成`:""}`;

@@ -23,6 +23,9 @@ type DelegationPlan struct {
 	ID      string        `json:"plan_id"`
 	Summary string        `json:"summary"`
 	Tasks   []PlannedWork `json:"tasks"`
+	// Review asks the engine to append one read-only review gate after the plan. The
+	// Leader decides per plan; small or trivial edits should not request it.
+	Review bool `json:"review,omitempty"`
 }
 type PlanNode struct {
 	Key        string   `json:"key"`
@@ -31,6 +34,7 @@ type PlanNode struct {
 	Title      string   `json:"title"`
 	Acceptance string   `json:"acceptance"`
 	DependsOn  []string `json:"depends_on,omitempty"`
+	Kind       string   `json:"kind,omitempty"`
 }
 type PlanReceipt struct {
 	ID      string     `json:"plan_id"`
@@ -159,7 +163,8 @@ func (e *Engine) DelegatePlan(ctx context.Context, parentID string, plan Delegat
 	}
 	receipt := &PlanReceipt{ID: plan.ID, Summary: plan.Summary, Hash: hash, Tasks: []PlanNode{}}
 	ids := map[string]string{}
-	tasks := make([]*core.Task, 0, len(ordered))
+	tasks := make([]*core.Task, 0, len(ordered)+1)
+	hasReviewer := false
 	for _, work := range ordered {
 		emp, err := e.store.GetEmployee(ctx, work.EmployeeID)
 		if err != nil {
@@ -171,6 +176,7 @@ func (e *Engine) DelegatePlan(ctx context.Context, parentID string, plan Delegat
 		if emp.Role == "leader" || emp.ID == leader.ID {
 			return nil, errors.New("plan targets must be worker members; recursive delegation is disabled")
 		}
+		hasReviewer = hasReviewer || emp.Role == "reviewer"
 		id := core.NewID("task")
 		ids[work.Key] = id
 		dependencies := []string{}
@@ -178,7 +184,18 @@ func (e *Engine) DelegatePlan(ctx context.Context, parentID string, plan Delegat
 			dependencies = append(dependencies, ids[dep])
 		}
 		tasks = append(tasks, &core.Task{ID: id, ProjectID: parent.ProjectID, ParentID: parentID, AssignedEmployeeID: emp.ID, Title: work.Title, Description: work.Description + "\n\nAcceptance criteria:\n" + work.Acceptance, DependencyTaskIDs: dependencies, Mode: core.ModeDirect, Status: core.TaskPending})
-		receipt.Tasks = append(receipt.Tasks, PlanNode{work.Key, id, emp.ID, work.Title, work.Acceptance, work.DependsOn})
+		receipt.Tasks = append(receipt.Tasks, PlanNode{Key: work.Key, TaskID: id, EmployeeID: emp.ID, Title: work.Title, Acceptance: work.Acceptance, DependsOn: work.DependsOn})
+	}
+	if plan.Review && !hasReviewer && len(children)+len(tasks) < 32 {
+		rows, err := e.store.ListEmployees(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if reviewer := reviewGateMember(rows); reviewer != nil && reviewer.ID != leader.ID {
+			task, node := reviewGateTask(parent, reviewer.ID, plan, tasks, receipt.Tasks)
+			tasks = append(tasks, task)
+			receipt.Tasks = append(receipt.Tasks, node)
+		}
 	}
 	payload, _ := json.Marshal(receipt)
 	if err = e.store.CreateTaskPlan(ctx, tasks, string(payload)); err != nil {
@@ -196,4 +213,51 @@ func (e *Engine) DelegatePlan(ctx context.Context, parentID string, plan Delegat
 		go e.run(child)
 	}
 	return receipt, nil
+}
+
+const reviewGateKey = "review_gate"
+const reviewSkippedPrefix = "[Review skipped]"
+
+const reviewGateBrief = `Automatic review gate. Review only the work delivered by the dependency tasks of this plan.
+Start from dependency_deliveries[].changed_files (engine-observed write/edit paths) and each delivery's stated scope; use git diff when the workspace is a git repository. Inspect direct callers/tests only as needed; do not re-explore the whole project.
+Do not modify project files: this is a read-and-report review. Run only fast relevant checks (build, tests, lint) when available.
+Report format: first line exactly APPROVE or CHANGES_REQUESTED. Then each concrete defect as path:line, severity, and the minimal fix. Then the checks actually run. Skip style nits that cause no defect and do not restate the deliveries.`
+
+// reviewGateTask appends a reviewer node that waits for every implementation task.
+// Dependencies are direct so the reviewer receives each delivery's changed files.
+func reviewGateTask(parent *core.Task, reviewerID string, plan DelegationPlan, tasks []*core.Task, nodes []PlanNode) (*core.Task, PlanNode) {
+	key := reviewGateKey
+	for used := true; used; {
+		used = false
+		for _, node := range nodes {
+			if node.Key == key {
+				key += "_"
+				used = true
+			}
+		}
+	}
+	deps, keys := make([]string, 0, len(tasks)), make([]string, 0, len(nodes))
+	for i, task := range tasks {
+		deps = append(deps, task.ID)
+		keys = append(keys, nodes[i].Key)
+	}
+	acceptance := "First line is APPROVE or CHANGES_REQUESTED; every finding cites path:line with a concrete fix."
+	title := "Review · " + store.BoundText(plan.Summary, 200)
+	id := core.NewID("task")
+	task := &core.Task{ID: id, ProjectID: parent.ProjectID, ParentID: parent.ID, AssignedEmployeeID: reviewerID, Title: title, Description: reviewGateBrief + "\n\nPlan summary: " + store.BoundText(plan.Summary, 2048) + "\n\nAcceptance criteria:\n" + acceptance, DependencyTaskIDs: deps, Mode: core.ModeDirect, Status: core.TaskPending, Kind: core.TaskKindReview}
+	return task, PlanNode{key, id, reviewerID, title, acceptance, keys, core.TaskKindReview}
+}
+
+// reviewHasWork reports whether any completed dependency produced observable changes.
+// Shell activity counts conservatively because its file effects are not tracked.
+func reviewHasWork(deps []*core.Task) bool {
+	for _, dep := range deps {
+		if dep.Handoff == nil || !strings.HasPrefix(dep.Handoff.TestEvidence, "Engine observed") {
+			return true // no engine observation available: review rather than guess
+		}
+		if len(dep.Handoff.ChangedFiles) > 0 || strings.Contains(dep.Handoff.TestEvidence, shellObservedNote) {
+			return true
+		}
+	}
+	return false
 }

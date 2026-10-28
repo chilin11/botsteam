@@ -21,7 +21,7 @@ func (s *Store) migrateV2() error {
 		return fmt.Errorf("database schema %d is newer than supported schema 2", version)
 	}
 	columns := map[string][]string{
-		"tasks":     {"input_handoff_json TEXT NOT NULL DEFAULT 'null'", "input_version INTEGER NOT NULL DEFAULT 1", "dependency_ids_json TEXT NOT NULL DEFAULT '[]'", "channel TEXT NOT NULL DEFAULT 'project'"},
+		"tasks":     {"input_handoff_json TEXT NOT NULL DEFAULT 'null'", "input_version INTEGER NOT NULL DEFAULT 1", "dependency_ids_json TEXT NOT NULL DEFAULT '[]'", "channel TEXT NOT NULL DEFAULT 'project'", "kind TEXT NOT NULL DEFAULT ''"},
 		"memories":  {"task_id TEXT NOT NULL DEFAULT ''", "source TEXT NOT NULL DEFAULT ''", "source_task_id TEXT NOT NULL DEFAULT ''", "evidence TEXT NOT NULL DEFAULT ''", "replaces_id TEXT NOT NULL DEFAULT ''", "content_key TEXT NOT NULL DEFAULT ''"},
 		"employees": {"avatar TEXT NOT NULL DEFAULT '🤖'", "auto_compact INTEGER NOT NULL DEFAULT 1", "compact_threshold INTEGER NOT NULL DEFAULT 75"},
 	}

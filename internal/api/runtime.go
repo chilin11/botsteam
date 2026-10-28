@@ -147,12 +147,16 @@ func (s *Server) serveRuntime(w http.ResponseWriter, r *http.Request, run permis
 			writeJSON(w, 200, map[string]bool{"allow": true})
 			return
 		}
-		if err = s.services.Permissions.Begin(ctx, run, req.CallID); err != nil {
-			writeError(w, 403, err.Error())
-			return
+		// Parallel teammates share the workspace: writes are owned and serialized per
+		// file; shell/MCP calls are not globally serialized (approval still applies).
+		if cap == "file_write" {
+			if err = s.services.Permissions.BeginFile(ctx, run, req.CallID, filepath.Clean(resource)); err != nil {
+				writeError(w, 403, err.Error())
+				return
+			}
 		}
 		if err = s.services.Permissions.Ask(ctx, run, cap, resource, reason); err != nil {
-			s.services.Permissions.Release(run, req.CallID)
+			s.services.Permissions.Abort(run, req.CallID)
 			writeError(w, 403, err.Error())
 			return
 		}

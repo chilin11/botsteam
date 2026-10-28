@@ -39,6 +39,8 @@ func (e *Engine) execute(j *job) (result error) {
 			reason = result.Error()
 			if errors.Is(result, errDependencyInterrupted) {
 				summary = "Not executed: upstream was interrupted by the user"
+			} else if errors.Is(result, errDependencyFailed) {
+				summary = "Not executed: " + strings.TrimPrefix(reason, errDependencyFailed.Error()+": ")
 			}
 		}
 		if j.ctx.Err() != nil {
@@ -59,6 +61,11 @@ func (e *Engine) execute(j *job) (result error) {
 		e.setPhase(j, "waiting_dependency")
 		if err = e.waitDependencies(j.ctx, t); err != nil {
 			return err
+		}
+		if t.Kind == core.TaskKindReview {
+			if skipped, skipErr := e.skipIdleReview(j.ctx, t); skipErr != nil || skipped {
+				return skipErr
+			}
 		}
 		p, getErr := e.store.GetProject(j.ctx, t.ProjectID)
 		if getErr != nil {
@@ -94,7 +101,11 @@ func (e *Engine) execute(j *job) (result error) {
 			return errors.New("workspace is not a directory")
 		}
 		e.setPhase(j, "workspace_queue")
-		release, getErr := e.acquire(j.ctx, root)
+		group := ""
+		if t.ParentID != "" {
+			group = "team:" + t.ParentID // siblings of one Leader turn run in parallel
+		}
+		release, getErr := e.acquireLane(j.ctx, root, group, func() { e.setPhase(j, "run_slot_queue") })
 		if getErr != nil {
 			return getErr
 		}
@@ -130,7 +141,7 @@ func (e *Engine) waitDependencies(ctx context.Context, t *core.Task) error {
 					}
 					return fmt.Errorf("%w: %s", errDependencyInterrupted, dep.ID)
 				}
-				return fmt.Errorf("dependency %s did not complete successfully", id)
+				return fmt.Errorf("%w: dependency %q (%s) ended %s", errDependencyFailed, store.BoundText(dep.Title, 160), dep.ID, dep.Status)
 			}
 			if dep.Status != core.TaskCompleted {
 				ready = false
@@ -216,6 +227,7 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 	var setup RunSetup
 	var finishEvents func() (string, error)
 	var stopRefresh func()
+	observed := newObservedChanges(root)
 	finalText := ""
 	yielded := false
 	// All terminal writes use a timeout created HERE, after the attempt has ended.
@@ -278,6 +290,8 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 		}
 		unresolved := "Test evidence is model-reported only; engine did not run or verify tests."
 		h := outputHandoff(t.ID, emp.ID, summary)
+		// The pump has been joined above, so observed paths are complete and race-free.
+		h.ChangedFiles, h.TestEvidence = observed.files, observed.evidence()
 		if status != core.TaskCompleted {
 			h.UnresolvedIssues = store.BoundText(unresolved+" "+reason, 2048)
 		}
@@ -324,7 +338,7 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 		return err
 	}
 	e.setPhase(j, "running")
-	finishEvents, stopRefresh = e.streamEvents(client, t.ID, runID, emp)
+	finishEvents, stopRefresh = e.streamEvents(client, t.ID, runID, emp, observed)
 	disposition, err := client.Prompt(j.ctx, prompt.full)
 	if err != nil {
 		return err
@@ -375,7 +389,7 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 
 // The pump owns WIP text. Its closure joins the goroutine before reading it; deltas
 // never feed finalText. UI channels are lossy notifications; SQLite events are replayable.
-func (e *Engine) streamEvents(client *piruntime.Client, taskID, runID string, emp *core.Employee) (func() (string, error), func()) {
+func (e *Engine) streamEvents(client *piruntime.Client, taskID, runID string, emp *core.Employee, observed *observedChanges) (func() (string, error), func()) {
 	ch := make(chan piruntime.EventRecord, 256)
 	client.SubscribeEvents(ch)
 	done := make(chan struct{})
@@ -456,6 +470,7 @@ func (e *Engine) streamEvents(client *piruntime.Client, taskID, runID string, em
 				} else {
 					flush() // Preserve text/tool/settle ordering in durable replay.
 					if rec.Type == "tool_execution_start" || rec.Type == "tool_execution_end" {
+						observed.record(rec.Type, rec.Raw)
 						emit(rec.Type, toolEventPayload(rec.Raw))
 						if rec.Type == "tool_execution_end" {
 							select {
@@ -500,4 +515,30 @@ func (e *Engine) refreshRunStats(ctx context.Context, client *piruntime.Client, 
 	if raw, err := json.Marshal(stats); err == nil {
 		_ = e.emit(ctx, taskID, runID, "context_usage", string(raw))
 	}
+}
+
+var errDependencyFailed = errors.New("upstream dependency did not complete")
+
+// skipIdleReview settles a review gate without starting a model when no upstream
+// task produced observable changes. This saves a full reviewer run (zero tokens).
+func (e *Engine) skipIdleReview(ctx context.Context, t *core.Task) (bool, error) {
+	deps := make([]*core.Task, 0, len(t.DependencyTaskIDs))
+	for _, id := range t.DependencyTaskIDs {
+		dep, err := e.store.GetTask(ctx, id)
+		if err != nil {
+			return false, err
+		}
+		if dep == nil {
+			return false, nil
+		}
+		deps = append(deps, dep)
+	}
+	if len(deps) == 0 || reviewHasWork(deps) {
+		return false, nil
+	}
+	cleanup, cancel := e.cleanupContext()
+	defer cancel()
+	summary := reviewSkippedPrefix + " No upstream write/edit or shell activity was observed, so there was nothing to review; the reviewer model was not started."
+	h := BuildHandoff(t.ID, t.AssignedEmployeeID, "", summary, "", nil, "Engine skipped the review gate: no observed upstream changes.", "", 1)
+	return true, e.store.FinalizeTask(cleanup, t.ID, "", core.TaskCompleted, core.RunSettled, summary, "", h)
 }

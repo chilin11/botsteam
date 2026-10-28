@@ -51,7 +51,7 @@ type Engine struct {
 	jobs        map[string]*job // registered before dispatch, including queued tasks
 	activeRuns  map[string]*piruntime.Client
 	stopping    map[string]bool
-	roots       map[string]bool
+	roots       map[string]*rootLease
 	changed     chan struct{}
 	closed      bool
 	closeDone   chan struct{}
@@ -71,7 +71,7 @@ func NewEngine(s *store.Store, opts Options) *Engine {
 	if opts.CleanupTimeout <= 0 {
 		opts.CleanupTimeout = 10 * time.Second
 	}
-	e := &Engine{store: s, opts: opts, sem: make(chan struct{}, opts.MaxConcurrentRuns), jobs: map[string]*job{}, activeRuns: map[string]*piruntime.Client{}, stopping: map[string]bool{}, roots: map[string]bool{}, changed: make(chan struct{}), subscribers: map[chan core.Event]struct{}{}}
+	e := &Engine{store: s, opts: opts, sem: make(chan struct{}, opts.MaxConcurrentRuns), jobs: map[string]*job{}, activeRuns: map[string]*piruntime.Client{}, stopping: map[string]bool{}, roots: map[string]*rootLease{}, changed: make(chan struct{}), subscribers: map[chan core.Event]struct{}{}}
 	ctx, cancel := context.WithTimeout(context.Background(), opts.CleanupTimeout)
 	defer cancel()
 	e.initErr = s.RecoverInterruptedRuns(ctx)
@@ -490,7 +490,7 @@ func (e *Engine) Close(ctx context.Context) error {
 	}
 }
 
-// Roots that are equal OR nested share an exclusive lane, even across project ids.
+// Roots that are equal OR nested overlap, even across project ids.
 func rootsOverlap(a, b string) bool {
 	rel, err := filepath.Rel(a, b)
 	if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
@@ -499,18 +499,37 @@ func rootsOverlap(a, b string) bool {
 	rel, err = filepath.Rel(b, a)
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
+
+// rootLease is one workspace lane. Sibling children of the same Leader task share a
+// lane and run in parallel (file ownership is enforced per path by the permission
+// broker); any other conversation in an overlapping root waits for the lane to drain.
+type rootLease struct {
+	group string
+	count int
+}
+
 func (e *Engine) acquire(ctx context.Context, root string) (func(), error) {
+	return e.acquireLane(ctx, root, "", nil)
+}
+
+// acquireLane takes a workspace lane, then a global run slot. An empty group is
+// exclusive. onSlotWait is called once if the lane is free but every run slot is busy.
+func (e *Engine) acquireLane(ctx context.Context, root, group string, onSlotWait func()) (func(), error) {
 	for {
 		e.mu.Lock()
 		blocked := false
-		for r := range e.roots {
-			if rootsOverlap(root, r) {
+		for r, l := range e.roots {
+			if rootsOverlap(root, r) && (group == "" || l.group != group || r != root) {
 				blocked = true
 				break
 			}
 		}
 		if !blocked {
-			e.roots[root] = true
+			if l := e.roots[root]; l != nil {
+				l.count++
+			} else {
+				e.roots[root] = &rootLease{group: group, count: 1}
+			}
 			e.mu.Unlock()
 			break
 		}
@@ -522,12 +541,28 @@ func (e *Engine) acquire(ctx context.Context, root string) (func(), error) {
 		case <-changed:
 		}
 	}
-	releaseRoot := func() { e.mu.Lock(); delete(e.roots, root); e.signalLocked(); e.mu.Unlock() }
+	releaseRoot := func() {
+		e.mu.Lock()
+		if l := e.roots[root]; l != nil {
+			if l.count--; l.count <= 0 {
+				delete(e.roots, root)
+			}
+		}
+		e.signalLocked()
+		e.mu.Unlock()
+	}
 	select {
-	case <-ctx.Done():
-		releaseRoot()
-		return nil, ctx.Err()
 	case e.sem <- struct{}{}:
+	default:
+		if onSlotWait != nil {
+			onSlotWait()
+		}
+		select {
+		case <-ctx.Done():
+			releaseRoot()
+			return nil, ctx.Err()
+		case e.sem <- struct{}{}:
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		<-e.sem

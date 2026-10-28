@@ -40,6 +40,7 @@
   const messageProjection = typeof window !== "undefined" && window.BotsTeamMessageProjection ? new window.BotsTeamMessageProjection() : null;
   const activityProjection = typeof window !== "undefined" && window.BotsTeamActivity ? new window.BotsTeamActivity.Projection() : null;
   const conversationUI = typeof window !== "undefined" && window.BotsTeamConversationUI ? new window.BotsTeamConversationUI() : null;
+  let pipelineUI = null, teamRail = null;
   let presenceTimer = null;
   const approvalCards = new Map(), resolvingPermissions = new Set();
   let permissionPollSequence = 0, taskRefreshTimer = null, timelineRenderPending = false, fileRenderVersion = 0;
@@ -61,7 +62,7 @@
       heroFeat1: "设计一个界面", heroFeat2: "梳理项目结构", heroFeat3: "排查一个问题", heroFeat4: "审查代码",
       drawerTitle: "工作区文件", save: "保存", saved: "已保存", codePlaceholder: "// 编辑文件…", assignBot: "交给", pivotBtn: "停止并重排", soloBtn: "独立执行", teamBtn: "团队执行", inputPlaceholder: "描述你的想法，或交给团队一个任务…",
       approvalTitle: "需要你的授权", approvalTip: "此操作使用你的系统账号执行，并非沙箱。", allowOnce: "仅允许这一次", deny: "拒绝",
-      contextLabel: "上下文", compactBtn: "压缩上下文", compacting: "压缩中…", compacted: "已压缩", compactFail: "压缩失败", expandDetails: "执行记录",
+      contextLabel: "上下文", compactBtn: "压缩上下文", compacting: "压缩中…", compacted: "已压缩", compactFail: "压缩失败", expandDetails: "展开详情", collapseDetails: "收起详情",
       cfgTitle: "设置", cfgSwitchBot: "选择角色", addBot: "添加角色", cfgAvatar: "角色形象", cfgName: "名称", cfgRole: "职责", cfgProvider: "服务商", cfgModel: "模型", syncLeaderModel: "与 Leader 一致", cfgThinking: "思考深度", cfgAutoCompact: "自动压缩上下文", cfgAutoCompactTip: "达到阈值后使用 Pi 原生压缩，保留任务所需信息。", cfgCompactThreshold: "压缩阈值", cfgInstructions: "角色指令", done: "完成", saveApply: "保存角色",
       pluginsTitle: "插件", pluginsTip: "从 .botsteam/plugins/ 发现本地插件。启用后，敏感操作仍需单次授权。", pluginName: "名称", pluginDesc: "说明", pluginDigest: "指纹", pluginStatus: "状态", pluginReload: "重新扫描", pluginClose: "关闭", pluginEnable: "启用", pluginDisable: "停用",
       knowledgeTitle: "记忆与技能", skillsLabel: "项目技能", skillsEmpty: "暂无项目技能。", memoriesLabel: "项目记忆", memoriesEmpty: "暂无项目记忆。", botWorking: "运行中", statusRunning: "进行中", status_running: "进行中", status_completed: "已完成", status_failed: "失败", status_aborted: "已中止", status_cancelled: "已取消", status_interrupted: "已打断", status_pending: "等待中"
@@ -74,7 +75,7 @@
       heroFeat1: "Design an interface", heroFeat2: "Explore a codebase", heroFeat3: "Investigate a bug", heroFeat4: "Review code",
       drawerTitle: "Workspace files", save: "Save", saved: "Saved", codePlaceholder: "// Edit file…", assignBot: "Assign to", pivotBtn: "Stop & replan", soloBtn: "Solo run", teamBtn: "Team run", inputPlaceholder: "Share an idea, or give your team a task…",
       approvalTitle: "Your approval is needed", approvalTip: "This runs with your system account, not inside a sandbox.", allowOnce: "Allow once", deny: "Deny",
-      contextLabel: "Context", compactBtn: "Compact context", compacting: "Compacting…", compacted: "Compacted", compactFail: "Compaction failed", expandDetails: "Execution log",
+      contextLabel: "Context", compactBtn: "Compact context", compacting: "Compacting…", compacted: "Compacted", compactFail: "Compaction failed", expandDetails: "Expand for details", collapseDetails: "Collapse details",
       cfgTitle: "Settings", cfgSwitchBot: "Select a role", addBot: "Add role", cfgAvatar: "Persona", cfgName: "Name", cfgRole: "Role", cfgProvider: "Provider", cfgModel: "Model", syncLeaderModel: "Match Leader", cfgThinking: "Thinking depth", cfgAutoCompact: "Auto-compact context", cfgAutoCompactTip: "Use Pi native compaction at the threshold, retaining essential task context.", cfgCompactThreshold: "Compaction threshold", cfgInstructions: "Role instructions", done: "Done", saveApply: "Save role",
       pluginsTitle: "Plugins", pluginsTip: "Local plugins are discovered in .botsteam/plugins/. Sensitive operations still require single-use approval.", pluginName: "Name", pluginDesc: "Description", pluginDigest: "Fingerprint", pluginStatus: "Status", pluginReload: "Rescan", pluginClose: "Close", pluginEnable: "Enable", pluginDisable: "Disable",
       knowledgeTitle: "Memory & skills", skillsLabel: "Project skills", skillsEmpty: "No project skills yet.", memoriesLabel: "Project memories", memoriesEmpty: "No project memories yet.", botWorking: "Working", statusRunning: "In progress", status_running: "In progress", status_completed: "Completed", status_failed: "Failed", status_aborted: "Aborted", status_cancelled: "Cancelled", status_interrupted: "Interrupted", status_pending: "Pending"
@@ -131,8 +132,10 @@
   Object.assign(i18n.en, { workbench: "Workbench", settingsPermissions: "Permissions", permissionsDescription: "Grant capabilities for this project instead of approving each call. Revoke at any time.", permissionPreset: "Permission preset", permissionCustom: "Custom capabilities", permissionAsk: "Ask for every call", permissionFiles: "Allow project file writes", permissionTrusted: "Trust project · files, shell, enabled tools", permissionWarning: "App authorization is not an OS sandbox. Shell/plugins use your OS account. Grants are local to this project until revoked; they do not install or enable disconnected tools.", revokePermissions: "Revoke all grants", savePermissions: "Save project permissions", allowProject: "Always allow for project", stopped: "Stopped", you: "You", projectMode: "Project group chat", composerNote: "A shared project with your team · manage persistent grants in Permissions", pluginsDescription: "Enable local plugins explicitly; project permissions apply.", pluginsTip: "Plugins are discovered in .botsteam/plugins/. Project permission settings govern execution." });
   Object.assign(i18n.zh, { botWorkspace: "工作区", chooseBotWorkspace: "选择文件夹", directComposerNote: "独立单聊 · 仅此 Bot 执行 · 文件权限仍按所选工作区管理", directPlaceholder: "给这位 Bot 发消息或安排任务…" });
   Object.assign(i18n.en, { botWorkspace: "Workspace", chooseBotWorkspace: "Choose folder", directComposerNote: "Direct conversation · this Bot only · selected workspace permissions still apply", directPlaceholder: "Message this Bot or assign a task…" });
-  Object.assign(i18n.zh, {stopTeam:"停止团队",newMessages:"有新消息 ↓",interruptTask:"打断此任务",interrupting:"正在打断…",continueNew:"继续（新请求）",adjustRetry:"调整 / 改派",retryNote:"新请求将检查当前文件和未验证的 WIP，不会撤销已写入的文件。",retryInstructions:"补充要求",stoppedUnverified:"已停止 · 未完成 / 未验证",blockedUpstream:"未执行：上游被用户打断",dispatchPaused:"自动派工已暂停 · 等待你明确继续",taskTools:"查看工具",phase_waiting_dependency:"等待依赖",phase_workspace_queue:"工作区排队",phase_waiting_children:"等待成员",phase_running:"执行中",phase_starting:"启动中",phase_queued:"排队中",phase_waiting_approval:"等待授权"});
-  Object.assign(i18n.en, {stopTeam:"Stop team",newMessages:"New messages ↓",interruptTask:"Interrupt task",interrupting:"Interrupting…",continueNew:"Continue (new request)",adjustRetry:"Adjust / reassign",retryNote:"A new request checks current files and unverified WIP. It does not undo existing writes.",retryInstructions:"Additional instructions",stoppedUnverified:"Stopped · incomplete / unverified",blockedUpstream:"Not executed: upstream interrupted by user",dispatchPaused:"Auto-dispatch paused · explicit continuation required",taskTools:"View tools",phase_waiting_dependency:"Waiting for dependency",phase_workspace_queue:"Workspace queue",phase_waiting_children:"Waiting for members",phase_running:"Working",phase_starting:"Starting",phase_queued:"Queued",phase_waiting_approval:"Awaiting approval"});
+  Object.assign(i18n.zh, {cfgLevel:"级别",levelPrincipal:"专家",levelSenior:"高级",levelMid:"中级",levelJunior:"初级",roleFullstack:"全栈工程师",roleQA:"测试工程师",delegationHint:"Leader 按职责、级别和角色指令第一段分派任务，第一段请写清专长。团队有「代码审查」成员时，Leader 会为较复杂或有风险的改动在实现完成后排入审查（小改动不审查）；上游没有改动则跳过，不消耗 token。"});
+  Object.assign(i18n.en, {cfgLevel:"Level",levelPrincipal:"Principal",levelSenior:"Senior",levelMid:"Mid",levelJunior:"Junior",roleFullstack:"Full-stack engineer",roleQA:"QA engineer",delegationHint:"The Leader assigns work by role, level and the first paragraph of these instructions, so state the specialty there. With a Code reviewer on the team, the Leader queues a review after implementation for non-trivial or risky changes (not for small edits); it is skipped at no token cost when nothing changed."});
+  Object.assign(i18n.zh, {stopTeam:"停止团队",newMessages:"有新消息 ↓",interruptTask:"停止",interrupting:"停止中…",continueNew:"继续（新请求）",adjustRetry:"调整 / 改派",retryNote:"新请求将检查当前文件和未验证的 WIP，不会撤销已写入的文件。",retryInstructions:"补充要求",stoppedUnverified:"已停止 · 未完成 / 未验证",blockedUpstream:"未执行：上游被用户打断",dispatchPaused:"自动派工已暂停 · 等待你明确继续",phase_waiting_dependency:"等待依赖",phase_workspace_queue:"工作区排队",phase_run_slot_queue:"等待执行位",phase_waiting_children:"等待成员",phase_running:"执行中",phase_starting:"启动中",phase_queued:"排队中",phase_waiting_approval:"等待授权"});
+  Object.assign(i18n.en, {stopTeam:"Stop team",newMessages:"New messages ↓",interruptTask:"Stop",interrupting:"Stopping…",continueNew:"Continue (new request)",adjustRetry:"Adjust / reassign",retryNote:"A new request checks current files and unverified WIP. It does not undo existing writes.",retryInstructions:"Additional instructions",stoppedUnverified:"Stopped · incomplete / unverified",blockedUpstream:"Not executed: upstream interrupted by user",dispatchPaused:"Auto-dispatch paused · explicit continuation required",phase_waiting_dependency:"Waiting for dependency",phase_workspace_queue:"Workspace queue",phase_run_slot_queue:"Waiting for a run slot",phase_waiting_children:"Waiting for members",phase_running:"Working",phase_starting:"Starting",phase_queued:"Queued",phase_waiting_approval:"Awaiting approval"});
   function t(key) {
     const dict = i18n[currentLang] || i18n.zh;
     return dict[key] || key;
@@ -185,9 +188,8 @@
         if (tc.userMessage) tc.userMessage.firstElementChild.textContent = t("you");
         if (tc.lastSummary || tc.status === "cancelled") renderMessageBody(tc, stoppedText(tc,tc.lastSummary));
         if (tc.lastStats) updateContextUI(taskId, tc.lastStats);
-        if (tc.sumTitle && tc.parentID) tc.sumTitle.textContent = (currentLang === "en" ? "↳ Delegated · " : "↳ 分工 · ") + tc.title;
+        if (tc.sumTitle) tc.sumTitle.textContent = tc.title;
         if (tc.compactBtn) tc.compactBtn.textContent = t("compactBtn");
-        if (tc.runningPill) tc.runningPill.textContent = t("botWorking");
         if (tc.badge && tc.card) {
           const status = tc.card.classList.contains("is-running") ? "running" : (tc.badge.dataset.status || "completed");
           renderBadgeContent(tc.badge, status);
@@ -259,8 +261,8 @@
   }
 
   function roleLabel(role) {
-    const zh = { leader: "团队主管", architect: "架构师", backend: "后端工程师", frontend: "前端工程师", reviewer: "代码审查" };
-    const en = { leader: "Team lead", architect: "Architect", backend: "Backend engineer", frontend: "Frontend engineer", reviewer: "Code reviewer" };
+    const zh = { leader: "团队主管", architect: "架构师", backend: "后端工程师", frontend: "前端工程师", fullstack: "全栈工程师", qa: "测试工程师", reviewer: "代码审查" };
+    const en = { leader: "Team lead", architect: "Architect", backend: "Backend engineer", frontend: "Frontend engineer", fullstack: "Full-stack engineer", qa: "QA engineer", reviewer: "Code reviewer" };
     return (currentLang === "en" ? en : zh)[role] || role;
   }
 
@@ -749,6 +751,7 @@
       renderSidebarBots();
       renderBotSwitcher();
       composerControls?.refresh();
+      filterAndRenderTimeline(); // names/avatars of cards rendered before the roster arrived
     } catch (e) {}
   }
 
@@ -994,6 +997,7 @@
       const leader = getLeaderEmployee();
       document.getElementById("cfg-name").value = currentLang === "en" ? "Custom Specialist" : "定制工程师";
       document.getElementById("cfg-role").value = "backend";
+      document.getElementById("cfg-level").value = "mid";
       document.getElementById("cfg-avatar-input").value = "🤖";
       mountBotAvatar(document.getElementById("avatar-preview"), { role: "backend" }, 56);
       document.getElementById("btn-sync-leader-model").hidden = false;
@@ -1015,6 +1019,7 @@
     document.getElementById("btn-sync-leader-model").hidden = emp.id === getLeaderEmployee()?.id;
     document.getElementById("cfg-name").value = emp.name;
     document.getElementById("cfg-role").value = emp.role;
+    document.getElementById("cfg-level").value = emp.task_level || "senior";
     document.getElementById("cfg-avatar-input").value = emp.avatar || "🤖";
     mountBotAvatar(document.getElementById("avatar-preview"), emp, 56);
     renderProviderSelect(emp.provider_id || "");
@@ -1031,6 +1036,7 @@
   async function saveBotConfiguration() {
     const name = document.getElementById("cfg-name").value.trim();
     const role = document.getElementById("cfg-role").value;
+    const level = document.getElementById("cfg-level").value || "mid";
     const avatar = document.getElementById("cfg-avatar-input").value.trim() || "🤖";
     const provider = document.getElementById("cfg-provider").value.trim();
     const model = document.getElementById("cfg-model").value.trim();
@@ -1061,6 +1067,7 @@
     const payload = {
       name: name,
       role: role,
+      task_level: level,
       avatar: avatar,
       provider_id: provider,
       model_id: model,
@@ -1072,7 +1079,7 @@
 
     try {
       const res = await apiFetch(editingBotId ? `/api/employees/${encodeURIComponent(editingBotId)}` : "/api/employees", {
-        method: "POST", body: editingBotId ? payload : { ...payload, task_level: "senior" }
+        method: "POST", body: payload
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
@@ -1340,17 +1347,20 @@
     const ref = taskCards[taskID]; if (!ref) return;
     for (let parent=ref.card.parentElement;parent;parent=parent.parentElement) if(parent.classList?.contains("team-call-group"))parent.open=true;
     ref.card.scrollIntoView?.({block:"center",behavior:"smooth"}); ref.card.focus?.();
+    ref.card.classList.add("is-located"); clearTimeout(ref.locateTimer); ref.locateTimer=setTimeout(()=>ref.card.classList.remove("is-located"),1400);
   }
 
   function updateTaskActions(ref) {
     if (!ref.actions) return;
     const live = ["running","pending"].includes(ref.status), stopped = ref.control?.user_interrupted && !live;
-    ref.interruptBtn.hidden = !ref.latest || !live || (!ref.parentID && ref.channel !== "direct");
+    ref.interruptBtn.hidden = !ref.latest || !live;
     ref.interruptBtn.disabled = interruptingTasks.has(ref.taskId) || !!ref.control?.user_interrupted;
     ref.interruptBtn.textContent = ref.interruptBtn.disabled ? t("interrupting") : t("interruptTask");
     ref.continueBtn.hidden = ref.adjustBtn.hidden = !ref.latest || !stopped || !!ref.control?.replacement_task_id;
-    ref.continueBtn.textContent=t("continueNew"); ref.adjustBtn.textContent=t("adjustRetry"); ref.toolsBtn.textContent=t("taskTools");
+    ref.continueBtn.textContent=t("continueNew"); ref.adjustBtn.textContent=t("adjustRetry");
+    ref.recoveryActions.hidden = ref.continueBtn.hidden && ref.adjustBtn.hidden;
     ref.phaseLabel.textContent = ref.control?.dispatch_paused ? t("dispatchPaused") : ref.control?.blocked_by ? t("blockedUpstream") : live && ref.phase ? t(`phase_${ref.phase}`) : "";
+    ref.detailsHeader.textContent = t(ref.details.hidden ? "expandDetails" : "collapseDetails");
   }
 
   async function interruptTask(ref) {
@@ -1391,6 +1401,7 @@
     if (terminal) ref.sumContent.dataset.final = "true";
     else delete ref.sumContent.dataset.final;
     if (ref.badge.dataset.status !== status) renderBadgeContent(ref.badge, status);
+    ref.badge.hidden = !terminal;
     if (summary) {
       ref.lastSummary = summary;
       renderMessageBody(ref, stoppedText(ref, summary));
@@ -1403,44 +1414,59 @@
     updateTaskActions(ref);
   }
 
-  function createTeamPlan(plan) {
-    const card = document.createElement("details"), title = document.createElement("summary"), list = document.createElement("ol");
-    card.className = "team-plan"; card.open = true;
-    title.textContent = (currentLang === "en" ? "Team plan · " : "团队分工 · ") + String(plan.summary || "");
-    card.appendChild(title);
-    for (const work of plan.tasks.slice(0, 8)) {
-      const row = document.createElement("li"), heading = document.createElement("button"), dependencies = document.createElement("small"), acceptance = document.createElement("p");
-      heading.type="button"; heading.className="plan-task-link";heading.addEventListener("click",()=>focusTask(work.task_id));
-      const employee = employees.find(member => member.id === work.assigned_employee_id);
-      heading.textContent = `${employee ? employeeDisplayName(employee) : work.assigned_employee_id} · ${work.title}`;
-      const names = (work.depends_on || []).map(key => plan.tasks.find(item => item.key === key)?.title || key);
-      dependencies.textContent = names.length ? (currentLang === "en" ? "After: " : "依赖：") + names.join(" · ") : (currentLang === "en" ? "Ready to queue" : "可直接排队");
-      acceptance.textContent = (currentLang === "en" ? "Acceptance: " : "验收：") + String(work.acceptance || "");
-      row.append(heading, dependencies, acceptance); list.appendChild(row);
+  // Live pipeline from the persisted plan; statuses come from the current task list.
+  function teamPipeline() {
+    if (!pipelineUI && typeof window !== "undefined" && window.BotsTeamPipeline) pipelineUI = new window.BotsTeamPipeline.UI({
+      employee: id => employees.find(member => member.id === id), name: employeeDisplayName,
+      avatar: (container, emp, size) => mountBotAvatar(container, emp, size), focus: focusTask
+    });
+    return pipelineUI;
+  }
+
+  // Codex-style member rail: sub-Bots of the current team turn, beside the chat and
+  // independent of the workbench. Only the project group chat has team members.
+  function plansFor(rootID) {
+    const plans = messageProjection ? [...messageProjection.state(rootID).plans.values()].map(entry => entry.plan) : (taskStreams[rootID]?.plans || []).map(entry => entry.plan);
+    return plans.filter(Boolean);
+  }
+  function updateTeamRail(tasks) {
+    if (typeof window === "undefined" || !window.BotsTeamRail || !window.BotsTeamPipeline) return;
+    if (!teamRail) {
+      let collapsed = false;
+      try { collapsed = localStorage.getItem("botsteam_rail_collapsed") === "1"; } catch { /* default expanded */ }
+      teamRail = new window.BotsTeamRail.Rail({ root: document.getElementById("team-rail"), collapsed,
+        employee: id => employees.find(member => member.id === id), name: employeeDisplayName,
+        avatar: (container, emp, size) => mountBotAvatar(container, emp, size), focus: focusTask,
+        activity: taskID => { const ref = taskCards[taskID]; return ref?.presence && !ref.presence.hidden ? ref.presenceLabel?.textContent || "" : ""; },
+        interrupt: taskID => taskCards[taskID] ? interruptTask(taskCards[taskID]) : null,
+        onCollapse: value => { try { localStorage.setItem("botsteam_rail_collapsed", value ? "1" : "0"); } catch { /* preference only */ } } });
     }
-    card.appendChild(list); return card;
+    teamRail.update(tasks, plansFor, currentLang === "en", currentView.type === "project" && !!currentProject);
   }
 
   function renderTimeline(tasks) {
     const timeline=document.getElementById("chat-timeline"),hero=timeline.firstElementChild;
     const atBottom=timeline.scrollHeight-timeline.scrollTop-timeline.clientHeight<80, oldTop=timeline.scrollTop;
     timeline.dataset.view=currentView.type;
+    const tasksByID=new Map(tasks.map(task=>[task.id,task]));
     const entries=messageProjection ? messageProjection.project(tasks) : tasks.filter(task=>task.title!=="[Pivot] User requested task stop.").flatMap(task=>[...(!task.parent_id?[{id:`user:${task.id}`,kind:"user",task}]:[]),...(taskStreams[task.id]?.plans||[]).map((event,index)=>({id:`plan:${task.id}:${index}`,kind:"plan",plan:event.plan,task})),{id:`reply:${task.id}:legacy`,kind:"reply",task,status:task.status,text:task.result_summary||taskStreams[task.id]?.text||"",latest:true}]);
     const nodes=entries.map(entry=>{
       const task=entry.task;let node=messageNodes.get(entry.id);
       if(entry.kind==="user") { if(!node)node=createUserMessage(task);node.firstElementChild.textContent=t("you"); }
-      else if(entry.kind==="plan") { if(!node||node.dataset.language!==currentLang){const fresh=createTeamPlan(entry.plan);if(node)node.replaceChildren(...Array.from(fresh.children));else node=fresh;node.dataset.language=currentLang;} }
+      else if(entry.kind==="plan") { const pipeline=teamPipeline();if(!node)node=pipeline?pipeline.create():document.createElement("section");pipeline?.update(node,entry.plan,tasksByID,currentLang==="en"); }
       else {
         let ref=messageRefs.get(entry.id);
         if(!ref){node=createChatCard(task,entry.id);ref=taskCards[task.id];messageRefs.set(entry.id,ref);}else node=ref.card;
         ref.latest=entry.latest;ref.control=task.control;ref.phase=task.phase;ref.runID=entry.runID||task.run_id||"";
         if(entry.latest)taskCards[task.id]=ref;
+        const member=employees.find(e=>e.id===task.assigned_employee_id);
+        if(member&&ref.namedAs!==`${member.id}:${member.name}:${member.role}`){ref.namedAs=`${member.id}:${member.name}:${member.role}`;ref.nameNode.textContent=employeeDisplayName(member);mountBotAvatar(ref.avatarNode,member,24);}
         node.dataset.messageId=entry.id;node.dataset.taskId=task.id;node.dataset.side=currentView.type==="bot"||task.mode==="leader"||employees.find(e=>e.id===task.assigned_employee_id)?.role==="leader"?"left":"right";
         applyTaskState(ref,entry.status,entry.text);
         if(!entry.text&&["pending","running"].includes(entry.status))renderMessageBody(ref, "");
         conversationUI?.update(ref,entry,currentLang==="en");
-        ref.detailsHeader.textContent=t("expandDetails");
-        if(ref.details.open)renderActivity(ref);
+        ref.detailsHeader.textContent=t(ref.details.hidden ? "expandDetails" : "collapseDetails");
+        if(!ref.details.hidden)renderActivity(ref);
       }
       messageNodes.set(entry.id,node);return node;
     });
@@ -1453,6 +1479,7 @@
     if(atBottom)timeline.scrollTop=timeline.scrollHeight;else timeline.scrollTop=oldTop;
     if(hasNew&&!atBottom)document.getElementById("btn-new-messages").hidden=false;
     if(atBottom)document.getElementById("btn-new-messages").hidden=true;
+    updateTeamRail(tasks);
     updateSendStopButton();
   }
 
@@ -1500,7 +1527,7 @@
     halo.className = "avatar-working-halo";
     const avatar = document.createElement("span");
     avatar.className = "chat-avatar";
-    mountBotAvatar(avatar, emp, 38);
+    mountBotAvatar(avatar, emp, 24);
     avatarWrap.appendChild(halo);
     avatarWrap.appendChild(avatar);
 
@@ -1516,7 +1543,6 @@
     roleTag.textContent = roleLabel(role);
 
     authorInfo.appendChild(name);
-    authorInfo.appendChild(roleTag);
 
     author.appendChild(avatarWrap);
     author.appendChild(authorInfo);
@@ -1524,14 +1550,9 @@
     const meta = document.createElement("div");
     meta.className = "chat-meta";
 
-    const runningPill = document.createElement("span");
-    runningPill.className = "chat-running-pill";
-    runningPill.textContent = t("botWorking");
-
     const badge = document.createElement("span");
     renderBadgeContent(badge, task.status);
 
-    meta.appendChild(runningPill);
     meta.appendChild(badge);
 
     header.appendChild(author);
@@ -1543,8 +1564,7 @@
     const sumTitle = document.createElement("div");
     sumTitle.className = "chat-task-title";
     sumTitle.textContent = task.title;
-    sumTitle.hidden = !task.parent_id;
-    if (task.parent_id) sumTitle.textContent = (currentLang === "en" ? "↳ Delegated · " : "↳ 分工 · ") + task.title;
+    sumTitle.hidden = false;
 
     const sumContent = document.createElement("div");
     sumContent.className = "chat-summary-content";
@@ -1559,7 +1579,6 @@
     typingCursor.style.display = isRunning ? "inline-block" : "none";
     sumContent.appendChild(typingCursor);
 
-    summaryBox.appendChild(sumTitle);
     summaryBox.appendChild(sumContent);
 
     // Context Window Compaction & Usage Section
@@ -1609,35 +1628,44 @@
     contextBox.appendChild(meterWrapper);
     contextBox.appendChild(contextActions);
 
-    const details = document.createElement("details");
+    // One keyboard-accessible disclosure; its sibling Stop never toggles details.
+    const details = document.createElement("section");
     details.className = "bot-details";
-    const summaryHeader = document.createElement("summary");
+    details.id = `details-${encodeURIComponent(messageID)}`;
+    details.hidden = true;
+    const summaryHeader = document.createElement("button");
+    summaryHeader.type = "button";
+    summaryHeader.className = "task-message-button details-toggle";
+    summaryHeader.id = `disclosure-${encodeURIComponent(messageID)}`;
     summaryHeader.textContent = t("expandDetails");
+    summaryHeader.setAttribute("aria-expanded", "false");
+    summaryHeader.setAttribute("aria-controls", details.id);
+    details.setAttribute("aria-labelledby", summaryHeader.id);
     const detailsBody = document.createElement("div");
-    detailsBody.className = "details-body";
-    detailsBody.id = `details-${encodeURIComponent(messageID)}`;
-    detailsBody.classList.add("activity-list");
-    details.addEventListener("toggle",()=>{const ref=messageRefs.get(messageID)||taskCards[task.id];if(details.open&&ref)renderActivity(ref);});
-
-    details.appendChild(summaryHeader);
-    details.appendChild(detailsBody);
-
-    card.appendChild(header);
-    card.appendChild(summaryBox);
-    card.appendChild(contextBox);
-    card.appendChild(details);
+    detailsBody.className = "details-body activity-list";
+    const lastActivityLabel=document.createElement("p");lastActivityLabel.className="task-last-activity";
+    const phaseLabel=document.createElement("span");phaseLabel.className="task-phase";
+    const detailsMeta=document.createElement("div");detailsMeta.className="task-details-meta";
+    detailsMeta.append(sumTitle,roleTag,phaseLabel,lastActivityLabel);
+    const recoveryActions=document.createElement("div");recoveryActions.className="task-recovery-actions";recoveryActions.hidden=true;
     const actions=document.createElement("div");actions.className="task-message-actions";
-    const phaseLabel=document.createElement("span");phaseLabel.className="task-phase";phaseLabel.setAttribute("role","status");
-    const interruptBtn=document.createElement("button"),continueBtn=document.createElement("button"),adjustBtn=document.createElement("button"),toolsBtn=document.createElement("button");
-    for(const button of [interruptBtn,continueBtn,adjustBtn,toolsBtn]){button.type="button";button.className="task-message-button";actions.appendChild(button);}
+    const interruptBtn=document.createElement("button"),continueBtn=document.createElement("button"),adjustBtn=document.createElement("button");
+    for(const button of [interruptBtn,continueBtn,adjustBtn]){button.type="button";button.className="task-message-button";}
     interruptBtn.classList.add("interrupt-task-button");continueBtn.classList.add("continue-task-button");adjustBtn.classList.add("adjust-task-button");
-    interruptBtn.addEventListener("click",()=>interruptTask(taskCards[task.id]));continueBtn.addEventListener("click",()=>continueTask(taskCards[task.id]));adjustBtn.addEventListener("click",()=>openRetry(taskCards[task.id]));toolsBtn.addEventListener("click",()=>workbench?.focusTask(task.id));
-    card.append(phaseLabel,actions);
+    actions.append(summaryHeader,interruptBtn);recoveryActions.append(continueBtn,adjustBtn);
+    details.append(detailsMeta,contextBox,recoveryActions,detailsBody);
+    summaryHeader.addEventListener("click",()=>{
+      details.hidden=!details.hidden;summaryHeader.setAttribute("aria-expanded",String(!details.hidden));
+      summaryHeader.textContent=t(details.hidden?"expandDetails":"collapseDetails");
+      const ref=messageRefs.get(messageID)||taskCards[task.id];if(!details.hidden&&ref)renderActivity(ref);
+    });
+    interruptBtn.addEventListener("click",()=>interruptTask(taskCards[task.id]));continueBtn.addEventListener("click",()=>continueTask(taskCards[task.id]));adjustBtn.addEventListener("click",()=>openRetry(taskCards[task.id]));
+    card.append(header,summaryBox,actions,details);
 
     taskCards[task.id] = {
       card: card,
-      actions,phaseLabel,interruptBtn,continueBtn,adjustBtn,toolsBtn,latest:true,runID:task.run_id,control:task.control,phase:task.phase,
-      details,detailsHeader:summaryHeader,
+      actions,recoveryActions,phaseLabel,lastActivityLabel,interruptBtn,continueBtn,adjustBtn,latest:true,runID:task.run_id,control:task.control,phase:task.phase,
+      details,detailsHeader:summaryHeader,authorInfo,nameNode:name,avatarNode:avatar,namedAs:emp?emp.id:"",
       empId: task.assigned_employee_id,
       taskId: task.id,
       channel: task.channel || "project",
@@ -1650,7 +1678,6 @@
       sumContent: sumContent,
       sumTextNode: sumTextNode,
       typingCursor: typingCursor,
-      runningPill: runningPill,
       detailsBody: detailsBody,
       ctxBox: contextBox,
       ctxLabel: meterLabel,
@@ -1698,7 +1725,7 @@
     if (ev.type === "team_plan") {
       try {
         const plan = JSON.parse(ev.payload);
-        if (Array.isArray(plan.tasks) && plan.tasks.length <= 8 && plan.tasks.every(work => work && typeof work.title === "string" && (!work.depends_on || Array.isArray(work.depends_on)))) (stream.plans ||= []).push({plan, created_at:ev.created_at});
+        if (Array.isArray(plan.tasks) && plan.tasks.length <= 9 && plan.tasks.every(work => work && typeof work.title === "string" && (!work.depends_on || Array.isArray(work.depends_on)))) (stream.plans ||= []).push({plan, created_at:ev.created_at});
       } catch { /* invalid historical events do not become markup */ }
     }
     if (ev.type === "text_delta") stream.text += ev.payload;

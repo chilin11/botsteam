@@ -53,9 +53,18 @@ type entry struct {
 	decision chan bool
 }
 type lease struct {
-	runID string
-	gate  chan struct{}
+	runID    string
+	gate     chan struct{}
+	newClaim string // file claim created by this call; dropped if the call is aborted
 }
+
+// claim records which live run is changing a file while teammates run in parallel.
+type claim struct {
+	runID, taskID, employeeID string
+}
+
+// ErrClaimed means another live run in the same workspace owns the file.
+var ErrClaimed = errors.New("file is being changed by a teammate")
 
 type Broker struct {
 	mu         sync.Mutex
@@ -63,6 +72,7 @@ type Broker struct {
 	requests   map[string]*entry
 	gates      map[string]chan struct{}
 	leases     map[string]lease
+	claims     map[string]claim // absolute file path -> owning run
 	ttl        time.Duration
 	audit      func(Request)
 	policies   map[string]Policy
@@ -73,7 +83,7 @@ func New(ttl time.Duration, audit func(Request)) *Broker {
 	if ttl <= 0 {
 		ttl = 2 * time.Minute
 	}
-	return &Broker{runs: map[string]Run{}, requests: map[string]*entry{}, gates: map[string]chan struct{}{}, leases: map[string]lease{}, ttl: ttl, audit: audit}
+	return &Broker{runs: map[string]Run{}, requests: map[string]*entry{}, gates: map[string]chan struct{}{}, leases: map[string]lease{}, claims: map[string]claim{}, ttl: ttl, audit: audit}
 }
 func randomID() string {
 	var b [24]byte
@@ -108,6 +118,11 @@ func (b *Broker) Register(ctx context.Context, run Run) (string, func()) {
 					delete(b.leases, id)
 				}
 			}
+			for path, c := range b.claims {
+				if c.runID == run.RunID {
+					delete(b.claims, path)
+				}
+			}
 			b.mu.Unlock()
 			for _, r := range changed {
 				b.record(r)
@@ -135,9 +150,82 @@ func (b *Broker) activeLocked(run Run) bool {
 	return false
 }
 
-// Begin serializes side-effecting tool calls across all runs of the same project.
+// Begin serializes side-effecting plugin calls across all runs of the same project.
 // The lease lasts until the matching tool_result (or run cancellation), not approval alone.
 func (b *Broker) Begin(ctx context.Context, run Run, callID string) error {
+	return b.begin(ctx, run, callID, run.ProjectID)
+}
+
+// BeginFile claims an absolute file path for this run and serializes writes to that
+// path only, so parallel teammates can edit different files at the same time. A file
+// already claimed by another live run is rejected instead of silently overwritten.
+// Claims last for the whole run because a member's later edits build on its earlier ones.
+func (b *Broker) BeginFile(ctx context.Context, run Run, callID, path string) error {
+	b.mu.Lock()
+	if c, ok := b.claims[path]; ok && c.runID != run.RunID {
+		if b.liveRunLocked(c.runID) {
+			b.mu.Unlock()
+			return fmt.Errorf("%w: %s is owned by member %s (task %s) running in parallel; do not edit it or work around this with shell. Continue with your own files and report the needed change for the Leader", ErrClaimed, path, c.employeeID, c.taskID)
+		}
+		delete(b.claims, path)
+	}
+	_, owned := b.claims[path]
+	created := !owned && b.activeLocked(run)
+	if created {
+		b.claims[path] = claim{run.RunID, run.TaskID, run.EmployeeID}
+	}
+	b.mu.Unlock()
+	err := b.begin(ctx, run, callID, run.ProjectID+"\x00"+path)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if err != nil && created && b.claims[path].runID == run.RunID {
+		delete(b.claims, path)
+	}
+	if l, ok := b.leases[run.RunID+":"+callID]; err == nil && ok && created {
+		l.newClaim = path
+		b.leases[run.RunID+":"+callID] = l
+	}
+	return err
+}
+
+// Abort releases a call that was denied before execution and drops any file claim
+// that this call alone created, so a refused write does not lock out teammates.
+func (b *Broker) Abort(run Run, callID string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	key := run.RunID + ":" + callID
+	if l, ok := b.leases[key]; ok {
+		<-l.gate
+		delete(b.leases, key)
+		if l.newClaim != "" && b.claims[l.newClaim].runID == run.RunID {
+			delete(b.claims, l.newClaim)
+		}
+	}
+}
+
+// Claims lists current file ownership in a project for the UI and tests.
+func (b *Broker) Claims(projectID string) map[string]string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	out := map[string]string{}
+	for path, c := range b.claims {
+		for _, r := range b.runs {
+			if r.RunID == c.runID && r.ProjectID == projectID {
+				out[path] = c.taskID
+			}
+		}
+	}
+	return out
+}
+func (b *Broker) liveRunLocked(runID string) bool {
+	for _, r := range b.runs {
+		if r.RunID == runID && (r.Context == nil || r.Context.Err() == nil) {
+			return true
+		}
+	}
+	return false
+}
+func (b *Broker) begin(ctx context.Context, run Run, callID, gateKey string) error {
 	if callID == "" || len(callID) > 256 {
 		return errors.New("tool call ID required")
 	}
@@ -151,10 +239,10 @@ func (b *Broker) Begin(ctx context.Context, run Run, callID string) error {
 		b.mu.Unlock()
 		return errors.New("duplicate tool call")
 	}
-	gate := b.gates[run.ProjectID]
+	gate := b.gates[gateKey]
 	if gate == nil {
 		gate = make(chan struct{}, 1)
-		b.gates[run.ProjectID] = gate
+		b.gates[gateKey] = gate
 	}
 	b.mu.Unlock()
 	var runDone <-chan struct{}

@@ -1,0 +1,212 @@
+package api_test
+
+import (
+	"botsteam/internal/api"
+	"botsteam/internal/core"
+	"botsteam/internal/engine"
+	"botsteam/internal/permissions"
+	"botsteam/internal/store"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// Two plan members run at the same time in one workspace (the fixture refuses to
+// answer either until both are mid-run), and the shared file stays owned by the
+// member that wrote it first while that member is still running.
+func TestBundledPiParallelMembersWithFileOwnership(t *testing.T) {
+	piPath, _ := filepath.Abs("../../resources/pi-engine/pi")
+	if _, err := os.Stat(piPath); err != nil {
+		t.Skip("bundled platform Pi is unavailable")
+	}
+	extension, _ := filepath.Abs("../../resources/extensions/control.ts")
+	dir := t.TempDir()
+	root := filepath.Join(dir, "workspace")
+	agent := filepath.Join(dir, "private/agent")
+	os.MkdirAll(root, 0700)
+	os.MkdirAll(agent, 0700)
+
+	var frontendCalls, backendCalls, requests atomic.Int32
+	var sawConflict, leaderDone atomic.Bool
+	bothStarted := make(chan struct{})
+	var startOnce sync.Once
+	var started sync.WaitGroup
+	started.Add(2)
+	go func() { started.Wait(); startOnce.Do(func() { close(bothStarted) }) }()
+	frontendWrote, backendTried := make(chan struct{}), make(chan struct{})
+	var wroteOnce, triedOnce sync.Once
+	wait := func(ch chan struct{}) bool {
+		select {
+		case <-ch:
+			return true
+		case <-time.After(8 * time.Second):
+			return false
+		}
+	}
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Messages []struct {
+				Role    string          `json:"role"`
+				Content json.RawMessage `json:"content"`
+			} `json:"messages"`
+		}
+		if json.NewDecoder(r.Body).Decode(&body) != nil || requests.Add(1) > 24 {
+			http.Error(w, "bad fixture request", 500)
+			return
+		}
+		var system, user, tool strings.Builder
+		for _, m := range body.Messages {
+			var text string
+			if json.Unmarshal(m.Content, &text) != nil {
+				var blocks []struct {
+					Text string `json:"text"`
+				}
+				json.Unmarshal(m.Content, &blocks)
+				for _, b := range blocks {
+					text += b.Text
+				}
+			}
+			switch m.Role {
+			case "system", "developer":
+				system.WriteString(text)
+			case "user":
+				user.WriteString(text)
+			case "tool":
+				tool.WriteString(text)
+			}
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		emit := func(delta any, reason any) {
+			raw, _ := json.Marshal(map[string]any{"id": "offline", "object": "chat.completion.chunk", "created": 1, "model": "team-fixture", "choices": []any{map[string]any{"index": 0, "delta": delta, "finish_reason": reason}}})
+			fmt.Fprintf(w, "data: %s\n\n", raw)
+		}
+		call := func(id, name string, args any) {
+			raw, _ := json.Marshal(args)
+			emit(map[string]any{"role": "assistant", "tool_calls": []any{map[string]any{"index": 0, "id": id, "type": "function", "function": map[string]any{"name": name, "arguments": string(raw)}}}}, nil)
+			emit(map[string]any{}, "tool_calls")
+		}
+		final := func(text string) {
+			emit(map[string]any{"role": "assistant", "content": text}, nil)
+			emit(map[string]any{}, "stop")
+		}
+		defer fmt.Fprint(w, "data: [DONE]\n\n")
+		switch {
+		case strings.Contains(system.String(), "Selected role: Frontend Fixture"):
+			switch frontendCalls.Add(1) {
+			case 1:
+				started.Done()
+				if !wait(bothStarted) {
+					final("members did not run in parallel")
+					return
+				}
+				call("fe-write", "write", map[string]any{"path": "shared.txt", "content": "frontend"})
+			case 2:
+				wroteOnce.Do(func() { close(frontendWrote) })
+				wait(backendTried) // stay live while the teammate attempts the same file
+				final("Wrote shared.txt")
+			default:
+				final("Wrote shared.txt")
+			}
+		case strings.Contains(system.String(), "Selected role: Backend Fixture"):
+			switch backendCalls.Add(1) {
+			case 1:
+				started.Done()
+				if !wait(bothStarted) {
+					final("members did not run in parallel")
+					return
+				}
+				call("be-own", "write", map[string]any{"path": "api.txt", "content": "backend"})
+			case 2:
+				wait(frontendWrote)
+				call("be-shared", "write", map[string]any{"path": "shared.txt", "content": "backend overwrite"})
+			default:
+				if strings.Contains(tool.String(), "owned by member") {
+					sawConflict.Store(true)
+				}
+				triedOnce.Do(func() { close(backendTried) })
+				final("Wrote api.txt; shared.txt is owned by the frontend, reported for the Leader")
+			}
+		case strings.Contains(user.String(), `"status":"completed"`):
+			leaderDone.Store(true)
+			final("Both members delivered in parallel.")
+		default:
+			call("plan", "delegate_tasks", map[string]any{"plan_id": "parallel-v1", "summary": "Parallel front and back", "tasks": []any{
+				map[string]any{"key": "fe", "assigned_employee_id": "bot_frontend", "title": "Frontend", "description": "Own shared.txt.", "acceptance": "shared.txt written"},
+				map[string]any{"key": "be", "assigned_employee_id": "bot_backend_senior", "title": "Backend", "description": "Own api.txt.", "acceptance": "api.txt written"},
+			}})
+		}
+	}))
+	defer upstream.Close()
+	models := map[string]any{"providers": map[string]any{"offline-team": map[string]any{"api": "openai-completions", "baseUrl": upstream.URL + "/v1", "apiKey": "test-only-no-billing", "models": []any{map[string]any{"id": "team-fixture", "input": []string{"text"}, "contextWindow": 32768, "maxTokens": 4096}}}}}
+	raw, _ := json.Marshal(models)
+	os.WriteFile(filepath.Join(agent, "models.json"), raw, 0600)
+	os.WriteFile(filepath.Join(agent, "settings.json"), []byte(`{"cacheWarming":"off","enableInstallTelemetry":false}`), 0600)
+	db, err := store.Open(filepath.Join(dir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	defer cancel()
+	p, _ := db.GetProject(ctx, "proj_botsteam")
+	p.RootPath, p.Mode = root, core.ModeLeader
+	db.UpsertProject(ctx, p)
+	for id, name := range map[string]string{"bot_leader": "Leader Fixture", "bot_frontend": "Frontend Fixture", "bot_backend_senior": "Backend Fixture"} {
+		emp, _ := db.GetEmployee(ctx, id)
+		emp.Name, emp.ProviderID, emp.ModelID, emp.ThinkingLevel, emp.AutoCompact = name, "offline-team", "team-fixture", "off", false
+		if err = db.UpsertEmployee(ctx, emp); err != nil {
+			t.Fatal(err)
+		}
+	}
+	broker := permissions.New(time.Second, nil)
+	if err = broker.SetPolicy(permissions.Policy{ProjectID: p.ID, Root: root, Capabilities: []string{"file_write"}}); err != nil {
+		t.Fatal(err)
+	}
+	bridgeURL := ""
+	eng := engine.NewEngine(db, engine.Options{PiPath: piPath, AgentDir: agent, MaxConcurrentRuns: 3, PrepareRun: func(ctx context.Context, task *core.Task, project *core.Project, emp *core.Employee, runID string) (engine.RunSetup, error) {
+		token, cleanup := broker.Register(ctx, permissions.Run{RunID: runID, TaskID: task.ID, ProjectID: project.ID, EmployeeID: emp.ID, Root: root})
+		return engine.RunSetup{ExtensionPath: extension, Env: map[string]string{"BOTSTEAM_BRIDGE_URL": bridgeURL + "/api/runtime", "BOTSTEAM_RUN_TOKEN": token, "PI_OFFLINE": "1", "PI_TELEMETRY": "0"}, Cleanup: cleanup}, nil
+	}})
+	defer eng.Close(context.Background())
+	srv := api.NewServer(db, eng, nil, root)
+	srv.ConfigureServices(api.Services{Permissions: broker, DataDir: filepath.Join(dir, "private")})
+	bridge := httptest.NewServer(srv)
+	defer bridge.Close()
+	bridgeURL = bridge.URL
+	task, err := eng.SubmitTask(ctx, engine.SubmitTaskRequest{ProjectID: p.ID, Mode: core.ModeLeader, Title: "Build both sides at once"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for ctx.Err() == nil {
+		if latest, _ := db.GetTask(ctx, task.ID); latest != nil && store.Terminal(latest.Status) {
+			task = latest
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if task.Status != core.TaskCompleted || !leaderDone.Load() {
+		t.Fatalf("team did not finish: %s %q", task.Status, task.ResultSummary)
+	}
+	children, _ := db.ListSubtasks(ctx, task.ID)
+	for _, child := range children {
+		if child.Status != core.TaskCompleted || strings.Contains(child.ResultSummary, "did not run in parallel") {
+			t.Fatalf("member was not parallel or failed: %+v", child)
+		}
+	}
+	shared, _ := os.ReadFile(filepath.Join(root, "shared.txt"))
+	own, _ := os.ReadFile(filepath.Join(root, "api.txt"))
+	if string(shared) != "frontend" || string(own) != "backend" || !sawConflict.Load() {
+		t.Fatalf("file ownership not enforced: shared=%q api=%q conflictSeen=%t", shared, own, sawConflict.Load())
+	}
+	t.Logf("bundled Pi: %d members ran concurrently; teammate write to an owned file was rejected; %d localhost requests, zero paid inference", len(children), requests.Load())
+}

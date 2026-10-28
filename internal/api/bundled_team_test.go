@@ -19,10 +19,16 @@ import (
 	"time"
 )
 
-func TestBundledPiDelegatesWritesAndPreviews(t *testing.T)          { runBundledTeam(t, false) }
-func TestBundledPiBatchPlanDependenciesAndConvergence(t *testing.T) { runBundledTeam(t, true) }
+func TestBundledPiDelegatesWritesAndPreviews(t *testing.T)          { runBundledTeam(t, false, false) }
+func TestBundledPiBatchPlanDependenciesAndConvergence(t *testing.T) { runBundledTeam(t, true, false) }
 
-func runBundledTeam(t *testing.T, batch bool) {
+// The plan names only the frontend; the engine appends the reviewer, which receives
+// the engine-observed changed file instead of re-exploring the workspace.
+func TestBundledPiAutomaticReviewGateReceivesObservedFiles(t *testing.T) {
+	runBundledTeam(t, true, true)
+}
+
+func runBundledTeam(t *testing.T, batch, gate bool) {
 	piPath, _ := filepath.Abs("../../resources/pi-engine/pi")
 	if _, err := os.Stat(piPath); err != nil {
 		t.Skip("bundled platform Pi is unavailable")
@@ -35,7 +41,7 @@ func runBundledTeam(t *testing.T, batch bool) {
 	os.MkdirAll(agent, 0700)
 	const page = `<!doctype html><html><body><h1>Hello World</h1><svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="20"/></svg></body></html>`
 	var requests, workerCalls, reviewerCalls, resultCalls atomic.Int32
-	var sawRoster, sawTools, sawDependency, sawDelivery atomic.Bool
+	var sawRoster, sawTools, sawDependency, sawDelivery, sawObserved atomic.Bool
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Messages []struct {
@@ -108,6 +114,9 @@ func runBundledTeam(t *testing.T, batch bool) {
 			if strings.Contains(user.String(), `"dependency_deliveries"`) && strings.Contains(user.String(), "preview requested, not visually verified") && strings.Contains(user.String(), `"revision":1`) {
 				sawDependency.Store(true)
 			}
+			if strings.Contains(user.String(), "Automatic review gate") && strings.Contains(user.String(), `"changed_files":["hello.html"]`) {
+				sawObserved.Store(true)
+			}
 			if reviewerCalls.Add(1) == 1 {
 				call("review-read", "read", map[string]any{"path": "hello.html"})
 			} else {
@@ -125,7 +134,11 @@ func runBundledTeam(t *testing.T, batch bool) {
 			if strings.Contains(user.String(), `"team_directory"`) && strings.Contains(user.String(), `"id":"bot_frontend"`) {
 				sawRoster.Store(true)
 			}
-			if batch {
+			if gate {
+				call("delegate-plan", "delegate_tasks", map[string]any{"plan_id": "hello-gate", "summary": "Create a page", "review": true, "tasks": []any{
+					map[string]any{"key": "page", "assigned_employee_id": "bot_frontend", "title": "Hello World page", "description": "Create hello.html, read it back and request preview_file. Preserve unrelated files.", "acceptance": "Actual hello.html exists and is read back; preview requested."},
+				}})
+			} else if batch {
 				call("delegate-plan", "delegate_tasks", map[string]any{"plan_id": "hello-v1", "summary": "Create a page, then independently review its real file", "tasks": []any{
 					map[string]any{"key": "review", "assigned_employee_id": "bot_reviewer", "title": "Review page", "description": "Read hello.html after frontend delivery and report actual findings.", "acceptance": "Read the actual file; report findings, never claim a visual test.", "depends_on": []string{"page"}},
 					map[string]any{"key": "page", "assigned_employee_id": "bot_frontend", "title": "Hello World page", "description": "Create hello.html, read it back and request preview_file. Preserve unrelated files.", "acceptance": "Actual hello.html exists and is read back; preview requested."},
@@ -209,6 +222,17 @@ func runBundledTeam(t *testing.T, batch bool) {
 	for _, child := range children {
 		if child.Status != core.TaskCompleted {
 			t.Fatalf("child failed: %+v", child)
+		}
+	}
+	if gate {
+		review := core.Task{}
+		for _, child := range children {
+			if child.Kind == core.TaskKindReview {
+				review = child
+			}
+		}
+		if review.Kind != core.TaskKindReview || review.AssignedEmployeeID != "bot_reviewer" || !sawObserved.Load() {
+			t.Fatalf("review gate missing or did not receive observed files: kind=%q member=%s observed=%t", review.Kind, review.AssignedEmployeeID, sawObserved.Load())
 		}
 	}
 	if !sawDelivery.Load() || (batch && (!sawDependency.Load() || reviewerCalls.Load() != 2 || resultCalls.Load() != 1)) {

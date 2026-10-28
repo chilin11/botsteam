@@ -49,7 +49,7 @@ jobs:
           node --check web/composer.js
           node --check web/activity.js
           node --check web/mcp.js
-          node --test scripts/web-regression.test.cjs scripts/settings-regression.test.cjs scripts/projects-regression.test.cjs scripts/workbench-regression.test.cjs scripts/messages-regression.test.cjs
+          node --test scripts/web-regression.test.cjs scripts/settings-regression.test.cjs scripts/projects-regression.test.cjs scripts/workbench-regression.test.cjs scripts/messages-regression.test.cjs scripts/pipeline-regression.test.cjs scripts/rail-regression.test.cjs
 
       - name: Run Go Unit & Concurrency Race Tests
         run: |

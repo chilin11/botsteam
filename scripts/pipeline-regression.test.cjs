@@ -1,0 +1,38 @@
+const fs = require('node:fs'), vm = require('node:vm'), path = require('node:path'), assert = require('node:assert/strict'), { test } = require('node:test');
+const load = () => { const c = { window: {} }; vm.createContext(c); vm.runInContext(fs.readFileSync(path.join(__dirname, '../web/pipeline.js'), 'utf8'), c); return c.window.BotsTeamPipeline; };
+const P = load();
+const plan = { summary: 'API + page', tasks: [
+  { key: 'api', task_id: 't-api', assigned_employee_id: 'backend', title: 'API', acceptance: 'go test' },
+  { key: 'page', task_id: 't-page', assigned_employee_id: 'frontend', title: 'Page', acceptance: 'renders' },
+  { key: 'review_gate', task_id: 't-review', assigned_employee_id: 'reviewer', title: 'Review', depends_on: ['api', 'page'], kind: 'review' },
+] };
+const names = { backend: 'Backend', frontend: 'Frontend', reviewer: 'Reviewer' };
+const run = (tasks, english = true) => P.view(plan, new Map(tasks.map(t => [t.id, t])), id => names[id], english);
+
+test('independent writers share the first stage; the review gate is its own later stage', () => {
+  const model = run([]);
+  assert.equal(JSON.stringify(model.columns.map(column => column.map(work => work.key))), JSON.stringify([['api', 'page'], ['review_gate']]));
+  assert.deepEqual(Array.from(model.labels), ['Step 1', 'Review']);
+  assert.equal(model.total, 3); assert.equal(model.settled, 0);
+});
+
+test('reviewer waits only for unfinished upstream members and names them', () => {
+  const model = run([{ id: 't-api', status: 'completed' }, { id: 't-page', status: 'running' }, { id: 't-review', status: 'pending', phase: 'waiting_dependency' }]);
+  assert.equal(model.nodes.get('review_gate').state, 'waiting'); assert.equal(model.nodes.get('review_gate').label, 'Waiting for Frontend');
+  assert.equal(model.nodes.get('page').state, 'running'); assert.equal(model.settled, 1);
+});
+
+test('review verdict, idle skip and upstream failure come from persisted results', () => {
+  const done = [{ id: 't-api', status: 'completed' }, { id: 't-page', status: 'completed' }];
+  assert.equal(run([...done, { id: 't-review', status: 'completed', result_summary: 'CHANGES_REQUESTED\nweb/a.js:3 bug' }]).nodes.get('review_gate').state, 'changes');
+  assert.equal(run([...done, { id: 't-review', status: 'completed', result_summary: '[Review skipped] nothing' }]).nodes.get('review_gate').state, 'skipped');
+  assert.equal(run([{ id: 't-api', status: 'failed', result_summary: 'boom' }, { id: 't-page', status: 'completed' }, { id: 't-review', status: 'failed', result_summary: 'Not executed: dependency "API" failed' }]).nodes.get('review_gate').state, 'blocked');
+  assert.equal(run([{ id: 't-api', status: 'pending', phase: 'workspace_queue' }]).nodes.get('api').label, 'Queued · workspace busy');
+  assert.equal(run([{ id: 't-api', status: 'pending', phase: 'run_slot_queue' }]).nodes.get('api').label, 'Queued · waiting for a run slot');
+  assert.equal(run([{ id: 't-api', status: 'running', phase: 'waiting_approval' }], false).nodes.get('api').label, '等待你的授权');
+});
+
+test('malformed cyclic plans render without looping', () => {
+  const cyclic = { tasks: [{ key: 'a', depends_on: ['b'] }, { key: 'b', depends_on: ['a'] }] };
+  assert.equal(P.stages(cyclic).flat().length, 2);
+});

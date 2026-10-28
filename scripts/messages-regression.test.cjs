@@ -27,3 +27,12 @@ test('a late active task snapshot cannot revive a settled response or typing',()
  const p=create();p.ingest(ev(1,'run_starting','run1',''));p.ingest(ev(2,'text_delta','run1','Partial'));p.ingest(ev(3,'task_cancelled','run1',JSON.stringify({summary:'Stopped WIP'})));
  const reply=p.project([{...task,status:'running'}]).find(row=>row.kind==='reply');assert.equal(reply.status,'cancelled');assert.equal(reply.activity,null);assert.equal(reply.text,'Stopped WIP');
 });
+
+test('last activity comes only from observed tool events, keeps real time and ignores stats/replay',()=>{
+ const p=create();p.ingest(ev(1,'run_starting','run1',''));p.ingest(ev(2,'tool_execution_start','run1',JSON.stringify({toolCallId:'c',toolName:'write',args:{content:'private file body'}})));
+ p.ingest(ev(3,'tool_execution_end','run1',JSON.stringify({toolCallId:'c',toolName:'write',isError:false})));const run=p.state(task.id).runs.get('run1'),last=run.lastActivity;
+ assert.equal(last.at,Date.parse('2026-01-01T00:00:03Z'));assert.equal(last.tool,'write');assert.equal(last.ended,true);assert.equal(last.error,false);assert.equal(JSON.stringify(last).includes('private'),false);
+ p.ingest(ev(4,'context_usage','run1','{}'));p.ingest(ev(3,'tool_execution_end','run1',JSON.stringify({toolName:'bash',isError:true})));assert.equal(run.lastActivity,last);
+ const invalid=ev(5,'tool_execution_start','run1',JSON.stringify({toolName:'read'}));invalid.created_at='not a timestamp';p.ingest(invalid);assert.equal(run.lastActivity,last);
+ assert.equal(p.project([task]).find(row=>row.kind==='reply').lastActivity,last);
+});
