@@ -63,13 +63,14 @@
     backend_junior: { light: "#d4e9e7", mid: "#91bdb7", dark: "#547f7b", face: "#243a39", accent: "#bee8df", detail: "junior" },
     frontend: { light: "#e5def2", mid: "#b4a1cf", dark: "#796791", face: "#332b41", accent: "#ddd0f3", detail: "frontend" },
     frontend_junior: { light: "#f2dfdc", mid: "#d0aaa4", dark: "#936c68", face: "#41302f", accent: "#f0cbc2", detail: "junior" },
-    reviewer: { light: "#e0e4eb", mid: "#acb5c2", dark: "#717e91", face: "#2e3542", accent: "#d5e0f2", detail: "reviewer" }
+    reviewer: { light: "#e0e4eb", mid: "#acb5c2", dark: "#717e91", face: "#2e3542", accent: "#d5e0f2", detail: "reviewer" },
+    operator: { light: "#cde9f6", mid: "#82b3d6", dark: "#3c6d94", face: "#1f2d3a", accent: "#99d1f2", detail: "operator" }
   };
   let avatarSequence = 0;
   function roleName(roleKey) {
     const source = typeof roleKey === "object" && roleKey ? (roleKey.id || roleKey.role) : roleKey;
     const key = String(source || "leader").replace(/^bot_/, "");
-    return personas[key] ? key : key === "backend" ? "backend_senior" : "architect";
+    return personas[key] ? key : key === "backend" ? "backend_senior" : key === "operator" ? "operator" : "architect";
   }
   function mountAvatar(container, roleKey, size = 36) {
     if (!container) return null;
@@ -104,6 +105,7 @@
     if (p.detail === "leader") svg.appendChild(node("path", { d: "m26 20 3 2 3-3 3 3 3-2", fill: "none", stroke: p.dark, "stroke-width": 1.5, "stroke-linecap": "round", "stroke-linejoin": "round" }));
     if (p.detail === "architect") svg.appendChild(node("path", { d: "m28 21 4-3 4 3", fill: "none", stroke: p.dark, "stroke-width": 1.5, "stroke-linecap": "round" }));
     if (p.detail === "frontend") svg.appendChild(node("circle", { cx: 42, cy: 21, r: 2, fill: p.light }));
+    if (p.detail === "operator") svg.appendChild(node("rect", { x: 26, y: 19, width: 12, height: 3, rx: 1.5, fill: p.accent }));
     container.replaceChildren(svg);
     return svg;
   }

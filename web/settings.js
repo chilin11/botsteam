@@ -467,13 +467,59 @@
       try{const status=await this.json("/api/models/catalog/refresh",{method:"POST",body:{}});this.renderCatalogStatus(status);await this.fillCatalogDefaults();await this.load();this.feedback(this.text("公开资料已刷新，手动值未变；新任务采用自动值。","Catalog refreshed; manual values unchanged. Future runs use automatic values."));}
       catch(error){this.feedback(error.message,true);}finally{this.setBusy(false);}
     }
-    async loadSkills(){
-      const id=this.options.project?.()?.id,view=this.el("settings-skills-list");if(!view)return;view.replaceChildren();
-      if(!id){view.textContent=this.text("先选择项目","Select a project first");return;}
-      try{const skills=await this.json(`/api/skills?project_id=${encodeURIComponent(id)}`);if(id!==this.options.project?.()?.id)return;
-        if(!skills.length)view.textContent=this.text("暂无项目技能。成员可按需学习和保存，不会自动注入完整技能库。","No project skills yet. Bots learn and save on demand; the full catalog is not injected into tasks.");
-        for(const skill of skills){const member=this.options.employees?.().find(item=>item.id===skill.employee_id);view.appendChild(node("p","knowledge-meta",`${skill.name} · r${skill.revision} · ${member?.name||skill.employee_id}: ${skill.description}`));}
-      }catch(error){if(id===this.options.project?.()?.id)view.textContent=error.message;}
+    async loadSkills() {
+      const id = this.options.project?.()?.id, view = this.el("settings-skills-list");
+      if (!view) return;
+      view.replaceChildren();
+      const empSelect = this.el("skill-employee-select");
+      if (empSelect) {
+        empSelect.replaceChildren();
+        (this.options.employees?.() || []).forEach(emp => {
+          const opt = document.createElement("option");
+          opt.value = emp.id;
+          opt.textContent = `${emp.name} (${emp.role})`;
+          empSelect.appendChild(opt);
+        });
+      }
+      if (!id) {
+        view.textContent = this.text("先选择项目", "Select a project first");
+        return;
+      }
+      try {
+        const skills = await this.json(`/api/skills?project_id=${encodeURIComponent(id)}`);
+        if (id !== this.options.project?.()?.id) return;
+        if (!skills.length) {
+          view.textContent = this.text(
+            "暂无项目技能。成员可按需学习和保存工程规范，不会自动注入完整技能库。",
+            "No project skills yet. Bots learn and save on demand; the full catalog is not injected into tasks."
+          );
+          return;
+        }
+        for (const skill of skills) {
+          const member = this.options.employees?.().find(item => item.id === skill.employee_id);
+          const card = node("article", "skill-card");
+          const top = node("div", "skill-card-top");
+          const title = node("strong", "skill-card-title", skill.name);
+          const meta = node("span", "skill-card-meta", `r${skill.revision} · ${member?.name || skill.employee_id}`);
+          top.append(title, meta);
+          const desc = node("p", "skill-card-desc", skill.description);
+          card.append(top, desc);
+          if (skill.body) {
+            const preview = node("pre", "skill-card-body-preview", skill.body);
+            preview.hidden = true;
+            const toggle = node("button", "text-btn", this.text("展开指令正文 ↓", "View instructions ↓"));
+            toggle.type = "button";
+            toggle.addEventListener("click", () => {
+              preview.hidden = !preview.hidden;
+              toggle.textContent = preview.hidden ? this.text("展开指令正文 ↓", "View instructions ↓") : this.text("收起指令正文 ↑", "Collapse instructions ↑");
+            });
+            card.append(toggle, preview);
+          }
+          view.appendChild(card);
+        }
+      } catch (error) {
+        if (id === this.options.project?.()?.id) view.textContent = error.message;
+      }
     }
     async remove() {
       if (this.busy || !this.selected) return;

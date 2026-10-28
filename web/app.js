@@ -124,13 +124,15 @@
     teamOption: "团队协作 · 自动分工", directGroup: "成员直聊", directShort: "直聊", teamModeHint: "由当前项目的主管协调团队，不是额外的 Leader。", directModeHint: "只交给选中的成员，不进行团队委派。",
     heroDesc: "交给团队自动分工，或选择一位成员直接处理。", syncLeaderModel: "与主管一致", providerAuth: "认证方式", authAnthropic: "Anthropic 标准 · x-api-key", authBearer: "兼容网关 · Bearer",
     selectAll: "全选", selectNone: "全不选", invertSelection: "反选", selectionFilterHint: "仅作用于当前搜索结果", modelConfigNote: "只保存勾选模型。新获取的模型默认不勾选；可单独设置上下文和思考等级，实际支持以 Pi 回读为准。",
-    botModelDefaultNote: "选择模型时使用其默认思考等级；当前角色可以单独调整，已有角色不会被模型设置自动覆盖。", roleLeader: "团队主管", roleArchitect: "架构师", roleBackend: "后端工程师", roleFrontend: "前端工程师", roleReviewer: "代码审查", usageUnavailable: "等待上下文统计", unknownWindow: "窗口未指定", status_waiting_approval: "等待授权", status_delegating: "委派中"
+    botModelDefaultNote: "选择模型时使用其默认思考等级；当前角色可以单独调整，已有角色不会被模型设置自动覆盖。", roleLeader: "团队主管", roleArchitect: "架构师", roleBackend: "后端工程师", roleFrontend: "前端工程师", roleReviewer: "代码审查", roleOperator: "桌面操作员 · Computer Use", usageUnavailable: "等待上下文统计", unknownWindow: "窗口未指定", status_waiting_approval: "等待授权", status_delegating: "委派中",
+    teamRoles: "团队成员", duplicateRole: "复制", deleteRole: "删除", skillsAndMemory: "技能与记忆", skillsMemoryDesc: "项目技能与工程经验按需检索与激活，支持自主沉淀与主动修正。", addSkill: "新建技能", skillEditorTitle: "编写项目技能", skillName: "技能名称", skillEmployee: "归属成员", skillDesc: "简短说明", skillBody: "技能正文与指引", roleCapabilities: "工具与能力分配", capFiles: "代码与文件", capShell: "终端命令", capBrowser: "内置浏览器", capComputer: "桌面自动化 (Computer Use)", capReview: "代码审查门", capPlanning: "统筹与派发"
   });
   Object.assign(i18n.en, {
     teamOption: "Team collaboration · Auto-delegate", directGroup: "Direct conversation", directShort: "Direct", teamModeHint: "The project's team lead coordinates the team. This is not a second Leader.", directModeHint: "Only the selected member handles this task, without team delegation.",
     heroDesc: "Let the team delegate work, or choose a member to handle it directly.", syncLeaderModel: "Match team lead", providerAuth: "Authentication", authAnthropic: "Anthropic standard · x-api-key", authBearer: "Compatible gateway · Bearer",
     selectAll: "Select all", selectNone: "Select none", invertSelection: "Invert selection", selectionFilterHint: "Applies to current search results", modelConfigNote: "Only selected models are saved. Newly fetched models stay unselected. Configure each model's context and thinking levels; Pi runtime readback remains authoritative.",
-    botModelDefaultNote: "Selecting a model applies its default thinking level. Each role can override it; existing roles are not changed automatically.", roleLeader: "Team lead", roleArchitect: "Architect", roleBackend: "Backend engineer", roleFrontend: "Frontend engineer", roleReviewer: "Code reviewer", usageUnavailable: "Context usage not available yet", unknownWindow: "window unspecified", status_waiting_approval: "Awaiting approval", status_delegating: "Delegating"
+    botModelDefaultNote: "Selecting a model applies its default thinking level. Each role can override it; existing roles are not changed automatically.", roleLeader: "Team lead", roleArchitect: "Architect", roleBackend: "Backend engineer", roleFrontend: "Frontend engineer", roleReviewer: "Code reviewer", roleOperator: "Computer Use Operator", usageUnavailable: "Context usage not available yet", unknownWindow: "window unspecified", status_waiting_approval: "Awaiting approval", status_delegating: "Delegating",
+    teamRoles: "Subagents & Roles", duplicateRole: "Duplicate", deleteRole: "Delete", skillsAndMemory: "Skills & Memory", skillsMemoryDesc: "Project skills and long-term memory indexed on demand, with self-learning and user review.", addSkill: "New Skill", skillEditorTitle: "Author Project Skill", skillName: "Skill name", skillEmployee: "Assigned member", skillDesc: "Description", skillBody: "Skill instructions and body", roleCapabilities: "Tool Capabilities Grant", capFiles: "Files & Code", capShell: "Terminal & Shell", capBrowser: "Browser", capComputer: "Computer Use", capReview: "Review Gate", capPlanning: "Lead & Delegate"
   });
   Object.assign(i18n.zh, { workbench: "工作台", inspectDetails: "在工作台查看", inspectDetailsHint: "在右侧工作台查看任务目标、验收标准与执行工具", settingsPermissions: "权限", permissionsDescription: "为当前项目设置持续授权，避免每次点击 Allow once。随时可以撤销。", permissionPreset: "授权预设", permissionCustom: "自定义权限", permissionAsk: "全部逐次询问", permissionFiles: "允许项目文件写入", permissionTrusted: "信任项目 · 文件、终端、已启用工具", permissionWarning: "应用授权不是系统沙箱。终端/插件使用你的系统账号。授权只用于此项目并保存在本机，直到撤销；不会安装或启用未接入的工具。", revokePermissions: "撤销全部授权", savePermissions: "保存项目权限", allowProject: "此项目始终允许", stopped: "已停止", you: "你", projectMode: "项目群聊", composerNote: "成员在同一个项目中协作 · 可在权限设置中持续授权", pluginsDescription: "手动启用本地插件；按项目权限执行。", pluginsTip: "从 .botsteam/plugins/ 发现本地插件。执行能力由项目权限管理。" });
   Object.assign(i18n.en, { workbench: "Workbench", inspectDetails: "Inspect", inspectDetailsHint: "Inspect task brief, acceptance and tools in workbench", settingsPermissions: "Permissions", permissionsDescription: "Grant capabilities for this project instead of approving each call. Revoke at any time.", permissionPreset: "Permission preset", permissionCustom: "Custom capabilities", permissionAsk: "Ask for every call", permissionFiles: "Allow project file writes", permissionTrusted: "Trust project · files, shell, enabled tools", permissionWarning: "App authorization is not an OS sandbox. Shell/plugins use your OS account. Grants are local to this project until revoked; they do not install or enable disconnected tools.", revokePermissions: "Revoke all grants", savePermissions: "Save project permissions", allowProject: "Always allow for project", stopped: "Stopped", you: "You", projectMode: "Project group chat", composerNote: "A shared project with your team · manage persistent grants in Permissions", pluginsDescription: "Enable local plugins explicitly; project permissions apply.", pluginsTip: "Plugins are discovered in .botsteam/plugins/. Project permission settings govern execution." });
@@ -614,12 +616,12 @@
         if (pill) pill.textContent = t("botDirectChat");
       }
     } else {
-      if (avatar) mountIcon(avatar, "folder", 22);
+      if (avatar) mountIcon(avatar, "folder", 20);
       if (title) title.textContent = projectDisplayName(currentProject);
-      if (subtitle) subtitle.textContent = currentProject?.root_path || t("chooseFolderFirst");
+      if (subtitle) subtitle.textContent = "";
       if (pill) { const conversation = conversationsUI?.current(); pill.textContent = conversation ? conversationsUI.title(conversation) : t("projectMode"); pill.title = pill.textContent; }
     }
-    if (subtitle) subtitle.title = currentView.type === "bot" ? t("botDirectChat") : (currentProject?.root_path || "");
+    if (subtitle) subtitle.title = "";
   }
 
   function syncTargetPickerWithView() {
@@ -855,25 +857,98 @@
 
   }
 
+  function roleTitle(role) {
+    const map = {
+      leader: t("roleLeader"), architect: t("roleArchitect"), backend: t("roleBackend"),
+      frontend: t("roleFrontend"), fullstack: t("roleFullstack"), qa: t("roleQA"),
+      reviewer: t("roleReviewer"), operator: t("roleOperator")
+    };
+    return map[role] || role;
+  }
+  function levelTitle(lvl) {
+    const map = { principal: t("levelPrincipal"), senior: t("levelSenior"), mid: t("levelMid"), junior: t("levelJunior") };
+    return map[lvl] || lvl;
+  }
+  function renderRoleCapabilities(role) {
+    const container = document.getElementById("role-capabilities-chips");
+    if (!container) return;
+    container.replaceChildren();
+    const capabilities = [
+      { label: t("capFiles"), active: ["leader", "architect", "backend", "frontend", "fullstack", "qa", "reviewer", "operator"].includes(role) },
+      { label: t("capShell"), active: ["leader", "backend", "fullstack", "qa", "operator"].includes(role) },
+      { label: t("capBrowser"), active: ["frontend", "fullstack", "qa", "operator"].includes(role) },
+      { label: t("capComputer"), active: role === "operator" },
+      { label: t("capReview"), active: ["leader", "reviewer"].includes(role) },
+      { label: t("capPlanning"), active: role === "leader" }
+    ];
+    capabilities.forEach(cap => {
+      const chip = document.createElement("span");
+      chip.className = "role-cap-chip" + (cap.active ? " active" : "");
+      chip.textContent = cap.label;
+      container.appendChild(chip);
+    });
+  }
+  function renderRolesCardsList() {
+    const list = document.getElementById("roles-cards-list");
+    if (!list) return;
+    list.replaceChildren();
+    employees.forEach(emp => {
+      const card = document.createElement("div");
+      card.className = "role-nav-card" + (emp.id === editingBotId ? " active" : "");
+      card.setAttribute("role", "button");
+      card.setAttribute("tabindex", "0");
+      card.setAttribute("aria-label", employeeDisplayName(emp));
+      const avatarBox = document.createElement("div");
+      avatarBox.className = "avatar-preview-box";
+      mountBotAvatar(avatarBox, emp, 36);
+      const info = document.createElement("div");
+      info.className = "role-nav-card-info";
+      const name = document.createElement("div");
+      name.className = "role-nav-card-name";
+      name.textContent = employeeDisplayName(emp);
+      const tags = document.createElement("div");
+      tags.className = "role-nav-card-tags";
+      const roleBadge = document.createElement("span");
+      roleBadge.className = "role-badge-tag";
+      roleBadge.textContent = roleTitle(emp.role);
+      const levelBadge = document.createElement("span");
+      levelBadge.className = "role-badge-tag";
+      levelBadge.textContent = levelTitle(emp.task_level || "senior");
+      tags.append(roleBadge, levelBadge);
+      info.append(name, tags);
+      card.append(avatarBox, info);
+      const selectCard = () => {
+        editingBotId = emp.id;
+        const switcher = document.getElementById("cfg-bot-switcher");
+        if (switcher) switcher.value = emp.id;
+        Array.from(list.children || []).forEach(el => el.classList.remove("active"));
+        card.classList.add("active");
+        loadBotConfigIntoForm(emp.id);
+      };
+      card.addEventListener("click", selectCard);
+      card.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); selectCard(); } });
+      list.appendChild(card);
+    });
+  }
   function renderBotSwitcher(refreshForm = true) {
     const switcher = document.getElementById("cfg-bot-switcher");
-    if (!switcher) return;
-    switcher.replaceChildren();
-
-    employees.forEach(emp => {
-      const opt = document.createElement("option");
-      opt.value = emp.id;
-      opt.textContent = employeeDisplayName(emp);
-      switcher.appendChild(opt);
-    });
-
+    if (switcher) {
+      switcher.replaceChildren();
+      employees.forEach(emp => {
+        const opt = document.createElement("option");
+        opt.value = emp.id;
+        opt.textContent = employeeDisplayName(emp);
+        switcher.appendChild(opt);
+      });
+    }
     if (employees.length > 0) {
       if (!editingBotId || !employees.some(e => e.id === editingBotId)) {
         editingBotId = employees[0].id;
       }
-      switcher.value = editingBotId;
-      if (refreshForm) loadBotConfigIntoForm(editingBotId);
+      if (switcher) switcher.value = editingBotId;
     }
+    renderRolesCardsList();
+    if (refreshForm && editingBotId) loadBotConfigIntoForm(editingBotId);
   }
 
   async function loadAvailableModels() {
@@ -1044,15 +1119,20 @@
   }
 
   function loadBotConfigIntoForm(botId) {
+    const heading = document.getElementById("role-display-heading");
+    const badge = document.getElementById("role-display-badge");
+    const delBtn = document.getElementById("btn-delete-bot");
     if (!botId) {
-      // New Bot mode
       editingBotId = null;
       const leader = getLeaderEmployee();
+      if (heading) heading.textContent = currentLang === "en" ? "Custom Specialist" : "定制工程师";
+      if (badge) badge.textContent = currentLang === "en" ? "Unsaved draft" : "未保存的草稿";
+      if (delBtn) delBtn.style.display = "none";
       document.getElementById("cfg-name").value = currentLang === "en" ? "Custom Specialist" : "定制工程师";
       document.getElementById("cfg-role").value = "backend";
       document.getElementById("cfg-level").value = "mid";
       document.getElementById("cfg-avatar-input").value = "🤖";
-      mountBotAvatar(document.getElementById("avatar-preview"), { role: "backend" }, 56);
+      mountBotAvatar(document.getElementById("avatar-preview"), { role: "backend" }, 52);
       document.getElementById("btn-sync-leader-model").hidden = false;
       renderProviderSelect(leader?.provider_id || configuredProviders[0]?.id || "");
       document.getElementById("cfg-model").value = leader?.model_id || "";
@@ -1061,20 +1141,24 @@
       document.getElementById("cfg-compact-threshold").value = 75;
       document.getElementById("cfg-threshold-val").textContent = "75%";
       document.getElementById("cfg-instructions").value = "";
+      renderRoleCapabilities("backend");
       updateModelSuggestions();
+      const list = document.getElementById("roles-cards-list");
+      if (list) Array.from(list.children || []).forEach(el => el.classList.remove("active"));
       return;
     }
-
     const emp = employees.find(e => e.id === botId);
     if (!emp) return;
-
     editingBotId = botId;
+    if (heading) heading.textContent = emp.name;
+    if (badge) badge.textContent = `${roleTitle(emp.role)} · ${levelTitle(emp.task_level || "senior")}`;
+    if (delBtn) delBtn.style.display = (emp.role === "leader" || emp.id === "bot_leader") ? "none" : "inline-flex";
     document.getElementById("btn-sync-leader-model").hidden = emp.id === getLeaderEmployee()?.id;
     document.getElementById("cfg-name").value = emp.name;
     document.getElementById("cfg-role").value = emp.role;
     document.getElementById("cfg-level").value = emp.task_level || "senior";
     document.getElementById("cfg-avatar-input").value = emp.avatar || "🤖";
-    mountBotAvatar(document.getElementById("avatar-preview"), emp, 56);
+    mountBotAvatar(document.getElementById("avatar-preview"), emp, 52);
     renderProviderSelect(emp.provider_id || "");
     document.getElementById("cfg-model").value = emp.model_id || "";
     document.getElementById("cfg-thinking").value = emp.thinking_level || "off";
@@ -1082,8 +1166,56 @@
     document.getElementById("cfg-compact-threshold").value = emp.compact_threshold || 75;
     document.getElementById("cfg-threshold-val").textContent = `${emp.compact_threshold || 75}%`;
     document.getElementById("cfg-instructions").value = emp.instructions || "";
-    document.getElementById("cfg-bot-switcher").value = botId;
+    const switcher = document.getElementById("cfg-bot-switcher");
+    if (switcher) switcher.value = botId;
+    renderRoleCapabilities(emp.role);
     updateModelSuggestions();
+    const list = document.getElementById("roles-cards-list");
+    if (list) {
+      Array.from(list.children || []).forEach(el => {
+        el.classList.toggle("active", el.getAttribute("aria-label") === employeeDisplayName(emp));
+      });
+    }
+  }
+  function duplicateCurrentBot() {
+    const source = editingBotId ? employees.find(e => e.id === editingBotId) : null;
+    loadBotConfigIntoForm(null);
+    if (source) {
+      document.getElementById("cfg-name").value = `${source.name} (${currentLang === "en" ? "Copy" : "副本"})`;
+      document.getElementById("cfg-role").value = source.role;
+      document.getElementById("cfg-level").value = source.task_level || "senior";
+      document.getElementById("cfg-avatar-input").value = source.avatar || "🤖";
+      mountBotAvatar(document.getElementById("avatar-preview"), source, 52);
+      renderProviderSelect(source.provider_id || "");
+      document.getElementById("cfg-model").value = source.model_id || "";
+      document.getElementById("cfg-thinking").value = source.thinking_level || "off";
+      document.getElementById("cfg-auto-compact").checked = source.auto_compact !== false;
+      document.getElementById("cfg-compact-threshold").value = source.compact_threshold || 75;
+      document.getElementById("cfg-threshold-val").textContent = `${source.compact_threshold || 75}%`;
+      document.getElementById("cfg-instructions").value = source.instructions || "";
+      renderRoleCapabilities(source.role);
+    }
+    const heading = document.getElementById("role-display-heading");
+    const badge = document.getElementById("role-display-badge");
+    if (heading) heading.textContent = currentLang === "en" ? "New Custom Role" : "定制新角色";
+    if (badge) badge.textContent = currentLang === "en" ? "Derived copy" : "衍生副本";
+  }
+  async function deleteCurrentBot() {
+    if (!editingBotId) return;
+    const emp = employees.find(e => e.id === editingBotId);
+    if (!emp || emp.role === "leader" || emp.id === "bot_leader") return;
+    if (!confirm(currentLang === "en" ? `Delete role "${emp.name}"?` : `确定删除角色「${emp.name}」？`)) return;
+    try {
+      const res = await apiFetch(`/api/employees/${encodeURIComponent(editingBotId)}`, { method: "DELETE" });
+      if (!res.ok) {
+        const data = await res.json();
+        throw new Error(data.error || `HTTP ${res.status}`);
+      }
+      editingBotId = employees.find(e => e.id !== editingBotId)?.id || null;
+      await loadEmployees();
+    } catch (err) {
+      alert((currentLang === "en" ? "Delete failed: " : "删除失败：") + err.message);
+    }
   }
 
   async function saveBotConfiguration() {
@@ -2216,7 +2348,8 @@
     window.BotsTeamChoices?.init();
     document.getElementById("cfg-provider").addEventListener("change", () => { updateModelSuggestions(); updateModelContextTip(true); });
     document.getElementById("cfg-role").addEventListener("change", () => {
-      mountBotAvatar(document.getElementById("avatar-preview"), { role: document.getElementById("cfg-role").value }, 56);
+      mountBotAvatar(document.getElementById("avatar-preview"), { role: document.getElementById("cfg-role").value }, 52);
+      renderRoleCapabilities(document.getElementById("cfg-role").value);
     });
 
     // Quick Attach Menu
@@ -2252,6 +2385,77 @@
 
     document.getElementById("btn-add-new-bot").addEventListener("click", () => {
       loadBotConfigIntoForm(null);
+    });
+    document.getElementById("btn-duplicate-bot")?.addEventListener("click", duplicateCurrentBot);
+    document.getElementById("btn-delete-bot")?.addEventListener("click", deleteCurrentBot);
+
+    const subnavSkills = document.getElementById("btn-subnav-skills");
+    const subnavMemory = document.getElementById("btn-subnav-memory");
+    const paneSkillsContent = document.getElementById("subpane-skills-content");
+    const paneMemoryContent = document.getElementById("subpane-memory-content");
+
+    subnavSkills?.addEventListener("click", () => {
+      subnavSkills.classList.add("active"); subnavSkills.setAttribute("aria-selected", "true");
+      subnavMemory?.classList.remove("active"); subnavMemory?.setAttribute("aria-selected", "false");
+      if (paneSkillsContent) paneSkillsContent.style.display = "flex";
+      if (paneMemoryContent) paneMemoryContent.style.display = "none";
+    });
+
+    subnavMemory?.addEventListener("click", () => {
+      subnavMemory.classList.add("active"); subnavMemory.setAttribute("aria-selected", "true");
+      subnavSkills?.classList.remove("active"); subnavSkills?.setAttribute("aria-selected", "false");
+      if (paneSkillsContent) paneSkillsContent.style.display = "none";
+      if (paneMemoryContent) {
+        paneMemoryContent.style.display = "flex";
+        loadKnowledgeList();
+      }
+    });
+
+    document.getElementById("btn-add-project-skill")?.addEventListener("click", () => {
+      const drawer = document.getElementById("skill-editor-drawer");
+      if (drawer) {
+        drawer.open = true;
+        document.getElementById("skill-name-input")?.focus();
+      }
+    });
+
+    document.getElementById("btn-cancel-skill")?.addEventListener("click", () => {
+      const drawer = document.getElementById("skill-editor-drawer");
+      if (drawer) drawer.open = false;
+    });
+
+    document.getElementById("skill-editor-form")?.addEventListener("submit", async event => {
+      event.preventDefault();
+      const feedback = document.getElementById("skill-save-feedback");
+      if (!currentProject) {
+        if (feedback) feedback.textContent = currentLang === "en" ? "Select a project first." : "请先选择项目。";
+        return;
+      }
+      const name = document.getElementById("skill-name-input").value.trim();
+      const empId = document.getElementById("skill-employee-select")?.value || "";
+      const desc = document.getElementById("skill-desc-input").value.trim();
+      const body = document.getElementById("skill-body-input").value.trim();
+      if (!name || !desc || !body) return;
+      try {
+        const res = await apiFetch("/api/skills", {
+          method: "POST",
+          body: { project_id: currentProject.id, employee_id: empId, name, description: desc, body }
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+        if (feedback) feedback.textContent = currentLang === "en" ? "Skill saved." : "技能已保存。";
+        document.getElementById("skill-name-input").value = "";
+        document.getElementById("skill-desc-input").value = "";
+        document.getElementById("skill-body-input").value = "";
+        setTimeout(() => {
+          const drawer = document.getElementById("skill-editor-drawer");
+          if (drawer) drawer.open = false;
+          if (feedback) feedback.textContent = "";
+        }, 800);
+        settingsManager?.loadSkills();
+      } catch (err) {
+        if (feedback) feedback.textContent = err.message;
+      }
     });
 
 

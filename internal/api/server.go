@@ -76,6 +76,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/employees", s.handleCreateEmployee)
 	s.mux.HandleFunc("PUT /api/employees/{id}", s.handleUpdateEmployee)
 	s.mux.HandleFunc("POST /api/employees/{id}", s.handleUpdateEmployee)
+	s.mux.HandleFunc("DELETE /api/employees/{id}", s.handleDeleteEmployee)
 	s.mux.HandleFunc("GET /api/models", s.handleGetModels)
 	// Provider and Model Management (like PI-Desktop)
 	s.mux.HandleFunc("GET /api/providers", s.handleListProviders)
@@ -200,6 +201,18 @@ func (s *Server) handleUpdateEmployee(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, req)
+}
+func (s *Server) handleDeleteEmployee(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if id == "" {
+		writeError(w, http.StatusBadRequest, "employee ID required")
+		return
+	}
+	if err := s.store.DeleteEmployee(r.Context(), id); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 func (s *Server) handleCreateEmployee(w http.ResponseWriter, r *http.Request) {

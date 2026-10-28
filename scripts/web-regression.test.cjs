@@ -50,7 +50,7 @@ function fixture(initialStorage = {}) {
     apiFetch, startSSE, pollStatus, focusTask,
     setWorkbench: value => {workbench=value;}, connection: () => streamState,
     renderFileList, loadFiles, updateWorkspaceUI, handleComposerKeydown, submitCurrentTask, updateSendStopButton, stopCurrentTasks,
-    renderTargetPicker, employeeDisplayName, projectDisplayName, updateModelContextTip, updateContextUI, changeBotWorkspace,
+    renderTargetPicker, employeeDisplayName, projectDisplayName, updateModelContextTip, updateContextUI, changeBotWorkspace, openBotSettings, renderBotSwitcher, loadBotConfigIntoForm,
     setLanguageForTest: value => { currentLang = value; }, setProviders: value => { configuredProviders = value; },
     project: () => currentProject, view: () => currentView, setCurrentProject: p => { currentProject = p; },
     setProjects: p => { projects = p; }, setEmployees: e => { employees = e; }, refs: () => taskCards, activeTasks: () => activeTaskIDs };`);
@@ -496,4 +496,32 @@ test('stale per-tab CSRF refreshes credentials without replaying the failed writ
   f.setFetch(async(url,options)=>{calls.push({url,options});if(url==='/api/session'){allow=true;return {ok:true,json:async()=>({csrf:'new-tab-token'})};}return {ok:allow,status:allow?200:403};});
   assert.equal((await f.apiFetch('/api/tasks',{method:'POST',body:{title:'first'}})).status,403);assert.equal(calls.filter(c=>c.url==='/api/tasks').length,1);
   assert.equal((await f.apiFetch('/api/tasks',{method:'POST',body:{title:'retry'}})).status,200);assert.equal(calls.at(-1).options.headers['X-Botsteam-CSRF'],'new-tab-token');
+});
+
+test('roles panel renders dual-pane card list, displays computer use role and grants capabilities', () => {
+  const f = fixture();
+  f.setEmployees([
+    { id: 'bot_leader', name: 'Leader', role: 'leader', task_level: 'senior' },
+    { id: 'bot_operator', name: '桌面自动化操作员', role: 'operator', task_level: 'senior' }
+  ]);
+  f.renderBotSwitcher(true);
+  const cardsList = f.document.getElementById('roles-cards-list');
+  assert.ok(cardsList);
+  assert.equal(cardsList.children.length, 2);
+  assert.match(cardsList.textContent, /Leader/);
+  assert.match(cardsList.textContent, /桌面自动化操作员/);
+  assert.match(cardsList.textContent, /Computer Use|桌面操作员/);
+
+  cardsList.children[1].listeners.click();
+  const heading = f.document.getElementById('role-display-heading');
+  assert.equal(heading.textContent, '桌面自动化操作员');
+  const roleSelect = f.document.getElementById('cfg-role');
+  assert.equal(roleSelect.value, 'operator');
+
+  const chips = f.document.getElementById('role-capabilities-chips');
+  assert.ok(chips);
+  assert.match(chips.textContent, /Computer Use|桌面自动化/);
+
+  const subtitle = f.document.getElementById('context-view-subtitle');
+  assert.equal(subtitle.textContent, '');
 });

@@ -20,7 +20,9 @@
     }
     reset() { this.generation++; this.offset = 0; this.replacement = null; this.bucketValue = "project"; this.rootProject = null; }
     build() {
-      const root = document.getElementById("memories-list-view"); root.replaceChildren();
+      const root = document.getElementById("memories-list-view");
+      if (!root) return;
+      root.replaceChildren();
       root.classList.add("knowledge-manager");
       root.appendChild(el("p", "knowledge-hint", this.text("hint")));
       const toolbar = el("div", "knowledge-toolbar");

@@ -283,4 +283,28 @@ func TestServer_RESTEndpoints(t *testing.T) {
 	if w.Code != http.StatusInternalServerError {
 		t.Errorf("expected 500 for inactive task compact, got %d (%s)", w.Code, w.Body.String())
 	}
+
+	// 14. Test employee delete: leader protected, custom deletable
+	req = newReq("DELETE", "/api/employees/bot_leader", nil)
+	w = httptest.NewRecorder()
+	srv.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Errorf("expected 400 when deleting leader, got %d", w.Code)
+	}
+
+	customBot := core.Employee{ID: "bot_custom_temp", Name: "Temp Specialist", Role: "backend"}
+	cbb, _ := json.Marshal(customBot)
+	req = newReq("POST", "/api/employees", bytes.NewReader(cbb))
+	w = httptest.NewRecorder()
+	srv.ServeHTTP(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create custom employee failed: %d", w.Code)
+	}
+
+	req = newReq("DELETE", "/api/employees/bot_custom_temp", nil)
+	w = httptest.NewRecorder()
+	srv.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Errorf("expected 200 when deleting custom employee, got %d (%s)", w.Code, w.Body.String())
+	}
 }

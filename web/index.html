@@ -162,26 +162,122 @@
           </section>
 
           <section class="settings-tab-pane" id="pane-bots" aria-labelledby="tab-btn-bots" style="display: none;">
-            <div class="settings-pane-heading"><h3 data-i18n="settingsBots">模型与角色</h3><p data-i18n="botsDescription">为每位成员选择模型，定义它的工作方式。</p></div>
-            <div class="bot-switch-row"><div class="grok-form-group"><label for="cfg-bot-switcher" data-i18n="cfgSwitchBot">当前成员</label><select id="cfg-bot-switcher" class="grok-select" data-choice="pills"></select></div><button type="button" class="grok-btn grok-btn-subtle" id="btn-add-new-bot"><span data-icon="plus" data-icon-size="16"></span><span data-i18n="addBot">添加角色</span></button></div>
-            <div class="avatar-picker-wrapper"><div class="avatar-preview-box" id="avatar-preview" data-avatar="leader" data-avatar-size="64"></div><p id="avatar-preset-grid" class="field-hint" data-i18n="avatarAutomatic">头像随角色自动匹配</p><input type="hidden" id="cfg-avatar-input"></div>
-            <div class="form-grid"><div class="grok-form-group"><label for="cfg-name" data-i18n="cfgName">名称</label><input type="text" id="cfg-name" class="grok-input" autocomplete="off"></div><div class="grok-form-group"><label for="cfg-level" data-i18n="cfgLevel">级别</label><select id="cfg-level" class="grok-select" data-choice="segments"><option value="principal" data-i18n="levelPrincipal">专家</option><option value="senior" data-i18n="levelSenior">高级</option><option value="mid" data-i18n="levelMid">中级</option><option value="junior" data-i18n="levelJunior">初级</option></select></div></div>
-            <div class="grok-form-group"><label for="cfg-role" data-i18n="cfgRole">职责</label><select id="cfg-role" class="grok-select" data-choice="segments"><option value="leader" data-i18n="roleLeader">团队主管</option><option value="architect" data-i18n="roleArchitect">架构师</option><option value="backend" data-i18n="roleBackend">后端工程师</option><option value="frontend" data-i18n="roleFrontend">前端工程师</option><option value="fullstack" data-i18n="roleFullstack">全栈工程师</option><option value="qa" data-i18n="roleQA">测试工程师</option><option value="reviewer" data-i18n="roleReviewer">代码审查</option></select></div>
-            <div class="form-grid"><div class="grok-form-group"><label for="cfg-provider" data-i18n="cfgProvider">服务商</label><select id="cfg-provider" class="grok-select" data-choice="pills"><option value="default">Default</option></select></div><div class="grok-form-group"><label for="cfg-thinking" data-i18n="cfgThinking">思考强度</label><select id="cfg-thinking" class="grok-select" data-choice="segments"><option value="off">Off</option><option value="minimal">Minimal</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option><option value="xhigh">Extra high</option><option value="max">max</option></select></div></div>
-            <div class="grok-form-group"><div class="field-label-row"><label for="cfg-model" data-i18n="cfgModel">模型</label><button type="button" class="text-btn" id="btn-sync-leader-model" data-i18n="syncLeaderModel">与 Leader 一致</button></div><input type="text" id="cfg-model" class="grok-input" list="model-suggestions" placeholder="Model ID" spellcheck="false" autocomplete="off"><datalist id="model-suggestions"></datalist><p class="model-context-tip" id="cfg-model-context-tip"></p></div>
-            <p class="field-hint bot-model-default-note" data-i18n="botModelDefaultNote">选择模型时使用该模型的默认思考等级；可以为当前角色单独调整。已有角色配置不会被模型设置自动覆盖。</p>
-            <div class="grok-form-group"><label for="cfg-instructions" data-i18n="cfgInstructions">角色指令</label><textarea id="cfg-instructions" class="grok-textarea" rows="4"></textarea><p class="field-hint" data-i18n="delegationHint">Leader 按职责、级别和角色指令第一段分派任务，第一段请写清专长。</p></div>
-            <div class="setting-row"><div><label for="cfg-auto-compact" data-i18n="cfgAutoCompact">自动压缩上下文</label><p class="field-hint" data-i18n="cfgAutoCompactTip">接近上下文上限时，自动整理对话。</p></div><input type="checkbox" class="switch-input" id="cfg-auto-compact" checked></div>
-            <div class="grok-form-group threshold-group" id="cfg-threshold-group"><div class="field-label-row"><label for="cfg-compact-threshold" data-i18n="cfgCompactThreshold">压缩触发阈值</label><output id="cfg-threshold-val" for="cfg-compact-threshold">75%</output></div><input type="range" id="cfg-compact-threshold" min="50" max="90" step="5" value="75"></div>
-            <footer class="bot-pane-footer"><p id="bot-save-feedback" class="settings-feedback" role="status" aria-live="polite"></p><button type="button" class="grok-btn grok-btn-primary" id="btn-save-bot-cfg" data-i18n="saveApply">保存角色配置</button></footer>
+            <div class="settings-pane-heading"><h3 data-i18n="settingsBots">模型与角色</h3><p data-i18n="botsDescription">为每位成员选择模型，定义它的工作方式与工具授权。</p></div>
+            <div class="roles-workspace">
+              <aside class="roles-list-panel" aria-label="团队成员 / Roles">
+                <div class="roles-list-heading">
+                  <span data-i18n="teamRoles">团队成员</span>
+                  <button type="button" class="sidebar-icon-btn" id="btn-add-new-bot" aria-label="添加角色 / Add role" title="添加角色 / Add role"><span data-icon="plus" data-icon-size="16"></span></button>
+                </div>
+                <div id="roles-cards-list" class="roles-cards-list"></div>
+                <select id="cfg-bot-switcher" class="grok-select" data-choice="pills" style="display: none;"></select>
+              </aside>
+              <div class="role-detail-workspace">
+                <div class="role-detail-header">
+                  <div class="avatar-picker-wrapper"><div class="avatar-preview-box" id="avatar-preview" data-avatar="leader" data-avatar-size="52"></div><input type="hidden" id="cfg-avatar-input"></div>
+                  <div class="role-heading-text">
+                    <h4 class="role-display-heading" id="role-display-heading">Leader</h4>
+                    <p class="role-display-badge" id="role-display-badge">团队主管 · 专家</p>
+                  </div>
+                  <div class="role-header-actions">
+                    <button type="button" class="grok-btn grok-btn-subtle" id="btn-duplicate-bot" title="另存为新角色 / Duplicate role"><span data-icon="copy" data-icon-size="14"></span><span data-i18n="duplicateRole">复制</span></button>
+                    <button type="button" class="grok-btn grok-btn-danger" id="btn-delete-bot" style="display: none;" title="删除角色 / Delete role"><span data-icon="trash" data-icon-size="14"></span><span data-i18n="delete">删除</span></button>
+                  </div>
+                </div>
+                <div class="form-grid">
+                  <div class="grok-form-group"><label for="cfg-name" data-i18n="cfgName">名称</label><input type="text" id="cfg-name" class="grok-input" autocomplete="off"></div>
+                  <div class="grok-form-group"><label for="cfg-level" data-i18n="cfgLevel">级别</label><select id="cfg-level" class="grok-select" data-choice="segments"><option value="principal" data-i18n="levelPrincipal">专家</option><option value="senior" data-i18n="levelSenior">高级</option><option value="mid" data-i18n="levelMid">中级</option><option value="junior" data-i18n="levelJunior">初级</option></select></div>
+                </div>
+                <div class="grok-form-group">
+                  <label for="cfg-role" data-i18n="cfgRole">职责</label>
+                  <select id="cfg-role" class="grok-select" data-choice="segments">
+                    <option value="leader" data-i18n="roleLeader">团队主管</option>
+                    <option value="architect" data-i18n="roleArchitect">架构师</option>
+                    <option value="backend" data-i18n="roleBackend">后端工程师</option>
+                    <option value="frontend" data-i18n="roleFrontend">前端工程师</option>
+                    <option value="fullstack" data-i18n="roleFullstack">全栈工程师</option>
+                    <option value="qa" data-i18n="roleQA">测试工程师</option>
+                    <option value="reviewer" data-i18n="roleReviewer">代码审查</option>
+                    <option value="operator" data-i18n="roleOperator">桌面操作员 · Computer Use</option>
+                  </select>
+                </div>
+                <div class="form-grid">
+                  <div class="grok-form-group"><label for="cfg-provider" data-i18n="cfgProvider">服务商</label><select id="cfg-provider" class="grok-select" data-choice="pills"><option value="default">Default</option></select></div>
+                  <div class="grok-form-group"><label for="cfg-thinking" data-i18n="cfgThinking">思考强度</label><select id="cfg-thinking" class="grok-select" data-choice="segments"><option value="off">Off</option><option value="minimal">Minimal</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option><option value="xhigh">Extra high</option><option value="max">max</option></select></div>
+                </div>
+                <div class="grok-form-group">
+                  <div class="field-label-row"><label for="cfg-model" data-i18n="cfgModel">模型</label><button type="button" class="text-btn" id="btn-sync-leader-model" data-i18n="syncLeaderModel">与 Leader 一致</button></div>
+                  <input type="text" id="cfg-model" class="grok-input" list="model-suggestions" placeholder="Model ID" spellcheck="false" autocomplete="off">
+                  <datalist id="model-suggestions"></datalist>
+                  <p class="model-context-tip" id="cfg-model-context-tip"></p>
+                </div>
+                <div class="grok-form-group">
+                  <label data-i18n="roleCapabilities">工具与能力分配</label>
+                  <div id="role-capabilities-chips" class="role-capabilities-chips"></div>
+                  <p class="field-hint" id="role-capabilities-hint">根据职责自动分配运行工具；桌面操作员具备 Computer Use 操作系统交互权限。</p>
+                </div>
+                <div class="grok-form-group">
+                  <label for="cfg-instructions" data-i18n="cfgInstructions">角色指令</label>
+                  <textarea id="cfg-instructions" class="grok-textarea" rows="4"></textarea>
+                  <p class="field-hint" data-i18n="delegationHint">Leader 按职责、级别和角色指令第一段分派任务，第一段请写清专长。</p>
+                </div>
+                <div class="setting-row">
+                  <div><label for="cfg-auto-compact" data-i18n="cfgAutoCompact">自动压缩上下文</label><p class="field-hint" data-i18n="cfgAutoCompactTip">接近上下文上限时，自动整理对话。</p></div>
+                  <input type="checkbox" class="switch-input" id="cfg-auto-compact" checked>
+                </div>
+                <div class="grok-form-group threshold-group" id="cfg-threshold-group">
+                  <div class="field-label-row"><label for="cfg-compact-threshold" data-i18n="cfgCompactThreshold">压缩触发阈值</label><output id="cfg-threshold-val" for="cfg-compact-threshold">75%</output></div>
+                  <input type="range" id="cfg-compact-threshold" min="50" max="90" step="5" value="75">
+                </div>
+                <footer class="bot-pane-footer">
+                  <p id="bot-save-feedback" class="settings-feedback" role="status" aria-live="polite"></p>
+                  <button type="button" class="grok-btn grok-btn-primary" id="btn-save-bot-cfg" data-i18n="saveApply">保存角色配置</button>
+                </footer>
+              </div>
+            </div>
           </section>
 
           <section class="settings-tab-pane" id="pane-skills" aria-labelledby="tab-btn-skills" style="display: none;">
-            <div class="settings-pane-heading"><h3>Skills</h3><p data-i18n="skillsDescription">项目技能按需加载，不自动注入全部技能库。</p></div>
-            <div id="settings-skills-list" class="grok-list-box"></div>
-            <div class="settings-feature-row"><span class="settings-feature-icon" data-icon="book" data-icon-size="22"></span><div><h4 data-i18n="knowledge">知识库</h4><p data-i18n="knowledgeDescription">查看项目记忆和团队积累的技能。</p></div><button type="button" class="grok-btn grok-btn-subtle" id="btn-settings-knowledge" data-i18n="manage">管理</button></div>
+            <div class="settings-pane-heading">
+              <div class="pane-heading-with-subtabs">
+                <div>
+                  <h3 data-i18n="skillsAndMemory">技能与记忆</h3>
+                  <p data-i18n="skillsMemoryDesc">项目技能与工程经验按需检索与激活，支持自主沉淀与主动修正。</p>
+                </div>
+                <div class="skills-subnav-toggle" role="tablist" aria-label="技能与记忆分区">
+                  <button type="button" class="subnav-pill active" id="btn-subnav-skills" data-sub="skills" role="tab" aria-selected="true"><span data-icon="book" data-icon-size="14"></span><span data-i18n="skillsLabel">项目技能</span></button>
+                  <button type="button" class="subnav-pill" id="btn-subnav-memory" data-sub="memory" role="tab" aria-selected="false"><span data-icon="layers" data-icon-size="14"></span><span data-i18n="memoriesLabel">经验记忆</span></button>
+                </div>
+              </div>
+            </div>
+            <div id="subpane-skills-content" class="skills-unified-view">
+              <div class="skills-toolbar-row">
+                <span class="field-hint" data-i18n="skillsDescription">项目技能按需加载，不自动注入全部技能库。</span>
+                <button type="button" class="grok-btn grok-btn-subtle" id="btn-add-project-skill"><span data-icon="plus" data-icon-size="14"></span><span data-i18n="addSkill">新建技能</span></button>
+              </div>
+              <details class="skill-editor-drawer" id="skill-editor-drawer">
+                <summary data-i18n="skillEditorTitle">编写或导入项目技能</summary>
+                <form id="skill-editor-form" class="skill-editor-form">
+                  <div class="form-grid">
+                    <div class="grok-form-group"><label for="skill-name-input" data-i18n="skillName">技能名称</label><input type="text" id="skill-name-input" class="grok-input" placeholder="e.g. database-migration" required></div>
+                    <div class="grok-form-group"><label for="skill-employee-select" data-i18n="skillEmployee">归属成员</label><select id="skill-employee-select" class="grok-select"></select></div>
+                  </div>
+                  <div class="grok-form-group"><label for="skill-desc-input" data-i18n="skillDesc">简短说明</label><input type="text" id="skill-desc-input" class="grok-input" placeholder="在何种场景下激活此技能" required></div>
+                  <div class="grok-form-group"><label for="skill-body-input" data-i18n="skillBody">技能指令与知识正文</label><textarea id="skill-body-input" class="grok-textarea" rows="5" placeholder="## When to use&#10;...&#10;## Guidelines&#10;..." required></textarea></div>
+                  <div class="skill-form-actions">
+                    <button type="button" class="grok-btn grok-btn-subtle" id="btn-cancel-skill" data-i18n="cancel">取消</button>
+                    <button type="submit" class="grok-btn grok-btn-primary" id="btn-save-skill" data-i18n="save">保存技能</button>
+                  </div>
+                  <p id="skill-save-feedback" class="settings-feedback" role="status"></p>
+                </form>
+              </details>
+              <div id="settings-skills-list" class="skills-cards-container"></div>
+            </div>
+            <div id="subpane-memory-content" class="memory-unified-view" style="display: none;">
+              <div id="pane-memory-root"><div id="memories-list-view" class="grok-list-box"></div></div>
+            </div>
+            <button type="button" id="btn-settings-knowledge" style="display: none;"></button>
           </section>
-
           <section class="settings-tab-pane" id="pane-plugins" aria-labelledby="tab-btn-plugins" style="display: none;">
             <div class="settings-pane-heading"><h3 data-i18n="plugins">Plugins</h3><p data-i18n="pluginsDescription">查看本地插件，按需启用并授权。</p></div>
             <div class="settings-feature-row"><span class="settings-feature-icon" data-icon="plug" data-icon-size="22"></span><div><h4 data-i18n="pluginsTitle">本地插件</h4><p data-i18n="pluginsTip">本地程序，使用系统账号执行。</p></div><button type="button" class="grok-btn grok-btn-subtle" id="btn-settings-plugins" data-i18n="manage">管理</button></div>
@@ -221,7 +317,7 @@
   <div class="grok-modal-overlay" id="knowledge-modal">
     <section class="grok-modal-dialog utility-modal-dialog" role="dialog" aria-modal="true" aria-labelledby="knowledge-modal-title" tabindex="-1">
       <header class="grok-modal-header"><h2 class="grok-modal-title" id="knowledge-modal-title" data-i18n="knowledgeTitle">知识与记忆</h2><button type="button" class="grok-modal-close" id="btn-close-knowledge-x" aria-label="关闭 / Close"><span data-icon="close"></span></button></header>
-      <div class="grok-modal-body"><section class="grok-form-group"><h3 class="section-label" data-i18n="skillsLabel">项目技能</h3><div id="skills-list-view" class="grok-list-box"></div></section><section class="grok-form-group"><h3 class="section-label" data-i18n="memoriesLabel">经验记忆</h3><div id="memories-list-view" class="grok-list-box"></div></section></div>
+      <div class="grok-modal-body"><section class="grok-form-group"><h3 class="section-label" data-i18n="skillsLabel">项目技能</h3><div id="skills-list-view" class="grok-list-box"></div></section><section class="grok-form-group"><h3 class="section-label" data-i18n="memoriesLabel">经验记忆</h3><div id="modal-memories-list-view" class="grok-list-box"></div></section></div>
       <footer class="grok-modal-footer"><button type="button" class="grok-btn grok-btn-primary" id="btn-close-knowledge" data-i18n="done">完成</button></footer>
     </section>
   </div>

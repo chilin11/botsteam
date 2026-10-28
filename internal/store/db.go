@@ -274,6 +274,19 @@ func (s *Store) seedDefaults() error {
 			CreatedAt:     now,
 			UpdatedAt:     now,
 		},
+		{
+			ID:            "bot_operator",
+			Name:          "桌面自动化操作员",
+			Role:          "operator",
+			Avatar:        "🖥️",
+			TaskLevel:     "senior",
+			ProviderID:    "",
+			ModelID:       "",
+			ThinkingLevel: "medium",
+			Instructions:  "你是桌面自动化与系统操作专家。负责使用系统级观察（截图/AX/窗口）、模拟输入、桌面 GUI 联动与系统工具完成端到端自动化测试与桌面应用操作。",
+			CreatedAt:     now,
+			UpdatedAt:     now,
+		},
 	}
 
 	for _, emp := range defaultEmployees {
@@ -446,6 +459,23 @@ func (s *Store) UpsertEmployee(ctx context.Context, emp *core.Employee) error {
 			compact_threshold = excluded.compact_threshold,
 			updated_at = excluded.updated_at
 	`, emp.ID, emp.Name, emp.Role, emp.Avatar, emp.TaskLevel, emp.ProviderID, emp.ModelID, emp.ThinkingLevel, emp.Instructions, emp.AutoCompact, emp.CompactThreshold, emp.CreatedAt, emp.UpdatedAt)
+	return err
+}
+func (s *Store) DeleteEmployee(ctx context.Context, id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var role string
+	err := s.db.QueryRowContext(ctx, `SELECT role FROM employees WHERE id = ?`, id).Scan(&role)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if role == "leader" || id == "bot_leader" {
+		return errors.New("cannot delete the leader role")
+	}
+	_, err = s.db.ExecContext(ctx, `DELETE FROM employees WHERE id = ?`, id)
 	return err
 }
 

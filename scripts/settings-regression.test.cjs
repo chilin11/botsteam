@@ -223,3 +223,33 @@ test('late catalog metadata for a previous endpoint is ignored',async()=>{
   f.document.getElementById('prov-url-input').value='https://different.example/v1';resolve({ok:true,json:async()=>({defaults:{one:{contextWindow:1000000,source:'models.dev'}}})});
   await new Promise(done=>setImmediate(done));assert.equal(f.controller.draft().models[0].botsteam,undefined);
 });
+test('skills panel renders rich cards with collapsible body and supports authoring drawer', async () => {
+  const f = fixture();
+  f.controller.options.project = () => ({ id: 'proj-sample' });
+  f.controller.options.employees = () => [
+    { id: 'bot_operator', name: '桌面操作员', role: 'operator' },
+    { id: 'bot_leader', name: 'Leader', role: 'leader' }
+  ];
+  f.setHandler(async url => {
+    if (url.startsWith('/api/skills')) {
+      return {
+        ok: true,
+        json: async () => [
+          { id: 's1', project_id: 'proj-sample', employee_id: 'bot_operator', name: 'gui-automation', revision: 2, description: 'Desk observation and clicks', body: 'Step 1: observe\nStep 2: act' }
+        ]
+      };
+    }
+    return { ok: true, json: async () => [] };
+  });
+  await f.controller.loadSkills();
+  const list = f.document.getElementById('settings-skills-list');
+  assert.equal(list.children.length, 1);
+  const card = list.children[0];
+  assert.match(card.textContent, /gui-automation/);
+  assert.match(card.textContent, /桌面操作员/);
+  assert.match(card.textContent, /Desk observation and clicks/);
+  assert.match(card.textContent, /Step 1: observe/);
+  const empSelect = f.document.getElementById('skill-employee-select');
+  assert.equal(empSelect.children.length, 2);
+  assert.equal(empSelect.children[0].value, 'bot_operator');
+});

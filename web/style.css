@@ -147,12 +147,12 @@ a { color: var(--accent-cyan); text-underline-offset: 3px; }
 
 /* Conversation is the primary surface; metadata stays secondary. */
 .chat-workspace { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
-.workspace-context-bar { display: flex; align-items: center; justify-content: space-between; gap: 20px; min-height: 76px; padding: 16px 28px; flex-shrink: 0; }
-.context-bar-left { display: flex; align-items: center; gap: 12px; min-width: 0; }
-.context-avatar { display: inline-flex; justify-content: center; align-items: center; flex: 0 0 32px; color: var(--text-muted); }
-.context-titles { min-width: 0; }
-.context-title { font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
-.context-subtitle { margin-top: 2px; font-size: 12px; color: var(--text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.workspace-context-bar { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 48px; padding: 8px 24px; flex-shrink: 0; }
+.context-bar-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.context-avatar { display: inline-flex; justify-content: center; align-items: center; flex: 0 0 28px; color: var(--text-muted); }
+.context-titles { min-width: 0; display: flex; align-items: center; }
+.context-title { font-size: 13.5px; font-weight: 600; overflow-wrap: anywhere; }
+.context-subtitle { display: none !important; }
 .context-bar-right { display: flex; align-items: center; flex-shrink: 0; gap: 16px; }
 .context-pill { font-size: 12px; color: var(--text-dim); }
 .chat-scroll-container { flex: 1; display: flex; flex-direction: column; align-items: stretch; gap: 28px; min-height: 0; overflow: auto; padding: 16px max(28px, calc((100% - 800px) / 2)) 32px; scrollbar-width: thin; scroll-padding-block: 24px; }
@@ -979,3 +979,45 @@ input[type="range"] { width: 100%; margin: 8px 0; accent-color: var(--text-muted
 .turn-changes-row[data-incomplete="true"] .turn-changes-who { color: var(--accent-amber); }
 .turn-changes-note { margin: 6px 0 0; color: var(--text-dim); font-size: 10px; line-height: 1.6; overflow-wrap: anywhere; }
 .turn-changes-more { margin-top: 4px; font-size: 11px; }
+/* Modern Dual-Pane Roles (Subagents) Workspace */
+.roles-workspace { display: flex; gap: 24px; min-height: 520px; align-items: stretch; }
+.roles-list-panel { width: 230px; flex-shrink: 0; display: flex; flex-direction: column; gap: 10px; border-right: 1px solid var(--border-subtle); padding-right: 16px; }
+.roles-list-heading { display: flex; align-items: center; justify-content: space-between; font-size: 13px; font-weight: 600; color: var(--text-muted); padding-bottom: 4px; }
+.roles-cards-list { display: flex; flex-direction: column; gap: 8px; overflow-y: auto; max-height: 540px; padding-right: 4px; }
+.role-nav-card { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: var(--radius-md); border: 1px solid var(--border-subtle); background: var(--bg-surface); cursor: pointer; transition: all .15s ease; text-align: left; }
+.role-nav-card:hover { background: var(--bg-hover); border-color: var(--border-medium); }
+.role-nav-card.active { background: var(--bg-hover); border-color: var(--accent-primary, #38bdf8); box-shadow: 0 0 0 1px var(--accent-primary, #38bdf8); }
+.role-nav-card-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.role-nav-card-name { font-size: 13px; font-weight: 600; color: var(--text-main); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.role-nav-card-tags { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; margin-top: 2px; }
+.role-badge-tag { font-size: 10.5px; padding: 1px 6px; border-radius: 4px; background: var(--bg-card); color: var(--text-muted); border: 1px solid var(--border-subtle); line-height: 1.4; }
+.role-detail-workspace { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 14px; padding-left: 4px; }
+.role-detail-header { display: flex; align-items: center; gap: 14px; padding-bottom: 14px; border-bottom: 1px solid var(--border-subtle); }
+.role-heading-text { flex: 1; min-width: 0; }
+.role-display-heading { font-size: 16px; font-weight: 600; color: var(--text-main); margin: 0; }
+.role-display-badge { font-size: 12px; color: var(--text-dim); margin: 2px 0 0; }
+.role-header-actions { display: flex; align-items: center; gap: 8px; }
+.role-capabilities-chips { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
+.role-cap-chip { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 6px; font-size: 12px; background: var(--bg-card); border: 1px solid var(--border-subtle); color: var(--text-muted); user-select: none; transition: all .15s ease; }
+.role-cap-chip.active { background: rgba(56, 189, 248, 0.12); border-color: rgba(56, 189, 248, 0.4); color: var(--text-main); font-weight: 550; }
+
+/* Modern Skills & Long-Term Memory Hub */
+.pane-heading-with-subtabs { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; width: 100%; }
+.skills-subnav-toggle { display: inline-flex; align-items: center; gap: 4px; background: var(--bg-card); padding: 3px; border-radius: 8px; border: 1px solid var(--border-subtle); }
+.subnav-pill { display: inline-flex; align-items: center; gap: 6px; padding: 6px 14px; border-radius: 6px; border: none; background: transparent; color: var(--text-muted); font-size: 12.5px; font-weight: 500; cursor: pointer; transition: all .15s ease; }
+.subnav-pill:hover { color: var(--text-main); }
+.subnav-pill.active { background: var(--bg-surface); color: var(--text-main); box-shadow: 0 1px 3px rgba(0,0,0,0.1); font-weight: 600; }
+.skills-unified-view, .memory-unified-view { display: flex; flex-direction: column; gap: 14px; margin-top: 8px; }
+.skills-toolbar-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.skill-editor-drawer { border: 1px solid var(--border-subtle); border-radius: var(--radius-md); padding: 12px 16px; background: var(--bg-card); margin-bottom: 8px; }
+.skill-editor-drawer summary { font-size: 13px; font-weight: 600; cursor: pointer; color: var(--text-main); user-select: none; }
+.skill-editor-form { margin-top: 14px; display: flex; flex-direction: column; gap: 12px; }
+.skill-form-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+.skills-cards-container { display: flex; flex-direction: column; gap: 10px; max-height: 520px; overflow-y: auto; }
+.skill-card { padding: 14px 16px; border-radius: var(--radius-md); border: 1px solid var(--border-subtle); background: var(--bg-surface); display: flex; flex-direction: column; gap: 6px; transition: border-color .15s; }
+.skill-card:hover { border-color: var(--border-medium); }
+.skill-card-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.skill-card-title { font-size: 13.5px; font-weight: 600; color: var(--text-main); }
+.skill-card-meta { font-size: 12px; color: var(--text-dim); }
+.skill-card-desc { font-size: 12.5px; color: var(--text-muted); line-height: 1.5; }
+.skill-card-body-preview { font-size: 11.5px; font-family: var(--font-mono); background: var(--bg-card); padding: 8px 10px; border-radius: 6px; border: 1px solid var(--border-subtle); color: var(--text-dim); white-space: pre-wrap; margin-top: 4px; max-height: 120px; overflow-y: auto; }
