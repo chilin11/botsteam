@@ -4,6 +4,7 @@ import (
 	"botsteam/internal/piruntime"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"net/http"
@@ -86,6 +87,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/tasks", s.handleSubmitTask)
 	s.mux.HandleFunc("GET /api/tasks/{id}", s.handleGetTask)
 	s.mux.HandleFunc("GET /api/tasks/{id}/changes", s.handleTurnChanges)
+	s.mux.HandleFunc("GET /api/conversations", s.handleListConversations)
+	s.mux.HandleFunc("POST /api/conversations", s.handleCreateConversation)
+	s.mux.HandleFunc("POST /api/conversations/{id}", s.handleUpdateConversation)
 	s.mux.HandleFunc("POST /api/tasks/{id}/cancel", s.handleCancelTask)
 	s.mux.HandleFunc("POST /api/tasks/{id}/retry", s.handleRetryTask)
 	s.mux.HandleFunc("POST /api/tasks/{id}/delegate", s.handleDelegateSubtask)
@@ -279,6 +283,59 @@ func (s *Server) handleGetTask(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, task)
 }
 
+func (s *Server) handleListConversations(w http.ResponseWriter, r *http.Request) {
+	projectID := r.URL.Query().Get("project_id")
+	if projectID == "" {
+		writeError(w, http.StatusBadRequest, "project_id required")
+		return
+	}
+	list, err := s.store.ListConversations(r.Context(), projectID, r.URL.Query().Get("archived") == "1")
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, list)
+}
+
+func (s *Server) handleCreateConversation(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ProjectID string `json:"project_id"`
+		Title     string `json:"title"`
+	}
+	if decode(r, &req) != nil || req.ProjectID == "" {
+		writeError(w, http.StatusBadRequest, "project_id required")
+		return
+	}
+	c, err := s.store.CreateConversation(r.Context(), req.ProjectID, req.Title)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, c)
+}
+
+func (s *Server) handleUpdateConversation(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ProjectID string  `json:"project_id"`
+		Title     *string `json:"title"`
+		Archived  *bool   `json:"archived"`
+	}
+	if decode(r, &req) != nil || req.ProjectID == "" || (req.Title == nil && req.Archived == nil) {
+		writeError(w, http.StatusBadRequest, "project_id and title or archived required")
+		return
+	}
+	c, err := s.store.UpdateConversation(r.Context(), r.PathValue("id"), req.ProjectID, req.Title, req.Archived)
+	if errors.Is(err, store.ErrConversationNotFound) {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, c)
+}
+
 // handleTurnChanges summarizes durable child deliveries for one Leader turn.
 func (s *Server) handleTurnChanges(w http.ResponseWriter, r *http.Request) {
 	task, err := s.store.GetTask(r.Context(), r.PathValue("id"))
@@ -390,13 +447,20 @@ func (s *Server) handleCompactTask(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleTeamStopAll(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		ProjectID string `json:"project_id"`
+		ProjectID      string `json:"project_id"`
+		ConversationID string `json:"conversation_id"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
 	if req.ProjectID == "" {
 		req.ProjectID = "proj_botsteam"
 	}
-	wips, err := s.engine.StopAllTasks(r.Context(), req.ProjectID)
+	var wips []core.HandoffContract
+	var err error
+	if req.ConversationID != "" {
+		wips, err = s.engine.StopConversation(r.Context(), req.ProjectID, req.ConversationID)
+	} else {
+		wips, err = s.engine.StopAllTasks(r.Context(), req.ProjectID)
+	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return

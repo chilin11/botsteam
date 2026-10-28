@@ -36,7 +36,7 @@ func (s *Store) SearchTaskHistory(ctx context.Context, projectID, currentTaskID,
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	rows, err := s.db.QueryContext(ctx, `SELECT id,assigned_employee_id,title,status,result_summary,updated_at FROM tasks WHERE project_id=? AND id<>? AND status IN ('completed','failed','cancelled','interrupted')`, projectID, currentTaskID)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,assigned_employee_id,title,status,result_summary,updated_at,conversation_id,channel FROM tasks WHERE project_id=? AND id<>? AND status IN ('completed','failed','cancelled','interrupted')`, projectID, currentTaskID)
 	if err != nil {
 		return nil, err
 	}
@@ -44,11 +44,13 @@ func (s *Store) SearchTaskHistory(ctx context.Context, projectID, currentTaskID,
 	type ranked struct {
 		entry TaskHistoryEntry
 		score int
+		same  bool // same conversation (project chat) or same Bot's direct chat
 	}
 	candidates := []ranked{}
 	for rows.Next() {
 		var entry TaskHistoryEntry
-		if err = rows.Scan(&entry.TaskID, &entry.EmployeeID, &entry.Title, &entry.Status, &entry.Summary, &entry.UpdatedAt); err != nil {
+		var conversation, channel string
+		if err = rows.Scan(&entry.TaskID, &entry.EmployeeID, &entry.Title, &entry.Status, &entry.Summary, &entry.UpdatedAt, &conversation, &channel); err != nil {
 			return nil, err
 		}
 		if memorySecret.MatchString(entry.Title + "\n" + entry.Summary) {
@@ -60,7 +62,8 @@ func (s *Store) SearchTaskHistory(ctx context.Context, projectID, currentTaskID,
 		}
 		entry.Title, entry.Summary = BoundText(entry.Title, 256), BoundText(entry.Summary, 768)
 		entry.Trust = "model_reported_unverified; status is execution state, not test acceptance"
-		candidates = append(candidates, ranked{entry, score})
+		same := (task.ConversationID != "" && conversation == task.ConversationID) || (task.Channel == core.ChannelDirect && channel == core.ChannelDirect && entry.EmployeeID == task.AssignedEmployeeID)
+		candidates = append(candidates, ranked{entry, score, same})
 	}
 	if err = rows.Err(); err != nil {
 		return nil, err
@@ -68,6 +71,9 @@ func (s *Store) SearchTaskHistory(ctx context.Context, projectID, currentTaskID,
 	sort.Slice(candidates, func(i, j int) bool {
 		if candidates[i].score != candidates[j].score {
 			return candidates[i].score > candidates[j].score
+		}
+		if candidates[i].same != candidates[j].same {
+			return candidates[i].same // equally relevant: the current conversation first
 		}
 		return candidates[i].entry.UpdatedAt.After(candidates[j].entry.UpdatedAt)
 	})

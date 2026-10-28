@@ -103,6 +103,22 @@ type HandoffContract struct {
 	CreatedAt        time.Time `json:"created_at"`
 }
 
+// Conversation is one project-chat thread. A project owns many; tasks reference one.
+type Conversation struct {
+	ID          string    `json:"id"`
+	ProjectID   string    `json:"project_id"`
+	Title       string    `json:"title"`
+	TitleSource string    `json:"title_source"` // "default" (from the first message) or "manual"
+	Archived    bool      `json:"archived"`
+	TurnCount   int       `json:"turn_count"`   // root requests in this conversation
+	ActiveCount int       `json:"active_count"` // pending/running tasks, including members
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
+}
+
+const TitleSourceDefault = "default"
+const TitleSourceManual = "manual"
+
 const ChannelProject = "project"
 const ChannelDirect = "direct"
 
@@ -118,8 +134,9 @@ type Task struct {
 	Description        string           `json:"description"`
 	AssignedEmployeeID string           `json:"assigned_employee_id"`
 	Mode               ExecutionMode    `json:"mode"`
-	Channel            string           `json:"channel"`        // project chat or a direct Bot conversation
-	Kind               string           `json:"kind,omitempty"` // "" for normal work; TaskKindReview for an engine-appended review gate
+	Channel            string           `json:"channel"`                   // project chat or a direct Bot conversation
+	ConversationID     string           `json:"conversation_id,omitempty"` // project-chat thread; children inherit it, direct tasks have none
+	Kind               string           `json:"kind,omitempty"`            // "" for normal work; TaskKindReview for an engine-appended review gate
 	Status             TaskStatus       `json:"status"`
 	ResultSummary      string           `json:"result_summary,omitempty"`
 	ResultCommitSHA    string           `json:"result_commit_sha,omitempty"`
@@ -167,23 +184,26 @@ type Run struct {
 
 // MemoryEntry represents a scoped knowledge record (role experience, project facts, or task context).
 type MemoryEntry struct {
-	ID           string             `json:"id"`
-	EmployeeID   string             `json:"employee_id,omitempty"` // populated when scope is employee
-	ProjectID    string             `json:"project_id,omitempty"`  // populated when scope is project
-	TaskID       string             `json:"task_id,omitempty"`
-	Source       string             `json:"source,omitempty"`
-	SourceTaskID string             `json:"source_task_id,omitempty"`
-	Evidence     string             `json:"evidence,omitempty"`
-	ReplacesID   string             `json:"replaces_id,omitempty"`
-	ContentKey   string             `json:"content_key,omitempty"`
-	Scope        MemoryScope        `json:"scope"`
-	Kind         string             `json:"kind"`
-	Title        string             `json:"title"`
-	Content      string             `json:"content"`
-	Verification VerificationStatus `json:"verification"`
-	Revision     int                `json:"revision"`
-	CreatedAt    time.Time          `json:"created_at"`
-	UpdatedAt    time.Time          `json:"updated_at"`
+	ID             string             `json:"id"`
+	EmployeeID     string             `json:"employee_id,omitempty"` // populated when scope is employee
+	ProjectID      string             `json:"project_id,omitempty"`  // populated when scope is project
+	TaskID         string             `json:"task_id,omitempty"`
+	Source         string             `json:"source,omitempty"`
+	SourceTaskID   string             `json:"source_task_id,omitempty"`
+	ConversationID string             `json:"conversation_id,omitempty"`
+	Evidence       string             `json:"evidence,omitempty"`
+	ReplacesID     string             `json:"replaces_id,omitempty"`
+	ContentKey     string             `json:"content_key,omitempty"`
+	Scope          MemoryScope        `json:"scope"`
+	Kind           string             `json:"kind"`
+	Title          string             `json:"title"`
+	Content        string             `json:"content"`
+	Verification   VerificationStatus `json:"verification"`
+	Revision       int                `json:"revision"`
+	AccessCount    int                `json:"access_count,omitempty"`
+	LastAccessedAt *time.Time         `json:"last_accessed_at,omitempty"`
+	CreatedAt      time.Time          `json:"created_at"`
+	UpdatedAt      time.Time          `json:"updated_at"`
 }
 
 // Event records an observable action or state change for UI streaming and auditing.

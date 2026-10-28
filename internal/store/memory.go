@@ -19,15 +19,33 @@ import (
 )
 
 const MaxMemoryChars = 2000
-const memoryColumns = `id,employee_id,project_id,scope,kind,title,content,verification,revision,created_at,updated_at,task_id,source,source_task_id,evidence,replaces_id,content_key`
+const memoryColumns = `id,employee_id,project_id,scope,kind,title,content,verification,revision,created_at,updated_at,task_id,source,source_task_id,evidence,replaces_id,content_key,conversation_id,access_count,last_accessed_at`
+
+// SearchText is the derived, case-normalized text used only as a SQL candidate
+// prefilter. It is recomputed on open, so writes by older binaries cannot stale it.
+func SearchText(title, content string) string {
+	return strings.ToLower(title) + "\n" + strings.ToLower(content)
+}
 
 var ErrMemoryConflict = errors.New("memory revision conflict; reload before changing it")
 var ErrMemoryNotFound = errors.New("memory not found")
 
 func scanMemory(row scanner) (*core.MemoryEntry, error) {
 	var m core.MemoryEntry
-	err := row.Scan(&m.ID, &m.EmployeeID, &m.ProjectID, &m.Scope, &m.Kind, &m.Title, &m.Content, &m.Verification, &m.Revision, &m.CreatedAt, &m.UpdatedAt, &m.TaskID, &m.Source, &m.SourceTaskID, &m.Evidence, &m.ReplacesID, &m.ContentKey)
-	return &m, err
+	var convID sql.NullString
+	var accessCount sql.NullInt64
+	var lastAccess sql.NullTime
+	err := row.Scan(&m.ID, &m.EmployeeID, &m.ProjectID, &m.Scope, &m.Kind, &m.Title, &m.Content, &m.Verification, &m.Revision, &m.CreatedAt, &m.UpdatedAt, &m.TaskID, &m.Source, &m.SourceTaskID, &m.Evidence, &m.ReplacesID, &m.ContentKey, &convID, &accessCount, &lastAccess)
+	if err != nil {
+		return nil, err
+	}
+	m.ConversationID = convID.String
+	m.AccessCount = int(accessCount.Int64)
+	if lastAccess.Valid {
+		t := lastAccess.Time.UTC()
+		m.LastAccessedAt = &t
+	}
+	return &m, nil
 }
 
 // Code identifiers and paths are case-sensitive. Never merge different facts by lowercasing them.
@@ -160,8 +178,8 @@ func saveMemoryTx(ctx context.Context, tx *sql.Tx, m *core.MemoryEntry) error {
 		if taskID == "" {
 			continue
 		}
-		var project, employee string
-		if err := tx.QueryRowContext(ctx, `SELECT project_id,assigned_employee_id FROM tasks WHERE id=?`, taskID).Scan(&project, &employee); err != nil {
+		var project, employee, convID string
+		if err := tx.QueryRowContext(ctx, `SELECT project_id,assigned_employee_id,conversation_id FROM tasks WHERE id=?`, taskID).Scan(&project, &employee, &convID); err != nil {
 			return err
 		}
 		if project != m.ProjectID {
@@ -169,6 +187,9 @@ func saveMemoryTx(ctx context.Context, tx *sql.Tx, m *core.MemoryEntry) error {
 		}
 		if m.Source == "bot" && m.Scope == core.ScopeEmployee && employee != m.EmployeeID {
 			return errors.New("memory source belongs to another employee")
+		}
+		if m.ConversationID == "" && convID != "" {
+			m.ConversationID = convID
 		}
 	}
 	m.ContentKey = ContentKey(m.Content)
@@ -276,7 +297,10 @@ func saveMemoryTx(ctx context.Context, tx *sql.Tx, m *core.MemoryEntry) error {
 			}
 		}
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO memories (`+memoryColumns+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET kind=excluded.kind,title=excluded.title,content=excluded.content,verification=excluded.verification,revision=excluded.revision,updated_at=excluded.updated_at,source=excluded.source,source_task_id=excluded.source_task_id,evidence=excluded.evidence,replaces_id=excluded.replaces_id,content_key=excluded.content_key`, m.ID, m.EmployeeID, m.ProjectID, m.Scope, m.Kind, m.Title, m.Content, m.Verification, m.Revision, m.CreatedAt, m.UpdatedAt, m.TaskID, m.Source, m.SourceTaskID, m.Evidence, m.ReplacesID, m.ContentKey)
+	_, err = tx.ExecContext(ctx, `INSERT INTO memories (`+memoryColumns+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET kind=excluded.kind,title=excluded.title,content=excluded.content,verification=excluded.verification,revision=excluded.revision,updated_at=excluded.updated_at,source=excluded.source,source_task_id=excluded.source_task_id,evidence=excluded.evidence,replaces_id=excluded.replaces_id,content_key=excluded.content_key,conversation_id=excluded.conversation_id,access_count=excluded.access_count,last_accessed_at=excluded.last_accessed_at`, m.ID, m.EmployeeID, m.ProjectID, m.Scope, m.Kind, m.Title, m.Content, m.Verification, m.Revision, m.CreatedAt, m.UpdatedAt, m.TaskID, m.Source, m.SourceTaskID, m.Evidence, m.ReplacesID, m.ContentKey, m.ConversationID, m.AccessCount, m.LastAccessedAt)
+	if err == nil {
+		_, err = tx.ExecContext(ctx, `UPDATE memories SET search_text=? WHERE id=?`, SearchText(m.Title, m.Content), m.ID)
+	}
 	if err != nil {
 		return err
 	}
@@ -519,9 +543,8 @@ func (s *Store) ListMemories(ctx context.Context, f MemoryFilter) ([]core.Memory
 	return out, rows.Err()
 }
 
-// Chinese bigrams plus complete words/identifiers; "gin" must not match "engineering".
-func RelevanceScore(title, content, query string) int {
-	title, content = strings.ToLower(title), strings.ToLower(content)
+// queryTokens maps each search token to whether it is a Han bigram/character.
+func queryTokens(query string) map[string]bool {
 	tokens := map[string]bool{}
 	for _, word := range strings.FieldsFunc(strings.ToLower(query), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' }) {
 		runes := []rune(word)
@@ -548,6 +571,14 @@ func RelevanceScore(title, content, query string) int {
 			}
 		}
 	}
+	return tokens
+}
+
+// Chinese bigrams plus complete words/identifiers; "gin" must not match "engineering".
+// Chinese bigrams plus complete words/identifiers; phrase matches and token coverage add weight.
+func RelevanceScore(title, content, query string) int {
+	title, content = strings.ToLower(title), strings.ToLower(content)
+	tokens := queryTokens(query)
 	match := func(text, token string, han bool) bool {
 		if han {
 			return strings.Contains(text, token)
@@ -560,32 +591,69 @@ func RelevanceScore(title, content, query string) int {
 		return strings.Contains(token, "_") && strings.Contains(text, token)
 	}
 	score := 0
+	hitTokens := 0
 	for token, han := range tokens {
-		if match(title, token, han) {
+		tHit := match(title, token, han)
+		cHit := match(content, token, han)
+		if tHit {
 			score += 6
 		}
-		if match(content, token, han) {
+		if cHit {
 			score++
 		}
+		if tHit || cHit {
+			hitTokens++
+		}
+	}
+	trimmed := strings.ToLower(strings.TrimSpace(query))
+	if len(trimmed) >= 3 && score > 0 {
+		if strings.Contains(title, trimmed) {
+			score += 12
+		} else if strings.Contains(content, trimmed) {
+			score += 4
+		}
+	}
+	if len(tokens) > 1 && hitTokens == len(tokens) && score > 0 {
+		score += 4
 	}
 	return score
 }
 
+// searchPrefilter is disabled only by the equivalence test to compute the oracle.
+var searchPrefilter = true
+
 func (s *Store) searchMemories(ctx context.Context, where, query string, limit int, args ...any) ([]core.MemoryEntry, error) {
+	return s.searchMemoriesInContext(ctx, where, query, "", limit, args...)
+}
+
+func (s *Store) searchMemoriesInContext(ctx context.Context, where, query string, currentConvID string, limit int, args ...any) ([]core.MemoryEntry, error) {
 	if len(query) > 4096 {
 		return nil, errors.New("memory query exceeds limit")
 	}
+	// Candidate prefilter in SQL (substring on the case-normalized search_text). Any
+	// row RelevanceScore can match contains a token as a substring, so this is a strict
+	// superset; final scoring and ranking below are unchanged. Rules always qualify.
+	prefilter := ""
+	if searchPrefilter && strings.TrimSpace(query) != "" {
+		terms := []string{"search_text=''", "(scope='project' AND kind IN ('rule','arch_rule','project_rule'))"}
+		for token := range queryTokens(query) {
+			terms = append(terms, "instr(search_text,?)>0")
+			args = append(args, token)
+		}
+		prefilter = " AND (" + strings.Join(terms, " OR ") + ")"
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	rows, err := s.db.QueryContext(ctx, `SELECT `+memoryColumns+` FROM memories WHERE verification IN ('validated','recorded') AND (`+where+`)`, args...)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+memoryColumns+` FROM memories WHERE verification IN ('validated','recorded') AND (`+where+`)`+prefilter, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	type ranked struct {
-		m     core.MemoryEntry
-		score int
-		rule  bool
+		m        core.MemoryEntry
+		score    int
+		rule     bool
+		sameConv bool
 	}
 	all := []ranked{}
 	for rows.Next() {
@@ -601,7 +669,8 @@ func (s *Store) searchMemories(ctx context.Context, where, query string, limit i
 		if strings.TrimSpace(query) != "" && score == 0 && !rule {
 			continue
 		}
-		all = append(all, ranked{*m, score, rule})
+		sameConv := currentConvID != "" && m.ConversationID != "" && m.ConversationID == currentConvID
+		all = append(all, ranked{*m, score, rule, sameConv})
 	}
 	if err = rows.Err(); err != nil {
 		return nil, err
@@ -613,6 +682,12 @@ func (s *Store) searchMemories(ctx context.Context, where, query string, limit i
 		}
 		if a.score != b.score {
 			return a.score > b.score
+		}
+		if a.sameConv != b.sameConv {
+			return a.sameConv
+		}
+		if a.m.AccessCount != b.m.AccessCount {
+			return a.m.AccessCount > b.m.AccessCount
 		}
 		if !a.m.UpdatedAt.Equal(b.m.UpdatedAt) {
 			return a.m.UpdatedAt.After(b.m.UpdatedAt)
@@ -674,5 +749,23 @@ func (s *Store) SearchTaskMemories(ctx context.Context, projectID, employeeID, t
 	if task == nil || task.ProjectID != projectID || task.AssignedEmployeeID != employeeID {
 		return nil, errors.New("memory search owner mismatch")
 	}
-	return s.searchMemories(ctx, `scope='global' OR (scope='employee' AND employee_id=? AND project_id='') OR (project_id=? AND (scope='project' OR (scope='employee' AND employee_id=?) OR (scope='task' AND task_id=?)))`, query, limit, employeeID, projectID, employeeID, taskID)
+	return s.searchMemoriesInContext(ctx, `scope='global' OR (scope='employee' AND employee_id=? AND project_id='') OR (project_id=? AND (scope='project' OR (scope='employee' AND employee_id=?) OR (scope='task' AND task_id=?)))`, query, task.ConversationID, limit, employeeID, projectID, employeeID, taskID)
+}
+
+// RecordMemoryAccess increments access counters for recalled memories to track utility across conversations.
+func (s *Store) RecordMemoryAccess(ctx context.Context, ids []string, at time.Time) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	placeholders := strings.Repeat("?,", len(ids))
+	placeholders = placeholders[:len(placeholders)-1]
+	args := make([]any, 0, len(ids)+1)
+	args = append(args, at.UTC())
+	for _, id := range ids {
+		args = append(args, id)
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE memories SET access_count=access_count+1, last_accessed_at=? WHERE id IN (`+placeholders+`)`, args...)
+	return err
 }

@@ -104,6 +104,20 @@ type SubmitTaskRequest struct {
 	Mode               core.ExecutionMode `json:"mode,omitempty"`
 	AssignedEmployeeID string             `json:"assigned_employee_id,omitempty"`
 	ParentTaskID       string             `json:"parent_task_id,omitempty"`
+	ConversationID     string             `json:"conversation_id,omitempty"` // project chat thread; empty uses the latest
+}
+
+// stopKey scopes a team-stop fence: a whole project, or one conversation in it.
+func stopKey(projectID, conversationID string) string {
+	if conversationID == "" {
+		return projectID
+	}
+	return projectID + "\x00" + conversationID
+}
+
+// fencedLocked reports whether a project-wide or this conversation's stop is draining.
+func (e *Engine) fencedLocked(projectID, conversationID string) bool {
+	return e.stopping[projectID] || (conversationID != "" && e.stopping[stopKey(projectID, conversationID)])
 }
 
 func (e *Engine) SubmitTask(ctx context.Context, req SubmitTaskRequest) (*core.Task, error) {
@@ -124,7 +138,7 @@ func (e *Engine) submit(ctx context.Context, req SubmitTaskRequest, insideFence 
 	if e.initErr != nil {
 		return nil, fmt.Errorf("engine recovery: %w", e.initErr)
 	}
-	if e.stopping[req.ProjectID] && !insideFence {
+	if e.fencedLocked(req.ProjectID, req.ConversationID) && !insideFence {
 		return nil, ErrProjectStopping
 	}
 	p, err := e.store.GetProject(ctx, req.ProjectID)
@@ -173,7 +187,7 @@ func (e *Engine) submit(ctx context.Context, req SubmitTaskRequest, insideFence 
 	if mode == core.ModeLeader && (emp.Role != "leader" || emp.ID != p.LeaderEmployeeID) {
 		return nil, errors.New("leader mode requires project's configured leader")
 	}
-	t := &core.Task{ID: core.NewID("task"), ProjectID: p.ID, Title: req.Title, Description: req.Description, AssignedEmployeeID: id, Mode: mode, Channel: channel, Status: core.TaskPending}
+	t := &core.Task{ID: core.NewID("task"), ProjectID: p.ID, Title: req.Title, Description: req.Description, AssignedEmployeeID: id, Mode: mode, Channel: channel, ConversationID: req.ConversationID, Status: core.TaskPending}
 	if err = e.store.CreateTask(ctx, t); err != nil {
 		return nil, err
 	}
@@ -205,7 +219,7 @@ func (e *Engine) DelegateSubtask(ctx context.Context, parentTaskID, assignedBotI
 	if err := e.dispatchAllowed(ctx, parent.ID); err != nil {
 		return nil, err
 	}
-	if e.stopping[parent.ProjectID] {
+	if e.fencedLocked(parent.ProjectID, parent.ConversationID) {
 		return nil, ErrProjectStopping
 	}
 	parentJob := e.jobs[parent.ID]
@@ -287,7 +301,7 @@ func (e *Engine) ExecuteTask(ctx context.Context, id string) error {
 		e.mu.Unlock()
 		return errors.New("task is already terminal")
 	}
-	if e.stopping[t.ProjectID] {
+	if e.fencedLocked(t.ProjectID, t.ConversationID) {
 		e.mu.Unlock()
 		return ErrProjectStopping
 	}
@@ -334,13 +348,14 @@ func (e *Engine) CancelTask(ctx context.Context, id string) error {
 	_, err := e.InterruptTask(ctx, id, InterruptRequest{})
 	return err
 }
-func (e *Engine) beginStop(ctx context.Context, projectID string) ([]*job, []core.Task, error) {
+func (e *Engine) beginStop(ctx context.Context, projectID, conversationID string) ([]*job, []core.Task, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.closed {
 		return nil, nil, ErrClosed
 	}
-	if e.stopping[projectID] {
+	key := stopKey(projectID, conversationID)
+	if e.fencedLocked(projectID, conversationID) {
 		return nil, nil, ErrProjectStopping
 	}
 	p, err := e.store.GetProject(ctx, projectID)
@@ -350,18 +365,18 @@ func (e *Engine) beginStop(ctx context.Context, projectID string) ([]*job, []cor
 	if p == nil {
 		return nil, nil, fmt.Errorf("project %s not found", projectID)
 	}
-	e.stopping[projectID] = true
+	e.stopping[key] = true
 	active, err := e.store.ListActiveTasksByProject(ctx, projectID)
 	if err != nil {
-		delete(e.stopping, projectID)
+		delete(e.stopping, key)
 		return nil, nil, err
 	}
 	// Team stop excludes independent direct conversations in this workspace.
 	team := make([]core.Task, 0, len(active))
 	list := []*job{}
 	for _, task := range active {
-		if task.Channel == core.ChannelDirect {
-			continue
+		if task.Channel == core.ChannelDirect || (conversationID != "" && task.ConversationID != conversationID) {
+			continue // other conversations of this project keep running
 		}
 		team = append(team, task)
 		if j := e.jobs[task.ID]; j != nil {
@@ -371,9 +386,9 @@ func (e *Engine) beginStop(ctx context.Context, projectID string) ([]*job, []cor
 	}
 	return list, team, nil
 }
-func (e *Engine) endStop(projectID string) {
+func (e *Engine) endStop(key string) {
 	e.mu.Lock()
-	delete(e.stopping, projectID)
+	delete(e.stopping, key)
 	e.signalLocked()
 	e.mu.Unlock()
 }
@@ -389,18 +404,19 @@ func (e *Engine) drain(ctx context.Context, jobs []*job) error {
 	}
 	return all
 }
-func (e *Engine) stop(ctx context.Context, projectID string, keepFence bool) ([]core.HandoffContract, error) {
-	jobs, tasks, err := e.beginStop(ctx, projectID)
+func (e *Engine) stop(ctx context.Context, projectID, conversationID string, keepFence bool) ([]core.HandoffContract, error) {
+	jobs, tasks, err := e.beginStop(ctx, projectID, conversationID)
 	if err != nil {
 		return nil, err
 	}
+	key := stopKey(projectID, conversationID)
 	err = e.drain(ctx, jobs)
 	if ctx.Err() != nil {
-		go func() { _ = e.drain(context.Background(), jobs); e.endStop(projectID) }()
+		go func() { _ = e.drain(context.Background(), jobs); e.endStop(key) }()
 		return nil, err
 	}
 	if !keepFence || err != nil {
-		defer e.endStop(projectID)
+		defer e.endStop(key)
 	}
 	wips := []core.HandoffContract{}
 	for _, t := range tasks {
@@ -426,18 +442,24 @@ func (e *Engine) stop(ctx context.Context, projectID string, keepFence bool) ([]
 		}
 	}
 	if keepFence && err != nil {
-		e.endStop(projectID)
+		e.endStop(key)
 	}
 	return wips, err
 }
 func (e *Engine) StopAllTasks(ctx context.Context, projectID string) ([]core.HandoffContract, error) {
-	return e.stop(ctx, projectID, false)
+	return e.stop(ctx, projectID, "", false)
+}
+
+// StopConversation stops one project-chat conversation; other conversations and
+// direct chats in the same project keep running.
+func (e *Engine) StopConversation(ctx context.Context, projectID, conversationID string) ([]core.HandoffContract, error) {
+	return e.stop(ctx, projectID, conversationID, false)
 }
 func (e *Engine) PivotWorkflow(ctx context.Context, projectID, newGoal string) (*core.Task, error) {
 	if strings.TrimSpace(newGoal) == "" {
 		return nil, errors.New("new goal required")
 	}
-	wips, err := e.stop(ctx, projectID, true)
+	wips, err := e.stop(ctx, projectID, "", true)
 	if err != nil {
 		return nil, err
 	}

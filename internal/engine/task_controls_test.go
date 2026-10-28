@@ -102,7 +102,7 @@ func TestTeamStopLeavesDirectConversationAlone(t *testing.T) {
 	j := e.newJobLocked(ctx, direct)
 	e.mu.Unlock()
 	defer func() { e.mu.Lock(); delete(e.jobs, direct.ID); j.cancel(); e.mu.Unlock() }()
-	_, tasks, err := e.beginStop(ctx, parent.ProjectID)
+	_, tasks, err := e.beginStop(ctx, parent.ProjectID, "")
 	if err != nil {
 		t.Fatal(err)
 	}

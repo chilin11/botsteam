@@ -92,7 +92,7 @@ func (e *Engine) RetryTask(ctx context.Context, id string, req RetryRequest) (*c
 	if err != nil || source == nil {
 		return nil, errors.New("task not found")
 	}
-	if e.stopping[source.ProjectID] {
+	if e.fencedLocked(source.ProjectID, source.ConversationID) {
 		return nil, ErrProjectStopping
 	}
 	if !store.Terminal(source.Status) {
@@ -127,7 +127,7 @@ func (e *Engine) RetryTask(ctx context.Context, id string, req RetryRequest) (*c
 		mode = core.ModeLeader
 	}
 	title := strings.TrimPrefix(source.Title, "Continue: ")
-	next := &core.Task{ID: core.NewID("task"), ProjectID: source.ProjectID, AssignedEmployeeID: member, Title: "Continue: " + store.BoundText(title, 400), Description: description, Mode: mode, Channel: source.Channel, Status: core.TaskPending}
+	next := &core.Task{ID: core.NewID("task"), ProjectID: source.ProjectID, AssignedEmployeeID: member, Title: "Continue: " + store.BoundText(title, 400), Description: description, Mode: mode, Channel: source.Channel, ConversationID: source.ConversationID, Status: core.TaskPending}
 	if err = e.store.RetryTask(ctx, id, req.Revision, next); err != nil {
 		return nil, fmt.Errorf("continue task: %w", err)
 	}

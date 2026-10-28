@@ -95,14 +95,19 @@ func insertPendingTask(ctx context.Context, tx *sql.Tx, t *core.Task) error {
 		return errors.New("assigned employee not found")
 	}
 	if t.ParentID != "" {
-		var project string
+		var project, conversation string
 		var status core.TaskStatus
-		if err := tx.QueryRowContext(ctx, `SELECT project_id,status FROM tasks WHERE id=?`, t.ParentID).Scan(&project, &status); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT project_id,status,conversation_id FROM tasks WHERE id=?`, t.ParentID).Scan(&project, &status, &conversation); err != nil {
 			return fmt.Errorf("parent: %w", err)
 		}
 		if project != t.ProjectID || (status != core.TaskRunning && status != core.TaskPending) {
 			return errors.New("parent must be running or pending in same project")
 		}
+		t.ConversationID = conversation // members always belong to the Leader's conversation
+	} else if t.Channel == core.ChannelDirect {
+		t.ConversationID = ""
+	} else if err := bindConversationTx(ctx, tx, t); err != nil {
+		return err
 	}
 	seen := map[string]bool{}
 	for _, id := range t.DependencyTaskIDs {
@@ -129,7 +134,7 @@ func insertPendingTask(ctx context.Context, tx *sql.Tx, t *core.Task) error {
 		return err
 	}
 	deps, _ := json.Marshal(t.DependencyTaskIDs)
-	_, err = tx.ExecContext(ctx, `INSERT INTO tasks (`+taskColumns+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, t.ID, t.ProjectID, t.ParentID, t.Title, t.Description, t.AssignedEmployeeID, t.Mode, t.Status, t.ResultSummary, t.ResultCommitSHA, t.CreatedAt, t.UpdatedAt, string(input), t.InputVersion, string(deps), t.Channel, t.Kind)
+	_, err = tx.ExecContext(ctx, `INSERT INTO tasks (`+taskColumns+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, t.ID, t.ProjectID, t.ParentID, t.Title, t.Description, t.AssignedEmployeeID, t.Mode, t.Status, t.ResultSummary, t.ResultCommitSHA, t.CreatedAt, t.UpdatedAt, string(input), t.InputVersion, string(deps), t.Channel, t.Kind, t.ConversationID)
 	return err
 }
 func (s *Store) TaskPlan(ctx context.Context, parentID, planID string) (string, error) {

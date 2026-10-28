@@ -23,6 +23,7 @@
   let eventSource = null;
   let streamState = "connecting", statusActiveRuns = 0, statusReachable = true;
   let workspaceLayout = null, deliveryUI = null, turnChangesUI = null;
+  let conversationsUI = null, currentConversationId = "", conversationRail = null;
   let sessionRenewal = null;
 
   // Active View State (PI-Desktop & Codex style dual workspace)
@@ -422,6 +423,7 @@
     const list = document.getElementById("sidebar-project-list");
     if (!list) return;
     list.replaceChildren();
+    conversationRail = null;
 
     const filtered = projects.filter(p => {
       if (!sidebarSearchQuery) return true;
@@ -464,6 +466,11 @@
       item.appendChild(info);
       item.addEventListener("click", () => switchProject(p.id));
       list.appendChild(item);
+      if (isSelected && conversationsUI) {
+        conversationRail = document.createElement("div");
+        list.appendChild(conversationRail);
+        renderConversationRail();
+      }
     });
   }
 
@@ -544,7 +551,22 @@
     });
   }
 
-  function draftKey(projectID = currentProject?.id, view = currentView) { return `${projectID || ""}:${view.type === "bot" ? `bot:${view.id}` : "project"}`; }
+  function draftKey(projectID = currentProject?.id, view = currentView, conversation = currentConversationId) { return `${projectID || ""}:${view.type === "bot" ? `bot:${view.id}` : `project:${conversation || ""}`}`; }
+
+  // Selecting a conversation keeps each thread's unsent draft separate.
+  function selectConversation(id) {
+    const composer = document.getElementById("chat-input-text");
+    if (currentProject && currentView.type === "project") composerDrafts.set(draftKey(), composer.value);
+    currentConversationId = id || "";
+    if (currentView.type === "project") composer.value = composerDrafts.get(draftKey()) || "";
+    renderConversationRail(); updateContextBarUI(); filterAndRenderTimeline(lastLoadedTasks); updateSendStopButton();
+  }
+
+  function renderConversationRail() {
+    if (!conversationRail || !conversationsUI) return;
+    const live = new Set(lastLoadedTasks.filter(task => ["pending", "running"].includes(task.status) && task.conversation_id).map(task => task.conversation_id));
+    conversationsUI.render(conversationRail, live);
+  }
 
   function rememberBotWorkspace(view, projectID) {
     if (view.type !== "bot") return;
@@ -595,7 +617,7 @@
       if (avatar) mountIcon(avatar, "folder", 22);
       if (title) title.textContent = projectDisplayName(currentProject);
       if (subtitle) subtitle.textContent = currentProject?.root_path || t("chooseFolderFirst");
-      if (pill) pill.textContent = t("projectMode");
+      if (pill) { const conversation = conversationsUI?.current(); pill.textContent = conversation ? conversationsUI.title(conversation) : t("projectMode"); pill.title = pill.textContent; }
     }
     if (subtitle) subtitle.title = currentView.type === "bot" ? t("botDirectChat") : (currentProject?.root_path || "");
   }
@@ -633,8 +655,11 @@
     }
     const composer = document.getElementById("chat-input-text");
     if (currentProject) composerDrafts.set(draftKey(), composer.value);
-    composer.value = composerDrafts.get(draftKey(next.id, view)) || "";
+    composer.value = composerDrafts.get(draftKey(next.id, view, "")) || "";
     currentProject = next;
+    currentConversationId = "";
+    conversationsUI?.reset();
+    conversationsUI?.load();
     currentView = view;
     rememberBotWorkspace(view, next.id);
     if (view.type === "project") localStorage.setItem?.("botsteam_project", next.id);
@@ -1166,7 +1191,7 @@
       const paths = currentView.type === "bot" ? [...activeTaskIDs].map(id => `/api/tasks/${encodeURIComponent(id)}/cancel`) : ["/api/team/stop"];
       for (const path of paths) {
         const ref = Object.values(taskCards).find(item => path === `/api/tasks/${encodeURIComponent(item.taskId)}/cancel`);
-        const response = await apiFetch(path, { method: "POST", body: path === "/api/team/stop" ? {project_id:projectID} : {expected_run_id:ref?.runID || "",reason:"User stopped this direct conversation"} });
+        const response = await apiFetch(path, { method: "POST", body: path === "/api/team/stop" ? {project_id:projectID,conversation_id:currentConversationId||undefined} : {expected_run_id:ref?.runID || "",reason:"User stopped this direct conversation"} });
         if (!response.ok) { const data = await response.json(); throw new Error(data.error || `HTTP ${response.status}`); }
       }
       if (projectID === currentProject?.id) showNotice(t("stopped"));
@@ -1188,11 +1213,9 @@
     const draftID = draftKey(project.id);
     const selected = document.getElementById("dispatch-target-select").value || "team";
     const target = currentView.type === "bot" ? currentView.id : selected;
-    let taskDesc = desc;
-    if (target !== "team" && currentView.type === "bot") {
-      const prevTask = lastLoadedTasks.slice().reverse().find(task => task.channel === "direct" && task.assigned_employee_id === target && task.status === "completed");
-      if (prevTask?.result_summary) taskDesc = `[Context from previous dialogue: "${prevTask.title}" -> "${prevTask.result_summary.slice(0, 300)}"]\n\nUser continued:\n${desc}`;
-    }
+    // Earlier turns of this conversation reach the Bot as a bounded server-side recap.
+    const taskDesc = desc;
+    const conversationID = currentView.type === "bot" ? "" : currentConversationId;
     dispatchBusy = true;
     updateSendStopButton();
     const sendReceipt = conversationUI?.sending(document.getElementById("chat-timeline"), currentLang === "en");
@@ -1201,7 +1224,7 @@
         method: "POST", body: {
           project_id: project.id,
           assigned_employee_id: target === "team" ? (project.leader_employee_id || "bot_leader") : target,
-          channel: currentView.type === "bot" ? "direct" : "project", title: desc.slice(0, 60), description: taskDesc, mode: target === "team" ? "leader" : "direct"
+          channel: currentView.type === "bot" ? "direct" : "project", conversation_id: conversationID || undefined, title: desc.slice(0, 60), description: taskDesc, mode: target === "team" ? "leader" : "direct"
         }
       });
       if (!response.ok) {
@@ -1209,6 +1232,7 @@
         throw new Error(error.error || `HTTP ${response.status}`);
       }
       const created = typeof response.json === "function" ? await response.json() : null;
+      if (created?.conversation_id && project.id === currentProject?.id) conversationsUI?.load(created.conversation_id === conversationID ? "" : created.conversation_id);
       if (created?.id && created.project_id === currentProject?.id && !lastLoadedTasks.some(task=>task.id===created.id)) { lastLoadedTasks.push(created); filterAndRenderTimeline(); }
       if (project.id === currentProject?.id && draftID === draftKey() && input.value === draft) input.value = "";
       if (composerDrafts.get(draftID) === draft) composerDrafts.delete(draftID);
@@ -1304,7 +1328,9 @@
       const tasks = await res.json();
       if (res.ok && sequence === taskLoadSequence && projectID === currentProject?.id) {
         lastLoadedTasks = tasks;
+        conversationsUI?.observe(new Set(tasks.filter(task => task.channel !== "direct").map(task => task.conversation_id)));
         filterAndRenderTimeline(tasks);
+        renderConversationRail();
       }
     } catch (e) {}
   }
@@ -1316,7 +1342,7 @@
   }
 
   function taskInCurrentView(task) {
-    return currentView.type === "bot" ? task.channel === "direct" && task.assigned_employee_id === currentView.id : task.channel !== "direct";
+    return currentView.type === "bot" ? task.channel === "direct" && task.assigned_employee_id === currentView.id : task.channel !== "direct" && (task.conversation_id || "") === currentConversationId;
   }
   function scheduleTaskRefresh() {
     if(!currentProject || taskRefreshTimer)return;
@@ -2056,6 +2082,7 @@
   function setupEventListeners() {
     workspaceLayout = new window.BotsTeamLayout(); workspaceLayout.init();
     deliveryUI = new window.BotsTeamDelivery({api:apiFetch,project:()=>currentProject,language:()=>currentLang,open:path=>workbench?.openArtifact(path)});
+    if (window.BotsTeamConversations) conversationsUI = new window.BotsTeamConversations({api:apiFetch,project:()=>currentProject,language:()=>currentLang,icon:mountIcon,onSelect:selectConversation,notice:showNotice,rerender:renderConversationRail});
     if (window.BotsTeamTurnChanges) { turnChangesUI = new window.BotsTeamTurnChanges({api:apiFetch,project:()=>currentProject,language:()=>currentLang,open:path=>workbench?.openArtifact(path),name:id=>{const member=employees.find(e=>e.id===id);return member?employeeDisplayName(member):"";}}); if (conversationUI) conversationUI.footer=(group,latest)=>turnChangesUI.card(group,latest); }
     workbench = new window.BotsTeamWorkbench({ api: apiFetch, project: () => currentProject, language: () => currentLang, refreshFiles: loadFiles, openFile, notice: showNotice, layout: workspaceLayout });
     workbench.init();

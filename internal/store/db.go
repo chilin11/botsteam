@@ -55,6 +55,10 @@ func Open(dsn string) (*Store, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("seed defaults: %w", err)
 	}
+	if err := s.syncDerived(); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("sync conversations and search index: %w", err)
+	}
 	return s, nil
 }
 

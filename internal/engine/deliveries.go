@@ -5,6 +5,7 @@ import (
 	"botsteam/internal/store"
 	"context"
 	"encoding/json"
+	"strings"
 )
 
 type childDelivery struct {
@@ -95,4 +96,54 @@ func readyDeliveries(rows []core.Task) ([]childDelivery, []string) {
 		out = append(out, d)
 	}
 	return out, omitted
+}
+
+// priorTurn is one earlier request of the same conversation, for continuity only.
+type priorTurn struct {
+	TaskID  string          `json:"task_id"`
+	Request string          `json:"request"`
+	Status  core.TaskStatus `json:"status"`
+	Outcome string          `json:"outcome,omitempty"`
+}
+
+const (
+	recapTurns  = 4
+	recapBudget = 3 * 1024
+)
+
+// conversationRecap gives a new root request the last few settled turns of its own
+// conversation (project thread, or this Bot's direct chat), oldest first, bounded to
+// 3 KiB of JSON by dropping the oldest. A continuation excludes its source, whose WIP
+// is already in the brief. Members get nothing: the Leader writes their briefs.
+func (e *Engine) conversationRecap(ctx context.Context, task *core.Task, retryOf string) ([]priorTurn, error) {
+	if e.store == nil || task.ParentID != "" {
+		return nil, nil
+	}
+	rows, err := e.store.PriorTurns(ctx, task, recapTurns+1)
+	if err != nil {
+		return nil, err
+	}
+	out := []priorTurn{}
+	for i := len(rows) - 1; i >= 0; i-- {
+		r := rows[i]
+		if r.TaskID == retryOf || strings.HasPrefix(r.Request, "[Pivot] ") {
+			continue
+		}
+		request := r.Description
+		if strings.TrimSpace(request) == "" {
+			request = r.Request
+		}
+		out = append(out, priorTurn{TaskID: r.TaskID, Request: store.BoundText(strings.TrimSpace(request), 400), Status: r.Status, Outcome: store.BoundText(strings.TrimSpace(r.Outcome), 700)})
+	}
+	if len(out) > recapTurns {
+		out = out[len(out)-recapTurns:]
+	}
+	for len(out) > 0 {
+		raw, _ := json.Marshal(out)
+		if len(raw) <= recapBudget {
+			break
+		}
+		out = out[1:]
+	}
+	return out, nil
 }

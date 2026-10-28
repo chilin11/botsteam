@@ -119,7 +119,7 @@ func (e *Engine) DelegatePlan(ctx context.Context, parentID string, plan Delegat
 	if parent == nil {
 		return nil, errors.New("parent task not found")
 	}
-	if e.stopping[parent.ProjectID] {
+	if e.fencedLocked(parent.ProjectID, parent.ConversationID) {
 		return nil, ErrProjectStopping
 	}
 	parentJob := e.jobs[parentID]

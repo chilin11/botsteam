@@ -131,7 +131,7 @@ function descendants(node) { return node.children.flatMap(child => [child, ...de
 test('memory UI makes autonomous recording explicit and user management optional in both languages', async () => {
   for (const language of ['en', 'zh']) {
     const f = knowledgeFixture(language);
-    f.setMemories([{ id: 'recorded-1', project_id: 'project', scope: 'project', kind: 'lesson', verification: 'recorded', revision: 1, source: 'bot', source_task_id: 'source-task', title: '<img src=x onerror=alert(1)>', content: 'unverified reference only', evidence: 'model report only' }]);
+    f.setMemories([{ id: 'recorded-1', project_id: 'project', scope: 'project', kind: 'lesson', verification: 'recorded', revision: 1, source: 'bot', source_task_id: 'source-task', conversation_id: 'conv-thread-1', access_count: 3, title: '<img src=x onerror=alert(1)>', content: 'unverified reference only', evidence: 'model report only' }]);
     await f.manager.refresh();
     const view = f.document.getElementById('memories-list-view');
     assert.match(view.textContent, language === 'en' ? /never need to approve or manage memory/ : /无需你确认或管理/);
@@ -141,6 +141,8 @@ test('memory UI makes autonomous recording explicit and user management optional
     assert.equal(f.requests.filter(request => request.options?.method === 'POST').length, 0, 'opening memory must never require review');
     const card = f.manager.items.children[0];
     assert.match(card.textContent, /source-task/); assert.match(card.textContent, /model report only/);
+    assert.match(card.textContent, language === 'en' ? /Thread: conv-thread-1/ : /来源对话: conv-thread-1/);
+    assert.match(card.textContent, language === 'en' ? /Recalls: 3/ : /采纳: 3/);
     assert.match(card.textContent, /<img src=x/); assert.equal(descendants(card).some(node => node.tagName === 'img'), false, 'reference text must not become DOM markup');
     const buttons = descendants(card).filter(node => node.tagName === 'button').map(node => node.textContent);
     assert.ok(buttons.includes(language === 'en' ? 'Archive' : '归档停用'));

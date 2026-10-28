@@ -62,8 +62,8 @@ Bot 只能自主保存当前项目的 `project` 或当前 Bot 的 `employee` 记
 | `skill_save` | 数据库内保存/修订参考文档；描述单行 ≤512 字节，正文 ≤16 KiB |
 
 - 6144/4096 是**实际序列化 JSON 数组的字节数**，包含括号、逗号、字段名、UTF-8 和转义开销，不是字符数或 token 估算。
-- 不为了塞入预算而静默截断事实；过大条目跳过，不阻挡后面的较小条目。记忆按项目规则优先、关键词相关性、更新时间排序；不同所有者/来源的相同文字保留各自信任与来源，不跨所有者合并。
-- `memory_search` 返回每条记录的 scope、所有权、revision、verification、trust、source、source_task_id、evidence。事件只记录被召回的 ID/修订引用，不把私有全文重复写入日志。
+- 不为了塞入预算而静默截断事实；过大条目跳过，不阻挡后面的较小条目。记忆按项目规则优先、复合相关度（含连续短语加权与词项覆盖度）、当前对话局部性偏置、跨对话采纳热度（access_count）与更新时间综合排序；不同所有者/来源的相同文字保留各自信任与来源，不跨所有者合并。
+- `memory_search` 返回每条记录的 scope、所有权、revision、verification、trust、source、source_task_id、conversation_id、evidence。事件只记录被召回的 ID/修订引用，不把私有全文重复写入日志。成功进入预算返回给 Bot 的记忆异步累加 access_count 并在管理面板展示。
 - 这些是工具结果预算，不是完整任务、系统策略或显式技能正文的总预算。所有工具继续遵守既有操作授权；无需用户参与记忆不等于获得 shell/文件/插件授权。
 
 ## 固定系统与 DB-only Skills

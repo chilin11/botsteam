@@ -32,7 +32,10 @@
     moon: ["M20 14A9 9 0 0 1 10 3a9 9 0 1 0 10 11Z"],
     sun: ["M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0", "M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1"],
     globe: ["M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0", "M3 12h18", "M12 3c5 5 5 13 0 18-5-5-5-13 0-18Z"],
-    code: ["m8 7-5 5 5 5", "m16 7 5 5-5 5", "m14 4-4 16"]
+    code: ["m8 7-5 5 5 5", "m16 7 5 5-5 5", "m14 4-4 16"],
+    chat: ["M4 5h16v11H9l-5 4V5Z"],
+    pencil: ["m15 5 4 4", "M4 20l1-5L16 4l4 4L9 19l-5 1Z"],
+    archive: ["M3 4h18v4H3z", "M5 8v12h14V8", "M10 12h4"]
   };
   const aliases = { send: "arrowUp", square: "stop", "arrow-up": "arrowUp", "arrow-right": "arrowRight", "chevron-down": "chevronDown", "eye-off": "eyeOff", x: "close", knowledge: "book", plugins: "plug", providers: "plug", appearance: "palette", team: "bot", files: "folder", menu: "sidebar", delete: "trash", attach: "plus" };
   function node(tag, attrs = {}) {

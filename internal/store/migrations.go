@@ -21,8 +21,8 @@ func (s *Store) migrateV2() error {
 		return fmt.Errorf("database schema %d is newer than supported schema 2", version)
 	}
 	columns := map[string][]string{
-		"tasks":     {"input_handoff_json TEXT NOT NULL DEFAULT 'null'", "input_version INTEGER NOT NULL DEFAULT 1", "dependency_ids_json TEXT NOT NULL DEFAULT '[]'", "channel TEXT NOT NULL DEFAULT 'project'", "kind TEXT NOT NULL DEFAULT ''"},
-		"memories":  {"task_id TEXT NOT NULL DEFAULT ''", "source TEXT NOT NULL DEFAULT ''", "source_task_id TEXT NOT NULL DEFAULT ''", "evidence TEXT NOT NULL DEFAULT ''", "replaces_id TEXT NOT NULL DEFAULT ''", "content_key TEXT NOT NULL DEFAULT ''"},
+		"tasks":     {"input_handoff_json TEXT NOT NULL DEFAULT 'null'", "input_version INTEGER NOT NULL DEFAULT 1", "dependency_ids_json TEXT NOT NULL DEFAULT '[]'", "channel TEXT NOT NULL DEFAULT 'project'", "kind TEXT NOT NULL DEFAULT ''", "conversation_id TEXT NOT NULL DEFAULT ''"},
+		"memories":  {"task_id TEXT NOT NULL DEFAULT ''", "source TEXT NOT NULL DEFAULT ''", "source_task_id TEXT NOT NULL DEFAULT ''", "evidence TEXT NOT NULL DEFAULT ''", "replaces_id TEXT NOT NULL DEFAULT ''", "content_key TEXT NOT NULL DEFAULT ''", "search_text TEXT NOT NULL DEFAULT ''", "conversation_id TEXT NOT NULL DEFAULT ''", "access_count INTEGER NOT NULL DEFAULT 0", "last_accessed_at DATETIME"},
 		"employees": {"avatar TEXT NOT NULL DEFAULT '🤖'", "auto_compact INTEGER NOT NULL DEFAULT 1", "compact_threshold INTEGER NOT NULL DEFAULT 75"},
 	}
 	for table, definitions := range columns {
@@ -64,6 +64,9 @@ func (s *Store) migrateV2() error {
  CREATE TABLE IF NOT EXISTS skill_revisions (skill_id TEXT NOT NULL REFERENCES skills(id), revision INTEGER NOT NULL, snapshot_json TEXT NOT NULL, PRIMARY KEY(skill_id,revision));
  CREATE TABLE IF NOT EXISTS task_controls (task_id TEXT PRIMARY KEY REFERENCES tasks(id), revision INTEGER NOT NULL DEFAULT 1, user_interrupted INTEGER NOT NULL DEFAULT 0, dispatch_paused INTEGER NOT NULL DEFAULT 0, reason TEXT NOT NULL DEFAULT '', blocked_by TEXT NOT NULL DEFAULT '', retry_of TEXT NOT NULL DEFAULT '', replacement_task_id TEXT NOT NULL DEFAULT '');
  CREATE INDEX IF NOT EXISTS ix_memory_key ON memories(scope,project_id,employee_id,task_id,content_key);
+ CREATE TABLE IF NOT EXISTS conversations (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), title TEXT NOT NULL DEFAULT '', title_source TEXT NOT NULL DEFAULT 'default', archived INTEGER NOT NULL DEFAULT 0, created_at DATETIME NOT NULL, updated_at DATETIME NOT NULL);
+ CREATE INDEX IF NOT EXISTS ix_conversations_project ON conversations(project_id, archived, updated_at);
+ CREATE INDEX IF NOT EXISTS ix_tasks_conversation ON tasks(conversation_id, created_at);
  `)
 	if err != nil {
 		return err

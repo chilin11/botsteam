@@ -1,6 +1,15 @@
 # BotsTeam 审查与验证记录
 
-## 最新开发验收：事件可靠性、文件归属释放、续接与本轮改动
+## 最新开发验收：多对话环境下的记忆存取优化与效用追踪
+
+- **多对话知识存取设计（遵循 Mem0/MemGPT 业界实践，逻辑与信任边界保持不变）**：
+  - **对话归属追踪（Conversation Provenance）**：`memories` 表平滑新增 `conversation_id TEXT NOT NULL DEFAULT ''`，存储时自动从任务关联继承所在对话；启动时 `syncDerived` 幂等回填历史条目。多对话间依然安全共享项目级事实，并在召回数据与管理界面透传对话出处。
+  - **访问效用与热度追踪（Utility Tracking）**：新增 `access_count INTEGER NOT NULL DEFAULT 0` 与 `last_accessed_at DATETIME`。记忆通过 `memory_search` 真正进入 5 条/6144B 硬预算返回给任务时，异步原子累加采纳计数与最后访问时间。
+  - **多维复合排序（Hybrid Relevance & Utility Ranking）**：在保持现有字符/分词匹配（SQL 候选粗筛不变，`TestMemoryPrefilterMatchesFullScan` 100% 通过）的前提下，内存精排引入短语连续匹配加分（+12/+4）、Token 覆盖度加分（+4）、当前对话局部性偏置（同对话 +sameConv 优先），以及相同相关性下的访问热度（access_count）优先，防止高频验证的核心事实被边缘临时条目挤出预算。
+  - **管理面板多对话呈现**：`web/knowledge.js` 在条目元数据中增加来源对话与采纳次数展示，方便用户追溯。
+- **验证**：Go `-count=1 -race ./...`、vet、113 项前端回归通过；专门新增 `TestMultiConversationMemoryProvenanceAndAccessTracking` 与 `TestMemoryKnowledgeBudgetIncludesConversationProvenance`（验证跨对话召回、短语加分、热度递增、同分效用优先与重启回填）。
+
+## 先前开发验收：事件可靠性、文件归属释放、续接与本轮改动
 
 - 只读排查调度/交接/Token 并逐条核对源码，修复 6 项确认缺陷：
   - **工具事件丢失**：Pi 事件订阅满 256 条即静默丢弃，大文件写入时的流式更新可挤掉 `tool_execution_start/end`，导致 changed_files 缺失、审查被误跳过。运行泵改为可靠订阅（阻塞投递，取消订阅前一直排空），探测类订阅保持丢弃语义；泵不再解码不含 `text_delta` 的整条部分消息。
