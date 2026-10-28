@@ -47,3 +47,17 @@ test('a live older turn is still shown next to the latest turn', () => {
   const view = json(R.model(tasks, () => [], id => names[id], true));
   assert.deepEqual(view.turns.map(t => t.id), ['a', 'b']);
 });
+
+test('loose tasks order by dependency depth and place review gates last', () => {
+  const tasks = [
+    task('root', { status: 'running', created_at: at(1) }),
+    task('c-review', { parent_id: 'root', assigned_employee_id: 'rv', kind: 'review', status: 'pending', dependency_task_ids: ['c-dep'], created_at: at(1) }),
+    task('c-dep', { parent_id: 'root', assigned_employee_id: 'be', status: 'pending', dependency_task_ids: ['c-base'], created_at: at(1) }),
+    task('c-base', { parent_id: 'root', assigned_employee_id: 'fe', status: 'running', created_at: at(1) }),
+  ];
+  const view = json(R.model(tasks, () => [], id => names[id], true));
+  assert.equal(view.turns.length, 1);
+  const rows = view.turns[0].groups[0].rows;
+  assert.deepEqual(rows.map(r => r.taskID), ['c-base', 'c-dep', 'c-review']);
+  assert.equal(rows[2].title, 'Auto review of changes');
+});

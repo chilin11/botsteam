@@ -49,18 +49,19 @@
     }
   }
   class Workbench {
-    constructor(options) { this.options = options; this.sequence = 0; this.projectID = ""; this.files = new Set(); this.filesLoaded = false; this.previewPath = ""; this.tools = new Map(); this.tab = "preview"; }
+    constructor(options) { this.options = options; this.sequence = 0; this.projectID = ""; this.files = new Set(); this.filesLoaded = false; this.previewPath = ""; this.tools = new Map(); this.tab = "preview"; this.inspectedTaskID = null; }
     el(id) { return document.getElementById(id); }
     text(zh, en) { return this.options.language() === "en" ? en : zh; }
     init() {
-      for (const tab of ["preview", "files", "tools"]) this.el(`workbench-tab-${tab}`).addEventListener("click", () => this.select(tab));
+      for (const tab of ["preview", "files", "tools", "member"]) this.el(`workbench-tab-${tab}`)?.addEventListener("click", () => this.select(tab));
       this.el("btn-refresh-files").addEventListener("click", this.options.refreshFiles);
       this.el("btn-preview-reload").addEventListener("click", () => { if (this.previewPath) this.previewFile(this.previewPath, false); });
       this.el("btn-preview-source").addEventListener("click", () => { if (this.previewPath) { this.select("files"); this.options.openFile(this.previewPath); } });
       this.localize();
     }
     localize() {
-      for (const [tab, zh, en] of [["preview", "浏览器预览", "Preview"], ["files", "文件", "Files"], ["tools", "工具活动", "Tools"]]) this.el(`workbench-tab-${tab}`).textContent = this.text(zh, en);
+      for (const [tab, zh, en] of [["preview", "浏览器预览", "Preview"], ["files", "文件", "Files"], ["tools", "工具活动", "Tools"], ["member", "成员详情", "Member"]]) { const b = this.el(`workbench-tab-${tab}`); if (b) b.textContent = this.text(zh, en); }
+      const memberEmpty = this.el("workbench-member-empty"); if (memberEmpty) memberEmpty.textContent = this.text("点击流水线、成员栏或主对话中的 Bot，即可在此查看子任务目标、验收、执行工具和交付成果。", "Click a Bot in the pipeline, member rail or conversation to inspect its brief, tools, and deliverables here.");
       this.el("preview-security-note").textContent = this.text("隔离预览 · 可运行本地脚本，不授予联网或应用 API 权限", "Sandboxed preview · local scripts allowed; no network or app API access");
       this.el("preview-empty").textContent = this.text("创建 HTML / SVG 后，预览会显示在这里。也可以从文件列表打开。", "Create an HTML / SVG file to preview it here, or open one from Files.");
       this.el("workbench-tools-empty").textContent = this.text("实际工具调用会显示在这里。未接入的外部浏览器不会显示假结果。", "Real tool calls appear here. Unconnected external browser tools do not produce simulated results.");
@@ -71,12 +72,14 @@
       this.tab = tab;
       if (persist) this.options.layout?.selectTab(tab);
       if (tab === "tools") for (const entry of this.tools.values()) entry.card.hidden = false;
-      for (const key of ["preview", "files", "tools"]) { this.el(`workbench-tab-${key}`).setAttribute("aria-selected", String(key === tab)); this.el(`workbench-pane-${key}`).hidden = key !== tab; }
+      for (const key of ["preview", "files", "tools", "member"]) { const b = this.el(`workbench-tab-${key}`); if (b) b.setAttribute("aria-selected", String(key === tab)); const p = this.el(`workbench-pane-${key}`); if (p) p.hidden = key !== tab; }
+      if (tab === "member" && this.inspectedTaskID) this.renderMember(this.inspectedTaskID);
     }
     reset(project) {
       this.sequence++; this.projectID = project?.id || ""; this.previewPath = ""; this.files = new Set(); this.filesLoaded = false; this.tools.clear();
       this.el("preview-frame").src = "about:blank"; this.el("preview-frame").hidden = true; this.el("preview-empty").hidden = false; this.el("preview-path").textContent = "";
-      this.el("workbench-tool-list").replaceChildren(); this.el("workbench-tools-empty").hidden = false;
+      this.el("workbench-tool-list")?.replaceChildren(); if (this.el("workbench-tools-empty")) this.el("workbench-tools-empty").hidden = false;
+      this.inspectedTaskID = null; this.el("workbench-member-container")?.replaceChildren(); if (this.el("workbench-member-empty")) this.el("workbench-member-empty").hidden = false;
       this.select(this.options.layout?.tab || "preview", false);
       if (this.options.layout) this.options.layout.setOpen(!!project && this.options.layout.opened, false);
       else if (project) this.open();
@@ -108,10 +111,146 @@
         if (select) { this.open(); this.select("preview"); }
       } catch (error) { if (sequence === this.sequence) this.options.notice(error.message, true); }
     }
-    focusTask(taskID) {
-      this.open(); this.select("tools");
-      for (const entry of this.tools.values()) entry.card.hidden = entry.taskID !== taskID;
-      this.el("workbench-tools-empty").hidden = [...this.tools.values()].some(entry => entry.taskID === taskID);
+    focusTask(taskID) { this.inspectMember(taskID); }
+    statusText(status, english) {
+      const zhMap = { running: "执行中", completed: "已完成", failed: "失败", cancelled: "已停止", interrupted: "已打断", pending: "排队中" };
+      const enMap = { running: "Working", completed: "Done", failed: "Failed", cancelled: "Stopped", interrupted: "Interrupted", pending: "Queued" };
+      return (english ? enMap[status] : zhMap[status]) || status;
+    }
+    async inspectMember(taskID) {
+      if (!taskID) return;
+      this.inspectedTaskID = taskID;
+      this.open();
+      if (this.tab !== "member") this.select("member");
+      else await this.renderMember(taskID);
+    }
+    async renderMember(taskID) {
+      const container = this.el("workbench-member-container"), empty = this.el("workbench-member-empty");
+      if (!container) return;
+      let task = this.options.task?.(taskID);
+      if (!task && this.options.api) {
+        try {
+          const res = await this.options.api(`/api/tasks/${encodeURIComponent(taskID)}`);
+          if (res.ok) task = await res.json();
+        } catch { /* network error */ }
+      }
+      if (this.inspectedTaskID !== taskID) return;
+      if (!task) {
+        if (empty) { empty.textContent = this.text("找不到该子任务记录。", "Task not found."); empty.hidden = false; }
+        container.replaceChildren();
+        return;
+      }
+      if (empty) empty.hidden = true;
+      const english = this.options.language() === "en";
+      const emp = this.options.employee?.(task.assigned_employee_id);
+      const name = emp ? (this.options.employeeDisplayName?.(emp) || emp.name) : task.assigned_employee_id;
+      const role = emp?.role || (task.kind === "review" ? "reviewer" : "backend");
+      const root = node("div", "member-inspector-view");
+
+      // Header / Hero
+      const hero = node("div", "member-inspector-hero");
+      const avatarWrap = node("div", "member-inspector-avatar");
+      if (this.options.avatar) this.options.avatar(avatarWrap, emp || { id: task.assigned_employee_id, role }, 32);
+      const meta = node("div", "member-inspector-meta");
+      const nameRow = node("div", "member-inspector-name-row");
+      nameRow.append(node("strong", "member-inspector-name", name), node("span", `chat-author-role ${role}`, role));
+      const statusBadge = node("span", `card-status-badge badge-${task.status}`, this.statusText(task.status, english));
+      nameRow.appendChild(statusBadge);
+      const title = node("h3", "member-inspector-title", task.kind === "review" ? this.text("自动审查本轮改动", "Auto review of changes") : task.title);
+      meta.append(nameRow, title);
+      hero.append(avatarWrap, meta);
+      root.appendChild(hero);
+
+      // Section: Brief & Acceptance
+      const briefCard = node("div", "member-inspector-card");
+      briefCard.appendChild(node("h4", "member-inspector-card-title", this.text("任务目标与验收标准", "Task Brief & Acceptance")));
+      const briefBody = node("div", "member-inspector-body");
+      if (task.description) {
+        renderMessage(briefBody, task.description, { root: this.options.project()?.root_path, files: this.files, english, open: p => this.openArtifact(p) });
+      } else {
+        briefBody.textContent = this.text("暂无任务描述", "No brief provided");
+      }
+      const planWork = this.options.planWork?.(taskID);
+      const acceptance = task.acceptance || planWork?.acceptance;
+      if (acceptance) {
+        const acceptBox = node("div", "member-inspector-acceptance");
+        acceptBox.append(node("strong", "", this.text("验收标准：", "Acceptance: ")), node("span", "", acceptance));
+        briefBody.appendChild(acceptBox);
+      }
+      briefCard.appendChild(briefBody);
+      root.appendChild(briefCard);
+
+      // Section: Delivery & Result summary
+      const deliveryCard = node("div", "member-inspector-card");
+      deliveryCard.appendChild(node("h4", "member-inspector-card-title", this.text("交付物与改动", "Deliverables & Output")));
+      const deliveryContainer = node("div", "member-inspector-delivery");
+      deliveryCard.appendChild(deliveryContainer);
+      if (this.options.delivery) {
+        const deliveryUI = typeof this.options.delivery === "function" ? this.options.delivery() : this.options.delivery;
+        deliveryUI?.show(deliveryContainer, task, true);
+      }
+      if (task.result_summary) {
+        const outputBox = node("div", "member-inspector-output");
+        outputBox.appendChild(node("h5", "member-inspector-subheading", this.text("执行总结 / 成果汇报", "Summary & Report")));
+        const outputBody = node("div", "member-inspector-body message-markdown");
+        renderMessage(outputBody, task.result_summary, { root: this.options.project()?.root_path, files: this.files, english, open: p => this.openArtifact(p) });
+        outputBox.appendChild(outputBody);
+        deliveryCard.appendChild(outputBox);
+      }
+      root.appendChild(deliveryCard);
+
+      // Section: Tool Executions
+      const toolCard = node("div", "member-inspector-card");
+      const toolHeading = node("h4", "member-inspector-card-title", this.text("工具活动记录", "Tool Executions"));
+      toolCard.appendChild(toolHeading);
+      const toolList = node("div", "member-inspector-tools");
+      const matchingTools = [...this.tools.values()].filter(t => t.taskID === taskID);
+      if (matchingTools.length) {
+        for (const entry of matchingTools) {
+          const toolItem = node("details", "workbench-tool-card" + (entry.error ? " is-error" : ""));
+          toolItem.open = false;
+          const activity = window.BotsTeamActivity;
+          const view = activity?.describe(entry, english, entry.status);
+          const toolTitle = node("summary", "", `${entry.ended ? (entry.error ? "✕" : "✓") : "◌"} ${view?.title || entry.name || this.text("工具活动", "Tool activity")}`);
+          const toolBody = node("div", "activity-tool-body");
+          if (activity) activity.renderTool(toolBody, entry, { english, status: entry.status, root: this.options.project()?.root_path, open: p => this.openArtifact(p) });
+          else toolBody.textContent = entry.args?.path || entry.args?.command || "";
+          toolItem.append(toolTitle, toolBody);
+          toolList.appendChild(toolItem);
+        }
+      } else {
+        toolList.appendChild(node("p", "workbench-empty", this.text("该子任务尚未产生工具执行记录。", "No tool executions for this subtask yet.")));
+      }
+      toolCard.appendChild(toolList);
+      root.appendChild(toolCard);
+
+      // Section: Actions Footer (Interrupt / Continue / Retry)
+      const live = ["running", "pending"].includes(task.status);
+      const stopped = ["cancelled", "interrupted", "failed"].includes(task.status);
+      if (live || stopped) {
+        const actions = node("div", "member-inspector-actions");
+        if (live && this.options.interrupt) {
+          const stopBtn = node("button", "grok-btn grok-btn-danger", this.text("停止此任务", "Stop task"));
+          stopBtn.type = "button";
+          stopBtn.addEventListener("click", () => this.options.interrupt(taskID));
+          actions.appendChild(stopBtn);
+        }
+        if (stopped && this.options.continue) {
+          const contBtn = node("button", "grok-btn grok-btn-primary", this.text("继续任务", "Continue task"));
+          contBtn.type = "button";
+          contBtn.addEventListener("click", () => this.options.continue(taskID));
+          actions.appendChild(contBtn);
+        }
+        if (stopped && this.options.retry) {
+          const retryBtn = node("button", "grok-btn grok-btn-subtle", this.text("调整重试", "Adjust & retry"));
+          retryBtn.type = "button";
+          retryBtn.addEventListener("click", () => this.options.retry(taskID));
+          actions.appendChild(retryBtn);
+        }
+        if (actions.children.length) root.appendChild(actions);
+      }
+
+      container.replaceChildren(root);
     }
     event(event, employeeName, replay = false) {
       if (event.type === "workspace_preview") { if (!replay) { try { this.previewFile(JSON.parse(event.payload).path); } catch { /* malformed old event */ } } return; }
@@ -138,6 +277,10 @@
       if (!previous) this.el("workbench-tool-list").appendChild(card);
       this.tools.set(key, entry); this.el("workbench-tools-empty").hidden = true;
       if (this.tools.size > 100) { const oldest = this.tools.keys().next().value; this.tools.get(oldest).card.remove(); this.tools.delete(oldest); }
+      if (this.tab === "member" && this.inspectedTaskID === event.task_id) {
+        clearTimeout(this._memberUpdateTimer);
+        this._memberUpdateTimer = setTimeout(() => { if (this.tab === "member" && this.inspectedTaskID === event.task_id) this.renderMember(event.task_id); }, 50);
+      }
     }
     renderTool(entry) {
       const activity=window.BotsTeamActivity, view=activity?.describe(entry,this.options.language()==="en",entry.status);

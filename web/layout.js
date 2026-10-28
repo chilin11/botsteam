@@ -2,7 +2,7 @@
 (function () {
   "use strict";
   const key = "botsteam_workbench_layout";
-  const tabs = ["preview", "files", "tools"];
+  const tabs = ["preview", "files", "tools", "member"];
   class Layout {
     constructor() {
       let saved;

@@ -1,6 +1,24 @@
 # BotsTeam 审查与验证记录
 
-## 最新开发验收：多对话环境下的记忆存取优化与效用追踪
+## 最新开发验收：流程依赖自然排序、主聊天降噪聚合与右侧工作台下钻（像 PI-Desktop 一样清爽）
+
+- **流程依赖因果序严格自然化**：
+  - `web/pipeline.js`：流水线步骤按依赖深度拓扑分列（无依赖的第一步在先，有依赖的后续步骤在后），审查门（`review`）与最终验收门严格抽取后置在独立最末阶段。
+  - `web/team-rail.js`：单独委派（`loose`）任务引入基于 `dependency_task_ids` 的依赖深度排序，被依赖项优先，有依赖任务后置，审查任务同样置于最末。
+  - `web/messages.js`：主对话中的折叠栈内部子任务统一按因果依赖序及创建时间稳定排列，彻底消除子 Bot 并发派发时因哈希或乱序导致依赖先后的颠倒。
+- **主聊天时间线降噪与单聊聚合**：
+  - 主时间线专注于用户与 Leader 的全局交流：需求输入 -> Leader 规划 -> Pipeline 步骤卡（实时同步各阶段进度） -> 最终由 Leader 统一汇总结论回复（“变成一个单一对话”）。
+  - 子 Bot 的各执行记录自动收纳在默认折叠的合并卡片栈（`<details class="team-call-group">`）中，不再在主轴上铺满互相穿插的巨幅调试卡片。
+- **子 Bot 细节右侧工作台下钻（参考 PI-Desktop Inspector 模式）**：
+  - `web/index.html` 与 `web/layout.js`：在右侧工作台新增受持久布局记忆支持的 `member`（“成员详情”）标签页与视图容器。
+  - `web/workbench.js`：实现 `inspectMember(taskID)`，在右侧面板集中展示选中子 Bot 的完整状态、角色徽标、任务目标与验收标准（`brief & acceptance`）、实时工具调用记录（`tools timeline`）、交付成果与变动文件链接（`delivery`，一键在工作台打开预览/源码）、以及停止/重试操作。
+  - `web/app.js`：重定向 `focusTask(taskID)` 到右侧工作台检查器；点击 Pipeline 步骤节点、右侧成员栏、或折叠栈内的 Bot 卡片时，平滑在右侧工作台打开该 Bot 详情，不再滚屏炸开主聊天区。
+- **验证**：
+  - 全量 Go `-count=1 -race ./...`、`go vet ./...`、115 项前端回归测试全部通过。
+  - 新增 `scripts/rail-regression.test.cjs` 依赖深度排序与审查门后置断言、`scripts/workbench-regression.test.cjs` 成员检查器完整生命周期与交互测试。
+  - Playwright Headless Chrome 实测：真实验证 Pipeline 3 阶段自然顺序（Step 1 -> Step 2 -> Review）、折叠栈收纳、点击 Pipeline 节点与成员栏平滑打开右侧工作台、验收标准与文件交付渲染、1440/860 响应式布局截图保存，零控制台异常。
+
+## 先前开发验收：多对话环境下的记忆存取优化与效用追踪
 
 - **多对话知识存取设计（遵循 Mem0/MemGPT 业界实践，逻辑与信任边界保持不变）**：
   - **对话归属追踪（Conversation Provenance）**：`memories` 表平滑新增 `conversation_id TEXT NOT NULL DEFAULT ''`，存储时自动从任务关联继承所在对话；启动时 `syncDerived` 幂等回填历史条目。多对话间依然安全共享项目级事实，并在召回数据与管理界面透传对话出处。

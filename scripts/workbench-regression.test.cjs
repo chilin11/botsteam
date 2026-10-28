@@ -104,3 +104,49 @@ test('history does not reopen a preview; live preview still opens the artifact',
   const f=fixture(),w=f.workbench(),paths=[];w.previewFile=p=>paths.push(p);
   const event={type:'workspace_preview',payload:JSON.stringify({path:'index.html'})};w.event(event,'Frontend',true);assert.deepEqual(paths,[]);w.event(event,'Frontend',false);assert.deepEqual(paths,['index.html']);
 });
+
+test('member inspector tab displays subtask brief, acceptance, tool activities and deliverables', async () => {
+  const f = fixture();
+  const taskData = {
+    id: 'sub-1', assigned_employee_id: 'fe', status: 'running',
+    title: 'Build UI Component', description: 'Implement responsive navbar\n[file.js](./src/file.js)',
+    acceptance: 'Passes test and matches mock', result_summary: 'Navbar implemented successfully.'
+  };
+  const empData = { id: 'fe', name: 'Frontend Bot', role: 'frontend' };
+  let interrupted = null;
+  const deliveryCalled = [];
+  const customOptions = {
+    ...f.options,
+    task: id => id === 'sub-1' ? taskData : null,
+    employee: id => id === 'fe' ? empData : null,
+    interrupt: id => { interrupted = id; },
+    delivery: () => ({ show: (el, t) => deliveryCalled.push(t.id) }),
+  };
+  const w = new f.context.window.BotsTeamWorkbench(customOptions);
+  w.init();
+  assert.equal(f.el('workbench-tab-member').textContent, 'Member');
+
+  w.event({ id: 10, run_id: 'r1', task_id: 'sub-1', type: 'tool_execution_start', payload: JSON.stringify({ toolName: 'read', toolCallId: 'c1', args: { path: 'src/file.js' } }) }, 'Frontend Bot');
+
+  await w.inspectMember('sub-1');
+  assert.equal(w.tab, 'member');
+  assert.equal(f.el('workbench-pane-member').hidden, false);
+  const container = f.el('workbench-member-container');
+  assert.match(container.textContent, /Frontend Bot/);
+  assert.match(container.textContent, /Build UI Component/);
+  assert.match(container.textContent, /Passes test and matches mock/);
+  assert.match(container.textContent, /Navbar implemented successfully/);
+  assert.match(container.textContent, /Tool Executions/);
+  assert.match(container.textContent, /src\/file\.js/);
+  assert.deepEqual(deliveryCalled, ['sub-1']);
+
+  const stopBtn = descendants(container).find(el => el.tagName === 'button' && el.textContent === 'Stop task');
+  assert.ok(stopBtn);
+  stopBtn.listeners.click();
+  assert.equal(interrupted, 'sub-1');
+
+  let inspectTarget = null;
+  w.inspectMember = id => { inspectTarget = id; };
+  w.focusTask('sub-1');
+  assert.equal(inspectTarget, 'sub-1');
+});

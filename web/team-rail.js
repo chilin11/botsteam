@@ -32,8 +32,35 @@
           groups.push({ label, rows });
         });
       });
-      const loose = kids.filter(task => !seen.has(task.id)).map(task => row(task, task.title, pipeline.nodeState({ key: task.id, depends_on: [] }, task, { tasks: [] }, byID, nameOf, english)));
-      if (loose.length) groups.push({ label: pick(english, "单独委派", "Direct assignments"), rows: loose });
+      const loose = kids.filter(task => !seen.has(task.id));
+      if (loose.length) {
+        const looseByID = new Map(loose.map(t => [t.id, t])), depth = new Map();
+        const indexByID = new Map(loose.map((t, i) => [t.id, i]));
+        const visitLoose = (t, visited) => {
+          if (depth.has(t.id)) return depth.get(t.id);
+          if (visited.has(t.id)) return 0;
+          visited.add(t.id);
+          let d = 0;
+          for (const depID of t.dependency_task_ids || []) {
+            const depTask = byID.get(depID);
+            if (depTask) d = Math.max(d, (looseByID.has(depID) ? visitLoose(depTask, visited) : 0) + 1);
+            else d = Math.max(d, 1);
+          }
+          depth.set(t.id, d);
+          return d;
+        };
+        loose.sort((a, b) => {
+          const aRev = a.kind === "review" ? 1 : 0, bRev = b.kind === "review" ? 1 : 0;
+          if (aRev !== bRev) return aRev - bRev;
+          const da = visitLoose(a, new Set()), db = visitLoose(b, new Set());
+          if (da !== db) return da - db;
+          const dt = time(a) - time(b);
+          if (dt !== 0) return dt;
+          return (indexByID.get(a.id) || 0) - (indexByID.get(b.id) || 0);
+        });
+        const looseRows = loose.map(task => row(task, task.kind === "review" ? pick(english, "自动审查本轮改动", "Auto review of changes") : task.title, pipeline.nodeState({ key: task.id, depends_on: task.dependency_task_ids || [] }, task, { tasks: [] }, byID, nameOf, english)));
+        groups.push({ label: pick(english, "单独委派", "Direct assignments"), rows: looseRows });
+      }
       const settled = kids.filter(task => terminal(task.status)).length;
       return { id: root.id, title: root.title, groups, settled, total: kids.length, live: settled < kids.length };
     });

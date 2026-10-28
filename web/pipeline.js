@@ -20,7 +20,17 @@
     };
     const columns = [];
     for (const work of tasks) { const d = visit(work, new Set()); (columns[d] ||= []).push(work); }
-    return columns.filter(Boolean);
+    const filtered = columns.filter(Boolean);
+    // Review gates and final verification gates must strictly appear at the very end.
+    const reviewWorks = [];
+    for (const col of filtered) {
+      for (let i = col.length - 1; i >= 0; i--) {
+        if (col[i].kind === "review") reviewWorks.push(...col.splice(i, 1));
+      }
+    }
+    const cleanColumns = filtered.filter(col => col.length > 0);
+    if (reviewWorks.length) cleanColumns.push(reviewWorks);
+    return cleanColumns;
   }
 
   function nodeState(work, task, plan, tasksByID, nameOf, english) {

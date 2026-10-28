@@ -132,8 +132,8 @@
     selectAll: "Select all", selectNone: "Select none", invertSelection: "Invert selection", selectionFilterHint: "Applies to current search results", modelConfigNote: "Only selected models are saved. Newly fetched models stay unselected. Configure each model's context and thinking levels; Pi runtime readback remains authoritative.",
     botModelDefaultNote: "Selecting a model applies its default thinking level. Each role can override it; existing roles are not changed automatically.", roleLeader: "Team lead", roleArchitect: "Architect", roleBackend: "Backend engineer", roleFrontend: "Frontend engineer", roleReviewer: "Code reviewer", usageUnavailable: "Context usage not available yet", unknownWindow: "window unspecified", status_waiting_approval: "Awaiting approval", status_delegating: "Delegating"
   });
-  Object.assign(i18n.zh, { workbench: "工作台", settingsPermissions: "权限", permissionsDescription: "为当前项目设置持续授权，避免每次点击 Allow once。随时可以撤销。", permissionPreset: "授权预设", permissionCustom: "自定义权限", permissionAsk: "全部逐次询问", permissionFiles: "允许项目文件写入", permissionTrusted: "信任项目 · 文件、终端、已启用工具", permissionWarning: "应用授权不是系统沙箱。终端/插件使用你的系统账号。授权只用于此项目并保存在本机，直到撤销；不会安装或启用未接入的工具。", revokePermissions: "撤销全部授权", savePermissions: "保存项目权限", allowProject: "此项目始终允许", stopped: "已停止", you: "你", projectMode: "项目群聊", composerNote: "成员在同一个项目中协作 · 可在权限设置中持续授权", pluginsDescription: "手动启用本地插件；按项目权限执行。", pluginsTip: "从 .botsteam/plugins/ 发现本地插件。执行能力由项目权限管理。" });
-  Object.assign(i18n.en, { workbench: "Workbench", settingsPermissions: "Permissions", permissionsDescription: "Grant capabilities for this project instead of approving each call. Revoke at any time.", permissionPreset: "Permission preset", permissionCustom: "Custom capabilities", permissionAsk: "Ask for every call", permissionFiles: "Allow project file writes", permissionTrusted: "Trust project · files, shell, enabled tools", permissionWarning: "App authorization is not an OS sandbox. Shell/plugins use your OS account. Grants are local to this project until revoked; they do not install or enable disconnected tools.", revokePermissions: "Revoke all grants", savePermissions: "Save project permissions", allowProject: "Always allow for project", stopped: "Stopped", you: "You", projectMode: "Project group chat", composerNote: "A shared project with your team · manage persistent grants in Permissions", pluginsDescription: "Enable local plugins explicitly; project permissions apply.", pluginsTip: "Plugins are discovered in .botsteam/plugins/. Project permission settings govern execution." });
+  Object.assign(i18n.zh, { workbench: "工作台", inspectDetails: "在工作台查看", inspectDetailsHint: "在右侧工作台查看任务目标、验收标准与执行工具", settingsPermissions: "权限", permissionsDescription: "为当前项目设置持续授权，避免每次点击 Allow once。随时可以撤销。", permissionPreset: "授权预设", permissionCustom: "自定义权限", permissionAsk: "全部逐次询问", permissionFiles: "允许项目文件写入", permissionTrusted: "信任项目 · 文件、终端、已启用工具", permissionWarning: "应用授权不是系统沙箱。终端/插件使用你的系统账号。授权只用于此项目并保存在本机，直到撤销；不会安装或启用未接入的工具。", revokePermissions: "撤销全部授权", savePermissions: "保存项目权限", allowProject: "此项目始终允许", stopped: "已停止", you: "你", projectMode: "项目群聊", composerNote: "成员在同一个项目中协作 · 可在权限设置中持续授权", pluginsDescription: "手动启用本地插件；按项目权限执行。", pluginsTip: "从 .botsteam/plugins/ 发现本地插件。执行能力由项目权限管理。" });
+  Object.assign(i18n.en, { workbench: "Workbench", inspectDetails: "Inspect", inspectDetailsHint: "Inspect task brief, acceptance and tools in workbench", settingsPermissions: "Permissions", permissionsDescription: "Grant capabilities for this project instead of approving each call. Revoke at any time.", permissionPreset: "Permission preset", permissionCustom: "Custom capabilities", permissionAsk: "Ask for every call", permissionFiles: "Allow project file writes", permissionTrusted: "Trust project · files, shell, enabled tools", permissionWarning: "App authorization is not an OS sandbox. Shell/plugins use your OS account. Grants are local to this project until revoked; they do not install or enable disconnected tools.", revokePermissions: "Revoke all grants", savePermissions: "Save project permissions", allowProject: "Always allow for project", stopped: "Stopped", you: "You", projectMode: "Project group chat", composerNote: "A shared project with your team · manage persistent grants in Permissions", pluginsDescription: "Enable local plugins explicitly; project permissions apply.", pluginsTip: "Plugins are discovered in .botsteam/plugins/. Project permission settings govern execution." });
   Object.assign(i18n.zh, { botWorkspace: "工作区", chooseBotWorkspace: "选择文件夹", directComposerNote: "独立单聊 · 仅此 Bot 执行 · 文件权限仍按所选工作区管理", directPlaceholder: "给这位 Bot 发消息或安排任务…" });
   Object.assign(i18n.en, { botWorkspace: "Workspace", chooseBotWorkspace: "Choose folder", directComposerNote: "Direct conversation · this Bot only · selected workspace permissions still apply", directPlaceholder: "Message this Bot or assign a task…" });
   Object.assign(i18n.zh, {cfgLevel:"级别",levelPrincipal:"专家",levelSenior:"高级",levelMid:"中级",levelJunior:"初级",roleFullstack:"全栈工程师",roleQA:"测试工程师",delegationHint:"Leader 按职责、级别和角色指令第一段分派任务，第一段请写清专长。团队有「代码审查」成员时，Leader 会为较复杂或有风险的改动在实现完成后排入审查（小改动不审查）；上游没有改动则跳过，不消耗 token。"});
@@ -1399,6 +1399,16 @@
   }
 
   function focusTask(taskID) {
+    if (workbench) {
+      workbench.inspectMember(taskID);
+      const ref = taskCards[taskID];
+      if (ref?.card) {
+        ref.card.classList.add("is-located");
+        clearTimeout(ref.locateTimer);
+        ref.locateTimer = setTimeout(() => ref.card.classList.remove("is-located"), 1400);
+      }
+      return;
+    }
     const ref = taskCards[taskID]; if (!ref) return;
     for (let parent=ref.card.parentElement;parent;parent=parent.parentElement) if(parent.classList?.contains("team-call-group"))parent.open=true;
     if (ref.details.hidden) ref.detailsHeader.click ? ref.detailsHeader.click() : (ref.details.hidden=false, renderActivity(ref));
@@ -1608,6 +1618,11 @@
 
     author.appendChild(avatarWrap);
     author.appendChild(authorInfo);
+    if (task.parent_id) {
+      author.style.cursor = "pointer";
+      author.title = t("inspectDetailsHint");
+      author.addEventListener("click", () => focusTask(task.id));
+    }
 
     const meta = document.createElement("div");
     meta.className = "chat-meta";
@@ -1709,6 +1724,15 @@
     const phaseLabel=document.createElement("span");phaseLabel.className="task-phase";
     const detailsMeta=document.createElement("div");detailsMeta.className="task-details-meta";
     detailsMeta.append(sumTitle,roleTag,phaseLabel,lastActivityLabel);
+    if (task.parent_id) {
+      const inspectBtn = document.createElement("button");
+      inspectBtn.type = "button";
+      inspectBtn.className = "task-message-button inspect-task-button";
+      inspectBtn.textContent = t("inspectDetails");
+      inspectBtn.title = t("inspectDetailsHint");
+      inspectBtn.addEventListener("click", (e) => { e.stopPropagation(); focusTask(task.id); });
+      detailsMeta.appendChild(inspectBtn);
+    }
     const delivery=document.createElement("section");delivery.className="task-delivery";delivery.hidden=true;
     const recoveryActions=document.createElement("div");recoveryActions.className="task-recovery-actions";recoveryActions.hidden=true;
     const actions=document.createElement("div");actions.className="task-message-actions";
@@ -2084,7 +2108,26 @@
     deliveryUI = new window.BotsTeamDelivery({api:apiFetch,project:()=>currentProject,language:()=>currentLang,open:path=>workbench?.openArtifact(path)});
     if (window.BotsTeamConversations) conversationsUI = new window.BotsTeamConversations({api:apiFetch,project:()=>currentProject,language:()=>currentLang,icon:mountIcon,onSelect:selectConversation,notice:showNotice,rerender:renderConversationRail});
     if (window.BotsTeamTurnChanges) { turnChangesUI = new window.BotsTeamTurnChanges({api:apiFetch,project:()=>currentProject,language:()=>currentLang,open:path=>workbench?.openArtifact(path),name:id=>{const member=employees.find(e=>e.id===id);return member?employeeDisplayName(member):"";}}); if (conversationUI) conversationUI.footer=(group,latest)=>turnChangesUI.card(group,latest); }
-    workbench = new window.BotsTeamWorkbench({ api: apiFetch, project: () => currentProject, language: () => currentLang, refreshFiles: loadFiles, openFile, notice: showNotice, layout: workspaceLayout });
+    workbench = new window.BotsTeamWorkbench({
+      api: apiFetch, project: () => currentProject, language: () => currentLang, refreshFiles: loadFiles, openFile, notice: showNotice, layout: workspaceLayout,
+      task: (id) => lastLoadedTasks.find(t => t.id === id) || taskCards[id]?.currentTask,
+      employee: (id) => employees.find(e => e.id === id),
+      employeeDisplayName: (emp) => employeeDisplayName(emp),
+      delivery: () => deliveryUI,
+      avatar: (container, emp, size) => mountBotAvatar(container, emp, size),
+      planWork: (taskID) => {
+        const task = lastLoadedTasks.find(t => t.id === taskID) || taskCards[taskID]?.currentTask;
+        const rootID = task?.parent_id || taskID;
+        for (const plan of plansFor(rootID)) {
+          const work = (plan.tasks || []).find(w => w.task_id === taskID || w.key === taskID);
+          if (work) return work;
+        }
+        return null;
+      },
+      interrupt: (taskID) => { const ref = taskCards[taskID]; if (ref) interruptTask(ref); },
+      continue: (taskID) => { const ref = taskCards[taskID]; if (ref) continueTask(ref); },
+      retry: (taskID) => { const ref = taskCards[taskID]; if (ref) openRetry(ref); }
+    });
     workbench.init();
     permissionsManager = new window.BotsTeamPermissions({ api: apiFetch, project: () => currentProject, language: () => currentLang, onChange: pollPermissions, onState: () => composerControls?.refresh() });
     permissionsManager.init();

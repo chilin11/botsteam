@@ -128,7 +128,24 @@
           const members=new Set(group.children.map(task=>task.assigned_employee_id)),settled=group.children.filter(task=>terminal(task.status)).length,failed=group.children.filter(task=>["failed","cancelled","interrupted"].includes(task.status)).length;
           call.title.textContent=english?`Team activity · ${members.size} Bots`:`本轮成员活动 · ${members.size} 位 Bot`;
           call.status.textContent=english?`${settled}/${group.children.length} settled${failed?` · ${failed} incomplete`:""}`:`${settled}/${group.children.length} 已结算${failed?` · ${failed} 未完成`:""}`;
-          call.el.dataset.parentTaskId=group.id;const childNodes=group.entries.filter(item=>children.has(item.task.id)).map(item=>{const child=rendered.get(item.id);child.classList.add("team-member-call");return child;});reconcile(call.body,childNodes);items.push(call.el);
+          call.el.dataset.parentTaskId=group.id;
+          const childByID=new Map(group.children.map(c=>[c.id,c])),childDepth=new Map(),indexByID=new Map(group.children.map((c,i)=>[c.id,i]));
+          const visitChild=(t,visited)=>{
+            if(childDepth.has(t.id))return childDepth.get(t.id);
+            if(visited.has(t.id))return 0;visited.add(t.id);let d=0;
+            for(const depID of t.dependency_task_ids||[]){const dep=childByID.get(depID);if(dep)d=Math.max(d,visitChild(dep,visited)+1);else d=Math.max(d,1);}
+            childDepth.set(t.id,d);return d;
+          };
+          const childEntries=group.entries.filter(item=>children.has(item.task.id));
+          childEntries.sort((a,b)=>{
+            const aRev=a.task.kind==="review"?1:0,bRev=b.task.kind==="review"?1:0;
+            if(aRev!==bRev)return aRev-bRev;
+            const da=visitChild(a.task,new Set()),db=visitChild(b.task,new Set());
+            if(da!==db)return da-db;
+            const dt=(Date.parse(a.task.created_at)||0)-(Date.parse(b.task.created_at)||0);if(dt!==0)return dt;return (indexByID.get(a.task.id)||0)-(indexByID.get(b.task.id)||0);
+          });
+          const childNodes=childEntries.map(item=>{const child=rendered.get(item.id);if(child)child.classList.add("team-member-call");return child;}).filter(Boolean);
+          reconcile(call.body,childNodes);items.push(call.el);
         }
         const footer=this.footer?.(group,group.id===latestTeam,english);if(footer)items.push(footer);
         reconcile(turn,items);return turn;
