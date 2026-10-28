@@ -11,10 +11,15 @@
     if (!path || path.startsWith("/") || /[\\?\x00-\x1f]/.test(path) || /^[a-z][a-z\d+.-]*:/i.test(path) || path.split("/").some(part => part === "..")) return null;
     return path;
   }
+  function isWebUrl(value) {
+    if (!value || typeof value !== "string") return false;
+    const v = value.trim();
+    return /^https?:\/\/[^\s<>'"]+$/i.test(v);
+  }
   function renderMessage(container, text, options = {}) {
     container.replaceChildren();
     const inline = (parent, value) => {
-      const pattern = /\[([^\]\n]+)\]\(([^)\n]+)\)|`([^`\n]+)`|\*\*([^*\n]+)\*\*/g;
+      const pattern = /\[([^\]\n]+)\]\(([^)\n]+)\)|(https?:\/\/[^\s<>()"']+)|`([^`\n]+)`|\*\*([^*\\n]+)\*\*/g;
       let match, offset = 0;
       while ((match = pattern.exec(value))) {
         if (match.index > offset) parent.appendChild(node("span", "", value.slice(offset, match.index)));
@@ -26,8 +31,32 @@
             button.type = "button"; button.dataset.artifactPath = path;
             button.title = exists ? path : (options.english ? `File not found: ${path}` : `文件未找到：${path}`);
             button.addEventListener("click", () => options.open?.(path)); parent.appendChild(button);
-          } else parent.appendChild(node("span", "", `${match[1]} (${match[2]})`));
-        } else parent.appendChild(node(match[3] ? "code" : "strong", "", match[3] || match[4]));
+          } else if (isWebUrl(match[2])) {
+            const url = match[2].trim();
+            const button = node("button", "message-file-link message-web-link", match[1]);
+            button.type = "button"; button.dataset.webUrl = url;
+            button.title = `${match[1]} · ${url}`;
+            button.addEventListener("click", () => {
+              if (options.openUrl) options.openUrl(url);
+              else if (options.open) options.open(url);
+            });
+            parent.appendChild(button);
+          } else {
+            parent.appendChild(node("span", "", `${match[1]} (${match[2]})`));
+          }
+        } else if (match[3]) {
+          const url = match[3].trim();
+          const button = node("button", "message-file-link message-web-link", url);
+          button.type = "button"; button.dataset.webUrl = url;
+          button.title = url;
+          button.addEventListener("click", () => {
+            if (options.openUrl) options.openUrl(url);
+            else if (options.open) options.open(url);
+          });
+          parent.appendChild(button);
+        } else {
+          parent.appendChild(node(match[4] ? "code" : "strong", "", match[4] || match[5]));
+        }
         offset = pattern.lastIndex;
       }
       if (offset < value.length) parent.appendChild(node("span", "", value.slice(offset)));
@@ -107,6 +136,9 @@
       if (!this.previewPath && preferred) this.previewFile(preferred, false);
     }
     async openArtifact(rawPath) {
+      if (typeof rawPath === "string" && isWebUrl(rawPath)) {
+        return this.navigate(rawPath);
+      }
       const path = localPath(rawPath, this.options.project()?.root_path);
       if (!path) return;
       if (this.filesLoaded && !this.files.has(path)) { this.options.notice(this.text(`项目中找不到文件：${path}`, `File not found in this project: ${path}`), true); return; }

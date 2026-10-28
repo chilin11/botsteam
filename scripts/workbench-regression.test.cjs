@@ -31,11 +31,22 @@ test('project file links reject traversal, protocols, query and foreign roots',(
   for(const raw of ['../x','%2e%2e/x','https://x/a','javascript:alert(1)','/work/AB/x','a?token=x','a\\b','a%00b']) assert.equal(local(raw,'/work/A'),null,raw);
   assert.equal(local('/work/A/assets/a.svg','/work/A'),'assets/a.svg');assert.equal(local('./index.html#top'),'index.html');
 });
-test('safe Markdown creates local buttons, not model HTML or external anchors',()=>{
-  const f=fixture(),container=new Element(),opens=[];
-  f.context.window.BotsTeamMessages.render(container,'<img src=x onerror=alert(1)>\n[page](./index.html)\n[missing](gone.html)\n[external](https://x)\n```html\n<script>bad()</script>\n```',{root:'/work/A',files:new Set(['index.html']),open:p=>opens.push(p)});
-  assert.equal(descendants(container).some(el=>['img','script','a'].includes(el.tagName)),false);
-  const buttons=descendants(container).filter(el=>el.tagName==='button');assert.equal(buttons.length,2);buttons[0].listeners.click();assert.deepEqual(opens,['index.html']);assert.match(buttons[1].className,/is-missing/);
+test('safe Markdown creates local buttons and web links, not model HTML or external anchors', () => {
+  const f = fixture(), container = new Element(), opens = [], webUrls = [];
+  f.context.window.BotsTeamMessages.render(
+    container,
+    '<img src=x onerror=alert(1)>\n[page](./index.html)\n[missing](gone.html)\n[external](https://x)\n```html\n<script>bad()</script>\n```',
+    { root: '/work/A', files: new Set(['index.html']), open: p => opens.push(p), openUrl: u => webUrls.push(u) }
+  );
+  assert.equal(descendants(container).some(el => ['img', 'script', 'a'].includes(el.tagName)), false);
+  const buttons = descendants(container).filter(el => el.tagName === 'button');
+  assert.equal(buttons.length, 3);
+  buttons[0].listeners.click();
+  assert.deepEqual(opens, ['index.html']);
+  assert.match(buttons[1].className, /is-missing/);
+  buttons[2].listeners.click();
+  assert.deepEqual(webUrls, ['https://x']);
+  assert.match(buttons[2].className, /message-web-link/);
 });
 test('preview project switch rejects a late capability URL',async()=>{
   const f=fixture(),w=f.workbench();w.reset(f.options.project());let finish;f.setAPI(()=>new Promise(resolve=>{finish=resolve;}));
@@ -182,4 +193,33 @@ test('full browser toolbar navigates URLs, dev ports and supports back/reload/ho
   w.setFiles(['index.html']);
   w.home();
   assert.equal(previewed, 'index.html');
+});
+
+test('clicking web service markdown link in message opens workbench browser to target URL', async () => {
+  const f = fixture();
+  const w = f.workbench();
+  w.init();
+  const container = new Element();
+  const text = '服务已在运行，直接打开：[模型工作台](http://127.0.0.1:3000) 或 http://localhost:8080';
+  f.context.window.BotsTeamMessages.render(container, text, {
+    root: '/work/proj',
+    openUrl: url => w.navigate(url),
+    open: p => w.openArtifact(p)
+  });
+
+  const buttons = descendants(container).filter(el => el.tagName === 'button');
+  assert.equal(buttons.length, 2);
+  assert.equal(buttons[0].textContent, '模型工作台');
+  assert.equal(buttons[0].dataset.webUrl, 'http://127.0.0.1:3000');
+  assert.equal(buttons[1].textContent, 'http://localhost:8080');
+
+  buttons[0].listeners.click();
+  assert.equal(w.previewPath, 'http://127.0.0.1:3000');
+  assert.equal(f.el('preview-frame').src, 'http://127.0.0.1:3000');
+  assert.equal(f.el('browser-url-input').value, 'http://127.0.0.1:3000');
+  assert.equal(f.el('preview-frame').hidden, false);
+
+  buttons[1].listeners.click();
+  assert.equal(w.previewPath, 'http://localhost:8080');
+  assert.equal(f.el('preview-frame').src, 'http://localhost:8080');
 });

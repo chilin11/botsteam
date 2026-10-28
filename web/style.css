@@ -536,6 +536,9 @@ input[type="range"] { width: 100%; margin: 8px 0; accent-color: var(--text-muted
 .message-code code { padding: 0; background: none; }
 .message-file-link { display: inline; padding: 0 2px; color: var(--text-main); text-decoration: underline; text-underline-offset: 3px; font-size: inherit; overflow-wrap: anywhere; text-align: left; }
 .message-file-link.is-missing { color: var(--accent-amber); text-decoration-style: dashed; }
+.message-web-link { color: var(--accent-primary, #38bdf8); text-decoration-color: rgba(56, 189, 248, 0.4); cursor: pointer; transition: all .15s ease; }
+.message-web-link:hover { color: #7dd3fc; text-decoration-color: #7dd3fc; background: rgba(56, 189, 248, 0.08); }
+.message-web-link::after { content: " ↗"; font-size: 10px; opacity: 0.85; }
 .chat-card-context-box { justify-content: flex-start; gap: 8px; padding-top: 8px; }
 .context-meter-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .context-ring-track { display: inline-flex; }

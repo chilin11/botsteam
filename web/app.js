@@ -1509,7 +1509,7 @@
     const stamp=`${currentLang}:${currentProject?.id}:${fileRenderVersion}:${text}`;
     if(ref.renderedMessage===stamp)return;ref.renderedMessage=stamp;
     if (typeof window !== "undefined" && window.BotsTeamMessages) {
-      window.BotsTeamMessages.render(ref.sumTextNode, text, { root: currentProject?.root_path || "", files: workbench?.filesLoaded ? workbench.files : null, english: currentLang === "en", open: path => workbench?.openArtifact(path) });
+      window.BotsTeamMessages.render(ref.sumTextNode, text, { root: currentProject?.root_path || "", files: workbench?.filesLoaded ? workbench.files : null, english: currentLang === "en", open: path => workbench?.openArtifact(path), openUrl: url => workbench?.navigate(url) });
     } else ref.sumTextNode.textContent = text;
   }
 
@@ -2269,6 +2269,7 @@
       retry: (taskID) => { const ref = taskCards[taskID]; if (ref) openRetry(ref); }
     });
     workbench.init();
+    window.workbench = workbench;
     permissionsManager = new window.BotsTeamPermissions({ api: apiFetch, project: () => currentProject, language: () => currentLang, onChange: pollPermissions, onState: () => composerControls?.refresh() });
     permissionsManager.init();
     if(window.BotsTeamMCP){mcpManager=new window.BotsTeamMCP({api:apiFetch,project:()=>currentProject,language:()=>currentLang});mcpManager.init();}
