@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -198,7 +199,8 @@ func TestServer_RESTEndpoints(t *testing.T) {
 		t.Errorf("expected 409 Conflict for stale version, got %d (%s)", w.Code, w.Body.String())
 	}
 
-	// 9. Delegate subtask via API
+	// 9. Delegate subtask via API (ensure non-terminal status for reliable delegation)
+	_ = s.UpdateTaskStatus(context.Background(), createdTask.ID, core.TaskRunning)
 	delegateReq := map[string]any{
 		"assigned_employee_id": "bot_frontend_junior",
 		"title":                "开发对应的前端页面",
