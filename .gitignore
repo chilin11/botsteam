@@ -13,9 +13,7 @@ build-*/
 *.so
 *.dylib
 *.o
-*.o
 *.a
-resources/pi-engine/pi
 # Databases, local private state & secrets
 *.db
 *.db-wal

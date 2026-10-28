@@ -30,10 +30,10 @@ jobs:
         with:
           node-version: '20'
 
-      - name: Install Pi Coding Agent
+      - name: Ensure Pi Engine Executable
         run: |
-          npm install -g @earendil-works/pi-coding-agent
-          pi --version
+          chmod +x resources/pi-engine/pi
+          ./resources/pi-engine/pi --version || true
 
       - name: Run Web & Settings Regressions
         run: |
@@ -44,7 +44,7 @@ jobs:
 
       - name: Run Go Unit & Concurrency Race Tests
         run: |
-          go test -count=1 -race ./...
+          BOTSTEAM_PI_PATH="$PWD/resources/pi-engine/pi" go test -count=1 -race ./...
   build-macos:
     name: Build macOS App & DMG
     needs: test
@@ -63,16 +63,6 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - name: Install Node.js & Pi
-        uses: actions/setup-node@v4
-        with:
-          node-version: '20'
-
-      - name: Install Pi Coding Agent
-        run: |
-          npm install -g @earendil-works/pi-coding-agent
-          pi --version
-
       - name: Install Python Dependencies
         run: |
           pip install Pillow

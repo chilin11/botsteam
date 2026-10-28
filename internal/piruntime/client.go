@@ -243,7 +243,12 @@ func (c *Client) supervise() {
 	_ = syscall.Kill(-c.pgid, syscall.SIGKILL)
 	_ = c.stdout.Close()
 	if err := c.cmd.Wait(); err != nil {
-		c.setRunError(errors.New("Pi subprocess terminated unsuccessfully"))
+		msg := strings.TrimSpace(c.stderr.String())
+		if msg != "" {
+			c.setRunError(fmt.Errorf("Pi subprocess terminated unsuccessfully: %s (%w)", msg, err))
+		} else {
+			c.setRunError(fmt.Errorf("Pi subprocess terminated unsuccessfully: %w", err))
+		}
 	}
 	<-c.readDone
 	c.setRunError(errors.New("Pi subprocess exited"))
