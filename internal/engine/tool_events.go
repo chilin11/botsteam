@@ -25,7 +25,7 @@ func toolEventPayload(raw []byte) string {
 		return `{"type":"invalid_tool_event"}`
 	}
 	args := map[string]string{}
-	for _, key := range []string{"path", "command", "assigned_employee_id", "title", "plugin_id", "tool", "task_id", "query"} {
+	for _, key := range []string{"path", "command", "assigned_employee_id", "title", "plugin_id", "tool", "task_id", "query", "action", "app", "keys"} {
 		var value string
 		if json.Unmarshal(event.Args[key], &value) == nil {
 			args[key] = store.BoundText(value, 1024)

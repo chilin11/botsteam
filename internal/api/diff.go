@@ -1,0 +1,349 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+	"unicode/utf8"
+)
+
+// Diff limits keep one request bounded in time and memory.
+const (
+	maxDiffLines   = 20000
+	maxDiffEdits   = 2000
+	diffContext    = 3
+	gitDiffTimeout = 4 * time.Second
+)
+
+type fileDiff struct {
+	Path      string `json:"path"`
+	Status    string `json:"status"`   // added, modified, deleted, unchanged
+	Baseline  string `json:"baseline"` // git_head or none
+	Diff      string `json:"diff"`
+	Additions int    `json:"additions"`
+	Deletions int    `json:"deletions"`
+	Binary    bool   `json:"binary,omitempty"`
+	Truncated bool   `json:"truncated,omitempty"`
+}
+
+var (
+	errNoSuchFile = errors.New("file not found in the working tree or Git HEAD")
+	errTooLarge   = errors.New("file exceeds the 512 KiB diff limit")
+)
+
+// readWorkingFile opens through os.Root (no escape via symlink races) and
+// never blocks on FIFOs or devices: only regular files up to maxFileBytes.
+func readWorkingFile(rootPath, name string) ([]byte, bool, error) {
+	root, err := os.OpenRoot(rootPath)
+	if err != nil {
+		return nil, false, err
+	}
+	defer root.Close()
+	st, err := root.Lstat(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	if !st.Mode().IsRegular() {
+		return nil, false, errors.New("regular file required")
+	}
+	if st.Size() > maxFileBytes {
+		return nil, true, errTooLarge
+	}
+	f, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, false, err
+	}
+	defer f.Close()
+	if st, err = f.Stat(); err != nil || !st.Mode().IsRegular() {
+		return nil, false, errors.New("regular file required")
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, maxFileBytes+1))
+	if err == nil && len(raw) > maxFileBytes {
+		return nil, true, errTooLarge
+	}
+	return raw, true, err
+}
+
+// git runs a plumbing command with user/system config ignored and no
+// optional locks, pagers, prompts or fsmonitor hooks. Plumbing commands used
+// here never run diff drivers, textconv or external diff programs.
+func git(ctx context.Context, dir string, limit int64, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, gitDiffTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", append([]string{"-c", "core.fsmonitor=false", "--no-pager"}, args...)...)
+	cmd.Dir = dir
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.TempDir(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0", "LC_ALL=C"}
+	cmd.WaitDelay = 500 * time.Millisecond
+	var out bytes.Buffer
+	lw := &limitedWriter{w: &out, n: limit}
+	cmd.Stdout = lw
+	err := cmd.Run()
+	if lw.over {
+		return nil, errTooLarge
+	}
+	return out.Bytes(), err
+}
+
+type limitedWriter struct {
+	w    io.Writer
+	n    int64
+	over bool
+}
+
+func (l *limitedWriter) Write(p []byte) (int, error) {
+	if int64(len(p)) > l.n {
+		l.over = true
+		return 0, errTooLarge
+	}
+	l.n -= int64(len(p))
+	return l.w.Write(p)
+}
+
+// headBlob returns the file at Git HEAD; tracked=false if the project is not
+// in a repository, has no commits, or the path is absent from HEAD.
+func headBlob(ctx context.Context, rootPath, name string) ([]byte, bool, error) {
+	if _, err := git(ctx, rootPath, 4096, "rev-parse", "--verify", "-q", "HEAD^{commit}"); err != nil {
+		return nil, false, nil
+	}
+	// "HEAD:./x" is an object name relative to cwd, not a pathspec: no globbing.
+	object := "HEAD:./" + strings.ReplaceAll(name, string(os.PathSeparator), "/")
+	kind, err := git(ctx, rootPath, 64, "cat-file", "-t", object)
+	if err != nil {
+		return nil, false, nil
+	}
+	if strings.TrimSpace(string(kind)) != "blob" {
+		return nil, false, errors.New("Git HEAD entry is not a regular file")
+	}
+	sizeOut, err := git(ctx, rootPath, 64, "cat-file", "-s", object)
+	if err != nil {
+		return nil, false, err
+	}
+	size, err := strconv.ParseInt(strings.TrimSpace(string(sizeOut)), 10, 64)
+	if err != nil {
+		return nil, false, err
+	}
+	if size > maxFileBytes {
+		return nil, true, errTooLarge
+	}
+	data, err := git(ctx, rootPath, maxFileBytes+1, "cat-file", "blob", object)
+	return data, err == nil, err
+}
+
+func isText(b []byte) bool { return utf8.Valid(b) && !bytes.ContainsRune(b, 0) }
+
+func computeFileDiff(ctx context.Context, rootPath, name string) (*fileDiff, error) {
+	current, exists, curErr := readWorkingFile(rootPath, name)
+	if curErr != nil && !errors.Is(curErr, errTooLarge) {
+		return nil, curErr
+	}
+	base, tracked, baseErr := headBlob(ctx, rootPath, name)
+	if baseErr != nil && !errors.Is(baseErr, errTooLarge) {
+		return nil, baseErr
+	}
+	if !exists && !tracked {
+		return nil, errNoSuchFile
+	}
+	out := &fileDiff{Path: name, Baseline: "none"}
+	if tracked {
+		out.Baseline = "git_head"
+	}
+	switch {
+	case !tracked:
+		out.Status = "added"
+	case !exists:
+		out.Status = "deleted"
+	default:
+		out.Status = "modified"
+	}
+	if errors.Is(curErr, errTooLarge) || errors.Is(baseErr, errTooLarge) {
+		out.Truncated = true
+		return out, nil
+	}
+	if exists && tracked && bytes.Equal(current, base) {
+		out.Status = "unchanged"
+		return out, nil
+	}
+	if (exists && !isText(current)) || (tracked && !isText(base)) {
+		out.Binary = true
+		return out, nil
+	}
+	text, adds, dels, ok := unifiedDiff(splitLines(string(base)), splitLines(string(current)))
+	if !ok {
+		out.Truncated = true
+		return out, nil
+	}
+	out.Diff, out.Additions, out.Deletions = text, adds, dels
+	return out, nil
+}
+
+func splitLines(s string) []string {
+	if s == "" {
+		return nil
+	}
+	return strings.Split(strings.TrimSuffix(s, "\n"), "\n")
+}
+
+type editOp struct {
+	kind byte // ' ', '-', '+'
+	a, b int  // line indexes in old/new
+}
+
+// myers returns the shortest edit script, or ok=false beyond the bounds.
+// Common prefix/suffix are trimmed first; the trace is O(D^2), not O(N*M).
+func myers(a, b []string) ([]editOp, bool) {
+	if len(a) > maxDiffLines || len(b) > maxDiffLines {
+		return nil, false
+	}
+	pre := 0
+	for pre < len(a) && pre < len(b) && a[pre] == b[pre] {
+		pre++
+	}
+	suf := 0
+	for suf < len(a)-pre && suf < len(b)-pre && a[len(a)-1-suf] == b[len(b)-1-suf] {
+		suf++
+	}
+	ma, mb := a[pre:len(a)-suf], b[pre:len(b)-suf]
+	n, m := len(ma), len(mb)
+	limit := n + m
+	if limit > maxDiffEdits {
+		limit = maxDiffEdits
+	}
+	offset := limit + 1
+	v := make([]int, 2*limit+3)
+	trace := [][]int{}
+	found := n == 0 && m == 0
+	for d := 0; d <= limit && !found; d++ {
+		for k := -d; k <= d; k += 2 {
+			var x int
+			if k == -d || (k != d && v[offset+k-1] < v[offset+k+1]) {
+				x = v[offset+k+1]
+			} else {
+				x = v[offset+k-1] + 1
+			}
+			y := x - k
+			for x < n && y < m && ma[x] == mb[y] {
+				x, y = x+1, y+1
+			}
+			v[offset+k] = x
+			if x >= n && y >= m {
+				found = true
+			}
+		}
+		snapshot := make([]int, 2*d+1)
+		copy(snapshot, v[offset-d:offset+d+1])
+		trace = append(trace, snapshot)
+	}
+	if !found {
+		return nil, false
+	}
+	at := func(d, k int) int { return trace[d][k+d] }
+	middle := []editOp{}
+	x, y := n, m
+	for d := len(trace) - 1; d > 0; d-- {
+		k := x - y
+		prevK := k - 1
+		if k == -d || (k != d && at(d-1, k-1) < at(d-1, k+1)) {
+			prevK = k + 1
+		}
+		prevX := at(d-1, prevK)
+		prevY := prevX - prevK
+		for x > prevX && y > prevY {
+			x, y = x-1, y-1
+			middle = append(middle, editOp{' ', x, y})
+		}
+		if x == prevX {
+			y--
+			middle = append(middle, editOp{'+', x, y})
+		} else {
+			x--
+			middle = append(middle, editOp{'-', x, y})
+		}
+	}
+	for x > 0 && y > 0 {
+		x, y = x-1, y-1
+		middle = append(middle, editOp{' ', x, y})
+	}
+	ops := make([]editOp, 0, pre+len(middle)+suf)
+	for i := 0; i < pre; i++ {
+		ops = append(ops, editOp{' ', i, i})
+	}
+	for i := len(middle) - 1; i >= 0; i-- {
+		op := middle[i]
+		ops = append(ops, editOp{op.kind, op.a + pre, op.b + pre})
+	}
+	for i := 0; i < suf; i++ {
+		ops = append(ops, editOp{' ', len(a) - suf + i, len(b) - suf + i})
+	}
+	return ops, true
+}
+
+func unifiedDiff(a, b []string) (string, int, int, bool) {
+	ops, ok := myers(a, b)
+	if !ok {
+		return "", 0, 0, false
+	}
+	var sb strings.Builder
+	adds, dels := 0, 0
+	for i := 0; i < len(ops); {
+		if ops[i].kind == ' ' {
+			i++
+			continue
+		}
+		start := max(i-diffContext, 0)
+		end := i // grow the hunk while gaps between changes are <= 2*context
+		for end < len(ops) {
+			if ops[end].kind != ' ' {
+				end++
+				continue
+			}
+			run := end
+			for run < len(ops) && ops[run].kind == ' ' {
+				run++
+			}
+			if run == len(ops) || run-end > 2*diffContext {
+				break
+			}
+			end = run
+		}
+		stop := min(end+diffContext, len(ops))
+		oldStart, newStart, oldCount, newCount := ops[start].a, ops[start].b, 0, 0
+		var body strings.Builder
+		for _, op := range ops[start:stop] {
+			switch op.kind {
+			case ' ':
+				oldCount, newCount = oldCount+1, newCount+1
+				body.WriteString(" " + a[op.a] + "\n")
+			case '-':
+				oldCount, dels = oldCount+1, dels+1
+				body.WriteString("-" + a[op.a] + "\n")
+			case '+':
+				newCount, adds = newCount+1, adds+1
+				body.WriteString("+" + b[op.b] + "\n")
+			}
+		}
+		fmt.Fprintf(&sb, "@@ -%s +%s @@\n", hunkRange(oldStart, oldCount), hunkRange(newStart, newCount))
+		sb.WriteString(body.String())
+		i = stop
+	}
+	return sb.String(), adds, dels, true
+}
+
+func hunkRange(start, count int) string {
+	if count == 0 {
+		return fmt.Sprintf("%d,0", start)
+	}
+	return fmt.Sprintf("%d,%d", start+1, count)
+}

@@ -1,19 +1,15 @@
 package api
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
-	"time"
 	"unicode/utf8"
 )
 
@@ -83,6 +79,12 @@ func (s *Server) allowedFile(root, name string) error {
 }
 func fileVersion(raw []byte) string { h := sha256.Sum256(raw); return hex.EncodeToString(h[:]) }
 func readText(root *os.Root, name string) ([]byte, error) {
+	// Lstat first: opening a FIFO or device for reading could block the request.
+	if st, err := root.Lstat(name); err != nil {
+		return nil, err
+	} else if !st.Mode().IsRegular() {
+		return nil, errors.New("regular text file required")
+	}
 	f, err := root.Open(name)
 	if err != nil {
 		return nil, err
@@ -245,83 +247,25 @@ func (s *Server) handleSaveFile(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, map[string]any{"ok": true, "path": req.Path, "version": fileVersion([]byte(req.Content))})
 }
-func computeFileDiff(rootPath, relPath string) (diffText string, additions int, deletions int, status string) {
-	status = "modified"
-	if _, err := os.Stat(filepath.Join(rootPath, ".git")); err == nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		cmd := exec.CommandContext(ctx, "git", "diff", "HEAD", "--", relPath)
-		cmd.Dir = rootPath
-		out, err := cmd.Output()
-		if err == nil && len(out) > 0 {
-			diffText = string(out)
-		} else {
-			cmd2 := exec.CommandContext(ctx, "git", "diff", "--", relPath)
-			cmd2.Dir = rootPath
-			out2, err2 := cmd2.Output()
-			if err2 == nil && len(out2) > 0 {
-				diffText = string(out2)
-			} else {
-				stCmd := exec.CommandContext(ctx, "git", "status", "--porcelain", "--", relPath)
-				stCmd.Dir = rootPath
-				stOut, _ := stCmd.Output()
-				if strings.HasPrefix(strings.TrimSpace(string(stOut)), "??") {
-					status = "added"
-					cmd3 := exec.CommandContext(ctx, "git", "diff", "--no-index", "/dev/null", relPath)
-					cmd3.Dir = rootPath
-					out3, _ := cmd3.Output()
-					diffText = string(out3)
-				}
-			}
-		}
-	}
-	if diffText == "" {
-		fullPath := filepath.Join(rootPath, relPath)
-		if data, err := os.ReadFile(fullPath); err == nil && len(data) <= maxFileBytes && utf8.Valid(data) {
-			lines := strings.Split(string(data), "\n")
-			additions = len(lines)
-			diffText = fmt.Sprintf("@@ -0,0 +1,%d @@\n", len(lines))
-			for _, line := range lines {
-				diffText += "+" + line + "\n"
-			}
-			status = "added"
-			return
-		}
-		diffText = "No changes detected."
-		status = "unchanged"
-		return
-	}
-	for _, line := range strings.Split(diffText, "\n") {
-		if strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++") {
-			additions++
-		} else if strings.HasPrefix(line, "-") && !strings.HasPrefix(line, "---") {
-			deletions++
-		}
-	}
-	if additions > 0 && deletions == 0 {
-		status = "added"
-	} else if additions == 0 && deletions > 0 {
-		status = "deleted"
-	}
-	return
-}
 func (s *Server) handleFileDiff(w http.ResponseWriter, r *http.Request) {
 	rootPath, err := s.projectRoot(r, r.URL.Query().Get("project_id"))
 	if err != nil {
 		writeError(w, 400, err.Error())
 		return
 	}
-	name := r.URL.Query().Get("path")
-	if err = s.allowedFile(rootPath, name); err != nil {
-		writeError(w, 403, err.Error())
+	name := filepath.Clean(r.URL.Query().Get("path"))
+	if name == "." || s.allowedFile(rootPath, name) != nil {
+		writeError(w, 403, "allowed relative project file required")
 		return
 	}
-	diffText, additions, deletions, status := computeFileDiff(rootPath, name)
-	writeJSON(w, 200, map[string]any{
-		"path":      name,
-		"diff":      diffText,
-		"status":    status,
-		"additions": additions,
-		"deletions": deletions,
-	})
+	result, err := computeFileDiff(r.Context(), rootPath, name)
+	if errors.Is(err, errNoSuchFile) {
+		writeError(w, 404, err.Error())
+		return
+	}
+	if err != nil {
+		writeError(w, 400, "diff unavailable: "+err.Error())
+		return
+	}
+	writeJSON(w, 200, result)
 }

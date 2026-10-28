@@ -1,6 +1,7 @@
 package api
 
 import (
+	"botsteam/internal/computeruse"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
@@ -25,6 +26,7 @@ type Services struct {
 	MCP           *mcpconfig.Manager
 	PiPath        string
 	ExtensionPath string
+	Computer      *computeruse.Service
 }
 
 func (s *Server) ConfigureServices(services Services) { s.services = services }
@@ -62,7 +64,7 @@ func (s *Server) serveSecure(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("X-Frame-Options", "DENY")
-	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-src 'self' http: https:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 	w.Header().Set("Cache-Control", "no-store")
 	remote, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil || net.ParseIP(remote) == nil || !net.ParseIP(remote).IsLoopback() || !localHost(r.Host) {

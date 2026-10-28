@@ -236,6 +236,7 @@ test('skills panel renders rich cards with collapsible body and supports authori
         ok: true,
         json: async () => [
           { id: 's1', project_id: 'proj-sample', employee_id: 'bot_operator', name: 'gui-automation', revision: 2, description: 'Desk observation and clicks', body: 'Step 1: observe\nStep 2: act' }
+          ,{ id: 'builtin_computer_use', project_id: '', employee_id: '', name: 'computer-use', revision: 1, builtin: true, description: 'Computer Use desktop GUI automation', body: '# Computer Use' }
         ]
       };
     }
@@ -243,7 +244,11 @@ test('skills panel renders rich cards with collapsible body and supports authori
   });
   await f.controller.loadSkills();
   const list = f.document.getElementById('settings-skills-list');
-  assert.equal(list.children.length, 1);
+  assert.equal(list.children.length, 2);
+  const builtin = list.children[1];
+  assert.match(builtin.textContent, /computer-use/);
+  assert.match(builtin.textContent, /Built-in|内置/);
+  assert.doesNotMatch(builtin.textContent, /r1 ·/, 'built-in skills are not owned by one member');
   const card = list.children[0];
   assert.match(card.textContent, /gui-automation/);
   assert.match(card.textContent, /桌面操作员/);

@@ -81,10 +81,11 @@
     applySidebar() {
       const handle = document.getElementById("sidebar-resizer");
       const { min, max } = this.sidebarBounds();
-      const width = Math.round(Math.max(min, Math.min(max, this.sidebarWidth ?? 252)));
-      if (this.sidebarWidth !== null && document.documentElement?.style) {
-        document.documentElement.style.setProperty("--sidebar-width", `${width}px`);
-      }
+      const style = document.documentElement?.style;
+      // Only an explicit preference overrides the stylesheet's responsive default.
+      if (this.sidebarWidth === null) style?.removeProperty?.("--sidebar-user-width");
+      else style?.setProperty("--sidebar-user-width", `${Math.round(Math.max(min, Math.min(max, this.sidebarWidth)))}px`);
+      const width = Math.round(document.getElementById("app-sidebar")?.getBoundingClientRect().width || this.sidebarWidth || 252);
       if (handle) {
         handle.setAttribute("aria-valuemin", String(min));
         handle.setAttribute("aria-valuemax", String(max));

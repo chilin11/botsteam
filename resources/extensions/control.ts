@@ -17,6 +17,8 @@ const tools: Record<string, { description: string; parameters: any }> = {
   task_result: { description: "Leader: inspect a delegated task's durable status, summary and handoff. Pending/running is not successful delivery.", parameters: object({ task_id: text }, ["task_id"]) },
   plugin_call: { description: "Call one enabled native plugin tool. User project capability grants apply; otherwise approval is requested. Plugins are trusted host programs, not sandboxed. Team members are not plugins.", parameters: object({ plugin_id: text, tool: text, input: { type: "object", additionalProperties: true } }, ["plugin_id", "tool", "input"]) },
   context_compact: { description: "Compact session context to free token budget. Pi's native compaction creates an accurate summary and rebuilds history.", parameters: object({ instructions: text }) },
+  computer_screenshot: { description: "Computer Use (macOS): capture the main display as an image for GUI work that files, shell or the workbench preview cannot do. Read skill computer-use first. Requires the user's Desktop observation grant; the image may show other apps. Coordinates for computer_action use this image's pixel space.", parameters: object() },
+  computer_action: { description: "Computer Use (macOS): one real mouse/keyboard step on the desktop, approved by the user (Desktop control). Pointer actions need a prior computer_screenshot in this run and use its pixel coordinates. Delivery is not success: take a new screenshot to verify. Never type secrets or act outside the user's request.", parameters: object({ action: { type: "string", enum: ["click", "double_click", "right_click", "move", "drag", "scroll", "type", "key", "open_app", "wait"] }, x: { type: "number" }, y: { type: "number" }, to_x: { type: "number" }, to_y: { type: "number" }, dx: { type: "integer", minimum: -50, maximum: 50 }, dy: { type: "integer", minimum: -50, maximum: 50, description: "scroll lines; positive scrolls content down" }, text: { type: "string", description: "type: text pasted into the focused field" }, keys: { type: "string", description: "key: e.g. cmd+s, return, esc, cmd+shift+4" }, app: { type: "string", description: "open_app: application name, e.g. Safari" }, ms: { type: "integer", minimum: 50, maximum: 5000 } }, ["action"]) },
 };
 export default async function (pi: any) {
   if (process.env.BOTSTEAM_MODEL_CATALOG === "1") {
@@ -62,6 +64,10 @@ export default async function (pi: any) {
     pi.registerTool({ name, label: name, description: definition.description, parameters: definition.parameters,
       async execute(callID: string, args: unknown, signal?: AbortSignal) {
         const result = await call("tool", { name, call_id: callID, args }, signal);
+        if (typeof result?.image_base64 === "string") {
+          const { image_base64, ...meta } = result;
+          return { content: [{ type: "image", data: image_base64, mimeType: meta.mime_type || "image/jpeg" }, { type: "text", text: JSON.stringify(meta) }], details: undefined };
+        }
         return { content: [{ type: "text", text: JSON.stringify(result) }], details: undefined };
       },
     });

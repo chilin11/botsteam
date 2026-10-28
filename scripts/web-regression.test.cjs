@@ -498,30 +498,53 @@ test('stale per-tab CSRF refreshes credentials without replaying the failed writ
   assert.equal((await f.apiFetch('/api/tasks',{method:'POST',body:{title:'retry'}})).status,200);assert.equal(calls.at(-1).options.headers['X-Botsteam-CSRF'],'new-tab-token');
 });
 
-test('roles panel renders dual-pane card list, displays computer use role and grants capabilities', () => {
+test('roles panel renders dual-pane card list; Computer Use is a skill on every role, not an operator role', () => {
   const f = fixture();
   f.setEmployees([
     { id: 'bot_leader', name: 'Leader', role: 'leader', task_level: 'senior' },
-    { id: 'bot_operator', name: '桌面自动化操作员', role: 'operator', task_level: 'senior' }
+    { id: 'bot_frontend', name: '前端工程师', role: 'frontend', task_level: 'senior' },
+    { id: 'bot_custom', name: 'Legacy Operator', role: 'operator', task_level: 'senior' }
   ]);
   f.renderBotSwitcher(true);
   const cardsList = f.document.getElementById('roles-cards-list');
-  assert.ok(cardsList);
-  assert.equal(cardsList.children.length, 2);
+  assert.equal(cardsList.children.length, 3);
   assert.match(cardsList.textContent, /Leader/);
-  assert.match(cardsList.textContent, /桌面自动化操作员/);
-  assert.match(cardsList.textContent, /Computer Use|桌面操作员/);
+
+  const html = fs.readFileSync(path.join(__dirname, '../web/index.html'), 'utf8');
+  assert.doesNotMatch(html, /<option value="operator"/, 'operator is no longer an offered role');
 
   cardsList.children[1].listeners.click();
-  const heading = f.document.getElementById('role-display-heading');
-  assert.equal(heading.textContent, '桌面自动化操作员');
-  const roleSelect = f.document.getElementById('cfg-role');
-  assert.equal(roleSelect.value, 'operator');
-
+  assert.equal(f.document.getElementById('role-display-heading').textContent, '前端工程师');
   const chips = f.document.getElementById('role-capabilities-chips');
-  assert.ok(chips);
-  assert.match(chips.textContent, /Computer Use|桌面自动化/);
+  const computer = chips.children.find(chip => /Computer Use/.test(chip.textContent));
+  assert.ok(computer && /active/.test(computer.className), 'every role can use the built-in Computer Use skill');
+
+  cardsList.children[2].listeners.click();
+  assert.equal(f.document.getElementById('cfg-role').value, 'operator', 'legacy roles are preserved, not blanked');
 
   const subtitle = f.document.getElementById('context-view-subtitle');
   assert.equal(subtitle.textContent, '');
+});
+
+test('diff viewer: deleted files are reviewable, errors stay text and late responses never overwrite', async () => {
+  const f = fixture(); const tick = () => new Promise(resolve => setImmediate(resolve)); const diffs = new Map();
+  f.setFetch(url => {
+    if (url.startsWith('/api/file?')) return url.includes('gone.js') ? { ok: false, status: 404, json: async () => ({ error: 'not found' }) } : { ok: true, json: async () => ({ content: 'body', version: 'v' }) };
+    if (url.startsWith('/api/diff?')) { const name = new URLSearchParams(url.split('?')[1]).get('path'); return new Promise(resolve => diffs.set(name, resolve)); }
+    return new Promise(() => {});
+  });
+  const viewer = f.document.getElementById('diff-viewer'), save = f.document.getElementById('btn-save-file');
+  await f.openFile('gone.js', 'diff'); await tick();
+  assert.equal(f.document.getElementById('editor-current-path').textContent, 'gone.js', 'a file deleted this turn still opens in diff mode');
+  assert.equal(save.disabled, true); assert.equal(f.document.getElementById('btn-editor-mode-source').disabled, true);
+  diffs.get('gone.js')({ ok: true, json: async () => ({ path: 'gone.js', status: 'deleted', baseline: 'git_head', diff: '@@ -1,2 +0,0 @@\n-x\n-y\n', additions: 0, deletions: 2 }) }); await tick();
+  assert.match(viewer.textContent, /Deleted/); assert.equal(viewer.textContent.includes('−x'), true);
+
+  await f.openFile('a.js', 'diff'); await tick(); const lateA = diffs.get('a.js');
+  await f.openFile('b.js', 'diff'); await tick();
+  diffs.get('b.js')({ ok: false, status: 403, json: async () => ({ error: '<img src=x onerror=alert(1)>/child' }) }); await tick();
+  assert.equal(viewer.innerHTML, undefined, 'diff viewer never assigns innerHTML');
+  assert.equal(viewer.children[0].textContent, '<img src=x onerror=alert(1)>/child');
+  lateA({ ok: true, json: async () => ({ status: 'modified', diff: '@@ -1,1 +1,1 @@\n-old A\n+new A\n', additions: 1, deletions: 1 }) }); await tick();
+  assert.doesNotMatch(viewer.textContent, /new A/, 'a late diff for another file must not replace the current one');
 });

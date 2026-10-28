@@ -110,6 +110,7 @@ func (e *Engine) RuntimeTool(ctx context.Context, taskID, name string, args json
 			"description": skill.Description,
 			"body":        skill.Body,
 			"revision":    skill.Revision,
+			"builtin":     skill.Builtin,
 		}, nil
 
 	case "delegate_task":

@@ -12,11 +12,17 @@ import (
 	"time"
 )
 
-var skillName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
+var (
+	skillName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
+	skillID   = regexp.MustCompile(`^skill_[0-9a-f]{16}$`)
+)
 
 func ValidateSkill(k *core.Skill) error {
 	if k == nil || k.ProjectID == "" || k.EmployeeID == "" || !skillName.MatchString(k.Name) {
 		return errors.New("skill requires project/employee owner and a lowercase slug (1-64)")
+	}
+	if IsBuiltinSkillName(k.Name) {
+		return errors.New("skill name is reserved for a built-in skill; choose another name")
 	}
 	if strings.TrimSpace(k.Description) == "" || len(k.Description) > 512 || strings.ContainsAny(k.Description, "\r\n") || strings.TrimSpace(k.Body) == "" || len(k.Body) > 16*1024 || strings.ContainsRune(k.Body, 0) {
 		return errors.New("skill description <=512 bytes (one line), documentation body <=16KB required")
@@ -84,11 +90,14 @@ func (s *Store) ListSkills(ctx context.Context, projectID, employeeID string) ([
 		}
 		out = append(out, *k)
 	}
-	return out, rows.Err()
+	return append(out, BuiltinSkills()...), rows.Err()
 }
 func (s *Store) GetSkill(ctx context.Context, projectID, employeeID, key string) (*core.Skill, error) {
-	if projectID == "" || employeeID == "" || (!skillName.MatchString(key) && !regexp.MustCompile(`^skill_[0-9a-f]{16}$`).MatchString(key)) {
+	if projectID == "" || employeeID == "" || (!skillName.MatchString(key) && !skillID.MatchString(key) && !isBuiltinSkillID(key)) {
 		return nil, errors.New("invalid skill owner/name/id")
+	}
+	if k := builtinSkill(key); k != nil {
+		return k, nil
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -130,7 +139,8 @@ func (s *Store) ListProjectSkills(ctx context.Context, projectID string) ([]core
 		}
 		out = append(out, *k)
 	}
-	return out, rows.Err()
+	// Built-in documents are static app content, so the UI may preview them.
+	return append(out, BuiltinSkills()...), rows.Err()
 }
 
 // SkillMetadata deliberately has no body: discovery cannot eagerly load skill text.
@@ -139,6 +149,7 @@ type SkillMetadata struct {
 	Name        string `json:"name"`
 	Description string `json:"description"`
 	Revision    int    `json:"revision"`
+	Builtin     bool   `json:"builtin,omitempty"`
 }
 
 // SearchSkills is on-demand discovery, not the authenticated UI's full listing.
@@ -177,6 +188,11 @@ func (s *Store) SearchSkills(ctx context.Context, projectID, employeeID, query s
 	}
 	if err = rows.Err(); err != nil {
 		return nil, err
+	}
+	for _, k := range BuiltinSkills() {
+		if score := RelevanceScore(k.Name, k.Description, query); score > 0 {
+			all = append(all, ranked{SkillMetadata{ID: k.ID, Name: k.Name, Description: k.Description, Revision: k.Revision, Builtin: true}, score})
+		}
 	}
 	sort.SliceStable(all, func(i, j int) bool { return all[i].score > all[j].score })
 	out, used := []SkillMetadata{}, 2 // JSON array brackets

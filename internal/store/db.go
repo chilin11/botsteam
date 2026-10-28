@@ -164,6 +164,9 @@ func (s *Store) migrate() error {
 	CREATE INDEX IF NOT EXISTS ix_memories_employee ON memories(employee_id, verification);
 	CREATE INDEX IF NOT EXISTS ix_memories_project ON memories(project_id, verification);
 
+	-- Preset roles the user deleted; seeding must not resurrect them.
+	CREATE TABLE IF NOT EXISTS retired_seed_employees (id TEXT PRIMARY KEY);
+
 	CREATE TABLE IF NOT EXISTS events (
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
 		task_id TEXT NOT NULL DEFAULT '',
@@ -274,30 +277,25 @@ func (s *Store) seedDefaults() error {
 			CreatedAt:     now,
 			UpdatedAt:     now,
 		},
-		{
-			ID:            "bot_operator",
-			Name:          "桌面自动化操作员",
-			Role:          "operator",
-			Avatar:        "🖥️",
-			TaskLevel:     "senior",
-			ProviderID:    "",
-			ModelID:       "",
-			ThinkingLevel: "medium",
-			Instructions:  "你是桌面自动化与系统操作专家。负责使用系统级观察（截图/AX/窗口）、模拟输入、桌面 GUI 联动与系统工具完成端到端自动化测试与桌面应用操作。",
-			CreatedAt:     now,
-			UpdatedAt:     now,
-		},
 	}
 
 	for _, emp := range defaultEmployees {
 		_, err := s.db.Exec(`
 			INSERT OR IGNORE INTO employees (id, name, role, avatar, task_level, provider_id, model_id, thinking_level, instructions, auto_compact, compact_threshold, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 75, ?, ?)
-		`, emp.ID, emp.Name, emp.Role, emp.Avatar, emp.TaskLevel, emp.ProviderID, emp.ModelID, emp.ThinkingLevel, emp.Instructions, emp.CreatedAt, emp.UpdatedAt)
+			SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 75, ?, ?
+			WHERE NOT EXISTS (SELECT 1 FROM retired_seed_employees WHERE id = ?)
+		`, emp.ID, emp.Name, emp.Role, emp.Avatar, emp.TaskLevel, emp.ProviderID, emp.ModelID, emp.ThinkingLevel, emp.Instructions, emp.CreatedAt, emp.UpdatedAt, emp.ID)
 		if err != nil {
 			return err
 		}
 	}
+	// Computer Use is now a built-in skill available to every Bot, not a role.
+	// Remove the former operator seed only when nothing references it.
+	_, _ = s.db.Exec(`DELETE FROM employees WHERE id = 'bot_operator' AND role = 'operator'
+		AND NOT EXISTS (SELECT 1 FROM tasks WHERE assigned_employee_id = 'bot_operator')
+		AND NOT EXISTS (SELECT 1 FROM skills WHERE employee_id = 'bot_operator')
+		AND NOT EXISTS (SELECT 1 FROM memories WHERE employee_id = 'bot_operator')
+		AND NOT EXISTS (SELECT 1 FROM projects WHERE default_employee_id = 'bot_operator' OR leader_employee_id = 'bot_operator')`)
 	// Upgrade legacy avatars for seeded employees
 	for _, emp := range defaultEmployees {
 		_, _ = s.db.Exec(`UPDATE employees SET avatar = ? WHERE id = ? AND (avatar = '' OR avatar = '🤖')`, emp.Avatar, emp.ID)
@@ -475,8 +473,19 @@ func (s *Store) DeleteEmployee(ctx context.Context, id string) error {
 	if role == "leader" || id == "bot_leader" {
 		return errors.New("cannot delete the leader role")
 	}
-	_, err = s.db.ExecContext(ctx, `DELETE FROM employees WHERE id = ?`, id)
-	return err
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, `DELETE FROM employees WHERE id = ?`, id); err != nil {
+		return err
+	}
+	// Remember the deletion so the next start does not re-seed a preset role.
+	if _, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO retired_seed_employees (id) VALUES (?)`, id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Store) UpdateDefaultBotProviders(ctx context.Context, providerID, modelID string) error {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"botsteam/internal/computeruse"
 	"context"
 	"embed"
 	_ "embed"
@@ -202,7 +203,7 @@ func run() error {
 		return err
 	}
 	srv := api.NewServer(db, eng, webFS, workspace)
-	srv.ConfigureServices(api.Services{Permissions: broker, Plugins: pluginManager, DataDir: dataDir, MCP: mcpManager, PiPath: piPath, ExtensionPath: extensionPath})
+	srv.ConfigureServices(api.Services{Permissions: broker, Plugins: pluginManager, DataDir: dataDir, MCP: mcpManager, PiPath: piPath, ExtensionPath: extensionPath, Computer: computeruse.New()})
 	httpServer := &http.Server{Handler: srv, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second}
 	serverError := make(chan error, 1)
 	go func() { serverError <- httpServer.Serve(listener) }()

@@ -500,7 +500,8 @@
           const card = node("article", "skill-card");
           const top = node("div", "skill-card-top");
           const title = node("strong", "skill-card-title", skill.name);
-          const meta = node("span", "skill-card-meta", `r${skill.revision} · ${member?.name || skill.employee_id}`);
+          const meta = node("span", "skill-card-meta", skill.builtin ? this.text("全体成员 · 按需加载", "All members · loaded on demand") : `r${skill.revision} · ${member?.name || skill.employee_id}`);
+          if (skill.builtin) { card.className += " is-builtin"; title.appendChild(node("span", "skill-builtin-badge", this.text("内置", "Built-in"))); }
           top.append(title, meta);
           const desc = node("p", "skill-card-desc", skill.description);
           card.append(top, desc);

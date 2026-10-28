@@ -60,7 +60,8 @@ test('deleted preview clears address and missing artifacts never invent a previe
 test('tool activity merges matching start/end and retains actual failure',()=>{
   const f=fixture(),w=f.workbench();const data={toolName:'write',toolCallId:'call-1',args:{path:'index.html'}};
   w.event({id:1,run_id:'r',type:'tool_execution_start',payload:JSON.stringify(data)},'Frontend');w.event({id:2,run_id:'r',type:'tool_execution_end',payload:JSON.stringify({...data,isError:true,summary:'denied'})},'Frontend');
-  assert.equal(w.tools.size,1);const card=f.el('workbench-tool-list').children[0];assert.equal(card.classList.contains('is-error'),true);assert.match(card.textContent,/Failed/);assert.match(card.textContent,/index.html/);
+  assert.equal(w.tools.size,1);const entry=[...w.tools.values()][0];assert.equal(entry.error,true);assert.equal(entry.ended,true);assert.equal(entry.args.path,'index.html');
+  const view=f.context.window.BotsTeamActivity.describe(entry,true,entry.status);assert.match(view.outcome,/Failed/);assert.equal(f.el('workbench-tool-list').children.length,0,'no hidden tools pane is built');
 });
 test('permission editor cannot save before authoritative load or after a failed load',async()=>{
   const f=fixture(),p=f.permissions();let finish;f.setAPI(()=>new Promise(resolve=>{finish=resolve;}));const pending=p.load();
@@ -108,7 +109,7 @@ test('confirmed scheduler handoff is not a failed delegation or a completed chil
   const events=[event(1,'tool_execution_start',{toolName:'delegate_task',toolCallId:'one',args:{title:'Child'}}),event(2,'tool_execution_end',{toolName:'delegate_task',toolCallId:'one',isError:true,summary:'Unexpected end of JSON input'}),event(3,'task_phase',{phase:'waiting_children'})];
   for(const e of events){p.ingest(e);w.event(e,'Leader');}p.render(container,'leader','initial',{english:true,status:'settled'});
   assert.match(container.textContent,/Handed off.*waiting for child tasks/);assert.doesNotMatch(container.textContent,/Failed|Completed|Unexpected end/);
-  const tool=f.el('workbench-tool-list').children[0];assert.equal(tool.classList.contains('is-error'),false);assert.match(tool.textContent,/Handed off/);
+  const tool=[...w.tools.values()][0];assert.equal(tool.error,false);assert.match(A.describe(tool,true,'settled').outcome,/Handed off/);
 });
 
 test('history does not reopen a preview; live preview still opens the artifact',()=>{

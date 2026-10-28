@@ -24,12 +24,12 @@
     get_task_result:["查看子任务结果","Check task result"], task_status:["查看任务状态","Check task status"], preview_file:["请求页面预览","Request preview"],
     task_result:["查看子任务结果","Check task result"],task_history:["查找任务记录","Search task history"],skill_list:["查找技能","Find skills"],plugin_list:["查看可用插件","List plugins"],plugin_call:["执行插件工具","Run plugin tool"],context_compact:["压缩上下文","Compact context"],find:["查找文件","Find files"],grep:["搜索文件内容","Search file contents"],ls:["列出目录","List directory"],
     memory_search:["检索记忆","Search memory"], memory_save:["保存记忆","Save memory"], memory_update:["更新记忆","Update memory"], memory_forget:["移除记忆","Forget memory"],
-    skill_search:["检索技能","Search skills"], skill_read:["读取技能","Read skill"], skill_save:["保存技能","Save skill"], plugin_execute:["执行插件","Run plugin"]
+    computer_screenshot:["截取屏幕","Take screenshot"], computer_action:["操作桌面","Desktop action"], skill_search:["检索技能","Search skills"], skill_read:["读取技能","Read skill"], skill_save:["保存技能","Save skill"], plugin_execute:["执行插件","Run plugin"]
   };
   function describe(call, english = false, status = "running") {
     const text = (zh, en) => english ? en : zh, args = call.args || {}, file = ["read","write","edit"].includes(call.name);
     const title = (labels[call.name] || ["调用工具","Run tool"])[english ? 1 : 0];
-    let detail = redact(args.path || args.command || args.title || args.query || args.plugin_id || args.task_id || "");
+    let detail = redact(args.path || args.command || args.title || args.query || args.plugin_id || args.task_id || [args.action, args.keys || args.app].filter(Boolean).join(" · ") || "");
     if (call.name === "read" && args.offset) detail += text(` · 从第 ${args.offset} 行`, ` · from line ${args.offset}`);
     if (call.name === "read" && args.limit) detail += text(` · 最多 ${args.limit} 行`, ` · up to ${args.limit} lines`);
     let outcome = call.ended ? (call.error ? text("失败","Failed") : text("已完成","Completed")) : ["running","pending"].includes(status) ? text("进行中","Running") : text("已停止 · 结果未确认","Stopped · outcome unconfirmed");

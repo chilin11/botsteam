@@ -16,7 +16,8 @@ class MockElement {
     this.width = 500;
     this.style = {
       display: '',
-      setProperty: (key, val) => { this[key] = val; }
+      setProperty: (key, val) => { this[key] = val; },
+      removeProperty: key => { delete this[key]; }
     };
     const classes = new Set();
     this.classList = {
@@ -102,7 +103,7 @@ test('workbench removes tools tab and keeps only preview, files, and member', ()
   wb.select('tools');
   assert.equal(wb.tab, 'preview');
   assert.equal(el('workbench-tab-preview').getAttribute('aria-selected'), 'true');
-  assert.equal(el('workbench-pane-tools').hidden, true);
+  assert.doesNotMatch(fs.readFileSync(path.join(__dirname, '../web/index.html'), 'utf8'), /workbench-pane-tools|workbench-tab-tools/);
 });
 
 test('sidebar resizer allows dragging, double click reset, and remembers width in localStorage', () => {
@@ -125,7 +126,7 @@ test('sidebar resizer allows dragging, double click reset, and remembers width i
   // Pointer up persists
   handle.listeners.pointerup({ pointerId: 1, clientX: 320 });
   assert.equal(storage.get('botsteam_sidebar_width'), '320');
-  assert.equal(ctx.document.documentElement['--sidebar-width'], '320px');
+  assert.equal(ctx.document.documentElement['--sidebar-user-width'], '320px');
 
   // Keyboard navigation
   handle.listeners.keydown({ key: 'ArrowRight', preventDefault() {} });
@@ -136,6 +137,20 @@ test('sidebar resizer allows dragging, double click reset, and remembers width i
   handle.listeners.dblclick();
   assert.equal(layout.sidebarWidth, null);
   assert.equal(storage.get('botsteam_sidebar_width'), undefined);
+  assert.equal(ctx.document.documentElement['--sidebar-user-width'], undefined, 'reset must drop the inline override so the responsive default applies');
+
+  // Cancelling the first-ever drag restores the default instead of keeping the dragged width.
+  handle.listeners.pointerdown({ button: 0, pointerId: 2, clientX: 252, preventDefault() {} });
+  handle.listeners.pointermove({ pointerId: 2, clientX: 360 });
+  flush();
+  assert.equal(ctx.document.documentElement['--sidebar-user-width'], '360px');
+  handle.listeners.pointercancel({ pointerId: 2, clientX: 360 });
+  assert.equal(layout.sidebarWidth, null);
+  assert.equal(ctx.document.documentElement['--sidebar-user-width'], undefined);
+
+  const css = fs.readFileSync(path.join(__dirname, '../web/style.css'), 'utf8');
+  assert.match(css, /max-width: 1100px\) \{\n  \.app-sidebar \{ flex-basis: var\(--sidebar-user-width, 184px\)/, 'mid-width breakpoint honours the saved width');
+  assert.doesNotMatch(css, /^\.app-sidebar \{ position: relative; \}/m, 'narrow overlay sidebar keeps position:absolute');
 });
 
 test('turn changes summary is collapsed by default and opens on demand', () => {

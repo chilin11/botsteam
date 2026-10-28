@@ -124,7 +124,6 @@
       const memberEmpty = this.el("workbench-member-empty"); if (memberEmpty) memberEmpty.textContent = this.text("点击流水线、成员栏或主对话中的 Bot，即可在此查看子任务目标、验收、执行工具和交付成果。", "Click a Bot in the pipeline, member rail or conversation to inspect its brief, tools, and deliverables here.");
       this.el("preview-security-note").textContent = this.text("浏览器环境 · 支持本地服务调试、实时页面浏览与隔离脚本运行", "Browser environment · supports local dev servers, live web browsing, and sandboxed scripts");
       this.el("preview-empty").textContent = this.text("在地址栏输入网址、本地服务端口（如 localhost:3000），或在文件列表打开 HTML/SVG 即可在此浏览。", "Enter a URL, local dev port (e.g. localhost:3000) or open an HTML/SVG file to browse here.");
-      this.el("workbench-tools-empty").textContent = this.text("实际工具调用会显示在这里。未接入的外部浏览器不会显示假结果。", "Real tool calls appear here. Unconnected external browser tools do not produce simulated results.");
       this.el("btn-preview-source").textContent = this.text("源码", "Source");
     }
     open() { if (this.options.layout) this.options.layout.setOpen(true); else { this.el("files-drawer").classList.add("open"); this.el("btn-context-files").setAttribute("aria-expanded", "true"); } }
@@ -133,14 +132,12 @@
       this.tab = tab;
       if (persist) this.options.layout?.selectTab(tab);
       for (const key of ["preview", "files", "member"]) { const b = this.el(`workbench-tab-${key}`); if (b) b.setAttribute("aria-selected", String(key === tab)); const p = this.el(`workbench-pane-${key}`); if (p) p.hidden = key !== tab; }
-      const toolsPane = this.el("workbench-pane-tools"); if (toolsPane) toolsPane.hidden = true;
       if (tab === "member" && this.inspectedTaskID) this.renderMember(this.inspectedTaskID);
     }
     reset(project) {
       this.sequence++; this.projectID = project?.id || ""; this.previewPath = ""; this.files = new Set(); this.filesLoaded = false; this.tools.clear();
       this.el("preview-frame").src = "about:blank"; this.el("preview-frame").hidden = true; this.el("preview-empty").hidden = false; this.el("preview-path").textContent = "";
       if (this.el("browser-url-input")) this.el("browser-url-input").value = "";
-      this.el("workbench-tool-list")?.replaceChildren(); if (this.el("workbench-tools-empty")) this.el("workbench-tools-empty").hidden = false;
       this.inspectedTaskID = null; this.el("workbench-member-container")?.replaceChildren(); if (this.el("workbench-member-empty")) this.el("workbench-member-empty").hidden = false;
       this.select(this.options.layout?.tab || "preview", false);
       if (this.options.layout) this.options.layout.setOpen(!!project && this.options.layout.opened, false);
@@ -384,49 +381,43 @@
 
       container.replaceChildren(root);
     }
+    // Tool calls are kept as data for the member inspector only; the conversation
+    // cards show live activity, so no separate tools pane is rendered.
+    refreshMember(taskID) {
+      if (this.tab !== "member" || this.inspectedTaskID !== taskID) return;
+      clearTimeout(this._memberUpdateTimer);
+      this._memberUpdateTimer = setTimeout(() => { if (this.tab === "member" && this.inspectedTaskID === taskID) this.renderMember(taskID); }, 50);
+    }
     event(event, employeeName, replay = false) {
       if (event.type === "workspace_preview") { if (!replay) { try { this.previewFile(JSON.parse(event.payload).path); } catch { /* malformed old event */ } } return; }
-      if(event.type==="task_phase" && window.BotsTeamActivity){
-        try{if(JSON.parse(event.payload).phase==="waiting_children"){
-          const entry=[...this.tools.values()].reverse().find(call=>call.taskID===event.task_id&&call.runID===event.run_id&&["delegate_task","delegate_tasks"].includes(call.name));
-          if(entry){window.BotsTeamActivity.handoff(entry);this.renderTool(entry);}
-        }}catch{/* Ignore malformed historical phases. */}
+      if (event.type === "task_phase" && window.BotsTeamActivity) {
+        try {
+          if (JSON.parse(event.payload).phase === "waiting_children") {
+            const entry = [...this.tools.values()].reverse().find(call => call.taskID === event.task_id && call.runID === event.run_id && ["delegate_task", "delegate_tasks"].includes(call.name));
+            if (entry) { window.BotsTeamActivity.handoff(entry); this.refreshMember(event.task_id); }
+          }
+        } catch { /* Ignore malformed historical phases. */ }
         return;
       }
-	  if (["task_completed","task_cancelled","task_failed","task_interrupted"].includes(event.type)) {
-	    for (const entry of this.tools.values()) if(entry.taskID===event.task_id && !entry.ended && window.BotsTeamActivity) { entry.status=event.type.slice(5); this.renderTool(entry); }
+      if (["task_completed", "task_cancelled", "task_failed", "task_interrupted"].includes(event.type)) {
+        for (const entry of this.tools.values()) if (entry.taskID === event.task_id && !entry.ended) entry.status = event.type.slice(5);
+        this.refreshMember(event.task_id);
         if (event.type === "task_completed" && !replay) {
-          let summary = ""; try { summary = JSON.parse(event.payload).summary || ""; } catch {}
+          let summary = ""; try { summary = JSON.parse(event.payload).summary || ""; } catch { /* no summary */ }
           const detectedUrl = extractWebUrl(summary);
-          if (detectedUrl) {
-            this.navigate(detectedUrl);
-          }
+          if (detectedUrl) this.navigate(detectedUrl);
         }
-	    return;
-	  }
+        return;
+      }
       if (!["tool_execution_start", "tool_execution_end"].includes(event.type)) return;
       let data; try { data = JSON.parse(event.payload); } catch { return; }
-      if(!data || typeof data!=="object")return;
+      if (!data || typeof data !== "object") return;
       const key = `${event.run_id || event.task_id}:${data.toolCallId || event.id}`;
       const previous = this.tools.get(key); if (previous?.ended && event.type === "tool_execution_start") return;
-      const card = previous?.card || node("details", "workbench-tool-card");
-      const call=window.BotsTeamActivity?.merge(previous,event) || {name:data.toolName,args:previous?.args || data.args || {},ended:event.type==="tool_execution_end",error:!!data.isError};
-      const entry={...call,card,taskID:event.task_id,employeeName:employeeName||previous?.employeeName||"Bot",status:"running"};
-      this.renderTool(entry);
-      if (!previous) this.el("workbench-tool-list").appendChild(card);
-      this.tools.set(key, entry); this.el("workbench-tools-empty").hidden = true;
-      if (this.tools.size > 100) { const oldest = this.tools.keys().next().value; this.tools.get(oldest).card.remove(); this.tools.delete(oldest); }
-      if (this.tab === "member" && this.inspectedTaskID === event.task_id) {
-        clearTimeout(this._memberUpdateTimer);
-        this._memberUpdateTimer = setTimeout(() => { if (this.tab === "member" && this.inspectedTaskID === event.task_id) this.renderMember(event.task_id); }, 50);
-      }
-    }
-    renderTool(entry) {
-      const activity=window.BotsTeamActivity, view=activity?.describe(entry,this.options.language()==="en",entry.status);
-      const title=node("summary","",`${entry.ended?(entry.error?"✕":"✓"):"◌"} ${view?.title || entry.name || this.text("工具活动","Tool activity")} · ${entry.employeeName}`), body=node("div","activity-tool-body");
-      if(activity)activity.renderTool(body,entry,{english:this.options.language()==="en",status:entry.status,root:this.options.project()?.root_path,open:path=>this.openArtifact(path)});
-      else body.textContent=entry.args.path||entry.args.command||"";
-      const wasOpen=entry.card.open;entry.card.replaceChildren(title,body);entry.card.open=wasOpen;entry.card.classList.toggle("is-error",!!entry.error);
+      const call = window.BotsTeamActivity?.merge(previous, event) || { name: data.toolName, args: previous?.args || data.args || {}, ended: event.type === "tool_execution_end", error: !!data.isError };
+      this.tools.set(key, { ...call, taskID: event.task_id, employeeName: employeeName || previous?.employeeName || "Bot", status: "running" });
+      if (this.tools.size > 100) this.tools.delete(this.tools.keys().next().value);
+      this.refreshMember(event.task_id);
     }
   }
   window.BotsTeamWorkbench = Workbench;

@@ -14,6 +14,9 @@
   let currentFileProject = "";
   let currentFileContent = "";
   let fileOpenSequence = 0;
+  let currentEditorMode = "source";
+  let currentFileMissing = false; // deleted from the working tree: diff only, nothing to save
+  let diffSequence = 0;
   let taskLoadSequence = 0;
   let knowledgeManager = null;
   let taskStreams = {};
@@ -64,7 +67,7 @@
       projectMode: "团队协作", botDirectChat: "直接对话", botSub: "此项目中的任务与对话", newProject: "新建项目", newProjectPrompt: "项目名称：",
       heroTitle: "想一起做点什么？", heroSubtitle: "从一个想法开始，与你的 AI 团队一起完成。", heroDesc: "选择一位 Bot 直接开始，或交给 Leader 协调团队。",
       heroFeat1: "设计一个界面", heroFeat2: "梳理项目结构", heroFeat3: "排查一个问题", heroFeat4: "审查代码",
-      drawerTitle: "工作区文件", save: "保存", saved: "已保存", codePlaceholder: "// 编辑文件…", assignBot: "交给", pivotBtn: "停止并重排", soloBtn: "独立执行", teamBtn: "团队执行", inputPlaceholder: "描述你的想法，或交给团队一个任务…",
+      drawerTitle: "工作区文件", editorSource: "代码", editorDiff: "改动对比", save: "保存", saved: "已保存", codePlaceholder: "// 编辑文件…", assignBot: "交给", pivotBtn: "停止并重排", soloBtn: "独立执行", teamBtn: "团队执行", inputPlaceholder: "描述你的想法，或交给团队一个任务…",
       approvalTitle: "需要你的授权", approvalTip: "此操作使用你的系统账号执行，并非沙箱。", allowOnce: "仅允许这一次", deny: "拒绝",
       contextLabel: "上下文", compactBtn: "压缩上下文", compacting: "压缩中…", compacted: "已压缩", compactFail: "压缩失败", expandDetails: "展开详情", collapseDetails: "收起详情",
       cfgTitle: "设置", cfgSwitchBot: "选择角色", addBot: "添加角色", cfgAvatar: "角色形象", cfgName: "名称", cfgRole: "职责", cfgProvider: "服务商", cfgModel: "模型", syncLeaderModel: "与 Leader 一致", cfgThinking: "思考深度", cfgAutoCompact: "自动压缩上下文", cfgAutoCompactTip: "达到阈值后使用 Pi 原生压缩，保留任务所需信息。", cfgCompactThreshold: "压缩阈值", cfgInstructions: "角色指令", done: "完成", saveApply: "保存角色",
@@ -77,7 +80,7 @@
       projectMode: "Team workspace", botDirectChat: "Direct conversation", botSub: "Tasks and conversations in this project", newProject: "New project", newProjectPrompt: "Project name:",
       heroTitle: "What shall we build?", heroSubtitle: "Start with an idea. Make it happen with your AI team.", heroDesc: "Talk directly to a bot, or let Leader coordinate your team.",
       heroFeat1: "Design an interface", heroFeat2: "Explore a codebase", heroFeat3: "Investigate a bug", heroFeat4: "Review code",
-      drawerTitle: "Workspace files", save: "Save", saved: "Saved", codePlaceholder: "// Edit file…", assignBot: "Assign to", pivotBtn: "Stop & replan", soloBtn: "Solo run", teamBtn: "Team run", inputPlaceholder: "Share an idea, or give your team a task…",
+      drawerTitle: "Workspace files", editorSource: "Source", editorDiff: "Diff", save: "Save", saved: "Saved", codePlaceholder: "// Edit file…", assignBot: "Assign to", pivotBtn: "Stop & replan", soloBtn: "Solo run", teamBtn: "Team run", inputPlaceholder: "Share an idea, or give your team a task…",
       approvalTitle: "Your approval is needed", approvalTip: "This runs with your system account, not inside a sandbox.", allowOnce: "Allow once", deny: "Deny",
       contextLabel: "Context", compactBtn: "Compact context", compacting: "Compacting…", compacted: "Compacted", compactFail: "Compaction failed", expandDetails: "Expand for details", collapseDetails: "Collapse details",
       cfgTitle: "Settings", cfgSwitchBot: "Select a role", addBot: "Add role", cfgAvatar: "Persona", cfgName: "Name", cfgRole: "Role", cfgProvider: "Provider", cfgModel: "Model", syncLeaderModel: "Match Leader", cfgThinking: "Thinking depth", cfgAutoCompact: "Auto-compact context", cfgAutoCompactTip: "Use Pi native compaction at the threshold, retaining essential task context.", cfgCompactThreshold: "Compaction threshold", cfgInstructions: "Role instructions", done: "Done", saveApply: "Save role",
@@ -671,6 +674,7 @@
 
     fileOpenSequence++;
     currentFile = currentFileVersion = currentFileProject = currentFileContent = "";
+    currentFileMissing = false;
     fileListSequence++;
     taskLoadSequence++;
     lastLoadedTasks = [];
@@ -869,6 +873,16 @@
     const map = { principal: t("levelPrincipal"), senior: t("levelSenior"), mid: t("levelMid"), junior: t("levelJunior") };
     return map[lvl] || lvl;
   }
+  // Keep legacy/custom roles intact instead of silently blanking the select.
+  function setRoleSelect(role) {
+    const select = document.getElementById("cfg-role");
+    if (role && !Array.from(select.options || []).some(option => option.value === role)) {
+      const option = document.createElement("option");
+      option.value = role; option.textContent = roleTitle(role); option.dataset.legacy = "true";
+      select.appendChild(option);
+    }
+    select.value = role;
+  }
   function renderRoleCapabilities(role) {
     const container = document.getElementById("role-capabilities-chips");
     if (!container) return;
@@ -877,7 +891,7 @@
       { label: t("capFiles"), active: ["leader", "architect", "backend", "frontend", "fullstack", "qa", "reviewer", "operator"].includes(role) },
       { label: t("capShell"), active: ["leader", "backend", "fullstack", "qa", "operator"].includes(role) },
       { label: t("capBrowser"), active: ["frontend", "fullstack", "qa", "operator"].includes(role) },
-      { label: t("capComputer"), active: role === "operator" },
+      { label: t("capComputer"), active: true }, // built-in skill for every Bot; each use is approved
       { label: t("capReview"), active: ["leader", "reviewer"].includes(role) },
       { label: t("capPlanning"), active: role === "leader" }
     ];
@@ -1155,7 +1169,7 @@
     if (delBtn) delBtn.style.display = (emp.role === "leader" || emp.id === "bot_leader") ? "none" : "inline-flex";
     document.getElementById("btn-sync-leader-model").hidden = emp.id === getLeaderEmployee()?.id;
     document.getElementById("cfg-name").value = emp.name;
-    document.getElementById("cfg-role").value = emp.role;
+    setRoleSelect(emp.role);
     document.getElementById("cfg-level").value = emp.task_level || "senior";
     document.getElementById("cfg-avatar-input").value = emp.avatar || "🤖";
     mountBotAvatar(document.getElementById("avatar-preview"), emp, 52);
@@ -1182,7 +1196,7 @@
     loadBotConfigIntoForm(null);
     if (source) {
       document.getElementById("cfg-name").value = `${source.name} (${currentLang === "en" ? "Copy" : "副本"})`;
-      document.getElementById("cfg-role").value = source.role;
+      setRoleSelect(source.role);
       document.getElementById("cfg-level").value = source.task_level || "senior";
       document.getElementById("cfg-avatar-input").value = source.avatar || "🤖";
       mountBotAvatar(document.getElementById("avatar-preview"), source, 52);
@@ -2068,170 +2082,116 @@
     const dirty = !!currentFile && document.getElementById("code-content").value !== currentFileContent;
     document.getElementById("editor-save-status").textContent = dirty ? t("unsaved") : "";
     const save = document.getElementById("btn-save-file");
-    save.disabled = !currentFile || fileSaveBusy;
+    save.disabled = !currentFile || currentFileMissing || fileSaveBusy;
     save.setAttribute("aria-busy", String(fileSaveBusy));
   }
 
-  let currentEditorMode = "source";
 
   function setEditorMode(mode) {
-    currentEditorMode = mode;
+    currentEditorMode = mode === "diff" || currentFileMissing ? "diff" : "source";
+    const diff = currentEditorMode === "diff";
     const btnSource = document.getElementById("btn-editor-mode-source");
     const btnDiff = document.getElementById("btn-editor-mode-diff");
-    const codeArea = document.getElementById("code-content");
-    const diffViewer = document.getElementById("diff-viewer");
-    const saveBtn = document.getElementById("btn-save-file");
-    if (mode === "diff") {
-      btnDiff?.classList.add("active");
-      btnSource?.classList.remove("active");
-      if (codeArea) codeArea.style.display = "none";
-      if (diffViewer) diffViewer.style.display = "flex";
-      if (saveBtn) saveBtn.style.display = "none";
-      if (currentFile) loadDiff(currentFile);
-    } else {
-      btnSource?.classList.add("active");
-      btnDiff?.classList.remove("active");
-      if (codeArea) codeArea.style.display = "block";
-      if (diffViewer) diffViewer.style.display = "none";
-      if (saveBtn) saveBtn.style.display = "";
-      updateEditorState();
-    }
+    btnDiff?.classList.toggle("active", diff);
+    btnSource?.classList.toggle("active", !diff);
+    if (btnSource) btnSource.disabled = currentFileMissing;
+    document.getElementById("code-content").style.display = diff ? "none" : "block";
+    document.getElementById("diff-viewer").style.display = diff ? "flex" : "none";
+    document.getElementById("btn-save-file").style.display = diff ? "none" : "";
+    if (diff) loadDiff(currentFile);
+    else { diffSequence++; updateEditorState(); }
+  }
+
+  function diffNotice(viewer, text, error = false) {
+    const notice = document.createElement("div");
+    notice.className = "diff-empty-notice" + (error ? " is-error" : "");
+    notice.textContent = text; // server/model-influenced text is never parsed as HTML
+    viewer.replaceChildren(notice);
   }
 
   async function loadDiff(filePath) {
     const viewer = document.getElementById("diff-viewer");
     if (!viewer || !currentProject || !filePath) return;
-    const english = currentLang === "en";
-    viewer.innerHTML = `<div class="diff-empty-notice">${english ? "Loading diff…" : "正在读取改动对比…"}</div>`;
+    const projectID = currentProject.id, sequence = ++diffSequence, english = currentLang === "en";
+    const stale = () => sequence !== diffSequence || projectID !== currentProject?.id || filePath !== currentFile || currentEditorMode !== "diff";
+    diffNotice(viewer, english ? "Loading diff…" : "正在读取改动对比…");
     try {
-      const res = await apiFetch(`/api/diff?project_id=${encodeURIComponent(currentProject.id)}&path=${encodeURIComponent(filePath)}`);
+      const res = await apiFetch(`/api/diff?project_id=${encodeURIComponent(projectID)}&path=${encodeURIComponent(filePath)}`);
       const data = await res.json();
+      if (stale()) return;
       if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
       renderDiffViewer(viewer, data, english);
     } catch (err) {
-      viewer.innerHTML = `<div class="diff-empty-notice" style="color:var(--accent-rose);">${err.message}</div>`;
+      if (!stale()) diffNotice(viewer, err.message || String(err), true);
     }
   }
 
   function renderDiffViewer(viewer, data, english) {
-    viewer.replaceChildren();
-    const metaBar = document.createElement("div");
-    metaBar.className = "diff-meta-bar";
-    const metaLeft = document.createElement("div");
-    metaLeft.className = "diff-meta-left";
-
-    const statusPill = document.createElement("span");
-    statusPill.className = `diff-status-pill ${data.status || "unchanged"}`;
-    const statusLabels = {
-      modified: english ? "Modified" : "已修改",
-      added: english ? "Added" : "已新增",
-      deleted: english ? "Deleted" : "已删除",
-      unchanged: english ? "Unchanged" : "未修改"
-    };
-    statusPill.textContent = statusLabels[data.status] || data.status;
-
-    const counts = document.createElement("span");
-    counts.className = "diff-counts";
-    counts.innerHTML = `<span class="diff-add-count">+${data.additions || 0}</span> <span class="diff-del-count">-${data.deletions || 0}</span>`;
-    metaLeft.append(statusPill, counts);
-
-    const copyBtn = document.createElement("button");
+    const el = (tag, cls, text) => { const node = document.createElement(tag); node.className = cls; if (text !== undefined) node.textContent = text; return node; };
+    const status = ["modified", "added", "deleted", "unchanged"].includes(data.status) ? data.status : "modified";
+    const labels = { modified: ["已修改", "Modified"], added: ["新增", "Added"], deleted: ["已删除", "Deleted"], unchanged: ["无改动", "Unchanged"] };
+    const metaBar = el("div", "diff-meta-bar"), metaLeft = el("div", "diff-meta-left");
+    const counts = el("span", "diff-counts");
+    counts.append(el("span", "diff-add-count", `+${Number(data.additions) || 0}`), el("span", "diff-del-count", `-${Number(data.deletions) || 0}`));
+    const baseline = el("span", "diff-baseline", data.baseline === "git_head" ? (english ? "vs Git HEAD" : "对比 Git HEAD") : (english ? "No Git baseline" : "无 Git 基线"));
+    metaLeft.append(el("span", `diff-status-pill ${status}`, labels[status][english ? 1 : 0]), counts, baseline);
+    const copyBtn = el("button", "diff-copy-btn", english ? "Copy diff" : "复制 Diff");
     copyBtn.type = "button";
-    copyBtn.className = "diff-copy-btn";
-    copyBtn.textContent = english ? "Copy Diff" : "复制 Diff";
+    copyBtn.disabled = !data.diff;
     copyBtn.addEventListener("click", () => {
-      if (navigator.clipboard && data.diff) {
-        navigator.clipboard.writeText(data.diff).then(() => {
-          copyBtn.textContent = english ? "Copied!" : "已复制！";
-          setTimeout(() => { copyBtn.textContent = english ? "Copy Diff" : "复制 Diff"; }, 1800);
-        });
-      }
+      navigator.clipboard?.writeText(data.diff).then(() => {
+        copyBtn.textContent = english ? "Copied" : "已复制";
+        setTimeout(() => { copyBtn.textContent = english ? "Copy diff" : "复制 Diff"; }, 1800);
+      }).catch(() => {});
     });
-
     metaBar.append(metaLeft, copyBtn);
-    viewer.appendChild(metaBar);
-
-    const diffContent = document.createElement("div");
-    diffContent.className = "diff-content";
-
-    const rawDiff = data.diff || "";
-    if (!rawDiff || data.status === "unchanged" || rawDiff === "No changes detected.") {
-      const emptyNotice = document.createElement("div");
-      emptyNotice.className = "diff-empty-notice";
-      emptyNotice.textContent = english ? "File matches Git baseline · No changes detected." : "该文件与 Git 基线一致 · 暂无未提交改动。";
-      diffContent.appendChild(emptyNotice);
-      viewer.appendChild(diffContent);
-      return;
-    }
-
-    const lines = rawDiff.split("\n");
-    let currentHunk = null;
-    let foundHunk = false;
-
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i];
-      if (/^@@\s+-\d+/.test(line)) {
-        foundHunk = true;
-        currentHunk = document.createElement("div");
-        currentHunk.className = "diff-hunk";
-        const hunkHead = document.createElement("div");
-        hunkHead.className = "diff-hunk-header";
-        hunkHead.textContent = line;
-        currentHunk.appendChild(hunkHead);
-        diffContent.appendChild(currentHunk);
+    const content = el("div", "diff-content");
+    viewer.replaceChildren(metaBar, content);
+    const note = text => content.appendChild(el("div", "diff-empty-notice", text));
+    if (data.truncated) return note(english ? "File or change is too large to display line by line (512 KiB / 2000 edits)." : "文件或改动过大，无法逐行展示（上限 512 KiB / 2000 处编辑）。");
+    if (data.binary) return note(english ? "Binary file changed; no line diff." : "二进制文件有变化，无法逐行对比。");
+    if (status === "unchanged" || !data.diff) return note(english ? "Matches Git HEAD · no uncommitted changes." : "与 Git HEAD 一致 · 没有未提交改动。");
+    let hunk = null;
+    for (const line of String(data.diff).split("\n")) {
+      if (line.startsWith("@@")) {
+        hunk = el("div", "diff-hunk");
+        hunk.appendChild(el("div", "diff-hunk-header", line));
+        content.appendChild(hunk);
         continue;
       }
-      if (!foundHunk) continue;
-      if (!line && i === lines.length - 1) continue;
-
-      const lineEl = document.createElement("div");
-      const gutter = document.createElement("span");
-      gutter.className = "diff-line-gutter";
-      const textSpan = document.createElement("span");
-      textSpan.className = "diff-line-text";
-
-      if (line.startsWith("+") && !line.startsWith("+++")) {
-        lineEl.className = "diff-line add";
-        gutter.textContent = "+";
-        textSpan.textContent = line.slice(1);
-      } else if (line.startsWith("-") && !line.startsWith("---")) {
-        lineEl.className = "diff-line del";
-        gutter.textContent = "−";
-        textSpan.textContent = line.slice(1);
-      } else {
-        lineEl.className = "diff-line context";
-        gutter.textContent = " ";
-        textSpan.textContent = line.startsWith(" ") ? line.slice(1) : line;
-      }
-      lineEl.append(gutter, textSpan);
-      if (currentHunk) currentHunk.appendChild(lineEl);
-      else diffContent.appendChild(lineEl);
+      if (!hunk || !line) continue;
+      const kind = line[0] === "+" ? "add" : line[0] === "-" ? "del" : "context";
+      const row = el("div", `diff-line ${kind}`);
+      row.append(el("span", "diff-line-gutter", kind === "add" ? "+" : kind === "del" ? "−" : " "), el("span", "diff-line-text", line.slice(1)));
+      hunk.appendChild(row);
     }
-
-    viewer.appendChild(diffContent);
   }
 
   async function openFile(filePath, mode = "source") {
+    workbench?.open?.();
     workbench?.select("files");
     if (!currentProject || !filePath) return;
     if (filePath === currentFile) {
       if (mode && mode !== currentEditorMode) setEditorMode(mode);
       return;
     }
-    if (currentFile && document.getElementById("code-content").value !== currentFileContent &&
+    if (currentFile && !currentFileMissing && document.getElementById("code-content").value !== currentFileContent &&
         !confirm(currentLang === "en" ? "Discard unsaved edits and open another file?" : "丢弃未保存的修改并打开其他文件？")) return;
     const reqProject = currentProject.id, reqSeq = ++fileOpenSequence;
     try {
       const res = await apiFetch(`/api/file?project_id=${encodeURIComponent(reqProject)}&path=${encodeURIComponent(filePath)}`);
       const data = await res.json();
       if (reqSeq !== fileOpenSequence || reqProject !== currentProject?.id) return;
-      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      // A file deleted this turn has no source, but its removal is still reviewable.
+      const missing = !res.ok && res.status === 404 && mode === "diff";
+      if (!res.ok && !missing) throw new Error(data.error || `HTTP ${res.status}`);
       currentFile = filePath;
-      currentFileVersion = data.version;
+      currentFileMissing = missing;
+      currentFileVersion = missing ? "" : data.version;
       currentFileProject = reqProject;
-      currentFileContent = data.content;
+      currentFileContent = missing ? "" : data.content;
       document.getElementById("editor-current-path").textContent = filePath;
-      document.getElementById("code-content").value = data.content;
+      document.getElementById("code-content").value = currentFileContent;
       document.getElementById("editor-pane").style.display = "flex";
       document.getElementById("btn-save-file").textContent = t("save");
       document.querySelectorAll("[data-file-path]").forEach(item => item.classList.toggle("active", item.dataset.filePath === filePath));
@@ -2403,7 +2363,7 @@
     workspaceLayout = new window.BotsTeamLayout(); workspaceLayout.init();
     deliveryUI = new window.BotsTeamDelivery({api:apiFetch,project:()=>currentProject,language:()=>currentLang,open:path=>workbench?.openArtifact(path)});
     if (window.BotsTeamConversations) conversationsUI = new window.BotsTeamConversations({api:apiFetch,project:()=>currentProject,language:()=>currentLang,icon:mountIcon,onSelect:selectConversation,notice:showNotice,rerender:renderConversationRail});
-    if (window.BotsTeamTurnChanges) { turnChangesUI = new window.BotsTeamTurnChanges({api:apiFetch,project:()=>currentProject,language:()=>currentLang,open:path=>workbench?.openArtifact(path),name:id=>{const member=employees.find(e=>e.id===id);return member?employeeDisplayName(member):"";}}); if (conversationUI) conversationUI.footer=(group,latest)=>turnChangesUI.card(group,latest); }
+    if (window.BotsTeamTurnChanges) { turnChangesUI = new window.BotsTeamTurnChanges({api:apiFetch,project:()=>currentProject,language:()=>currentLang,open:(path,mode)=>mode==="diff"?openFile(path,"diff"):workbench?.openArtifact(path),name:id=>{const member=employees.find(e=>e.id===id);return member?employeeDisplayName(member):"";}}); if (conversationUI) conversationUI.footer=(group,latest)=>turnChangesUI.card(group,latest); }
     workbench = new window.BotsTeamWorkbench({
       api: apiFetch, project: () => currentProject, language: () => currentLang, refreshFiles: loadFiles, openFile, notice: showNotice, layout: workspaceLayout,
       task: (id) => lastLoadedTasks.find(t => t.id === id) || taskCards[id]?.currentTask,
