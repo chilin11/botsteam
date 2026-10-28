@@ -98,7 +98,7 @@
     el(id) { return document.getElementById(id); }
     text(zh, en) { return this.options.language() === "en" ? en : zh; }
     init() {
-      for (const tab of ["preview", "files", "tools", "member"]) this.el(`workbench-tab-${tab}`)?.addEventListener("click", () => this.select(tab));
+      for (const tab of ["preview", "files", "member"]) this.el(`workbench-tab-${tab}`)?.addEventListener("click", () => this.select(tab));
       this.el("btn-refresh-files")?.addEventListener("click", this.options.refreshFiles);
       this.el("btn-preview-reload")?.addEventListener("click", () => this.reload());
       this.el("btn-browser-reload")?.addEventListener("click", () => this.reload());
@@ -114,7 +114,7 @@
       this.localize();
     }
     localize() {
-      for (const [tab, zh, en] of [["preview", "浏览器", "Browser"], ["files", "文件", "Files"], ["tools", "工具活动", "Tools"], ["member", "成员详情", "Member"]]) { const b = this.el(`workbench-tab-${tab}`); if (b) b.textContent = this.text(zh, en); }
+      for (const [tab, zh, en] of [["preview", "浏览器", "Browser"], ["files", "文件", "Files"], ["member", "成员详情", "Member"]]) { const b = this.el(`workbench-tab-${tab}`); if (b) b.textContent = this.text(zh, en); }
       const urlInput = this.el("browser-url-input"); if (urlInput) urlInput.placeholder = this.text("输入 http://localhost:3000 或文件路径", "Enter http://localhost:3000 or file path");
       const btnBack = this.el("btn-browser-back"); if (btnBack) btnBack.title = this.text("后退", "Back");
       const btnFwd = this.el("btn-browser-forward"); if (btnFwd) btnFwd.title = this.text("前进", "Forward");
@@ -129,10 +129,11 @@
     }
     open() { if (this.options.layout) this.options.layout.setOpen(true); else { this.el("files-drawer").classList.add("open"); this.el("btn-context-files").setAttribute("aria-expanded", "true"); } }
     select(tab, persist = true) {
+      if (!["preview", "files", "member"].includes(tab)) tab = "preview";
       this.tab = tab;
       if (persist) this.options.layout?.selectTab(tab);
-      if (tab === "tools") for (const entry of this.tools.values()) entry.card.hidden = false;
-      for (const key of ["preview", "files", "tools", "member"]) { const b = this.el(`workbench-tab-${key}`); if (b) b.setAttribute("aria-selected", String(key === tab)); const p = this.el(`workbench-pane-${key}`); if (p) p.hidden = key !== tab; }
+      for (const key of ["preview", "files", "member"]) { const b = this.el(`workbench-tab-${key}`); if (b) b.setAttribute("aria-selected", String(key === tab)); const p = this.el(`workbench-pane-${key}`); if (p) p.hidden = key !== tab; }
+      const toolsPane = this.el("workbench-pane-tools"); if (toolsPane) toolsPane.hidden = true;
       if (tab === "member" && this.inspectedTaskID) this.renderMember(this.inspectedTaskID);
     }
     reset(project) {

@@ -109,6 +109,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/files", s.handleListFiles)
 	s.mux.HandleFunc("GET /api/file", s.handleReadFile)
 	s.mux.HandleFunc("POST /api/file", s.handleSaveFile)
+	s.mux.HandleFunc("GET /api/diff", s.handleFileDiff)
 
 	// Embedded Static Frontend
 	if s.webFS != nil {

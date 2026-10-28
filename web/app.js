@@ -1673,8 +1673,9 @@
         if(!entry.text&&["pending","running"].includes(entry.status))renderMessageBody(ref, "");
         conversationUI?.update(ref,entry,currentLang==="en");
         const isLeader = task.mode === "leader" || employees.find(e => e.id === task.assigned_employee_id)?.role === "leader";
+        const isSubtask = !!task.parent_id;
         const isSingle = !task.parent_id || currentView.type === "bot";
-        if ((isLeader || isSingle) && ["running", "pending"].includes(entry.status) && ref.details.dataset.userToggled !== "true" && ref.details.hidden) {
+        if ((isSubtask || isLeader || isSingle) && ref.details.dataset.userToggled !== "true" && ref.details.hidden) {
           ref.details.hidden = false;
           ref.detailsHeader.setAttribute("aria-expanded", "true");
           renderActivity(ref);
@@ -1851,13 +1852,14 @@
     const details = document.createElement("section");
     details.className = "bot-details";
     details.id = `details-${encodeURIComponent(messageID)}`;
-    details.hidden = true;
+    const isSubtask = !!task.parent_id;
+    details.hidden = !isSubtask;
     const summaryHeader = document.createElement("button");
     summaryHeader.type = "button";
     summaryHeader.className = "task-message-button details-toggle";
     summaryHeader.id = `disclosure-${encodeURIComponent(messageID)}`;
-    summaryHeader.textContent = t("expandDetails");
-    summaryHeader.setAttribute("aria-expanded", "false");
+    summaryHeader.textContent = t(details.hidden ? "expandDetails" : "collapseDetails");
+    summaryHeader.setAttribute("aria-expanded", String(!details.hidden));
     summaryHeader.setAttribute("aria-controls", details.id);
     details.setAttribute("aria-labelledby", summaryHeader.id);
     const detailsBody = document.createElement("div");
@@ -2070,9 +2072,152 @@
     save.setAttribute("aria-busy", String(fileSaveBusy));
   }
 
-  async function openFile(filePath) {
+  let currentEditorMode = "source";
+
+  function setEditorMode(mode) {
+    currentEditorMode = mode;
+    const btnSource = document.getElementById("btn-editor-mode-source");
+    const btnDiff = document.getElementById("btn-editor-mode-diff");
+    const codeArea = document.getElementById("code-content");
+    const diffViewer = document.getElementById("diff-viewer");
+    const saveBtn = document.getElementById("btn-save-file");
+    if (mode === "diff") {
+      btnDiff?.classList.add("active");
+      btnSource?.classList.remove("active");
+      if (codeArea) codeArea.style.display = "none";
+      if (diffViewer) diffViewer.style.display = "flex";
+      if (saveBtn) saveBtn.style.display = "none";
+      if (currentFile) loadDiff(currentFile);
+    } else {
+      btnSource?.classList.add("active");
+      btnDiff?.classList.remove("active");
+      if (codeArea) codeArea.style.display = "block";
+      if (diffViewer) diffViewer.style.display = "none";
+      if (saveBtn) saveBtn.style.display = "";
+      updateEditorState();
+    }
+  }
+
+  async function loadDiff(filePath) {
+    const viewer = document.getElementById("diff-viewer");
+    if (!viewer || !currentProject || !filePath) return;
+    const english = currentLang === "en";
+    viewer.innerHTML = `<div class="diff-empty-notice">${english ? "Loading diff…" : "正在读取改动对比…"}</div>`;
+    try {
+      const res = await apiFetch(`/api/diff?project_id=${encodeURIComponent(currentProject.id)}&path=${encodeURIComponent(filePath)}`);
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      renderDiffViewer(viewer, data, english);
+    } catch (err) {
+      viewer.innerHTML = `<div class="diff-empty-notice" style="color:var(--accent-rose);">${err.message}</div>`;
+    }
+  }
+
+  function renderDiffViewer(viewer, data, english) {
+    viewer.replaceChildren();
+    const metaBar = document.createElement("div");
+    metaBar.className = "diff-meta-bar";
+    const metaLeft = document.createElement("div");
+    metaLeft.className = "diff-meta-left";
+
+    const statusPill = document.createElement("span");
+    statusPill.className = `diff-status-pill ${data.status || "unchanged"}`;
+    const statusLabels = {
+      modified: english ? "Modified" : "已修改",
+      added: english ? "Added" : "已新增",
+      deleted: english ? "Deleted" : "已删除",
+      unchanged: english ? "Unchanged" : "未修改"
+    };
+    statusPill.textContent = statusLabels[data.status] || data.status;
+
+    const counts = document.createElement("span");
+    counts.className = "diff-counts";
+    counts.innerHTML = `<span class="diff-add-count">+${data.additions || 0}</span> <span class="diff-del-count">-${data.deletions || 0}</span>`;
+    metaLeft.append(statusPill, counts);
+
+    const copyBtn = document.createElement("button");
+    copyBtn.type = "button";
+    copyBtn.className = "diff-copy-btn";
+    copyBtn.textContent = english ? "Copy Diff" : "复制 Diff";
+    copyBtn.addEventListener("click", () => {
+      if (navigator.clipboard && data.diff) {
+        navigator.clipboard.writeText(data.diff).then(() => {
+          copyBtn.textContent = english ? "Copied!" : "已复制！";
+          setTimeout(() => { copyBtn.textContent = english ? "Copy Diff" : "复制 Diff"; }, 1800);
+        });
+      }
+    });
+
+    metaBar.append(metaLeft, copyBtn);
+    viewer.appendChild(metaBar);
+
+    const diffContent = document.createElement("div");
+    diffContent.className = "diff-content";
+
+    const rawDiff = data.diff || "";
+    if (!rawDiff || data.status === "unchanged" || rawDiff === "No changes detected.") {
+      const emptyNotice = document.createElement("div");
+      emptyNotice.className = "diff-empty-notice";
+      emptyNotice.textContent = english ? "File matches Git baseline · No changes detected." : "该文件与 Git 基线一致 · 暂无未提交改动。";
+      diffContent.appendChild(emptyNotice);
+      viewer.appendChild(diffContent);
+      return;
+    }
+
+    const lines = rawDiff.split("\n");
+    let currentHunk = null;
+    let foundHunk = false;
+
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      if (/^@@\s+-\d+/.test(line)) {
+        foundHunk = true;
+        currentHunk = document.createElement("div");
+        currentHunk.className = "diff-hunk";
+        const hunkHead = document.createElement("div");
+        hunkHead.className = "diff-hunk-header";
+        hunkHead.textContent = line;
+        currentHunk.appendChild(hunkHead);
+        diffContent.appendChild(currentHunk);
+        continue;
+      }
+      if (!foundHunk) continue;
+      if (!line && i === lines.length - 1) continue;
+
+      const lineEl = document.createElement("div");
+      const gutter = document.createElement("span");
+      gutter.className = "diff-line-gutter";
+      const textSpan = document.createElement("span");
+      textSpan.className = "diff-line-text";
+
+      if (line.startsWith("+") && !line.startsWith("+++")) {
+        lineEl.className = "diff-line add";
+        gutter.textContent = "+";
+        textSpan.textContent = line.slice(1);
+      } else if (line.startsWith("-") && !line.startsWith("---")) {
+        lineEl.className = "diff-line del";
+        gutter.textContent = "−";
+        textSpan.textContent = line.slice(1);
+      } else {
+        lineEl.className = "diff-line context";
+        gutter.textContent = " ";
+        textSpan.textContent = line.startsWith(" ") ? line.slice(1) : line;
+      }
+      lineEl.append(gutter, textSpan);
+      if (currentHunk) currentHunk.appendChild(lineEl);
+      else diffContent.appendChild(lineEl);
+    }
+
+    viewer.appendChild(diffContent);
+  }
+
+  async function openFile(filePath, mode = "source") {
     workbench?.select("files");
-    if (!currentProject || !filePath || filePath === currentFile) return;
+    if (!currentProject || !filePath) return;
+    if (filePath === currentFile) {
+      if (mode && mode !== currentEditorMode) setEditorMode(mode);
+      return;
+    }
     if (currentFile && document.getElementById("code-content").value !== currentFileContent &&
         !confirm(currentLang === "en" ? "Discard unsaved edits and open another file?" : "丢弃未保存的修改并打开其他文件？")) return;
     const reqProject = currentProject.id, reqSeq = ++fileOpenSequence;
@@ -2090,7 +2235,7 @@
       document.getElementById("editor-pane").style.display = "flex";
       document.getElementById("btn-save-file").textContent = t("save");
       document.querySelectorAll("[data-file-path]").forEach(item => item.classList.toggle("active", item.dataset.filePath === filePath));
-      updateEditorState();
+      setEditorMode(mode || "source");
     } catch (error) {
       if (reqSeq === fileOpenSequence && reqProject === currentProject?.id) showNotice(t("fileOpenError") + error.message, true);
     }
@@ -2314,6 +2459,8 @@
     document.getElementById("btn-close-files").addEventListener("click", toggleFilesDrawer);
     document.getElementById("btn-context-files")?.addEventListener("click", toggleFilesDrawer);
     document.getElementById("btn-save-file").addEventListener("click", saveCurrentFile);
+    document.getElementById("btn-editor-mode-source")?.addEventListener("click", () => setEditorMode("source"));
+    document.getElementById("btn-editor-mode-diff")?.addEventListener("click", () => setEditorMode("diff"));
     document.getElementById("code-content").addEventListener("input", updateEditorState);
     document.getElementById("btn-dismiss-notice").addEventListener("click", () => showNotice(""));
     document.addEventListener("keydown", handleWorkspaceKeydown);

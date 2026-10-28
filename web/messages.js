@@ -132,7 +132,7 @@
             call={el,title,status,body};this.calls.set(group.id,call);
           }
           const isLive = group.children.some(task => !terminal(task.status));
-          if(call.el.dataset.userToggled !== "true") call.el.open = isLive;
+          if(call.el.dataset.userToggled !== "true") call.el.open = true;
           const members=new Set(group.children.map(task=>task.assigned_employee_id)),settled=group.children.filter(task=>terminal(task.status)).length,failed=group.children.filter(task=>["failed","cancelled","interrupted"].includes(task.status)).length;
           call.title.textContent=english?`Team activity · ${members.size} Bots`:`本轮成员活动 · ${members.size} 位 Bot`;
           call.status.textContent=english?`${settled}/${group.children.length} settled${failed?` · ${failed} incomplete`:""}`:`${settled}/${group.children.length} 已结算${failed?` · ${failed} 未完成`:""}`;

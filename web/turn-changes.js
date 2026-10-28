@@ -23,7 +23,7 @@
         const el = node("details", "turn-changes"), summary = node("summary", "turn-changes-head"), title = node("span", "turn-changes-title"), meta = node("span", "turn-changes-meta"), body = node("div", "turn-changes-body");
         summary.append(title, meta); el.append(summary, body); el.dataset.parentTaskId = group.id;
         entry = { el, title, meta, body, stamp: "", data: null, expanded: false };
-        el.open = !!latest;
+        el.open = false;
         el.addEventListener("toggle", () => { if (el.open) this.load(group.id, entry); });
         this.cards.set(group.id, entry);
       }
@@ -99,7 +99,7 @@
           button.dataset.incomplete = String(file.incomplete);
           button.append(node("span", "turn-changes-path", file.path), node("span", "turn-changes-who", flags.join(" · ")));
           button.title = `${file.path}\n${flags.join(" · ")}`;
-          button.addEventListener("click", () => this.o.open(file.path));
+          button.addEventListener("click", () => this.o.open(file.path, "diff"));
           item.appendChild(button); list.appendChild(item);
         }
         parts.push(list);

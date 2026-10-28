@@ -29,12 +29,14 @@ function fixture() {
 }
 const group=(statuses,id='root')=>({id,children:statuses.map((status,i)=>({id:`c${i+1}`,status,updated_at:`t${i}`}))});
 
-test('turn summary waits for settled members and reads only the latest turn automatically',async()=>{
+test('turn summary waits for settled members and is collapsed by default until expanded',async()=>{
   const f=fixture();
   assert.equal(f.ui.card(group(['completed','running'])),null);assert.equal(f.ui.card({id:'solo',children:[]},true),null);
   const older=f.ui.card(group(['completed'],'older'),false);assert.equal(older.open,false);assert.equal(f.requests.length,0,'historical turns are not fetched until expanded');
-  const card=f.ui.card(group(['completed','failed','completed']),true);await tick();
-  assert.equal(card.open,true);assert.deepEqual(f.requests,['/api/tasks/root/changes']);
+  const card=f.ui.card(group(['completed','failed','completed']),true);
+  assert.equal(card.open,false,'leader file changed is collapsed by default to avoid clutter');
+  card.open=true;card.listeners.toggle();await tick();
+  assert.deepEqual(f.requests,['/api/tasks/root/changes']);
   assert.match(card.textContent,/3 files · 3 members/);
   const rows=descendants(card).filter(el=>el.className==='turn-changes-row');
   assert.deepEqual(rows.map(row=>row.children[0].textContent),['src/a.js','src/b.js','legacy.txt'],'paths are normalized, deduplicated and traversal is dropped');
@@ -45,7 +47,7 @@ test('turn summary waits for settled members and reads only the latest turn auto
 
 test('re-render, language switch and reopen reuse the same request; member change refetches',async()=>{
   const f=fixture(),g=group(['completed','failed','completed']);
-  const card=f.ui.card(g,true);await tick();assert.equal(f.ui.card(g,true),card);
+  const card=f.ui.card(g,true);card.open=true;card.listeners.toggle();await tick();assert.equal(f.ui.card(g,true),card);
   f.setLanguage('zh');f.ui.card(g,true);assert.match(card.textContent,/本轮改动/);assert.match(card.textContent,/3 个文件 · 3 位成员/);
   card.open=false;card.listeners.toggle();card.open=true;card.listeners.toggle();await tick();assert.equal(f.requests.length,1);
   f.ui.card({id:'root',children:[...g.children].reverse()},true);await tick();assert.equal(f.requests.length,1,'member order from replay must not refetch');
@@ -54,12 +56,12 @@ test('re-render, language switch and reopen reuse the same request; member chang
 
 test('failed reads can be retried and late responses never fill another project',async()=>{
   const f=fixture();f.setAPI(async()=>({ok:false,status:500,json:async()=>({error:'db busy'})}));
-  const card=f.ui.card(group(['completed']),true);await tick();assert.match(card.textContent,/db busy/);
+  const card=f.ui.card(group(['completed']),true);card.open=true;card.listeners.toggle();await tick();assert.match(card.textContent,/db busy/);
   f.setAPI(async()=>({ok:true,json:async()=>({task_id:'root',project_id:'A',members:[]})}));
   descendants(card).find(el=>el.tagName==='button').listeners.click();await tick();assert.match(card.textContent,/No file changes recorded/);assert.equal(f.requests.length,2);
-  let finish;f.setAPI(()=>new Promise(resolve=>{finish=resolve;}));const late=f.ui.card(group(['completed'],'late'),true);
+  let finish;f.setAPI(()=>new Promise(resolve=>{finish=resolve;}));const late=f.ui.card(group(['completed'],'late'),true);late.open=true;late.listeners.toggle();
   f.setProject({id:'B',root_path:'/work/B'});f.ui.reset();
   finish({ok:true,json:async()=>({task_id:'late',project_id:'A',members:[{task_id:'c1',employee_id:'fe',status:'completed',changed_files:['secret.txt'],observed:true}]})});await tick();await tick();
   assert.doesNotMatch(late.textContent,/secret\.txt/);
-  f.setAPI(async()=>({ok:true,json:async()=>({task_id:'root',project_id:'A',members:[]})}));const wrong=f.ui.card(group(['completed']),true);await tick();assert.match(wrong.textContent,/different task or project/);
+  f.setAPI(async()=>({ok:true,json:async()=>({task_id:'root',project_id:'A',members:[]})}));const wrong=f.ui.card(group(['completed']),true);wrong.open=true;wrong.listeners.toggle();await tick();assert.match(wrong.textContent,/different task or project/);
 });

@@ -436,12 +436,12 @@ test('direct stop ignores team and other Bots tasks in the same workspace', asyn
 
 test('one disclosure and adjacent Stop preserve the observed task/run; recovery stays inside details', async () => {
   const f=fixture(),child={...task('running'),parent_id:'parent',channel:'project',run_id:'observed-run'};f.renderTimeline([child]);const ref=f.refs().task;
-  assert.equal(ref.details.hidden,true);assert.equal(ref.detailsHeader.getAttribute('aria-expanded'),'false');assert.equal(ref.detailsHeader.getAttribute('aria-controls'),ref.details.id);
+  assert.equal(ref.details.hidden,false,'subagent execution activities are displayed directly');assert.equal(ref.detailsHeader.getAttribute('aria-expanded'),'true');assert.equal(ref.detailsHeader.getAttribute('aria-controls'),ref.details.id);
   assert.deepEqual(ref.actions.children,[ref.detailsHeader,ref.interruptBtn]);assert.equal(ref.interruptBtn.getAttribute('aria-label'),'Stop');assert.equal(ref.interruptBtn.textContent,'■');assert.equal(ref.interruptBtn.hidden,false);
   assert.equal(ref.ctxBox.parentElement,ref.details);assert.equal(ref.continueBtn.parentElement,ref.recoveryActions);assert.equal(ref.recoveryActions.parentElement,ref.details);assert.equal(ref.toolsBtn,undefined);
-  ref.detailsHeader.listeners.click();assert.equal(ref.details.hidden,false);assert.equal(ref.detailsHeader.getAttribute('aria-expanded'),'true');assert.equal(ref.detailsHeader.textContent,'Collapse details');
-  f.renderTimeline([child]);assert.equal(f.refs().task,ref);assert.equal(ref.details.hidden,false);
-  ref.detailsHeader.listeners.click();await ref.interruptBtn.listeners.click();assert.equal(ref.details.hidden,true);assert.equal(f.cancelWrites[0].url,'/api/tasks/task/cancel');assert.equal(f.cancelWrites[0].body.expected_run_id,'observed-run');
+  ref.detailsHeader.listeners.click();assert.equal(ref.details.hidden,true);assert.equal(ref.detailsHeader.getAttribute('aria-expanded'),'false');assert.equal(ref.detailsHeader.textContent,'Expand for details');
+  f.renderTimeline([child]);assert.equal(f.refs().task,ref);assert.equal(ref.details.hidden,true);
+  await ref.interruptBtn.listeners.click();assert.equal(f.cancelWrites[0].url,'/api/tasks/task/cancel');assert.equal(f.cancelWrites[0].body.expected_run_id,'observed-run');
   f.renderTimeline([{...child,status:'cancelled',control:{user_interrupted:true}}]);assert.equal(ref.interruptBtn.hidden,true);assert.equal(ref.recoveryActions.hidden,false);assert.equal(ref.continueBtn.hidden,false);
 });
 
@@ -451,7 +451,7 @@ test('long child delivery has a short excerpt and one shared details panel; full
   for(const parent of [ref.sumContent,ref.details])parent.insertBefore=function(child,before){if(child.parentElement)child.parentElement.children=child.parentElement.children.filter(node=>node!==child);const index=this.children.indexOf(before);this.children.splice(index<0?this.children.length:index,0,child);child.parentElement=this;};
   const full='Actual member delivery. '.repeat(40)+'[result.txt](./result.txt)';f.renderTimeline([{...child,result_summary:full}]);
   assert.ok(ref.memberPreview.textContent.length<=241);assert.equal(ref.memberPreview.hidden,false);assert.equal(ref.sumTextNode.parentElement,ref.fullReply);assert.equal(ref.sumTextNode.textContent,full);assert.equal(ref.fullReply.parentElement,ref.details);
-  assert.equal(descendants(ref.card).filter(node=>node.tagName==='details').length,0);ref.detailsHeader.listeners.click();f.renderTimeline([{...child,result_summary:full}]);assert.equal(ref.details.hidden,false);assert.equal(ref.sumTextNode.textContent,full);
+  assert.equal(descendants(ref.card).filter(node=>node.tagName==='details').length,0);assert.equal(ref.details.hidden,false);assert.equal(ref.sumTextNode.textContent,full);
   f.renderTimeline([child]);assert.equal(ref.memberPreview.hidden,true);assert.equal(ref.sumTextNode.parentElement,ref.sumContent);assert.equal(ref.sumTextNode.textContent,'Short delivery');
 });
 
