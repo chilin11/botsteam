@@ -1537,6 +1537,13 @@
         applyTaskState(ref,entry.status,entry.text);
         if(!entry.text&&["pending","running"].includes(entry.status))renderMessageBody(ref, "");
         conversationUI?.update(ref,entry,currentLang==="en");
+        const isLeader = task.mode === "leader" || employees.find(e => e.id === task.assigned_employee_id)?.role === "leader";
+        const isSingle = !task.parent_id || currentView.type === "bot";
+        if ((isLeader || isSingle) && ["running", "pending"].includes(entry.status) && ref.details.dataset.userToggled !== "true" && ref.details.hidden) {
+          ref.details.hidden = false;
+          ref.detailsHeader.setAttribute("aria-expanded", "true");
+          renderActivity(ref);
+        }
         ref.detailsHeader.textContent=t(ref.details.hidden ? "expandDetails" : "collapseDetails");
         if(!ref.details.hidden)renderActivity(ref);
       }
@@ -1742,6 +1749,7 @@
     actions.append(summaryHeader,interruptBtn);recoveryActions.append(continueBtn,adjustBtn);
     details.append(detailsMeta,contextBox,recoveryActions,delivery,detailsBody);
     summaryHeader.addEventListener("click",()=>{
+      details.dataset.userToggled="true";
       details.hidden=!details.hidden;summaryHeader.setAttribute("aria-expanded",String(!details.hidden));
       summaryHeader.textContent=t(details.hidden?"expandDetails":"collapseDetails");
       const ref=messageRefs.get(messageID)||taskCards[task.id];if(!details.hidden&&ref)renderActivity(ref);

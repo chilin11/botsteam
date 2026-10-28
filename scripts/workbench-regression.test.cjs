@@ -150,3 +150,36 @@ test('member inspector tab displays subtask brief, acceptance, tool activities a
   w.focusTask('sub-1');
   assert.equal(inspectTarget, 'sub-1');
 });
+
+test('full browser toolbar navigates URLs, dev ports and supports back/reload/home', async () => {
+  const f = fixture();
+  const w = f.workbench();
+  w.init();
+  assert.equal(f.el('workbench-tab-preview').textContent, 'Browser');
+
+  await w.navigate('http://localhost:3000');
+  assert.equal(w.previewPath, 'http://localhost:3000');
+  assert.equal(f.el('browser-url-input').value, 'http://localhost:3000');
+  assert.equal(f.el('preview-frame').src, 'http://localhost:3000');
+  assert.equal(f.el('preview-frame').hidden, false);
+  assert.equal(f.el('preview-empty').hidden, true);
+
+  await w.navigate('https://example.com/docs');
+  assert.equal(w.previewPath, 'https://example.com/docs');
+  assert.equal(f.el('browser-url-input').value, 'https://example.com/docs');
+  assert.equal(f.el('preview-frame').src, 'https://example.com/docs');
+
+  await w.navigate('localhost:8080/dashboard');
+  assert.equal(w.previewPath, 'http://localhost:8080/dashboard');
+  assert.equal(f.el('browser-url-input').value, 'http://localhost:8080/dashboard');
+
+  f.el('browser-url-input').value = 'http://localhost:5173';
+  f.el('browser-address-form').listeners.submit({ preventDefault() {} });
+  assert.equal(w.previewPath, 'http://localhost:5173');
+
+  let previewed = null;
+  w.previewFile = p => { previewed = p; w.previewPath = p; };
+  w.setFiles(['index.html']);
+  w.home();
+  assert.equal(previewed, 'index.html');
+});

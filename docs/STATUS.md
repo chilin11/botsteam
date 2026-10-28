@@ -1,23 +1,24 @@
 # BotsTeam 审查与验证记录
 
-## 最新开发验收：流程依赖自然排序、主聊天降噪聚合与右侧工作台下钻（像 PI-Desktop 一样清爽）
+## 最新开发验收：完整交互式浏览器、Pipeline默认展开与单一Bot直接呈现
 
-- **流程依赖因果序严格自然化**：
-  - `web/pipeline.js`：流水线步骤按依赖深度拓扑分列（无依赖的第一步在先，有依赖的后续步骤在后），审查门（`review`）与最终验收门严格抽取后置在独立最末阶段。
-  - `web/team-rail.js`：单独委派（`loose`）任务引入基于 `dependency_task_ids` 的依赖深度排序，被依赖项优先，有依赖任务后置，审查任务同样置于最末。
-  - `web/messages.js`：主对话中的折叠栈内部子任务统一按因果依赖序及创建时间稳定排列，彻底消除子 Bot 并发派发时因哈希或乱序导致依赖先后的颠倒。
-- **主聊天时间线降噪与单聊聚合**：
-  - 主时间线专注于用户与 Leader 的全局交流：需求输入 -> Leader 规划 -> Pipeline 步骤卡（实时同步各阶段进度） -> 最终由 Leader 统一汇总结论回复（“变成一个单一对话”）。
-  - 子 Bot 的各执行记录自动收纳在默认折叠的合并卡片栈（`<details class="team-call-group">`）中，不再在主轴上铺满互相穿插的巨幅调试卡片。
-- **子 Bot 细节右侧工作台下钻（参考 PI-Desktop Inspector 模式）**：
-  - `web/index.html` 与 `web/layout.js`：在右侧工作台新增受持久布局记忆支持的 `member`（“成员详情”）标签页与视图容器。
-  - `web/workbench.js`：实现 `inspectMember(taskID)`，在右侧面板集中展示选中子 Bot 的完整状态、角色徽标、任务目标与验收标准（`brief & acceptance`）、实时工具调用记录（`tools timeline`）、交付成果与变动文件链接（`delivery`，一键在工作台打开预览/源码）、以及停止/重试操作。
-  - `web/app.js`：重定向 `focusTask(taskID)` 到右侧工作台检查器；点击 Pipeline 步骤节点、右侧成员栏、或折叠栈内的 Bot 卡片时，平滑在右侧工作台打开该 Bot 详情，不再滚屏炸开主聊天区。
+- **右侧工作台升级为完整浏览器（类 PI-Desktop / Codex 桌面体验）**：
+  - 标签页明确为「浏览器」（`Browser`），提供现代原生浏览器工具栏：后退（`‹`）、前进（`›`）、刷新（`↻`）、主页（`⌂`）、以及一键前往源码按钮。
+  - 新增可编辑 URL 地址栏（`browser-url-input`）与前往（`➔`）表单：支持输入本地端口服务（如 `http://localhost:3000`、`127.0.0.1:8080`）、外部网页地址，或相对文件路径；本地服务开发与实时网页调试一体化。
+  - Iframe 沙箱升级为 `sandbox="allow-scripts allow-forms allow-same-origin allow-popups"`，全面支持现代前端开发服务器（Vite / Next / Astro 等）的路由跳转、子请求与表单交互。
+- **Pipeline 与 Leader 进程默认展开**：
+  - `web/pipeline.js`：流水线步骤卡默认展开（`root._expanded = true`），不再隐藏在折叠状态下，各阶段步骤、节点徽标与进度条即刻呈现。
+  - `web/app.js`：Leader（主 Bot）执行与单 Bot 任务在运行中默认展示工作进程与详细工具活动。
+- **单一 Bot 运行直接呈现（不收拢进折叠栈）**：
+  - `web/messages.js`：当本轮只有单一成员（`group.children.length <= 1`）时，不套用折叠栈，直接在主时间线上完整呈现该 Bot 的消息卡片与成果。
+  - 多 Bot 并行时在执行中保持折叠栈打开状态（`call.el.open = isLive`），用户手动折叠后记忆偏好。
+- **流程依赖自然排序与右侧成员详情下钻保持**：
+  - 步骤按因果严格拓扑排序，审查门后置最后；点击节点在右侧工作台「成员详情」抽屉下钻。
 - **验证**：
-  - 全量 Go `-count=1 -race ./...`、`go vet ./...`、115 项前端回归测试全部通过。
-  - 新增 `scripts/rail-regression.test.cjs` 依赖深度排序与审查门后置断言、`scripts/workbench-regression.test.cjs` 成员检查器完整生命周期与交互测试。
-  - Playwright Headless Chrome 实测：真实验证 Pipeline 3 阶段自然顺序（Step 1 -> Step 2 -> Review）、折叠栈收纳、点击 Pipeline 节点与成员栏平滑打开右侧工作台、验收标准与文件交付渲染、1440/860 响应式布局截图保存，零控制台异常。
-
+  - 全量 Go `-count=1 -race ./...`、`go vet ./...`、118 项前端回归测试全部通过。
+  - 新增 `scripts/workbench-regression.test.cjs` 完整浏览器地址栏导航、端口解析与快捷按钮测试；新增 `scripts/messages-regression.test.cjs` 单一 Bot 直接呈现测试；新增 `scripts/pipeline-regression.test.cjs` 默认展开断言。
+  - Playwright Headless Chrome 端到端实测通过：真实验证 Pipeline 默认展开、单一 Bot 直接展示、浏览器地址栏跳转 `http://127.0.0.1:8299/api/health` 并在 iframe 成功渲染、Pipeline 节点切换成员详情检查器。
+  - 覆盖安装 `/Applications/BotsTeam.app`，备份至 `botsteam-local-update-20261028-144026`，原库 13 表 2557 行及配置不变。
 ## 先前开发验收：多对话环境下的记忆存取优化与效用追踪
 
 - **多对话知识存取设计（遵循 Mem0/MemGPT 业界实践，逻辑与信任边界保持不变）**：

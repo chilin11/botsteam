@@ -54,16 +54,31 @@
     text(zh, en) { return this.options.language() === "en" ? en : zh; }
     init() {
       for (const tab of ["preview", "files", "tools", "member"]) this.el(`workbench-tab-${tab}`)?.addEventListener("click", () => this.select(tab));
-      this.el("btn-refresh-files").addEventListener("click", this.options.refreshFiles);
-      this.el("btn-preview-reload").addEventListener("click", () => { if (this.previewPath) this.previewFile(this.previewPath, false); });
-      this.el("btn-preview-source").addEventListener("click", () => { if (this.previewPath) { this.select("files"); this.options.openFile(this.previewPath); } });
+      this.el("btn-refresh-files")?.addEventListener("click", this.options.refreshFiles);
+      this.el("btn-preview-reload")?.addEventListener("click", () => this.reload());
+      this.el("btn-browser-reload")?.addEventListener("click", () => this.reload());
+      this.el("btn-browser-back")?.addEventListener("click", () => { try { this.el("preview-frame")?.contentWindow?.history.back(); } catch {} });
+      this.el("btn-browser-forward")?.addEventListener("click", () => { try { this.el("preview-frame")?.contentWindow?.history.forward(); } catch {} });
+      this.el("btn-browser-home")?.addEventListener("click", () => this.home());
+      this.el("browser-address-form")?.addEventListener("submit", (e) => {
+        e.preventDefault();
+        const input = this.el("browser-url-input");
+        if (input) this.navigate(input.value);
+      });
+      this.el("btn-preview-source")?.addEventListener("click", () => { if (this.previewPath) { this.select("files"); this.options.openFile(this.previewPath); } });
       this.localize();
     }
     localize() {
-      for (const [tab, zh, en] of [["preview", "浏览器预览", "Preview"], ["files", "文件", "Files"], ["tools", "工具活动", "Tools"], ["member", "成员详情", "Member"]]) { const b = this.el(`workbench-tab-${tab}`); if (b) b.textContent = this.text(zh, en); }
+      for (const [tab, zh, en] of [["preview", "浏览器", "Browser"], ["files", "文件", "Files"], ["tools", "工具活动", "Tools"], ["member", "成员详情", "Member"]]) { const b = this.el(`workbench-tab-${tab}`); if (b) b.textContent = this.text(zh, en); }
+      const urlInput = this.el("browser-url-input"); if (urlInput) urlInput.placeholder = this.text("输入 http://localhost:3000 或文件路径", "Enter http://localhost:3000 or file path");
+      const btnBack = this.el("btn-browser-back"); if (btnBack) btnBack.title = this.text("后退", "Back");
+      const btnFwd = this.el("btn-browser-forward"); if (btnFwd) btnFwd.title = this.text("前进", "Forward");
+      const btnRel = this.el("btn-browser-reload"); if (btnRel) btnRel.title = this.text("刷新", "Reload");
+      const btnHome = this.el("btn-browser-home"); if (btnHome) btnHome.title = this.text("主页", "Home");
+      const btnGo = this.el("btn-browser-go"); if (btnGo) btnGo.title = this.text("前往", "Go");
       const memberEmpty = this.el("workbench-member-empty"); if (memberEmpty) memberEmpty.textContent = this.text("点击流水线、成员栏或主对话中的 Bot，即可在此查看子任务目标、验收、执行工具和交付成果。", "Click a Bot in the pipeline, member rail or conversation to inspect its brief, tools, and deliverables here.");
-      this.el("preview-security-note").textContent = this.text("隔离预览 · 可运行本地脚本，不授予联网或应用 API 权限", "Sandboxed preview · local scripts allowed; no network or app API access");
-      this.el("preview-empty").textContent = this.text("创建 HTML / SVG 后，预览会显示在这里。也可以从文件列表打开。", "Create an HTML / SVG file to preview it here, or open one from Files.");
+      this.el("preview-security-note").textContent = this.text("浏览器环境 · 支持本地服务调试、实时页面浏览与隔离脚本运行", "Browser environment · supports local dev servers, live web browsing, and sandboxed scripts");
+      this.el("preview-empty").textContent = this.text("在地址栏输入网址、本地服务端口（如 localhost:3000），或在文件列表打开 HTML/SVG 即可在此浏览。", "Enter a URL, local dev port (e.g. localhost:3000) or open an HTML/SVG file to browse here.");
       this.el("workbench-tools-empty").textContent = this.text("实际工具调用会显示在这里。未接入的外部浏览器不会显示假结果。", "Real tool calls appear here. Unconnected external browser tools do not produce simulated results.");
       this.el("btn-preview-source").textContent = this.text("源码", "Source");
     }
@@ -78,6 +93,7 @@
     reset(project) {
       this.sequence++; this.projectID = project?.id || ""; this.previewPath = ""; this.files = new Set(); this.filesLoaded = false; this.tools.clear();
       this.el("preview-frame").src = "about:blank"; this.el("preview-frame").hidden = true; this.el("preview-empty").hidden = false; this.el("preview-path").textContent = "";
+      if (this.el("browser-url-input")) this.el("browser-url-input").value = "";
       this.el("workbench-tool-list")?.replaceChildren(); if (this.el("workbench-tools-empty")) this.el("workbench-tools-empty").hidden = false;
       this.inspectedTaskID = null; this.el("workbench-member-container")?.replaceChildren(); if (this.el("workbench-member-empty")) this.el("workbench-member-empty").hidden = false;
       this.select(this.options.layout?.tab || "preview", false);
@@ -107,9 +123,53 @@
         if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
         if (!data.url?.startsWith("/preview/")) throw new Error("Invalid preview URL");
         this.previewPath = path; this.el("preview-path").textContent = path;
+        if (this.el("browser-url-input")) this.el("browser-url-input").value = path;
         this.el("preview-frame").src = data.url + `?rev=${sequence}`; this.el("preview-frame").hidden = false; this.el("preview-empty").hidden = true;
         if (select) { this.open(); this.select("preview"); }
       } catch (error) { if (sequence === this.sequence) this.options.notice(error.message, true); }
+    }
+    reload() {
+      if (this.previewPath) {
+        if (/^(https?:\/\/)/i.test(this.previewPath)) {
+          const frame = this.el("preview-frame");
+          if (frame) frame.src = frame.src;
+        } else {
+          this.previewFile(this.previewPath, false);
+        }
+      }
+    }
+    home() {
+      const preferred = this.files.has("index.html") ? "index.html" : [...this.files].find(path => /\.(html?|svg)$/i.test(path));
+      if (preferred) this.previewFile(preferred);
+      else if (this.options.project()) this.navigate("http://localhost:3000");
+    }
+    async navigate(rawUrl) {
+      if (!rawUrl || typeof rawUrl !== "string") return;
+      const val = rawUrl.trim();
+      if (!val) return;
+      this.open();
+      this.select("preview");
+      if (/^(https?:\/\/|data:|about:)/i.test(val) || /^localhost(:\d+)?(\/.*)?$/i.test(val) || /^127\.0\.0\.1(:\d+)?(\/.*)?$/i.test(val)) {
+        let target = val;
+        if (/^(localhost|127\.0\.0\.1)/i.test(target)) target = "http://" + target;
+        this.sequence++;
+        this.previewPath = target;
+        if (this.el("preview-path")) this.el("preview-path").textContent = target;
+        if (this.el("browser-url-input")) this.el("browser-url-input").value = target;
+        const frame = this.el("preview-frame");
+        if (frame) {
+          frame.src = target;
+          frame.hidden = false;
+        }
+        if (this.el("preview-empty")) this.el("preview-empty").hidden = true;
+        return;
+      }
+      const path = localPath(val, this.options.project()?.root_path);
+      if (path) {
+        await this.previewFile(path);
+      } else {
+        this.options.notice?.(this.text(`无法解析的项目路径：${val}`, `Unrecognized project path: ${val}`), true);
+      }
     }
     focusTask(taskID) { this.inspectMember(taskID); }
     statusText(status, english) {

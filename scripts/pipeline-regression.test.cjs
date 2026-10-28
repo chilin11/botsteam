@@ -1,5 +1,5 @@
 const fs = require('node:fs'), vm = require('node:vm'), path = require('node:path'), assert = require('node:assert/strict'), { test } = require('node:test');
-const load = () => { const c = { window: {} }; vm.createContext(c); vm.runInContext(fs.readFileSync(path.join(__dirname, '../web/pipeline.js'), 'utf8'), c); return c.window.BotsTeamPipeline; };
+const load = (doc) => { const c = { window: {}, document: doc }; vm.createContext(c); vm.runInContext(fs.readFileSync(path.join(__dirname, '../web/pipeline.js'), 'utf8'), c); return c.window.BotsTeamPipeline; };
 const P = load();
 const plan = { summary: 'API + page', tasks: [
   { key: 'api', task_id: 't-api', assigned_employee_id: 'backend', title: 'API', acceptance: 'go test' },
@@ -35,4 +35,27 @@ test('review verdict, idle skip and upstream failure come from persisted results
 test('malformed cyclic plans render without looping', () => {
   const cyclic = { tasks: [{ key: 'a', depends_on: ['b'] }, { key: 'b', depends_on: ['a'] }] };
   assert.equal(P.stages(cyclic).flat().length, 2);
+});
+
+test('pipeline board defaults to expanded so steps are visible immediately', () => {
+  const doc = {
+    createElement: tag => {
+      const children = [];
+      return {
+        tagName: tag, className: '', attributes: {}, dataset: {}, style: {}, children,
+        setAttribute(k, v) { this.attributes[k] = v; },
+        append(...nodes) { children.push(...nodes); },
+        appendChild(node) { children.push(node); return node; },
+        replaceChildren(...nodes) { children.length = 0; children.push(...nodes); },
+        addEventListener() {}
+      };
+    }
+  };
+  const pipeline = load(doc);
+  const ui = new pipeline.UI({ employee: id => ({ id }), name: id => id, avatar: () => {}, focus: () => {} });
+  const root = ui.create();
+  ui.update(root, plan, new Map(), true);
+  assert.equal(root._expanded, true);
+  const list = root.children.find(c => c.className === 'pipeline-stages');
+  assert.equal(list.hidden, false);
 });

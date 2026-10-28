@@ -36,3 +36,33 @@ test('last activity comes only from observed tool events, keeps real time and ig
  const invalid=ev(5,'tool_execution_start','run1',JSON.stringify({toolName:'read'}));invalid.created_at='not a timestamp';p.ingest(invalid);assert.equal(run.lastActivity,last);
  assert.equal(p.project([task]).find(row=>row.kind==='reply').lastActivity,last);
 });
+
+test('single delegated child is displayed directly without collapsing into team stack', () => {
+  const doc = {
+    createElement: tag => ({
+      tagName: tag, className: tag, dataset: {}, children: [],
+      append(...nodes) { this.children.push(...nodes); },
+      appendChild(node) { this.children.push(node); return node; },
+      replaceChildren(...nodes) { this.children = nodes; },
+      insertBefore(node, ref) { const idx = this.children.indexOf(ref); if (idx === -1) this.children.push(node); else this.children.splice(idx, 0, node); return node; },
+      remove() {},
+      addEventListener() {}
+    })
+  };
+  const c = { window: {}, document: doc }; vm.createContext(c);
+  vm.runInContext(fs.readFileSync(require('node:path').join(__dirname, '../web/messages.js'), 'utf8'), c);
+  const ui = new c.window.BotsTeamConversationUI();
+  const rootTask = { id: 'r1', title: 'Plan', mode: 'leader', status: 'running', created_at: '2026-01-01T00:00:00Z' };
+  const childTask = { id: 'c1', parent_id: 'r1', title: 'Single Worker', assigned_employee_id: 'fe', status: 'running', created_at: '2026-01-01T00:00:01Z' };
+  const entries = [
+    { id: 'user:r1', kind: 'user', task: rootTask, time: rootTask.created_at },
+    { id: 'reply:r1:r', kind: 'reply', task: rootTask, time: rootTask.created_at, text: 'Planning' },
+    { id: 'reply:c1:r', kind: 'reply', task: childTask, time: childTask.created_at, text: 'Executing single task' },
+  ];
+  const nodes = entries.map(e => ({ className: 'card', id: e.id, dataset: {}, children: [] }));
+  const turns = ui.layout(entries, nodes, [rootTask, childTask], 'scope', true);
+  assert.equal(turns.length, 1);
+  const turn = turns[0];
+  assert.equal(turn.children.some(ch => ch.className === 'team-call-group'), false);
+  assert.equal(turn.children.some(ch => ch.id === 'reply:c1:r'), true);
+});

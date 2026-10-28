@@ -122,9 +122,17 @@
         const children=new Set(group.children.map(task=>task.id)),items=[];let added=false;
         for(const entry of group.entries){
           if(!children.has(entry.task.id)){items.push(rendered.get(entry.id));continue;}
+          if(group.children.length <= 1){items.push(rendered.get(entry.id));continue;}
           if(added)continue;added=true;
           let call=this.calls.get(group.id);
-          if(!call){const el=node("details","team-call-group"),summary=node("summary","team-call-heading"),title=node("span","team-call-title"),status=node("span","team-call-progress"),body=node("div","team-call-body");summary.append(title,status);el.append(summary,body);el.open=false;call={el,title,status,body};this.calls.set(group.id,call);}
+          if(!call){
+            const el=node("details","team-call-group"),summary=node("summary","team-call-heading"),title=node("span","team-call-title"),status=node("span","team-call-progress"),body=node("div","team-call-body");
+            summary.append(title,status);el.append(summary,body);
+            el.addEventListener("toggle",()=>{el.dataset.userToggled="true";});
+            call={el,title,status,body};this.calls.set(group.id,call);
+          }
+          const isLive = group.children.some(task => !terminal(task.status));
+          if(call.el.dataset.userToggled !== "true") call.el.open = isLive;
           const members=new Set(group.children.map(task=>task.assigned_employee_id)),settled=group.children.filter(task=>terminal(task.status)).length,failed=group.children.filter(task=>["failed","cancelled","interrupted"].includes(task.status)).length;
           call.title.textContent=english?`Team activity · ${members.size} Bots`:`本轮成员活动 · ${members.size} 位 Bot`;
           call.status.textContent=english?`${settled}/${group.children.length} settled${failed?` · ${failed} incomplete`:""}`:`${settled}/${group.children.length} 已结算${failed?` · ${failed} 未完成`:""}`;
