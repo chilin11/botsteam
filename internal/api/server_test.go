@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"botsteam/internal/api"
 	"botsteam/internal/core"
@@ -199,21 +200,35 @@ func TestServer_RESTEndpoints(t *testing.T) {
 		t.Errorf("expected 409 Conflict for stale version, got %d (%s)", w.Code, w.Body.String())
 	}
 
-	// 9. Delegate subtask via API (ensure non-terminal status for reliable delegation)
-	_ = s.UpdateTaskStatus(context.Background(), createdTask.ID, core.TaskRunning)
+	// 9. Delegate subtask via API
+	parentTask := &core.Task{
+		ID:                 core.NewID("task"),
+		ProjectID:          "proj_botsteam",
+		AssignedEmployeeID: backend.ID,
+		Title:              "父级任务",
+		Mode:               core.ModeLeader,
+		Status:             core.TaskPending,
+		CreatedAt:          time.Now().UTC(),
+		UpdatedAt:          time.Now().UTC(),
+	}
+	if err := s.CreateTask(context.Background(), parentTask); err != nil {
+		t.Fatalf("create parent task: %v", err)
+	}
+	_ = s.UpdateTaskStatus(context.Background(), parentTask.ID, core.TaskRunning)
+
 	delegateReq := map[string]any{
 		"assigned_employee_id": "bot_frontend_junior",
 		"title":                "开发对应的前端页面",
 		"description":          "对接后端 API 契约",
 		"handoff": core.HandoffContract{
-			SourceTaskID:     createdTask.ID,
+			SourceTaskID:     parentTask.ID,
 			SourceEmployeeID: backend.ID,
 			Summary:          "后端 API 已经就绪",
 			APISpec:          "GET /api/v1/items -> []Item",
 		},
 	}
 	db, _ := json.Marshal(delegateReq)
-	req = newReq("POST", "/api/tasks/"+createdTask.ID+"/delegate", bytes.NewReader(db))
+	req = newReq("POST", "/api/tasks/"+parentTask.ID+"/delegate", bytes.NewReader(db))
 	w = httptest.NewRecorder()
 	srv.ServeHTTP(w, req)
 	if w.Code != http.StatusCreated {
@@ -221,7 +236,7 @@ func TestServer_RESTEndpoints(t *testing.T) {
 	}
 	var subtask core.Task
 	_ = json.Unmarshal(w.Body.Bytes(), &subtask)
-	if subtask.ParentID != createdTask.ID || subtask.AssignedEmployeeID != "bot_frontend_junior" {
+	if subtask.ParentID != parentTask.ID || subtask.AssignedEmployeeID != "bot_frontend_junior" {
 		t.Errorf("unexpected delegated subtask: %+v", subtask)
 	}
 
