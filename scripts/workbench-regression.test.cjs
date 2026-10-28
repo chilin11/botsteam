@@ -223,3 +223,29 @@ test('clicking web service markdown link in message opens workbench browser to t
   assert.equal(w.previewPath, 'http://localhost:8080');
   assert.equal(f.el('preview-frame').src, 'http://localhost:8080');
 });
+
+test('task completion with service URL auto-navigates workbench browser and preserves dev URL across setFiles', async () => {
+  const f = fixture();
+  const w = f.workbench();
+  w.init();
+  w.reset({ id: 'proj-demo', root_path: '/work/proj' });
+
+  await w.previewFile('index.html');
+  assert.equal(w.previewPath, 'index.html');
+
+  const ev = {
+    id: 101,
+    task_id: 'task-fullstack',
+    type: 'task_completed',
+    payload: JSON.stringify({ summary: '服务已在运行，直接打开：[模型工作台](http://127.0.0.1:3000)' })
+  };
+  w.event(ev, 'Fullstack');
+
+  assert.equal(w.previewPath, 'http://127.0.0.1:3000');
+  assert.equal(f.el('browser-url-input').value, 'http://127.0.0.1:3000');
+  assert.equal(f.el('preview-frame').src, 'http://127.0.0.1:3000');
+
+  w.setFiles(['index.html', 'package.json', 'src/App.jsx']);
+  assert.equal(w.previewPath, 'http://127.0.0.1:3000', 'must stay on running web dev service, not regress to static index.html');
+  assert.equal(f.el('browser-url-input').value, 'http://127.0.0.1:3000');
+});

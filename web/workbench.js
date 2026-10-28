@@ -11,10 +11,26 @@
     if (!path || path.startsWith("/") || /[\\?\x00-\x1f]/.test(path) || /^[a-z][a-z\d+.-]*:/i.test(path) || path.split("/").some(part => part === "..")) return null;
     return path;
   }
+  function sanitizeUrl(raw) {
+    if (!raw || typeof raw !== "string") return null;
+    let url = raw.replace(/[.,;:)>\]"']+$/, "");
+    if (url.includes("0.0.0.0")) url = url.replace("0.0.0.0", "localhost");
+    return url;
+  }
+  function extractWebUrl(text) {
+    if (!text || typeof text !== "string") return null;
+    const md = text.match(/\[[^\]\n]+\]\((https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\d+\.\d+\.\d+\.\d+)[^\s)<>"']*)\)/i);
+    if (md) return sanitizeUrl(md[1]);
+    const bare = text.match(/https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\d+\.\d+\.\d+\.\d+)(?::\d+)?(?:\/[^\s)\]>"'*,]*)?/i);
+    if (bare) return sanitizeUrl(bare[0]);
+    const anyWeb = text.match(/\[[^\]\n]+\]\((https?:\/\/[^\s)<>"']+)\)/i);
+    if (anyWeb) return sanitizeUrl(anyWeb[1]);
+    return null;
+  }
   function isWebUrl(value) {
     if (!value || typeof value !== "string") return false;
     const v = value.trim();
-    return /^https?:\/\/[^\s<>'"]+$/i.test(v);
+    return /^https?:\/\/[^\s<>'\"]+$/i.test(v);
   }
   function renderMessage(container, text, options = {}) {
     container.replaceChildren();
@@ -129,11 +145,26 @@
       if (this.options.layout) this.options.layout.setOpen(!!project && this.options.layout.opened, false);
       else if (project) this.open();
     }
+    getProjectDevUrl() {
+      if (!this.projectID) return "";
+      try { return localStorage.getItem(`botsteam_dev_url_${this.projectID}`) || ""; } catch { return ""; }
+    }
     setFiles(files) {
       this.files = new Set(files.filter(item => typeof item === "string")); this.filesLoaded = true;
-      const preferred = this.files.has("index.html") ? "index.html" : [...this.files].find(path => /\.(html?|svg)$/i.test(path));
-      if (this.previewPath && !this.files.has(this.previewPath)) { this.sequence++; this.previewPath = ""; this.el("preview-path").textContent = ""; this.el("preview-frame").src = "about:blank"; this.el("preview-frame").hidden = true; this.el("preview-empty").hidden = false; }
-      if (!this.previewPath && preferred) this.previewFile(preferred, false);
+      const isWeb = isWebUrl(this.previewPath);
+      if (this.previewPath && !isWeb && !this.files.has(this.previewPath)) {
+        this.sequence++; this.previewPath = ""; this.el("preview-path").textContent = "";
+        this.el("preview-frame").src = "about:blank"; this.el("preview-frame").hidden = true; this.el("preview-empty").hidden = false;
+      }
+      if (!this.previewPath) {
+        const savedUrl = this.getProjectDevUrl();
+        if (savedUrl) {
+          this.navigate(savedUrl);
+        } else {
+          const preferred = this.files.has("index.html") ? "index.html" : [...this.files].find(path => /\.(html?|svg)$/i.test(path));
+          if (preferred) this.previewFile(preferred, false);
+        }
+      }
     }
     async openArtifact(rawPath) {
       if (typeof rawPath === "string" && isWebUrl(rawPath)) {
@@ -171,6 +202,11 @@
       }
     }
     home() {
+      const devUrl = this.getProjectDevUrl();
+      if (devUrl) {
+        this.navigate(devUrl);
+        return;
+      }
       const preferred = this.files.has("index.html") ? "index.html" : [...this.files].find(path => /\.(html?|svg)$/i.test(path));
       if (preferred) this.previewFile(preferred);
       else if (this.options.project()) this.navigate("http://localhost:3000");
@@ -186,6 +222,9 @@
         if (/^(localhost|127\.0\.0\.1)/i.test(target)) target = "http://" + target;
         this.sequence++;
         this.previewPath = target;
+        if (isWebUrl(target) && this.projectID) {
+          try { localStorage.setItem(`botsteam_dev_url_${this.projectID}`, target); } catch {}
+        }
         if (this.el("preview-path")) this.el("preview-path").textContent = target;
         if (this.el("browser-url-input")) this.el("browser-url-input").value = target;
         const frame = this.el("preview-frame");
@@ -355,6 +394,13 @@
       }
 	  if (["task_completed","task_cancelled","task_failed","task_interrupted"].includes(event.type)) {
 	    for (const entry of this.tools.values()) if(entry.taskID===event.task_id && !entry.ended && window.BotsTeamActivity) { entry.status=event.type.slice(5); this.renderTool(entry); }
+        if (event.type === "task_completed" && !replay) {
+          let summary = ""; try { summary = JSON.parse(event.payload).summary || ""; } catch {}
+          const detectedUrl = extractWebUrl(summary);
+          if (detectedUrl) {
+            this.navigate(detectedUrl);
+          }
+        }
 	    return;
 	  }
       if (!["tool_execution_start", "tool_execution_end"].includes(event.type)) return;

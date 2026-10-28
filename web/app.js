@@ -1501,7 +1501,10 @@
       workspaceRefreshTimer = null;
       if (projectID !== currentProject?.id) return;
       await loadFiles();
-      if (projectID === currentProject?.id && workbench?.previewPath) workbench.previewFile(workbench.previewPath, false);
+      if (projectID === currentProject?.id && workbench?.previewPath) {
+        if (/^https?:\/\//i.test(workbench.previewPath)) workbench.reload();
+        else workbench.previewFile(workbench.previewPath, false);
+      }
     }, 150);
   }
 
@@ -1972,10 +1975,18 @@
     if(record && ev.type==="task_phase"){try{record.phase=JSON.parse(ev.payload).phase;}catch{}}
     if(record && ["task_completed","task_failed","task_cancelled","task_interrupted"].includes(ev.type) && !["completed","failed","cancelled","interrupted"].includes(record.status)){
       record.status=ev.type.slice(5);try{record.result_summary=JSON.parse(ev.payload).summary||"";}catch{}
+      if (ev.type === "task_completed" && !replay) {
+        const serviceUrl = window.BotsTeamMessages?.extractWebUrl?.(record.result_summary);
+        if (serviceUrl) workbench?.navigate(serviceUrl);
+      }
     }
     if(taskRefs&&["task_completed","task_failed","task_cancelled","task_interrupted"].includes(ev.type)){
       let summary="";try{summary=JSON.parse(ev.payload).summary||"";}catch{}
       applyTaskState(taskRefs,ev.type.slice(5),summary);
+      if (ev.type === "task_completed" && !replay) {
+        const serviceUrl = window.BotsTeamMessages?.extractWebUrl?.(summary);
+        if (serviceUrl) workbench?.navigate(serviceUrl);
+      }
     }
 
     if (ev.type === "context_usage") {
