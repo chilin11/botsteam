@@ -116,14 +116,84 @@ func (e *Engine) RetryTask(ctx context.Context, id string, req RetryRequest) (*c
 	if err != nil || emp == nil {
 		return nil, errors.New("selected Bot not found")
 	}
-	description := source.Description + "\n\nExplicit user continuation of " + id + ". Inspect current files; prior partial work is not verified. Do not assume the previous model session continues.\nPrior WIP (unverified):\n" + store.BoundText(source.ResultSummary, 4000) + "\nUser changes:\n" + strings.TrimSpace(req.Instructions)
-	next := &core.Task{ID: core.NewID("task"), ProjectID: source.ProjectID, AssignedEmployeeID: member, Title: "Continue: " + store.BoundText(source.Title, 400), Description: description, Mode: core.ModeDirect, Channel: source.Channel, Status: core.TaskPending}
+	description, err := e.continuationBrief(ctx, source, req.Instructions)
+	if err != nil {
+		return nil, err
+	}
+	// Continuing a Leader turn with the same Leader keeps team coordination; a
+	// reassigned continuation runs directly with the selected Bot.
+	mode := core.ModeDirect
+	if source.Mode == core.ModeLeader && member == source.AssignedEmployeeID {
+		mode = core.ModeLeader
+	}
+	title := strings.TrimPrefix(source.Title, "Continue: ")
+	next := &core.Task{ID: core.NewID("task"), ProjectID: source.ProjectID, AssignedEmployeeID: member, Title: "Continue: " + store.BoundText(title, 400), Description: description, Mode: mode, Channel: source.Channel, Status: core.TaskPending}
 	if err = e.store.RetryTask(ctx, id, req.Revision, next); err != nil {
 		return nil, fmt.Errorf("continue task: %w", err)
 	}
 	j := e.newJobLocked(context.Background(), next)
 	go e.run(j)
 	return next, nil
+}
+
+const continuationMarker = "\n\nExplicit user continuation of "
+const continuationChanges = "\nUser changes:\n"
+
+// continuationBrief keeps one copy of the original goal. Chained continuations never
+// re-embed earlier continuation blocks, so the brief stays bounded: goal, latest WIP,
+// the previous user changes, persisted team deliveries and the new instructions.
+func (e *Engine) continuationBrief(ctx context.Context, source *core.Task, instructions string) (string, error) {
+	goal, earlier := source.Description, ""
+	if i := strings.Index(goal, continuationMarker); i >= 0 {
+		goal = source.Description[:i]
+		if j := strings.LastIndex(source.Description, continuationChanges); j > i {
+			earlier = strings.TrimSpace(source.Description[j+len(continuationChanges):])
+		}
+	}
+	var b strings.Builder
+	b.WriteString(goal)
+	b.WriteString(continuationMarker + source.ID + ". Inspect current files; prior partial work is not verified. Do not assume the previous model session continues.\nPrior WIP (unverified):\n" + store.BoundText(source.ResultSummary, 4000) + "\n")
+	if earlier != "" {
+		b.WriteString("Earlier user changes (already requested before):\n" + store.BoundText(earlier, 2000) + "\n")
+	}
+	children, err := e.continuationDeliveries(ctx, source)
+	if err != nil {
+		return "", err
+	}
+	if deliveries, omitted := readyDeliveries(children); len(deliveries)+len(omitted) > 0 {
+		raw, _ := json.Marshal(map[string]any{"deliveries": deliveries, "omitted_task_ids": omitted})
+		b.WriteString("Prior team deliveries (persisted model reports, not verified; reuse finished work instead of redoing it, task_result for omitted IDs):\n" + string(raw) + "\n")
+	}
+	b.WriteString(strings.TrimPrefix(continuationChanges, "\n") + strings.TrimSpace(instructions))
+	return b.String(), nil
+}
+
+// continuationDeliveries collects children of the source and of its earlier
+// continuations (following retry_of, at most 8 hops), newest attempt last, so a
+// chained continuation still sees work finished before the first stop. readyDeliveries
+// then bounds the total and lists the rest as omitted IDs for task_result.
+func (e *Engine) continuationDeliveries(ctx context.Context, source *core.Task) ([]core.Task, error) {
+	chain := []string{source.ID}
+	for id, hops := source.ID, 0; hops < 8; hops++ {
+		c, err := e.store.TaskControl(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if c.RetryOf == "" {
+			break
+		}
+		chain = append(chain, c.RetryOf)
+		id = c.RetryOf
+	}
+	all := []core.Task{}
+	for i := len(chain) - 1; i >= 0; i-- { // oldest attempt first; newest children win the budget
+		rows, err := e.childrenWithDeliveries(ctx, chain[i])
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, rows...)
+	}
+	return all, nil
 }
 
 var errDependencyInterrupted = errors.New("upstream interrupted by user")

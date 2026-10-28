@@ -22,7 +22,7 @@
   let taskCards = {}; // taskID -> DOM element references
   let eventSource = null;
   let streamState = "connecting", statusActiveRuns = 0, statusReachable = true;
-  let workspaceLayout = null, deliveryUI = null;
+  let workspaceLayout = null, deliveryUI = null, turnChangesUI = null;
   let sessionRenewal = null;
 
   // Active View State (PI-Desktop & Codex style dual workspace)
@@ -660,6 +660,7 @@
     clearTimeout(workspaceRefreshTimer); workspaceRefreshTimer = null;
     workbench?.reset(next);
     deliveryUI?.reset();
+    turnChangesUI?.reset();
     messageProjection?.clear(); messageNodes.clear(); messageRefs.clear(); lastTimelineIDs.clear();
     if (settingsManager?.tab === "permissions") permissionsManager?.load();
     if(mcpManager?.projectID)mcpManager.load();
@@ -1381,7 +1382,7 @@
 
   function updateTaskActions(ref) {
     if (!ref.actions) return;
-    const live = ["running","pending"].includes(ref.status), stopped = ref.control?.user_interrupted && !live;
+    const live = ["running","pending"].includes(ref.status), stopped = (ref.control?.user_interrupted || ref.status === "interrupted") && !live;
     ref.interruptBtn.hidden = !ref.latest || !live;
     ref.interruptBtn.disabled = interruptingTasks.has(ref.taskId) || !!ref.control?.user_interrupted;
     const stopLabel = ref.interruptBtn.disabled ? t("interrupting") : t("interruptTask");
@@ -2055,6 +2056,7 @@
   function setupEventListeners() {
     workspaceLayout = new window.BotsTeamLayout(); workspaceLayout.init();
     deliveryUI = new window.BotsTeamDelivery({api:apiFetch,project:()=>currentProject,language:()=>currentLang,open:path=>workbench?.openArtifact(path)});
+    if (window.BotsTeamTurnChanges) { turnChangesUI = new window.BotsTeamTurnChanges({api:apiFetch,project:()=>currentProject,language:()=>currentLang,open:path=>workbench?.openArtifact(path),name:id=>{const member=employees.find(e=>e.id===id);return member?employeeDisplayName(member):"";}}); if (conversationUI) conversationUI.footer=(group,latest)=>turnChangesUI.card(group,latest); }
     workbench = new window.BotsTeamWorkbench({ api: apiFetch, project: () => currentProject, language: () => currentLang, refreshFiles: loadFiles, openFile, notice: showNotice, layout: workspaceLayout });
     workbench.init();
     permissionsManager = new window.BotsTeamPermissions({ api: apiFetch, project: () => currentProject, language: () => currentLang, onChange: pollPermissions, onState: () => composerControls?.refresh() });

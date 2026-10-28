@@ -5,6 +5,7 @@ import (
 	"botsteam/internal/store"
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -113,5 +114,64 @@ func TestTeamStopLeavesDirectConversationAlone(t *testing.T) {
 		if task.ID == direct.ID {
 			t.Fatal("team stop included direct task")
 		}
+	}
+}
+
+func TestLeaderContinuationKeepsTeamModeAndDoesNotGrow(t *testing.T) {
+	e, s, parent, _ := planFixture(t)
+	ctx := context.Background()
+	done := &core.Task{ID: "child-done", ProjectID: parent.ProjectID, ParentID: parent.ID, AssignedEmployeeID: "bot_frontend", Mode: core.ModeDirect, Title: "Page"}
+	if err := s.CreateTask(ctx, done); err != nil {
+		t.Fatal(err)
+	}
+	h := BuildHandoff(done.ID, done.AssignedEmployeeID, "", "Page finished", "", []string{"web/page.html"}, "Engine observed successful write/edit of the listed changed_files.", "", 1)
+	if err := s.FinalizeTask(ctx, done.ID, "", core.TaskCompleted, core.RunSettled, "Page finished", "", h); err != nil {
+		t.Fatal(err)
+	}
+	// Restart recovery marks the Leader interrupted without a user control row.
+	if err := s.FinalizeTask(ctx, parent.ID, "", core.TaskInterrupted, core.RunAborted, "", "", nil); err != nil {
+		t.Fatal(err)
+	}
+	first, err := e.RetryTask(ctx, parent.ID, RetryRequest{Instructions: "Also add a footer"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.CancelTask(ctx, first.ID)
+	if first.Mode != core.ModeLeader || first.AssignedEmployeeID != parent.AssignedEmployeeID {
+		t.Fatalf("Leader continuation lost team coordination: %s %s", first.Mode, first.AssignedEmployeeID)
+	}
+	if !strings.Contains(first.Description, `"child-done"`) || !strings.Contains(first.Description, "web/page.html") || !strings.Contains(first.Description, "Prior team deliveries") {
+		t.Fatal("completed member deliveries were not carried into the continuation:\n" + first.Description)
+	}
+	// Chain several continuations: the brief must stay bounded and keep one goal copy.
+	source := first
+	for i := 0; i < 6; i++ {
+		latest, _ := s.GetTask(ctx, source.ID)
+		next, err := e.RetryTask(ctx, source.ID, RetryRequest{Revision: latest.Control.Revision, Instructions: fmt.Sprintf("round %d change", i)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.CancelTask(ctx, next.ID)
+		source = next
+	}
+	if !strings.Contains(source.Description, `"child-done"`) || !strings.Contains(source.Description, "web/page.html") {
+		t.Fatal("a chained continuation dropped deliveries finished before the first stop:\n" + source.Description)
+	}
+	if !strings.HasPrefix(source.Description, parent.Description+continuationMarker) || strings.Count(source.Description, "Explicit user continuation of") != 1 {
+		t.Fatal("continuation re-embedded earlier blocks:\n" + source.Description)
+	}
+	if !strings.Contains(source.Description, "round 5 change") || !strings.Contains(source.Description, "round 4 change") || strings.Contains(source.Description, "round 3 change") {
+		t.Fatal("continuation must carry the latest and the previous user changes only:\n" + source.Description)
+	}
+	if strings.Count(source.Title, "Continue:") != 1 {
+		t.Fatal("title prefix repeated", source.Title)
+	}
+	reassigned, err := e.RetryTask(ctx, done.ID, RetryRequest{EmployeeID: "bot_reviewer"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.CancelTask(ctx, reassigned.ID)
+	if reassigned.Mode != core.ModeDirect {
+		t.Fatal("non-Leader continuation must run directly", reassigned.Mode)
 	}
 }

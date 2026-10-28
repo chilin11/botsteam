@@ -76,7 +76,7 @@ type Client struct {
 	cancel   context.CancelFunc
 
 	subMu       sync.RWMutex
-	subscribers map[chan EventRecord]struct{}
+	subscribers map[chan EventRecord]bool // true: reliable (never dropped)
 	promptMu    sync.Mutex
 	resultMu    sync.Mutex
 	changed     chan struct{}
@@ -169,7 +169,7 @@ func NewClient(cfg Config) (*Client, error) {
 	}
 	cfg.Env = env
 	return &Client{cfg: cfg, tempDir: tempDir, stderr: newSafeBuffer(128 * 1024),
-		pending: make(map[string]chan *EventRecord), subscribers: make(map[chan EventRecord]struct{}),
+		pending: make(map[string]chan *EventRecord), subscribers: make(map[chan EventRecord]bool),
 		stopCh: make(chan struct{}), doneCh: make(chan struct{}), readDone: make(chan struct{}),
 		writeSem: make(chan struct{}, 1), uiSem: make(chan struct{}, 1), changed: make(chan struct{})}, nil
 }
@@ -332,7 +332,14 @@ func (c *Client) readLoop() {
 		}
 		c.trackResult(rec)
 		c.subMu.RLock()
-		for ch := range c.subscribers {
+		for ch, reliable := range c.subscribers {
+			if reliable {
+				// Run pumps persist tool/settle events; losing one would corrupt
+				// observed changed_files and review decisions. Backpressure is
+				// safe because the pump drains until after it unsubscribes.
+				ch <- rec
+				continue
+			}
 			select {
 			case ch <- rec:
 			default:
@@ -799,10 +806,19 @@ func (c *Client) FinalResult(ctx context.Context) (string, error) {
 	return text, nil
 }
 
+// SubscribeEvents registers a lossy notification channel; full channels skip events.
 func (c *Client) SubscribeEvents(ch chan EventRecord) {
 	c.subMu.Lock()
 	defer c.subMu.Unlock()
-	c.subscribers[ch] = struct{}{}
+	c.subscribers[ch] = false
+}
+
+// SubscribeEventsReliable delivers every event in order. The subscriber must keep
+// draining until UnsubscribeEvents returns, otherwise the reader blocks.
+func (c *Client) SubscribeEventsReliable(ch chan EventRecord) {
+	c.subMu.Lock()
+	defer c.subMu.Unlock()
+	c.subscribers[ch] = true
 }
 func (c *Client) UnsubscribeEvents(ch chan EventRecord) {
 	c.subMu.Lock()

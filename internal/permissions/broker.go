@@ -269,6 +269,11 @@ func (b *Broker) begin(ctx context.Context, run Run, callID, gateKey string) err
 	b.leases[key] = lease{runID: run.RunID, gate: gate}
 	return nil
 }
+
+// ReleaseFailed ends a call whose tool reported an error. A file claim created by
+// that failed call is dropped, so a failed edit never locks teammates out.
+func (b *Broker) ReleaseFailed(run Run, callID string) { b.Abort(run, callID) }
+
 func (b *Broker) Release(run Run, callID string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()

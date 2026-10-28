@@ -255,7 +255,7 @@ func reviewHasWork(deps []*core.Task) bool {
 		if dep.Handoff == nil || !strings.HasPrefix(dep.Handoff.TestEvidence, "Engine observed") {
 			return true // no engine observation available: review rather than guess
 		}
-		if len(dep.Handoff.ChangedFiles) > 0 || strings.Contains(dep.Handoff.TestEvidence, shellObservedNote) {
+		if len(dep.Handoff.ChangedFiles) > 0 || strings.Contains(dep.Handoff.TestEvidence, shellUntrackedMarker) {
 			return true
 		}
 	}

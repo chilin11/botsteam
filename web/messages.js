@@ -84,7 +84,7 @@
   const node=(tag,cls,text)=>{const el=document.createElement(tag);el.className=cls;if(text!==undefined)el.textContent=text;return el;};
   const reconcile=(parent,nodes)=>{for(let i=0;i<nodes.length;i++)if(parent.children[i]!==nodes[i])parent.insertBefore(nodes[i],parent.children[i]||null);const keep=new Set(nodes);for(const child of Array.from(parent.children))if(!keep.has(child))child.remove();};
   class ConversationUI {
-    constructor(){this.scope="";this.turns=new Map();this.calls=new Map();}
+    constructor(){this.scope="";this.turns=new Map();this.calls=new Map();this.footer=null;}
     update(ref,entry,english=false){
       if(!ref.presence){
         ref.presence=node("div","chat-response-state");ref.presence.setAttribute("role","status");
@@ -116,6 +116,7 @@
     layout(entries,nodes,tasks,scope,english=false){
       if(this.scope!==scope){this.scope=scope;this.turns.clear();this.calls.clear();}
       const projection=new Messages(),groups=projection.group(entries,tasks),rendered=new Map(entries.map((entry,index)=>[entry.id,nodes[index]]));
+      const latestTeam=[...groups].reverse().find(group=>group.children.length)?.id;
       return groups.map(group=>{
         let turn=this.turns.get(group.id);if(!turn){turn=node("section","conversation-turn");turn.dataset.conversationId=group.id;this.turns.set(group.id,turn);}
         const children=new Set(group.children.map(task=>task.id)),items=[];let added=false;
@@ -129,6 +130,7 @@
           call.status.textContent=english?`${settled}/${group.children.length} settled${failed?` · ${failed} incomplete`:""}`:`${settled}/${group.children.length} 已结算${failed?` · ${failed} 未完成`:""}`;
           call.el.dataset.parentTaskId=group.id;const childNodes=group.entries.filter(item=>children.has(item.task.id)).map(item=>{const child=rendered.get(item.id);child.classList.add("team-member-call");return child;});reconcile(call.body,childNodes);items.push(call.el);
         }
+        const footer=this.footer?.(group,group.id===latestTeam,english);if(footer)items.push(footer);
         reconcile(turn,items);return turn;
       });
     }

@@ -4,8 +4,10 @@ import (
 	"botsteam/internal/core"
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func toolEvent(kind, name, id, path string, failed bool) []byte {
@@ -169,5 +171,80 @@ func TestFullEightTaskPlanCanAppendReview(t *testing.T) {
 	gate, err := s.GetTask(context.Background(), receipt.Tasks[8].TaskID)
 	if err != nil || gate == nil || gate.Kind != core.TaskKindReview || len(gate.DependencyTaskIDs) != 8 {
 		t.Fatalf("review gate: %+v, %v", gate, err)
+	}
+}
+
+func TestFailedShellCountsAsUntrackedActivity(t *testing.T) {
+	o := newObservedChanges("/work/root")
+	o.record("tool_execution_end", toolEvent("tool_execution_end", "bash", "b1", "", true))
+	ev := o.evidence()
+	if !strings.Contains(ev, shellAttemptedNote) || strings.Contains(ev, shellObservedNote) {
+		t.Fatal(ev)
+	}
+	dep := &core.Task{Handoff: &core.HandoffContract{TestEvidence: ev}}
+	if !reviewHasWork([]*core.Task{dep}) {
+		t.Fatal("a failing shell command (e.g. gofmt -w && failing tests) let the review be skipped")
+	}
+	o.record("tool_execution_end", toolEvent("tool_execution_end", "bash", "b2", "", false))
+	if ev = o.evidence(); !strings.Contains(ev, shellObservedNote) || strings.Contains(ev, shellAttemptedNote) {
+		t.Fatal("successful shell must use the ran note", ev)
+	}
+}
+
+func TestResumeIncludesEveryDeliveryOfAFullReviewedPlan(t *testing.T) {
+	rows := []core.Task{}
+	for i := 0; i < 9; i++ {
+		rows = append(rows, core.Task{ID: fmt.Sprintf("t%d", i), Status: core.TaskCompleted, ResultSummary: "short"})
+	}
+	out, omitted := readyDeliveries(rows)
+	if len(out) != 9 || len(omitted) != 0 {
+		t.Fatalf("8 implementation tasks + review must all resume: %d delivered, omitted %v", len(out), omitted)
+	}
+	raw, _ := json.Marshal(out)
+	if len(raw) > 12*1024 {
+		t.Fatal("total resume budget exceeded", len(raw))
+	}
+}
+
+func TestDependencyOutcomesHaveATotalBudget(t *testing.T) {
+	list := []dependencyOutcome{}
+	for i := 0; i < 8; i++ {
+		files := []string{}
+		for j := 0; j < 40; j++ {
+			files = append(files, fmt.Sprintf("src/module%d/file%d.go", i, j))
+		}
+		list = append(list, dependencyOutcome{TaskID: fmt.Sprintf("t%d", i), Summary: strings.Repeat("实现细节", 333), ChangedFiles: files, Evidence: strings.Repeat("e", 400), Blockers: strings.Repeat("b", 600)})
+	}
+	before, _ := json.Marshal(list)
+	list = boundDependencies(list, dependencyBudget)
+	after, _ := json.Marshal(list)
+	if len(before) <= dependencyBudget || len(after) > dependencyBudget {
+		t.Fatalf("budget not applied: before=%d after=%d", len(before), len(after))
+	}
+	for _, d := range list {
+		if !d.Truncated || !utf8.ValidString(d.Summary) || d.Summary == "" {
+			t.Fatalf("shortened outcome must stay valid, non-empty and flagged: %+v", d.TaskID)
+		}
+	}
+	long := []dependencyOutcome{}
+	for i := 0; i < 8; i++ {
+		files := []string{}
+		for j := 0; j < 40; j++ {
+			files = append(files, fmt.Sprintf("%s/%02d.go", strings.Repeat("deep/", 49), j))
+		}
+		long = append(long, dependencyOutcome{TaskID: fmt.Sprintf("t%d", i), Title: strings.Repeat("T", 100), Summary: strings.Repeat("s", 4000), ChangedFiles: files})
+	}
+	long = boundDependencies(long, dependencyBudget)
+	if raw, _ := json.Marshal(long); len(raw) > dependencyBudget {
+		t.Fatalf("long-path outcomes exceeded the total budget: %d", len(raw))
+	}
+	for i, d := range long {
+		if d.TaskID != fmt.Sprintf("t%d", i) || !d.Truncated {
+			t.Fatal("task IDs must survive so details remain queryable")
+		}
+	}
+	small := []dependencyOutcome{{TaskID: "x", Summary: "ok"}}
+	if got := boundDependencies(small, dependencyBudget); got[0].Truncated {
+		t.Fatal("small outcomes must be untouched")
 	}
 }

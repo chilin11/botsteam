@@ -10,16 +10,21 @@ import (
 
 const maxObservedFiles = 64
 const shellObservedNote = "Shell commands ran; any file effects from shell are not tracked."
+const shellAttemptedNote = "Shell commands were attempted but reported errors or were blocked; any file effects from shell are not tracked."
+
+// shellUntrackedMarker is shared by both shell notes; consumers detect shell activity with it.
+const shellUntrackedMarker = "any file effects from shell are not tracked"
 
 // observedChanges records project paths written by successful write/edit tool calls.
 // It is engine-observed evidence, unlike the model's own final report. Shell commands
 // can also modify files; those effects are not tracked and are reported separately.
 type observedChanges struct {
-	root    string
-	pending map[string]string // toolCallId -> path while a write/edit is in flight
-	seen    map[string]bool
-	files   []string
-	shell   bool
+	root       string
+	pending    map[string]string // toolCallId -> path while a write/edit is in flight
+	seen       map[string]bool
+	files      []string
+	shell      bool // a shell command succeeded
+	shellTried bool // a shell command ended with an error; it may still have changed files
 }
 
 func newObservedChanges(root string) *observedChanges {
@@ -49,8 +54,12 @@ func (o *observedChanges) record(kind string, raw []byte) {
 	case "tool_execution_end":
 		path, ok := o.pending[event.ToolCallID]
 		delete(o.pending, event.ToolCallID)
-		if event.ToolName == "bash" && !event.IsError {
-			o.shell = true
+		if event.ToolName == "bash" {
+			if event.IsError {
+				o.shellTried = true
+			} else {
+				o.shell = true
+			}
 		}
 		if ok && !event.IsError {
 			o.add(path)
@@ -86,6 +95,8 @@ func (o *observedChanges) evidence() string {
 	}
 	if o.shell {
 		parts = append(parts, shellObservedNote)
+	} else if o.shellTried {
+		parts = append(parts, shellAttemptedNote)
 	}
 	parts = append(parts, "Test results are model-reported only.")
 	return strings.Join(parts, " ")

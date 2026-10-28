@@ -936,3 +936,21 @@ input[type="range"] { width: 100%; margin: 8px 0; accent-color: var(--text-muted
 .delivery-file:hover { background: var(--bg-hover); border-color: var(--border-medium); }
 .delivery-content { margin: 4px 0 8px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 11px; line-height: 1.6; }
 .status-indicator[data-connection="connecting"] .pulse-dot, .status-indicator[data-connection="reconnecting"] .pulse-dot { background: var(--accent-amber); box-shadow: none; animation: none; }
+
+/* Turn-level change summary from durable member deliveries. */
+.turn-changes { margin: 6px 0 12px; min-width: 0; border: 1px solid var(--border-subtle); border-radius: 8px; background: var(--bg-card-subtle); }
+.turn-changes-head { display: flex; align-items: baseline; gap: 8px; padding: 8px 12px; cursor: pointer; font-size: 12px; list-style: none; }
+.turn-changes-head::-webkit-details-marker { display: none; }
+.turn-changes-head::before { content: "›"; color: var(--text-dim); transition: transform var(--duration-fast); }
+.turn-changes[open] > .turn-changes-head::before { transform: rotate(90deg); }
+.turn-changes-title { font-weight: 550; color: var(--text-main); }
+.turn-changes-meta { min-width: 0; color: var(--text-dim); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.turn-changes-body { padding: 0 12px 10px; min-width: 0; }
+.turn-changes-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.turn-changes-row { display: flex; align-items: baseline; gap: 10px; width: 100%; min-width: 0; padding: 4px 6px; border-radius: 5px; text-align: left; color: var(--text-main); }
+.turn-changes-row:hover, .turn-changes-row:focus-visible { background: var(--bg-hover); }
+.turn-changes-path { flex: 1 1 auto; min-width: 0; font: 11px/1.5 var(--font-mono); overflow-wrap: anywhere; }
+.turn-changes-who { flex: 0 1 auto; min-width: 0; max-width: 45%; color: var(--text-dim); font-size: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.turn-changes-row[data-incomplete="true"] .turn-changes-who { color: var(--accent-amber); }
+.turn-changes-note { margin: 6px 0 0; color: var(--text-dim); font-size: 10px; line-height: 1.6; overflow-wrap: anywhere; }
+.turn-changes-more { margin-top: 4px; font-size: 11px; }

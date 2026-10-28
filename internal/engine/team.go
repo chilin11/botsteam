@@ -4,6 +4,7 @@ import (
 	"botsteam/internal/core"
 	"botsteam/internal/store"
 	"context"
+	"encoding/json"
 	"strings"
 )
 
@@ -111,6 +112,72 @@ func compactDependency(dep *core.Task) dependencyOutcome {
 		}
 	}
 	return out
+}
+
+// dependencyBudget bounds all dependency outcomes in one task context. A review gate
+// can depend on eight siblings; without a total cap it would receive tens of KiB.
+const dependencyBudget = 16 * 1024
+
+// boundDependencies shrinks the largest summaries first, then file lists and notes,
+// marking each shortened outcome truncated so the member can call task_result.
+func boundDependencies(list []dependencyOutcome, budget int) []dependencyOutcome {
+	size := func() int { raw, _ := json.Marshal(list); return len(raw) }
+	for guard := 0; size() > budget && guard < 64; guard++ {
+		largest := -1
+		for i := range list {
+			if len(list[i].Summary) > 400 && (largest < 0 || len(list[i].Summary) > len(list[largest].Summary)) {
+				largest = i
+			}
+		}
+		if largest >= 0 {
+			list[largest].Summary = store.BoundText(list[largest].Summary, len(list[largest].Summary)/2)
+			list[largest].Truncated = true
+			continue
+		}
+		changed := false
+		for i := range list {
+			if len(list[i].ChangedFiles) > 8 {
+				list[i].ChangedFiles, list[i].Truncated, changed = list[i].ChangedFiles[:8], true, true
+			}
+			if len(list[i].Evidence) > 160 || len(list[i].Blockers) > 240 {
+				list[i].Evidence, list[i].Blockers = store.BoundText(list[i].Evidence, 160), store.BoundText(list[i].Blockers, 240)
+				list[i].Truncated, changed = true, true
+			}
+		}
+		if !changed {
+			break
+		}
+	}
+	// Floors reached but still too large (many long paths): keep the task IDs and
+	// shrink file lists, then paths and summaries, until the JSON fits.
+	for guard := 0; size() > budget && guard < 64; guard++ {
+		changed := false
+		for i := range list {
+			if n := len(list[i].ChangedFiles); n > 1 {
+				list[i].ChangedFiles, list[i].Truncated, changed = list[i].ChangedFiles[:n/2], true, true
+			}
+		}
+		if changed {
+			continue
+		}
+		for i := range list {
+			for j, path := range list[i].ChangedFiles {
+				if len(path) > 96 {
+					list[i].ChangedFiles[j], list[i].Truncated, changed = store.BoundText(path, 96), true, true
+				}
+			}
+			if len(list[i].Summary) > 120 {
+				list[i].Summary, list[i].Truncated, changed = store.BoundText(list[i].Summary, len(list[i].Summary)/2), true, true
+			}
+			if len(list[i].Title) > 120 {
+				list[i].Title, list[i].Truncated, changed = store.BoundText(list[i].Title, 120), true, true
+			}
+		}
+		if !changed {
+			break
+		}
+	}
+	return list
 }
 
 func (e *Engine) reviewGateID(ctx context.Context) string {

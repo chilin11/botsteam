@@ -58,3 +58,34 @@ func TestAbortedWriteDoesNotKeepANewClaim(t *testing.T) {
 	}
 	b.Release(bRun, "b1")
 }
+
+func TestFailedWriteReleasesOnlyItsNewClaim(t *testing.T) {
+	b := New(time.Second, nil)
+	ctx := context.Background()
+	_, cleanupA := b.Register(ctx, Run{RunID: "ra", TaskID: "ta", ProjectID: "p"})
+	defer cleanupA()
+	_, cleanupB := b.Register(ctx, Run{RunID: "rb", TaskID: "tb", ProjectID: "p"})
+	defer cleanupB()
+	a, bRun := Run{RunID: "ra", TaskID: "ta", ProjectID: "p"}, Run{RunID: "rb", TaskID: "tb", ProjectID: "p"}
+	// A's edit on a shared file fails (e.g. oldText not found): the teammate may still write it.
+	if err := b.BeginFile(ctx, a, "a1", "/w/shared.js"); err != nil {
+		t.Fatal(err)
+	}
+	b.ReleaseFailed(a, "a1")
+	if err := b.BeginFile(ctx, bRun, "b1", "/w/shared.js"); err != nil {
+		t.Fatal("failed edit kept the file locked for the whole run", err)
+	}
+	b.Release(bRun, "b1")
+	// A successful write keeps ownership; a later failed edit of the same file must not drop it.
+	if err := b.BeginFile(ctx, a, "a2", "/w/own.js"); err != nil {
+		t.Fatal(err)
+	}
+	b.Release(a, "a2")
+	if err := b.BeginFile(ctx, a, "a3", "/w/own.js"); err != nil {
+		t.Fatal(err)
+	}
+	b.ReleaseFailed(a, "a3")
+	if err := b.BeginFile(ctx, bRun, "b2", "/w/own.js"); !errors.Is(err, ErrClaimed) {
+		t.Fatal("failed follow-up edit released an ownership earned by a successful write", err)
+	}
+}

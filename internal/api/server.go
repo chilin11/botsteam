@@ -85,6 +85,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/tasks", s.handleListTasks)
 	s.mux.HandleFunc("POST /api/tasks", s.handleSubmitTask)
 	s.mux.HandleFunc("GET /api/tasks/{id}", s.handleGetTask)
+	s.mux.HandleFunc("GET /api/tasks/{id}/changes", s.handleTurnChanges)
 	s.mux.HandleFunc("POST /api/tasks/{id}/cancel", s.handleCancelTask)
 	s.mux.HandleFunc("POST /api/tasks/{id}/retry", s.handleRetryTask)
 	s.mux.HandleFunc("POST /api/tasks/{id}/delegate", s.handleDelegateSubtask)
@@ -276,6 +277,25 @@ func (s *Server) handleGetTask(w http.ResponseWriter, r *http.Request) {
 	}
 	s.taskView(task)
 	writeJSON(w, http.StatusOK, task)
+}
+
+// handleTurnChanges summarizes durable child deliveries for one Leader turn.
+func (s *Server) handleTurnChanges(w http.ResponseWriter, r *http.Request) {
+	task, err := s.store.GetTask(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if task == nil {
+		writeError(w, http.StatusNotFound, "task not found")
+		return
+	}
+	changes, err := s.store.TurnChanges(r.Context(), task.ID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"task_id": task.ID, "project_id": task.ProjectID, "members": changes})
 }
 
 func (s *Server) handleCancelTask(w http.ResponseWriter, r *http.Request) {

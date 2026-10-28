@@ -51,6 +51,7 @@ jobs:
           node --check web/mcp.js
           node --check web/layout.js
           node --check web/delivery.js
+          node --check web/turn-changes.js
           node --test scripts/*.test.cjs
 
       - name: Run Go Unit & Concurrency Race Tests

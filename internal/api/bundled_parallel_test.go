@@ -36,7 +36,7 @@ func TestBundledPiParallelMembersWithFileOwnership(t *testing.T) {
 	os.MkdirAll(agent, 0700)
 
 	var frontendCalls, backendCalls, requests atomic.Int32
-	var sawConflict, leaderDone atomic.Bool
+	var sawConflict, leaderDone, contestedWritten atomic.Bool
 	bothStarted := make(chan struct{})
 	var startOnce sync.Once
 	var started sync.WaitGroup
@@ -109,8 +109,11 @@ func TestBundledPiParallelMembersWithFileOwnership(t *testing.T) {
 					final("members did not run in parallel")
 					return
 				}
-				call("fe-write", "write", map[string]any{"path": "shared.txt", "content": "frontend"})
+				// A failed edit must not keep the file it touched owned for the whole run.
+				call("fe-bad-edit", "edit", map[string]any{"path": "contested.txt", "edits": []any{map[string]any{"oldText": "text-that-is-not-there", "newText": "frontend"}}})
 			case 2:
+				call("fe-write", "write", map[string]any{"path": "shared.txt", "content": "frontend"})
+			case 3:
 				wroteOnce.Do(func() { close(frontendWrote) })
 				wait(backendTried) // stay live while the teammate attempts the same file
 				final("Wrote shared.txt")
@@ -127,7 +130,10 @@ func TestBundledPiParallelMembersWithFileOwnership(t *testing.T) {
 				}
 				call("be-own", "write", map[string]any{"path": "api.txt", "content": "backend"})
 			case 2:
-				wait(frontendWrote)
+				wait(frontendWrote) // the frontend is still live and had a failed edit of contested.txt
+				call("be-contested", "write", map[string]any{"path": "contested.txt", "content": "backend"})
+			case 3:
+				contestedWritten.Store(!strings.Contains(tool.String(), "owned by member"))
 				call("be-shared", "write", map[string]any{"path": "shared.txt", "content": "backend overwrite"})
 			default:
 				if strings.Contains(tool.String(), "owned by member") {
@@ -183,6 +189,7 @@ func TestBundledPiParallelMembersWithFileOwnership(t *testing.T) {
 	bridge := httptest.NewServer(srv)
 	defer bridge.Close()
 	bridgeURL = bridge.URL
+	os.WriteFile(filepath.Join(root, "contested.txt"), []byte("base"), 0600)
 	task, err := eng.SubmitTask(ctx, engine.SubmitTaskRequest{ProjectID: p.ID, Mode: core.ModeLeader, Title: "Build both sides at once"})
 	if err != nil {
 		t.Fatal(err)
@@ -208,5 +215,9 @@ func TestBundledPiParallelMembersWithFileOwnership(t *testing.T) {
 	if string(shared) != "frontend" || string(own) != "backend" || !sawConflict.Load() {
 		t.Fatalf("file ownership not enforced: shared=%q api=%q conflictSeen=%t", shared, own, sawConflict.Load())
 	}
-	t.Logf("bundled Pi: %d members ran concurrently; teammate write to an owned file was rejected; %d localhost requests, zero paid inference", len(children), requests.Load())
+	contested, _ := os.ReadFile(filepath.Join(root, "contested.txt"))
+	if string(contested) != "backend" || !contestedWritten.Load() {
+		t.Fatalf("a failed edit kept the file locked for the teammate: contested=%q", contested)
+	}
+	t.Logf("bundled Pi: %d members ran concurrently; teammate write to an owned file was rejected; a failed edit released its claim; %d localhost requests, zero paid inference", len(children), requests.Load())
 }

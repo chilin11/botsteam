@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 	"unicode/utf8"
 )
@@ -287,4 +288,47 @@ func (s *Store) LatestEventIDForProject(ctx context.Context, projectID string) (
 	var id int64
 	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(e.id),0) FROM events e JOIN tasks t ON t.id=e.task_id WHERE t.project_id=?`, projectID).Scan(&id)
 	return id, err
+}
+
+// TurnChange is one direct child's persisted delivery file list for a turn summary.
+type TurnChange struct {
+	TaskID       string   `json:"task_id"`
+	EmployeeID   string   `json:"employee_id"`
+	Title        string   `json:"title"`
+	Status       string   `json:"status"`
+	Kind         string   `json:"kind,omitempty"`
+	Revision     int      `json:"revision"`
+	ChangedFiles []string `json:"changed_files"`
+	Observed     bool     `json:"observed"`
+	Shell        bool     `json:"shell"`
+}
+
+// TurnChanges returns at most 32 direct children with their persisted handoff files.
+// It reads durable deliveries only; current Git state is never presented as history.
+func (s *Store) TurnChanges(ctx context.Context, parentID string) ([]TurnChange, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rows, err := s.db.QueryContext(ctx, `SELECT t.id,t.assigned_employee_id,t.title,t.status,t.kind,COALESCE(h.revision,0),COALESCE(h.changed_files_json,'[]'),COALESCE(h.test_evidence,'') FROM tasks t LEFT JOIN handoffs h ON h.task_id=t.id WHERE t.parent_id=? ORDER BY t.created_at,t.id LIMIT 32`, parentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []TurnChange{}
+	for rows.Next() {
+		var c TurnChange
+		var files, evidence string
+		if err = rows.Scan(&c.TaskID, &c.EmployeeID, &c.Title, &c.Status, &c.Kind, &c.Revision, &files, &evidence); err != nil {
+			return nil, err
+		}
+		if err = json.Unmarshal([]byte(files), &c.ChangedFiles); err != nil {
+			return nil, err
+		}
+		if c.ChangedFiles == nil {
+			c.ChangedFiles = []string{}
+		}
+		c.Observed = strings.HasPrefix(evidence, "Engine observed")
+		c.Shell = strings.Contains(evidence, "any file effects from shell are not tracked")
+		out = append(out, c)
+	}
+	return out, rows.Err()
 }

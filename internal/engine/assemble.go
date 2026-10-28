@@ -12,7 +12,6 @@ import (
 	"unicode/utf8"
 
 	"botsteam/internal/core"
-	"botsteam/internal/store"
 )
 
 // Only fixed policy and the selected role belong in system. Project/task/handoff
@@ -88,26 +87,13 @@ func (e *Engine) assemble(ctx context.Context, task *core.Task, project *core.Pr
 		}
 		dependencies = append(dependencies, compactDependency(dep))
 	}
+	dependencies = boundDependencies(dependencies, dependencyBudget)
 	children := []childState{}
 	deliveries, omittedDeliveries := []childDelivery{}, []string{}
 	if emp.Role == "leader" {
-		rows, err := e.store.ListSubtasks(ctx, task.ID)
+		rows, err := e.childrenWithDeliveries(ctx, task.ID)
 		if err != nil {
 			return promptPayload{}, nil, nil, err
-		}
-		// List rows intentionally omit handoffs. Fetch terminal deliveries only;
-		// this project has a fixed 32-child budget, then readyDeliveries bounds JSON.
-		for i := range rows {
-			if !store.Terminal(rows[i].Status) {
-				continue
-			}
-			complete, readErr := e.store.GetTask(ctx, rows[i].ID)
-			if readErr != nil {
-				return promptPayload{}, nil, nil, readErr
-			}
-			if complete != nil {
-				rows[i] = *complete
-			}
 		}
 		deliveries, omittedDeliveries = readyDeliveries(rows)
 		for _, child := range rows {

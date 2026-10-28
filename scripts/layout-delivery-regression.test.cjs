@@ -19,7 +19,7 @@ class Element {
   releasePointerCapture() {this.pointer=null;}
 }
 function fixture(saved) {
-  const elements=new Map(), storage=new Map(), requests=[], opens=[];let project={id:'A',root_path:'/work/A'},language='en',api=async()=>({ok:true,json:async()=>({id:'task',project_id:'A',handoff:{revision:2,changed_files:['src/a.js','../secret','/other/x','src/a.js'],test_evidence:'Engine observed writes. Shell commands ran;',api_spec:'<script>literal</script>'}})});
+  const elements=new Map(), storage=new Map(), requests=[], opens=[];let project={id:'A',root_path:'/work/A'},language='en',api=async()=>({ok:true,json:async()=>({id:'task',project_id:'A',handoff:{revision:2,changed_files:['src/a.js','../secret','/other/x','src/a.js'],test_evidence:'Engine observed writes. Shell commands ran; any file effects from shell are not tracked.',api_spec:'<script>literal</script>'}})});
   if(saved)storage.set('botsteam_workbench_layout',JSON.stringify(saved));
   const el=id=>{if(!elements.has(id))elements.set(id,new Element());return elements.get(id);};
   el('viewport').width=1800;el('app-sidebar').width=200;
@@ -49,7 +49,7 @@ test('drag cancel and Escape restore preference; release, keyboard and reset per
 });
 test('delivery is lazy, shares requests across language renders and opens safe files',async()=>{
   const f=fixture(),container=new Element();await f.delivery.show(container,{...terminal,status:'running'});await f.delivery.show(container,terminal,false);assert.equal(f.requests.length,0);
-  await f.delivery.show(container,terminal);await f.delivery.show(container,terminal);assert.equal(f.requests.length,1);assert.match(container.textContent,/member-reported|write tools/);assert.match(container.textContent,/Shell commands ran/);assert.match(container.textContent,/<script>literal/);
+  await f.delivery.show(container,terminal);await f.delivery.show(container,terminal);assert.equal(f.requests.length,1);assert.match(container.textContent,/member-reported|write tools/);assert.match(container.textContent,/Shell commands ran or were attempted/);assert.match(container.textContent,/<script>literal/);
   const buttons=descendants(container).filter(el=>el.tagName==='button');assert.equal(buttons.length,1);buttons[0].listeners.click();assert.deepEqual(f.opens,['src/a.js']);
   f.setLanguage('zh');await f.delivery.show(container,terminal);assert.equal(f.requests.length,1);assert.match(container.textContent,/交付/);
 });

@@ -55,7 +55,8 @@ export default async function (pi: any) {
   pi.on("tool_result", async (event: any) => {
     if (event.toolName in tools || event.toolName === "plugin_list") return;
     // Failed release must fail closed: Go retains the lease until run teardown.
-    await call("release", { call_id: event.toolCallId });
+    // A failed write/edit drops the file claim it created; successful ones keep it.
+    await call("release", { call_id: event.toolCallId, failed: event.isError === true });
   });
   for (const [name, definition] of Object.entries(tools)) {
     pi.registerTool({ name, label: name, description: definition.description, parameters: definition.parameters,

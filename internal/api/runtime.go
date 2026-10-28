@@ -121,12 +121,17 @@ func (s *Server) serveRuntime(w http.ResponseWriter, r *http.Request, run permis
 	case "/api/runtime/release":
 		var req struct {
 			CallID string `json:"call_id"`
+			Failed bool   `json:"failed"`
 		}
 		if decode(r, &req) != nil {
 			writeError(w, 400, "invalid release")
 			return
 		}
-		s.services.Permissions.Release(run, req.CallID)
+		if req.Failed {
+			s.services.Permissions.ReleaseFailed(run, req.CallID)
+		} else {
+			s.services.Permissions.Release(run, req.CallID)
+		}
 		writeJSON(w, 200, map[string]bool{"ok": true})
 	case "/api/runtime/authorize":
 		var req struct {

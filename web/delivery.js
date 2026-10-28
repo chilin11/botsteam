@@ -53,7 +53,7 @@
         }
         container.appendChild(list);
       } else container.appendChild(node("p", "delivery-note", this.text("未记录 write/edit 文件。", "No write/edit files were recorded.")));
-      if (String(handoff.test_evidence || "").includes("Shell commands ran")) container.appendChild(node("p", "delivery-note", this.text("运行过终端命令，其文件影响未逐项追踪。", "Shell commands ran; their file effects were not tracked per path.")));
+      if (String(handoff.test_evidence || "").includes("any file effects from shell are not tracked")) container.appendChild(node("p", "delivery-note", this.text("运行或尝试过终端命令，其文件影响未逐项追踪。", "Shell commands ran or were attempted; their file effects were not tracked per path.")));
       for (const [field, zh, en] of [["api_spec", "接口约定", "API contract"], ["unresolved_issues", "未解决事项", "Unresolved issues"]]) {
         if (!handoff[field]) continue;
         container.append(node("h4", "delivery-title", this.text(zh, en)), node("p", "delivery-content", String(handoff[field])));

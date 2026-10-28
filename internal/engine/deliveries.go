@@ -3,6 +3,7 @@ package engine
 import (
 	"botsteam/internal/core"
 	"botsteam/internal/store"
+	"context"
 	"encoding/json"
 )
 
@@ -18,6 +19,31 @@ type childDelivery struct {
 	Source          string          `json:"source"`
 }
 
+// childrenWithDeliveries lists a parent's children and loads handoffs for terminal
+// ones (list rows intentionally omit them; the 32-child budget bounds the reads).
+func (e *Engine) childrenWithDeliveries(ctx context.Context, parentID string) ([]core.Task, error) {
+	rows, err := e.store.ListSubtasks(ctx, parentID)
+	if err != nil {
+		return nil, err
+	}
+	for i := range rows {
+		if !store.Terminal(rows[i].Status) {
+			continue
+		}
+		complete, err := e.store.GetTask(ctx, rows[i].ID)
+		if err != nil {
+			return nil, err
+		}
+		if complete != nil {
+			rows[i] = *complete
+		}
+	}
+	return rows, nil
+}
+
+// maxResumeDeliveries matches the largest plan: 8 implementation tasks plus one review gate.
+const maxResumeDeliveries = 9
+
 // Deliver final persisted outcomes, not transcripts. Larger/older deliveries remain on demand.
 func readyDeliveries(rows []core.Task) ([]childDelivery, []string) {
 	out, omitted := []childDelivery{}, []string{}
@@ -27,7 +53,7 @@ func readyDeliveries(rows []core.Task) ([]childDelivery, []string) {
 		if !store.Terminal(child.Status) {
 			continue
 		}
-		if len(out) == 8 {
+		if len(out) == maxResumeDeliveries {
 			omitted = append(omitted, child.ID)
 			continue
 		}

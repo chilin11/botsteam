@@ -4,6 +4,7 @@ import (
 	"botsteam/internal/core"
 	"botsteam/internal/piruntime"
 	"botsteam/internal/store"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -388,10 +389,11 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 }
 
 // The pump owns WIP text. Its closure joins the goroutine before reading it; deltas
-// never feed finalText. UI channels are lossy notifications; SQLite events are replayable.
+// never feed finalText. The run subscription is reliable so persisted tool events and
+// observed changed_files are complete; SQLite events are the replayable history.
 func (e *Engine) streamEvents(client *piruntime.Client, taskID, runID string, emp *core.Employee, observed *observedChanges) (func() (string, error), func()) {
 	ch := make(chan piruntime.EventRecord, 256)
-	client.SubscribeEvents(ch)
+	client.SubscribeEventsReliable(ch)
 	done := make(chan struct{})
 	statsCtx, stopStats := context.WithCancel(context.Background())
 	statsRequests := make(chan struct{}, 1)
@@ -450,6 +452,10 @@ func (e *Engine) streamEvents(client *piruntime.Client, taskID, runID string, em
 					return
 				}
 				if rec.Type == "message_update" {
+					// Partial-message updates repeat the whole message; decode only text deltas.
+					if !bytes.Contains(rec.Raw, []byte(`"text_delta"`)) {
+						continue
+					}
 					var update struct {
 						AssistantMessageEvent struct {
 							Type  string `json:"type"`
