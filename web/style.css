@@ -630,7 +630,7 @@ input[type="range"] { width: 100%; margin: 8px 0; accent-color: var(--text-muted
 .chat-workspace { position: relative; }
 .team-control-bar { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 6px 20px; border-bottom: 1px solid var(--border-subtle); color: var(--text-muted); font-size: 11px; flex: 0 0 auto; }
 .team-control-bar[hidden] { display: none; }
-.team-control-bar button { padding: 4px 9px; min-height: 28px; font-size: 11px; }
+.team-control-bar .stop-icon-button { width: 28px; height: 28px; min-height: 28px; padding: 0; border: 1px solid var(--border-medium); border-radius: 7px; }
 .chat-scroll-container .chat-card { width: 96%; max-width: 760px; align-self: flex-start; margin: 5px 0 9px; padding: 7px 2px; border: 0; border-radius: 0; background: transparent; box-shadow: none; animation: none; }
 .chat-scroll-container .chat-card[data-side="right"] { align-self: flex-end; border-radius: 0; background: transparent; }
 .chat-card .chat-author { flex-direction: row; gap: 7px; min-width: 0; }
@@ -655,7 +655,8 @@ input[type="range"] { width: 100%; margin: 8px 0; accent-color: var(--text-muted
 .task-message-button { min-height: 26px; padding: 3px 5px; border-radius: 5px; border: 0; font-size: 11px; line-height: 1.5; color: var(--text-muted); }
 .task-message-button:hover { color: var(--text-main); background: var(--bg-hover); }
 .task-message-button[hidden] { display: none; }
-.interrupt-task-button { color: var(--accent-rose); }
+.interrupt-task-button { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; border: 1px solid var(--border-medium); border-radius: 7px; color: var(--text-muted); }
+.interrupt-task-button:hover, .stop-icon-button:hover { color: var(--accent-rose); border-color: var(--accent-rose); }
 .task-phase { font-size: 11px; line-height: 1.5; color: var(--text-muted); }
 .task-phase:empty, .task-last-activity:empty { display: none; }
 .new-messages-anchor { position: relative; height: 0; flex: 0 0 0; }
@@ -837,15 +838,18 @@ input[type="range"] { width: 100%; margin: 8px 0; accent-color: var(--text-muted
 .details-toggle::before { content: "›"; font-size: 15px; line-height: 1; width: 7px; transition: transform 100ms; }
 .details-toggle[aria-expanded="true"]::before { transform: rotate(90deg); }
 .task-message-button:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
-.task-details-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 9px; }
+.task-details-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 9px; min-width: 0; overflow-wrap: anywhere; }
+.task-details-meta > * { min-width: 0; max-width: 100%; }
 .task-details-meta .chat-task-title, .task-last-activity { flex: 0 0 100%; }
 .task-details-meta .chat-author-role { display: inline; font-size: 10px; }
 .task-last-activity { margin: 0; color: var(--text-muted); font-size: 10px; line-height: 1.5; }
 .chat-card .bot-details .chat-card-context-box { padding: 6px 0 0; }
 .response-last-time { color: var(--text-dim); font-size: 10px; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.member-full-reply { margin: 8px 0; max-height: 260px; overflow: auto; }
+.member-full-reply { margin: 8px 0; min-width: 0; max-width: 100%; max-height: 260px; overflow: auto; }
 .member-full-reply h4 { margin: 0 0 4px; font-size: 11px; font-weight: 500; color: var(--text-muted); }
 @media(prefers-reduced-motion:reduce){.details-toggle::before{transition:none}}
+.chat-card .bot-details { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.chat-response-state .response-label { min-width: 0; overflow-wrap: anywhere; }
 
 /* Chat body = conversation column + Codex-style member rail. The workbench drawer
    stays a separate column, so browser/file previews keep their own width. */
@@ -854,7 +858,7 @@ input[type="range"] { width: 100%; margin: 8px 0; accent-color: var(--text-muted
 .team-rail { flex: 0 0 236px; width: 236px; display: flex; flex-direction: column; min-height: 0; border-left: 1px solid var(--border-subtle); background: var(--bg-surface); font-size: 12px; }
 .team-rail[hidden] { display: none; }
 .rail-head { display: flex; align-items: center; gap: 6px; padding: 10px 10px 8px 14px; }
-.rail-title { margin: 0; font-size: 12px; font-weight: 600; color: var(--text-main); }
+.rail-title { margin: 0; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 600; color: var(--text-main); }
 .rail-count { flex: 1; color: var(--accent-cyan); font-size: 11px; font-variant-numeric: tabular-nums; }
 .rail-toggle { width: 24px; height: 24px; min-height: 24px; padding: 0; font-size: 15px; line-height: 1; color: var(--text-muted); }
 .rail-body { flex: 1; min-height: 0; overflow-y: auto; padding: 0 8px 12px; scrollbar-width: thin; }
@@ -887,7 +891,7 @@ input[type="range"] { width: 100%; margin: 8px 0; accent-color: var(--text-muted
 .rail-member[data-state="running"] .rail-member-status { color: var(--accent-cyan); }
 .rail-member[data-state="approval"] .rail-member-status, .rail-member[data-state="changes"] .rail-member-status { color: var(--accent-amber); }
 .rail-member[data-state="failed"] .rail-member-status, .rail-member[data-state="blocked"] .rail-member-status { color: var(--accent-rose); }
-.rail-stop { position: absolute; right: 4px; top: 6px; padding: 2px 7px; min-height: 22px; border: 1px solid var(--border-medium); border-radius: 6px; background: var(--bg-card); color: var(--text-muted); font-size: 11px; opacity: 0; pointer-events: none; }
+.rail-stop { position: absolute; display: inline-flex; align-items: center; justify-content: center; right: 4px; top: 6px; width: 26px; height: 26px; padding: 0; border: 1px solid var(--border-medium); border-radius: 6px; background: var(--bg-card); color: var(--text-muted); opacity: 0; pointer-events: none; }
 .rail-stop[hidden] { display: none; }
 .rail-member:hover .rail-stop, .rail-member:focus-within .rail-stop { opacity: 1; pointer-events: auto; }
 .rail-stop:hover { color: var(--accent-rose); border-color: var(--accent-rose); }

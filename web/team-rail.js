@@ -115,8 +115,10 @@
             li.appendChild(main);
             let stop = null;
             if (!this.collapsed) {
-              stop = el("button", "rail-stop", pick(english, "停止", "Stop")); stop.type = "button";
-              stop.setAttribute("aria-label", pick(english, `停止 ${r.name} 的任务`, `Stop ${r.name}'s task`));
+              stop = el("button", "rail-stop"); stop.type = "button";
+              window.BotsTeamAppearance?.mountIcon(stop, "square", 16);
+              stop.title = pick(english, `停止 ${r.name} 的任务`, `Stop ${r.name}'s task`);
+              stop.setAttribute("aria-label", stop.title);
               stop.addEventListener("click", event => { event.stopPropagation(); stop.disabled = true; Promise.resolve(this.o.interrupt(r.taskID)).finally(() => { stop.disabled = false; }); });
               li.appendChild(stop);
             }

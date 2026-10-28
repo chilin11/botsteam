@@ -171,6 +171,9 @@
     openProjectButton.title = t("openLocalFolder");
     openProjectButton.setAttribute("aria-label", t("openLocalFolder"));
     updateWorkspaceUI();
+    const teamStop = document.getElementById("btn-stop-team");
+    teamStop.title = t("stopTeam");
+    teamStop.setAttribute("aria-label", t("stopTeam"));
     if (typeof window !== "undefined") {
       const languageBridge = window.webkit?.messageHandlers?.setAppLanguage;
       if (languageBridge) Promise.resolve(languageBridge.postMessage({ language: currentLang })).catch(() => {});
@@ -1355,7 +1358,10 @@
     const live = ["running","pending"].includes(ref.status), stopped = ref.control?.user_interrupted && !live;
     ref.interruptBtn.hidden = !ref.latest || !live;
     ref.interruptBtn.disabled = interruptingTasks.has(ref.taskId) || !!ref.control?.user_interrupted;
-    ref.interruptBtn.textContent = ref.interruptBtn.disabled ? t("interrupting") : t("interruptTask");
+    const stopLabel = ref.interruptBtn.disabled ? t("interrupting") : t("interruptTask");
+    ref.interruptBtn.title = stopLabel;
+    ref.interruptBtn.setAttribute("aria-label", stopLabel);
+    ref.interruptBtn.setAttribute("aria-busy", String(interruptingTasks.has(ref.taskId)));
     ref.continueBtn.hidden = ref.adjustBtn.hidden = !ref.latest || !stopped || !!ref.control?.replacement_task_id;
     ref.continueBtn.textContent=t("continueNew"); ref.adjustBtn.textContent=t("adjustRetry");
     ref.recoveryActions.hidden = ref.continueBtn.hidden && ref.adjustBtn.hidden;
@@ -1651,7 +1657,7 @@
     const actions=document.createElement("div");actions.className="task-message-actions";
     const interruptBtn=document.createElement("button"),continueBtn=document.createElement("button"),adjustBtn=document.createElement("button");
     for(const button of [interruptBtn,continueBtn,adjustBtn]){button.type="button";button.className="task-message-button";}
-    interruptBtn.classList.add("interrupt-task-button");continueBtn.classList.add("continue-task-button");adjustBtn.classList.add("adjust-task-button");
+    interruptBtn.classList.add("interrupt-task-button");mountIcon(interruptBtn,"square",16);continueBtn.classList.add("continue-task-button");adjustBtn.classList.add("adjust-task-button");
     actions.append(summaryHeader,interruptBtn);recoveryActions.append(continueBtn,adjustBtn);
     details.append(detailsMeta,contextBox,recoveryActions,detailsBody);
     summaryHeader.addEventListener("click",()=>{

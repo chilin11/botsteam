@@ -113,7 +113,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelega
         ]
 
         window = NSWindow(contentRect: rect, styleMask: styleMask, backing: .buffered, defer: false)
-        window.center()
         window.title = "BotsTeam"
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
@@ -121,6 +120,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelega
         window.isMovableByWindowBackground = true
         window.minSize = NSSize(width: 860, height: 580)
         window.delegate = self
+        // Native frame autosave restores the user's last size and position.
+        // Isolated launches must not overwrite the daily app's saved window.
+        let isolatedHome = ProcessInfo.processInfo.environment["BOTSTEAM_DATA_HOME"]
+        let frameName = NSWindow.FrameAutosaveName("BotsTeamMainWindow" + (isolatedHome.map { ".test." + $0 } ?? ""))
+        if !window.setFrameUsingName(frameName, force: true) { window.center() }
+        window.setFrameAutosaveName(frameName)
 
         let config = WKWebViewConfiguration()
         if ProcessInfo.processInfo.environment["BOTSTEAM_DATA_HOME"] != nil {
@@ -130,7 +135,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelega
         config.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "chooseProjectDirectory")
         config.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "setAppLanguage")
 
-        webView = WKWebView(frame: rect, configuration: config)
+        webView = WKWebView(frame: window.contentView!.bounds, configuration: config)
         webView.uiDelegate = self
         webView.autoresizingMask = [.width, .height]
         webView.setValue(false, forKey: "drawsBackground")

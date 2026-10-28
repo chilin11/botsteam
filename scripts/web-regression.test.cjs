@@ -432,7 +432,7 @@ test('direct stop ignores team and other Bots tasks in the same workspace', asyn
 test('one disclosure and adjacent Stop preserve the observed task/run; recovery stays inside details', async () => {
   const f=fixture(),child={...task('running'),parent_id:'parent',channel:'project',run_id:'observed-run'};f.renderTimeline([child]);const ref=f.refs().task;
   assert.equal(ref.details.hidden,true);assert.equal(ref.detailsHeader.getAttribute('aria-expanded'),'false');assert.equal(ref.detailsHeader.getAttribute('aria-controls'),ref.details.id);
-  assert.deepEqual(ref.actions.children,[ref.detailsHeader,ref.interruptBtn]);assert.equal(ref.interruptBtn.textContent,'Stop');assert.equal(ref.interruptBtn.hidden,false);
+  assert.deepEqual(ref.actions.children,[ref.detailsHeader,ref.interruptBtn]);assert.equal(ref.interruptBtn.getAttribute('aria-label'),'Stop');assert.equal(ref.interruptBtn.textContent,'■');assert.equal(ref.interruptBtn.hidden,false);
   assert.equal(ref.ctxBox.parentElement,ref.details);assert.equal(ref.continueBtn.parentElement,ref.recoveryActions);assert.equal(ref.recoveryActions.parentElement,ref.details);assert.equal(ref.toolsBtn,undefined);
   ref.detailsHeader.listeners.click();assert.equal(ref.details.hidden,false);assert.equal(ref.detailsHeader.getAttribute('aria-expanded'),'true');assert.equal(ref.detailsHeader.textContent,'Collapse details');
   f.renderTimeline([child]);assert.equal(f.refs().task,ref);assert.equal(ref.details.hidden,false);
@@ -457,7 +457,7 @@ test('member rail shows the turn beside chat; Stop interrupts only that member; 
   const rail = f.document.getElementById('team-rail');
   assert.equal(rail.hidden, false); assert.match(rail.textContent, /Frontend Fixture/); assert.match(rail.textContent, /Backend Fixture/); assert.match(rail.textContent, /2 running/);
   const stops = descendants(rail).filter(node => node.className === 'rail-stop');
-  assert.equal(stops.length, 2); assert.equal(stops[0].hidden, false);
+  assert.equal(stops.length, 2); assert.equal(stops[0].hidden, false); assert.equal(stops[0].textContent, ''); assert.match(stops[0].getAttribute('aria-label'), /Stop Frontend Fixture/);
   await stops[0].listeners.click({ stopPropagation() {} });
   await new Promise(resolve => setTimeout(resolve, 0));
   assert.equal(f.cancelWrites.length, 1); assert.equal(f.cancelWrites[0].url, '/api/tasks/fe/cancel'); assert.equal(f.cancelWrites[0].body.expected_run_id, 'run-fe');
