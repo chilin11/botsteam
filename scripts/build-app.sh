@@ -45,22 +45,30 @@ cp build/PkgInfo "$APP_NAME/Contents/PkgInfo"
 
 # 复制应用图标
 cp build/AppIcon.icns "$APP_NAME/Contents/Resources/AppIcon.icns"
+cp internal/modelcatalog/LICENSE "$APP_NAME/Contents/Resources/models.dev-LICENSE.txt"
+cp internal/modelcatalog/README.md "$APP_NAME/Contents/Resources/models.dev-NOTICE.md"
 
 # 复制嵌入的独立 Pi 侧车 (供 App 独立调用，无需用户安装 Node/Pi)
-if [ -f "resources/pi-engine/pi" ]; then
-    cp resources/pi-engine/pi "$APP_NAME/Contents/Resources/pi-engine/pi"
-    chmod +x "$APP_NAME/Contents/Resources/pi-engine/pi"
-    echo "已打包独立 Pi 侧车: $APP_NAME/Contents/Resources/pi-engine/pi"
-elif command -v pi >/dev/null 2>&1; then
-    PI_PATH=$(command -v pi)
-    cp "$PI_PATH" "$APP_NAME/Contents/Resources/pi-engine/pi"
-    chmod +x "$APP_NAME/Contents/Resources/pi-engine/pi"
-    echo "已从系统环境打包 Pi 侧车: $PI_PATH"
+PI_SOURCE="resources/pi-engine/pi"
+PI_BUNDLED="$APP_NAME/Contents/Resources/pi-engine/pi"
+if [ ! -f "$PI_SOURCE" ] || ! file "$PI_SOURCE" | grep -q 'Mach-O'; then
+    echo "缺少 macOS 独立 Pi 可执行文件: $PI_SOURCE；拒绝打包 PATH/npm 启动脚本。" >&2
+    exit 1
 fi
-echo "=== 5. macOS 代码签名 (Ad-hoc 签名以建立 App TCC 权限信任身份) ==="
+cp "$PI_SOURCE" "$PI_BUNDLED"
+chmod +x "$PI_BUNDLED"
+# Resources 中的无扩展名引擎不一定被 --deep 识别；先显式签名。
+# 只签名打包副本，不修改跟踪的独立发行件及其嵌入资源。
+codesign --force --sign - --identifier com.chi.botsteam.pi "$PI_BUNDLED"
+codesign --verify --strict "$PI_BUNDLED"
+"$PI_BUNDLED" --version
+echo "已打包并校验独立 Pi 侧车: $PI_BUNDLED"
+echo "=== 5. macOS 代码签名 (本地 Ad-hoc，不等于公证或 TCC 授权) ==="
 codesign --force --deep --sign - --identifier com.chi.botsteam "$APP_NAME"
 
 echo "=== 6. 校验 App 签名与权限束标识符 ==="
+codesign --verify --deep --strict "$APP_NAME"
+codesign --verify --strict "$PI_BUNDLED"
 codesign -dv --verbose=4 "$APP_NAME" 2>&1 | grep -E "Identifier|Signature|Format|CodeDirectory"
 
 echo "=========================================================="

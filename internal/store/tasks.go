@@ -7,19 +7,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 	"unicode/utf8"
 )
 
 type scanner interface{ Scan(...any) error }
 
-const taskColumns = `id,project_id,parent_id,title,description,assigned_employee_id,mode,status,result_summary,result_commit_sha,created_at,updated_at,input_handoff_json,input_version,dependency_ids_json`
+const taskColumns = `id,project_id,parent_id,title,description,assigned_employee_id,mode,status,result_summary,result_commit_sha,created_at,updated_at,input_handoff_json,input_version,dependency_ids_json,channel`
 
 func scanTask(row scanner) (*core.Task, error) {
 	var t core.Task
 	var input, deps string
-	err := row.Scan(&t.ID, &t.ProjectID, &t.ParentID, &t.Title, &t.Description, &t.AssignedEmployeeID, &t.Mode, &t.Status, &t.ResultSummary, &t.ResultCommitSHA, &t.CreatedAt, &t.UpdatedAt, &input, &t.InputVersion, &deps)
+	err := row.Scan(&t.ID, &t.ProjectID, &t.ParentID, &t.Title, &t.Description, &t.AssignedEmployeeID, &t.Mode, &t.Status, &t.ResultSummary, &t.ResultCommitSHA, &t.CreatedAt, &t.UpdatedAt, &input, &t.InputVersion, &deps, &t.Channel)
 	if err != nil {
 		return nil, err
 	}
@@ -31,82 +30,6 @@ func scanTask(row scanner) (*core.Task, error) {
 	}
 	return &t, nil
 }
-func (s *Store) CreateTask(ctx context.Context, t *core.Task) error {
-	if t == nil || t.ID == "" || t.ProjectID == "" || t.AssignedEmployeeID == "" || strings.TrimSpace(t.Title) == "" {
-		return errors.New("task id, project, employee and title required")
-	}
-	if t.Mode != core.ModeDirect && t.Mode != core.ModeLeader {
-		return errors.New("invalid execution mode")
-	}
-	if t.Status == "" {
-		t.Status = core.TaskPending
-	}
-	if t.Status != core.TaskPending {
-		return errors.New("new task must be pending")
-	}
-	if len(t.Title) > 4096 || len(t.Description) > 256*1024 || len(t.DependencyTaskIDs) > 64 {
-		return errors.New("task input exceeds limit")
-	}
-	if t.InputHandoff != nil {
-		if err := validateHandoff(t.InputHandoff); err != nil {
-			return err
-		}
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	var n int
-	if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM employees WHERE id=?`, t.AssignedEmployeeID).Scan(&n); err != nil {
-		return err
-	}
-	if n != 1 {
-		return errors.New("assigned employee not found")
-	}
-	if t.ParentID != "" {
-		var project string
-		var status core.TaskStatus
-		if err = tx.QueryRowContext(ctx, `SELECT project_id,status FROM tasks WHERE id=?`, t.ParentID).Scan(&project, &status); err != nil {
-			return fmt.Errorf("parent: %w", err)
-		}
-		if project != t.ProjectID || (status != core.TaskRunning && status != core.TaskPending) {
-			return errors.New("parent must be running or pending in same project")
-		}
-	}
-	seen := map[string]bool{}
-	for _, id := range t.DependencyTaskIDs {
-		if seen[id] || id == t.ID {
-			return errors.New("invalid duplicate/self dependency")
-		}
-		seen[id] = true
-		var project, parent string
-		if err = tx.QueryRowContext(ctx, `SELECT project_id,parent_id FROM tasks WHERE id=?`, id).Scan(&project, &parent); err != nil {
-			return fmt.Errorf("dependency: %w", err)
-		}
-		if project != t.ProjectID || parent != t.ParentID || t.ParentID == "" {
-			return errors.New("dependencies must be existing siblings in same project")
-		}
-	}
-	now := time.Now().UTC()
-	if t.CreatedAt.IsZero() {
-		t.CreatedAt = now
-	}
-	t.UpdatedAt = now
-	t.InputVersion = 1
-	input, err := json.Marshal(t.InputHandoff)
-	if err != nil {
-		return err
-	}
-	deps, _ := json.Marshal(t.DependencyTaskIDs)
-	_, err = tx.ExecContext(ctx, `INSERT INTO tasks (`+taskColumns+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, t.ID, t.ProjectID, t.ParentID, t.Title, t.Description, t.AssignedEmployeeID, t.Mode, t.Status, t.ResultSummary, t.ResultCommitSHA, t.CreatedAt, t.UpdatedAt, string(input), t.InputVersion, string(deps))
-	if err != nil {
-		return err
-	}
-	return tx.Commit()
-}
 func (s *Store) GetTask(ctx context.Context, id string) (*core.Task, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -115,6 +38,9 @@ func (s *Store) GetTask(ctx context.Context, id string) (*core.Task, error) {
 		return nil, nil
 	}
 	if err != nil {
+		return nil, err
+	}
+	if t.Control, err = controlAt(ctx, s.db, t.ID); err != nil {
 		return nil, err
 	}
 	var h core.HandoffContract
@@ -148,7 +74,16 @@ func (s *Store) listTasks(ctx context.Context, where string, args ...any) ([]cor
 		}
 		list = append(list, *t)
 	}
-	return list, rows.Err()
+	if err = rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	for i := range list {
+		if list[i].Control, err = controlAt(ctx, s.db, list[i].ID); err != nil {
+			return nil, err
+		}
+	}
+	return list, nil
 }
 func (s *Store) ListTasksByProject(ctx context.Context, id string) ([]core.Task, error) {
 	return s.listTasks(ctx, `project_id=?`, id)
@@ -236,6 +171,22 @@ func (s *Store) FinalizeTask(ctx context.Context, taskID, runID string, status c
 	}
 	defer tx.Rollback()
 	now := time.Now().UTC()
+	// A user interrupt committed before successful finalization wins the race.
+	if status == core.TaskCompleted {
+		control, err := controlAt(ctx, tx, taskID)
+		if err != nil {
+			return err
+		}
+		if control.UserInterrupted {
+			status = core.TaskCancelled
+			runStatus = core.RunAborted
+			errMsg = "user_interrupted"
+			summary = BoundText("[WIP; unverified streaming preview]\n"+summary, 8192)
+			if h != nil {
+				h.Summary = summary
+			}
+		}
+	}
 	res, err := tx.ExecContext(ctx, `UPDATE tasks SET status=?,result_summary=?,updated_at=? WHERE id=? AND status IN ('pending','running')`, status, summary, now, taskID)
 	if err != nil {
 		return err

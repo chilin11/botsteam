@@ -3,9 +3,9 @@ package store
 import (
 	"context"
 	"database/sql"
-	"net/url"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -22,12 +22,21 @@ type Store struct {
 
 // Open initializes SQLite, runs migrations, and seeds default records if empty.
 func Open(dsn string) (*Store, error) {
-	if dsn == "" { dsn = "botsteam.db" }
+	if dsn == "" {
+		dsn = "botsteam.db"
+	}
 	// Canonicalize SQLite options, including explicit and URI DSNs.
 	base, query, _ := strings.Cut(dsn, "?")
-	q, err := url.ParseQuery(query); if err != nil { return nil, fmt.Errorf("sqlite DSN: %w", err) }
-	q.Set("_journal_mode", "WAL"); q.Set("_busy_timeout", "5000"); q.Set("_foreign_keys", "on")
-	q.Del("_journal"); q.Del("_timeout"); q.Del("_fk")
+	q, err := url.ParseQuery(query)
+	if err != nil {
+		return nil, fmt.Errorf("sqlite DSN: %w", err)
+	}
+	q.Set("_journal_mode", "WAL")
+	q.Set("_busy_timeout", "5000")
+	q.Set("_foreign_keys", "on")
+	q.Del("_journal")
+	q.Del("_timeout")
+	q.Del("_fk")
 	dsn = base + "?" + q.Encode()
 	db, err := sql.Open("sqlite3", dsn)
 	if err != nil {
@@ -161,7 +170,9 @@ func (s *Store) migrate() error {
 	);
 	CREATE INDEX IF NOT EXISTS ix_events_task ON events(task_id, id);
 	`
-	if _, err := s.db.Exec(schema); err != nil { return err }
+	if _, err := s.db.Exec(schema); err != nil {
+		return err
+	}
 	return s.migrateV2()
 }
 
@@ -174,8 +185,8 @@ func (s *Store) seedDefaults() error {
 			Role:          "leader",
 			Avatar:        "👑",
 			TaskLevel:     "senior",
-			ProviderID:    "default",
-			ModelID:       "claude-sonnet-4",
+			ProviderID:    "",
+			ModelID:       "",
 			ThinkingLevel: "high",
 			Instructions:  "你是指挥开发团队的工程 Leader。理解需求、合理拆分前后端子任务，负责全局接口契约和最终交付验收。",
 			CreatedAt:     now,
@@ -187,8 +198,8 @@ func (s *Store) seedDefaults() error {
 			Role:          "architect",
 			Avatar:        "🏛️",
 			TaskLevel:     "principal",
-			ProviderID:    "default",
-			ModelID:       "claude-sonnet-4",
+			ProviderID:    "",
+			ModelID:       "",
 			ThinkingLevel: "high",
 			Instructions:  "你是资深系统架构师。负责系统级技术选型、架构设计、模块边界定义与核心数据流规划，指导前后端团队实现。",
 			CreatedAt:     now,
@@ -200,8 +211,8 @@ func (s *Store) seedDefaults() error {
 			Role:          "backend",
 			Avatar:        "🛠️",
 			TaskLevel:     "senior",
-			ProviderID:    "default",
-			ModelID:       "claude-sonnet-4",
+			ProviderID:    "",
+			ModelID:       "",
 			ThinkingLevel: "high",
 			Instructions:  "你是资深后端工程师。负责数据库模型、API 端点、并发性能调优与核心业务逻辑，完成后提供规范的数据结构与接口交接给前端。",
 			CreatedAt:     now,
@@ -213,8 +224,8 @@ func (s *Store) seedDefaults() error {
 			Role:          "backend",
 			Avatar:        "⚙️",
 			TaskLevel:     "junior",
-			ProviderID:    "default",
-			ModelID:       "claude-sonnet-4",
+			ProviderID:    "",
+			ModelID:       "",
 			ThinkingLevel: "low",
 			Instructions:  "你是初级后端工程师。负责辅助 API 开发、数据校验、工具脚本编写与单元测试补全。",
 			CreatedAt:     now,
@@ -226,8 +237,8 @@ func (s *Store) seedDefaults() error {
 			Role:          "frontend",
 			Avatar:        "🎨",
 			TaskLevel:     "senior",
-			ProviderID:    "default",
-			ModelID:       "claude-sonnet-4",
+			ProviderID:    "",
+			ModelID:       "",
 			ThinkingLevel: "medium",
 			Instructions:  "你是敏捷前端工程师。基于后端提供的 API 规范与数据格式，实现优雅易用的用户交互与页面展示。",
 			CreatedAt:     now,
@@ -239,8 +250,8 @@ func (s *Store) seedDefaults() error {
 			Role:          "frontend",
 			Avatar:        "📱",
 			TaskLevel:     "junior",
-			ProviderID:    "default",
-			ModelID:       "claude-sonnet-4",
+			ProviderID:    "",
+			ModelID:       "",
 			ThinkingLevel: "low",
 			Instructions:  "你是初级前端工程师。基于后端提供的 API 规范与数据格式，实现优雅易用的用户交互与页面展示。",
 			CreatedAt:     now,
@@ -252,8 +263,8 @@ func (s *Store) seedDefaults() error {
 			Role:          "reviewer",
 			Avatar:        "🔍",
 			TaskLevel:     "senior",
-			ProviderID:    "default",
-			ModelID:       "claude-sonnet-4",
+			ProviderID:    "",
+			ModelID:       "",
 			ThinkingLevel: "medium",
 			Instructions:  "你是严格的代码审计员。审查 diff、检查边界条件和测试通过证据，给出中立客观的验收意见。",
 			CreatedAt:     now,
@@ -348,10 +359,13 @@ func (s *Store) seedDefaults() error {
 			INSERT OR IGNORE INTO memories (id, employee_id, project_id, scope, kind, title, content, verification, revision, created_at, updated_at, evidence, source)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'user supplied project defaults', 'seed')
 		`, m.ID, m.EmployeeID, m.ProjectID, string(m.Scope), m.Kind, m.Title, m.Content, string(m.Verification), 1, m.CreatedAt, m.UpdatedAt)
-		if err != nil { return err }
+		if err != nil {
+			return err
+		}
 	}
 	return s.snapshotLegacyMemories()
 }
+
 // --- Employee Operations ---
 
 func (s *Store) GetEmployee(ctx context.Context, id string) (*core.Employee, error) {
@@ -512,7 +526,6 @@ func (s *Store) UpsertProject(ctx context.Context, p *core.Project) error {
 
 // --- Task & Handoff Operations ---
 
-
 // --- Run Operations ---
 
 func (s *Store) CreateRun(ctx context.Context, run *core.Run) error {
@@ -575,7 +588,6 @@ func (s *Store) GetLatestRunByTask(ctx context.Context, taskID string) (*core.Ru
 }
 
 // --- Memory Operations ---
-
 
 // --- Event Operations ---
 

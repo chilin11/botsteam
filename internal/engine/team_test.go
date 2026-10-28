@@ -1,0 +1,73 @@
+package engine
+
+import (
+	"botsteam/internal/core"
+	"botsteam/internal/store"
+	"context"
+	"encoding/json"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestLeaderReceivesRealDirectoryAndUnknownIDsExplainRecovery(t *testing.T) {
+	ctx := context.Background()
+	s, err := store.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	e := NewEngine(s, Options{PiPath: "/nonexistent/offline-pi"})
+	defer e.Close(ctx)
+	p, _ := s.GetProject(ctx, "proj_botsteam")
+	emp, _ := s.GetEmployee(ctx, "bot_leader")
+	task := &core.Task{ID: "team-task", ProjectID: p.ID, AssignedEmployeeID: emp.ID, Mode: core.ModeLeader, Title: "Call frontend"}
+	if err = s.CreateTask(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	prompt, _, _, err := e.assemble(ctx, task, p, emp, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(prompt.context, `"team_directory"`) || !strings.Contains(prompt.context, `"id":"bot_frontend"`) || !strings.Contains(prompt.context, `"id":"bot_frontend_junior"`) {
+		t.Fatal("Leader cannot discover actual IDs", prompt.context)
+	}
+	if strings.Contains(prompt.system, `"id":"bot_frontend"`) {
+		t.Fatal("dynamic roster entered fixed system prompt")
+	}
+	result, err := e.RuntimeTool(ctx, task.ID, "team_list", json.RawMessage(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(result)
+	if !strings.Contains(string(raw), `"can_delegate":true`) || strings.Contains(string(raw), "apiKey") {
+		t.Fatal(string(raw))
+	}
+	_, err = e.RuntimeTool(ctx, task.ID, "delegate_task", json.RawMessage(`{"assigned_employee_id":"frontend","title":"page","description":"new page"}`))
+	if err == nil || !strings.Contains(err.Error(), "bot_frontend") || !strings.Contains(err.Error(), "team_list") {
+		t.Fatal("missing target offers no recovery", err)
+	}
+	_, err = e.RuntimeTool(ctx, task.ID, "delegate_task", json.RawMessage(`{"assigned_employee_id":"bot_leader","title":"page","description":"new page"}`))
+	if err == nil {
+		t.Fatal("recursive Leader target accepted")
+	}
+}
+func TestLargeToolEventsRemainValidAndExcludeFileContents(t *testing.T) {
+	raw, _ := json.Marshal(map[string]any{"type": "tool_execution_start", "toolName": "write", "toolCallId": "id", "args": map[string]any{"path": "index.html", "content": strings.Repeat("secret body", 9000)}})
+	payload := toolEventPayload(raw)
+	if !json.Valid([]byte(payload)) || !strings.Contains(payload, `"path":"index.html"`) || strings.Contains(payload, "secret body") || len(payload) > 8192 {
+		t.Fatal("invalid or oversized tool envelope", len(payload))
+	}
+}
+
+func TestEscapedToolEventsStayWithinAggregateLimit(t *testing.T) {
+	args := map[string]string{}
+	for _, key := range []string{"path", "command", "assigned_employee_id", "title", "plugin_id", "tool", "task_id", "query"} {
+		args[key] = strings.Repeat("<\x00", 5000)
+	}
+	raw, _ := json.Marshal(map[string]any{"type": "tool_execution_end", "toolName": strings.Repeat("<", 10000), "toolCallId": "call-1", "args": args, "isError": true, "result": map[string]any{"content": []any{map[string]any{"type": "text", "text": strings.Repeat("<\x00", 10000)}}}})
+	payload := toolEventPayload(raw)
+	if !json.Valid([]byte(payload)) || len(payload) > 8192 || !strings.Contains(payload, `"isError":true`) || !strings.Contains(payload, `"toolCallId":"call-1"`) {
+		t.Fatal("invalid aggregate limit", len(payload))
+	}
+}

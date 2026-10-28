@@ -37,6 +37,9 @@ func (e *Engine) execute(j *job) (result error) {
 		reason := ""
 		if result != nil {
 			reason = result.Error()
+			if errors.Is(result, errDependencyInterrupted) {
+				summary = "Not executed: upstream was interrupted by the user"
+			}
 		}
 		if j.ctx.Err() != nil {
 			status, rs = core.TaskCancelled, core.RunAborted
@@ -53,6 +56,7 @@ func (e *Engine) execute(j *job) (result error) {
 		if err = j.ctx.Err(); err != nil {
 			return err
 		}
+		e.setPhase(j, "waiting_dependency")
 		if err = e.waitDependencies(j.ctx, t); err != nil {
 			return err
 		}
@@ -70,6 +74,10 @@ func (e *Engine) execute(j *job) (result error) {
 		if emp == nil {
 			return fmt.Errorf("employee %s not found", t.AssignedEmployeeID)
 		}
+		emp, getErr = e.ResolveEmployeeModel(j.ctx, p, emp)
+		if getErr != nil {
+			return getErr
+		}
 		root, getErr := filepath.Abs(p.RootPath)
 		if getErr != nil {
 			return getErr
@@ -85,6 +93,7 @@ func (e *Engine) execute(j *job) (result error) {
 		if !info.IsDir() {
 			return errors.New("workspace is not a directory")
 		}
+		e.setPhase(j, "workspace_queue")
 		release, getErr := e.acquire(j.ctx, root)
 		if getErr != nil {
 			return getErr
@@ -94,6 +103,7 @@ func (e *Engine) execute(j *job) (result error) {
 		if !errors.Is(attemptErr, errYield) {
 			return attemptErr
 		}
+		e.setPhase(j, "waiting_children")
 		if err = e.waitChildren(j.ctx, t.ID); err != nil {
 			return err
 		}
@@ -114,6 +124,12 @@ func (e *Engine) waitDependencies(ctx context.Context, t *core.Task) error {
 				return errors.New("dependency owner mismatch or missing")
 			}
 			if store.Terminal(dep.Status) && dep.Status != core.TaskCompleted {
+				if dep.Control != nil && (dep.Control.UserInterrupted || dep.Control.BlockedBy != "") {
+					if err := e.store.BlockTask(ctx, t.ID, dep.ID); err != nil {
+						return err
+					}
+					return fmt.Errorf("%w: %s", errDependencyInterrupted, dep.ID)
+				}
 				return fmt.Errorf("dependency %s did not complete successfully", id)
 			}
 			if dep.Status != core.TaskCompleted {
@@ -157,6 +173,7 @@ func (e *Engine) waitChildren(ctx context.Context, parentID string) error {
 	}
 }
 func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employee, root string) (result error) {
+	attemptStarted := time.Now()
 	if err := e.store.UpdateTaskStatus(j.ctx, t.ID, core.TaskRunning); err != nil {
 		return err
 	}
@@ -181,16 +198,31 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 		Instructions []instructionSnapshot `json:"instruction_snapshots"`
 	}{2, t.ID, t.InputVersion, refs, len(prompt.context), fmt.Sprintf("%x", systemHash[:]), fmt.Sprintf("%x", taskHash[:]), instructionRefs})
 	run := &core.Run{ID: runID, TaskID: t.ID, EmployeeID: emp.ID, ModelID: emp.ModelID, ThinkingLevel: emp.ThinkingLevel, Status: core.RunStarting, InputPrompt: string(input)}
-	if err = e.store.CreateRun(j.ctx, run); err != nil {
+	e.mu.Lock()
+	if j.ctx.Err() != nil {
+		e.mu.Unlock()
+		return j.ctx.Err()
+	}
+	err = e.store.CreateRun(j.ctx, run)
+	if err == nil {
+		j.runID = runID
+		j.phase = "starting"
+	}
+	e.mu.Unlock()
+	if err != nil {
 		return err
 	}
 	var client *piruntime.Client
 	var setup RunSetup
 	var finishEvents func() (string, error)
+	var stopRefresh func()
 	finalText := ""
 	yielded := false
 	// All terminal writes use a timeout created HERE, after the attempt has ended.
 	defer func() {
+		if stopRefresh != nil {
+			stopRefresh()
+		}
 		cleanup, cancel := e.cleanupContext()
 		defer cancel()
 		var cleanupErr error
@@ -259,7 +291,11 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 			return fmt.Errorf("prepare run: %w", err)
 		}
 	}
-	client, err = piruntime.NewClient(piruntime.Config{PiPath: e.opts.PiPath, WorkDir: root, AgentDir: e.opts.AgentDir, SystemPrompt: prompt.system, ExtensionPath: setup.ExtensionPath, Env: setup.Env})
+	thinking := emp.ThinkingLevel
+	if thinking == "" {
+		thinking = "off"
+	}
+	client, err = piruntime.NewClient(piruntime.Config{PiPath: e.opts.PiPath, WorkDir: root, AgentDir: e.opts.AgentDir, SystemPrompt: prompt.system, ExtensionPath: setup.ExtensionPath, Env: setup.Env, MCPSnapshot: setup.MCPSnapshot, ProviderID: emp.ProviderID, ModelID: emp.ModelID, ThinkingLevel: thinking, AutoCompaction: &emp.AutoCompact})
 	if err != nil {
 		return err
 	}
@@ -269,10 +305,11 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 	e.mu.Lock()
 	e.activeRuns[t.ID] = client
 	e.mu.Unlock()
+	startedAt := time.Now()
 	if err = e.emit(j.ctx, t.ID, runID, "run_starting", emp.ID); err != nil {
 		return err
 	}
-	effective, err := client.SetModelAndThinking(j.ctx, emp.ProviderID, emp.ModelID, emp.ThinkingLevel)
+	effective, err := client.ConfirmStartup(j.ctx)
 	if err != nil {
 		return fmt.Errorf("model configuration: %w", err)
 	}
@@ -282,8 +319,12 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 	if err = e.store.UpdateRunEffectiveState(j.ctx, runID, effective.ModelID, effective.ThinkingLevel); err != nil {
 		return err
 	}
-	_ = client.SetAutoCompaction(j.ctx, emp.AutoCompact)
-	finishEvents = e.streamEvents(client, t.ID, runID, emp)
+	ready, _ := json.Marshal(map[string]int64{"setup_ms": startedAt.Sub(attemptStarted).Milliseconds(), "configuration_ms": time.Since(startedAt).Milliseconds(), "total_ms": time.Since(attemptStarted).Milliseconds()})
+	if err = e.emit(j.ctx, t.ID, runID, "run_ready", string(ready)); err != nil {
+		return err
+	}
+	e.setPhase(j, "running")
+	finishEvents, stopRefresh = e.streamEvents(client, t.ID, runID, emp)
 	disposition, err := client.Prompt(j.ctx, prompt.full)
 	if err != nil {
 		return err
@@ -317,6 +358,7 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 		return errYield
 	default:
 	}
+	stopRefresh()
 	if stats, err := client.GetSessionStats(waitCtx); err == nil && stats != nil && stats.ContextUsage != nil {
 		statsPayload, _ := json.Marshal(stats)
 		_ = e.emit(waitCtx, t.ID, runID, "context_usage", string(statsPayload))
@@ -333,72 +375,129 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 
 // The pump owns WIP text. Its closure joins the goroutine before reading it; deltas
 // never feed finalText. UI channels are lossy notifications; SQLite events are replayable.
-func (e *Engine) streamEvents(client *piruntime.Client, taskID, runID string, emp *core.Employee) func() (string, error) {
+func (e *Engine) streamEvents(client *piruntime.Client, taskID, runID string, emp *core.Employee) (func() (string, error), func()) {
 	ch := make(chan piruntime.EventRecord, 256)
 	client.SubscribeEvents(ch)
 	done := make(chan struct{})
-	var wip strings.Builder
+	statsCtx, stopStats := context.WithCancel(context.Background())
+	statsRequests := make(chan struct{}, 1)
+	statsDone := make(chan struct{})
+	stopRefresh := func() { stopStats(); <-statsDone }
+	go func() {
+		defer close(statsDone)
+		for {
+			select {
+			case <-statsCtx.Done():
+				return
+			case <-statsRequests:
+			}
+			timer := time.NewTimer(100 * time.Millisecond)
+			select {
+			case <-statsCtx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+			// One worker owns all refresh/compaction RPCs. Burst requests collapse.
+			select {
+			case <-statsRequests:
+			default:
+			}
+			ctx, cancel := context.WithTimeout(statsCtx, 4*time.Second)
+			e.refreshRunStats(ctx, client, taskID, runID, emp)
+			cancel()
+		}
+	}()
+	var wip, pending strings.Builder
 	var streamErr error
 	go func() {
 		defer close(done)
-		for rec := range ch {
-			kind, payload := "", ""
-			if rec.Type == "message_update" {
-				var update struct {
-					AssistantMessageEvent struct {
-						Type  string `json:"type"`
-						Delta string `json:"delta"`
-					} `json:"assistantMessageEvent"`
+		ticker := time.NewTicker(32 * time.Millisecond)
+		defer ticker.Stop()
+		first := true
+		emit := func(kind, payload string) {
+			ctx, cancel := e.cleanupContext()
+			streamErr = errors.Join(streamErr, e.emit(ctx, taskID, runID, kind, payload))
+			cancel()
+		}
+		flush := func() {
+			if pending.Len() > 0 {
+				emit("text_delta", pending.String())
+				pending.Reset()
+			}
+		}
+		defer flush()
+		for {
+			select {
+			case <-ticker.C:
+				flush()
+			case rec, ok := <-ch:
+				if !ok {
+					return
 				}
-				if json.Unmarshal(rec.Raw, &update) == nil && update.AssistantMessageEvent.Type == "text_delta" {
-					kind, payload = "text_delta", update.AssistantMessageEvent.Delta
-					if wip.Len() < 7800 {
-						wip.WriteString(store.BoundText(payload, 7800-wip.Len()))
+				if rec.Type == "message_update" {
+					var update struct {
+						AssistantMessageEvent struct {
+							Type  string `json:"type"`
+							Delta string `json:"delta"`
+						} `json:"assistantMessageEvent"`
 					}
-				}
-			} else if rec.Type == "tool_execution_start" || rec.Type == "tool_execution_end" {
-				kind, payload = rec.Type, store.BoundText(string(rec.Raw), 8192)
-				if rec.Type == "tool_execution_end" {
-					go func() {
-						statCtx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-						defer cancel()
-						stats, err := client.GetSessionStats(statCtx)
-						if err == nil && stats != nil && stats.ContextUsage != nil {
-							threshold := 75
-							if emp != nil && emp.CompactThreshold > 0 {
-								threshold = emp.CompactThreshold
-							}
-							if emp != nil && emp.AutoCompact && stats.ContextUsage.Percent != nil && *stats.ContextUsage.Percent >= float64(threshold) {
-								if res, err := client.Compact(statCtx, "Auto-compact context due to threshold limit"); err == nil && res != nil {
-									if b, err := json.Marshal(res); err == nil {
-										_ = e.emit(statCtx, taskID, runID, "context_compacted", string(b))
-									}
-									if fresh, err := client.GetSessionStats(statCtx); err == nil && fresh != nil {
-										stats = fresh
-									}
-								}
-							}
-							if b, err := json.Marshal(stats); err == nil {
-								_ = e.emit(statCtx, taskID, runID, "context_usage", string(b))
+					if json.Unmarshal(rec.Raw, &update) == nil && update.AssistantMessageEvent.Type == "text_delta" {
+						text := update.AssistantMessageEvent.Delta
+						if wip.Len() < 7800 {
+							wip.WriteString(store.BoundText(text, 7800-wip.Len()))
+						}
+						pending.WriteString(text)
+						if first || pending.Len() >= 4096 {
+							flush()
+							first = false
+						}
+					}
+				} else {
+					flush() // Preserve text/tool/settle ordering in durable replay.
+					if rec.Type == "tool_execution_start" || rec.Type == "tool_execution_end" {
+						emit(rec.Type, toolEventPayload(rec.Raw))
+						if rec.Type == "tool_execution_end" {
+							select {
+							case statsRequests <- struct{}{}:
+							default:
 							}
 						}
-					}()
-				}
-			}
-			if kind != "" {
-				ctx, cancel := e.cleanupContext()
-				err := e.emit(ctx, taskID, runID, kind, payload)
-				cancel()
-				if err != nil {
-					streamErr = errors.Join(streamErr, err)
+					}
 				}
 			}
 		}
 	}()
 	return func() (string, error) {
+		stopStats()
 		client.UnsubscribeEvents(ch)
 		close(ch)
 		<-done
+		stopRefresh()
 		return wip.String(), streamErr
+	}, stopRefresh
+}
+
+func (e *Engine) refreshRunStats(ctx context.Context, client *piruntime.Client, taskID, runID string, emp *core.Employee) {
+	stats, err := client.GetSessionStats(ctx)
+	if err != nil || stats == nil || stats.ContextUsage == nil {
+		return
+	}
+	threshold := 75
+	if emp != nil && emp.CompactThreshold > 0 {
+		threshold = emp.CompactThreshold
+	}
+	if emp != nil && emp.AutoCompact && stats.ContextUsage.Percent != nil && *stats.ContextUsage.Percent >= float64(threshold) {
+		if result, err := client.Compact(ctx, "Auto-compact context due to threshold limit"); err == nil && result != nil {
+			if raw, err := json.Marshal(result); err == nil {
+				_ = e.emit(ctx, taskID, runID, "context_compacted", string(raw))
+			}
+			if fresh, err := client.GetSessionStats(ctx); err == nil && fresh != nil {
+				stats = fresh
+			}
+		}
+	}
+	if raw, err := json.Marshal(stats); err == nil {
+		_ = e.emit(ctx, taskID, runID, "context_usage", string(raw))
 	}
 }

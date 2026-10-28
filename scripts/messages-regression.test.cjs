@@ -1,0 +1,29 @@
+const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict'),{test}=require('node:test');
+const create=()=>{const c={window:{}};vm.createContext(c);vm.runInContext(fs.readFileSync(require('node:path').join(__dirname,'../web/messages.js'),'utf8'),c);return new c.window.BotsTeamMessageProjection();};
+const task={id:'leader',title:'Goal',description:'Do work',mode:'leader',status:'running',created_at:'2026-01-01T00:00:00Z'};
+const ev=(id,type,run_id,payload,time=id)=>({id,type,run_id,payload,task_id:task.id,created_at:`2026-01-01T00:00:${String(time).padStart(2,'0')}Z`});
+test('streaming merges by run; replay does not duplicate and completion keeps the original position',()=>{const p=create();p.ingest(ev(1,'run_starting','run1',''));p.ingest(ev(2,'text_delta','run1','Hello '));p.ingest(ev(3,'text_delta','run1','world'));p.ingest(ev(3,'text_delta','run1','world'));let rows=p.project([task]);const before=rows.find(r=>r.kind==='reply');assert.equal(before.text,'Hello world');p.ingest(ev(4,'task_completed','run1',JSON.stringify({summary:'Done'})));rows=p.project([{...task,status:'completed',result_summary:'Done',updated_at:'2026-01-01T00:05:00Z'}]);const after=rows.find(r=>r.kind==='reply');assert.equal(after.id,before.id);assert.equal(after.time,before.time);assert.equal(after.text,'Done');});
+test('Leader initial plan and final summary use distinct real run identities',()=>{const p=create();p.ingest(ev(1,'run_starting','run1',''));p.ingest(ev(2,'text_delta','run1','I will split the work.'));p.ingest(ev(3,'team_plan','',JSON.stringify({summary:'Build then review',tasks:[{title:'Page'}]})));p.ingest(ev(4,'run_starting','run2',''));p.ingest(ev(5,'text_delta','run2','Consolidated results'));p.ingest(ev(6,'task_completed','run2',JSON.stringify({summary:'Final'})));const rows=p.project([{...task,status:'completed',result_summary:'Final'}]);assert.deepEqual(Array.from(rows.filter(r=>r.kind==='reply'),r=>r.runID),['run1','run2']);assert.equal(rows.find(r=>r.runID==='run1').text,'I will split the work.');assert.equal(rows.filter(r=>r.kind==='plan').length,1);});
+test('legacy records keep stable task IDs; tool bodies never become chat messages',()=>{const p=create();p.ingest(ev(1,'tool_execution_end','run1',JSON.stringify({content:'secret file body'})));const rows=p.project([{...task,status:'cancelled',result_summary:'Partial result'}]);assert.equal(rows.filter(r=>r.kind==='reply').length,1);assert.equal(JSON.stringify(rows).includes('secret file body'),false);const id=rows.at(-1).id;p.clear();assert.equal(p.project([task]).at(-1).id,id);});
+
+test('response status uses observed events, expires typing and stops at terminal state',()=>{
+ const p=create();p.ingest(ev(1,'run_starting','run1',''));let run=p.state(task.id).runs.get('run1');assert.equal(p.response(task,run).kind,'starting');
+ p.ingest(ev(2,'run_ready','run1','{}'));assert.equal(p.response(task,run).kind,'responding');
+ const textEvent=ev(3,'text_delta','run1','Hi');p.ingest(textEvent);const now=Date.parse(textEvent.created_at);assert.equal(p.response(task,run,true,now+100).kind,'typing');assert.equal(p.response(task,run,true,now+2000).kind,'responding');
+ p.ingest(ev(4,'tool_execution_start','run1',JSON.stringify({toolCallId:'call',toolName:'read',args:{content:'never show'}})));assert.equal(p.response(task,run).kind,'tool');
+ p.ingest(ev(5,'permission_requested','run1',JSON.stringify({id:'request'})));assert.equal(p.response(task,run).kind,'waiting_approval');
+ p.ingest(ev(6,'permission_denied','run1',JSON.stringify({id:'request'})));p.ingest(ev(7,'tool_execution_end','run1',JSON.stringify({toolCallId:'call'})));assert.equal(p.response(task,run).kind,'responding');
+ p.ingest(ev(8,'task_phase','run1',JSON.stringify({phase:'waiting_children'})));assert.equal(p.response(task,run).kind,'waiting_children');
+ assert.equal(p.response({...task,status:'cancelled'},run),null);assert.equal(p.response(task,run,false),null);
+});
+test('member calls belong only to their actual root turn, including concurrent requests and replay',()=>{
+ const p=create(),a={...task,project_id:'p',channel:'project'},b={...a,id:'second',created_at:'2026-01-01T00:00:01Z'},child={...a,id:'child',mode:'direct',parent_id:'leader',assigned_employee_id:'same-bot',created_at:'2026-01-01T00:00:02Z'},other={...child,id:'other',parent_id:'second'};
+ const tasks=[a,b,child,other],groups=p.group(p.project(tasks),tasks);assert.equal(groups.length,2);assert.deepEqual(Array.from(groups[0].children,c=>c.id),['child']);assert.deepEqual(Array.from(groups[1].children,c=>c.id),['other']);
+ const orphan={...child,id:'orphan',parent_id:'absent'},foreign={...child,id:'foreign',project_id:'other'};const detached=p.group(p.project([a,orphan,foreign]),[a,orphan,foreign]);assert.equal(detached.length,3);assert.equal(detached[0].children.length,0);
+ const again=p.group(p.project(tasks),tasks);assert.deepEqual(Array.from(again,g=>g.id),Array.from(groups,g=>g.id));
+});
+
+test('a late active task snapshot cannot revive a settled response or typing',()=>{
+ const p=create();p.ingest(ev(1,'run_starting','run1',''));p.ingest(ev(2,'text_delta','run1','Partial'));p.ingest(ev(3,'task_cancelled','run1',JSON.stringify({summary:'Stopped WIP'})));
+ const reply=p.project([{...task,status:'running'}]).find(row=>row.kind==='reply');assert.equal(reply.status,'cancelled');assert.equal(reply.activity,null);assert.equal(reply.text,'Stopped WIP');
+});

@@ -17,6 +17,12 @@ import (
 )
 
 func (s *Server) extraRoutes() {
+	s.mux.HandleFunc("POST /api/models/metadata", s.handleModelMetadata)
+	s.mux.HandleFunc("GET /api/models/catalog", s.handleModelCatalogStatus)
+	s.mux.HandleFunc("POST /api/models/catalog/refresh", s.handleModelCatalogRefresh)
+	s.mux.HandleFunc("GET /api/mcp", s.handleGetMCP)
+	s.mux.HandleFunc("POST /api/mcp", s.handleSaveMCP)
+	s.mux.HandleFunc("POST /api/mcp/test", s.handleTestMCP)
 	s.mux.HandleFunc("GET /api/permissions", func(w http.ResponseWriter, r *http.Request) {
 		if s.services.Permissions == nil {
 			writeJSON(w, 200, []permissions.Request{})
@@ -26,7 +32,8 @@ func (s *Server) extraRoutes() {
 	})
 	s.mux.HandleFunc("POST /api/permissions/{id}/resolve", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
-			Allow *bool `json:"allow"`
+			Allow *bool  `json:"allow"`
+			Scope string `json:"scope"`
 		}
 		if decode(r, &req) != nil || req.Allow == nil {
 			writeError(w, 400, "explicit allow boolean required")
@@ -36,7 +43,7 @@ func (s *Server) extraRoutes() {
 			writeError(w, 503, "approval broker unavailable")
 			return
 		}
-		if err := s.services.Permissions.Resolve(r.PathValue("id"), *req.Allow); err != nil {
+		if err := s.services.Permissions.ResolveScope(r.PathValue("id"), *req.Allow, req.Scope); err != nil {
 			writeError(w, 409, err.Error())
 			return
 		}
@@ -162,6 +169,33 @@ func (s *Server) serveRuntime(w http.ResponseWriter, r *http.Request, run permis
 		}
 		var result any
 		var err error
+		if req.Name == "preview_file" {
+			var args struct {
+				Path string `json:"path"`
+			}
+			if json.Unmarshal(req.Args, &args) != nil || s.allowedFile(run.Root, args.Path) != nil {
+				writeError(w, 403, "allowed relative project file required")
+				return
+			}
+			dir, openErr := os.OpenRoot(run.Root)
+			if openErr != nil {
+				writeError(w, 404, "project unavailable")
+				return
+			}
+			st, statErr := dir.Stat(args.Path)
+			dir.Close()
+			if statErr != nil || !st.Mode().IsRegular() {
+				writeError(w, 404, "preview file does not exist")
+				return
+			}
+			raw, _ := json.Marshal(map[string]string{"path": args.Path})
+			if _, err := s.store.RecordEvent(ctx, run.TaskID, run.RunID, "workspace_preview", string(raw)); err != nil {
+				writeError(w, 500, "preview event failed")
+				return
+			}
+			writeJSON(w, 200, map[string]any{"ok": true, "path": args.Path, "status": "preview_requested", "note": "File exists; preview requested in the workbench. This is not visual verification."})
+			return
+		}
 		if req.Name == "plugin_call" {
 			var args struct {
 				PluginID string          `json:"plugin_id"`
@@ -186,6 +220,19 @@ func (s *Server) serveRuntime(w http.ResponseWriter, r *http.Request, run permis
 	}
 }
 func (s *Server) builtinPermission(run permissions.Run, tool string, input json.RawMessage) (string, string, string, error) {
+	if strings.HasPrefix(tool, "mcp__") {
+		parts := strings.SplitN(strings.TrimPrefix(tool, "mcp__"), "__", 2)
+		if len(parts) != 2 || parts[1] == "" || !json.Valid(input) {
+			return "", "", "", errors.New("invalid MCP tool")
+		}
+		for _, id := range run.MCPServers {
+			if parts[0] == id {
+				digest := sha256.Sum256(input)
+				return "mcp_execute", "MCP " + id + " / " + permissions.SafeText(parts[1], 256), fmt.Sprintf("MCP tool uses configured host/network access; input SHA256 %x. Not an OS sandbox.", digest[:]), nil
+			}
+		}
+		return "", "", "", errors.New("MCP server is not enabled in this run's trusted snapshot")
+	}
 	var args struct {
 		Path    string `json:"path"`
 		Command string `json:"command"`
@@ -218,9 +265,9 @@ func (s *Server) builtinPermission(run permissions.Run, tool string, input json.
 		if tool != "read" {
 			capability = "file_write"
 		}
-		return capability, filepath.Join(run.Root, path), fmt.Sprintf("%s file; input SHA256 %x. Consent is for this exact call only.", tool, digest[:]), nil
+		return capability, filepath.Join(run.Root, path), fmt.Sprintf("%s file; input SHA256 %x. Project permission settings apply.", tool, digest[:]), nil
 	case "bash":
-		return "shell", permissions.SafeText(args.Command, 4096), "Shell commands may access files and network using your OS account. Not an OS sandbox. Approve this exact command only.", nil
+		return "shell", permissions.SafeText(args.Command, 4096), "Shell commands use your OS account and may access files and network outside the project. Not an OS sandbox.", nil
 	default:
 		return "", "", "", fmt.Errorf("unrecognized native tool %q blocked", tool)
 	}

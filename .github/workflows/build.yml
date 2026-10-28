@@ -33,7 +33,7 @@ jobs:
       - name: Ensure Pi Engine Executable
         run: |
           chmod +x resources/pi-engine/pi
-          ./resources/pi-engine/pi --version || true
+          ./resources/pi-engine/pi --version
 
       - name: Run Web & Settings Regressions
         run: |
@@ -41,11 +41,20 @@ jobs:
           node --check web/settings.js
           node --check web/appearance.js
           node --check web/projects.js
-          node --test scripts/web-regression.test.cjs scripts/settings-regression.test.cjs scripts/projects-regression.test.cjs
+          node --check web/provider-presets.js
+          node --check web/workbench.js
+          node --check web/permissions.js
+          node --check web/messages.js
+          node --check web/choices.js
+          node --check web/composer.js
+          node --check web/activity.js
+          node --check web/mcp.js
+          node --test scripts/web-regression.test.cjs scripts/settings-regression.test.cjs scripts/projects-regression.test.cjs scripts/workbench-regression.test.cjs scripts/messages-regression.test.cjs
 
       - name: Run Go Unit & Concurrency Race Tests
         run: |
           BOTSTEAM_PI_PATH="$PWD/resources/pi-engine/pi" go test -count=1 -race ./...
+          go vet ./...
   build-macos:
     name: Build macOS App & DMG
     needs: test
@@ -76,10 +85,13 @@ jobs:
           ./scripts/build-app.sh
           cmp resources/packaging/AppIcon.icns BotsTeam.app/Contents/Resources/AppIcon.icns
           codesign --verify --deep --strict BotsTeam.app
+          codesign --verify --strict BotsTeam.app/Contents/Resources/pi-engine/pi
+          ./BotsTeam.app/Contents/Resources/pi-engine/pi --version
 
       - name: Package DMG Installer
         run: |
           ./scripts/build-dmg.sh
+          hdiutil verify BotsTeam.dmg
 
       - name: Archive App Bundle
         run: |

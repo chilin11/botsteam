@@ -1,4 +1,4 @@
-// Package permissions binds one-shot approvals to live, server-created runs.
+// Package permissions binds explicit user consent to live, server-created runs.
 // It is an application authorization boundary, not an OS sandbox.
 package permissions
 
@@ -20,7 +20,7 @@ var ErrInactive = errors.New("run is no longer active")
 var capabilities = map[string]bool{
 	"file_read": true, "file_write": true, "shell": true, "network": true,
 	"browser_read": true, "browser_control": true, "computer_observe": true,
-	"computer_control": true, "plugin_execute": true,
+	"computer_control": true, "plugin_execute": true, "mcp_execute": true,
 }
 
 func ValidCapability(s string) bool { return capabilities[s] }
@@ -33,6 +33,7 @@ type Run struct {
 	EmployeeID string          `json:"employee_id"`
 	Root       string          `json:"-"`
 	Context    context.Context `json:"-"`
+	MCPServers []string        `json:"-"` // immutable Go-owned server allowlist, never model input
 }
 type Request struct {
 	ID         string    `json:"id"`
@@ -57,13 +58,15 @@ type lease struct {
 }
 
 type Broker struct {
-	mu       sync.Mutex
-	runs     map[string]Run
-	requests map[string]*entry
-	gates    map[string]chan struct{}
-	leases   map[string]lease
-	ttl      time.Duration
-	audit    func(Request)
+	mu         sync.Mutex
+	runs       map[string]Run
+	requests   map[string]*entry
+	gates      map[string]chan struct{}
+	leases     map[string]lease
+	ttl        time.Duration
+	audit      func(Request)
+	policies   map[string]Policy
+	policyPath string
 }
 
 func New(ttl time.Duration, audit func(Request)) *Broker {
@@ -80,6 +83,7 @@ func randomID() string {
 	return hex.EncodeToString(b[:])
 }
 func (b *Broker) Register(ctx context.Context, run Run) (string, func()) {
+	run.MCPServers = append([]string(nil), run.MCPServers...)
 	token := randomID()
 	run.Context = ctx
 	b.mu.Lock()
@@ -200,6 +204,17 @@ func (b *Broker) Ask(ctx context.Context, run Run, capability, resource, reason 
 		b.mu.Unlock()
 		return ErrInactive
 	}
+	if ctx.Err() != nil {
+		b.mu.Unlock()
+		return ctx.Err()
+	}
+	if b.grantedLocked(run, capability) {
+		e.request.Status = "allowed_policy"
+		granted := e.request
+		b.mu.Unlock()
+		b.record(granted)
+		return nil
+	}
 	// Keep the in-memory inbox bounded; durable decisions go to the event audit.
 	if len(b.requests) >= 512 {
 		for id, old := range b.requests {
@@ -256,32 +271,7 @@ func (b *Broker) Ask(ctx context.Context, run Run, capability, resource, reason 
 	return nil
 }
 func (b *Broker) Resolve(id string, allow bool) error {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	e, ok := b.requests[id]
-	if !ok {
-		return errors.New("approval not found")
-	}
-	if e.request.Status != "pending" {
-		return errors.New("approval already resolved")
-	}
-	live := false
-	for _, r := range b.runs {
-		if r.RunID == e.request.RunID && (r.Context == nil || r.Context.Err() == nil) {
-			live = true
-			break
-		}
-	}
-	if !live || !time.Now().Before(e.request.ExpiresAt) {
-		return ErrInactive
-	}
-	if allow {
-		e.request.Status = "allowed"
-	} else {
-		e.request.Status = "denied"
-	}
-	e.decision <- allow
-	return nil
+	return b.ResolveScope(id, allow, "once")
 }
 func (b *Broker) List(projectID string) []Request {
 	b.mu.Lock()

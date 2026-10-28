@@ -151,3 +151,34 @@ func TestLegacyProjectInstructionsAreNotAutoMigrated(t *testing.T) {
 		t.Fatal("automatic prompts migration occurred")
 	}
 }
+
+func TestPrivateCompactionOverridePreservesSourceAndUnknownSettings(t *testing.T) {
+	source := t.TempDir()
+	path := filepath.Join(source, "settings.json")
+	original := `{"unknown":{"retain":true},"compaction":{"enabled":true,"reserveTokens":3210}}`
+	if err := os.WriteFile(path, []byte(original), 0600); err != nil {
+		t.Fatal(err)
+	}
+	enabled := false
+	client, err := NewClient(Config{AgentDir: source, AutoCompaction: &enabled})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	enabled = true
+	raw, err := os.ReadFile(filepath.Join(client.cfg.AgentDir, "settings.json"))
+	if err != nil || !strings.Contains(string(raw), `"enabled":false`) || !strings.Contains(string(raw), `"reserveTokens":3210`) || !strings.Contains(string(raw), `"retain":true`) {
+		t.Fatalf("override lost settings: %s %v", raw, err)
+	}
+	if *client.cfg.AutoCompaction {
+		t.Fatal("caller mutated frozen override")
+	}
+	raw, err = os.ReadFile(path)
+	if err != nil || string(raw) != original {
+		t.Fatal("source configuration changed")
+	}
+	info, err := os.Stat(filepath.Join(client.cfg.AgentDir, "settings.json"))
+	if err != nil || info.Mode().Perm() != 0600 {
+		t.Fatal("snapshot is not private")
+	}
+}

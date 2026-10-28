@@ -1,0 +1,156 @@
+package store
+
+import (
+	"botsteam/internal/core"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+)
+
+func (s *Store) CreateTask(ctx context.Context, t *core.Task) error {
+	return s.createTasks(ctx, []*core.Task{t}, "")
+}
+
+// CreateTaskPlan commits all children and the visible plan together, or none.
+// Children must be topologically ordered: dependencies are prior siblings.
+func (s *Store) CreateTaskPlan(ctx context.Context, tasks []*core.Task, payload string) error {
+	if len(tasks) == 0 || len(tasks) > 8 || tasks[0] == nil || tasks[0].ParentID == "" || payload == "" || len(payload) > 64*1024 || !json.Valid([]byte(payload)) {
+		return errors.New("bounded delegation plan required")
+	}
+	for _, task := range tasks {
+		if task == nil || task.ParentID != tasks[0].ParentID || task.ProjectID != tasks[0].ProjectID {
+			return errors.New("plan children must share one project and parent")
+		}
+	}
+	return s.createTasks(ctx, tasks, payload)
+}
+func (s *Store) createTasks(ctx context.Context, tasks []*core.Task, payload string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, task := range tasks {
+		if err = insertPendingTask(ctx, tx, task); err != nil {
+			return err
+		}
+	}
+	if payload != "" {
+		now := time.Now().UTC()
+		for _, task := range tasks {
+			if _, err = tx.ExecContext(ctx, `INSERT INTO events(task_id,run_id,type,payload,created_at) VALUES(?, '', 'task_created', ?, ?)`, task.ID, task.Title, now); err != nil {
+				return err
+			}
+		}
+		if _, err = tx.ExecContext(ctx, `INSERT INTO events(task_id,run_id,type,payload,created_at) VALUES(?, '', 'team_plan', ?, ?)`, tasks[0].ParentID, payload, now); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+func insertPendingTask(ctx context.Context, tx *sql.Tx, t *core.Task) error {
+	if t == nil || t.ID == "" || t.ProjectID == "" || t.AssignedEmployeeID == "" || strings.TrimSpace(t.Title) == "" {
+		return errors.New("task id, project, employee and title required")
+	}
+	if t.Mode != core.ModeDirect && t.Mode != core.ModeLeader {
+		return errors.New("invalid execution mode")
+	}
+	if t.Channel == "" {
+		t.Channel = core.ChannelProject
+	}
+	if t.Channel != core.ChannelProject && t.Channel != core.ChannelDirect {
+		return errors.New("invalid conversation channel")
+	}
+	if t.Channel == core.ChannelDirect && (t.Mode != core.ModeDirect || t.ParentID != "") {
+		return errors.New("direct conversations require a root direct task")
+	}
+	if t.Status == "" {
+		t.Status = core.TaskPending
+	}
+	if t.Status != core.TaskPending {
+		return errors.New("new task must be pending")
+	}
+	if len(t.Title) > 4096 || len(t.Description) > 256*1024 || len(t.DependencyTaskIDs) > 64 {
+		return errors.New("task input exceeds limit")
+	}
+	if t.InputHandoff != nil {
+		if err := validateHandoff(t.InputHandoff); err != nil {
+			return err
+		}
+	}
+	var n int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM employees WHERE id=?`, t.AssignedEmployeeID).Scan(&n); err != nil {
+		return err
+	}
+	if n != 1 {
+		return errors.New("assigned employee not found")
+	}
+	if t.ParentID != "" {
+		var project string
+		var status core.TaskStatus
+		if err := tx.QueryRowContext(ctx, `SELECT project_id,status FROM tasks WHERE id=?`, t.ParentID).Scan(&project, &status); err != nil {
+			return fmt.Errorf("parent: %w", err)
+		}
+		if project != t.ProjectID || (status != core.TaskRunning && status != core.TaskPending) {
+			return errors.New("parent must be running or pending in same project")
+		}
+	}
+	seen := map[string]bool{}
+	for _, id := range t.DependencyTaskIDs {
+		if seen[id] || id == t.ID {
+			return errors.New("invalid duplicate/self dependency")
+		}
+		seen[id] = true
+		var project, parent string
+		if err := tx.QueryRowContext(ctx, `SELECT project_id,parent_id FROM tasks WHERE id=?`, id).Scan(&project, &parent); err != nil {
+			return fmt.Errorf("dependency: %w", err)
+		}
+		if project != t.ProjectID || parent != t.ParentID || t.ParentID == "" {
+			return errors.New("dependencies must be existing siblings in same project")
+		}
+	}
+	now := time.Now().UTC()
+	if t.CreatedAt.IsZero() {
+		t.CreatedAt = now
+	}
+	t.UpdatedAt = now
+	t.InputVersion = 1
+	input, err := json.Marshal(t.InputHandoff)
+	if err != nil {
+		return err
+	}
+	deps, _ := json.Marshal(t.DependencyTaskIDs)
+	_, err = tx.ExecContext(ctx, `INSERT INTO tasks (`+taskColumns+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, t.ID, t.ProjectID, t.ParentID, t.Title, t.Description, t.AssignedEmployeeID, t.Mode, t.Status, t.ResultSummary, t.ResultCommitSHA, t.CreatedAt, t.UpdatedAt, string(input), t.InputVersion, string(deps), t.Channel)
+	return err
+}
+func (s *Store) TaskPlan(ctx context.Context, parentID, planID string) (string, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rows, err := s.db.QueryContext(ctx, `SELECT payload FROM events WHERE task_id=? AND type='team_plan' ORDER BY id`, parentID)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var raw string
+		if err = rows.Scan(&raw); err != nil {
+			return "", err
+		}
+		var p struct {
+			ID string `json:"plan_id"`
+		}
+		if json.Unmarshal([]byte(raw), &p) != nil {
+			return "", errors.New("invalid persisted plan")
+		}
+		if p.ID == planID {
+			return raw, nil
+		}
+	}
+	return "", rows.Err()
+}

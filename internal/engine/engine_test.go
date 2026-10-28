@@ -27,12 +27,15 @@ func TestEngine_DirectAndHandoffFlow(t *testing.T) {
 		t.Fatalf("open store: %v", err)
 	}
 	defer s.Close()
+	configureBlockedFixture(t, s, tmpDir)
 
 	eng := engine.NewEngine(s, engine.Options{
 		MaxConcurrentRuns: 2,
 		PiPath:            piPath,
+		PrepareRun:        blockedFixtureRun,
 	})
 
+	defer eng.Close(context.Background())
 	ctx := context.Background()
 
 	// 1. Verify direct mode task submission to specific bot
@@ -125,12 +128,15 @@ func TestEngine_ParallelSubtaskDelegation(t *testing.T) {
 		t.Fatalf("open store: %v", err)
 	}
 	defer s.Close()
+	configureBlockedFixture(t, s, tmpDir)
 
 	// Configure concurrency = 3 to allow multiple bots to work concurrently
 	eng := engine.NewEngine(s, engine.Options{
 		MaxConcurrentRuns: 3,
 		PiPath:            piPath,
+		PrepareRun:        blockedFixtureRun,
 	})
+	defer eng.Close(context.Background())
 
 	if eng.ConcurrencyLimit() != 3 {
 		t.Errorf("expected concurrency 3, got %d", eng.ConcurrencyLimit())
@@ -191,4 +197,33 @@ func TestEngine_ParallelSubtaskDelegation(t *testing.T) {
 
 	active := eng.ActiveCount()
 	t.Logf("Observed %d concurrently active bot runs", active)
+}
+
+// Keep host API tests deterministic and entirely offline, without a model loop.
+func blockedFixtureRun(ctx context.Context, _ *core.Task, _ *core.Project, _ *core.Employee, _ string) (engine.RunSetup, error) {
+	<-ctx.Done()
+	return engine.RunSetup{}, ctx.Err()
+}
+func configureBlockedFixture(t *testing.T, s *store.Store, root string) {
+	t.Helper()
+	ctx := context.Background()
+	p, err := s.GetProject(ctx, "proj_botsteam")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.RootPath = root
+	if err = s.UpsertProject(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := s.ListEmployees(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, emp := range rows {
+		emp.ProviderID = "offline"
+		emp.ModelID = "offline-model"
+		if err = s.UpsertEmployee(ctx, &emp); err != nil {
+			t.Fatal(err)
+		}
+	}
 }

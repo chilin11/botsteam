@@ -1,0 +1,101 @@
+const fs = require('node:fs');
+const vm = require('node:vm');
+const path = require('node:path');
+const assert = require('node:assert/strict');
+const {test} = require('node:test');
+const descendants = el => el.children.flatMap(c => [c, ...descendants(c)]);
+class Element {
+  constructor(tag='div') { this.tagName=tag; this.children=[]; this._text=''; this.attributes={}; this.dataset={}; this.listeners={}; const set=new Set(); this.classList={add:x=>set.add(x),toggle:(x,on)=>on?set.add(x):set.delete(x),contains:x=>set.has(x)}; }
+  set textContent(value) {this._text=String(value);this.children=[];}
+  get textContent() {return this._text+this.children.map(c=>c.textContent).join('');}
+  appendChild(child) {child.parent=this;this.children.push(child);return child;}
+  append(...children) {children.forEach(c=>this.appendChild(c));}
+  replaceChildren(...children) {this.children=[];this._text='';this.append(...children);}
+  setAttribute(key,value) {this.attributes[key]=value;}
+  addEventListener(key,fn) {this.listeners[key]=fn;}
+  querySelectorAll(selector) {return descendants(this).filter(el=>selector==='input:checked'?el.tagName==='input'&&el.checked:el.tagName===selector);}
+  remove() {this.parent.children=this.parent.children.filter(c=>c!==this);}
+}
+const response = (data,ok=true)=>({ok,json:async()=>data});
+function fixture() {
+  const elements=new Map(), requests=[], notices=[];let project={id:'A',root_path:'/work/A'}, language='en',confirm=true,api=async()=>response({capabilities:[],url:'/preview/A/token/index.html'});
+  const document={createElement:tag=>new Element(tag),getElementById:id=>{if(!elements.has(id)) elements.set(id,new Element());return elements.get(id);}};
+  const context={window:{},document,confirm:()=>confirm};vm.createContext(context);
+  for(const file of ['activity.js','workbench.js','permissions.js']) vm.runInContext(fs.readFileSync(path.join(__dirname,'../web',file),'utf8'),context);
+  const options={project:()=>project,language:()=>language,api:(url,options)=>{requests.push({url,options});return api(url,options);},notice:(...args)=>notices.push(args),openFile:async p=>notices.push(['source',p]),refreshFiles:()=>{}};
+  return {document,context,options,requests,notices,el:id=>document.getElementById(id),setProject:p=>{project=p;},setLanguage:l=>{language=l;},setAPI:fn=>{api=fn;},setConfirm:v=>{confirm=v;},workbench:()=>new context.window.BotsTeamWorkbench(options),permissions:()=>{const p=new context.window.BotsTeamPermissions(options);p.init();return p;}};
+}
+
+test('project file links reject traversal, protocols, query and foreign roots',()=>{
+  const f=fixture(),local=f.context.window.BotsTeamMessages.localPath;
+  for(const raw of ['../x','%2e%2e/x','https://x/a','javascript:alert(1)','/work/AB/x','a?token=x','a\\b','a%00b']) assert.equal(local(raw,'/work/A'),null,raw);
+  assert.equal(local('/work/A/assets/a.svg','/work/A'),'assets/a.svg');assert.equal(local('./index.html#top'),'index.html');
+});
+test('safe Markdown creates local buttons, not model HTML or external anchors',()=>{
+  const f=fixture(),container=new Element(),opens=[];
+  f.context.window.BotsTeamMessages.render(container,'<img src=x onerror=alert(1)>\n[page](./index.html)\n[missing](gone.html)\n[external](https://x)\n```html\n<script>bad()</script>\n```',{root:'/work/A',files:new Set(['index.html']),open:p=>opens.push(p)});
+  assert.equal(descendants(container).some(el=>['img','script','a'].includes(el.tagName)),false);
+  const buttons=descendants(container).filter(el=>el.tagName==='button');assert.equal(buttons.length,2);buttons[0].listeners.click();assert.deepEqual(opens,['index.html']);assert.match(buttons[1].className,/is-missing/);
+});
+test('preview project switch rejects a late capability URL',async()=>{
+  const f=fixture(),w=f.workbench();w.reset(f.options.project());let finish;f.setAPI(()=>new Promise(resolve=>{finish=resolve;}));
+  const pending=w.previewFile('index.html');f.setProject({id:'B',root_path:'/work/B'});w.reset(f.options.project());finish(response({url:'/preview/A/token/index.html'}));await pending;
+  assert.equal(w.previewPath,'');assert.equal(f.el('preview-frame').src,'about:blank');
+});
+test('deleted preview clears address and missing artifacts never invent a preview',async()=>{
+  const f=fixture(),w=f.workbench();w.reset(f.options.project());await w.previewFile('index.html');w.setFiles([]);
+  assert.equal(w.previewPath,'');assert.equal(f.el('preview-path').textContent,'');const count=f.requests.length;await w.openArtifact('missing.html');assert.equal(f.requests.length,count);assert.match(f.notices[0][0],/File not found/);
+});
+test('tool activity merges matching start/end and retains actual failure',()=>{
+  const f=fixture(),w=f.workbench();const data={toolName:'write',toolCallId:'call-1',args:{path:'index.html'}};
+  w.event({id:1,run_id:'r',type:'tool_execution_start',payload:JSON.stringify(data)},'Frontend');w.event({id:2,run_id:'r',type:'tool_execution_end',payload:JSON.stringify({...data,isError:true,summary:'denied'})},'Frontend');
+  assert.equal(w.tools.size,1);const card=f.el('workbench-tool-list').children[0];assert.equal(card.classList.contains('is-error'),true);assert.match(card.textContent,/Failed/);assert.match(card.textContent,/index.html/);
+});
+test('permission editor cannot save before authoritative load or after a failed load',async()=>{
+  const f=fixture(),p=f.permissions();let finish;f.setAPI(()=>new Promise(resolve=>{finish=resolve;}));const pending=p.load();
+  assert.equal(f.el('btn-save-permission-policy').disabled,true);await p.save([]);assert.equal(f.requests.length,1);
+  finish(response({error:'cannot load'},false));await pending;assert.equal(p.loaded,false);assert.equal(f.el('permission-preset').disabled,true);await p.save([]);assert.equal(f.requests.length,1);
+});
+test('permission stale load and stale save do not overwrite the next project',async()=>{
+  const f=fixture(),p=f.permissions();let finish;f.setAPI(()=>new Promise(resolve=>{finish=resolve;}));const old=p.load();f.setProject({id:'B',root_path:'/work/B'});f.setAPI(async()=>response({capabilities:['file_write']}));await p.load();finish(response({capabilities:['shell']}));await old;
+  assert.equal(p.projectID,'B');assert.deepEqual([...p.saved],['file_write']);
+  f.setAPI(()=>new Promise(resolve=>{finish=resolve;}));const save=p.save([]);f.setProject({id:'C',root_path:'/work/C'});f.setAPI(async()=>response({capabilities:['network']}));await p.load();finish(response({capabilities:[]}));await save;assert.deepEqual([...p.saved],['network']);assert.equal(p.busy,false);
+});
+test('permission language changes keep unsaved grants; failed save keeps draft',async()=>{
+  const f=fixture(),p=f.permissions();await p.load();const box=f.el('permission-capability-list').querySelectorAll('input')[1];box.checked=true;f.el('permission-capability-list').listeners.change();f.setLanguage('zh');p.localize();assert.deepEqual([...p.values()],['shell']);
+  f.setAPI(async()=>response({error:'save failed'},false));await p.save();assert.deepEqual([...p.values()],['shell']);assert.match(f.el('permission-policy-feedback').textContent,/save failed/);
+});
+test('explicit permission confirmation can be declined; revoke persists an empty grant',async()=>{
+  const f=fixture(),p=f.permissions();await p.load();f.el('permission-capability-list').querySelectorAll('input')[0].checked=true;f.setConfirm(false);await p.save();assert.equal(f.requests.length,1);
+  f.setConfirm(true);await p.save([]);assert.equal(f.requests[1].options.method,'POST');assert.deepEqual([...f.requests[1].options.body.capabilities],[]);
+});
+
+test('readable execution excludes file bodies, merges replay and isolates Leader runs',()=>{
+  const f=fixture(),A=f.context.window.BotsTeamActivity,p=new A.Projection(),container=new Element();
+  const event=(id,type,run,payload)=>({id,type,run_id:run,task_id:'leader',payload:typeof payload==='string'?payload:JSON.stringify(payload)});
+  p.ingest(event(1,'text_delta','initial','Inspecting files.'));
+  const start=event(2,'tool_execution_start','initial',{toolName:'read',toolCallId:'one',args:{path:'src/app.js',offset:'2',limit:'10'}});p.ingest(start);p.ingest(start);
+  p.ingest(event(3,'tool_execution_end','initial',{toolName:'read',toolCallId:'one',summary:'PRIVATE FILE BODY'}));
+  p.ingest(event(4,'text_delta','final','Consolidated results.'));p.ingest(event(5,'thinking_delta','final','PRIVATE REASONING'));
+  p.render(container,'leader','initial',{english:true,status:'settled'});
+  assert.match(container.textContent,/Read file/);assert.match(container.textContent,/src\/app.js/);assert.match(container.textContent,/Completed/);assert.doesNotMatch(container.textContent,/PRIVATE|tool_execution|Consolidated/);
+  assert.equal(container.textContent.split('src/app.js').length,2);
+  p.render(container,'leader','final',{english:true,status:'completed'});assert.match(container.textContent,/Consolidated/);assert.doesNotMatch(container.textContent,/PRIVATE|src\/app.js/);
+});
+test('unfinished tools never look successful; commands redact obvious credentials',()=>{
+  const f=fixture(),A=f.context.window.BotsTeamActivity,call=A.merge(null,{id:1,run_id:'r',type:'tool_execution_start',payload:JSON.stringify({toolName:'bash',args:{command:'API_KEY=fixture-secret curl -H "Authorization: Bearer private-token" --token abc https://localhost'}})});
+  const view=A.describe(call,true,'cancelled');assert.match(view.outcome,/unconfirmed/);assert.equal(view.active,false);assert.doesNotMatch(view.detail,/fixture-secret|private-token|--token abc/);
+});
+test('persistent approval refresh updates saved footer policy without discarding a dirty draft',async()=>{
+  const f=fixture(),p=f.permissions();await p.load();f.el('permission-capability-list').querySelectorAll('input')[1].checked=true;f.el('permission-capability-list').listeners.change();
+  f.setAPI(async()=>response({capabilities:['file_write']}));await p.refreshSaved();assert.deepEqual([...p.saved],['file_write']);assert.deepEqual([...p.values()],['shell']);assert.equal(p.dirty,true);
+});
+
+test('confirmed scheduler handoff is not a failed delegation or a completed child',()=>{
+  const f=fixture(),A=f.context.window.BotsTeamActivity,p=new A.Projection(),w=f.workbench(),container=new Element();
+  const event=(id,type,payload)=>({id,type,run_id:'initial',task_id:'leader',payload:JSON.stringify(payload)});
+  const events=[event(1,'tool_execution_start',{toolName:'delegate_task',toolCallId:'one',args:{title:'Child'}}),event(2,'tool_execution_end',{toolName:'delegate_task',toolCallId:'one',isError:true,summary:'Unexpected end of JSON input'}),event(3,'task_phase',{phase:'waiting_children'})];
+  for(const e of events){p.ingest(e);w.event(e,'Leader');}p.render(container,'leader','initial',{english:true,status:'settled'});
+  assert.match(container.textContent,/Handed off.*waiting for child tasks/);assert.doesNotMatch(container.textContent,/Failed|Completed|Unexpected end/);
+  const tool=f.el('workbench-tool-list').children[0];assert.equal(tool.classList.contains('is-error'),false);assert.match(tool.textContent,/Handed off/);
+});

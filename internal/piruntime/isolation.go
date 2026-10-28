@@ -41,11 +41,57 @@ func snapshotAgentConfig(source string) (string, error) {
 		if err != nil || !json.Valid(raw) {
 			return fail()
 		}
+		if name == "models.json" {
+			var models ModelsFile
+			if json.Unmarshal(raw, &models) != nil {
+				return fail()
+			}
+			ApplyCatalogDefaults(&models)
+			// Apply the app preference only in this private run snapshot. Explicit
+			// false and all unknown vendor/capability metadata remain intact.
+			for id, provider := range models.Providers {
+				for i := range provider.Models {
+					provider.Models[i].ContextWindow, provider.Models[i].MaxTokens = provider.Models[i].EffectiveCapacity()
+				}
+				models.Providers[id] = provider
+			}
+			raw, err = json.Marshal(models)
+			if err != nil || len(raw) > maxConfigBytes {
+				return fail()
+			}
+		}
 		if err = os.WriteFile(filepath.Join(target, name), raw, 0600); err != nil {
 			return fail()
 		}
 	}
 	return target, nil
+}
+
+// Change only the run-owned snapshot, preserving unknown settings and compaction keys.
+func snapshotCompaction(dir string, enabled bool) error {
+	path := filepath.Join(dir, "settings.json")
+	settings := map[string]json.RawMessage{}
+	raw, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
+		return errors.New("read private Pi settings failed")
+	}
+	if err == nil && (json.Unmarshal(raw, &settings) != nil || settings == nil) {
+		return errors.New("invalid private Pi settings object")
+	}
+	compaction := map[string]json.RawMessage{}
+	if raw := settings["compaction"]; len(raw) > 0 && (json.Unmarshal(raw, &compaction) != nil || compaction == nil) {
+		return errors.New("invalid private Pi compaction settings")
+	}
+	compaction["enabled"], _ = json.Marshal(enabled)
+	settings["compaction"], _ = json.Marshal(compaction)
+	raw, err = json.Marshal(settings)
+	if err != nil || len(raw) > maxConfigBytes {
+		return errors.New("private Pi settings exceed limit")
+	}
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		return errors.New("write private Pi settings failed")
+	}
+	return nil
 }
 
 // The extension file is a trusted application resource, not a watched project

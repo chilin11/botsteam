@@ -13,21 +13,25 @@ import (
 	"strings"
 	"sync"
 
+	"botsteam/internal/mcpconfig"
 	"botsteam/internal/permissions"
 	"botsteam/internal/plugins"
 )
 
 type Services struct {
-	Permissions *permissions.Broker
-	Plugins     *plugins.Manager
-	DataDir     string
+	Permissions   *permissions.Broker
+	Plugins       *plugins.Manager
+	DataDir       string
+	MCP           *mcpconfig.Manager
+	PiPath        string
+	ExtensionPath string
 }
 
 func (s *Server) ConfigureServices(services Services) { s.services = services }
 
 type securityState struct {
-	token, session, csrf string
-	fileMu               sync.Mutex
+	token, session, csrf, preview string
+	fileMu                        sync.Mutex
 }
 
 func secret() string {
@@ -38,7 +42,7 @@ func secret() string {
 	return hex.EncodeToString(b[:])
 }
 func newSecurityState() *securityState {
-	return &securityState{token: secret(), session: secret(), csrf: secret()}
+	return &securityState{token: secret(), session: secret(), csrf: secret(), preview: secret()}
 }
 
 // LoginToken is for the local startup URL fragment. Never put it in logs/events/prompts.
@@ -63,6 +67,10 @@ func (s *Server) serveSecure(w http.ResponseWriter, r *http.Request) {
 	remote, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil || net.ParseIP(remote) == nil || !net.ParseIP(remote).IsLoopback() || !localHost(r.Host) {
 		writeError(w, 403, "loopback access only")
+		return
+	}
+	if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/preview/") {
+		s.handlePreviewAsset(w, r)
 		return
 	}
 	if origin := r.Header.Get("Origin"); origin != "" {

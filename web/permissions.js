@@ -1,0 +1,98 @@
+// User-managed capability grants. Runtime/model tools cannot edit this policy.
+(function () {
+  "use strict";
+  const capabilities = [
+    ["file_write", "项目文件写入", "Project file writes", "受项目路径检查约束", "Confined by project path checks"],
+    ["shell", "终端命令", "Shell commands", "使用系统账号，可访问项目以外的文件和网络", "Host account access, including files and network outside the project"],
+    ["plugin_execute", "执行已启用插件", "Run enabled plugins", "插件仍须手动启用；还需要授予其声明的能力", "Plugins must still be enabled and their declared capabilities granted"],
+    ["mcp_execute", "连接和调用已启用 MCP", "Connect and call enabled MCP", "stdio 使用系统账号，HTTP 会联网；仅限当前任务的配置快照", "Stdio uses your OS account; HTTP uses the network. Only the run's explicit configuration snapshot"],
+    ["network", "插件联网", "Plugin network access", "允许声明联网能力的插件", "For plugins declaring network access"],
+    ["browser_read", "浏览器读取", "Browser observation", "允许已接入工具读取浏览器", "For connected browser observation tools"],
+    ["browser_control", "浏览器操作", "Browser control", "允许已接入工具导航、点击或输入", "For connected navigation, click and input tools"],
+    ["computer_observe", "桌面观察", "Desktop observation", "仍需 macOS 系统权限与实际工具", "Requires macOS permissions and a connected tool"],
+    ["computer_control", "桌面控制", "Desktop control", "高权限：允许已接入工具操作其他应用", "High privilege: connected tools may operate other apps"]
+  ];
+  const presets = {ask:[], files:["file_write"], trusted:["file_write", "shell", "plugin_execute", "mcp_execute", "network", "browser_read", "browser_control"]};
+  const modeFor = values => Object.keys(presets).find(key => presets[key].length === values.length && presets[key].every(value => values.includes(value))) || "custom";
+  class Permissions {
+    constructor(options) { this.options = options; this.sequence = 0; this.projectID = ""; this.saved = []; this.busy = false; this.loaded = false; this.dirty = false; }
+    el(id) { return document.getElementById(id); }
+    text(zh, en) { return this.options.language() === "en" ? en : zh; }
+    init() {
+      this.el("btn-save-permission-policy").addEventListener("click", () => this.save());
+      this.el("btn-revoke-permissions").addEventListener("click", () => this.save([]));
+      this.el("permission-capability-list").addEventListener("change", () => { this.dirty = true; this.el("permission-preset").value = modeFor(this.values()); window.BotsTeamChoices?.refresh("permission-preset"); });
+      this.el("permission-preset").addEventListener("change", event => {
+        if (this.busy || !this.loaded) return;
+        if (!presets[event.target.value]) return;
+        this.dirty = true; this.render(presets[event.target.value]);
+      });
+    }
+    mode() { return this.loaded ? modeFor(this.saved) : "unknown"; }
+    async applyMode(mode) {
+      if (!presets[mode] || this.busy || !this.loaded) return false;
+      if (this.dirty && !confirm(this.text("切换模式将放弃设置中未保存的权限草稿，继续？", "Changing mode discards unsaved permission edits. Continue?"))) return false;
+      return this.save(presets[mode]);
+    }
+    values() { return [...this.el("permission-capability-list").querySelectorAll("input:checked")].map(el => el.value); }
+    localize() { this.render(this.loaded ? this.values() : this.saved); }
+    render(values = this.saved) {
+      const list = this.el("permission-capability-list"); list.replaceChildren();
+      for (const [id, zh, en, zhHint, enHint] of capabilities) {
+        const row = document.createElement("label"); row.className = "permission-capability-row";
+        const checkbox = document.createElement("input"); checkbox.type = "checkbox"; checkbox.value = id; checkbox.checked = values.includes(id); checkbox.disabled = this.busy || !this.loaded;
+        const info = document.createElement("span"), title = document.createElement("strong"), hint = document.createElement("small");
+        title.textContent = this.text(zh, en); hint.textContent = this.text(zhHint, enHint); info.append(title, hint); row.append(checkbox, info); list.appendChild(row);
+      }
+      this.el("permission-preset").value = modeFor(values);
+      const disabled = this.busy || !this.loaded || !this.projectID;
+      this.el("permission-preset").disabled = disabled;
+      this.el("btn-save-permission-policy").disabled = disabled;
+      this.el("btn-revoke-permissions").disabled = disabled;
+      window.BotsTeamChoices?.refresh("permission-preset");
+      this.options.onState?.();
+    }
+    async load() {
+      const project = this.options.project();
+      if (project?.id === this.projectID && this.loaded && this.dirty) { this.localize(); return; }
+      const sequence = ++this.sequence; this.projectID = project?.id || ""; this.saved = []; this.loaded = false; this.dirty = false; this.busy = !!project;
+      this.el("permission-project-root").textContent = project?.root_path || this.text("先选择一个项目", "Select a project first");
+      this.el("permission-policy-feedback").textContent = ""; this.el("permission-preset").value = "custom"; this.render();
+      if (!project) return;
+      try {
+        const response = await this.options.api(`/api/permission-policy?project_id=${encodeURIComponent(project.id)}`), data = await response.json();
+        if (sequence !== this.sequence || project.id !== this.options.project()?.id) return;
+        if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+        this.saved = data.capabilities || []; this.loaded = true;
+      } catch (error) { if (sequence === this.sequence) this.el("permission-policy-feedback").textContent = error.message; }
+      finally { if (sequence === this.sequence) { this.busy = false; this.render(); } }
+    }
+    async refreshSaved() {
+      const projectID=this.projectID,sequence=this.sequence;
+      if(!projectID||this.busy||projectID!==this.options.project()?.id)return;
+      try{
+        const response=await this.options.api(`/api/permission-policy?project_id=${encodeURIComponent(projectID)}`),data=await response.json();
+        if(!response.ok||sequence!==this.sequence||projectID!==this.options.project()?.id)return;
+        this.saved=data.capabilities||[];this.loaded=true;
+        if(!this.dirty)this.render();else this.options.onState?.();
+      }catch{/* Keep the last authoritative policy; never optimistically grant. */}
+    }
+    async save(explicit) {
+      if (this.busy || !this.loaded || !this.projectID || this.projectID !== this.options.project()?.id) return;
+      const values = explicit || this.values();
+      if (values.some(value => !this.saved.includes(value)) && !confirm(this.text("持续授权只应用于此项目，但终端/插件可使用你的系统账号访问项目外资源，并非沙箱。授权将保存在本机，直到你撤销。继续？", "This persistent grant applies to this project, but shell/plugins can access resources outside it as your OS account, not a sandbox. It is saved locally until revoked. Continue?"))) return;
+      const projectID = this.projectID, sequence = ++this.sequence; this.busy = true; this.render(values); let succeeded = false;
+      try {
+        const response = await this.options.api("/api/permission-policy", {method:"POST", body:{project_id:projectID, capabilities:values}}), data = await response.json();
+        if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+        if (sequence !== this.sequence || projectID !== this.options.project()?.id) return;
+        this.saved = data.capabilities || []; this.dirty = false; succeeded = true;
+        this.el("permission-policy-feedback").textContent = this.text("已保存，立即用于后续工具调用。撤销不会回滚已执行操作。", "Saved. Applies to subsequent tool calls immediately. Revocation does not undo completed actions.");
+        this.options.onChange?.();
+      } catch (error) { if (sequence === this.sequence) this.el("permission-policy-feedback").textContent = error.message; }
+      finally { if (sequence === this.sequence) { this.busy = false; this.render(succeeded ? this.saved : values); } }
+      return succeeded;
+    }
+  }
+  window.BotsTeamPermissions = Permissions;
+})();

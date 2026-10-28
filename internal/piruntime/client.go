@@ -131,6 +131,14 @@ func NewClient(cfg Config) (*Client, error) {
 		return nil, err
 	}
 	cfg.AgentDir = tempDir
+	if cfg.AutoCompaction != nil {
+		enabled := *cfg.AutoCompaction
+		cfg.AutoCompaction = &enabled
+		if err := snapshotCompaction(tempDir, enabled); err != nil {
+			_ = os.RemoveAll(tempDir)
+			return nil, err
+		}
+	}
 	if strings.TrimSpace(cfg.SystemPrompt) == "" {
 		cfg.SystemPrompt = defaultSystemPrompt
 	}
@@ -142,6 +150,17 @@ func NewClient(cfg Config) (*Client, error) {
 			return nil, snapshotErr
 		}
 		cfg.ExtensionPath = path
+	}
+	if len(cfg.MCPSnapshot) > 0 {
+		if len(cfg.MCPSnapshot) > 128*1024 || !json.Valid(cfg.MCPSnapshot) || cfg.ExtensionPath == "" {
+			_ = os.RemoveAll(tempDir)
+			return nil, errors.New("invalid explicit MCP snapshot")
+		}
+		if err := os.WriteFile(filepath.Join(tempDir, "botsteam-mcp.json"), cfg.MCPSnapshot, 0600); err != nil {
+			_ = os.RemoveAll(tempDir)
+			return nil, errors.New("write private MCP snapshot failed")
+		}
+		cfg.MCPSnapshot = append(json.RawMessage(nil), cfg.MCPSnapshot...)
 	}
 	// Copy caller-owned containers so runtime isolation cannot be changed later.
 	env := make(map[string]string, len(cfg.Env))
@@ -194,6 +213,19 @@ func (c *Client) Start(ctx context.Context) error {
 	// environment variables are intentionally preserved (and never logged).
 	env["PI_CODING_AGENT_DIR"] = c.cfg.AgentDir
 	env["BOTSTEAM_SYSTEM_PROMPT"] = c.cfg.SystemPrompt
+	delete(env, "BOTSTEAM_MCP_CONFIG")
+	if len(c.cfg.MCPSnapshot) > 0 {
+		env["BOTSTEAM_MCP_CONFIG"] = filepath.Join(c.cfg.AgentDir, "botsteam-mcp.json")
+	}
+	// Probe is an explicit host-only operation, never inherited from the parent shell.
+	delete(env, "BOTSTEAM_MCP_PROBE")
+	if c.cfg.Env["BOTSTEAM_MCP_PROBE"] == "1" {
+		env["BOTSTEAM_MCP_PROBE"] = "1"
+	}
+	delete(env, "BOTSTEAM_MODEL_CATALOG")
+	if c.cfg.Env["BOTSTEAM_MODEL_CATALOG"] == "1" {
+		env["BOTSTEAM_MODEL_CATALOG"] = "1"
+	}
 	// Sessions are fresh and ephemeral; inherited session roots must not reconnect runs.
 	delete(env, "PI_CODING_AGENT_SESSION_DIR")
 	env["NO_COLOR"], env["TERM"] = "1", "dumb"
@@ -323,6 +355,9 @@ func (c *Client) handleExtensionUI(rec EventRecord) {
 	if json.Unmarshal(rec.Raw, &req) != nil || req.ID == "" {
 		return
 	}
+	if req.Method == "notify" {
+		return
+	} // read-only native notifications do not accept a response
 	ctx, cancel := context.WithTimeout(c.runCtx, c.cfg.ApprovalTimeout)
 	defer cancel()
 	response := map[string]any{"type": "extension_ui_response", "id": req.ID}

@@ -25,6 +25,8 @@ type Config struct {
 	ProviderID      string
 	ModelID         string
 	ThinkingLevel   string
+	AutoCompaction  *bool           // optional per-run override in the private settings snapshot
+	MCPSnapshot     json.RawMessage // Go-owned explicit project configuration; private per-run file
 	Env             map[string]string
 	ApprovalHandler func(context.Context, UIRequest) (bool, error)
 	CommandTimeout  time.Duration // defaults to 30 seconds, including writes
@@ -33,12 +35,15 @@ type Config struct {
 
 // ModelInfo identifies both halves of a provider/model pair.
 type ModelInfo struct {
-	ID            string `json:"id"`
-	Name          string `json:"name,omitempty"`
-	Provider      string `json:"provider,omitempty"`
-	Reasoning     bool   `json:"reasoning,omitempty"`
-	ContextWindow int    `json:"contextWindow,omitempty"`
-	MaxTokens     int    `json:"maxTokens,omitempty"`
+	ID                      string             `json:"id"`
+	Name                    string             `json:"name,omitempty"`
+	Provider                string             `json:"provider,omitempty"`
+	Reasoning               bool               `json:"reasoning"`
+	ContextWindow           int                `json:"contextWindow,omitempty"`
+	MaxTokens               int                `json:"maxTokens,omitempty"`
+	ThinkingLevelMap        map[string]*string `json:"thinkingLevelMap,omitempty"`
+	DefaultThinkingLevel    string             `json:"defaultThinkingLevel,omitempty"`
+	SupportedThinkingLevels []string           `json:"supportedThinkingLevels,omitempty"`
 }
 
 type State struct {

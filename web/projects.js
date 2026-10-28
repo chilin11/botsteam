@@ -23,14 +23,15 @@
     }
     setBusy(busy) {
       this.busy = busy;
-      ["btn-new-project", "btn-welcome-project", "btn-open-project-folder", "btn-close-project-folder", "btn-cancel-project-folder", "project-folder-path"].forEach(id => {
+      ["btn-new-project", "btn-welcome-project", "btn-bot-workspace-folder", "btn-open-project-folder", "btn-close-project-folder", "btn-cancel-project-folder", "project-folder-path"].forEach(id => {
         this.el(id).disabled = busy;
       });
       this.el("btn-open-project-folder").setAttribute("aria-busy", String(busy));
       this.el("btn-new-project").setAttribute("aria-busy", String(busy));
     }
-    async open() {
+    async open(target = null) {
       if (this.busy) return;
+      this.target = target;
       const bridge = window.webkit?.messageHandlers?.chooseProjectDirectory;
       if (!bridge) {
         this.el("project-folder-error").textContent = "";
@@ -44,7 +45,7 @@
         const result = await bridge.postMessage({ language: this.options.language() });
         if (!result || result.cancelled) return;
         if (typeof result.path !== "string" || !result.path) throw new Error(this.text("未收到有效的文件夹路径。", "No valid folder path was returned."));
-        await this.add(result.path);
+        await this.add(result.path, target);
       } catch (error) {
         this.options.notice(this.text("无法打开项目：", "Could not open project: ") + error.message, true);
       } finally { this.setBusy(false); }
@@ -60,7 +61,7 @@
       this.el("project-folder-error").textContent = "";
       this.el("project-folder-path").removeAttribute("aria-invalid");
       try {
-        await this.add(path);
+        await this.add(path, this.target);
         this.setBusy(false);
         this.close();
       } catch (error) {
@@ -68,12 +69,12 @@
         this.el("project-folder-path").setAttribute("aria-invalid", "true");
       } finally { this.setBusy(false); }
     }
-    async add(path) {
+    async add(path, target = null) {
       const response = await this.options.api("/api/projects", { method: "POST", body: { root_path: path } });
       const project = await response.json();
       if (!response.ok) throw new Error(project.error || `HTTP ${response.status}`);
       if (!project.id || !project.root_path) throw new Error(this.text("项目响应无效。", "Invalid project response."));
-      this.options.onOpen(project);
+      this.options.onOpen(project, target);
     }
   }
   window.BotsTeamProjects = Projects;

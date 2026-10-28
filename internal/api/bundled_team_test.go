@@ -1,0 +1,245 @@
+package api_test
+
+import (
+	"botsteam/internal/api"
+	"botsteam/internal/core"
+	"botsteam/internal/engine"
+	"botsteam/internal/permissions"
+	"botsteam/internal/store"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func TestBundledPiDelegatesWritesAndPreviews(t *testing.T)          { runBundledTeam(t, false) }
+func TestBundledPiBatchPlanDependenciesAndConvergence(t *testing.T) { runBundledTeam(t, true) }
+
+func runBundledTeam(t *testing.T, batch bool) {
+	piPath, _ := filepath.Abs("../../resources/pi-engine/pi")
+	if _, err := os.Stat(piPath); err != nil {
+		t.Skip("bundled platform Pi is unavailable")
+	}
+	extension, _ := filepath.Abs("../../resources/extensions/control.ts")
+	dir := t.TempDir()
+	root := filepath.Join(dir, "workspace")
+	agent := filepath.Join(dir, "private/agent")
+	os.MkdirAll(root, 0700)
+	os.MkdirAll(agent, 0700)
+	const page = `<!doctype html><html><body><h1>Hello World</h1><svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="20"/></svg></body></html>`
+	var requests, workerCalls, reviewerCalls, resultCalls atomic.Int32
+	var sawRoster, sawTools, sawDependency, sawDelivery atomic.Bool
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Messages []struct {
+				Role    string          `json:"role"`
+				Content json.RawMessage `json:"content"`
+			} `json:"messages"`
+			Tools json.RawMessage `json:"tools"`
+		}
+		if json.NewDecoder(r.Body).Decode(&body) != nil {
+			http.Error(w, "bad fixture request", 400)
+			return
+		}
+		if requests.Add(1) > 16 {
+			http.Error(w, "fixture request budget exceeded", 500)
+			return
+		}
+		var system, user strings.Builder
+		hasTool := false
+		for _, m := range body.Messages {
+			var text string
+			if json.Unmarshal(m.Content, &text) != nil {
+				var blocks []struct {
+					Text string `json:"text"`
+				}
+				json.Unmarshal(m.Content, &blocks)
+				for _, b := range blocks {
+					text += b.Text
+				}
+			}
+			if m.Role == "system" || m.Role == "developer" {
+				system.WriteString(text)
+			}
+			if m.Role == "user" {
+				user.WriteString(text)
+			}
+			if m.Role == "tool" {
+				hasTool = true
+			}
+		}
+		tools := string(body.Tools)
+		if strings.Contains(tools, `"team_list"`) && strings.Contains(tools, `"delegate_tasks"`) && strings.Contains(tools, `"preview_file"`) {
+			sawTools.Store(true)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		emit := func(delta any, reason any) {
+			raw, _ := json.Marshal(map[string]any{"id": "offline-team", "object": "chat.completion.chunk", "created": 1, "model": "team-fixture", "choices": []any{map[string]any{"index": 0, "delta": delta, "finish_reason": reason}}})
+			fmt.Fprintf(w, "data: %s\n\n", raw)
+		}
+		call := func(id, name string, args any) {
+			raw, _ := json.Marshal(args)
+			emit(map[string]any{"role": "assistant", "tool_calls": []any{map[string]any{"index": 0, "id": id, "type": "function", "function": map[string]any{"name": name, "arguments": string(raw)}}}}, nil)
+			emit(map[string]any{}, "tool_calls")
+		}
+		final := func(text string) {
+			emit(map[string]any{"role": "assistant", "content": text}, nil)
+			emit(map[string]any{}, "stop")
+		}
+		if strings.Contains(system.String(), "Selected role: Frontend Fixture") {
+			switch workerCalls.Add(1) {
+			case 1:
+				call("write-page", "write", map[string]any{"path": "hello.html", "content": page})
+			case 2:
+				call("read-page", "read", map[string]any{"path": "hello.html"})
+			case 3:
+				call("preview-page", "preview_file", map[string]any{"path": "hello.html"})
+			default:
+				final("Created [hello.html](./hello.html). File read back; preview requested, not visually verified.")
+			}
+		} else if strings.Contains(system.String(), "Selected role: Reviewer Fixture") {
+			if strings.Contains(user.String(), `"dependency_deliveries"`) && strings.Contains(user.String(), "preview requested, not visually verified") && strings.Contains(user.String(), `"revision":1`) {
+				sawDependency.Store(true)
+			}
+			if reviewerCalls.Add(1) == 1 {
+				call("review-read", "read", map[string]any{"path": "hello.html"})
+			} else {
+				final("Reviewed actual hello.html file: Hello World exists. No visual test performed.")
+			}
+		} else if strings.Contains(user.String(), `"status":"completed"`) {
+			if strings.Contains(user.String(), `"ready_child_deliveries"`) && strings.Contains(user.String(), "preview requested, not visually verified") && strings.Contains(user.String(), `"handoff_revision":1`) {
+				sawDelivery.Store(true)
+			}
+			resultCalls.Add(1)
+			final("Team delivered [hello.html](./hello.html). Persisted child deliveries consolidated without polling. Preview requested, no visual verification claim.")
+		} else if hasTool {
+			final("Waiting for the delegated frontend task.")
+		} else {
+			if strings.Contains(user.String(), `"team_directory"`) && strings.Contains(user.String(), `"id":"bot_frontend"`) {
+				sawRoster.Store(true)
+			}
+			if batch {
+				call("delegate-plan", "delegate_tasks", map[string]any{"plan_id": "hello-v1", "summary": "Create a page, then independently review its real file", "tasks": []any{
+					map[string]any{"key": "review", "assigned_employee_id": "bot_reviewer", "title": "Review page", "description": "Read hello.html after frontend delivery and report actual findings.", "acceptance": "Read the actual file; report findings, never claim a visual test.", "depends_on": []string{"page"}},
+					map[string]any{"key": "page", "assigned_employee_id": "bot_frontend", "title": "Hello World page", "description": "Create hello.html, read it back and request preview_file. Preserve unrelated files.", "acceptance": "Actual hello.html exists and is read back; preview requested."},
+				}})
+			} else {
+				call("delegate-frontend", "delegate_task", map[string]any{"assigned_employee_id": "bot_frontend", "title": "Hello World page", "description": "Create hello.html, read it back and request preview_file. Preserve unrelated files."})
+			}
+		}
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer upstream.Close()
+	models := map[string]any{"providers": map[string]any{"offline-team": map[string]any{"api": "openai-completions", "baseUrl": upstream.URL + "/v1", "apiKey": "test-only-no-billing", "models": []any{map[string]any{"id": "team-fixture", "input": []string{"text"}, "contextWindow": 32768, "maxTokens": 4096}}}}}
+	raw, _ := json.Marshal(models)
+	os.WriteFile(filepath.Join(agent, "models.json"), raw, 0600)
+	os.WriteFile(filepath.Join(agent, "settings.json"), []byte(`{"cacheWarming":"off","enableInstallTelemetry":false}`), 0600)
+	db, err := store.Open(filepath.Join(dir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+	p, _ := db.GetProject(ctx, "proj_botsteam")
+	p.RootPath = root
+	p.Mode = core.ModeLeader
+	db.UpsertProject(ctx, p)
+	for _, id := range []string{"bot_leader", "bot_frontend", "bot_reviewer"} {
+		emp, _ := db.GetEmployee(ctx, id)
+		emp.ProviderID = "offline-team"
+		emp.ModelID = "team-fixture"
+		emp.ThinkingLevel = "off"
+		emp.AutoCompact = false
+		if id == "bot_frontend" {
+			emp.Name = "Frontend Fixture"
+		}
+		if id == "bot_reviewer" {
+			emp.Name = "Reviewer Fixture"
+		}
+		if err = db.UpsertEmployee(ctx, emp); err != nil {
+			t.Fatal(err)
+		}
+	}
+	broker := permissions.New(time.Second, nil)
+	if err = broker.SetPolicy(permissions.Policy{ProjectID: p.ID, Root: root, Capabilities: []string{"file_write"}}); err != nil {
+		t.Fatal(err)
+	}
+	bridgeURL := ""
+	eng := engine.NewEngine(db, engine.Options{PiPath: piPath, AgentDir: agent, MaxConcurrentRuns: 1, PrepareRun: func(ctx context.Context, task *core.Task, project *core.Project, emp *core.Employee, runID string) (engine.RunSetup, error) {
+		token, cleanup := broker.Register(ctx, permissions.Run{RunID: runID, TaskID: task.ID, ProjectID: project.ID, EmployeeID: emp.ID, Root: root})
+		return engine.RunSetup{ExtensionPath: extension, Env: map[string]string{"BOTSTEAM_BRIDGE_URL": bridgeURL + "/api/runtime", "BOTSTEAM_RUN_TOKEN": token, "PI_OFFLINE": "1", "PI_TELEMETRY": "0"}, Cleanup: cleanup}, nil
+	}})
+	defer eng.Close(context.Background())
+	srv := api.NewServer(db, eng, nil, root)
+	srv.ConfigureServices(api.Services{Permissions: broker, DataDir: filepath.Join(dir, "private")})
+	bridge := httptest.NewServer(srv)
+	defer bridge.Close()
+	bridgeURL = bridge.URL
+	task, err := eng.SubmitTask(ctx, engine.SubmitTaskRequest{ProjectID: p.ID, Mode: core.ModeLeader, Title: "Call frontend to create Hello World"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for ctx.Err() == nil {
+		latest, _ := db.GetTask(ctx, task.ID)
+		if latest != nil && store.Terminal(latest.Status) {
+			task = latest
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if ctx.Err() != nil || task.Status != core.TaskCompleted {
+		t.Fatalf("team failed: status=%s result=%s context=%v", task.Status, task.ResultSummary, ctx.Err())
+	}
+	children, _ := db.ListSubtasks(ctx, task.ID)
+	expected := 1
+	if batch {
+		expected = 2
+	}
+	if len(children) != expected {
+		t.Fatalf("bad delegation count: %+v", children)
+	}
+	for _, child := range children {
+		if child.Status != core.TaskCompleted {
+			t.Fatalf("child failed: %+v", child)
+		}
+	}
+	if !sawDelivery.Load() || (batch && (!sawDependency.Load() || reviewerCalls.Load() != 2 || resultCalls.Load() != 1)) {
+		t.Fatalf("missing dependency/delivery convergence: delivery=%t dependency=%t review=%d final=%d", sawDelivery.Load(), sawDependency.Load(), reviewerCalls.Load(), resultCalls.Load())
+	}
+	actual, err := os.ReadFile(filepath.Join(root, "hello.html"))
+	if err != nil || string(actual) != page {
+		t.Fatal("actual worker artifact missing", err)
+	}
+	events, err := db.ListEventsForProject(ctx, p.ID, 0, 200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview := false
+	plans := 0
+	for _, ev := range events {
+		if ev.Type == "team_plan" {
+			plans++
+		}
+		if ev.Type == "workspace_preview" {
+			preview = true
+		}
+		if strings.HasPrefix(ev.Type, "tool_execution_") && !json.Valid([]byte(ev.Payload)) {
+			t.Fatal("invalid persisted tool JSON")
+		}
+	}
+	if !preview || !sawRoster.Load() || !sawTools.Load() || workerCalls.Load() != 4 || len(broker.List(p.ID)) != 0 {
+		t.Fatalf("incomplete chain: preview=%t roster=%t tools=%t workerCalls=%d approvals=%d", preview, sawRoster.Load(), sawTools.Load(), workerCalls.Load(), len(broker.List(p.ID)))
+	}
+	if batch && plans != 1 {
+		t.Fatal("complete plan not persisted exactly once", plans)
+	}
+	t.Logf("actual bundled Pi: batch=%t children=%d frontend tool turns=%d reviewer turns=%d result retrievals=%d; %d localhost requests, zero paid inference", batch, len(children), workerCalls.Load(), reviewerCalls.Load(), resultCalls.Load()-1, requests.Load())
+}

@@ -36,6 +36,14 @@ func (e *Engine) RuntimeTool(ctx context.Context, taskID, name string, args json
 	}
 
 	switch name {
+	case "team_list":
+		return e.teamDirectory(ctx, t)
+	case "delegate_tasks":
+		var plan DelegationPlan
+		if err := decodeArgs(args, &plan); err != nil {
+			return nil, err
+		}
+		return e.DelegatePlan(ctx, t.ID, plan)
 	case "memory_search":
 		return e.recallMemory(ctx, t, args)
 	case "memory_save":
@@ -112,6 +120,13 @@ func (e *Engine) RuntimeTool(ctx context.Context, taskID, name string, args json
 		if emp == nil || emp.Role != "leader" {
 			return nil, errors.New("only Leader bot can delegate tasks")
 		}
+		project, err := e.store.GetProject(ctx, t.ProjectID)
+		if err != nil {
+			return nil, err
+		}
+		if project == nil || t.Mode != core.ModeLeader || t.AssignedEmployeeID != project.LeaderEmployeeID {
+			return nil, errors.New("delegation requires the project's team collaboration mode")
+		}
 		var req struct {
 			AssignedEmployeeID string                `json:"assigned_employee_id"`
 			Title              string                `json:"title"`
@@ -124,6 +139,24 @@ func (e *Engine) RuntimeTool(ctx context.Context, taskID, name string, args json
 		}
 		if strings.TrimSpace(req.AssignedEmployeeID) == "" || strings.TrimSpace(req.Title) == "" {
 			return nil, errors.New("assigned_employee_id and title required")
+		}
+		target, err := e.store.GetEmployee(ctx, req.AssignedEmployeeID)
+		if err != nil {
+			return nil, err
+		}
+		if target == nil {
+			members, lookupErr := e.teamMembers(ctx)
+			if lookupErr != nil {
+				return nil, lookupErr
+			}
+			ids := make([]string, 0, len(members))
+			for _, member := range members {
+				ids = append(ids, member.ID+" ("+member.Name+")")
+			}
+			return nil, fmt.Errorf("target member %q not found; use the exact ID from team_list: %s", req.AssignedEmployeeID, strings.Join(ids, ", "))
+		}
+		if target.ID == t.AssignedEmployeeID || target.Role == "leader" {
+			return nil, errors.New("delegate to a worker member, not a Leader; recursive delegation is disabled")
 		}
 		child, err := e.DelegateSubtask(ctx, t.ID, req.AssignedEmployeeID, req.Title, req.Description, req.Handoff, req.DependencyTaskIDs...)
 		if err != nil {
@@ -160,6 +193,7 @@ func (e *Engine) RuntimeTool(ctx context.Context, taskID, name string, args json
 			"status":         child.Status,
 			"result_summary": child.ResultSummary,
 			"handoff":        child.Handoff,
+			"control":        child.Control,
 		}, nil
 
 	case "context_compact":

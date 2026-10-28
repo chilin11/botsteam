@@ -28,6 +28,7 @@ type Server struct {
 	security      *securityState
 	services      Services
 	projectMu     sync.Mutex
+	mcpProbeMu    sync.Mutex
 }
 
 // NewServer configures HTTP routing using standard library http.NewServeMux.
@@ -46,6 +47,7 @@ func NewServer(s *store.Store, eng *engine.Engine, webFS fs.FS, workspaceRoot ..
 	srv.security = newSecurityState()
 	srv.routes()
 	srv.extraRoutes()
+	srv.workbenchRoutes()
 	return srv
 }
 
@@ -84,6 +86,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/tasks", s.handleSubmitTask)
 	s.mux.HandleFunc("GET /api/tasks/{id}", s.handleGetTask)
 	s.mux.HandleFunc("POST /api/tasks/{id}/cancel", s.handleCancelTask)
+	s.mux.HandleFunc("POST /api/tasks/{id}/retry", s.handleRetryTask)
 	s.mux.HandleFunc("POST /api/tasks/{id}/delegate", s.handleDelegateSubtask)
 	s.mux.HandleFunc("GET /api/tasks/{id}/stats", s.handleGetTaskStats)
 	s.mux.HandleFunc("POST /api/tasks/{id}/compact", s.handleCompactTask)
@@ -117,12 +120,21 @@ func (s *Server) handleListProjects(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, projects)
 }
 
-
 func (s *Server) handleListEmployees(w http.ResponseWriter, r *http.Request) {
 	employees, err := s.store.ListEmployees(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	projectID := r.URL.Query().Get("project_id")
+	if projectID == "" {
+		projectID = "proj_botsteam"
+	}
+	project, _ := s.store.GetProject(r.Context(), projectID)
+	for i := range employees {
+		if resolved, _ := s.engine.ResolveEmployeeModel(r.Context(), project, &employees[i]); resolved != nil {
+			employees[i] = *resolved
+		}
 	}
 	writeJSON(w, http.StatusOK, employees)
 }
@@ -214,7 +226,7 @@ func (s *Server) handleCreateEmployee(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGetModels(w http.ResponseWriter, r *http.Request) {
-	models, err := piruntime.ListModels(s.engine.AgentDir())
+	models, err := piruntime.ListModels(s.agentDir())
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{"models": []piruntime.ModelInfo{}})
 		return
@@ -230,6 +242,9 @@ func (s *Server) handleListTasks(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	for i := range tasks {
+		s.taskView(&tasks[i])
 	}
 	writeJSON(w, http.StatusOK, tasks)
 }
@@ -259,16 +274,50 @@ func (s *Server) handleGetTask(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "task not found")
 		return
 	}
+	s.taskView(task)
 	writeJSON(w, http.StatusOK, task)
 }
 
 func (s *Server) handleCancelTask(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	if err := s.engine.CancelTask(r.Context(), id); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+	var req engine.InterruptRequest
+	// Older clients posted an empty body or project_id only.
+	if r.ContentLength != 0 {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeError(w, 400, "invalid cancellation request")
+			return
+		}
+	}
+	task, err := s.engine.InterruptTask(r.Context(), r.PathValue("id"), req)
+	if err != nil {
+		writeError(w, 409, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "task_id": id})
+	s.taskView(task)
+	writeJSON(w, 200, task)
+}
+func (s *Server) handleRetryTask(w http.ResponseWriter, r *http.Request) {
+	var req engine.RetryRequest
+	if decode(r, &req) != nil {
+		writeError(w, 400, "invalid continuation request")
+		return
+	}
+	task, err := s.engine.RetryTask(r.Context(), r.PathValue("id"), req)
+	if err != nil {
+		writeError(w, 409, err.Error())
+		return
+	}
+	writeJSON(w, 201, task)
+}
+func (s *Server) taskView(task *core.Task) {
+	s.engine.TaskView(task)
+	if s.services.Permissions != nil {
+		for _, approval := range s.services.Permissions.List(task.ProjectID) {
+			if approval.TaskID == task.ID && approval.Status == "pending" {
+				task.Phase = "waiting_approval"
+				break
+			}
+		}
+	}
 }
 
 func (s *Server) handleDelegateSubtask(w http.ResponseWriter, r *http.Request) {
@@ -372,11 +421,12 @@ func writeError(w http.ResponseWriter, status int, msg string) {
 // Runtime helpers and project-scoped files/events live in separate files.
 
 type providerView struct {
-	ID      string                `json:"id"`
-	API     string                `json:"api"`
-	BaseURL string                `json:"baseUrl"`
-	APIKey  string                `json:"apiKey"`
-	Models  []piruntime.ModelSpec `json:"models"`
+	ID         string                `json:"id"`
+	API        string                `json:"api"`
+	BaseURL    string                `json:"baseUrl"`
+	APIKey     string                `json:"apiKey"`
+	Models     []piruntime.ModelSpec `json:"models"`
+	AuthHeader *bool                 `json:"authHeader,omitempty"`
 }
 
 func (s *Server) agentDir() string {
@@ -395,16 +445,20 @@ func (s *Server) handleListProviders(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	piruntime.ApplyCatalogDefaults(&mf)
 	views := make([]providerView, 0, len(mf.Providers))
 	for id, p := range mf.Providers {
 		maskedKey := ""
-		if p.APIKey != "" { maskedKey = "••••••••" }
+		if p.APIKey != "" {
+			maskedKey = "••••••••"
+		}
 		views = append(views, providerView{
-			ID:      id,
-			API:     p.API,
-			BaseURL: p.BaseURL,
-			APIKey:  maskedKey,
-			Models:  p.Models,
+			ID:         id,
+			API:        p.API,
+			BaseURL:    p.BaseURL,
+			APIKey:     maskedKey,
+			Models:     p.Models,
+			AuthHeader: p.AuthHeader,
 		})
 	}
 	sort.Slice(views, func(i, j int) bool { return views[i].ID < views[j].ID })
@@ -413,14 +467,19 @@ func (s *Server) handleListProviders(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleSaveProvider(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		ID      string                `json:"id"`
-		API     string                `json:"api"`
-		BaseURL string                `json:"baseUrl"`
-		APIKey  string                `json:"apiKey"`
-		Models  []piruntime.ModelSpec `json:"models"`
+		ID         string                `json:"id"`
+		API        string                `json:"api"`
+		BaseURL    string                `json:"baseUrl"`
+		APIKey     string                `json:"apiKey"`
+		Models     []piruntime.ModelSpec `json:"models"`
+		AuthHeader *bool                 `json:"authHeader"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.ID) == "" {
 		writeError(w, http.StatusBadRequest, "provider id required")
+		return
+	}
+	if err := piruntime.ValidateModelSpecs(req.Models); err != nil {
+		writeError(w, 400, err.Error())
 		return
 	}
 	dir := s.agentDir()
@@ -431,11 +490,21 @@ func (s *Server) handleSaveProvider(w http.ResponseWriter, r *http.Request) {
 	}
 	id := strings.TrimSpace(req.ID)
 	existing, found := mf.Providers[id]
+	if found && existing.APIKey != "" && req.APIKey == "" && ((req.API != "" && req.API != existing.API) || (req.BaseURL != "" && strings.TrimRight(req.BaseURL, "/") != strings.TrimRight(existing.BaseURL, "/"))) {
+		writeError(w, 400, "endpoint or protocol changed; re-enter the API key before saving")
+		return
+	}
+	if strings.Contains(req.APIKey, "•") {
+		writeError(w, 400, "masked API keys cannot be saved")
+		return
+	}
 	if !found {
 		apiType := req.API
-		if apiType == "" { apiType = "openai-completions" }
+		if apiType == "" {
+			apiType = "openai-completions"
+		}
 		existing = piruntime.ProviderConfig{
-			API: apiType, BaseURL: req.BaseURL, APIKey: req.APIKey, Models: req.Models,
+			API: apiType, BaseURL: req.BaseURL, APIKey: req.APIKey, Models: req.Models, AuthHeader: req.AuthHeader,
 		}
 	} else {
 		if req.API != "" {
@@ -444,8 +513,11 @@ func (s *Server) handleSaveProvider(w http.ResponseWriter, r *http.Request) {
 		if req.BaseURL != "" {
 			existing.BaseURL = req.BaseURL
 		}
-		if req.APIKey != "" && !strings.Contains(req.APIKey, "...") {
+		if req.APIKey != "" {
 			existing.APIKey = req.APIKey
+		}
+		if req.AuthHeader != nil {
+			existing.AuthHeader = req.AuthHeader
 		}
 		if req.Models != nil {
 			existing.Models = req.Models
@@ -481,10 +553,11 @@ func (s *Server) handleDeleteProvider(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleTestProvider(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		ID      string `json:"id"`
-		API     string `json:"api"`
-		BaseURL string `json:"baseUrl"`
-		APIKey  string `json:"apiKey"`
+		ID         string `json:"id"`
+		API        string `json:"api"`
+		BaseURL    string `json:"baseUrl"`
+		APIKey     string `json:"apiKey"`
+		AuthHeader *bool  `json:"authHeader"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.BaseURL == "" {
 		writeError(w, http.StatusBadRequest, "baseUrl required")
@@ -492,19 +565,34 @@ func (s *Server) handleTestProvider(w http.ResponseWriter, r *http.Request) {
 	}
 	// Never send a masked key. A blank editor field reuses the saved key only
 	// for the same endpoint; changing hosts must not leak stored credentials.
-	if req.APIKey == "" && req.ID != "" {
+	if req.API == "" {
+		req.API = "openai-completions"
+	}
+	if strings.Contains(req.APIKey, "•") {
+		writeError(w, 400, "masked API keys cannot be sent")
+		return
+	}
+	if req.ID != "" {
 		mf, err := piruntime.ReadModelsFile(s.agentDir())
-		if err != nil { writeError(w, 500, "read provider configuration failed"); return }
+		if err != nil {
+			writeError(w, 500, "read provider configuration failed")
+			return
+		}
 		if saved, ok := mf.Providers[req.ID]; ok && strings.TrimRight(saved.BaseURL, "/") == strings.TrimRight(req.BaseURL, "/") && saved.API == req.API {
-			req.APIKey = saved.APIKey
+			if req.APIKey == "" {
+				req.APIKey = saved.APIKey
+			}
+			if req.AuthHeader == nil {
+				req.AuthHeader = saved.AuthHeader
+			}
 		}
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 
-	models, err := piruntime.ProbeModels(ctx, req.API, req.BaseURL, req.APIKey)
+	models, err := piruntime.ProbeModelsWithAuth(ctx, req.API, req.BaseURL, req.APIKey, req.AuthHeader != nil && *req.AuthHeader)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, fmt.Sprintf("连接失败: %v", err))
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("Model discovery failed: %v", err))
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{

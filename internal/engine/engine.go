@@ -18,6 +18,7 @@ import (
 type RunSetup struct {
 	ExtensionPath string
 	Env           map[string]string
+	MCPSnapshot   json.RawMessage
 	Cleanup       func()
 }
 type Options struct {
@@ -40,6 +41,7 @@ type job struct {
 	done              chan struct{}
 	yield             chan struct{}
 	err               error
+	runID, phase      string
 }
 type Engine struct {
 	store       *store.Store
@@ -98,6 +100,7 @@ type SubmitTaskRequest struct {
 	ProjectID          string             `json:"project_id"`
 	Title              string             `json:"title"`
 	Description        string             `json:"description"`
+	Channel            string             `json:"channel,omitempty"`
 	Mode               core.ExecutionMode `json:"mode,omitempty"`
 	AssignedEmployeeID string             `json:"assigned_employee_id,omitempty"`
 	ParentTaskID       string             `json:"parent_task_id,omitempty"`
@@ -131,7 +134,20 @@ func (e *Engine) submit(ctx context.Context, req SubmitTaskRequest, insideFence 
 	if p == nil {
 		return nil, fmt.Errorf("project %s not found", req.ProjectID)
 	}
+	channel := req.Channel
+	if channel == "" {
+		channel = core.ChannelProject
+	}
+	if channel != core.ChannelProject && channel != core.ChannelDirect {
+		return nil, errors.New("invalid conversation channel")
+	}
 	mode := req.Mode
+	if channel == core.ChannelDirect {
+		if mode == core.ModeLeader || req.AssignedEmployeeID == "" {
+			return nil, errors.New("direct conversation requires a selected Bot in direct mode")
+		}
+		mode = core.ModeDirect
+	}
 	if mode == "" {
 		if req.AssignedEmployeeID != "" && req.AssignedEmployeeID != p.LeaderEmployeeID {
 			mode = core.ModeDirect
@@ -157,7 +173,7 @@ func (e *Engine) submit(ctx context.Context, req SubmitTaskRequest, insideFence 
 	if mode == core.ModeLeader && (emp.Role != "leader" || emp.ID != p.LeaderEmployeeID) {
 		return nil, errors.New("leader mode requires project's configured leader")
 	}
-	t := &core.Task{ID: core.NewID("task"), ProjectID: p.ID, Title: req.Title, Description: req.Description, AssignedEmployeeID: id, Mode: mode, Status: core.TaskPending}
+	t := &core.Task{ID: core.NewID("task"), ProjectID: p.ID, Title: req.Title, Description: req.Description, AssignedEmployeeID: id, Mode: mode, Channel: channel, Status: core.TaskPending}
 	if err = e.store.CreateTask(ctx, t); err != nil {
 		return nil, err
 	}
@@ -186,6 +202,9 @@ func (e *Engine) DelegateSubtask(ctx context.Context, parentTaskID, assignedBotI
 	if parent == nil {
 		return nil, fmt.Errorf("parent task %s not found", parentTaskID)
 	}
+	if err := e.dispatchAllowed(ctx, parent.ID); err != nil {
+		return nil, err
+	}
 	if e.stopping[parent.ProjectID] {
 		return nil, ErrProjectStopping
 	}
@@ -195,6 +214,13 @@ func (e *Engine) DelegateSubtask(ctx context.Context, parentTaskID, assignedBotI
 	}
 	if store.Terminal(parent.Status) {
 		return nil, errors.New("cannot delegate from a terminal task")
+	}
+	children, err := e.store.ListSubtasks(ctx, parent.ID)
+	if err != nil {
+		return nil, err
+	}
+	if len(children) >= 32 {
+		return nil, errors.New("Leader task delegation budget exceeded (32 children)")
 	}
 	emp, err := e.store.GetEmployee(ctx, assignedBotID)
 	if err != nil {
@@ -221,7 +247,11 @@ func (e *Engine) DelegateSubtask(ctx context.Context, parentTaskID, assignedBotI
 	}
 	_ = e.emit(ctx, child.ID, "", "task_created", fmt.Sprintf("Delegated from %s to %s: %s", parent.ID, child.AssignedEmployeeID, child.Title))
 
-	j := e.newJobLocked(context.Background(), child)
+	childContext := context.Background()
+	if parentJob != nil {
+		childContext = parentJob.ctx
+	}
+	j := e.newJobLocked(childContext, child)
 	if parentJob != nil {
 		select {
 		case parentJob.yield <- struct{}{}:
@@ -301,35 +331,8 @@ func (e *Engine) CompactTask(ctx context.Context, taskID, instructions string) (
 	return res, nil
 }
 func (e *Engine) CancelTask(ctx context.Context, id string) error {
-	e.mu.Lock()
-	t, err := e.store.GetTask(ctx, id)
-	if err != nil {
-		e.mu.Unlock()
-		return err
-	}
-	if t == nil {
-		e.mu.Unlock()
-		return fmt.Errorf("task %s not found", id)
-	}
-	if store.Terminal(t.Status) {
-		e.mu.Unlock()
-		return nil
-	}
-	j := e.jobs[id]
-	if j != nil {
-		j.cancel()
-	}
-	e.mu.Unlock()
-	if j == nil {
-		h := BuildHandoff(t.ID, t.AssignedEmployeeID, "", "Cancelled before dispatch", "", nil, "", "No final output or test verification", 1)
-		return e.store.FinalizeTask(ctx, id, "", core.TaskCancelled, core.RunAborted, h.Summary, "cancelled", h)
-	}
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-j.done:
-		return j.err
-	}
+	_, err := e.InterruptTask(ctx, id, InterruptRequest{})
+	return err
 }
 func (e *Engine) beginStop(ctx context.Context, projectID string) ([]*job, []core.Task, error) {
 	e.mu.Lock()
@@ -353,14 +356,20 @@ func (e *Engine) beginStop(ctx context.Context, projectID string) ([]*job, []cor
 		delete(e.stopping, projectID)
 		return nil, nil, err
 	}
+	// Team stop excludes independent direct conversations in this workspace.
+	team := make([]core.Task, 0, len(active))
 	list := []*job{}
-	for _, j := range e.jobs {
-		if j.projectID == projectID {
+	for _, task := range active {
+		if task.Channel == core.ChannelDirect {
+			continue
+		}
+		team = append(team, task)
+		if j := e.jobs[task.ID]; j != nil {
 			j.cancel()
 			list = append(list, j)
 		}
 	}
-	return list, active, nil
+	return list, team, nil
 }
 func (e *Engine) endStop(projectID string) {
 	e.mu.Lock()
@@ -538,6 +547,12 @@ func (e *Engine) UnsubscribeEvents(ch chan core.Event) {
 	e.subMu.Lock()
 	defer e.subMu.Unlock()
 	delete(e.subscribers, ch)
+}
+
+// RecordHostEvent persists and publishes trusted host lifecycle notifications.
+// It grants no runtime capability; permission authority remains in the broker.
+func (e *Engine) RecordHostEvent(ctx context.Context, taskID, runID, kind, payload string) error {
+	return e.emit(ctx, taskID, runID, kind, payload)
 }
 func (e *Engine) emit(ctx context.Context, taskID, runID, kind, payload string) error {
 	ev, err := e.store.RecordEvent(ctx, taskID, runID, kind, payload)

@@ -23,6 +23,16 @@ func TestPiProtocolHelper(t *testing.T) {
 	}
 	model := map[string]any{"id": "offline-model", "provider": "offline"}
 	thinking := "off"
+	autoCompact := false
+	if raw, err := os.ReadFile(filepath.Join(os.Getenv("PI_CODING_AGENT_DIR"), "settings.json")); err == nil {
+		var settings struct {
+			Compaction struct {
+				Enabled bool `json:"enabled"`
+			} `json:"compaction"`
+		}
+		_ = json.Unmarshal(raw, &settings)
+		autoCompact = settings.Compaction.Enabled
+	}
 	send := func(v any) { b, _ := json.Marshal(v); fmt.Println(string(b)) }
 	scanner := bufio.NewScanner(os.Stdin)
 	scanner.Buffer(make([]byte, 4096), 1024*1024)
@@ -41,15 +51,23 @@ func TestPiProtocolHelper(t *testing.T) {
 		case "get_available_thinking_levels":
 			data = map[string]any{"levels": []string{"off", "high"}}
 		case "get_state":
-			data = map[string]any{"model": model, "thinkingLevel": thinking}
+			data = map[string]any{"model": model, "thinkingLevel": thinking, "autoCompactionEnabled": autoCompact}
 		case "prompt":
 			data = map[string]any{"disposition": "accepted"}
 		case "get_session_stats":
 			data = map[string]any{"tokens": map[string]int{"total": 123}}
+		case "set_auto_compaction":
+			autoCompact, _ = req["enabled"].(bool)
 		}
 		send(map[string]any{"id": req["id"], "type": "response", "command": req["type"], "success": true, "data": data})
 		if req["type"] == "prompt" {
-			send(map[string]any{"type": "message_update", "assistantMessageEvent": map[string]any{"type": "text_delta", "delta": "preview differs from final"}})
+			for _, delta := range []string{"preview ", "differs ", "from ", "final"} {
+				send(map[string]any{"type": "message_update", "assistantMessageEvent": map[string]any{"type": "text_delta", "delta": delta}})
+			}
+			if os.Getenv("BOTSTEAM_TEST_STREAM_ACTIVITY") == "1" {
+				send(map[string]any{"type": "tool_execution_start", "toolName": "read", "toolCallId": "read-fixture", "args": map[string]any{"path": "fixture.txt", "offset": 2}})
+				send(map[string]any{"type": "tool_execution_end", "toolName": "read", "toolCallId": "read-fixture", "result": map[string]any{"content": []any{map[string]any{"type": "text", "text": "PRIVATE FILE BODY"}}}})
+			}
 			message := map[string]any{"role": "assistant", "stopReason": "stop", "content": []any{map[string]any{"type": "text", "text": "OFFLINE FINAL RESULT"}}}
 			send(map[string]any{"type": "agent_end", "messages": []any{message}})
 			send(map[string]any{"type": "agent_settled"})
@@ -78,6 +96,17 @@ func offlineEngine(t *testing.T, prepare func(context.Context, *core.Task, *core
 	p.RootPath = dir
 	if err = s.UpsertProject(context.Background(), p); err != nil {
 		t.Fatal(err)
+	}
+	rows, err := s.ListEmployees(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, emp := range rows {
+		emp.ProviderID = "offline"
+		emp.ModelID = "offline-model"
+		if err := s.UpsertEmployee(context.Background(), &emp); err != nil {
+			t.Fatal(err)
+		}
 	}
 	e := NewEngine(s, Options{PiPath: script, AgentDir: filepath.Join(dir, "agent"), PrepareRun: prepare, CleanupTimeout: 3 * time.Second})
 	t.Cleanup(func() {
@@ -122,7 +151,7 @@ func TestAcceptedPromptActuallyCompletesAndRecordsOutcome(t *testing.T) {
 	}
 	terminal := 0
 	for _, ev := range events {
-		if strings.HasPrefix(ev.Type, "task_") && ev.Type != "task_created" {
+		if ev.Type == "task_completed" || ev.Type == "task_failed" || ev.Type == "task_cancelled" || ev.Type == "task_interrupted" {
 			terminal++
 		}
 	}

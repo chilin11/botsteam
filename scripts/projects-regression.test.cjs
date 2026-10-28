@@ -83,3 +83,12 @@ test('project module DOM hooks exist and native bridge is main-frame origin rest
   for (const check of ['message.frameInfo.isMainFrame', 'origin.host == targetURL.host', 'origin.port == targetURL.port', 'panel.canChooseFiles = false', 'panel.canCreateDirectories = true']) assert.ok(swift.includes(check), check);
   assert.equal(/root_path:\s*["']\.["']/.test(fs.readFileSync(path.join(root, 'web/app.js'), 'utf8')), false);
 });
+
+test('folder picker preserves the initiating direct Bot target through native and browser flows', async () => {
+  for (const native of [true,false]) {
+    const f=fixture(native ? async()=>({path:'/Users/test/direct-workspace'}) : null),target={type:'bot',id:'bot_frontend'};
+    let routed;f.manager.options.onOpen=(project,view)=>{routed={project,view};};
+    await f.manager.open(target);if(!native) await f.manager.submit('/Users/test/direct-workspace');
+    assert.equal(routed.view.id,'bot_frontend');assert.equal(routed.view.type,'bot');assert.equal(routed.project.root_path,'/Users/test/direct-workspace');
+  }
+});

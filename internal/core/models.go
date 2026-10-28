@@ -19,10 +19,10 @@ const (
 type TaskStatus string
 
 const (
-	TaskPending   TaskStatus = "pending"
-	TaskRunning   TaskStatus = "running"
-	TaskCompleted TaskStatus = "completed"
-	TaskFailed    TaskStatus = "failed"
+	TaskPending     TaskStatus = "pending"
+	TaskRunning     TaskStatus = "running"
+	TaskCompleted   TaskStatus = "completed"
+	TaskFailed      TaskStatus = "failed"
 	TaskCancelled   TaskStatus = "cancelled"
 	TaskInterrupted TaskStatus = "interrupted"
 )
@@ -53,7 +53,7 @@ type VerificationStatus string
 
 const (
 	VerificationCandidate VerificationStatus = "candidate"
-	VerificationRecorded VerificationStatus = "recorded" // automatic Bot experience; not independently verified
+	VerificationRecorded  VerificationStatus = "recorded" // automatic Bot experience; not independently verified
 	VerificationValidated VerificationStatus = "validated"
 	VerificationRejected  VerificationStatus = "rejected"
 	VerificationStale     VerificationStatus = "stale"
@@ -61,19 +61,19 @@ const (
 
 // Employee is a persistent bot profile with specific role, level, model, and thinking configuration.
 type Employee struct {
-	ID            string    `json:"id"`
-	Name          string    `json:"name"`
-	Role          string    `json:"role"`           // e.g. "leader", "backend", "frontend", "reviewer"
-	Avatar        string    `json:"avatar"`
-	TaskLevel     string    `json:"task_level"`     // e.g. "senior", "mid", "junior"
-	ProviderID    string    `json:"provider_id"`    // provider name in Pi models.json or CPA gateway
-	ModelID       string    `json:"model_id"`       // model identifier
-	ThinkingLevel string    `json:"thinking_level"` // off, minimal, low, medium, high, xhigh, max
-	Instructions  string    `json:"instructions"`   // system prompt guidance
+	ID               string    `json:"id"`
+	Name             string    `json:"name"`
+	Role             string    `json:"role"` // e.g. "leader", "backend", "frontend", "reviewer"
+	Avatar           string    `json:"avatar"`
+	TaskLevel        string    `json:"task_level"`     // e.g. "senior", "mid", "junior"
+	ProviderID       string    `json:"provider_id"`    // provider name in Pi models.json or CPA gateway
+	ModelID          string    `json:"model_id"`       // model identifier
+	ThinkingLevel    string    `json:"thinking_level"` // off, minimal, low, medium, high, xhigh, max
+	Instructions     string    `json:"instructions"`   // system prompt guidance
 	AutoCompact      bool      `json:"auto_compact"`
 	CompactThreshold int       `json:"compact_threshold"`
-	CreatedAt     time.Time `json:"created_at"`
-	UpdatedAt     time.Time `json:"updated_at"`
+	CreatedAt        time.Time `json:"created_at"`
+	UpdatedAt        time.Time `json:"updated_at"`
 }
 
 // Project represents a codebase work target.
@@ -91,17 +91,20 @@ type Project struct {
 
 // HandoffContract holds versioned outcome data passed from an upstream task to downstream tasks.
 type HandoffContract struct {
-	SourceTaskID     string   `json:"source_task_id"`
-	SourceEmployeeID string   `json:"source_employee_id"`
-	CommitSHA        string   `json:"commit_sha,omitempty"`
-	Summary          string   `json:"summary"`
-	APISpec          string   `json:"api_spec,omitempty"`           // endpoints, payload structures, status codes
-	ChangedFiles     []string `json:"changed_files,omitempty"`      // paths mutated
-	TestEvidence     string   `json:"test_evidence,omitempty"`      // test run summary
-	UnresolvedIssues string   `json:"unresolved_issues,omitempty"`  // blockers or warnings for downstream
-	Revision         int      `json:"revision"`
+	SourceTaskID     string    `json:"source_task_id"`
+	SourceEmployeeID string    `json:"source_employee_id"`
+	CommitSHA        string    `json:"commit_sha,omitempty"`
+	Summary          string    `json:"summary"`
+	APISpec          string    `json:"api_spec,omitempty"`          // endpoints, payload structures, status codes
+	ChangedFiles     []string  `json:"changed_files,omitempty"`     // paths mutated
+	TestEvidence     string    `json:"test_evidence,omitempty"`     // test run summary
+	UnresolvedIssues string    `json:"unresolved_issues,omitempty"` // blockers or warnings for downstream
+	Revision         int       `json:"revision"`
 	CreatedAt        time.Time `json:"created_at"`
 }
+
+const ChannelProject = "project"
+const ChannelDirect = "direct"
 
 // Task represents a durable unit of engineering work.
 type Task struct {
@@ -112,17 +115,33 @@ type Task struct {
 	Description        string           `json:"description"`
 	AssignedEmployeeID string           `json:"assigned_employee_id"`
 	Mode               ExecutionMode    `json:"mode"`
+	Channel            string           `json:"channel"` // project chat or a direct Bot conversation
 	Status             TaskStatus       `json:"status"`
 	ResultSummary      string           `json:"result_summary,omitempty"`
 	ResultCommitSHA    string           `json:"result_commit_sha,omitempty"`
 	Handoff            *HandoffContract `json:"handoff,omitempty"`
 	// InputHandoff is an immutable snapshot captured before dispatch; Handoff is output only.
-	InputHandoff       *HandoffContract `json:"input_handoff,omitempty"`
-	InputVersion       int              `json:"input_version"`
-	DependencyTaskIDs  []string         `json:"dependency_task_ids,omitempty"`
- 
-	CreatedAt          time.Time        `json:"created_at"`
-	UpdatedAt          time.Time        `json:"updated_at"`
+	InputHandoff      *HandoffContract `json:"input_handoff,omitempty"`
+	InputVersion      int              `json:"input_version"`
+	DependencyTaskIDs []string         `json:"dependency_task_ids,omitempty"`
+	Control           *TaskControl     `json:"control,omitempty"`
+	RunID             string           `json:"run_id,omitempty"`
+	Phase             string           `json:"phase,omitempty"`
+
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// TaskControl is user-owned operational state, never a model permission grant.
+type TaskControl struct {
+	TaskID          string `json:"task_id"`
+	Revision        int    `json:"revision"`
+	UserInterrupted bool   `json:"user_interrupted"`
+	DispatchPaused  bool   `json:"dispatch_paused"`
+	Reason          string `json:"reason,omitempty"`
+	BlockedBy       string `json:"blocked_by,omitempty"`
+	RetryOf         string `json:"retry_of,omitempty"`
+	ReplacementID   string `json:"replacement_task_id,omitempty"`
 }
 
 // Run records one specific Pi execution attempt for a task.
@@ -176,25 +195,24 @@ type Event struct {
 // InputReference pins the exact immutable revision selected for a run. Run.InputPrompt
 // stores these references, not a copy of potentially sensitive task text or documents.
 type InputReference struct {
-	Kind string `json:"kind"`
-	ID string `json:"id"`
-	Revision int `json:"revision"`
+	Kind     string `json:"kind"`
+	ID       string `json:"id"`
+	Revision int    `json:"revision"`
 }
 
 // Skill is a validated local documentation skill, never executable model-supplied code.
 type Skill struct {
-	ID string `json:"id"`
-	ProjectID string `json:"project_id"`
-	EmployeeID string `json:"employee_id"`
-	Name string `json:"name"`
-	Description string `json:"description"`
-	Body string `json:"body,omitempty"`
-	Revision int `json:"revision"`
-	Active bool `json:"active"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	ID          string    `json:"id"`
+	ProjectID   string    `json:"project_id"`
+	EmployeeID  string    `json:"employee_id"`
+	Name        string    `json:"name"`
+	Description string    `json:"description"`
+	Body        string    `json:"body,omitempty"`
+	Revision    int       `json:"revision"`
+	Active      bool      `json:"active"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
 }
-
 
 // NewID creates a collision-resistant random string with a descriptive prefix.
 func NewID(prefix string) string {

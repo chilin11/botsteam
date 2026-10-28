@@ -7,6 +7,40 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelega
     var backendProcess: Process?
     let targetURL = URL(string: "http://127.0.0.1:8099")!
     var folderPanel: NSOpenPanel?
+    var appLanguage = Locale.preferredLanguages.first?.hasPrefix("zh") == true ? "zh" : "en"
+
+    func setupMainMenu(language: String) {
+        appLanguage = language == "en" ? "en" : "zh"
+        let english = appLanguage == "en"
+        let menu = NSMenu()
+        let appItem = NSMenuItem()
+        let appMenu = NSMenu(title: "BotsTeam")
+        appMenu.addItem(withTitle: english ? "About BotsTeam" : "关于 BotsTeam", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: english ? "Hide BotsTeam" : "隐藏 BotsTeam", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        let hideOthers = appMenu.addItem(withTitle: english ? "Hide Others" : "隐藏其他应用", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
+        hideOthers.keyEquivalentModifierMask = [.command, .option]
+        appMenu.addItem(withTitle: english ? "Show All" : "显示全部", action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: english ? "Quit BotsTeam" : "退出 BotsTeam", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appItem.submenu = appMenu
+        appItem.title = "BotsTeam"
+        menu.addItem(appItem)
+        let editItem = NSMenuItem()
+        let edit = NSMenu(title: english ? "Edit" : "编辑")
+        editItem.title = edit.title
+        edit.addItem(withTitle: english ? "Undo" : "撤销", action: Selector(("undo:")), keyEquivalent: "z")
+        let redo = edit.addItem(withTitle: english ? "Redo" : "重做", action: Selector(("redo:")), keyEquivalent: "z")
+        redo.keyEquivalentModifierMask = [.command, .shift]
+        edit.addItem(.separator())
+        edit.addItem(withTitle: english ? "Cut" : "剪切", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: english ? "Copy" : "复制", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: english ? "Paste" : "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: english ? "Select All" : "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editItem.submenu = edit
+        menu.addItem(editItem)
+        NSApp.mainMenu = menu
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         setupWindow()
@@ -72,6 +106,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelega
     }
 
     func setupWindow() {
+        setupMainMenu(language: appLanguage)
         let rect = NSRect(x: 0, y: 0, width: 1200, height: 820)
         let styleMask: NSWindow.StyleMask = [
             .titled, .closable, .miniaturizable, .resizable, .fullSizeContentView
@@ -93,6 +128,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelega
         }
         config.preferences.setValue(true, forKey: "developerExtrasEnabled")
         config.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "chooseProjectDirectory")
+        config.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "setAppLanguage")
 
         webView = WKWebView(frame: rect, configuration: config)
         webView.uiDelegate = self
@@ -109,10 +145,16 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelega
                                didReceive message: WKScriptMessage,
                                replyHandler: @escaping (Any?, String?) -> Void) {
         let origin = message.frameInfo.securityOrigin
-        guard message.name == "chooseProjectDirectory", message.frameInfo.isMainFrame,
+        guard ["chooseProjectDirectory", "setAppLanguage"].contains(message.name), message.frameInfo.isMainFrame,
               message.webView === webView, origin.protocol == targetURL.scheme,
               origin.host == targetURL.host, origin.port == targetURL.port else {
             replyHandler(nil, "Folder selection is only available in the local app")
+            return
+        }
+        if message.name == "setAppLanguage" {
+            let language = (message.body as? [String: Any])?["language"] as? String ?? "en"
+            setupMainMenu(language: language)
+            replyHandler(["ok": true], nil)
             return
         }
         guard folderPanel == nil else {
@@ -147,14 +189,14 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelega
 
     func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) {
         let alert = NSAlert(); alert.messageText = message
-        alert.addButton(withTitle: "OK"); alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: appLanguage == "en" ? "OK" : "确定"); alert.addButton(withTitle: appLanguage == "en" ? "Cancel" : "取消")
         completionHandler(alert.runModal() == .alertFirstButtonReturn)
     }
 
     func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (String?) -> Void) {
         let alert = NSAlert(); alert.messageText = prompt
         let input = NSTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 24)); input.stringValue = defaultText ?? ""
-        alert.accessoryView = input; alert.addButton(withTitle: "OK"); alert.addButton(withTitle: "Cancel")
+        alert.accessoryView = input; alert.addButton(withTitle: appLanguage == "en" ? "OK" : "确定"); alert.addButton(withTitle: appLanguage == "en" ? "Cancel" : "取消")
         completionHandler(alert.runModal() == .alertFirstButtonReturn ? input.stringValue : nil)
     }
 
