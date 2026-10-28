@@ -18,8 +18,11 @@ func (s *Store) CreateTask(ctx context.Context, t *core.Task) error {
 // CreateTaskPlan commits all children and the visible plan together, or none.
 // Children must be topologically ordered: dependencies are prior siblings.
 func (s *Store) CreateTaskPlan(ctx context.Context, tasks []*core.Task, payload string) error {
-	if len(tasks) == 0 || len(tasks) > 8 || tasks[0] == nil || tasks[0].ParentID == "" || payload == "" || len(payload) > 64*1024 || !json.Valid([]byte(payload)) {
+	if len(tasks) == 0 || len(tasks) > 9 || tasks[0] == nil || tasks[0].ParentID == "" || payload == "" || len(payload) > 64*1024 || !json.Valid([]byte(payload)) {
 		return errors.New("bounded delegation plan required")
+	}
+	if len(tasks) == 9 && (tasks[8] == nil || tasks[8].Kind != core.TaskKindReview) {
+		return errors.New("ninth plan task must be the engine review gate")
 	}
 	for _, task := range tasks {
 		if task == nil || task.ParentID != tasks[0].ParentID || task.ProjectID != tasks[0].ProjectID {

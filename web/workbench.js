@@ -66,16 +66,20 @@
       this.el("workbench-tools-empty").textContent = this.text("实际工具调用会显示在这里。未接入的外部浏览器不会显示假结果。", "Real tool calls appear here. Unconnected external browser tools do not produce simulated results.");
       this.el("btn-preview-source").textContent = this.text("源码", "Source");
     }
-    open() { this.el("files-drawer").classList.add("open"); this.el("btn-context-files").setAttribute("aria-expanded", "true"); }
-    select(tab) {
+    open() { if (this.options.layout) this.options.layout.setOpen(true); else { this.el("files-drawer").classList.add("open"); this.el("btn-context-files").setAttribute("aria-expanded", "true"); } }
+    select(tab, persist = true) {
       this.tab = tab;
+      if (persist) this.options.layout?.selectTab(tab);
       if (tab === "tools") for (const entry of this.tools.values()) entry.card.hidden = false;
       for (const key of ["preview", "files", "tools"]) { this.el(`workbench-tab-${key}`).setAttribute("aria-selected", String(key === tab)); this.el(`workbench-pane-${key}`).hidden = key !== tab; }
     }
     reset(project) {
       this.sequence++; this.projectID = project?.id || ""; this.previewPath = ""; this.files = new Set(); this.filesLoaded = false; this.tools.clear();
       this.el("preview-frame").src = "about:blank"; this.el("preview-frame").hidden = true; this.el("preview-empty").hidden = false; this.el("preview-path").textContent = "";
-      this.el("workbench-tool-list").replaceChildren(); this.el("workbench-tools-empty").hidden = false; this.select("preview"); if (project) this.open();
+      this.el("workbench-tool-list").replaceChildren(); this.el("workbench-tools-empty").hidden = false;
+      this.select(this.options.layout?.tab || "preview", false);
+      if (this.options.layout) this.options.layout.setOpen(!!project && this.options.layout.opened, false);
+      else if (project) this.open();
     }
     setFiles(files) {
       this.files = new Set(files.filter(item => typeof item === "string")); this.filesLoaded = true;
@@ -109,8 +113,8 @@
       for (const entry of this.tools.values()) entry.card.hidden = entry.taskID !== taskID;
       this.el("workbench-tools-empty").hidden = [...this.tools.values()].some(entry => entry.taskID === taskID);
     }
-    event(event, employeeName) {
-      if (event.type === "workspace_preview") { try { this.previewFile(JSON.parse(event.payload).path); } catch { /* malformed old event */ } return; }
+    event(event, employeeName, replay = false) {
+      if (event.type === "workspace_preview") { if (!replay) { try { this.previewFile(JSON.parse(event.payload).path); } catch { /* malformed old event */ } } return; }
       if(event.type==="task_phase" && window.BotsTeamActivity){
         try{if(JSON.parse(event.payload).phase==="waiting_children"){
           const entry=[...this.tools.values()].reverse().find(call=>call.taskID===event.task_id&&call.runID===event.run_id&&["delegate_task","delegate_tasks"].includes(call.name));

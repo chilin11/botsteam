@@ -279,3 +279,12 @@ func (s *Store) ListEventsForProject(ctx context.Context, projectID string, afte
 	}
 	return out, rows.Err()
 }
+
+// LatestEventIDForProject fixes a replay boundary while new events keep arriving.
+func (s *Store) LatestEventIDForProject(ctx context.Context, projectID string) (int64, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var id int64
+	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(e.id),0) FROM events e JOIN tasks t ON t.id=e.task_id WHERE t.project_id=?`, projectID).Scan(&id)
+	return id, err
+}

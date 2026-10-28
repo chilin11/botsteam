@@ -152,3 +152,22 @@ func TestFailedDependencyNamesTheUpstream(t *testing.T) {
 		t.Fatalf("unclear failure summary: %s %q", latest.Status, latest.ResultSummary)
 	}
 }
+
+func TestFullEightTaskPlanCanAppendReview(t *testing.T) {
+	e, s, parent, _ := planFixture(t)
+	plan := DelegationPlan{ID: "full-review", Summary: "Eight independent changes", Review: true}
+	for _, key := range []string{"a", "b", "c", "d", "e", "f", "g", "h"} {
+		plan.Tasks = append(plan.Tasks, PlannedWork{Key: key, EmployeeID: "bot_frontend", Title: "Change " + key, Description: "Own one file", Acceptance: "Targeted check"})
+	}
+	receipt, err := e.DelegatePlan(context.Background(), parent.ID, plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(receipt.Tasks) != 9 {
+		t.Fatalf("got %d tasks", len(receipt.Tasks))
+	}
+	gate, err := s.GetTask(context.Background(), receipt.Tasks[8].TaskID)
+	if err != nil || gate == nil || gate.Kind != core.TaskKindReview || len(gate.DependencyTaskIDs) != 8 {
+		t.Fatalf("review gate: %+v, %v", gate, err)
+	}
+}

@@ -99,3 +99,8 @@ test('confirmed scheduler handoff is not a failed delegation or a completed chil
   assert.match(container.textContent,/Handed off.*waiting for child tasks/);assert.doesNotMatch(container.textContent,/Failed|Completed|Unexpected end/);
   const tool=f.el('workbench-tool-list').children[0];assert.equal(tool.classList.contains('is-error'),false);assert.match(tool.textContent,/Handed off/);
 });
+
+test('history does not reopen a preview; live preview still opens the artifact',()=>{
+  const f=fixture(),w=f.workbench(),paths=[];w.previewFile=p=>paths.push(p);
+  const event={type:'workspace_preview',payload:JSON.stringify({path:'index.html'})};w.event(event,'Frontend',true);assert.deepEqual(paths,[]);w.event(event,'Frontend',false);assert.deepEqual(paths,['index.html']);
+});

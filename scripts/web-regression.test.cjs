@@ -29,12 +29,13 @@ class Element {
 }
 
 function fixture(initialStorage = {}) {
-  const elements = new Map(); const writes = []; const taskWrites = []; const cancelWrites = []; let accept = true; let fileResponse, listResponse, saveResponse, taskResponse;
+  const elements = new Map(); const writes = []; const taskWrites = []; const cancelWrites = []; const sources = []; let accept = true; let fileResponse, listResponse, saveResponse, taskResponse, fetchResponse;
   const storage = new Map([['botsteam_lang','en'], ...Object.entries(initialStorage)]);
   const document = { getElementById(id) { if (!elements.has(id)) elements.set(id, new Element()); return elements.get(id); }, createElement: tag => new Element(tag), querySelectorAll: () => [], querySelector: () => null };
   document.getElementById('chat-timeline').appendChild(new Element());
   const pending = () => new Promise(() => {});
-  const context = { console, document, navigator: { language: 'en' }, localStorage: { getItem: key => storage.get(key) || null, setItem: (key,value) => storage.set(key,value) }, setTimeout() {}, clearTimeout() {}, alert() {}, confirm: () => accept, EventSource: class { close() {} }, FormData: class {}, fetch: async (url, options = {}) => {
+  const context = { console, document, navigator: { language: 'en' }, localStorage: { getItem: key => storage.get(key) || null, setItem: (key,value) => storage.set(key,value) }, setTimeout() {}, clearTimeout() {}, alert() {}, confirm: () => accept, EventSource: class { constructor(url) {this.url=url;this.listeners={};sources.push(this);} addEventListener(name,fn) {this.listeners[name]=fn;} close() {this.closed=true;} }, FormData: class {}, fetch: async (url, options = {}) => {
+    if (fetchResponse) return fetchResponse(url, options);
     if (url.startsWith('/api/file?')) return fileResponse ? fileResponse(url) : { ok: true, json: async () => ({ content: 'original common content', version: 'sha-common' }) };
     if (url.startsWith('/api/files?')) return listResponse ? listResponse(url) : pending();
     if (url === '/api/tasks' && options.method === 'POST') { taskWrites.push(JSON.parse(options.body)); return taskResponse ? taskResponse(url, options) : { ok: true, json: async () => ({ id: 'submitted' }) }; }
@@ -46,6 +47,8 @@ function fixture(initialStorage = {}) {
   let source = fs.readFileSync(path.join(root, 'web/app.js'), 'utf8');
   const marker = '  initSession();'; assert.equal(source.split(marker).length, 2, 'test entry point must be uniquely anchored');
   source = source.replace(marker, `  globalThis.harness = { switchProject, switchView, filterAndRenderTimeline: (tasks) => { if(tasks)lastLoadedTasks=tasks; filterAndRenderTimeline(tasks); }, openFile, saveCurrentFile, renderTimeline: tasks => { lastLoadedTasks=tasks; renderTimeline(tasks); }, handleStreamEvent,
+    apiFetch, startSSE, pollStatus, focusTask,
+    setWorkbench: value => {workbench=value;}, connection: () => streamState,
     renderFileList, loadFiles, updateWorkspaceUI, handleComposerKeydown, submitCurrentTask, updateSendStopButton, stopCurrentTasks,
     renderTargetPicker, employeeDisplayName, projectDisplayName, updateModelContextTip, updateContextUI, changeBotWorkspace,
     setLanguageForTest: value => { currentLang = value; }, setProviders: value => { configuredProviders = value; },
@@ -53,7 +56,7 @@ function fixture(initialStorage = {}) {
     setProjects: p => { projects = p; }, setEmployees: e => { employees = e; }, refs: () => taskCards, activeTasks: () => activeTaskIDs };`);
   context.window={};vm.createContext(context);for(const file of ['messages.js','activity.js','pipeline.js','team-rail.js'])vm.runInContext(fs.readFileSync(path.join(root,'web',file),'utf8'),context);vm.runInContext(source, context);
   context.harness.setProjects([{ id: 'A' }, { id: 'B' }]); context.harness.switchProject('A');
-  return { ...context.harness, document, writes, taskWrites, cancelWrites, storage, setConfirm: value => { accept = value; }, setFileResponse: value => { fileResponse = value; },
+  return { ...context.harness, document, writes, taskWrites, cancelWrites, storage, sources, setFetch: fn => {fetchResponse=fn;}, setConfirm: value => { accept = value; }, setFileResponse: value => { fileResponse = value; },
     setListResponse: value => { listResponse = value; }, setSaveResponse: value => { saveResponse = value; }, setTaskResponse: value => { taskResponse = value; } };
 }
 
@@ -464,4 +467,31 @@ test('member rail shows the turn beside chat; Stop interrupts only that member; 
   assert.equal(f.taskWrites.some(write => write.url === '/api/team/stop'), false);
   f.switchView({type:'bot', id:'bot_frontend'}); f.filterAndRenderTimeline([task('running'), child('fe','bot_frontend')]);
   assert.equal(rail.hidden, true);
+});
+
+test('session renewal coalesces concurrent reads and never replays writes',async()=>{
+  const f=fixture(),calls=[];let renewed=false;
+  f.setFetch(async(url,options)=>{calls.push({url,options});if(url==='/api/session'){renewed=true;return {ok:true,json:async()=>({csrf:'fresh'})};}return {ok:renewed,status:renewed?200:401,json:async()=>({})};});
+  await Promise.all([f.apiFetch('/api/a'),f.apiFetch('/api/b')]);assert.equal(calls.filter(c=>c.url==='/api/session').length,1);assert.equal(calls.length,5);
+  calls.length=0;f.setFetch(async(url,options)=>{calls.push({url,options});return {ok:false,status:401};});const denied=await f.apiFetch('/api/tasks',{method:'POST',body:{title:'once'}});assert.equal(denied.status,401);assert.equal(calls.filter(c=>c.url==='/api/tasks').length,1);assert.equal(calls[0].options.headers['X-Botsteam-CSRF'],'fresh');
+});
+
+test('stream checkpoint separates replay actions, resumes cursor and ignores old connections',()=>{
+  const f=fixture(),events=[];f.setWorkbench({event:(ev,name,replay)=>events.push({ev,replay})});f.startSSE();const first=f.sources.at(-1);
+  const emit=(source,id)=>source.onmessage({data:JSON.stringify({id,task_id:'t',type:'workspace_preview',payload:'{}'})});
+  emit(first,10);assert.equal(events.at(-1).replay,true);first.listeners.stream_ready();assert.equal(f.connection(),'connected');emit(first,11);assert.equal(events.at(-1).replay,false);
+  first.onerror();assert.equal(f.connection(),'reconnecting');emit(first,12);assert.equal(events.at(-1).replay,true);f.startSSE();assert.match(f.sources.at(-1).url,/after_id=12$/);assert.equal(first.closed,true);
+  const count=events.length;emit(first,13);assert.equal(events.length,count);first.listeners.stream_ready();assert.equal(f.connection(),'connecting');
+});
+
+test('status poll restores a closed stream after session/project switch race',async()=>{
+  const f=fixture();f.startSSE();const old=f.sources.at(-1);old.readyState=2;
+  f.setFetch(async()=>({ok:true,status:200,json:async()=>({active_runs:0})}));await f.pollStatus();assert.equal(old.closed,true);assert.notEqual(f.sources.at(-1),old);
+});
+
+test('stale per-tab CSRF refreshes credentials without replaying the failed write',async()=>{
+  const f=fixture(),calls=[];let allow=false;
+  f.setFetch(async(url,options)=>{calls.push({url,options});if(url==='/api/session'){allow=true;return {ok:true,json:async()=>({csrf:'new-tab-token'})};}return {ok:allow,status:allow?200:403};});
+  assert.equal((await f.apiFetch('/api/tasks',{method:'POST',body:{title:'first'}})).status,403);assert.equal(calls.filter(c=>c.url==='/api/tasks').length,1);
+  assert.equal((await f.apiFetch('/api/tasks',{method:'POST',body:{title:'retry'}})).status,200);assert.equal(calls.at(-1).options.headers['X-Botsteam-CSRF'],'new-tab-token');
 });

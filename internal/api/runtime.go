@@ -304,6 +304,14 @@ func (s *Server) handleSSEEvents(w http.ResponseWriter, r *http.Request) {
 	if last, e := strconv.ParseInt(r.Header.Get("Last-Event-ID"), 10, 64); e == nil && last > after {
 		after = last
 	}
+	if after < 0 {
+		after = 0
+	}
+	replayThrough, err := s.store.LatestEventIDForProject(r.Context(), projectID)
+	if err != nil {
+		writeError(w, 500, "event history unavailable")
+		return
+	}
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("X-Accel-Buffering", "no")
 	_, _ = fmt.Fprint(w, ": connected\n\n")
@@ -312,12 +320,33 @@ func (s *Server) handleSSEEvents(w http.ResponseWriter, r *http.Request) {
 	defer tick.Stop()
 	heartbeat := time.NewTicker(15 * time.Second)
 	defer heartbeat.Stop()
+	// A named checkpoint separates historical replay from subsequent live actions.
+	// Clients must not reopen old previews while restoring their conversation.
+	synced := false
+	checkpoint := func() error {
+		if _, err := fmt.Fprintf(w, "event: stream_ready\ndata: {\"after_id\":%d}\n\n", after); err != nil {
+			return err
+		}
+		flusher.Flush()
+		synced = true
+		return nil
+	}
+	if after >= replayThrough {
+		if checkpoint() != nil {
+			return
+		}
+	}
 	for {
 		events, err := s.store.ListEventsForProject(r.Context(), projectID, after, 200)
 		if err != nil {
 			return
 		}
 		for _, ev := range events {
+			if !synced && ev.ID > replayThrough {
+				if checkpoint() != nil {
+					return
+				}
+			}
 			raw, _ := json.Marshal(ev)
 			if _, err = fmt.Fprintf(w, "id: %d\ndata: %s\n\n", ev.ID, raw); err != nil {
 				return
@@ -326,6 +355,11 @@ func (s *Server) handleSSEEvents(w http.ResponseWriter, r *http.Request) {
 		}
 		if len(events) > 0 {
 			flusher.Flush()
+		}
+		if !synced && after >= replayThrough {
+			if checkpoint() != nil {
+				return
+			}
 		}
 		if len(events) == 200 {
 			continue

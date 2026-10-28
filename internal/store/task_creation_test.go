@@ -4,6 +4,7 @@ import (
 	"botsteam/internal/core"
 	"botsteam/internal/store"
 	"context"
+	"fmt"
 	"path/filepath"
 	"testing"
 )
@@ -33,6 +34,16 @@ func TestTaskPlanAtomicChildrenAndEvents(t *testing.T) {
 		if len(children) != 0 || len(events) != 0 {
 			t.Fatal("partial plan persisted", len(children), len(events))
 		}
+	}
+	tooMany := make([]*core.Task, 9)
+	for i := range tooMany {
+		tooMany[i] = child(fmt.Sprintf("child-%d", i), "bot_frontend")
+	}
+	if err = s.CreateTaskPlan(ctx, tooMany, payload); err == nil {
+		t.Fatal("ordinary ninth implementation task accepted")
+	}
+	if children, _ := s.ListSubtasks(ctx, parent.ID); len(children) != 0 {
+		t.Fatal("oversized plan partially persisted")
 	}
 	second.AssignedEmployeeID = "bot_reviewer"
 	second.DependencyTaskIDs = []string{first.ID}

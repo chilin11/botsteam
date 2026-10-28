@@ -21,6 +21,9 @@
   let activeTaskIDs = new Set();
   let taskCards = {}; // taskID -> DOM element references
   let eventSource = null;
+  let streamState = "connecting", statusActiveRuns = 0, statusReachable = true;
+  let workspaceLayout = null, deliveryUI = null;
+  let sessionRenewal = null;
 
   // Active View State (PI-Desktop & Codex style dual workspace)
   // type: 'project' | 'bot'
@@ -293,6 +296,15 @@
     return employees.find(e => e.role === "leader") || employees[0] || null;
   }
 
+  function renewSession() {
+    if (!sessionRenewal) sessionRenewal = fetch("/api/session", {method:"POST"}).then(async result => {
+      if (!result.ok) throw new Error("Local session unavailable");
+      csrfToken = (await result.json()).csrf;
+      if (currentProject) startSSE();
+    }).finally(() => { sessionRenewal = null; });
+    return sessionRenewal;
+  }
+
   async function apiFetch(path, opts = {}) {
     opts.headers = opts.headers || {};
     if (opts.body && typeof opts.body === "object" && !(opts.body instanceof FormData)) {
@@ -302,7 +314,17 @@
     if (csrfToken && opts.method && opts.method !== "GET" && opts.method !== "HEAD") {
       opts.headers["X-Botsteam-CSRF"] = csrfToken;
     }
-    return await fetch(path, opts);
+    let response = await fetch(path, opts);
+    const read = !opts.method || opts.method === "GET" || opts.method === "HEAD";
+    if (response.status === 401 && read) {
+      await renewSession();
+      response = await fetch(path, opts);
+    } else if (!read && [401, 403].includes(response.status)) {
+      // Refresh this page's CSRF too when another tab renewed the shared cookie.
+      // The failed write is returned to its caller; it is never automatically replayed.
+      try { await renewSession(); } catch { /* preserve the original write failure */ }
+    }
+    return response;
   }
 
   function showNotice(message, error = false) {
@@ -637,6 +659,7 @@
     clearTimeout(taskRefreshTimer); taskRefreshTimer = null;
     clearTimeout(workspaceRefreshTimer); workspaceRefreshTimer = null;
     workbench?.reset(next);
+    deliveryUI?.reset();
     messageProjection?.clear(); messageNodes.clear(); messageRefs.clear(); lastTimelineIDs.clear();
     if (settingsManager?.tab === "permissions") permissionsManager?.load();
     if(mcpManager?.projectID)mcpManager.load();
@@ -662,22 +685,23 @@
     try {
       const res = await apiFetch("/api/status");
       const data = await res.json();
-      const label = document.getElementById("active-runs-label");
-      const activeCount = data.active_runs || 0;
-      if (label) {
-        label.textContent = activeCount ? `${activeCount} ${t("runsRunning")}` : t("ready");
-      }
-      const indicator = document.querySelector(".status-indicator");
-      if (indicator) {
-        if (activeCount > 0) {
-          indicator.classList.add("is-busy");
-        } else {
-          indicator.classList.remove("is-busy");
-        }
-      }
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      statusReachable = true;
+      if (currentProject && (!eventSource || eventSource.readyState === 2)) startSSE();
+      statusActiveRuns = data.active_runs || 0;
+      renderConnectionStatus();
       updateSendStopButton();
       renderSidebarBots();
-    } catch (e) {}
+    } catch (e) { statusReachable = false; renderConnectionStatus(); }
+  }
+
+  function renderConnectionStatus() {
+    const state = !statusReachable ? "reconnecting" : currentProject ? streamState : "connected";
+    const labels = { connecting: currentLang === "en" ? "Restoring conversation…" : "正在恢复对话…", reconnecting: currentLang === "en" ? "Reconnecting…" : "连接中断 · 正在重连…" };
+    const label = document.getElementById("active-runs-label");
+    if (label) label.textContent = labels[state] || (statusActiveRuns ? `${statusActiveRuns} ${t("runsRunning")}` : t("ready"));
+    const indicator = document.querySelector(".status-indicator");
+    if (indicator) { indicator.dataset.connection = state; indicator.classList.toggle("is-busy", state === "connected" && statusActiveRuns > 0); }
   }
 
   // --- Permission Approvals (Single-use leases) ---
@@ -1308,6 +1332,7 @@
 
   function renderActivity(ref) {
     activityProjection?.render(ref.detailsBody,ref.taskId,ref.runID,{english:currentLang==="en",status:ref.status,root:currentProject?.root_path,open:path=>workbench?.openArtifact(path)});
+    if (ref.delivery && ref.currentTask) deliveryUI?.show(ref.delivery, ref.currentTask, ref.latest);
   }
 
   function scheduleWorkspaceRefresh() {
@@ -1349,6 +1374,7 @@
   function focusTask(taskID) {
     const ref = taskCards[taskID]; if (!ref) return;
     for (let parent=ref.card.parentElement;parent;parent=parent.parentElement) if(parent.classList?.contains("team-call-group"))parent.open=true;
+    if (ref.details.hidden) ref.detailsHeader.click ? ref.detailsHeader.click() : (ref.details.hidden=false, renderActivity(ref));
     ref.card.scrollIntoView?.({block:"center",behavior:"smooth"}); ref.card.focus?.();
     ref.card.classList.add("is-located"); clearTimeout(ref.locateTimer); ref.locateTimer=setTimeout(()=>ref.card.classList.remove("is-located"),1400);
   }
@@ -1448,6 +1474,7 @@
         onCollapse: value => { try { localStorage.setItem("botsteam_rail_collapsed", value ? "1" : "0"); } catch { /* preference only */ } } });
     }
     teamRail.update(tasks, plansFor, currentLang === "en", currentView.type === "project" && !!currentProject);
+    workspaceLayout?.apply();
   }
 
   function renderTimeline(tasks) {
@@ -1464,6 +1491,8 @@
         let ref=messageRefs.get(entry.id);
         if(!ref){node=createChatCard(task,entry.id);ref=taskCards[task.id];messageRefs.set(entry.id,ref);}else node=ref.card;
         ref.latest=entry.latest;ref.control=task.control;ref.phase=task.phase;ref.runID=entry.runID||task.run_id||"";
+        ref.currentTask = task;
+        if (ref.delivery && !entry.latest) ref.delivery.hidden = true;
         if(entry.latest)taskCards[task.id]=ref;
         const member=employees.find(e=>e.id===task.assigned_employee_id);
         if(member&&ref.namedAs!==`${member.id}:${member.name}:${member.role}`){ref.namedAs=`${member.id}:${member.name}:${member.role}`;ref.nameNode.textContent=employeeDisplayName(member);mountBotAvatar(ref.avatarNode,member,24);}
@@ -1653,13 +1682,14 @@
     const phaseLabel=document.createElement("span");phaseLabel.className="task-phase";
     const detailsMeta=document.createElement("div");detailsMeta.className="task-details-meta";
     detailsMeta.append(sumTitle,roleTag,phaseLabel,lastActivityLabel);
+    const delivery=document.createElement("section");delivery.className="task-delivery";delivery.hidden=true;
     const recoveryActions=document.createElement("div");recoveryActions.className="task-recovery-actions";recoveryActions.hidden=true;
     const actions=document.createElement("div");actions.className="task-message-actions";
     const interruptBtn=document.createElement("button"),continueBtn=document.createElement("button"),adjustBtn=document.createElement("button");
     for(const button of [interruptBtn,continueBtn,adjustBtn]){button.type="button";button.className="task-message-button";}
     interruptBtn.classList.add("interrupt-task-button");mountIcon(interruptBtn,"square",16);continueBtn.classList.add("continue-task-button");adjustBtn.classList.add("adjust-task-button");
     actions.append(summaryHeader,interruptBtn);recoveryActions.append(continueBtn,adjustBtn);
-    details.append(detailsMeta,contextBox,recoveryActions,detailsBody);
+    details.append(detailsMeta,contextBox,recoveryActions,delivery,detailsBody);
     summaryHeader.addEventListener("click",()=>{
       details.hidden=!details.hidden;summaryHeader.setAttribute("aria-expanded",String(!details.hidden));
       summaryHeader.textContent=t(details.hidden?"expandDetails":"collapseDetails");
@@ -1671,7 +1701,7 @@
     taskCards[task.id] = {
       card: card,
       actions,recoveryActions,phaseLabel,lastActivityLabel,interruptBtn,continueBtn,adjustBtn,latest:true,runID:task.run_id,control:task.control,phase:task.phase,
-      details,detailsHeader:summaryHeader,authorInfo,nameNode:name,avatarNode:avatar,namedAs:emp?emp.id:"",
+      details,delivery,currentTask:task,detailsHeader:summaryHeader,authorInfo,nameNode:name,avatarNode:avatar,namedAs:emp?emp.id:"",
       empId: task.assigned_employee_id,
       taskId: task.id,
       channel: task.channel || "project",
@@ -1710,18 +1740,25 @@
     }
 
     const projectID = currentProject.id;
-    const source = new EventSource(`/api/events?project_id=${encodeURIComponent(projectID)}`);
+    let replay = true;
+    streamState = "connecting"; renderConnectionStatus();
+    const afterID = Object.values(taskStreams).reduce((last, stream) => Math.max(last, stream.lastID || 0), 0);
+    const source = new EventSource(`/api/events?project_id=${encodeURIComponent(projectID)}&after_id=${afterID}`);
     eventSource = source;
+    const current = () => projectID === currentProject?.id && source === eventSource;
+    source.onerror = () => { if (current()) { replay = true; streamState = "reconnecting"; renderConnectionStatus(); } };
+    source.addEventListener?.("stream_ready", () => {
+      if (!current()) return;
+      replay = false; streamState = "connected"; statusReachable = true; renderConnectionStatus();
+      loadTasks(); pollPermissions();
+    });
     source.onmessage = e => {
-      if (projectID !== currentProject?.id || source !== eventSource) return;
-      try {
-        const ev = JSON.parse(e.data);
-        handleStreamEvent(ev);
-      } catch (err) {}
+      if (!current()) return;
+      try { handleStreamEvent(JSON.parse(e.data), replay); } catch { /* ignore malformed historical events */ }
     };
   }
 
-  function handleStreamEvent(ev) {
+  function handleStreamEvent(ev, replay = false) {
     const stream = taskStreams[ev.task_id] || (taskStreams[ev.task_id] = { text: "", lastID: 0 });
     if (ev.id && ev.id <= stream.lastID) return;
     stream.lastID = ev.id || stream.lastID;
@@ -1765,7 +1802,7 @@
     }
 
     const employee = employees.find(member => member.id === taskRefs?.empId);
-    workbench?.event(ev, employee ? employeeDisplayName(employee) : "");
+    workbench?.event(ev, employee ? employeeDisplayName(employee) : "", replay);
     const terminal=["task_completed","task_failed","task_cancelled","task_interrupted"].includes(ev.type);
     if(!record || ["team_plan","task_created","run_starting","task_phase","task_interrupt_requested","dispatch_paused","task_retry_requested"].includes(ev.type) || terminal)scheduleTaskRefresh();
     let mutatesFiles=false;
@@ -1915,8 +1952,8 @@
     if (!currentProject) return;
     const drawer = document.getElementById("files-drawer");
     const open = !drawer.classList.contains("open");
-    drawer.classList.toggle("open", open);
-    document.getElementById("btn-context-files").setAttribute("aria-expanded", String(open));
+    if (workspaceLayout) workspaceLayout.setOpen(open);
+    else { drawer.classList.toggle("open", open); document.getElementById("btn-context-files").setAttribute("aria-expanded", String(open)); }
     if (open) { loadFiles(); document.getElementById("btn-close-files").focus?.(); }
     else document.getElementById("btn-context-files").focus?.();
   }
@@ -2016,7 +2053,9 @@
   // --- Event Listeners Attachment ---
 
   function setupEventListeners() {
-    workbench = new window.BotsTeamWorkbench({ api: apiFetch, project: () => currentProject, language: () => currentLang, refreshFiles: loadFiles, openFile, notice: showNotice });
+    workspaceLayout = new window.BotsTeamLayout(); workspaceLayout.init();
+    deliveryUI = new window.BotsTeamDelivery({api:apiFetch,project:()=>currentProject,language:()=>currentLang,open:path=>workbench?.openArtifact(path)});
+    workbench = new window.BotsTeamWorkbench({ api: apiFetch, project: () => currentProject, language: () => currentLang, refreshFiles: loadFiles, openFile, notice: showNotice, layout: workspaceLayout });
     workbench.init();
     permissionsManager = new window.BotsTeamPermissions({ api: apiFetch, project: () => currentProject, language: () => currentLang, onChange: pollPermissions, onState: () => composerControls?.refresh() });
     permissionsManager.init();
