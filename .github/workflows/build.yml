@@ -1,0 +1,106 @@
+name: BotsTeam CI & Build
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Run Tests & Regressions
+    runs-on: macos-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+          cache: true
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install Pi Coding Agent
+        run: |
+          npm install -g @earendil-works/pi-coding-agent
+          pi --version
+
+      - name: Run Web & Settings Regressions
+        run: |
+          node --check web/app.js
+          node --check web/settings.js
+          node --check web/appearance.js
+          node --test scripts/web-regression.test.cjs scripts/settings-regression.test.cjs
+
+      - name: Run Go Unit & Concurrency Race Tests
+        run: |
+          go test -count=1 -race ./...
+  build-macos:
+    name: Build macOS App & DMG
+    needs: test
+    runs-on: macos-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+          cache: true
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install Node.js & Pi
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install Pi Coding Agent
+        run: |
+          npm install -g @earendil-works/pi-coding-agent
+          pi --version
+
+      - name: Install Python Dependencies
+        run: |
+          pip install Pillow
+
+      - name: Build macOS App Bundle
+        run: |
+          ./scripts/build-app.sh
+
+      - name: Package DMG Installer
+        run: |
+          ./scripts/build-dmg.sh
+
+      - name: Archive App Bundle
+        run: |
+          ditto -c -k --sequesterRsrc --keepParent BotsTeam.app BotsTeam.app.zip
+
+      - name: Upload DMG Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: BotsTeam-macOS-DMG
+          path: BotsTeam.dmg
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload App Zip Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: BotsTeam-App-Bundle
+          path: BotsTeam.app.zip
+          if-no-files-found: error
+          retention-days: 30

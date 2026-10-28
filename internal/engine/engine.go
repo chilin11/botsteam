@@ -1,0 +1,574 @@
+package engine
+
+import (
+	"botsteam/internal/core"
+	"botsteam/internal/piruntime"
+	"botsteam/internal/store"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+)
+
+// RunSetup binds a task-scoped extension/environment. Cleanup runs after the process exits.
+type RunSetup struct {
+	ExtensionPath string
+	Env           map[string]string
+	Cleanup       func()
+}
+type Options struct {
+	MaxConcurrentRuns int
+	PiPath            string
+	AgentDir          string // read-only template; each Pi client owns a private snapshot
+	SkillDir          string // deprecated/ignored: Skills are DB-only, never materialized
+	PrepareRun        func(context.Context, *core.Task, *core.Project, *core.Employee, string) (RunSetup, error)
+	CleanupTimeout    time.Duration // starts on cleanup, never at prompt submission
+}
+
+var ErrProjectStopping = errors.New("project dispatch is fenced while stopping")
+var ErrClosed = errors.New("engine is closing")
+var errYield = errors.New("leader yielded execution to delegated workers")
+
+type job struct {
+	taskID, projectID string
+	ctx               context.Context
+	cancel            context.CancelFunc
+	done              chan struct{}
+	yield             chan struct{}
+	err               error
+}
+type Engine struct {
+	store       *store.Store
+	opts        Options
+	sem         chan struct{}
+	mu          sync.Mutex
+	jobs        map[string]*job // registered before dispatch, including queued tasks
+	activeRuns  map[string]*piruntime.Client
+	stopping    map[string]bool
+	roots       map[string]bool
+	changed     chan struct{}
+	closed      bool
+	closeDone   chan struct{}
+	closeErr    error
+	initErr     error
+	subMu       sync.RWMutex
+	subscribers map[chan core.Event]struct{}
+}
+
+func NewEngine(s *store.Store, opts Options) *Engine {
+	if opts.MaxConcurrentRuns <= 0 {
+		opts.MaxConcurrentRuns = 2
+	}
+	if opts.PiPath == "" {
+		opts.PiPath = piruntime.ResolvePiPath()
+	}
+	if opts.CleanupTimeout <= 0 {
+		opts.CleanupTimeout = 10 * time.Second
+	}
+	e := &Engine{store: s, opts: opts, sem: make(chan struct{}, opts.MaxConcurrentRuns), jobs: map[string]*job{}, activeRuns: map[string]*piruntime.Client{}, stopping: map[string]bool{}, roots: map[string]bool{}, changed: make(chan struct{}), subscribers: map[chan core.Event]struct{}{}}
+	ctx, cancel := context.WithTimeout(context.Background(), opts.CleanupTimeout)
+	defer cancel()
+	e.initErr = s.RecoverInterruptedRuns(ctx)
+	return e
+}
+func (e *Engine) signalLocked() { close(e.changed); e.changed = make(chan struct{}) }
+func (e *Engine) newJobLocked(parent context.Context, t *core.Task) *job {
+	ctx, cancel := context.WithCancel(parent)
+	j := &job{taskID: t.ID, projectID: t.ProjectID, ctx: ctx, cancel: cancel, done: make(chan struct{}), yield: make(chan struct{}, 1)}
+	e.jobs[t.ID] = j
+	return j
+}
+func (e *Engine) run(j *job) {
+	err := e.execute(j)
+	e.mu.Lock()
+	j.err = err
+	delete(e.jobs, j.taskID)
+	delete(e.activeRuns, j.taskID)
+	j.cancel()
+	close(j.done)
+	e.signalLocked()
+	e.mu.Unlock()
+}
+
+type SubmitTaskRequest struct {
+	ProjectID          string             `json:"project_id"`
+	Title              string             `json:"title"`
+	Description        string             `json:"description"`
+	Mode               core.ExecutionMode `json:"mode,omitempty"`
+	AssignedEmployeeID string             `json:"assigned_employee_id,omitempty"`
+	ParentTaskID       string             `json:"parent_task_id,omitempty"`
+}
+
+func (e *Engine) SubmitTask(ctx context.Context, req SubmitTaskRequest) (*core.Task, error) {
+	return e.submit(ctx, req, false)
+}
+func (e *Engine) submit(ctx context.Context, req SubmitTaskRequest, insideFence bool) (*core.Task, error) {
+	if strings.TrimSpace(req.ProjectID) == "" || strings.TrimSpace(req.Title) == "" {
+		return nil, errors.New("project_id and title required")
+	}
+	if req.ParentTaskID != "" {
+		return nil, errors.New("children must be created by current leader delegate_task")
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.closed {
+		return nil, ErrClosed
+	}
+	if e.initErr != nil {
+		return nil, fmt.Errorf("engine recovery: %w", e.initErr)
+	}
+	if e.stopping[req.ProjectID] && !insideFence {
+		return nil, ErrProjectStopping
+	}
+	p, err := e.store.GetProject(ctx, req.ProjectID)
+	if err != nil {
+		return nil, err
+	}
+	if p == nil {
+		return nil, fmt.Errorf("project %s not found", req.ProjectID)
+	}
+	mode := req.Mode
+	if mode == "" {
+		if req.AssignedEmployeeID != "" && req.AssignedEmployeeID != p.LeaderEmployeeID {
+			mode = core.ModeDirect
+		} else {
+			mode = p.Mode
+		}
+	}
+	id := req.AssignedEmployeeID
+	if id == "" {
+		if mode == core.ModeLeader {
+			id = p.LeaderEmployeeID
+		} else {
+			id = p.DefaultEmployeeID
+		}
+	}
+	emp, err := e.store.GetEmployee(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if emp == nil {
+		return nil, fmt.Errorf("employee %s not found", id)
+	}
+	if mode == core.ModeLeader && (emp.Role != "leader" || emp.ID != p.LeaderEmployeeID) {
+		return nil, errors.New("leader mode requires project's configured leader")
+	}
+	t := &core.Task{ID: core.NewID("task"), ProjectID: p.ID, Title: req.Title, Description: req.Description, AssignedEmployeeID: id, Mode: mode, Status: core.TaskPending}
+	if err = e.store.CreateTask(ctx, t); err != nil {
+		return nil, err
+	}
+	if err = e.emit(ctx, t.ID, "", "task_created", t.Title); err != nil {
+		cleanup, cancel := e.cleanupContext()
+		defer cancel()
+		return nil, errors.Join(err, e.store.FinalizeTask(cleanup, t.ID, "", core.TaskFailed, core.RunFailed, "Task creation audit failed", err.Error(), nil))
+	}
+	j := e.newJobLocked(context.Background(), t)
+	go e.run(j)
+	return t, nil
+}
+func (e *Engine) DelegateSubtask(ctx context.Context, parentTaskID, assignedBotID, title, description string, upstreamHandoff *core.HandoffContract, dependencyTaskIDs ...string) (*core.Task, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.closed {
+		return nil, ErrClosed
+	}
+	if e.initErr != nil {
+		return nil, e.initErr
+	}
+	parent, err := e.store.GetTask(ctx, parentTaskID)
+	if err != nil {
+		return nil, err
+	}
+	if parent == nil {
+		return nil, fmt.Errorf("parent task %s not found", parentTaskID)
+	}
+	if e.stopping[parent.ProjectID] {
+		return nil, ErrProjectStopping
+	}
+	parentJob := e.jobs[parent.ID]
+	if parentJob != nil && parentJob.ctx.Err() != nil {
+		return nil, parentJob.ctx.Err()
+	}
+	if store.Terminal(parent.Status) {
+		return nil, errors.New("cannot delegate from a terminal task")
+	}
+	emp, err := e.store.GetEmployee(ctx, assignedBotID)
+	if err != nil {
+		return nil, err
+	}
+	if emp == nil {
+		return nil, fmt.Errorf("target employee %s not found", assignedBotID)
+	}
+
+	child := &core.Task{
+		ID:                 core.NewID("task"),
+		ProjectID:          parent.ProjectID,
+		ParentID:           parent.ID,
+		Title:              title,
+		Description:        description,
+		AssignedEmployeeID: assignedBotID,
+		Mode:               core.ModeDirect,
+		Status:             core.TaskPending,
+		InputHandoff:       upstreamHandoff,
+		DependencyTaskIDs:  dependencyTaskIDs,
+	}
+	if err := e.store.CreateTask(ctx, child); err != nil {
+		return nil, fmt.Errorf("create child task: %w", err)
+	}
+	_ = e.emit(ctx, child.ID, "", "task_created", fmt.Sprintf("Delegated from %s to %s: %s", parent.ID, child.AssignedEmployeeID, child.Title))
+
+	j := e.newJobLocked(context.Background(), child)
+	if parentJob != nil {
+		select {
+		case parentJob.yield <- struct{}{}:
+		default:
+		}
+	}
+	go e.run(j)
+
+	return child, nil
+}
+
+// ExecuteTask registers an existing pending task in the same dispatch fence as SubmitTask.
+func (e *Engine) ExecuteTask(ctx context.Context, id string) error {
+	e.mu.Lock()
+	if e.closed {
+		e.mu.Unlock()
+		return ErrClosed
+	}
+	if _, ok := e.jobs[id]; ok {
+		e.mu.Unlock()
+		return errors.New("task already dispatched")
+	}
+	t, err := e.store.GetTask(ctx, id)
+	if err != nil {
+		e.mu.Unlock()
+		return err
+	}
+	if t == nil {
+		e.mu.Unlock()
+		return fmt.Errorf("task %s not found", id)
+	}
+	if store.Terminal(t.Status) {
+		e.mu.Unlock()
+		return errors.New("task is already terminal")
+	}
+	if e.stopping[t.ProjectID] {
+		e.mu.Unlock()
+		return ErrProjectStopping
+	}
+	j := e.newJobLocked(ctx, t)
+	e.mu.Unlock()
+	e.run(j)
+	return j.err
+}
+func (e *Engine) cleanupContext() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), e.opts.CleanupTimeout)
+}
+func (e *Engine) ActiveCount() int      { e.mu.Lock(); defer e.mu.Unlock(); return len(e.activeRuns) }
+func (e *Engine) ConcurrencyLimit() int { return cap(e.sem) }
+func (e *Engine) AgentDir() string      { return e.opts.AgentDir }
+func (e *Engine) GetTaskSessionStats(ctx context.Context, taskID string) (*piruntime.SessionStats, error) {
+	e.mu.Lock()
+	client := e.activeRuns[taskID]
+	e.mu.Unlock()
+	if client == nil {
+		return nil, errors.New("task is not currently active")
+	}
+	return client.GetSessionStats(ctx)
+}
+func (e *Engine) CompactTask(ctx context.Context, taskID, instructions string) (*piruntime.CompactResult, error) {
+	e.mu.Lock()
+	client := e.activeRuns[taskID]
+	e.mu.Unlock()
+	if client == nil {
+		return nil, errors.New("task is not currently active")
+	}
+	res, err := client.Compact(ctx, instructions)
+	if err != nil {
+		return nil, err
+	}
+	payload, _ := json.Marshal(res)
+	_ = e.emit(ctx, taskID, "", "context_compacted", string(payload))
+	if stats, err := client.GetSessionStats(ctx); err == nil && stats != nil {
+		statsPayload, _ := json.Marshal(stats)
+		_ = e.emit(ctx, taskID, "", "context_usage", string(statsPayload))
+	}
+	return res, nil
+}
+func (e *Engine) CancelTask(ctx context.Context, id string) error {
+	e.mu.Lock()
+	t, err := e.store.GetTask(ctx, id)
+	if err != nil {
+		e.mu.Unlock()
+		return err
+	}
+	if t == nil {
+		e.mu.Unlock()
+		return fmt.Errorf("task %s not found", id)
+	}
+	if store.Terminal(t.Status) {
+		e.mu.Unlock()
+		return nil
+	}
+	j := e.jobs[id]
+	if j != nil {
+		j.cancel()
+	}
+	e.mu.Unlock()
+	if j == nil {
+		h := BuildHandoff(t.ID, t.AssignedEmployeeID, "", "Cancelled before dispatch", "", nil, "", "No final output or test verification", 1)
+		return e.store.FinalizeTask(ctx, id, "", core.TaskCancelled, core.RunAborted, h.Summary, "cancelled", h)
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-j.done:
+		return j.err
+	}
+}
+func (e *Engine) beginStop(ctx context.Context, projectID string) ([]*job, []core.Task, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.closed {
+		return nil, nil, ErrClosed
+	}
+	if e.stopping[projectID] {
+		return nil, nil, ErrProjectStopping
+	}
+	p, err := e.store.GetProject(ctx, projectID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if p == nil {
+		return nil, nil, fmt.Errorf("project %s not found", projectID)
+	}
+	e.stopping[projectID] = true
+	active, err := e.store.ListActiveTasksByProject(ctx, projectID)
+	if err != nil {
+		delete(e.stopping, projectID)
+		return nil, nil, err
+	}
+	list := []*job{}
+	for _, j := range e.jobs {
+		if j.projectID == projectID {
+			j.cancel()
+			list = append(list, j)
+		}
+	}
+	return list, active, nil
+}
+func (e *Engine) endStop(projectID string) {
+	e.mu.Lock()
+	delete(e.stopping, projectID)
+	e.signalLocked()
+	e.mu.Unlock()
+}
+func (e *Engine) drain(ctx context.Context, jobs []*job) error {
+	var all error
+	for _, j := range jobs {
+		select {
+		case <-ctx.Done():
+			return errors.Join(all, ctx.Err())
+		case <-j.done:
+			all = errors.Join(all, j.err)
+		}
+	}
+	return all
+}
+func (e *Engine) stop(ctx context.Context, projectID string, keepFence bool) ([]core.HandoffContract, error) {
+	jobs, tasks, err := e.beginStop(ctx, projectID)
+	if err != nil {
+		return nil, err
+	}
+	err = e.drain(ctx, jobs)
+	if ctx.Err() != nil {
+		go func() { _ = e.drain(context.Background(), jobs); e.endStop(projectID) }()
+		return nil, err
+	}
+	if !keepFence || err != nil {
+		defer e.endStop(projectID)
+	}
+	wips := []core.HandoffContract{}
+	for _, t := range tasks {
+		latest, getErr := e.store.GetTask(ctx, t.ID)
+		if getErr != nil {
+			err = errors.Join(err, getErr)
+			continue
+		}
+		if latest == nil {
+			err = errors.Join(err, fmt.Errorf("stopped task %s disappeared", t.ID))
+			continue
+		}
+		if !store.Terminal(latest.Status) {
+			h := BuildHandoff(t.ID, t.AssignedEmployeeID, "", "Cancelled before dispatch", "", nil, "", "No final output", 1)
+			if getErr = e.store.FinalizeTask(ctx, t.ID, "", core.TaskCancelled, core.RunAborted, h.Summary, "cancelled", h); getErr != nil {
+				err = errors.Join(err, getErr)
+				continue
+			}
+			latest.Handoff = h
+		}
+		if latest.Handoff != nil {
+			wips = append(wips, *latest.Handoff)
+		}
+	}
+	if keepFence && err != nil {
+		e.endStop(projectID)
+	}
+	return wips, err
+}
+func (e *Engine) StopAllTasks(ctx context.Context, projectID string) ([]core.HandoffContract, error) {
+	return e.stop(ctx, projectID, false)
+}
+func (e *Engine) PivotWorkflow(ctx context.Context, projectID, newGoal string) (*core.Task, error) {
+	if strings.TrimSpace(newGoal) == "" {
+		return nil, errors.New("new goal required")
+	}
+	wips, err := e.stop(ctx, projectID, true)
+	if err != nil {
+		return nil, err
+	}
+	defer e.endStop(projectID)
+	var b strings.Builder
+	b.WriteString("New user goal (preserve in full):\n" + newGoal + "\n\nPrior WIP (bounded, unverified):\n")
+	budget := 16 * 1024
+	for _, w := range wips {
+		row := fmt.Sprintf("%s: %s\n", w.SourceTaskID, store.BoundText(w.Summary, 2048))
+		if len(row) > budget {
+			b.WriteString("[additional WIP omitted; inspect task_result]\n")
+			break
+		}
+		budget -= len(row)
+		b.WriteString(row)
+	}
+	return e.submit(ctx, SubmitTaskRequest{ProjectID: projectID, Title: "[Pivot] " + store.BoundText(newGoal, 512), Description: b.String(), Mode: core.ModeLeader}, true)
+}
+
+// Close fences all dispatch immediately, then drains process cleanup before closing SQLite.
+// If ctx expires, cleanup continues and a later Close can await the same closeDone.
+func (e *Engine) Close(ctx context.Context) error {
+	e.mu.Lock()
+	if e.closeDone == nil {
+		e.closed = true
+		e.closeDone = make(chan struct{})
+		jobs := make([]*job, 0, len(e.jobs))
+		for _, j := range e.jobs {
+			j.cancel()
+			jobs = append(jobs, j)
+		}
+		go func() {
+			err := e.drain(context.Background(), jobs)
+			err = errors.Join(err, e.store.Close())
+			e.mu.Lock()
+			e.closeErr = err
+			close(e.closeDone)
+			e.mu.Unlock()
+		}()
+	}
+	done := e.closeDone
+	e.mu.Unlock()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-done:
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		return e.closeErr
+	}
+}
+
+// Roots that are equal OR nested share an exclusive lane, even across project ids.
+func rootsOverlap(a, b string) bool {
+	rel, err := filepath.Rel(a, b)
+	if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return true
+	}
+	rel, err = filepath.Rel(b, a)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+func (e *Engine) acquire(ctx context.Context, root string) (func(), error) {
+	for {
+		e.mu.Lock()
+		blocked := false
+		for r := range e.roots {
+			if rootsOverlap(root, r) {
+				blocked = true
+				break
+			}
+		}
+		if !blocked {
+			e.roots[root] = true
+			e.mu.Unlock()
+			break
+		}
+		changed := e.changed
+		e.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-changed:
+		}
+	}
+	releaseRoot := func() { e.mu.Lock(); delete(e.roots, root); e.signalLocked(); e.mu.Unlock() }
+	select {
+	case <-ctx.Done():
+		releaseRoot()
+		return nil, ctx.Err()
+	case e.sem <- struct{}{}:
+	}
+	if err := ctx.Err(); err != nil {
+		<-e.sem
+		releaseRoot()
+		return nil, err
+	}
+	return func() { <-e.sem; releaseRoot() }, nil
+}
+func (e *Engine) SubscribeEvents(ch chan core.Event) {
+	e.subMu.Lock()
+	defer e.subMu.Unlock()
+	e.subscribers[ch] = struct{}{}
+}
+
+// Caller must unsubscribe before closing its channel. The lock synchronizes sends/removal.
+func (e *Engine) UnsubscribeEvents(ch chan core.Event) {
+	e.subMu.Lock()
+	defer e.subMu.Unlock()
+	delete(e.subscribers, ch)
+}
+func (e *Engine) emit(ctx context.Context, taskID, runID, kind, payload string) error {
+	ev, err := e.store.RecordEvent(ctx, taskID, runID, kind, payload)
+	if err != nil {
+		return err
+	}
+	e.subMu.RLock()
+	defer e.subMu.RUnlock()
+	for ch := range e.subscribers {
+		select {
+		case ch <- *ev:
+		default:
+		}
+	}
+	return nil
+}
+func (e *Engine) broadcastEvent(taskID, runID, kind, payload string) {
+	ctx, cancel := e.cleanupContext()
+	defer cancel()
+	_ = e.emit(ctx, taskID, runID, kind, payload)
+}
+
+// decodeArgs disallows unknown fields so scripts/paths/owner overrides fail closed.
+func decodeArgs(raw json.RawMessage, v any) error {
+	if len(raw) > 32*1024 {
+		return errors.New("tool arguments exceed 32KB")
+	}
+	if !strings.HasPrefix(strings.TrimSpace(string(raw)), "{") {
+		return errors.New("tool arguments must be an object")
+	}
+	d := json.NewDecoder(strings.NewReader(string(raw)))
+	d.DisallowUnknownFields()
+	return d.Decode(v)
+}

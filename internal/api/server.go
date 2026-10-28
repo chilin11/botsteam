@@ -1,0 +1,539 @@
+package api
+
+import (
+	"botsteam/internal/piruntime"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io/fs"
+	"net/http"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"botsteam/internal/core"
+	"botsteam/internal/engine"
+	"botsteam/internal/store"
+)
+
+// Server handles HTTP API, SSE streaming, and embedded frontend delivery.
+type Server struct {
+	store         *store.Store
+	engine        *engine.Engine
+	webFS         fs.FS
+	workspaceRoot string
+	mux           *http.ServeMux
+	security      *securityState
+	services      Services
+}
+
+// NewServer configures HTTP routing using standard library http.NewServeMux.
+func NewServer(s *store.Store, eng *engine.Engine, webFS fs.FS, workspaceRoot ...string) *Server {
+	root := "."
+	if len(workspaceRoot) > 0 && workspaceRoot[0] != "" {
+		root = workspaceRoot[0]
+	}
+	srv := &Server{
+		store:         s,
+		engine:        eng,
+		webFS:         webFS,
+		workspaceRoot: root,
+		mux:           http.NewServeMux(),
+	}
+	srv.security = newSecurityState()
+	srv.routes()
+	srv.extraRoutes()
+	return srv
+}
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.serveSecure(w, r)
+}
+
+func (s *Server) routes() {
+	// Health check
+	s.mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "time": time.Now().UTC()})
+	})
+	s.mux.HandleFunc("GET /api/status", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"active_runs":     s.engine.ActiveCount(),
+			"max_concurrency": s.engine.ConcurrencyLimit(),
+		})
+	})
+	// Projects
+	s.mux.HandleFunc("GET /api/projects", s.handleListProjects)
+	s.mux.HandleFunc("POST /api/projects", s.handleUpsertProject)
+
+	// Employees (Bots)
+	s.mux.HandleFunc("GET /api/employees", s.handleListEmployees)
+	s.mux.HandleFunc("POST /api/employees", s.handleCreateEmployee)
+	s.mux.HandleFunc("PUT /api/employees/{id}", s.handleUpdateEmployee)
+	s.mux.HandleFunc("POST /api/employees/{id}", s.handleUpdateEmployee)
+	s.mux.HandleFunc("GET /api/models", s.handleGetModels)
+	// Provider and Model Management (like PI-Desktop)
+	s.mux.HandleFunc("GET /api/providers", s.handleListProviders)
+	s.mux.HandleFunc("POST /api/providers", s.handleSaveProvider)
+	s.mux.HandleFunc("DELETE /api/providers/{id}", s.handleDeleteProvider)
+	s.mux.HandleFunc("POST /api/providers/test", s.handleTestProvider)
+	// Tasks
+	s.mux.HandleFunc("GET /api/tasks", s.handleListTasks)
+	s.mux.HandleFunc("POST /api/tasks", s.handleSubmitTask)
+	s.mux.HandleFunc("GET /api/tasks/{id}", s.handleGetTask)
+	s.mux.HandleFunc("POST /api/tasks/{id}/cancel", s.handleCancelTask)
+	s.mux.HandleFunc("POST /api/tasks/{id}/delegate", s.handleDelegateSubtask)
+	s.mux.HandleFunc("GET /api/tasks/{id}/stats", s.handleGetTaskStats)
+	s.mux.HandleFunc("POST /api/tasks/{id}/compact", s.handleCompactTask)
+	// Team Interruption & Pivot Workflows
+	s.mux.HandleFunc("POST /api/team/stop", s.handleTeamStopAll)
+	s.mux.HandleFunc("POST /api/team/pivot", s.handleTeamPivot)
+	s.mux.HandleFunc("GET /api/memories", s.handleListMemories)
+	s.mux.HandleFunc("POST /api/memories", s.handleCreateMemory)
+	s.mux.HandleFunc("POST /api/memories/{id}/review", s.handleReviewMemory)
+	s.mux.HandleFunc("GET /api/memories/{id}/revisions/{revision}", s.handleMemoryRevision)
+	s.mux.HandleFunc("GET /api/events", s.handleSSEEvents)
+
+	// Workspace File Operations
+	s.mux.HandleFunc("GET /api/files", s.handleListFiles)
+	s.mux.HandleFunc("GET /api/file", s.handleReadFile)
+	s.mux.HandleFunc("POST /api/file", s.handleSaveFile)
+
+	// Embedded Static Frontend
+	if s.webFS != nil {
+		fileServer := http.FileServer(http.FS(s.webFS))
+		s.mux.Handle("/", fileServer)
+	}
+}
+
+func (s *Server) handleListProjects(w http.ResponseWriter, r *http.Request) {
+	projects, err := s.store.ListProjects(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, projects)
+}
+
+func (s *Server) handleUpsertProject(w http.ResponseWriter, r *http.Request) {
+	var p core.Project
+	if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if p.ID == "" {
+		p.ID = core.NewID("proj")
+	}
+	if p.Mode == "" {
+		p.Mode = core.ModeLeader // default to teamwork
+	}
+	if p.RootPath == "" {
+		p.RootPath = "."
+	}
+	if p.LeaderEmployeeID == "" {
+		p.LeaderEmployeeID = "bot_leader"
+	}
+	if p.DefaultEmployeeID == "" {
+		p.DefaultEmployeeID = "bot_backend_senior"
+	}
+	if err := s.store.UpsertProject(r.Context(), &p); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, p)
+}
+
+func (s *Server) handleListEmployees(w http.ResponseWriter, r *http.Request) {
+	employees, err := s.store.ListEmployees(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, employees)
+}
+
+func (s *Server) handleUpdateEmployee(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var req core.Employee
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	existing, _ := s.store.GetEmployee(r.Context(), id)
+	if existing != nil {
+		if req.Name != "" {
+			existing.Name = req.Name
+		}
+		if req.Role != "" {
+			existing.Role = req.Role
+		}
+		if req.Avatar != "" {
+			existing.Avatar = req.Avatar
+		}
+		if req.TaskLevel != "" {
+			existing.TaskLevel = req.TaskLevel
+		}
+		if req.ProviderID != "" {
+			existing.ProviderID = req.ProviderID
+		}
+		if req.ModelID != "" {
+			existing.ModelID = req.ModelID
+		}
+		if req.ThinkingLevel != "" {
+			existing.ThinkingLevel = req.ThinkingLevel
+		}
+		if req.Instructions != "" {
+			existing.Instructions = req.Instructions
+		}
+		existing.AutoCompact = req.AutoCompact
+		if req.CompactThreshold > 0 {
+			existing.CompactThreshold = req.CompactThreshold
+		}
+		if err := s.store.UpsertEmployee(r.Context(), existing); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, existing)
+		return
+	}
+	req.ID = id
+	if req.Avatar == "" {
+		req.Avatar = "🤖"
+	}
+	if req.CompactThreshold <= 0 {
+		req.CompactThreshold = 75
+	}
+	if err := s.store.UpsertEmployee(r.Context(), &req); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, req)
+}
+
+func (s *Server) handleCreateEmployee(w http.ResponseWriter, r *http.Request) {
+	var emp core.Employee
+	if err := json.NewDecoder(r.Body).Decode(&emp); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if emp.ID == "" {
+		emp.ID = core.NewID("bot")
+	}
+	if emp.Avatar == "" {
+		emp.Avatar = "🤖"
+	}
+	if emp.Name == "" {
+		emp.Name = "新工程师"
+	}
+	if emp.Role == "" {
+		emp.Role = "backend"
+	}
+	if emp.CompactThreshold <= 0 {
+		emp.CompactThreshold = 75
+	}
+	if err := s.store.UpsertEmployee(r.Context(), &emp); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, emp)
+}
+
+func (s *Server) handleGetModels(w http.ResponseWriter, r *http.Request) {
+	models, err := piruntime.ListModels(s.engine.AgentDir())
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"models": []piruntime.ModelInfo{}})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"models": models})
+}
+func (s *Server) handleListTasks(w http.ResponseWriter, r *http.Request) {
+	projectID := r.URL.Query().Get("project_id")
+	if projectID == "" {
+		projectID = "proj_botsteam"
+	}
+	tasks, err := s.store.ListTasksByProject(r.Context(), projectID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, tasks)
+}
+
+func (s *Server) handleSubmitTask(w http.ResponseWriter, r *http.Request) {
+	var req engine.SubmitTaskRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	task, err := s.engine.SubmitTask(r.Context(), req)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, task)
+}
+
+func (s *Server) handleGetTask(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	task, err := s.store.GetTask(r.Context(), id)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if task == nil {
+		writeError(w, http.StatusNotFound, "task not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, task)
+}
+
+func (s *Server) handleCancelTask(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if err := s.engine.CancelTask(r.Context(), id); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "task_id": id})
+}
+
+func (s *Server) handleDelegateSubtask(w http.ResponseWriter, r *http.Request) {
+	parentID := r.PathValue("id")
+	var req struct {
+		AssignedEmployeeID string                `json:"assigned_employee_id"`
+		Title              string                `json:"title"`
+		Description        string                `json:"description"`
+		Handoff            *core.HandoffContract `json:"handoff,omitempty"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if req.AssignedEmployeeID == "" || req.Title == "" {
+		writeError(w, http.StatusBadRequest, "assigned_employee_id and title are required")
+		return
+	}
+
+	subtask, err := s.engine.DelegateSubtask(r.Context(), parentID, req.AssignedEmployeeID, req.Title, req.Description, req.Handoff)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, subtask)
+}
+func (s *Server) handleGetTaskStats(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	stats, err := s.engine.GetTaskSessionStats(r.Context(), id)
+	if err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, stats)
+}
+
+func (s *Server) handleCompactTask(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var req struct {
+		Instructions string `json:"instructions"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	res, err := s.engine.CompactTask(r.Context(), id, req.Instructions)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleTeamStopAll(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ProjectID string `json:"project_id"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	if req.ProjectID == "" {
+		req.ProjectID = "proj_botsteam"
+	}
+	wips, err := s.engine.StopAllTasks(r.Context(), req.ProjectID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "stopped_count": len(wips), "wips": wips})
+}
+
+func (s *Server) handleTeamPivot(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ProjectID string `json:"project_id"`
+		NewGoal   string `json:"new_goal"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if req.NewGoal == "" {
+		writeError(w, http.StatusBadRequest, "new_goal is required")
+		return
+	}
+	if req.ProjectID == "" {
+		req.ProjectID = "proj_botsteam"
+	}
+	task, err := s.engine.PivotWorkflow(r.Context(), req.ProjectID, req.NewGoal)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, task)
+}
+
+func writeJSON(w http.ResponseWriter, status int, data any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(data)
+}
+
+func writeError(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, map[string]string{"error": msg})
+}
+
+// Runtime helpers and project-scoped files/events live in separate files.
+
+type providerView struct {
+	ID      string                `json:"id"`
+	API     string                `json:"api"`
+	BaseURL string                `json:"baseUrl"`
+	APIKey  string                `json:"apiKey"`
+	Models  []piruntime.ModelSpec `json:"models"`
+}
+
+func (s *Server) agentDir() string {
+	if s.engine != nil && s.engine.AgentDir() != "" {
+		return s.engine.AgentDir()
+	}
+	if s.services.DataDir != "" {
+		return filepath.Join(s.services.DataDir, "agent")
+	}
+	return ".botsteam/agent"
+}
+
+func (s *Server) handleListProviders(w http.ResponseWriter, r *http.Request) {
+	mf, err := piruntime.ReadModelsFile(s.agentDir())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	views := make([]providerView, 0, len(mf.Providers))
+	for id, p := range mf.Providers {
+		maskedKey := ""
+		if p.APIKey != "" { maskedKey = "••••••••" }
+		views = append(views, providerView{
+			ID:      id,
+			API:     p.API,
+			BaseURL: p.BaseURL,
+			APIKey:  maskedKey,
+			Models:  p.Models,
+		})
+	}
+	sort.Slice(views, func(i, j int) bool { return views[i].ID < views[j].ID })
+	writeJSON(w, http.StatusOK, views)
+}
+
+func (s *Server) handleSaveProvider(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ID      string                `json:"id"`
+		API     string                `json:"api"`
+		BaseURL string                `json:"baseUrl"`
+		APIKey  string                `json:"apiKey"`
+		Models  []piruntime.ModelSpec `json:"models"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.ID) == "" {
+		writeError(w, http.StatusBadRequest, "provider id required")
+		return
+	}
+	dir := s.agentDir()
+	mf, err := piruntime.ReadModelsFile(dir)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	id := strings.TrimSpace(req.ID)
+	existing, found := mf.Providers[id]
+	if !found {
+		apiType := req.API
+		if apiType == "" { apiType = "openai-completions" }
+		existing = piruntime.ProviderConfig{
+			API: apiType, BaseURL: req.BaseURL, APIKey: req.APIKey, Models: req.Models,
+		}
+	} else {
+		if req.API != "" {
+			existing.API = req.API
+		}
+		if req.BaseURL != "" {
+			existing.BaseURL = req.BaseURL
+		}
+		if req.APIKey != "" && !strings.Contains(req.APIKey, "...") {
+			existing.APIKey = req.APIKey
+		}
+		if req.Models != nil {
+			existing.Models = req.Models
+		}
+	}
+	mf.Providers[id] = existing
+	if err := piruntime.WriteModelsFile(dir, mf); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id})
+}
+
+func (s *Server) handleDeleteProvider(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if id == "" {
+		writeError(w, http.StatusBadRequest, "id required")
+		return
+	}
+	dir := s.agentDir()
+	mf, err := piruntime.ReadModelsFile(dir)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	delete(mf.Providers, id)
+	if err := piruntime.WriteModelsFile(dir, mf); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id})
+}
+
+func (s *Server) handleTestProvider(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ID      string `json:"id"`
+		API     string `json:"api"`
+		BaseURL string `json:"baseUrl"`
+		APIKey  string `json:"apiKey"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.BaseURL == "" {
+		writeError(w, http.StatusBadRequest, "baseUrl required")
+		return
+	}
+	// Never send a masked key. A blank editor field reuses the saved key only
+	// for the same endpoint; changing hosts must not leak stored credentials.
+	if req.APIKey == "" && req.ID != "" {
+		mf, err := piruntime.ReadModelsFile(s.agentDir())
+		if err != nil { writeError(w, 500, "read provider configuration failed"); return }
+		if saved, ok := mf.Providers[req.ID]; ok && strings.TrimRight(saved.BaseURL, "/") == strings.TrimRight(req.BaseURL, "/") && saved.API == req.API {
+			req.APIKey = saved.APIKey
+		}
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+
+	models, err := piruntime.ProbeModels(ctx, req.API, req.BaseURL, req.APIKey)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("连接失败: %v", err))
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":     true,
+		"models": models,
+	})
+}

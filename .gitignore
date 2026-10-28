@@ -1,0 +1,32 @@
+# macOS application bundle & disk image releases
+BotsTeam.app/
+*.app/
+BotsTeam.dmg
+*.dmg
+
+# Build output & binaries
+botsteam
+build/
+build-*/
+*.exe
+*.dll
+*.so
+*.dylib
+*.o
+*.o
+*.a
+resources/pi-engine/pi
+# Databases, local private state & secrets
+*.db
+*.db-wal
+*.db-shm
+*.log
+.botsteam/
+
+# Temporary files & OS metadata
+*.tmp
+.DS_Store
+Thumbs.db
+test_safe_read.txt
+test_safe.txt
+assets/

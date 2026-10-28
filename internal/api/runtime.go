@@ -1,0 +1,296 @@
+package api
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"botsteam/internal/permissions"
+)
+
+func (s *Server) extraRoutes() {
+	s.mux.HandleFunc("GET /api/permissions", func(w http.ResponseWriter, r *http.Request) {
+		if s.services.Permissions == nil {
+			writeJSON(w, 200, []permissions.Request{})
+			return
+		}
+		writeJSON(w, 200, s.services.Permissions.List(r.URL.Query().Get("project_id")))
+	})
+	s.mux.HandleFunc("POST /api/permissions/{id}/resolve", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Allow *bool `json:"allow"`
+		}
+		if decode(r, &req) != nil || req.Allow == nil {
+			writeError(w, 400, "explicit allow boolean required")
+			return
+		}
+		if s.services.Permissions == nil {
+			writeError(w, 503, "approval broker unavailable")
+			return
+		}
+		if err := s.services.Permissions.Resolve(r.PathValue("id"), *req.Allow); err != nil {
+			writeError(w, 409, err.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]bool{"ok": true})
+	})
+	s.mux.HandleFunc("GET /api/plugins", func(w http.ResponseWriter, r *http.Request) {
+		if s.services.Plugins == nil {
+			writeJSON(w, 200, []any{})
+			return
+		}
+		writeJSON(w, 200, s.services.Plugins.List())
+	})
+	s.mux.HandleFunc("POST /api/plugins/reload", func(w http.ResponseWriter, r *http.Request) {
+		if s.services.Plugins == nil {
+			writeError(w, 503, "plugins unavailable")
+			return
+		}
+		if err := s.services.Plugins.Reload(); err != nil {
+			writeError(w, 500, err.Error())
+			return
+		}
+		writeJSON(w, 200, s.services.Plugins.List())
+	})
+	s.mux.HandleFunc("POST /api/plugins/{id}/enable", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Enabled *bool `json:"enabled"`
+		}
+		if decode(r, &req) != nil || req.Enabled == nil {
+			writeError(w, 400, "explicit enabled boolean required")
+			return
+		}
+		if s.services.Plugins == nil {
+			writeError(w, 503, "plugins unavailable")
+			return
+		}
+		if err := s.services.Plugins.Enable(r.PathValue("id"), *req.Enabled); err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		audit, _ := json.Marshal(map[string]any{"plugin_id": r.PathValue("id"), "enabled": *req.Enabled})
+		_, _ = s.store.RecordEvent(r.Context(), "", "", "plugin_enable", string(audit))
+		writeJSON(w, 200, map[string]bool{"ok": true})
+	})
+	s.mux.HandleFunc("GET /api/skills", func(w http.ResponseWriter, r *http.Request) {
+		projectID := r.URL.Query().Get("project_id")
+		if projectID == "" {
+			writeError(w, 400, "project_id required")
+			return
+		}
+		skills, err := s.engine.ListSkills(r.Context(), projectID, r.URL.Query().Get("employee_id"))
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, skills)
+	})
+}
+func (s *Server) serveRuntime(w http.ResponseWriter, r *http.Request, run permissions.Run) {
+	if r.Method != "POST" {
+		writeError(w, 405, "POST required")
+		return
+	}
+	// Cancellation of either side cancels outstanding permission requests.
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	stop := context.AfterFunc(run.Context, cancel)
+	defer stop()
+	switch r.URL.Path {
+	case "/api/runtime/catalog":
+		if s.services.Plugins == nil {
+			writeJSON(w, 200, []any{})
+			return
+		}
+		writeJSON(w, 200, s.services.Plugins.Catalog())
+	case "/api/runtime/release":
+		var req struct {
+			CallID string `json:"call_id"`
+		}
+		if decode(r, &req) != nil {
+			writeError(w, 400, "invalid release")
+			return
+		}
+		s.services.Permissions.Release(run, req.CallID)
+		writeJSON(w, 200, map[string]bool{"ok": true})
+	case "/api/runtime/authorize":
+		var req struct {
+			CallID string          `json:"call_id"`
+			Tool   string          `json:"tool"`
+			Input  json.RawMessage `json:"input"`
+		}
+		if decode(r, &req) != nil || req.CallID == "" {
+			writeError(w, 400, "invalid authorization request")
+			return
+		}
+		cap, resource, reason, err := s.builtinPermission(run, req.Tool, req.Input)
+		if err != nil {
+			writeError(w, 403, err.Error())
+			return
+		}
+		if cap == "file_read" {
+			writeJSON(w, 200, map[string]bool{"allow": true})
+			return
+		}
+		if err = s.services.Permissions.Begin(ctx, run, req.CallID); err != nil {
+			writeError(w, 403, err.Error())
+			return
+		}
+		if err = s.services.Permissions.Ask(ctx, run, cap, resource, reason); err != nil {
+			s.services.Permissions.Release(run, req.CallID)
+			writeError(w, 403, err.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]bool{"allow": true})
+	case "/api/runtime/tool":
+		var req struct {
+			Name   string          `json:"name"`
+			CallID string          `json:"call_id"`
+			Args   json.RawMessage `json:"args"`
+		}
+		if decode(r, &req) != nil || len(req.Args) > 128*1024 {
+			writeError(w, 400, "invalid tool request")
+			return
+		}
+		var result any
+		var err error
+		if req.Name == "plugin_call" {
+			var args struct {
+				PluginID string          `json:"plugin_id"`
+				Tool     string          `json:"tool"`
+				Input    json.RawMessage `json:"input"`
+			}
+			if json.Unmarshal(req.Args, &args) != nil || s.services.Plugins == nil {
+				writeError(w, 400, "invalid plugin call")
+				return
+			}
+			result, err = s.services.Plugins.Call(ctx, run, req.CallID, args.PluginID, args.Tool, args.Input)
+		} else {
+			result, err = s.engine.RuntimeTool(ctx, run.TaskID, req.Name, req.Args)
+		}
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, result)
+	default:
+		writeError(w, 404, "unknown runtime endpoint")
+	}
+}
+func (s *Server) builtinPermission(run permissions.Run, tool string, input json.RawMessage) (string, string, string, error) {
+	var args struct {
+		Path    string `json:"path"`
+		Command string `json:"command"`
+	}
+	if json.Unmarshal(input, &args) != nil {
+		return "", "", "", errors.New("invalid tool input")
+	}
+	digest := sha256.Sum256(input)
+	switch tool {
+	case "read", "edit", "write":
+		path := args.Path
+		if filepath.IsAbs(path) {
+			rel, err := filepath.Rel(run.Root, path)
+			if err != nil {
+				return "", "", "", err
+			}
+			path = rel
+		}
+		if tool != "read" && instructionFile(path) {
+			return "", "", "", errors.New("runtime instruction files are immutable; user-managed changes apply to later runs")
+		}
+		if err := s.allowedFile(run.Root, path); err != nil {
+			return "", "", "", err
+		}
+		// Reject a root that was replaced by a link after task registration.
+		if st, err := os.Lstat(run.Root); err != nil || st.Mode()&os.ModeSymlink != 0 {
+			return "", "", "", errors.New("project root changed")
+		}
+		capability := "file_read"
+		if tool != "read" {
+			capability = "file_write"
+		}
+		return capability, filepath.Join(run.Root, path), fmt.Sprintf("%s file; input SHA256 %x. Consent is for this exact call only.", tool, digest[:]), nil
+	case "bash":
+		return "shell", permissions.SafeText(args.Command, 4096), "Shell commands may access files and network using your OS account. Not an OS sandbox. Approve this exact command only.", nil
+	default:
+		return "", "", "", fmt.Errorf("unrecognized native tool %q blocked", tool)
+	}
+}
+
+func instructionFile(path string) bool {
+	switch strings.ToLower(filepath.Base(filepath.Clean(path))) {
+	case "agents.md", "agents.override.md", "system.md", "append_system.md", "claude.md", "skill.md":
+		return true
+	}
+	return false
+}
+func (s *Server) handleSSEEvents(w http.ResponseWriter, r *http.Request) {
+	projectID := r.URL.Query().Get("project_id")
+	if projectID == "" {
+		writeError(w, 400, "project_id required")
+		return
+	}
+	project, err := s.store.GetProject(r.Context(), projectID)
+	if err != nil || project == nil {
+		writeError(w, 404, "project not found")
+		return
+	}
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeError(w, 500, "streaming unsupported")
+		return
+	}
+	after, _ := strconv.ParseInt(r.URL.Query().Get("after_id"), 10, 64)
+	if last, e := strconv.ParseInt(r.Header.Get("Last-Event-ID"), 10, 64); e == nil && last > after {
+		after = last
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("X-Accel-Buffering", "no")
+	_, _ = fmt.Fprint(w, ": connected\n\n")
+	flusher.Flush()
+	tick := time.NewTicker(250 * time.Millisecond)
+	defer tick.Stop()
+	heartbeat := time.NewTicker(15 * time.Second)
+	defer heartbeat.Stop()
+	for {
+		events, err := s.store.ListEventsForProject(r.Context(), projectID, after, 200)
+		if err != nil {
+			return
+		}
+		for _, ev := range events {
+			raw, _ := json.Marshal(ev)
+			if _, err = fmt.Fprintf(w, "id: %d\ndata: %s\n\n", ev.ID, raw); err != nil {
+				return
+			}
+			after = ev.ID
+		}
+		if len(events) > 0 {
+			flusher.Flush()
+		}
+		if len(events) == 200 {
+			continue
+		}
+		select {
+		case <-r.Context().Done():
+			return
+		case <-tick.C:
+		case <-heartbeat.C:
+			if _, err = fmt.Fprint(w, ": heartbeat\n\n"); err != nil {
+				return
+			}
+			flusher.Flush()
+		}
+	}
+}
+
+// Kept separate to make resource strings safe for terminal/UI audit logs.
+func trimText(s string) string { return strings.TrimSpace(s) }

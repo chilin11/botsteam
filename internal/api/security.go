@@ -1,0 +1,137 @@
+package api
+
+import (
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+
+	"botsteam/internal/permissions"
+	"botsteam/internal/plugins"
+)
+
+type Services struct {
+	Permissions *permissions.Broker
+	Plugins     *plugins.Manager
+	DataDir     string
+}
+
+func (s *Server) ConfigureServices(services Services) { s.services = services }
+
+type securityState struct {
+	token, session, csrf string
+	fileMu               sync.Mutex
+}
+
+func secret() string {
+	var b [32]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		panic(err)
+	}
+	return hex.EncodeToString(b[:])
+}
+func newSecurityState() *securityState {
+	return &securityState{token: secret(), session: secret(), csrf: secret()}
+}
+
+// LoginToken is for the local startup URL fragment. Never put it in logs/events/prompts.
+func (s *Server) LoginToken() string { return s.security.token }
+func equal(a, b string) bool {
+	return len(a) == len(b) && subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
+}
+func localHost(host string) bool {
+	h, _, err := net.SplitHostPort(host)
+	if err != nil {
+		h = host
+	}
+	h = strings.Trim(h, "[]")
+	return h == "localhost" || (net.ParseIP(h) != nil && net.ParseIP(h).IsLoopback())
+}
+func (s *Server) serveSecure(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+	w.Header().Set("Cache-Control", "no-store")
+	remote, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil || net.ParseIP(remote) == nil || !net.ParseIP(remote).IsLoopback() || !localHost(r.Host) {
+		writeError(w, 403, "loopback access only")
+		return
+	}
+	if origin := r.Header.Get("Origin"); origin != "" {
+		u, err := url.Parse(origin)
+		if err != nil || u.Host != r.Host || (u.Scheme != "http" && u.Scheme != "https") {
+			writeError(w, 403, "cross-origin request denied")
+			return
+		}
+	}
+	if site := r.Header.Get("Sec-Fetch-Site"); site == "cross-site" {
+		writeError(w, 403, "cross-site request denied")
+		return
+	}
+	if r.Body != nil {
+		r.Body = http.MaxBytesReader(w, r.Body, 2<<20)
+	}
+	if strings.HasPrefix(r.URL.Path, "/api/runtime/") {
+		if s.services.Permissions == nil {
+			writeError(w, 503, "runtime bridge unavailable")
+			return
+		}
+		run, err := s.services.Permissions.Lookup(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+		if err != nil {
+			writeError(w, 401, "invalid or expired run identity")
+			return
+		}
+		s.serveRuntime(w, r, run)
+		return
+	}
+	if r.URL.Path == "/api/session" && (r.Method == http.MethodPost || r.Method == http.MethodGet) {
+		if r.Method == http.MethodPost && r.Body != nil {
+			var req struct {
+				Token string `json:"token"`
+			}
+			_ = decode(r, &req)
+			if req.Token != "" && !equal(req.Token, s.security.token) {
+				writeError(w, 401, "invalid login token")
+				return
+			}
+		}
+		http.SetCookie(w, &http.Cookie{Name: "botsteam_session", Value: s.security.session, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: r.TLS != nil})
+		writeJSON(w, 200, map[string]string{"csrf": s.security.csrf})
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, "/api/") && r.URL.Path != "/api/health" {
+		bearer := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		bearerOK := equal(bearer, s.security.token)
+		cookie, cookieErr := r.Cookie("botsteam_session")
+		cookieOK := cookieErr == nil && equal(cookie.Value, s.security.session)
+		if !bearerOK && !cookieOK {
+			writeError(w, 401, "login required")
+			return
+		}
+		if r.Method != "GET" && r.Method != "HEAD" && !bearerOK && !equal(r.Header.Get("X-Botsteam-CSRF"), s.security.csrf) {
+			writeError(w, 403, "CSRF token required")
+			return
+		}
+	}
+	// /api/session handled above
+	s.mux.ServeHTTP(w, r)
+}
+func decode(r *http.Request, v any) error {
+	d := json.NewDecoder(r.Body)
+	d.DisallowUnknownFields()
+	if err := d.Decode(v); err != nil {
+		return err
+	}
+	if d.Decode(new(any)) != io.EOF {
+		return errors.New("trailing JSON")
+	}
+	return nil
+}

@@ -1,0 +1,204 @@
+package core
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
+	"time"
+)
+
+// ExecutionMode defines whether a project runs directly with a dedicated bot or delegates via a leader.
+type ExecutionMode string
+
+const (
+	ModeDirect ExecutionMode = "direct"
+	ModeLeader ExecutionMode = "leader"
+)
+
+// TaskStatus represents the lifecycle state of a durable task.
+type TaskStatus string
+
+const (
+	TaskPending   TaskStatus = "pending"
+	TaskRunning   TaskStatus = "running"
+	TaskCompleted TaskStatus = "completed"
+	TaskFailed    TaskStatus = "failed"
+	TaskCancelled   TaskStatus = "cancelled"
+	TaskInterrupted TaskStatus = "interrupted"
+)
+
+// RunStatus represents the execution state of an individual Pi subprocess attempt.
+type RunStatus string
+
+const (
+	RunStarting RunStatus = "starting"
+	RunRunning  RunStatus = "running"
+	RunSettled  RunStatus = "settled"
+	RunFailed   RunStatus = "failed"
+	RunAborted  RunStatus = "aborted"
+)
+
+// MemoryScope defines ownership and visibility boundaries.
+type MemoryScope string
+
+const (
+	ScopeEmployee MemoryScope = "employee"
+	ScopeProject  MemoryScope = "project"
+	ScopeTask     MemoryScope = "task"
+	ScopeGlobal   MemoryScope = "global"
+)
+
+// VerificationStatus tracks the trust level of remembered experience.
+type VerificationStatus string
+
+const (
+	VerificationCandidate VerificationStatus = "candidate"
+	VerificationRecorded VerificationStatus = "recorded" // automatic Bot experience; not independently verified
+	VerificationValidated VerificationStatus = "validated"
+	VerificationRejected  VerificationStatus = "rejected"
+	VerificationStale     VerificationStatus = "stale"
+)
+
+// Employee is a persistent bot profile with specific role, level, model, and thinking configuration.
+type Employee struct {
+	ID            string    `json:"id"`
+	Name          string    `json:"name"`
+	Role          string    `json:"role"`           // e.g. "leader", "backend", "frontend", "reviewer"
+	Avatar        string    `json:"avatar"`
+	TaskLevel     string    `json:"task_level"`     // e.g. "senior", "mid", "junior"
+	ProviderID    string    `json:"provider_id"`    // provider name in Pi models.json or CPA gateway
+	ModelID       string    `json:"model_id"`       // model identifier
+	ThinkingLevel string    `json:"thinking_level"` // off, minimal, low, medium, high, xhigh, max
+	Instructions  string    `json:"instructions"`   // system prompt guidance
+	AutoCompact      bool      `json:"auto_compact"`
+	CompactThreshold int       `json:"compact_threshold"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
+}
+
+// Project represents a codebase work target.
+type Project struct {
+	ID                string        `json:"id"`
+	Name              string        `json:"name"`
+	RootPath          string        `json:"root_path"`
+	Mode              ExecutionMode `json:"mode"`                // "direct" or "leader"
+	DefaultEmployeeID string        `json:"default_employee_id"` // used when mode is direct
+	LeaderEmployeeID  string        `json:"leader_employee_id"`  // used when mode is leader
+	SettingsJSON      string        `json:"settings_json"`
+	CreatedAt         time.Time     `json:"created_at"`
+	UpdatedAt         time.Time     `json:"updated_at"`
+}
+
+// HandoffContract holds versioned outcome data passed from an upstream task to downstream tasks.
+type HandoffContract struct {
+	SourceTaskID     string   `json:"source_task_id"`
+	SourceEmployeeID string   `json:"source_employee_id"`
+	CommitSHA        string   `json:"commit_sha,omitempty"`
+	Summary          string   `json:"summary"`
+	APISpec          string   `json:"api_spec,omitempty"`           // endpoints, payload structures, status codes
+	ChangedFiles     []string `json:"changed_files,omitempty"`      // paths mutated
+	TestEvidence     string   `json:"test_evidence,omitempty"`      // test run summary
+	UnresolvedIssues string   `json:"unresolved_issues,omitempty"`  // blockers or warnings for downstream
+	Revision         int      `json:"revision"`
+	CreatedAt        time.Time `json:"created_at"`
+}
+
+// Task represents a durable unit of engineering work.
+type Task struct {
+	ID                 string           `json:"id"`
+	ProjectID          string           `json:"project_id"`
+	ParentID           string           `json:"parent_id,omitempty"` // empty if root task
+	Title              string           `json:"title"`
+	Description        string           `json:"description"`
+	AssignedEmployeeID string           `json:"assigned_employee_id"`
+	Mode               ExecutionMode    `json:"mode"`
+	Status             TaskStatus       `json:"status"`
+	ResultSummary      string           `json:"result_summary,omitempty"`
+	ResultCommitSHA    string           `json:"result_commit_sha,omitempty"`
+	Handoff            *HandoffContract `json:"handoff,omitempty"`
+	// InputHandoff is an immutable snapshot captured before dispatch; Handoff is output only.
+	InputHandoff       *HandoffContract `json:"input_handoff,omitempty"`
+	InputVersion       int              `json:"input_version"`
+	DependencyTaskIDs  []string         `json:"dependency_task_ids,omitempty"`
+ 
+	CreatedAt          time.Time        `json:"created_at"`
+	UpdatedAt          time.Time        `json:"updated_at"`
+}
+
+// Run records one specific Pi execution attempt for a task.
+type Run struct {
+	ID                string     `json:"id"`
+	TaskID            string     `json:"task_id"`
+	EmployeeID        string     `json:"employee_id"`
+	ModelID           string     `json:"model_id"`
+	ThinkingLevel     string     `json:"thinking_level"`
+	EffectiveModel    string     `json:"effective_model"`    // confirmed via get_state
+	EffectiveThinking string     `json:"effective_thinking"` // confirmed via get_state (e.g. clamped to off)
+	Status            RunStatus  `json:"status"`
+	InputPrompt       string     `json:"input_prompt"`
+	ErrorMessage      string     `json:"error_message,omitempty"`
+	ExitCode          int        `json:"exit_code"`
+	StartedAt         time.Time  `json:"started_at"`
+	FinishedAt        *time.Time `json:"finished_at,omitempty"`
+}
+
+// MemoryEntry represents a scoped knowledge record (role experience, project facts, or task context).
+type MemoryEntry struct {
+	ID           string             `json:"id"`
+	EmployeeID   string             `json:"employee_id,omitempty"` // populated when scope is employee
+	ProjectID    string             `json:"project_id,omitempty"`  // populated when scope is project
+	TaskID       string             `json:"task_id,omitempty"`
+	Source       string             `json:"source,omitempty"`
+	SourceTaskID string             `json:"source_task_id,omitempty"`
+	Evidence     string             `json:"evidence,omitempty"`
+	ReplacesID   string             `json:"replaces_id,omitempty"`
+	ContentKey   string             `json:"content_key,omitempty"`
+	Scope        MemoryScope        `json:"scope"`
+	Kind         string             `json:"kind"`
+	Title        string             `json:"title"`
+	Content      string             `json:"content"`
+	Verification VerificationStatus `json:"verification"`
+	Revision     int                `json:"revision"`
+	CreatedAt    time.Time          `json:"created_at"`
+	UpdatedAt    time.Time          `json:"updated_at"`
+}
+
+// Event records an observable action or state change for UI streaming and auditing.
+type Event struct {
+	ID        int64     `json:"id"`
+	TaskID    string    `json:"task_id"`
+	RunID     string    `json:"run_id,omitempty"`
+	Type      string    `json:"type"`
+	Payload   string    `json:"payload"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// InputReference pins the exact immutable revision selected for a run. Run.InputPrompt
+// stores these references, not a copy of potentially sensitive task text or documents.
+type InputReference struct {
+	Kind string `json:"kind"`
+	ID string `json:"id"`
+	Revision int `json:"revision"`
+}
+
+// Skill is a validated local documentation skill, never executable model-supplied code.
+type Skill struct {
+	ID string `json:"id"`
+	ProjectID string `json:"project_id"`
+	EmployeeID string `json:"employee_id"`
+	Name string `json:"name"`
+	Description string `json:"description"`
+	Body string `json:"body,omitempty"`
+	Revision int `json:"revision"`
+	Active bool `json:"active"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+
+// NewID creates a collision-resistant random string with a descriptive prefix.
+func NewID(prefix string) string {
+	b := make([]byte, 8)
+	_, _ = rand.Read(b)
+	return fmt.Sprintf("%s_%s", prefix, hex.EncodeToString(b))
+}

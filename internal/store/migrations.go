@@ -1,0 +1,50 @@
+package store
+
+import (
+ "database/sql"
+ "encoding/json"
+ "fmt"
+)
+
+// Version 2 adds only columns/tables. Existing task/run/memory rows are preserved.
+func (s *Store) migrateV2() error {
+ tx, err := s.db.Begin(); if err != nil { return err }; defer tx.Rollback()
+ var version int
+ if err = tx.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil { return err }
+ if version > 2 { return fmt.Errorf("database schema %d is newer than supported schema 2", version) }
+ columns := map[string][]string{
+  "tasks": {"input_handoff_json TEXT NOT NULL DEFAULT 'null'", "input_version INTEGER NOT NULL DEFAULT 1", "dependency_ids_json TEXT NOT NULL DEFAULT '[]'"},
+  "memories": {"task_id TEXT NOT NULL DEFAULT ''", "source TEXT NOT NULL DEFAULT ''", "source_task_id TEXT NOT NULL DEFAULT ''", "evidence TEXT NOT NULL DEFAULT ''", "replaces_id TEXT NOT NULL DEFAULT ''", "content_key TEXT NOT NULL DEFAULT ''"},
+  "employees": {"avatar TEXT NOT NULL DEFAULT '🤖'", "auto_compact INTEGER NOT NULL DEFAULT 1", "compact_threshold INTEGER NOT NULL DEFAULT 75"},
+ }
+ for table, definitions := range columns {
+  rows, e := tx.Query(`PRAGMA table_info(`+table+`)`); if e != nil { return e }
+  existing := map[string]bool{}
+  for rows.Next() { var n int; var name, typ string; var notnull, pk int; var d sql.NullString; if e = rows.Scan(&n,&name,&typ,&notnull,&d,&pk); e != nil { rows.Close(); return e }; existing[name] = true }
+  e = rows.Err(); rows.Close(); if e != nil { return e }
+  for _, definition := range definitions { var name string; fmt.Sscan(definition,&name); if !existing[name] { if _, e = tx.Exec(`ALTER TABLE `+table+` ADD COLUMN `+definition); e != nil { return e } } }
+ }
+ _, err = tx.Exec(`
+ CREATE TABLE IF NOT EXISTS memory_revisions (memory_id TEXT NOT NULL, revision INTEGER NOT NULL, snapshot_json TEXT NOT NULL, PRIMARY KEY(memory_id,revision), FOREIGN KEY(memory_id) REFERENCES memories(id));
+ CREATE TABLE IF NOT EXISTS handoff_revisions (task_id TEXT NOT NULL, revision INTEGER NOT NULL, snapshot_json TEXT NOT NULL, PRIMARY KEY(task_id,revision), FOREIGN KEY(task_id) REFERENCES tasks(id));
+ CREATE TABLE IF NOT EXISTS skills (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), employee_id TEXT NOT NULL REFERENCES employees(id), name TEXT NOT NULL, description TEXT NOT NULL, body TEXT NOT NULL, revision INTEGER NOT NULL, active INTEGER NOT NULL, created_at DATETIME NOT NULL, updated_at DATETIME NOT NULL, UNIQUE(project_id,employee_id,name));
+ CREATE TABLE IF NOT EXISTS skill_revisions (skill_id TEXT NOT NULL REFERENCES skills(id), revision INTEGER NOT NULL, snapshot_json TEXT NOT NULL, PRIMARY KEY(skill_id,revision));
+ CREATE INDEX IF NOT EXISTS ix_memory_key ON memories(scope,project_id,employee_id,task_id,content_key);
+ `)
+ if err != nil { return err }
+ if version < 2 {
+  // Re-scope only the known legacy seeds; never rewrite user content.
+  if _, err = tx.Exec(`UPDATE memories SET scope='project', project_id='proj_botsteam', revision=revision+1 WHERE id='mem_global_arch' AND scope='global'; UPDATE memories SET project_id='proj_botsteam', revision=revision+1 WHERE id IN ('mem_role_backend','mem_role_frontend','mem_role_reviewer') AND project_id=''; PRAGMA user_version=2`); err != nil { return err }
+ }
+ return tx.Commit()
+}
+
+func (s *Store) snapshotLegacyMemories() error {
+ rows, err := s.db.Query(`SELECT `+memoryColumns+` FROM memories`); if err != nil { return err }
+ var all []memorySnapshot
+ for rows.Next() { m, e := scanMemory(rows); if e != nil { rows.Close(); return e }; data, e := json.Marshal(m); if e != nil { rows.Close(); return e }; all = append(all,memorySnapshot{m.ID,m.Revision,string(data)}) }
+ err = rows.Err(); rows.Close(); if err != nil { return err }
+ for _, m := range all { if _, err = s.db.Exec(`INSERT OR IGNORE INTO memory_revisions VALUES(?,?,?)`,m.id,m.revision,m.data); err != nil { return err } }
+ return nil
+}
+type memorySnapshot struct { id string; revision int; data string }

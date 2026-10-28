@@ -1,0 +1,184 @@
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+
+	"botsteam/internal/core"
+)
+
+// ListSkills returns all skills for the specified project and employee.
+func (e *Engine) ListSkills(ctx context.Context, projectID, employeeID string) (any, error) {
+	if strings.TrimSpace(projectID) == "" {
+		return nil, errors.New("project_id required")
+	}
+	if employeeID == "" {
+		return e.store.ListProjectSkills(ctx, projectID)
+	}
+	return e.store.ListSkills(ctx, projectID, employeeID)
+}
+
+// RuntimeTool handles in-turn model calls routed via Go HTTP bridge.
+// Caller task identity is authoritative; models cannot impersonate other projects or bots.
+func (e *Engine) RuntimeTool(ctx context.Context, taskID, name string, args json.RawMessage) (any, error) {
+	if taskID == "" {
+		return nil, errors.New("task_id required")
+	}
+	t, err := e.store.GetTask(ctx, taskID)
+	if err != nil {
+		return nil, err
+	}
+	if t == nil {
+		return nil, fmt.Errorf("task %s not found", taskID)
+	}
+
+	switch name {
+	case "memory_search":
+		return e.recallMemory(ctx, t, args)
+	case "memory_save":
+		return e.proposeMemory(ctx, t, args)
+	case "memory_forget":
+		return e.forgetMemory(ctx, t, args)
+	case "task_history":
+		return e.recallHistory(ctx, t, args)
+
+	case "skill_list":
+		var req struct {
+			Query string `json:"query"`
+		}
+		if err := decodeArgs(args, &req); err != nil {
+			return nil, err
+		}
+		return e.store.SearchSkills(ctx, t.ProjectID, t.AssignedEmployeeID, req.Query)
+
+	case "skill_save":
+		var req struct {
+			Name        string `json:"name"`
+			Description string `json:"description"`
+			Body        string `json:"body"`
+		}
+		if err := decodeArgs(args, &req); err != nil {
+			return nil, err
+		}
+		skill := &core.Skill{
+			ProjectID:   t.ProjectID,
+			EmployeeID:  t.AssignedEmployeeID,
+			Name:        req.Name,
+			Description: req.Description,
+			Body:        req.Body,
+			Active:      true,
+		}
+		if err := e.store.SaveSkill(ctx, skill); err != nil {
+			return nil, err
+		}
+		return map[string]any{
+			"ok":          true,
+			"id":          skill.ID,
+			"name":        skill.Name,
+			"revision":    skill.Revision,
+			"description": skill.Description,
+		}, nil
+
+	case "skill_read":
+		var req struct {
+			ID string `json:"id"`
+		}
+		if err := decodeArgs(args, &req); err != nil {
+			return nil, err
+		}
+		skill, err := e.store.GetSkill(ctx, t.ProjectID, t.AssignedEmployeeID, req.ID)
+		if err != nil {
+			return nil, err
+		}
+		if skill == nil {
+			return nil, fmt.Errorf("skill %s not found", req.ID)
+		}
+		return map[string]any{
+			"id":          skill.ID,
+			"name":        skill.Name,
+			"description": skill.Description,
+			"body":        skill.Body,
+			"revision":    skill.Revision,
+		}, nil
+
+	case "delegate_task":
+		emp, err := e.store.GetEmployee(ctx, t.AssignedEmployeeID)
+		if err != nil {
+			return nil, err
+		}
+		if emp == nil || emp.Role != "leader" {
+			return nil, errors.New("only Leader bot can delegate tasks")
+		}
+		var req struct {
+			AssignedEmployeeID string                `json:"assigned_employee_id"`
+			Title              string                `json:"title"`
+			Description        string                `json:"description"`
+			Handoff            *core.HandoffContract `json:"handoff,omitempty"`
+			DependencyTaskIDs  []string              `json:"dependency_task_ids,omitempty"`
+		}
+		if err := decodeArgs(args, &req); err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(req.AssignedEmployeeID) == "" || strings.TrimSpace(req.Title) == "" {
+			return nil, errors.New("assigned_employee_id and title required")
+		}
+		child, err := e.DelegateSubtask(ctx, t.ID, req.AssignedEmployeeID, req.Title, req.Description, req.Handoff, req.DependencyTaskIDs...)
+		if err != nil {
+			return nil, err
+		}
+
+		return map[string]any{
+			"task_id":              child.ID,
+			"parent_id":            child.ParentID,
+			"assigned_employee_id": child.AssignedEmployeeID,
+			"title":                child.Title,
+			"status":               child.Status,
+		}, nil
+
+	case "task_result":
+		var req struct {
+			TaskID string `json:"task_id"`
+		}
+		if err := decodeArgs(args, &req); err != nil {
+			return nil, err
+		}
+		child, err := e.store.GetTask(ctx, req.TaskID)
+		if err != nil {
+			return nil, err
+		}
+		if child == nil {
+			return nil, fmt.Errorf("task %s not found", req.TaskID)
+		}
+		if child.ProjectID != t.ProjectID {
+			return nil, errors.New("cannot inspect task from another project")
+		}
+		return map[string]any{
+			"task_id":        child.ID,
+			"status":         child.Status,
+			"result_summary": child.ResultSummary,
+			"handoff":        child.Handoff,
+		}, nil
+
+	case "context_compact":
+		var req struct {
+			Instructions string `json:"instructions"`
+		}
+		_ = decodeArgs(args, &req)
+		res, err := e.CompactTask(ctx, taskID, req.Instructions)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{
+			"ok":                     true,
+			"summary":                res.Summary,
+			"tokens_before":          res.TokensBefore,
+			"estimated_tokens_after": res.EstimatedTokensAfter,
+		}, nil
+
+	default:
+		return nil, fmt.Errorf("unknown runtime tool %q", name)
+	}
+}
