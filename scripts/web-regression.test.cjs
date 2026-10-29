@@ -26,6 +26,7 @@ class Element {
   getAttribute(name) { return this.attributes[name]; }
   removeAttribute(name) { delete this.attributes[name]; }
   focus() {}
+  querySelectorAll() { return []; }
 }
 
 function fixture(initialStorage = {}) {
@@ -52,7 +53,7 @@ function fixture(initialStorage = {}) {
     apiFetch, startSSE, pollStatus, focusTask, copyReply, setClipboard: fn => {navigator.clipboard={writeText:fn};}, flushDrafts: () => composerDrafts.flush?.(),
     setWorkbench: value => {workbench=value;}, connection: () => streamState,
     renderFileList, loadFiles, loadProjects, updateWorkspaceUI, handleComposerKeydown, handleSendOrStop, saveComposerDraft, submitCurrentTask, updateSendStopButton, stopCurrentTasks,
-    renderTargetPicker, renderSidebarBots, selectConversation, employeeDisplayName, projectDisplayName, updateModelContextTip, updateContextUI, changeBotWorkspace, openBotSettings, renderBotSwitcher, loadBotConfigIntoForm,
+    renderTargetPicker, renderSidebarBots, selectConversation, employeeDisplayName, projectDisplayName, updateModelContextTip, updateContextUI, changeBotWorkspace, openBotSettings, renderBotSwitcher, loadBotConfigIntoForm, saveBotConfiguration, loadEmployees, employees: () => employees,
     setLanguageForTest: value => { currentLang = value; }, setProviders: value => { configuredProviders = value; },
     project: () => currentProject, view: () => currentView, setCurrentProject: p => { currentProject = p; },
     setProjects: p => { projects = p; }, setEmployees: e => { employees = e; }, refs: () => taskCards, activeTasks: () => activeTaskIDs };`);
@@ -615,4 +616,35 @@ test('startup restore never steals a newer pending Bot navigation', async () => 
   const loading=f.loadProjects();await new Promise(resolve=>setImmediate(resolve));assert.equal(typeof restore,'function');const changing=f.switchView({type:'bot',id:'backend'});
   restore({ok:true,json:async()=>({id:'direct_frontend',root_path:''})});await loading;assert.equal(f.project(),null);
   manual({ok:true,json:async()=>({id:'direct_backend',root_path:''})});assert.equal(await changing,true);assert.equal(f.project().id,'direct_backend');
+});
+
+test('saving a new role refreshes heading and actions; a failed roster reload keeps the last valid roster', async () => {
+  const f = fixture();
+  const leader = { id: 'bot_leader', name: 'Leader', role: 'leader', task_level: 'senior', provider_id: 'p', model_id: 'm' };
+  const saved = { id: 'bot_designer', name: 'Designer', role: 'backend', task_level: 'mid', provider_id: 'p', model_id: 'm', tool_capabilities: null };
+  f.setProviders([{ id: 'p', models: [{ id: 'm' }] }]);
+  f.setEmployees([leader]);
+  f.renderBotSwitcher(true);
+  f.loadBotConfigIntoForm(null);
+  assert.match(f.document.getElementById('role-display-badge').textContent, /Unsaved draft/);
+  f.document.getElementById('cfg-name').value = 'Designer';
+  f.document.getElementById('cfg-provider').value = 'p';
+  f.document.getElementById('cfg-model').value = 'm';
+  const posts = [];
+  f.setFetch(async (url, options = {}) => {
+    if (url === '/api/employees' && options.method === 'POST') { posts.push(JSON.parse(options.body)); return { ok: true, json: async () => ({ id: 'bot_designer' }) }; }
+    if (url.startsWith('/api/employees?')) return { ok: true, json: async () => [leader, saved] };
+    return new Promise(() => {});
+  });
+  await f.saveBotConfiguration();
+  assert.equal(posts.length, 1);
+  assert.equal(f.document.getElementById('role-display-heading').textContent, 'Designer');
+  assert.doesNotMatch(f.document.getElementById('role-display-badge').textContent, /Unsaved/);
+  assert.equal(f.document.getElementById('btn-delete-bot').style.display, 'inline-flex');
+  assert.match(f.document.getElementById('bot-save-feedback').textContent, /Saved/);
+  assert.ok(f.document.getElementById('roles-cards-list').children.every(card => card.disabled === false), 'role cards re-enabled after saving');
+
+  f.setFetch(async url => url.startsWith('/api/employees?') ? { ok: false, status: 500, json: async () => ({ error: 'database locked' }) } : new Promise(() => {}));
+  await f.loadEmployees();
+  assert.deepEqual(f.employees().map(employee => employee.id), ['bot_leader', 'bot_designer'], 'an API error object never replaces the roster');
 });

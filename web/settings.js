@@ -150,7 +150,9 @@
     setTheme(value) {
       const theme = ["dark", "light", "system"].includes(value) ? value : "dark";
       const dark = theme === "dark" || (theme === "system" && typeof matchMedia === "function" && matchMedia("(prefers-color-scheme: dark)").matches);
-      document.documentElement.dataset.theme = dark ? "dark" : "light";
+      const next = dark ? "dark" : "light";
+      if (document.documentElement.dataset.theme && document.documentElement.dataset.theme !== next) window.BotsTeamMotion?.themeTransition();
+      document.documentElement.dataset.theme = next;
       localStorage.setItem("botsteam_theme", theme);
     }
     selectTab(tab) {

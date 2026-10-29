@@ -1,8 +1,11 @@
 /* BotsTeam design contract
    Mission: a quiet conversation workspace, not a monitoring dashboard.
    Rhythm: 4/8px; labels 13px, conversation 14px; radii 8/12/20px.
-   Do: neutral charcoal, semantic status, readable focus, real local tools.
-   Don't: neon, decorative gradients, animated avatars, duplicate navigation.
+   Do: neutral charcoal, semantic status, readable focus, real local tools,
+       soft depth (shadows/blur), short purposeful motion (one-shot entrances,
+       ambient pulses only for live state), always disabled by prefers-reduced-motion.
+   Don't: neon, rainbow gradients, animated avatars, motion that replays on re-render,
+          transforms on ancestors of the native Browser slot, duplicate navigation.
    Existing class names are integration hooks, not a dependency on the old UI. */
 :root {
   color-scheme: dark;
@@ -1207,4 +1210,160 @@ input[type="range"] { width: 100%; margin: 8px 0; accent-color: var(--text-muted
 }
 @media (prefers-reduced-motion: reduce) {
   .role-nav-card, .role-model-option, .turn-usage-head::before { transition: none; }
+}
+
+/* ───────────── Polish & motion layer ─────────────
+   Tokens first (also defines aliases older rules referenced but never declared),
+   then depth, interaction feedback and one-shot entrances. Never transform an
+   ancestor of #preview-native-slot: the native Browser follows its client rect. */
+:root {
+  --ease-out: cubic-bezier(.22, 1, .36, 1);
+  --ease-spring: cubic-bezier(.34, 1.36, .64, 1);
+  --duration-slow: 360ms;
+  --bg-panel: var(--bg-input);
+  --bg-editor: var(--bg-surface);
+  --text-secondary: var(--text-muted);
+  --border: var(--border-subtle);
+  --accent-primary: var(--accent-cyan);
+  --shadow-soft: 0 6px 20px rgb(0 0 0 / 24%);
+  --shadow-hover: 0 6px 18px -10px rgb(0 0 0 / 60%);
+  --shadow-raised: inset 0 1px 0 rgb(255 255 255 / 3%), 0 12px 32px -16px rgb(0 0 0 / 60%);
+  --shadow-pop: 0 20px 50px -14px rgb(0 0 0 / 60%), 0 2px 6px rgb(0 0 0 / 22%);
+  --focus-ring: 0 0 0 3px color-mix(in srgb, var(--border-focus) 20%, transparent);
+  --hero-glow: color-mix(in srgb, var(--accent-cyan) 18%, transparent);
+  --diff-add-bg: rgb(34 197 94 / 13%); --diff-add-fg: #9ae6b4; --diff-add-mark: #5fd38d;
+  --diff-del-bg: rgb(239 68 68 / 13%); --diff-del-fg: #f4b4b0; --diff-del-mark: #f08a84;
+}
+:root[data-theme="light"] {
+  --shadow-soft: 0 6px 20px rgb(20 23 28 / 10%);
+  --shadow-hover: 0 6px 18px -10px rgb(20 23 28 / 28%);
+  --shadow-raised: 0 1px 2px rgb(20 23 28 / 4%), 0 12px 32px -18px rgb(20 23 28 / 24%);
+  --shadow-pop: 0 20px 50px -16px rgb(20 23 28 / 28%), 0 2px 6px rgb(20 23 28 / 7%);
+  --hero-glow: color-mix(in srgb, var(--accent-cyan) 13%, transparent);
+  --diff-add-bg: #e7f4eb; --diff-add-fg: #1f5c37; --diff-add-mark: #2f7d4b;
+  --diff-del-bg: #fbeaea; --diff-del-fg: #8a2e2a; --diff-del-mark: #b3423d;
+}
+@media (prefers-color-scheme: light) {
+  :root[data-theme="system"] {
+    --shadow-soft: 0 6px 20px rgb(20 23 28 / 10%);
+    --shadow-hover: 0 6px 18px -10px rgb(20 23 28 / 28%);
+    --shadow-raised: 0 1px 2px rgb(20 23 28 / 4%), 0 12px 32px -18px rgb(20 23 28 / 24%);
+    --shadow-pop: 0 20px 50px -16px rgb(20 23 28 / 28%), 0 2px 6px rgb(20 23 28 / 7%);
+    --hero-glow: color-mix(in srgb, var(--accent-cyan) 13%, transparent);
+    --diff-add-bg: #e7f4eb; --diff-add-fg: #1f5c37; --diff-add-mark: #2f7d4b;
+    --diff-del-bg: #fbeaea; --diff-del-fg: #8a2e2a; --diff-del-mark: #b3423d;
+  }
+}
+* { scrollbar-color: color-mix(in srgb, var(--text-dim) 38%, transparent) transparent; }
+
+/* Interaction feedback: every interactive surface eases between states. */
+button { transition: background-color var(--duration-fast) ease-out, border-color var(--duration-fast) ease-out, color var(--duration-fast) ease-out, box-shadow 180ms var(--ease-out), transform 180ms var(--ease-out), opacity var(--duration-fast) ease-out, filter var(--duration-fast) ease-out; }
+:is(.conversation-row, .role-cap-chip, .rail-member, .model-catalog-card, .file-item, .workbench-tool-card, .skill-card, .knowledge-card, .team-plan, .turn-usage, .turn-changes, .task-delivery, .todo-dock, .member-inspector-card, .member-inspector-hero, .grok-input, .grok-select, .grok-textarea, .sidebar-search-box, .browser-address-bar, .prov-model-chip) {
+  transition: background-color var(--duration-fast) ease-out, border-color 200ms var(--ease-out), color var(--duration-fast) ease-out, box-shadow 220ms var(--ease-out), transform 200ms var(--ease-out);
+}
+:is(.grok-input, .grok-select, textarea.grok-textarea:not(.composer-input)):focus-visible { outline: none; border-color: var(--border-focus); box-shadow: var(--focus-ring); }
+.sidebar-search-box:focus-within { box-shadow: var(--focus-ring); }
+:is(.grok-btn-primary, .approval-btn-allow, .btn-send, .btn-stop) { box-shadow: 0 1px 2px rgb(0 0 0 / 16%); }
+:is(.grok-btn-primary, .approval-btn-allow, .btn-send):hover:not(:disabled) { transform: translateY(-1px); box-shadow: var(--shadow-hover); }
+:is(.grok-btn, .grok-action-btn, .icon-btn, .sidebar-icon-btn, .choice-button, .token-preset, .composer-chip, .approval-btn-allow, .approval-btn-deny):active:not(:disabled) { transform: scale(.96); }
+.btn-send .ui-icon { transition: transform 220ms var(--ease-spring); }
+.btn-send:hover:not(:disabled) .ui-icon { transform: translateY(-2px); }
+.new-messages-button:active:not(:disabled) { transform: translate(-50%, 1px); }
+:is(.team-plan, .turn-usage, .turn-changes, .skill-card, .knowledge-card, .workbench-tool-card):hover { border-color: var(--border-medium); }
+:is(.role-nav-card, .provider-card-item, .pipeline-node):hover:not(:disabled) { box-shadow: var(--shadow-hover); }
+.pipeline-node:hover { transform: translateY(-1px); }
+.role-cap-chip:hover { border-color: var(--border-medium); color: var(--text-main); }
+.role-cap-chip:has(input:checked) { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--border-focus) 30%, transparent); }
+
+/* Active-location markers: static (lists re-render; nothing replays). */
+.settings-tab-btn, .conversation-row { position: relative; }
+:is(.sidebar-item.is-active, .sidebar-item[aria-current="page"], .settings-tab-btn.active, .conversation-row.is-active)::before {
+  content: ""; position: absolute; left: 0; top: 50%; width: 3px; height: 16px; margin-top: -8px; border-radius: 0 3px 3px 0; background: var(--text-main); opacity: .85;
+}
+
+/* Depth: composer, popovers, dialogs. */
+.dispatcher-island { box-shadow: var(--shadow-raised); transition: border-color 220ms var(--ease-out), box-shadow 260ms var(--ease-out); }
+.dispatcher-island:focus-within { border-color: color-mix(in srgb, var(--border-focus) 55%, var(--border-medium)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--border-focus) 9%, transparent), var(--shadow-raised); }
+.composer-popover, .quick-attach-menu { box-shadow: var(--shadow-pop); transform-origin: 24px 100%; }
+.composer-popover:not([hidden]), .quick-attach-menu { animation: popover-enter 200ms var(--ease-out) backwards; }
+.grok-modal-overlay.active { animation: overlay-enter 220ms ease-out backwards; -webkit-backdrop-filter: blur(6px) saturate(1.05); backdrop-filter: blur(6px) saturate(1.05); }
+.grok-modal-overlay.active > .grok-modal-dialog { animation: modal-enter 320ms var(--ease-spring) backwards; box-shadow: var(--shadow-dialog), var(--shadow-pop); }
+.settings-tab-pane { animation: pane-enter 260ms var(--ease-out) backwards; }
+.chat-user-message .chat-user-bubble { box-shadow: 0 1px 2px rgb(0 0 0 / 8%); }
+.new-messages-button:not([hidden]) { animation: pill-enter 300ms var(--ease-spring) backwards; box-shadow: var(--shadow-pop); }
+
+/* Workbench: opacity only (native Browser slot inside). */
+.files-drawer.open { animation: fade-enter 220ms ease-out backwards; }
+.workbench-pane:not([hidden]) { animation: fade-enter 180ms ease-out backwards; }
+.workbench-tabs button[aria-selected="true"] { box-shadow: inset 0 -2px 0 var(--text-main); }
+
+/* One-shot entrances for newly created conversation nodes (see motion.js). */
+.chat-scroll-container .motion-enter { animation: message-enter 340ms var(--ease-out) backwards; }
+.chat-scroll-container .motion-enter[data-motion="user"] { animation-name: message-enter-user; transform-origin: 100% 100%; }
+.team-plan, .turn-usage:not([hidden]), .turn-changes, .task-delivery:not([hidden]) { animation: rise-enter 300ms var(--ease-out) backwards; }
+.composer-approvals.active { animation: rise-enter 280ms var(--ease-spring) backwards; border-color: color-mix(in srgb, var(--accent-amber) 45%, var(--border-medium)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-amber) 9%, transparent); }
+.approval-card { animation: rise-enter 260ms var(--ease-out) backwards; }
+.todo-dock:not([hidden]) { animation: rise-enter 260ms var(--ease-out) backwards; }
+:is(.turn-usage, .turn-changes, .team-call-group, .provider-template-picker, .skill-editor-drawer, .knowledge-editor, .workbench-tool-card, .role-model-picker)[open] > :not(summary) { animation: disclose 220ms var(--ease-out) backwards; }
+.is-flash { animation: flash-ok 1.4s var(--ease-out) backwards; }
+
+/* Live state: ambient, only while something is actually running. */
+:is(.sidebar-item.is-running .sidebar-item-dot, .conversation-row.is-running .conversation-dot, .status-indicator.is-busy .pulse-dot) { animation: live-ripple 1.8s var(--ease-out) infinite; }
+.team-plan:has(.pipeline-node[data-state="running"]) .pipeline-track > i, .rail-turn[data-live="true"] .rail-track > i {
+  background-image: linear-gradient(90deg, transparent, rgb(255 255 255 / 42%), transparent); background-size: 60% 100%; background-repeat: no-repeat; animation: track-shimmer 1.8s linear infinite;
+}
+.todo-dock { position: relative; }
+.todo-dock::before { content: ""; position: absolute; z-index: 1; left: 0; top: 0; height: 2px; width: calc(var(--todo-progress, 0) * 100%); border-radius: 0 2px 2px 0; background: var(--accent-emerald); transition: width 480ms var(--ease-out); pointer-events: none; }
+.todo-dock-row.is-in_progress .todo-dock-row-symbol { animation: pipeline-pulse 1.4s ease-in-out infinite; }
+
+/* Empty state: a calm, slightly lit welcome. */
+.grok-hero-card { position: relative; isolation: isolate; }
+.grok-hero-card::before { content: ""; position: absolute; z-index: -1; left: 50%; top: 0; width: 320px; height: 320px; margin: -70px 0 0 -160px; border-radius: 50%; background: radial-gradient(closest-side, var(--hero-glow), transparent 72%); animation: hero-breathe 7s ease-in-out infinite; pointer-events: none; }
+.grok-hero-card .hero-mark { padding: 14px; border: 1px solid var(--border-subtle); border-radius: 18px; background: var(--bg-card); box-shadow: var(--shadow-raised); }
+.grok-hero-card > * { animation: rise-enter 560ms var(--ease-out) backwards; }
+.grok-hero-card > :nth-child(2) { animation-delay: 70ms; }
+.grok-hero-card > :nth-child(3) { animation-delay: 140ms; }
+.grok-hero-card > :nth-child(4) { animation-delay: 210ms; }
+
+/* Theme-consistent diff and link colors (the old values assumed a dark canvas). */
+.diff-viewer { color: var(--text-main); border: 1px solid var(--border-subtle); }
+.diff-meta-bar { background: var(--bg-card-subtle); }
+.diff-line:hover { filter: none; box-shadow: inset 2px 0 0 var(--border-focus); }
+.diff-line.add { background: var(--diff-add-bg); color: var(--diff-add-fg); }
+.diff-line.add .diff-line-gutter, .diff-add-count { color: var(--diff-add-mark); }
+.diff-line.del { background: var(--diff-del-bg); color: var(--diff-del-fg); }
+.diff-line.del .diff-line-gutter, .diff-del-count { color: var(--diff-del-mark); }
+.diff-line.context { color: var(--text-muted); }
+.diff-hunk-header { color: var(--accent-cyan); background: color-mix(in srgb, var(--accent-cyan) 9%, transparent); border-color: color-mix(in srgb, var(--accent-cyan) 22%, transparent); }
+.diff-status-pill { color: var(--text-dim); background: color-mix(in srgb, currentColor 12%, transparent); border: 1px solid color-mix(in srgb, currentColor 32%, transparent); }
+.diff-status-pill.modified { color: var(--accent-amber); background: color-mix(in srgb, var(--accent-amber) 12%, transparent); border-color: color-mix(in srgb, var(--accent-amber) 32%, transparent); }
+.diff-status-pill.added { color: var(--accent-emerald); background: color-mix(in srgb, var(--accent-emerald) 12%, transparent); border-color: color-mix(in srgb, var(--accent-emerald) 32%, transparent); }
+.diff-status-pill.deleted { color: var(--accent-rose); background: color-mix(in srgb, var(--accent-rose) 12%, transparent); border-color: color-mix(in srgb, var(--accent-rose) 32%, transparent); }
+.diff-status-pill.unchanged { color: var(--text-dim); background: color-mix(in srgb, var(--text-dim) 12%, transparent); border-color: color-mix(in srgb, var(--text-dim) 32%, transparent); }
+.message-web-link { color: var(--accent-cyan); text-decoration-color: color-mix(in srgb, var(--accent-cyan) 45%, transparent); border-radius: 3px; }
+.message-web-link:hover { color: var(--text-main); text-decoration-color: currentColor; background: color-mix(in srgb, var(--accent-cyan) 10%, transparent); }
+.skill-builtin-badge { color: var(--accent-cyan); background: color-mix(in srgb, var(--accent-cyan) 12%, transparent); border-color: color-mix(in srgb, var(--accent-cyan) 32%, transparent); }
+.skill-card.is-builtin { border-color: color-mix(in srgb, var(--accent-cyan) 28%, var(--border-subtle)); }
+
+.theme-switching, .theme-switching *, .theme-switching *::before, .theme-switching *::after {
+  transition: background-color 320ms ease, color 320ms ease, border-color 320ms ease, fill 320ms ease, stroke 320ms ease, box-shadow 320ms ease !important;
+}
+
+@keyframes message-enter { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+@keyframes message-enter-user { from { opacity: 0; transform: translateY(8px) scale(.97); } to { opacity: 1; transform: none; } }
+@keyframes rise-enter { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+@keyframes fade-enter { from { opacity: 0; } to { opacity: 1; } }
+@keyframes pane-enter { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+@keyframes overlay-enter { from { opacity: 0; } to { opacity: 1; } }
+@keyframes modal-enter { from { opacity: 0; transform: translateY(14px) scale(.965); } to { opacity: 1; transform: none; } }
+@keyframes popover-enter { from { opacity: 0; transform: translateY(6px) scale(.97); } to { opacity: 1; transform: none; } }
+@keyframes pill-enter { from { opacity: 0; transform: translate(-50%, 10px) scale(.94); } to { opacity: 1; transform: translate(-50%, 0); } }
+@keyframes disclose { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
+@keyframes flash-ok { 0% { opacity: 0; transform: translateY(3px); color: var(--accent-emerald); } 18% { opacity: 1; transform: none; color: var(--accent-emerald); } 70% { color: var(--accent-emerald); } }
+@keyframes live-ripple { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent-emerald) 60%, transparent); } 100% { box-shadow: 0 0 0 7px transparent; } }
+@keyframes track-shimmer { from { background-position: -80% 0; } to { background-position: 180% 0; } }
+@keyframes hero-breathe { 0%, 100% { opacity: .7; transform: scale(.96); } 50% { opacity: 1; transform: scale(1.04); } }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+  .grok-modal-overlay.active { -webkit-backdrop-filter: none; backdrop-filter: none; }
 }

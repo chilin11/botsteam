@@ -63,6 +63,8 @@
       const p = progress(all);
       const multi = selection.groups.length > 1;
       el.hidden = false; el.replaceChildren();
+      // The dock element persists, so its progress line transitions between updates.
+      el.style?.setProperty?.("--todo-progress", String(p.total ? p.completed / p.total : 0));
       el.classList.toggle("is-expanded", this.expanded);
       const header = node("button", "todo-dock-header"); header.type = "button";
       header.setAttribute("aria-expanded", String(this.expanded)); header.setAttribute("aria-controls", "todo-dock-list");

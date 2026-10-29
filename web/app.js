@@ -892,7 +892,9 @@
     try {
       const projectID=currentProject?.id||"";
       const res = await apiFetch(`/api/employees?project_id=${encodeURIComponent(projectID)}`);
-      const data=await res.json();if(projectID!==(currentProject?.id||""))return;employees=data;
+      const data=await res.json();if(projectID!==(currentProject?.id||""))return;
+      if(!res.ok||!Array.isArray(data))return; // keep the last valid roster on API errors
+      employees=data;
       renderAssignSelect();
       renderTargetPicker();
       renderSidebarBots();
@@ -1003,6 +1005,18 @@
     else { roleDisabledControls.forEach((disabled, el) => { el.disabled = disabled; }); roleDisabledControls.clear(); }
     window.BotsTeamChoices?.refreshAll();
     renderRolesCardsList();
+    // Controls rebuilt while busy (model options, capability chips) were never captured above.
+    if (!busy) {
+      renderRoleModelPicker();
+      document.querySelectorAll("#role-capabilities-chips input").forEach(input => { input.disabled = false; });
+    }
+  }
+  // One-shot confirmation pulse; restarts cleanly on repeated saves.
+  function flashSaved(el) {
+    if (!el) return;
+    el.classList.remove("is-flash");
+    void el.offsetWidth;
+    el.classList.add("is-flash");
   }
   function selectRole(botId) {
     if (botId && botId === editingBotId) return !roleSaving;
@@ -1036,6 +1050,7 @@
       const card = document.createElement("button");
       card.type = "button"; card.disabled = roleSaving;
       card.className = "role-nav-card" + (emp.id === editingBotId ? " active" : "");
+      card.dataset.employeeId = emp.id;
       card.setAttribute("aria-pressed", String(emp.id === editingBotId));
       card.setAttribute("aria-label", employeeDisplayName(emp));
       const avatarBox = document.createElement("div");
@@ -1345,7 +1360,7 @@
     const list = document.getElementById("roles-cards-list");
     if (list) {
       Array.from(list.children || []).forEach(el => {
-        el.classList.toggle("active", el.getAttribute("aria-label") === employeeDisplayName(emp));
+        el.classList.toggle("active", el.dataset?.employeeId === emp.id);
       });
     }
   }
@@ -1443,6 +1458,7 @@
       tool_capabilities: selectedRoleCapabilities()
     };
 
+    let saved = false;
     try {
       const res = await apiFetch(targetID ? `/api/employees/${encodeURIComponent(targetID)}` : "/api/employees", {
         method: "POST", body: payload
@@ -1450,14 +1466,19 @@
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
       editingBotId = targetID || data.id;
-      const saved = {...payload, id: editingBotId};
-      employees = targetID ? employees.map(emp => emp.id === targetID ? {...emp, ...saved} : emp) : [...employees, saved];
+      const savedRole = {...payload, id: editingBotId};
+      employees = targetID ? employees.map(emp => emp.id === targetID ? {...emp, ...savedRole} : emp) : [...employees, savedRole];
       await loadEmployees();
-      markRoleLoaded();
-      feedback.textContent = currentLang === "en" ? "Saved. Applies to subsequent tasks." : "已保存，用于后续任务。";
+      saved = true;
     } catch (error) {
       feedback.textContent = error.message;
     } finally { setRoleBusy(false); }
+    if (saved) {
+      // Refresh heading/badge/delete action from the saved role (new roles were "Unsaved draft").
+      loadBotConfigIntoForm(editingBotId);
+      feedback.textContent = currentLang === "en" ? "Saved. Applies to subsequent tasks." : "已保存，用于后续任务。";
+      flashSaved(feedback);
+    }
   }
 
   // --- Task Dispatching (Unified Send / Stop Button) ---
@@ -1721,7 +1742,7 @@
     body.className = "chat-user-bubble";
     const raw = task.description || task.title;
     body.textContent = raw.includes("\n\nUser continued:\n") ? raw.split("\n\nUser continued:\n").slice(1).join("\n\nUser continued:\n") : raw;
-    message.append(author, body); return message;
+    message.append(author, body); window.BotsTeamMotion?.enter(message, "user"); return message;
   }
 
   function stoppedText(ref, text) {
@@ -1942,6 +1963,7 @@
     const isRunning = task.status === "running";
     card.className = `chat-card ${role}` + (isRunning ? " is-running" : "");
     card.id = `chat-card-${encodeURIComponent(messageID)}`;
+    window.BotsTeamMotion?.enter(card);
     card.tabIndex=-1;
 
     const header = document.createElement("div");
