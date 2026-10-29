@@ -27,6 +27,7 @@ class Element {
   removeAttribute(name) { delete this.attributes[name]; }
   focus() {}
   querySelectorAll() { return []; }
+  dispatchEvent(event) { this.listeners[event.type]?.(event); return true; }
 }
 
 function fixture(initialStorage = {}) {
@@ -35,7 +36,7 @@ function fixture(initialStorage = {}) {
   const document = { getElementById(id) { if (!elements.has(id)) elements.set(id, new Element()); return elements.get(id); }, createElement: tag => new Element(tag), querySelectorAll: () => [], querySelector: () => null };
   document.getElementById('chat-timeline').appendChild(new Element());
   const pending = () => new Promise(() => {});
-  const context = { console, document, navigator: { language: 'en' }, localStorage: { getItem: key => storage.get(key) || null, setItem: (key,value) => storage.set(key,value) }, setTimeout() {}, clearTimeout() {}, alert() {}, confirm: () => accept, EventSource: class { constructor(url) {this.url=url;this.listeners={};sources.push(this);} addEventListener(name,fn) {this.listeners[name]=fn;} close() {this.closed=true;} }, FormData: class {}, fetch: async (url, options = {}) => {
+  const context = { console, document, navigator: { language: 'en' }, localStorage: { getItem: key => storage.get(key) || null, setItem: (key,value) => storage.set(key,value) }, setTimeout() {}, clearTimeout() {}, alert() {}, confirm: () => accept, EventSource: class { constructor(url) {this.url=url;this.listeners={};sources.push(this);} addEventListener(name,fn) {this.listeners[name]=fn;} close() {this.closed=true;} }, FormData: class {}, Event: class { constructor(type) { this.type = type; } }, fetch: async (url, options = {}) => {
     if (fetchResponse) return fetchResponse(url, options);
     if (url === '/api/direct') { const {employee_id}=JSON.parse(options.body); return {ok:true,json:async()=>({id:'direct_'+employee_id,root_path:'',default_employee_id:employee_id})}; }
     if (url === '/api/direct/attach') { const body=JSON.parse(options.body);moves.push(body);return moveResponse?moveResponse(body):{ok:true,json:async()=>({...body,conversation_id:'moved-'+body.employee_id})}; }
@@ -53,7 +54,7 @@ function fixture(initialStorage = {}) {
     apiFetch, startSSE, pollStatus, focusTask, copyReply, setClipboard: fn => {navigator.clipboard={writeText:fn};}, flushDrafts: () => composerDrafts.flush?.(),
     setWorkbench: value => {workbench=value;}, connection: () => streamState,
     renderFileList, loadFiles, loadProjects, updateWorkspaceUI, handleComposerKeydown, handleSendOrStop, saveComposerDraft, submitCurrentTask, updateSendStopButton, stopCurrentTasks,
-    renderTargetPicker, renderSidebarBots, selectConversation, employeeDisplayName, projectDisplayName, updateModelContextTip, updateContextUI, changeBotWorkspace, openBotSettings, renderBotSwitcher, loadBotConfigIntoForm, saveBotConfiguration, loadEmployees, employees: () => employees,
+    renderTargetPicker, renderSidebarBots, selectConversation, employeeDisplayName, projectDisplayName, updateModelContextTip, updateContextUI, changeBotWorkspace, openBotSettings, renderBotSwitcher, loadBotConfigIntoForm, saveBotConfiguration, loadEmployees, employees: () => employees, renderHeroTeam,
     setLanguageForTest: value => { currentLang = value; }, setProviders: value => { configuredProviders = value; },
     project: () => currentProject, view: () => currentView, setCurrentProject: p => { currentProject = p; },
     setProjects: p => { projects = p; }, setEmployees: e => { employees = e; }, refs: () => taskCards, activeTasks: () => activeTaskIDs };`);
@@ -647,4 +648,23 @@ test('saving a new role refreshes heading and actions; a failed roster reload ke
   f.setFetch(async url => url.startsWith('/api/employees?') ? { ok: false, status: 500, json: async () => ({ error: 'database locked' }) } : new Promise(() => {}));
   await f.loadEmployees();
   assert.deepEqual(f.employees().map(employee => employee.id), ['bot_leader', 'bot_designer'], 'an API error object never replaces the roster');
+});
+
+test('welcome lineup puts the bots first: picking one only changes the handler, Bot view shows that Bot instead', () => {
+  const f = fixture();
+  f.setEmployees([{ id: 'bot_frontend', name: 'Frontend', role: 'frontend' }, { id: 'bot_leader', name: 'Leader', role: 'leader' }]);
+  f.renderTargetPicker();
+  f.renderHeroTeam();
+  const host = f.document.getElementById('hero-team');
+  assert.equal(host.hidden, false);
+  const buttons = host.children[1].children;
+  assert.deepEqual(buttons.map(b => b.dataset.target), ['team', 'bot_leader', 'bot_frontend'], 'team first, then Leader, then members');
+  assert.equal(buttons[0].attributes['aria-pressed'], 'true');
+  let changes = 0; f.document.getElementById('dispatch-target-select').addEventListener('change', () => { changes++; });
+  buttons[2].listeners.click();
+  assert.equal(f.document.getElementById('dispatch-target-select').value, 'bot_frontend');
+  assert.equal(changes, 1, 'uses the same target change path as the composer');
+  assert.equal(f.view().type, 'project', 'choosing a handler never leaves the project conversation');
+  f.renderHeroTeam();
+  assert.equal(host.children[1].children.find(b => b.dataset.target === 'bot_frontend').attributes['aria-pressed'], 'true');
 });

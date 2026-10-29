@@ -360,14 +360,70 @@
     document.getElementById("composer-note").textContent = isSingleBotChat() && !isDirectoryless() ? (currentLang === "en" ? "Direct chat · this Bot only · workspace permissions apply" : "独立单聊 · 仅此 Bot 执行 · 使用当前工作目录权限") : t(currentView.type === "bot" ? "directComposerNote" : "composerNote");
     renderBotWorkspaces();
     document.getElementById("btn-welcome-project").hidden = hasProject;
-    document.getElementById("hero-title-el").textContent = currentView.type === "bot" && hasProject ? (currentLang === "en" ? "Start a conversation" : "开始对话") : t(hasProject ? "heroTitle" : "chooseFolderTitle");
-    document.getElementById("hero-desc-el").textContent = currentView.type === "bot" && hasProject ? (currentLang === "en" ? "Chat directly, or add a workspace when you need one." : "可以直接聊天，需要时再添加工作目录。") : t(hasProject ? "heroDesc" : "chooseFolderDescription");
+    const heroBot = currentView.type === "bot" ? employees.find(e => e.id === currentView.id) : null;
+    const heroBotName = heroBot ? employeeDisplayName(heroBot) : "";
+    document.getElementById("hero-title-el").textContent = currentView.type === "bot" && hasProject ? (heroBotName ? (currentLang === "en" ? `Chat with ${heroBotName}` : `和${heroBotName}聊点什么？`) : (currentLang === "en" ? "Start a conversation" : "开始对话")) : t(hasProject ? "heroTitle" : "chooseFolderTitle");
+    document.getElementById("hero-desc-el").textContent = currentView.type === "bot" && hasProject ? `${heroBot?.model_id ? heroBot.model_id + " · " : ""}${currentLang === "en" ? "Chat directly, or add a workspace when you need one." : "可以直接聊天，需要时再添加工作目录。"}` : t(hasProject ? "heroDesc" : "chooseFolderDescription");
+    renderHeroTeam();
     updateContextBarUI();
     updateSendStopButton();
     updateEditorState();
     if (permissionsManager && permissionsManager.projectID !== (currentProject?.id || "")) permissionsManager.load();
     composerControls?.refresh();
     window.BotsTeamChatState?.resizeInput(input);
+  }
+
+  // Empty-state team lineup: the bots are the product. In a project it picks who
+  // handles the next message (same as the composer target); without a project it
+  // opens a direct chat. In a single-Bot view the hero shows that Bot instead.
+  function renderHeroTeam() {
+    const host = document.getElementById("hero-team");
+    if (!host) return;
+    const mark = document.querySelector?.("#welcome-hero-card .hero-mark");
+    const bot = currentView.type === "bot" ? employees.find(e => e.id === currentView.id) : null;
+    if (mark) {
+      if (bot) { if (mark.dataset.botId !== `${bot.id}:${bot.role}`) { mountBotAvatar(mark, bot, 56); mark.dataset.botId = `${bot.id}:${bot.role}`; mark.classList.add("is-bot"); } }
+      else if (mark.dataset.botId) { delete mark.dataset.botId; mark.classList.remove("is-bot"); mountIcon(mark, "mark", 40); }
+    }
+    host.hidden = !!bot || !employees.length;
+    if (host.hidden) { host.replaceChildren(); host.dataset.signature = ""; return; }
+    const target = currentProject ? (document.getElementById("dispatch-target-select")?.value || "team") : "";
+    const signature = JSON.stringify([currentLang, currentProject?.id || "", target, employees.map(e => [e.id, employeeDisplayName(e), e.role, e.model_id || ""])]);
+    if (host.dataset.signature === signature) return;
+    host.dataset.signature = signature;
+    host.setAttribute("aria-label", currentProject ? (currentLang === "en" ? "Choose who handles it" : "选择处理者") : (currentLang === "en" ? "Chat with a Bot" : "直接找 Bot 聊天"));
+    const caption = document.createElement("p");
+    caption.className = "hero-team-caption";
+    caption.textContent = currentProject ? (currentLang === "en" ? "Who should take it?" : "交给谁？") : (currentLang === "en" ? "Or chat with a Bot directly" : "或直接找一位 Bot 聊天");
+    const row = document.createElement("div");
+    row.className = "hero-team-row";
+    const choose = (id, button) => {
+      if (currentProject) {
+        const select = document.getElementById("dispatch-target-select");
+        select.value = id; select.dispatchEvent(new Event("change", { bubbles: true }));
+        focusComposer();
+      } else {
+        button.disabled = true;
+        switchView({ type: "bot", id }).then(changed => { if (changed) focusComposer(); }).finally(() => { button.disabled = false; });
+      }
+    };
+    const make = (id, label, sub, mount) => {
+      const button = document.createElement("button"), pod = document.createElement("span"), name = document.createElement("span");
+      button.type = "button"; button.className = "hero-team-bot" + (id === "team" ? " is-team" : "");
+      button.dataset.target = id; button.title = sub ? `${label} · ${sub}` : label;
+      if (currentProject) button.setAttribute("aria-pressed", String(target === id));
+      pod.className = "hero-team-pod"; mount(pod);
+      name.className = "hero-team-name"; name.textContent = label;
+      button.append(pod, name);
+      button.addEventListener("click", () => choose(id, button));
+      row.appendChild(button);
+    };
+    const ordered = [...employees].sort((a, b) => (b.role === "leader") - (a.role === "leader"));
+    if (currentProject) make("team", currentLang === "en" ? "Team" : "团队协作", t("teamOption"), pod => {
+      for (const emp of ordered.slice(0, 3)) { const mini = document.createElement("span"); mini.className = "hero-team-mini"; mountBotAvatar(mini, emp, 24); pod.appendChild(mini); }
+    });
+    for (const emp of ordered.slice(0, 10)) make(emp.id, employeeDisplayName(emp), emp.model_id || "", pod => mountBotAvatar(pod, emp, 38));
+    host.replaceChildren(caption, row);
   }
 
   // --- Session & Bootstrap (Seamless Desktop Auth) ---
@@ -898,6 +954,7 @@
       renderAssignSelect();
       renderTargetPicker();
       renderSidebarBots();
+      updateWorkspaceUI(); // hero title/lineup and composer use the roster
       renderBotSwitcher();
       composerControls?.refresh();
       filterAndRenderTimeline(); // names/avatars of cards rendered before the roster arrived
