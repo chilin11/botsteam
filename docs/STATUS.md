@@ -1,6 +1,14 @@
 # BotsTeam 审查与验证记录
 
-## 最新修复验收：审查发现的交互与会话边界
+## 最新开发验收（未提交）：Remote SSH 首个单元 + 逐 Bot GPT Fast
+
+- 范围：设计见 [remote-ssh.md](design/remote-ssh.md)（第 0 节为实际状态）与 [gpt-fast.md](design/gpt-fast.md)。只开放 `darwin/arm64->darwin/arm64:posix`；Linux/Windows 远端与非 macOS 客户端 fail closed。
+- 本轮收尾修复：后端二次启动因 `known_hosts` 已存在而整体退出（`OpenTrustStore` 把 `IsExist` 当错误返回）——已修并加重启测试，且 SSH 初始化失败改为仅禁用 SSH（API 503），不再拖垮本地项目；首次连接需下载官方 Pi 时口令在下载确认前被清空导致“口令错误”——已修并加前端回归（含反向验证能抓住原缺陷）；创建 Bot 时空 `service_tier` 被拒（REST 测试失败）——创建时空串视为 auto，更新仍严格；远端写入授权资源改为“规范根/相对路径”；连接列表补 `user@host:port`；远端项目授权卡提示“远端 SSH 账号”。
+- UI 交互（内置 Chromium ~1024 宽，深/浅、中/英，真实 sshd + 远端官方 Pi + LAN 假 Provider）：添加入口 → 表单 → 官方 Pi 下载同意 → 指纹核对 → 安装计划 → Provider 投放同意/撤销 → 目录浏览（私有目录祖先被拒）→ 打开项目 → 侧栏地球图标/输入栏 `SSH · 目录` → 远端 Run 两次授权、文件与 diff → Fast 切换（wire `fast`、Run 卡 confirmed）→ 团队模式 Leader Run → 断开 sshd 会话 → 隔离阻止新任务（草稿保留）→ 后端重启后隔离保留 → 重连后就绪页直接“读取清理回执”→ interrupted 并解除。顺带修：对话框滚动/按钮对齐/行内代码块底色断裂、忙碌态、断开后无返回、已存连接不像可点、离线项目只弹错误、重连后文件不刷新、设置角色列表一字一行。
+- 检查：`ssh_e2e.py` 修复后重跑 53 项 failed=[]；Go `-race` store/remotessh/process/piruntime/permissions/core/engine/api 通过，`go vet ./...`、Windows/Linux 交叉 vet、gofmt 干净；前端 `scripts/*.test.cjs` 全绿（新增 `remote-regression`）。凭据扫描：App SQLite/WAL、后端日志、远端 home 与会话历史均无测试密钥/口令。
+- 未做：高风险边界独立复审（审查代理额度冷却，改为主线程自查回执/回调/凭据/授权路径，未发现新缺陷）；端口转发；远端 BrowserPreview 二进制；远端会话清理；App 打包已接入 `Contents/Resources/remote` 但未执行打包/签名/安装；Linux/Windows 原生验收；真实 Provider Fast 计费与速度。未提交、未推送、未替换正式 App。
+
+## 先前修复验收：审查发现的交互与会话边界
 
 - 完整最终回复：正常结算的 `FinalResult` 与 task/run/handoff 同一终态事件事务保存为 `reply`，交接摘要继续保持 8192 字节上限；主区和复制优先使用该 Run 的完整最终原文，重放、刷新、迟到任务快照均不再用摘要覆盖。人工停止和执行失败不发布完整成功回复，终态幂等与事务回滚保持；旧事件仍兼容摘要，不把历史 WIP 冒充真实最终回答。
 - 连续执行流：脱敏不再隐式裁掉前 4000 字符，取消文本 8000 字符及 Run/条目的静默窗口；长流首部和最新尾部均可见，仍不展示文件正文或隐藏推理。Workbench 只使用共享活动投影或单独 fallback，删除重复工具状态 Map，交接/终态/重放共用同一来源。

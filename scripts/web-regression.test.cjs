@@ -61,7 +61,7 @@ function fixture(initialStorage = {}) {
     setLanguageForTest: value => { currentLang = value; }, setProviders: value => { configuredProviders = value; },
     project: () => currentProject, view: () => currentView, setCurrentProject: p => { currentProject = p; },
     setProjects: p => { projects = p; }, setEmployees: e => { employees = e; }, refs: () => taskCards, activeTasks: () => activeTaskIDs };`);
-  context.window={};vm.createContext(context);for(const file of ['chat-state.js','messages.js','activity.js','pipeline.js','team-rail.js'])vm.runInContext(fs.readFileSync(path.join(root,'web',file),'utf8'),context);vm.runInContext(source, context);
+  context.window={};vm.createContext(context);for(const file of ['remote.js','chat-state.js','messages.js','activity.js','pipeline.js','team-rail.js'])vm.runInContext(fs.readFileSync(path.join(root,'web',file),'utf8'),context);vm.runInContext(source, context);
   context.harness.setProjects([{ id: 'A' }, { id: 'B' }]); context.harness.switchProject('A');
   return { ...context.harness, document, writes, taskWrites, cancelWrites, storage, sources, moves, setMoveResponse: fn => {moveResponse=fn;}, setFetch: fn => {fetchResponse=fn;}, setConfirm: value => { accept = value; }, setFileResponse: value => { fileResponse = value; },
     setListResponse: value => { listResponse = value; }, setSaveResponse: value => { saveResponse = value; }, setTaskResponse: value => { taskResponse = value; }, flushTimers: async delay => { for(const timer of [...timers].filter(timer=>timer.delay===delay)){timers.delete(timer);await timer.callback();} } };
@@ -110,6 +110,8 @@ test('historical text replay does not revive completed animation or summary', ()
 test('all literal DOM IDs exist and CSS block delimiters remain balanced', () => {
   const html = fs.readFileSync(path.join(root, 'web/index.html'), 'utf8'); const js = fs.readFileSync(path.join(root, 'web/app.js'), 'utf8');
   const ids = new Set([...html.matchAll(/id="([^"]+)"/g)].map(m => m[1]));
+  // Controls built by settings.js at render time (e.g. the per-Bot GPT Fast select).
+  for (const [, id] of fs.readFileSync(path.join(root, 'web/settings.js'), 'utf8').matchAll(/\.id\s*=\s*"([^"]+)"/g)) ids.add(id);
   for (const [, id] of js.matchAll(/getElementById\("([^"]+)"\)/g)) assert.ok(ids.has(id), `missing element ${id}`);
   const css = fs.readFileSync(path.join(root, 'web/style.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, ''); let depth = 0;
   for (const ch of css) { if (ch === '{') depth++; if (ch === '}') depth--; assert.ok(depth >= 0); } assert.equal(depth, 0);

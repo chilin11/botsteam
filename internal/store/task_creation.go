@@ -143,7 +143,10 @@ func insertPendingTask(ctx context.Context, tx *sql.Tx, t *core.Task) error {
 	}
 	deps, _ := json.Marshal(t.DependencyTaskIDs)
 	_, err = tx.ExecContext(ctx, `INSERT INTO tasks (`+taskColumns+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, t.ID, t.ProjectID, t.ParentID, t.Title, t.Description, t.AssignedEmployeeID, t.Mode, t.Status, t.ResultSummary, t.ResultCommitSHA, t.CreatedAt, t.UpdatedAt, string(input), t.InputVersion, string(deps), t.Channel, t.Kind, t.ConversationID)
-	return err
+	if err != nil {
+		return err
+	}
+	return freezeTaskWorkspaceTx(ctx, tx, t)
 }
 
 // TaskPlans returns the durable plan receipts for one Leader turn, in commit order.

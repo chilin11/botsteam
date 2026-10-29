@@ -182,7 +182,10 @@ func (s *Store) migrate() error {
 	if _, err := s.db.Exec(schema); err != nil {
 		return err
 	}
-	return s.migrateV2()
+	if err := s.migrateV2(); err != nil {
+		return err
+	}
+	return s.migrateRemote()
 }
 
 func (s *Store) seedDefaults() error {
@@ -392,10 +395,10 @@ func (s *Store) GetEmployee(ctx context.Context, id string) (*core.Employee, err
 	var emp core.Employee
 	var caps string
 	row := s.db.QueryRowContext(ctx, `
-		SELECT id, name, role, avatar, task_level, provider_id, model_id, thinking_level, instructions, auto_compact, compact_threshold, created_at, updated_at, tool_capabilities
+		SELECT id, name, role, avatar, task_level, provider_id, model_id, thinking_level, instructions, auto_compact, compact_threshold, created_at, updated_at, tool_capabilities, service_tier
 		FROM employees WHERE id = ?
 	`, id)
-	err := row.Scan(&emp.ID, &emp.Name, &emp.Role, &emp.Avatar, &emp.TaskLevel, &emp.ProviderID, &emp.ModelID, &emp.ThinkingLevel, &emp.Instructions, &emp.AutoCompact, &emp.CompactThreshold, &emp.CreatedAt, &emp.UpdatedAt, &caps)
+	err := row.Scan(&emp.ID, &emp.Name, &emp.Role, &emp.Avatar, &emp.TaskLevel, &emp.ProviderID, &emp.ModelID, &emp.ThinkingLevel, &emp.Instructions, &emp.AutoCompact, &emp.CompactThreshold, &emp.CreatedAt, &emp.UpdatedAt, &caps, &emp.ServiceTier)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -413,7 +416,7 @@ func (s *Store) ListEmployees(ctx context.Context) ([]core.Employee, error) {
 	defer s.mu.RUnlock()
 
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, name, role, avatar, task_level, provider_id, model_id, thinking_level, instructions, auto_compact, compact_threshold, created_at, updated_at, tool_capabilities
+		SELECT id, name, role, avatar, task_level, provider_id, model_id, thinking_level, instructions, auto_compact, compact_threshold, created_at, updated_at, tool_capabilities, service_tier
 		FROM employees ORDER BY role = 'leader' DESC, name ASC
 	`)
 	if err != nil {
@@ -425,7 +428,7 @@ func (s *Store) ListEmployees(ctx context.Context) ([]core.Employee, error) {
 	for rows.Next() {
 		var emp core.Employee
 		var caps string
-		if err := rows.Scan(&emp.ID, &emp.Name, &emp.Role, &emp.Avatar, &emp.TaskLevel, &emp.ProviderID, &emp.ModelID, &emp.ThinkingLevel, &emp.Instructions, &emp.AutoCompact, &emp.CompactThreshold, &emp.CreatedAt, &emp.UpdatedAt, &caps); err != nil {
+		if err := rows.Scan(&emp.ID, &emp.Name, &emp.Role, &emp.Avatar, &emp.TaskLevel, &emp.ProviderID, &emp.ModelID, &emp.ThinkingLevel, &emp.Instructions, &emp.AutoCompact, &emp.CompactThreshold, &emp.CreatedAt, &emp.UpdatedAt, &caps, &emp.ServiceTier); err != nil {
 			return nil, err
 		}
 		if err := decodeEmployeeCapabilities(caps, &emp); err != nil {
@@ -448,6 +451,13 @@ func decodeEmployeeCapabilities(raw string, emp *core.Employee) error {
 func (s *Store) UpsertEmployee(ctx context.Context, emp *core.Employee) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	switch emp.ServiceTier {
+	case "":
+		emp.ServiceTier = "auto"
+	case "auto", "default", "fast":
+	default:
+		return errors.New("invalid employee service_tier")
+	}
 	if err := core.ValidateToolCapabilities(emp.ToolCapabilities); err != nil {
 		return err
 	}
@@ -468,8 +478,8 @@ func (s *Store) UpsertEmployee(ctx context.Context, emp *core.Employee) error {
 		emp.CompactThreshold = 75
 	}
 	_, err = s.db.ExecContext(ctx, `
-		INSERT INTO employees (id, name, role, avatar, task_level, provider_id, model_id, thinking_level, instructions, auto_compact, compact_threshold, created_at, updated_at, tool_capabilities)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO employees (id, name, role, avatar, task_level, provider_id, model_id, thinking_level, instructions, auto_compact, compact_threshold, created_at, updated_at, tool_capabilities, service_tier)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			name = excluded.name,
 			role = excluded.role,
@@ -482,8 +492,9 @@ func (s *Store) UpsertEmployee(ctx context.Context, emp *core.Employee) error {
 			auto_compact = excluded.auto_compact,
 			compact_threshold = excluded.compact_threshold,
 			tool_capabilities = excluded.tool_capabilities,
+			service_tier = excluded.service_tier,
 			updated_at = excluded.updated_at
-	`, emp.ID, emp.Name, emp.Role, emp.Avatar, emp.TaskLevel, emp.ProviderID, emp.ModelID, emp.ThinkingLevel, emp.Instructions, emp.AutoCompact, emp.CompactThreshold, emp.CreatedAt, emp.UpdatedAt, string(caps))
+	`, emp.ID, emp.Name, emp.Role, emp.Avatar, emp.TaskLevel, emp.ProviderID, emp.ModelID, emp.ThinkingLevel, emp.Instructions, emp.AutoCompact, emp.CompactThreshold, emp.CreatedAt, emp.UpdatedAt, string(caps), emp.ServiceTier)
 	return err
 }
 func (s *Store) DeleteEmployee(ctx context.Context, id string) error {
@@ -532,14 +543,18 @@ func (s *Store) GetProject(ctx context.Context, id string) (*core.Project, error
 
 	var p core.Project
 	row := s.db.QueryRowContext(ctx, `
-		SELECT id, name, root_path, mode, default_employee_id, leader_employee_id, settings_json, created_at, updated_at
+		SELECT id, name, root_path, mode, default_employee_id, leader_employee_id, settings_json, created_at, updated_at, workspace_json
 		FROM projects WHERE id = ?
 	`, id)
-	err := row.Scan(&p.ID, &p.Name, &p.RootPath, &p.Mode, &p.DefaultEmployeeID, &p.LeaderEmployeeID, &p.SettingsJSON, &p.CreatedAt, &p.UpdatedAt)
+	var workspace string
+	err := row.Scan(&p.ID, &p.Name, &p.RootPath, &p.Mode, &p.DefaultEmployeeID, &p.LeaderEmployeeID, &p.SettingsJSON, &p.CreatedAt, &p.UpdatedAt, &workspace)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
+		return nil, err
+	}
+	if p.Workspace, err = decodeWorkspace(workspace); err != nil {
 		return nil, err
 	}
 	return &p, nil
@@ -550,7 +565,7 @@ func (s *Store) ListProjects(ctx context.Context) ([]core.Project, error) {
 	defer s.mu.RUnlock()
 
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, name, root_path, mode, default_employee_id, leader_employee_id, settings_json, created_at, updated_at
+		SELECT id, name, root_path, mode, default_employee_id, leader_employee_id, settings_json, created_at, updated_at, workspace_json
 		FROM projects ORDER BY created_at DESC
 	`)
 	if err != nil {
@@ -561,7 +576,12 @@ func (s *Store) ListProjects(ctx context.Context) ([]core.Project, error) {
 	var list []core.Project
 	for rows.Next() {
 		var p core.Project
-		if err := rows.Scan(&p.ID, &p.Name, &p.RootPath, &p.Mode, &p.DefaultEmployeeID, &p.LeaderEmployeeID, &p.SettingsJSON, &p.CreatedAt, &p.UpdatedAt); err != nil {
+		var workspace string
+		if err := rows.Scan(&p.ID, &p.Name, &p.RootPath, &p.Mode, &p.DefaultEmployeeID, &p.LeaderEmployeeID, &p.SettingsJSON, &p.CreatedAt, &p.UpdatedAt, &workspace); err != nil {
+			return nil, err
+		}
+		var err error
+		if p.Workspace, err = decodeWorkspace(workspace); err != nil {
 			return nil, err
 		}
 		list = append(list, p)
@@ -578,10 +598,32 @@ func (s *Store) UpsertProject(ctx context.Context, p *core.Project) error {
 		p.CreatedAt = now
 	}
 	p.UpdatedAt = now
+	// A remote target never has a local root fallback, and an existing target is immutable.
+	workspace, err := encodeWorkspace(p.Workspace)
+	if err != nil {
+		return err
+	}
+	if p.Workspace.IsRemote() && p.RootPath != "" {
+		return errors.New("remote project cannot also have a local root")
+	}
+	var stored string
+	switch err = s.db.QueryRowContext(ctx, `SELECT workspace_json FROM projects WHERE id=?`, p.ID).Scan(&stored); {
+	case errors.Is(err, sql.ErrNoRows):
+	case err != nil:
+		return err
+	case stored != workspace:
+		return errors.New("project execution target is immutable; open the target as a new project")
+	}
 
-	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO projects (id, name, root_path, mode, default_employee_id, leader_employee_id, settings_json, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+	if p.Workspace.IsRemote() {
+		// Older builds would treat a remote project as a local empty root.
+		if _, err = s.db.ExecContext(ctx, `PRAGMA user_version=3`); err != nil {
+			return err
+		}
+	}
+	_, err = s.db.ExecContext(ctx, `
+		INSERT INTO projects (id, name, root_path, mode, default_employee_id, leader_employee_id, settings_json, created_at, updated_at, workspace_json)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			name = excluded.name,
 			root_path = excluded.root_path,
@@ -590,7 +632,7 @@ func (s *Store) UpsertProject(ctx context.Context, p *core.Project) error {
 			leader_employee_id = excluded.leader_employee_id,
 			settings_json = excluded.settings_json,
 			updated_at = excluded.updated_at
-	`, p.ID, p.Name, p.RootPath, p.Mode, p.DefaultEmployeeID, p.LeaderEmployeeID, p.SettingsJSON, p.CreatedAt, p.UpdatedAt)
+	`, p.ID, p.Name, p.RootPath, p.Mode, p.DefaultEmployeeID, p.LeaderEmployeeID, p.SettingsJSON, p.CreatedAt, p.UpdatedAt, workspace)
 	return err
 }
 

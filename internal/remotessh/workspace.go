@@ -1,0 +1,105 @@
+package remotessh
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+)
+
+type fileRequest struct {
+	Workspace WorkspaceRef `json:"workspace"`
+	Path      string       `json:"path"`
+	Expected  string       `json:"expected,omitempty"`
+	Content   string       `json:"content,omitempty"`
+}
+type remoteWorkspace struct {
+	c   *connection
+	ref WorkspaceRef
+}
+
+func (m *Manager) Resolve(ctx context.Context, id, absolute string) (WorkspaceRef, error) {
+	c, e := m.ready(id)
+	if e != nil {
+		return WorkspaceRef{}, e
+	}
+	var ref WorkspaceRef
+	e = c.peer.call(ctx, "", "resolve", struct {
+		Path string `json:"path"`
+	}{absolute}, &ref)
+	if e != nil {
+		return ref, e
+	}
+	if ref.Kind != "ssh" || ref.RemoteOS != c.profile.OS || ref.RootIdentity == "" {
+		return WorkspaceRef{}, errors.New("invalid remote workspace identity")
+	}
+	ref.AuthorityID = id
+	return ref, nil
+}
+func (m *Manager) OpenWorkspace(ctx context.Context, id string, ref WorkspaceRef) (WorkspaceIO, error) {
+	if ref.Kind != "ssh" || ref.AuthorityID != id {
+		return nil, errors.New("workspace authority mismatch")
+	}
+	observed, e := m.Resolve(ctx, id, ref.CanonicalRoot)
+	if e != nil {
+		return nil, e
+	}
+	if observed.RootIdentity != ref.RootIdentity || observed.CanonicalRoot != ref.CanonicalRoot {
+		return nil, errors.New("workspace identity changed")
+	}
+	c, e := m.ready(id)
+	if e != nil {
+		return nil, e
+	}
+	return &remoteWorkspace{c: c, ref: observed}, nil
+}
+func (w *remoteWorkspace) Ref() WorkspaceRef { return w.ref }
+func (w *remoteWorkspace) Close() error      { return nil }
+func (w *remoteWorkspace) call(ctx context.Context, kind, p, expected, content string, out any) error {
+	return w.c.peer.call(ctx, "", kind, fileRequest{Workspace: w.ref, Path: p, Expected: expected, Content: content}, out)
+}
+func (w *remoteWorkspace) List(ctx context.Context, p string) ([]FileEntry, error) {
+	var out []FileEntry
+	e := w.call(ctx, "list", p, "", "", &out)
+	return out, e
+}
+func (w *remoteWorkspace) Read(ctx context.Context, p string) (FileSnapshot, error) {
+	var out FileSnapshot
+	e := w.call(ctx, "read", p, "", "", &out)
+	return out, e
+}
+func (w *remoteWorkspace) Apply(ctx context.Context, p, v, content string) (FileSnapshot, error) {
+	var out FileSnapshot
+	e := w.call(ctx, "apply", p, v, content, &out)
+	return out, e
+}
+func (w *remoteWorkspace) Diff(ctx context.Context, p, proposed string) (FileDiff, error) {
+	var out FileDiff
+	e := w.call(ctx, "diff", p, "", proposed, &out)
+	return out, e
+}
+func (w *remoteWorkspace) Rules(ctx context.Context) ([]RuleSnapshot, error) {
+	var out []RuleSnapshot
+	e := w.call(ctx, "rules", "", "", "", &out)
+	return out, e
+}
+func decode(raw json.RawMessage, out any) error { return json.Unmarshal(raw, out) }
+
+// BrowseResult lists only subdirectory names of one canonical absolute path.
+// Browsing never registers a workspace, reads file contents or follows links.
+type BrowseResult struct {
+	Path    string   `json:"path"`
+	Parent  string   `json:"parent,omitempty"`
+	Entries []string `json:"entries"`
+}
+
+func (m *Manager) Browse(ctx context.Context, id, absolute string) (BrowseResult, error) {
+	c, e := m.ready(id)
+	if e != nil {
+		return BrowseResult{}, e
+	}
+	var out BrowseResult
+	e = c.peer.call(ctx, "", "browse", struct {
+		Path string `json:"path"`
+	}{absolute}, &out)
+	return out, e
+}

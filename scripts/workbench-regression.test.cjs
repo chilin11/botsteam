@@ -22,7 +22,7 @@ function fixture() {
   const elements=new Map(), requests=[], notices=[];let project={id:'A',root_path:'/work/A'}, language='en',confirm=true,api=async()=>response({capabilities:[],url:'/preview/A/token/index.html'});
   const document={createElement:tag=>new Element(tag),getElementById:id=>{if(!elements.has(id)) elements.set(id,new Element());return elements.get(id);}};
   const context={window:{},document,confirm:()=>confirm,setTimeout,clearTimeout};vm.createContext(context);
-  for(const file of ['activity.js','workbench.js','permissions.js']) vm.runInContext(fs.readFileSync(path.join(__dirname,'../web',file),'utf8'),context);
+  for(const file of ['remote.js','activity.js','workbench.js','permissions.js']) vm.runInContext(fs.readFileSync(path.join(__dirname,'../web',file),'utf8'),context);
   const options={project:()=>project,language:()=>language,api:(url,options)=>{requests.push({url,options});return api(url,options);},notice:(...args)=>notices.push(args),openFile:async p=>notices.push(['source',p]),refreshFiles:()=>{}};
   return {document,context,options,requests,notices,el:id=>document.getElementById(id),setProject:p=>{project=p;},setLanguage:l=>{language=l;},setAPI:fn=>{api=fn;},setConfirm:v=>{confirm=v;},workbench:()=>new context.window.BotsTeamWorkbench(options),permissions:()=>{const p=new context.window.BotsTeamPermissions(options);p.init();return p;}};
 }

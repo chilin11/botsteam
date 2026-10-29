@@ -31,6 +31,7 @@ import (
 	"botsteam/internal/permissions"
 	"botsteam/internal/piruntime"
 	"botsteam/internal/plugins"
+	"botsteam/internal/remotessh"
 	"botsteam/internal/store"
 )
 
@@ -55,6 +56,7 @@ func run() error {
 	agentFlag := flag.String("agent-dir", "", "Explicit read-only Pi config template; each run gets a private snapshot")
 	importFlag := flag.String("import-provider", "", "Explicit source models.json to import, preserving unknown fields")
 	workspaceFlag := flag.String("workspace", ".", "Initial project root")
+	remoteAssetsFlag := flag.String("remote-assets", getEnvOrDefault("BOTSTEAM_REMOTE_ASSETS", ""), "Generated SSH helper assets directory (manifest.json)")
 	concurrency := flag.Int("concurrency", 4, "Maximum concurrent Pi runs")
 	openFlag := flag.Bool("open", false, "Open authenticated workbench in browser")
 	flag.Parse()
@@ -155,6 +157,16 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	// SSH fails closed on its own: an unsafe or unreadable trust store disables
+	// remote workspaces (API answers 503) without taking local projects down.
+	remote, err := newRemoteService(dataDir, *remoteAssetsFlag)
+	if err != nil {
+		log.Printf("remote SSH disabled: %v", err)
+		remote = nil
+	} else {
+		defer remote.Manager.Close()
+	}
+	var apiServer atomic.Pointer[api.Server]
 	piPath := *piFlag
 	if piPath == "" {
 		piPath = piruntime.ResolvePiPath()
@@ -164,8 +176,15 @@ func run() error {
 			piPath = resolved
 		}
 	}
-	eng := engine.NewEngine(db, engine.Options{PiPath: piPath, AgentDir: agentDir, MaxConcurrentRuns: *concurrency, SessionDir: filepath.Join(dataDir, "sessions"),
+	eng := engine.NewEngine(db, engine.Options{PiPath: piPath, AgentDir: agentDir, MaxConcurrentRuns: *concurrency, SessionDir: filepath.Join(dataDir, "sessions"), RemoteWorkspace: remote.Workspace,
 		PrepareRun: func(ctx context.Context, task *core.Task, project *core.Project, employee *core.Employee, runID string) (engine.RunSetup, error) {
+			if project.Workspace.IsRemote() {
+				srv := apiServer.Load()
+				if srv == nil {
+					return engine.RunSetup{}, errors.New("remote runtime not ready")
+				}
+				return srv.PrepareRemoteRun(ctx, task, project, employee, runID)
+			}
 			root, err := filepath.Abs(project.RootPath)
 			if err != nil {
 				return engine.RunSetup{}, err
@@ -205,7 +224,8 @@ func run() error {
 		return err
 	}
 	srv := api.NewServer(db, eng, webFS, workspace)
-	srv.ConfigureServices(api.Services{Permissions: broker, Plugins: pluginManager, DataDir: dataDir, MCP: mcpManager, PiPath: piPath, ExtensionPath: extensionPath, Computer: computeruse.New(), Browser: browser})
+	srv.ConfigureServices(api.Services{Permissions: broker, Plugins: pluginManager, DataDir: dataDir, MCP: mcpManager, PiPath: piPath, ExtensionPath: extensionPath, Computer: computeruse.New(), Browser: browser, Remote: remote})
+	apiServer.Store(srv)
 	httpServer := &http.Server{Handler: srv, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second}
 	serverError := make(chan error, 1)
 	go func() { serverError <- httpServer.Serve(listener) }()
@@ -234,6 +254,48 @@ func run() error {
 	}
 	return httpErr
 }
+
+// validatedSSHTargets are client->remote native cells with real end-to-end
+// acceptance evidence (real SSH server, helper, official Pi, fake Provider).
+// Every other cell fails closed; compiling the helper is not validation.
+var validatedSSHTargets = map[string]string{
+	// Real OpenSSH sshd on macOS 26 arm64 + this helper + official Pi 1.4.0:
+	// trust, install/reuse, files/CAS/escape, Git diff, Runs, stop, transport
+	// loss quarantine and receipt reconciliation (scratch E2E, 2026-10-29).
+	"darwin/arm64->darwin/arm64:posix": "e2e-2026-10-29-openssh-macos-arm64",
+}
+
+func newRemoteService(dataDir, assets string) (*api.RemoteService, error) {
+	dir := filepath.Join(dataDir, "ssh")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return nil, err
+	}
+	if err := os.Chmod(dir, 0700); err != nil {
+		return nil, err
+	}
+	if assets == "" {
+		if exe, err := os.Executable(); err == nil {
+			assets = filepath.Join(filepath.Dir(exe), "remote") // Contents/Resources/remote in the app
+		}
+		if _, err := os.Stat(filepath.Join(assets, "manifest.json")); err != nil {
+			assets = filepath.Join("resources", "remote", "generated")
+		}
+	}
+	assets, _ = filepath.Abs(assets)
+	targets := map[string]string{}
+	for k, v := range validatedSSHTargets {
+		targets[k] = v
+	}
+	// Explicit native-acceptance runs only (never set by the app): unvalidated
+	// cells stay closed unless an operator names them for a real acceptance test.
+	for _, cell := range strings.Split(os.Getenv("BOTSTEAM_SSH_ACCEPTANCE_TARGETS"), ",") {
+		if cell = strings.TrimSpace(cell); cell != "" {
+			targets[cell] = "acceptance-run-unvalidated"
+		}
+	}
+	return api.NewRemoteService(remotessh.Options{TrustFile: filepath.Join(dir, "known_hosts"), AssetsDir: assets, PiArchivesDir: filepath.Join(dir, "pi-archives"), ValidatedTargets: targets})
+}
+
 func loopbackAddress(addr string) (string, error) {
 	if !strings.Contains(addr, ":") {
 		addr = "127.0.0.1:" + addr

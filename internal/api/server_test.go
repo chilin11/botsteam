@@ -298,7 +298,7 @@ func TestServer_RESTEndpoints(t *testing.T) {
 	w = httptest.NewRecorder()
 	srv.ServeHTTP(w, req)
 	if w.Code != http.StatusCreated {
-		t.Fatalf("create custom employee failed: %d", w.Code)
+		t.Fatalf("create custom employee failed: %d %s", w.Code, w.Body.String())
 	}
 
 	req = newReq("DELETE", "/api/employees/bot_custom_temp", nil)

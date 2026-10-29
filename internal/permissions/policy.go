@@ -30,7 +30,7 @@ func (b *Broker) LoadPolicies(path string) error {
 			return errors.New("invalid permission policy file")
 		}
 		for id, p := range policies {
-			if id != p.ProjectID || !filepath.IsAbs(p.Root) || validatePolicy(p.Capabilities) != nil {
+			if id != p.ProjectID || !validPolicyRoot(p.Root) || validatePolicy(p.Capabilities) != nil {
 				return errors.New("invalid permission policy")
 			}
 		}
@@ -57,15 +57,15 @@ func (b *Broker) Policy(projectID, root string) Policy {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	p := b.policies[projectID]
-	if p.Root != filepath.Clean(root) {
-		return Policy{projectID, filepath.Clean(root), []string{}}
+	if p.Root != policyRoot(root) {
+		return Policy{projectID, policyRoot(root), []string{}}
 	}
 	p.Capabilities = append([]string{}, p.Capabilities...)
 	return p
 }
 func (b *Broker) grantedLocked(run Run, capability string) bool {
 	p := b.policies[run.ProjectID]
-	if p.Root != filepath.Clean(run.Root) {
+	if p.Root != policyRoot(run.Root) {
 		return false
 	}
 	for _, cap := range p.Capabilities {
@@ -76,7 +76,7 @@ func (b *Broker) grantedLocked(run Run, capability string) bool {
 	return false
 }
 func (b *Broker) savePolicyLocked(p Policy) error {
-	if p.ProjectID == "" || !filepath.IsAbs(p.Root) {
+	if p.ProjectID == "" || !validPolicyRoot(p.Root) {
 		return errors.New("project and absolute root required")
 	}
 	if err := validatePolicy(p.Capabilities); err != nil {
@@ -86,7 +86,7 @@ func (b *Broker) savePolicyLocked(p Policy) error {
 	for id, v := range b.policies {
 		next[id] = v
 	}
-	p.Root = filepath.Clean(p.Root)
+	p.Root = policyRoot(p.Root)
 	p.Capabilities = append([]string{}, p.Capabilities...)
 	sort.Strings(p.Capabilities)
 	next[p.ProjectID] = p
@@ -177,8 +177,8 @@ func (b *Broker) ResolveScope(id string, allow bool, scope string) error {
 	}
 	if scope == "project" {
 		p := b.policies[live.ProjectID]
-		if p.Root != filepath.Clean(live.Root) {
-			p = Policy{live.ProjectID, filepath.Clean(live.Root), []string{}}
+		if p.Root != policyRoot(live.Root) {
+			p = Policy{live.ProjectID, policyRoot(live.Root), []string{}}
 		}
 		if !b.grantedLocked(*live, e.request.Capability) {
 			p.Capabilities = append(p.Capabilities, e.request.Capability)

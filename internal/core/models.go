@@ -69,6 +69,7 @@ type Employee struct {
 	ProviderID       string    `json:"provider_id"`    // provider name in Pi models.json or CPA gateway
 	ModelID          string    `json:"model_id"`       // model identifier
 	ThinkingLevel    string    `json:"thinking_level"` // off, minimal, low, medium, high, xhigh, max
+	ServiceTier      string    `json:"service_tier"`   // auto (legacy/provider), default (explicit standard), fast; future Runs only
 	Instructions     string    `json:"instructions"`   // system prompt guidance
 	AutoCompact      bool      `json:"auto_compact"`
 	CompactThreshold int       `json:"compact_threshold"`
@@ -86,8 +87,10 @@ type Project struct {
 	DefaultEmployeeID string        `json:"default_employee_id"` // used when mode is direct
 	LeaderEmployeeID  string        `json:"leader_employee_id"`  // used when mode is leader
 	SettingsJSON      string        `json:"settings_json"`
-	CreatedAt         time.Time     `json:"created_at"`
-	UpdatedAt         time.Time     `json:"updated_at"`
+	// Workspace is set only for verified remote targets; local projects keep RootPath.
+	Workspace *WorkspaceRef `json:"workspace,omitempty"`
+	CreatedAt time.Time     `json:"created_at"`
+	UpdatedAt time.Time     `json:"updated_at"`
 }
 
 // HandoffContract holds versioned outcome data passed from an upstream task to downstream tasks.

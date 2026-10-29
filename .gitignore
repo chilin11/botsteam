@@ -31,3 +31,6 @@ assets/
 
 # Electron development dependencies (never bundled from the repository)
 node_modules/
+
+# Generated SSH helper binaries (scripts/build-remote.sh)
+resources/remote/generated/

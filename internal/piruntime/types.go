@@ -3,8 +3,23 @@ package piruntime
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"time"
 )
+
+// ErrCleanupUnknown means callers MUST retain execution leases/quarantine.
+var ErrCleanupUnknown = errors.New("Pi process cleanup not positively confirmed")
+
+// ProcessTransport is a single-use supervised Pi JSONL stream. Stop must wait
+// for a positively fenced cleanup receipt; an EOF/SSH close is not proof.
+type ProcessTransport interface {
+	Stdin() io.WriteCloser
+	Stdout() io.ReadCloser
+	Stop(context.Context) error
+	Wait() error
+}
+type TransportFactory func(context.Context, Config, io.Writer) (ProcessTransport, error)
 
 // UIRequest is an extension UI request, not an authorization for bridge tools.
 type UIRequest struct {
@@ -17,6 +32,10 @@ type UIRequest struct {
 // Config configures a fresh Pi subprocess. AgentDir is an explicitly selected
 // read-only template; every client gets a private writable snapshot, removed by Close.
 type Config struct {
+	// TransportFactory bypasses ALL local paths/config snapshots/process setup.
+	// The factory owns remote isolation, credentials, launch and cleanup proof.
+	TransportFactory TransportFactory
+
 	PiPath         string
 	WorkDir        string
 	AgentDir       string

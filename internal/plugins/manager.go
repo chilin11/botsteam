@@ -18,10 +18,10 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"botsteam/internal/permissions"
+	"botsteam/internal/process"
 )
 
 const ProtocolVersion = 1
@@ -361,32 +361,28 @@ func (m *Manager) Call(ctx context.Context, run permissions.Run, callID, id, too
 		return nil, err
 	}
 	defer os.RemoveAll(temp)
-	cmd := exec.CommandContext(execCtx, p.executable, p.Args...)
+	cmd := exec.Command(p.executable, p.Args...)
 	cmd.Dir = p.dir
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=en_US.UTF-8", "HOME=" + temp, "TMPDIR=" + temp}
 	cmd.Stdin = bytes.NewReader(raw)
 	var stdout, stderr boundedBuffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.WaitDelay = time.Second
-	if err = cmd.Start(); err != nil {
-		return nil, err
+	supervisor, startErr := process.Start(cmd)
+	if startErr != nil {
+		return nil, startErr
 	}
-	pgid := cmd.Process.Pid
-	// Every exit path kills only this newly-created group, including surviving children.
-	kill := func() { _ = syscall.Kill(-pgid, syscall.SIGKILL) }
-	defer kill()
-	done := make(chan struct{})
-	go func() {
-		select {
-		case <-execCtx.Done():
-			kill()
-		case <-done:
-		}
-	}()
-	err = cmd.Wait()
-	close(done)
+	stop := context.AfterFunc(execCtx, func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = supervisor.Stop(ctx)
+	})
+	defer stop()
+	err = supervisor.Wait()
+	if cleanupErr := supervisor.CleanupError(); cleanupErr != nil {
+		return nil, cleanupErr
+	}
 	if execCtx.Err() != nil {
 		return nil, execCtx.Err()
 	}

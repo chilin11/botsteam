@@ -60,7 +60,7 @@
       this.render(entry);
     }
     summarize(members) {
-      const root = this.o.project()?.root_path || "", files = new Map(), shell = [], reported = [];
+      const root = window.BotsTeamWorkspace.root(this.o.project()) || "", files = new Map(), shell = [], reported = [];
       for (const member of members) {
         const name = this.o.name(member.employee_id) || member.employee_id;
         const paths = [...new Set((member.changed_files || []).map(path => window.BotsTeamMessages.localPath(path, root)).filter(Boolean))];

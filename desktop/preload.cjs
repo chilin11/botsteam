@@ -7,6 +7,7 @@ if (process.isMainFrame) {
   }, { once: true });
   contextBridge.exposeInMainWorld('webkit', { messageHandlers: {
     chooseProjectDirectory: { postMessage: value => ipcRenderer.invoke('botsteam:choose-directory', value) },
+    chooseSSHIdentityFile: { postMessage: value => ipcRenderer.invoke('botsteam:choose-ssh-identity', value) },
     setAppLanguage: { postMessage: value => ipcRenderer.invoke('botsteam:set-language', value) },
     browserPanel: { postMessage: value => ipcRenderer.invoke('botsteam:browser-panel', value) },
   } });

@@ -31,6 +31,9 @@ func (e *Engine) execute(j *job) (result error) {
 		if result == nil && j.ctx.Err() == nil {
 			return
 		}
+		if errors.Is(result, errRemoteQuarantined) {
+			return // unknown remote cleanup is NOT a terminal state; see AcknowledgeRemoteCleanup
+		}
 		cleanup, cancel := e.cleanupContext()
 		defer cancel()
 		status, rs := core.TaskFailed, core.RunFailed
@@ -90,7 +93,14 @@ func (e *Engine) execute(j *job) (result error) {
 			return getErr
 		}
 		root := ""
-		if core.IsDirectorylessProject(p) {
+		remote := remoteProject(p)
+		if err = e.checkRemoteTaskTarget(j.ctx, t, p); err != nil {
+			return err
+		}
+		if remote {
+			// No local path, stat or symlink resolution: the frozen target lives
+			// only on the verified SSH authority, never as a local fallback.
+		} else if core.IsDirectorylessProject(p) {
 			if t.Channel != core.ChannelDirect || t.Mode != core.ModeDirect || t.AssignedEmployeeID != p.DefaultEmployeeID || t.ParentID != "" {
 				return errors.New("invalid directoryless direct task")
 			}
@@ -105,16 +115,18 @@ func (e *Engine) execute(j *job) (result error) {
 				return getErr
 			}
 		}
-		root, getErr = filepath.EvalSymlinks(root)
-		if getErr != nil {
-			return fmt.Errorf("workspace: %w", getErr)
-		}
-		info, getErr := os.Stat(root)
-		if getErr != nil {
-			return getErr
-		}
-		if !info.IsDir() {
-			return errors.New("workspace is not a directory")
+		if !remote {
+			root, getErr = filepath.EvalSymlinks(root)
+			if getErr != nil {
+				return fmt.Errorf("workspace: %w", getErr)
+			}
+			info, getErr := os.Stat(root)
+			if getErr != nil {
+				return getErr
+			}
+			if !info.IsDir() {
+				return errors.New("workspace is not a directory")
+			}
 		}
 		e.setPhase(j, "workspace_queue")
 		group := ""
@@ -125,11 +137,21 @@ func (e *Engine) execute(j *job) (result error) {
 		if core.IsDirectorylessProject(p) {
 			lane = "direct:" + p.ID // serialize one chat, not random temporary paths
 		}
+		if remote {
+			// Opaque, conservative: remote roots cannot be compared locally.
+			lane = "remote:" + p.Workspace.AuthorityID
+		}
 		release, getErr := e.acquireLane(j.ctx, lane, group, func() { e.setPhase(j, "run_slot_queue") })
 		if getErr != nil {
 			return getErr
 		}
 		attemptErr := e.attempt(j, t, p, emp, root)
+		if errors.Is(attemptErr, errRemoteQuarantined) {
+			// The remote process may still run: keep its lane and slot reserved
+			// until a confirmed receipt or audited user acknowledgement.
+			e.retainRemoteReservation(t.ID, release)
+			return attemptErr
+		}
 		release() // process close and event drain have completed before root/slot release
 		if !errors.Is(attemptErr, errYield) {
 			return attemptErr
@@ -216,8 +238,19 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 	// Root chat work continues one persisted Pi session (PI-Desktop style): later
 	// turns send only what is new, so earlier history stays a cached prefix.
 	plan := e.planSession(j.ctx, t, emp)
+	remote := remoteProject(p)
+	retainSession := false // an unknown remote process may still append to its history
 	if plan.release != nil {
-		defer plan.release() // after Pi close/event drain/terminal persistence below
+		defer func() {
+			if !retainSession {
+				plan.release() // after Pi close/event drain/terminal persistence below
+			}
+		}()
+	}
+	if remote {
+		// Remote history lives on the host; never let a LOCAL marker omit team or
+		// rules context from a new turn because history might be unavailable.
+		plan.marker = sessionMarker{}
 	}
 	leaderTurn := emp.Role == "leader" && t.Mode == core.ModeLeader
 	var team []teamMember
@@ -244,21 +277,26 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 		}
 		prompt.full = newTurnPrompt(t, prompt, team, reviewGate, control, plan.marker)
 	}
+	serviceTier, err := piruntime.ResolveServiceTier(e.opts.AgentDir, emp.ProviderID, emp.ModelID, emp.ServiceTier)
+	if err != nil {
+		return fmt.Errorf("service tier: %w", err)
+	}
 	systemHash, taskHash := sha256.Sum256([]byte(prompt.system)), sha256.Sum256([]byte(prompt.full))
 	instructionRefs := append([]instructionSnapshot(nil), prompt.instructions...)
 	for i := range instructionRefs {
 		instructionRefs[i].Content = ""
 	}
 	input, _ := json.Marshal(struct {
-		Version      int                   `json:"version"`
-		TaskID       string                `json:"task_id"`
-		InputVersion int                   `json:"input_version"`
-		References   []core.InputReference `json:"references"`
-		ContextBytes int                   `json:"context_bytes"`
-		SystemSHA256 string                `json:"system_sha256"`
-		TaskSHA256   string                `json:"task_sha256"`
-		Instructions []instructionSnapshot `json:"instruction_snapshots"`
-	}{2, t.ID, t.InputVersion, refs, len(prompt.context), fmt.Sprintf("%x", systemHash[:]), fmt.Sprintf("%x", taskHash[:]), instructionRefs})
+		Version      int                           `json:"version"`
+		TaskID       string                        `json:"task_id"`
+		InputVersion int                           `json:"input_version"`
+		References   []core.InputReference         `json:"references"`
+		ContextBytes int                           `json:"context_bytes"`
+		SystemSHA256 string                        `json:"system_sha256"`
+		TaskSHA256   string                        `json:"task_sha256"`
+		Instructions []instructionSnapshot         `json:"instruction_snapshots"`
+		ServiceTier  piruntime.ServiceTierSnapshot `json:"service_tier"`
+	}{2, t.ID, t.InputVersion, refs, len(prompt.context), fmt.Sprintf("%x", systemHash[:]), fmt.Sprintf("%x", taskHash[:]), instructionRefs, serviceTier})
 	run := &core.Run{ID: runID, TaskID: t.ID, EmployeeID: emp.ID, ModelID: emp.ModelID, ThinkingLevel: emp.ThinkingLevel, Status: core.RunStarting, InputPrompt: string(input)}
 	e.mu.Lock()
 	if j.ctx.Err() != nil {
@@ -274,6 +312,11 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 	if err != nil {
 		return err
 	}
+	endServiceTier, err := e.beginServiceTierRun(j.ctx, t.ID, runID, serviceTier)
+	if err != nil {
+		return err
+	}
+	defer endServiceTier()
 	var client *piruntime.Client
 	var setup RunSetup
 	var finishEvents func() (string, error)
@@ -281,6 +324,7 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 	observed := newObservedChanges(root)
 	finalText := ""
 	yielded := false
+	remoteReserved, remoteStarted := false, false
 	prompted, usageSettled := false, false
 	if plan.kind == sessionNewTurn || plan.kind == sessionDelegated {
 		e.usageUncertain.Store(runID, true) // cleared only after a confirmed baseline
@@ -313,6 +357,24 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 			stop()
 			cleanupErr = errors.Join(cleanupErr, client.Close())
 		}
+		remoteUnknown := false
+		if remote && remoteReserved {
+			proofCtx, stop := context.WithTimeout(cleanup, 5*time.Second)
+			var proof json.RawMessage
+			var proofErr error
+			if client == nil || !remoteStarted {
+				proof, _ = json.Marshal(map[string]any{"cleanup": "not_started", "run_id": runID})
+			} else if errors.Is(cleanupErr, piruntime.ErrCleanupUnknown) || setup.CleanupProof == nil {
+				proofErr = piruntime.ErrCleanupUnknown
+			} else {
+				proof, proofErr = setup.CleanupProof(proofCtx)
+			}
+			stop()
+			if proofErr == nil {
+				proofErr = e.store.SetRemoteExecutionState(cleanup, runID, setup.RemoteEpoch, "cleaned", proof)
+			}
+			remoteUnknown = proofErr != nil
+		}
 		wip := ""
 		if finishEvents != nil {
 			var streamErr error
@@ -330,6 +392,11 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 		e.mu.Lock()
 		delete(e.activeRuns, t.ID)
 		e.mu.Unlock()
+		if remoteUnknown {
+			retainSession = true
+			result = errors.Join(result, e.persistRemoteUnknown(cleanup, t, runID, setup.RemoteEpoch))
+			return // no terminal task/run state: the authority stays quarantined
+		}
 		if yielded && j.ctx.Err() == nil && cleanupErr == nil {
 			if err := e.store.FinishRun(cleanup, runID, core.RunAborted, 130, "leader yielded; subprocess closed before worker dispatch"); err != nil {
 				result = err
@@ -397,6 +464,7 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 	for k, v := range setup.Env {
 		env[k] = v
 	}
+	serviceTierEnv(env, serviceTier, emp.ProviderID, emp.ModelID)
 	// Stable per-member cache key: runs share the cached tools+system prefix.
 	env["BOTSTEAM_CACHE_KEY"] = promptCacheKey(emp, prompt.system)
 	// Gateways route one conversation to one backend by this hyphenated header
@@ -420,12 +488,38 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 			return err
 		}
 	}
-	client, err = piruntime.NewClient(piruntime.Config{PiPath: e.opts.PiPath, WorkDir: root, AgentDir: e.opts.AgentDir, SystemPrompt: prompt.system, ExtensionPath: setup.ExtensionPath, Env: env, MCPSnapshot: setup.MCPSnapshot, ProviderID: emp.ProviderID, ModelID: emp.ModelID, ThinkingLevel: thinking, AutoCompaction: &emp.AutoCompact, SessionDir: plan.dir, SessionID: plan.id, SessionFile: sessionFile})
-	if err != nil {
+	config := piruntime.Config{PiPath: e.opts.PiPath, WorkDir: root, AgentDir: e.opts.AgentDir, SystemPrompt: prompt.system, ExtensionPath: setup.ExtensionPath, Env: env, MCPSnapshot: setup.MCPSnapshot, ProviderID: emp.ProviderID, ModelID: emp.ModelID, ThinkingLevel: thinking, AutoCompaction: &emp.AutoCompact, SessionDir: plan.dir, SessionID: plan.id, SessionFile: sessionFile}
+	if remote {
+		if setup.ClientFactory == nil || setup.RemoteEpoch == "" {
+			return errors.New("remote SSH transport unavailable for this Run; no local fallback")
+		}
+		session := RemoteSession{}
+		if plan.dir != "" && plan.id != "" {
+			session = RemoteSession{Key: filepath.Base(plan.dir), ID: plan.id, MustExist: plan.kind == sessionDelegated}
+		}
+		if client, err = setup.ClientFactory(config, session); err != nil {
+			return err
+		}
+		// Persist the fenced execution BEFORE any remote process can exist.
+		if err = e.store.ReserveRemoteExecution(j.ctx, store.RemoteExecution{RunID: runID, TaskID: t.ID, ProjectID: p.ID, AuthorityID: p.Workspace.AuthorityID, Epoch: setup.RemoteEpoch, Workspace: *p.Workspace}); err != nil {
+			client = nil
+			return err
+		}
+		remoteReserved = true
+	} else if client, err = piruntime.NewClient(config); err != nil {
 		return err
 	}
 	if err = client.Start(j.ctx); err != nil {
+		if remote && errors.Is(err, piruntime.ErrCleanupUnknown) {
+			remoteStarted = true // the remote start outcome is uncertain: never assume not started
+		}
 		return fmt.Errorf("start pi: %w", err)
+	}
+	if remote {
+		remoteStarted = true
+		if err = e.store.SetRemoteExecutionState(j.ctx, runID, setup.RemoteEpoch, "running", nil); err != nil {
+			return err
+		}
 	}
 	e.mu.Lock()
 	e.activeRuns[t.ID] = client
@@ -433,6 +527,9 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 	startedAt := time.Now()
 	if err = e.emit(j.ctx, t.ID, runID, "run_starting", emp.ID); err != nil {
 		return err
+	}
+	if err = client.ConfigureServiceTierRetry(j.ctx, serviceTier); err != nil {
+		return fmt.Errorf("disable Fast automatic retry: %w", err)
 	}
 	effective, err := client.ConfirmStartup(j.ctx)
 	if err != nil {

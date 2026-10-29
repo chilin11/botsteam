@@ -77,8 +77,9 @@ function ipc(channel, handler) {
 }
 function startBackend() {
   const root = path.resolve(__dirname, '..');
-  const binary = app.isPackaged ? path.join(process.resourcesPath, 'BotsTeam-backend') : path.join(root, 'build/BotsTeam-backend');
-  const pi = app.isPackaged ? path.join(process.resourcesPath, 'pi-engine/pi') : path.join(root, 'resources/pi-engine/pi');
+  const suffix = process.platform === 'win32' ? '.exe' : '';
+  const binary = app.isPackaged ? path.join(process.resourcesPath, `BotsTeam-backend${suffix}`) : path.join(root, `build/BotsTeam-backend${suffix}`);
+  const pi = app.isPackaged ? path.join(process.resourcesPath, `pi-engine/pi${suffix}`) : path.join(root, `resources/pi-engine/pi${suffix}`);
   const workspace = dataHome === legacy ? legacy : path.join(dataHome, 'Workspace');
   fs.mkdirSync(workspace, { recursive: true });
   backend = spawn(binary, [`-addr=${address}`, '-open=false', `-db=${path.join(dataHome, 'botsteam.db')}`,
@@ -159,8 +160,16 @@ async function createWindow() {
     try {
       const en = value?.language === 'en';
       const result = await dialog.showOpenDialog(win, { title: en ? 'Open project folder' : '打开项目文件夹',
-        message: en ? 'Choose or create a local project folder. Files stay on your Mac.' : '选择或新建本地项目文件夹。文件始终保留在你的 Mac 上。',
+        message: en ? 'Choose or create a local project folder. Files stay on this computer.' : '选择或新建本地项目文件夹。文件始终保留在本机。',
         buttonLabel: en ? 'Open project' : '打开项目', properties: ['openDirectory', 'createDirectory', 'dontAddToRecent'] });
+      return result.canceled || !result.filePaths[0] ? { cancelled: true } : { path: fs.realpathSync(result.filePaths[0]) };
+    } finally { choosingDirectory = false; }
+  });
+  ipc('botsteam:choose-ssh-identity', async () => {
+    if (choosingDirectory) throw new Error('A file or folder selection is already open');
+    choosingDirectory = true;
+    try {
+      const result = await dialog.showOpenDialog(win, { title: 'SSH private key / SSH 私钥', properties: ['openFile', 'dontAddToRecent'] });
       return result.canceled || !result.filePaths[0] ? { cancelled: true } : { path: fs.realpathSync(result.filePaths[0]) };
     } finally { choosingDirectory = false; }
   });

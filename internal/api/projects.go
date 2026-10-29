@@ -36,6 +36,10 @@ func (s *Server) handleUpsertProject(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "directoryless chat records cannot be changed into project folders; use /api/direct/attach")
 		return
 	}
+	if p.Workspace != nil {
+		writeError(w, 400, "use the verified remote workspace endpoint for SSH projects")
+		return
+	}
 	root, err := canonicalProjectRoot(p.RootPath)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -52,6 +56,13 @@ func (s *Server) handleUpsertProject(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, existing := range projects {
 		if core.IsDirectorylessProject(&existing) {
+			continue
+		}
+		if remoteProject(&existing) {
+			if p.ID == existing.ID {
+				writeError(w, 400, "remote project history cannot be rebound to a local directory")
+				return
+			}
 			continue
 		}
 		path := existing.RootPath

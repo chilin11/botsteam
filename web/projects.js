@@ -7,7 +7,7 @@
     text(zh, en) { return this.options.language() === "en" ? en : zh; }
     init() {
       ["btn-new-project", "btn-welcome-project"].forEach(id => {
-        this.el(id).addEventListener("click", () => this.open());
+        this.el(id).addEventListener("click", () => this.choose());
       });
       ["btn-close-project-folder", "btn-cancel-project-folder"].forEach(id => {
         this.el(id).addEventListener("click", () => this.close());
@@ -28,6 +28,17 @@
       });
       this.el("btn-open-project-folder").setAttribute("aria-busy", String(busy));
       this.el("btn-new-project").setAttribute("aria-busy", String(busy));
+    }
+    choose(target = null) {
+      if (!window.BotsTeamRemote) return this.open(target);
+      const remote = this.remote || (this.remote = new window.BotsTeamRemote(this.options));
+      remote.makeDialog(this.text("添加工作目录", "Add workspace"));
+      remote.dialog.classList.add("ssh-location-menu");
+      remote.body.append(remote.button(this.text("添加本地文件夹…", "Add local folder…"), () => { remote.close(); return this.open(target); }), remote.button(this.text("连接 SSH…", "Connect SSH…"), () => remote.open(target)));
+    }
+    openRemote(target = null) {
+      if (!window.BotsTeamRemote) return;
+      return (this.remote || (this.remote = new window.BotsTeamRemote(this.options))).open(target);
     }
     async open(target = null) {
       if (this.busy) return;
@@ -52,8 +63,8 @@
     }
     async submit(path) {
       if (this.busy) return;
-      if (!path || !path.startsWith("/")) {
-        this.el("project-folder-error").textContent = this.text("请输入本机文件夹的绝对路径，例如 /Users/you/Projects/my-app。", "Enter an absolute local folder path, such as /Users/you/Projects/my-app.");
+      if (!path || !(/^(?:\/|[a-zA-Z]:[\\/]|\\\\)/).test(path)) {
+        this.el("project-folder-error").textContent = this.text("请输入本机文件夹的绝对路径。", "Enter an absolute local folder path.");
         this.el("project-folder-path").setAttribute("aria-invalid", "true");
         return;
       }

@@ -50,6 +50,7 @@ export default async function (pi: any) {
     const payload = event?.payload;
     if (payload && typeof payload === "object" && typeof payload.prompt_cache_key === "string") return { ...payload, prompt_cache_key: cacheKey };
   });
+  attachServiceTier(pi, url, token);
   // Like PI-Desktop: a hyphenated session header lets a gateway keep one
   // conversation on one backend (its cache) even when proxies drop session_id.
   const affinity = process.env.BOTSTEAM_SESSION_AFFINITY;
@@ -124,6 +125,47 @@ export default async function (pi: any) {
       return { content: [{ type: "text", text: JSON.stringify(result) }], details: undefined };
     },
   });
+}
+
+// Service-tier routing is Run-scoped, not a prompt/model/reasoning optimization.
+// No response body, headers, tool input, key or provider error is sent to the bridge.
+function attachServiceTier(pi: any, url: string, token: string) {
+  const requested = process.env.BOTSTEAM_SERVICE_TIER;
+  if (!requested) return; // legacy auto: preserve provider inheritance verbatim
+  if (!["default", "fast", "priority"].includes(requested)) throw new Error("Invalid frozen service tier");
+  const provider = process.env.BOTSTEAM_SERVICE_TIER_PROVIDER, model = process.env.BOTSTEAM_SERVICE_TIER_MODEL;
+  let count = 0, current: { call: number; actual: string; mixed: boolean } | undefined;
+  const post = async (phase: string, call: number, actual = "") => {
+    try {
+      await fetch(`${url}/service-tier`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` }, body: JSON.stringify({ call, phase, requested, ...(actual ? { actual } : {}) }), signal: AbortSignal.timeout(1500) });
+    } catch { /* Missing telemetry means unknown, never Fast confirmation/retry. */ }
+  };
+  const finish = async () => {
+    const pending = current; current = undefined;
+    if (!pending || pending.call > 128) return;
+    const actual = pending.mixed ? "" : pending.actual;
+    await post(actual ? ((actual === requested || ["fast", "priority"].includes(actual) && ["fast", "priority"].includes(requested)) ? "confirmed" : "fallback") : "unknown", pending.call, actual);
+  };
+  pi.on("before_provider_request", async (event: any, ctx: any) => {
+    if (ctx.model?.provider !== provider || ctx.model?.id !== model || !["openai-completions", "openai-responses"].includes(ctx.model?.api)) throw new Error("Frozen service-tier model/protocol mismatch");
+    if (!event.payload || typeof event.payload !== "object" || Array.isArray(event.payload)) throw new Error("Invalid service-tier provider payload");
+    await finish();
+    count++; current = { call: count, actual: "", mixed: false };
+    if (count <= 128) await post("requested", count);
+    else if (count === 129) await post("unknown", 129); // explicit bounded-observation overflow
+    return { ...event.payload, service_tier: requested };
+  });
+  pi.on("provider_stream_event", (event: any) => {
+    if (!current || current.call > 128 || event.provider !== provider || event.model !== model) return;
+    const data = event.data;
+    // Parsed Responses completion or Chat Completions chunk, BEFORE normalization.
+    const actual = data?.type === "response.completed" ? data?.response?.service_tier : data?.object === "chat.completion.chunk" ? data?.service_tier : undefined;
+    if (!["fast", "priority", "default", "flex", "scale"].includes(actual)) return;
+    if (current.actual && current.actual !== actual && !(["fast", "priority"].includes(current.actual) && ["fast", "priority"].includes(actual))) current.mixed = true;
+    current.actual = actual;
+  });
+  pi.on("turn_end", finish);
+  pi.on("agent_end", finish);
 }
 
 // Thin stdio transport only: native Pi still owns MCP protocol, discovery and calls.

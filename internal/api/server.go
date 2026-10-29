@@ -50,6 +50,7 @@ func NewServer(s *store.Store, eng *engine.Engine, webFS fs.FS, workspaceRoot ..
 	srv.services.Browser = browserhost.NewFromEnv()
 	srv.routes()
 	srv.extraRoutes()
+	srv.remoteRoutes()
 	srv.workbenchRoutes()
 	srv.browserRoutes()
 	return srv
@@ -83,6 +84,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/employees/{id}", s.handleUpdateEmployee)
 	s.mux.HandleFunc("DELETE /api/employees/{id}", s.handleDeleteEmployee)
 	s.mux.HandleFunc("GET /api/models", s.handleGetModels)
+	s.mux.HandleFunc("GET /api/models/service-tier", s.handleServiceTierCapability)
 	// Provider and Model Management (like PI-Desktop)
 	s.mux.HandleFunc("GET /api/providers", s.handleListProviders)
 	s.mux.HandleFunc("POST /api/providers", s.handleSaveProvider)
@@ -171,6 +173,12 @@ func (s *Server) handleUpdateEmployee(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
+	if rawTier, present := fields["service_tier"]; present {
+		if err := serviceTierField(rawTier); err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+	}
 	if err := core.ValidateToolCapabilities(req.ToolCapabilities); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -202,6 +210,9 @@ func (s *Server) handleUpdateEmployee(w http.ResponseWriter, r *http.Request) {
 		if req.ThinkingLevel != "" {
 			existing.ThinkingLevel = req.ThinkingLevel
 		}
+		if _, present := fields["service_tier"]; present {
+			existing.ServiceTier = req.ServiceTier
+		}
 		if _, present := fields["instructions"]; present {
 			existing.Instructions = req.Instructions
 		}
@@ -213,6 +224,11 @@ func (s *Server) handleUpdateEmployee(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.CompactThreshold > 0 {
 			existing.CompactThreshold = req.CompactThreshold
+		}
+		_, tierPresent := fields["service_tier"]
+		if err := s.validateEmployeeServiceTierUpdate(r.Context(), existing, tierPresent || req.ProviderID != "" || req.ModelID != ""); err != nil {
+			writeError(w, 400, err.Error())
+			return
 		}
 		if err := s.store.UpsertEmployee(r.Context(), existing); err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
@@ -227,6 +243,10 @@ func (s *Server) handleUpdateEmployee(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.CompactThreshold <= 0 {
 		req.CompactThreshold = 75
+	}
+	if err := s.validateEmployeeServiceTier(r.Context(), &req); err != nil {
+		writeError(w, 400, err.Error())
+		return
 	}
 	if err := s.store.UpsertEmployee(r.Context(), &req); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -249,9 +269,18 @@ func (s *Server) handleDeleteEmployee(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleCreateEmployee(w http.ResponseWriter, r *http.Request) {
 	var emp core.Employee
-	if err := json.NewDecoder(r.Body).Decode(&emp); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request body")
+	var raw json.RawMessage
+	var fields map[string]json.RawMessage
+	if json.NewDecoder(r.Body).Decode(&raw) != nil || json.Unmarshal(raw, &emp) != nil || json.Unmarshal(raw, &fields) != nil || fields == nil {
+		writeError(w, 400, "invalid request body")
 		return
+	}
+	// Creation has no previous value to keep, so an empty string means auto.
+	if rawTier, present := fields["service_tier"]; present && string(rawTier) != `""` {
+		if err := serviceTierField(rawTier); err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
 	}
 	if err := core.ValidateToolCapabilities(emp.ToolCapabilities); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -259,6 +288,16 @@ func (s *Server) handleCreateEmployee(w http.ResponseWriter, r *http.Request) {
 	}
 	if emp.ID == "" {
 		emp.ID = core.NewID("bot")
+	}
+	if _, present := fields["service_tier"]; !present {
+		previous, err := s.store.GetEmployee(r.Context(), emp.ID)
+		if err != nil {
+			writeError(w, 500, "could not load Bot preference")
+			return
+		}
+		if previous != nil {
+			emp.ServiceTier = previous.ServiceTier
+		}
 	}
 	if emp.Avatar == "" {
 		emp.Avatar = "🤖"
@@ -271,6 +310,10 @@ func (s *Server) handleCreateEmployee(w http.ResponseWriter, r *http.Request) {
 	}
 	if emp.CompactThreshold <= 0 {
 		emp.CompactThreshold = 75
+	}
+	if err := s.validateEmployeeServiceTier(r.Context(), &emp); err != nil {
+		writeError(w, 400, err.Error())
+		return
 	}
 	if err := s.store.UpsertEmployee(r.Context(), &emp); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())

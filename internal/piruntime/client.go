@@ -1,6 +1,7 @@
 package piruntime
 
 import (
+	"botsteam/internal/process"
 	"bufio"
 	"bytes"
 	"context"
@@ -14,14 +15,12 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 )
 
 const (
 	defaultTimeout = 30 * time.Second
 	maxRecordBytes = 8 * 1024 * 1024
-	stopGrace      = 150 * time.Millisecond
 )
 
 // safeBuffer acknowledges the complete write while retaining at most max bytes.
@@ -53,27 +52,29 @@ func (b *safeBuffer) String() string {
 
 // Client owns one process group and one RPC stream. It cannot be restarted.
 type Client struct {
-	cfg      Config
-	cmd      *exec.Cmd
-	stdin    io.WriteCloser
-	stdout   io.ReadCloser
-	stderr   *safeBuffer
-	pgid     int // saved at Start; never rediscovered from a possibly reused PID
-	tempDir  string
-	seq      uint64
-	mu       sync.Mutex
-	started  bool
-	pending  map[string]chan *EventRecord
-	runErr   error
-	closed   atomic.Bool
-	stopOnce sync.Once
-	stopCh   chan struct{}
-	doneCh   chan struct{}
-	readDone chan struct{}
-	writeSem chan struct{}
-	uiSem    chan struct{}
-	runCtx   context.Context
-	cancel   context.CancelFunc
+	cfg        Config
+	cmd        *exec.Cmd
+	stdin      io.WriteCloser
+	stdout     io.ReadCloser
+	stderr     *safeBuffer
+	supervisor *process.Supervisor
+	transport  ProcessTransport
+	cleanupErr error
+	tempDir    string
+	seq        uint64
+	mu         sync.Mutex
+	started    bool
+	pending    map[string]chan *EventRecord
+	runErr     error
+	closed     atomic.Bool
+	stopOnce   sync.Once
+	stopCh     chan struct{}
+	doneCh     chan struct{}
+	readDone   chan struct{}
+	writeSem   chan struct{}
+	uiSem      chan struct{}
+	runCtx     context.Context
+	cancel     context.CancelFunc
 
 	subMu       sync.RWMutex
 	subscribers map[chan EventRecord]bool // true: reliable (never dropped)
@@ -114,7 +115,7 @@ func ResolvePiPath() string {
 }
 
 func NewClient(cfg Config) (*Client, error) {
-	if cfg.PiPath == "" {
+	if cfg.TransportFactory == nil && cfg.PiPath == "" {
 		cfg.PiPath = ResolvePiPath()
 	}
 	if cfg.WorkDir == "" {
@@ -126,12 +127,16 @@ func NewClient(cfg Config) (*Client, error) {
 	if cfg.ApprovalTimeout <= 0 {
 		cfg.ApprovalTimeout = defaultTimeout
 	}
-	tempDir, err := snapshotAgentConfig(cfg.AgentDir)
-	if err != nil {
-		return nil, err
+	var tempDir string
+	if cfg.TransportFactory == nil {
+		var err error
+		tempDir, err = snapshotAgentConfig(cfg.AgentDir)
+		if err != nil {
+			return nil, err
+		}
+		cfg.AgentDir = tempDir
 	}
-	cfg.AgentDir = tempDir
-	if cfg.AutoCompaction != nil {
+	if cfg.TransportFactory == nil && cfg.AutoCompaction != nil {
 		enabled := *cfg.AutoCompaction
 		cfg.AutoCompaction = &enabled
 		if err := snapshotCompaction(tempDir, enabled); err != nil {
@@ -143,7 +148,7 @@ func NewClient(cfg Config) (*Client, error) {
 		cfg.SystemPrompt = defaultSystemPrompt
 	}
 	// Freeze the sole explicitly selected extension too; no live source reload.
-	if cfg.ExtensionPath != "" {
+	if cfg.TransportFactory == nil && cfg.ExtensionPath != "" {
 		path, snapshotErr := snapshotExtension(cfg.ExtensionPath, tempDir)
 		if snapshotErr != nil {
 			_ = os.RemoveAll(tempDir)
@@ -151,7 +156,7 @@ func NewClient(cfg Config) (*Client, error) {
 		}
 		cfg.ExtensionPath = path
 	}
-	if len(cfg.MCPSnapshot) > 0 {
+	if cfg.TransportFactory == nil && len(cfg.MCPSnapshot) > 0 {
 		if len(cfg.MCPSnapshot) > 128*1024 || !json.Valid(cfg.MCPSnapshot) || cfg.ExtensionPath == "" {
 			_ = os.RemoveAll(tempDir)
 			return nil, errors.New("invalid explicit MCP snapshot")
@@ -195,6 +200,19 @@ func (c *Client) Start(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if c.cfg.TransportFactory != nil {
+		transport, err := c.cfg.TransportFactory(ctx, c.cfg, c.stderr)
+		if err != nil {
+			return err
+		}
+		c.transport = transport
+		c.stdin, c.stdout = transport.Stdin(), transport.Stdout()
+		c.started = true
+		c.runCtx, c.cancel = context.WithCancel(ctx)
+		go c.readLoop()
+		go c.supervise()
+		return nil
+	}
 	if err := checkProjectMigration(c.cfg.WorkDir); err != nil {
 		return err
 	}
@@ -232,7 +250,6 @@ func (c *Client) Start(ctx context.Context) error {
 	// Do not use CommandContext: only the supervisor may kill/reap the leader.
 	cmd := exec.Command(c.cfg.PiPath, args...)
 	cmd.Dir = c.cfg.WorkDir
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.WaitDelay = time.Second
 	env := make(map[string]string)
 	for _, e := range os.Environ() {
@@ -276,13 +293,14 @@ func (c *Client) Start(ctx context.Context) error {
 		return errors.New("open Pi stdout failed")
 	}
 	cmd.Stderr = c.stderr
-	if err := cmd.Start(); err != nil {
+	supervisor, err := process.Start(cmd)
+	if err != nil {
 		_ = stdin.Close()
 		_ = stdout.Close()
 		return errors.New("start Pi subprocess failed (check executable and workspace)")
 	}
 	c.cmd, c.stdin, c.stdout = cmd, stdin, stdout
-	c.pgid = cmd.Process.Pid // Setpgid guarantees group ID == child PID.
+	c.supervisor = supervisor
 	c.started = true
 	c.runCtx, c.cancel = context.WithCancel(ctx)
 	go c.readLoop()
@@ -301,20 +319,33 @@ func (c *Client) supervise() {
 	}
 	c.cancel()
 	_ = c.stdin.Close() // also interrupts a blocked command write
-	// The group leader is deliberately NOT reaped until after the final signal.
-	// Its live/zombie PID pins the PGID, so a reused, unrelated group cannot be
-	// signalled, even when the parent exited before its descendants.
-	_ = syscall.Kill(-c.pgid, syscall.SIGTERM)
-	time.Sleep(stopGrace)
-	_ = syscall.Kill(-c.pgid, syscall.SIGKILL)
-	_ = c.stdout.Close()
-	if err := c.cmd.Wait(); err != nil {
-		msg := strings.TrimSpace(c.stderr.String())
-		if msg != "" {
-			c.setRunError(fmt.Errorf("Pi subprocess terminated unsuccessfully: %s (%w)", msg, err))
-		} else {
-			c.setRunError(fmt.Errorf("Pi subprocess terminated unsuccessfully: %w", err))
+	stopTimeout := 2500 * time.Millisecond
+	if c.transport != nil {
+		stopTimeout = 10 * time.Second // network round trip + remote group stop + fenced receipt
+	}
+	stopCtx, stopCancel := context.WithTimeout(context.Background(), stopTimeout)
+	var cleanupErr, waitErr error
+	if c.transport != nil {
+		cleanupErr = c.transport.Stop(stopCtx)
+		// A failed Stop is not followed by an unbounded Wait on a lost channel.
+		if cleanupErr == nil {
+			waitErr = c.transport.Wait()
 		}
+	} else {
+		cleanupErr = c.supervisor.Stop(stopCtx)
+		if cleanupErr == nil {
+			waitErr = c.supervisor.Wait()
+		}
+	}
+	stopCancel()
+	_ = c.stdout.Close()
+	if cleanupErr != nil {
+		c.mu.Lock()
+		c.cleanupErr = errors.Join(ErrCleanupUnknown, cleanupErr)
+		c.mu.Unlock()
+	}
+	if waitErr != nil {
+		c.setRunError(fmt.Errorf("Pi subprocess terminated unsuccessfully: %w", waitErr))
 	}
 	<-c.readDone
 	c.setRunError(errors.New("Pi subprocess exited"))
@@ -882,12 +913,23 @@ func (c *Client) Close() error {
 	c.mu.Unlock()
 	if started {
 		c.requestStop()
+		wait := 3 * time.Second
+		if c.cfg.TransportFactory != nil {
+			wait = 12 * time.Second
+		}
 		select {
 		case <-c.doneCh:
-		case <-time.After(3 * time.Second):
-			return errors.New("timed out reaping Pi process group")
+		case <-time.After(wait):
+			return ErrCleanupUnknown
 		}
 	}
+	c.mu.Lock()
+	cleanupErr := c.cleanupErr
+	c.mu.Unlock()
+	if cleanupErr != nil {
+		return cleanupErr
+	}
+
 	if c.tempDir != "" {
 		return os.RemoveAll(c.tempDir)
 	}

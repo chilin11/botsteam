@@ -27,7 +27,7 @@
     }
     render(){
       this.root.replaceChildren();
-      const bar=node("div","mcp-toolbar"),heading=node("p","permission-project-root",this.options.project()?.root_path||this.text("先选择项目","Select a project first"));
+      const bar=node("div","mcp-toolbar"),heading=node("p","permission-project-root",window.BotsTeamWorkspace.root(this.options.project())||this.text("先选择项目","Select a project first"));
       bar.append(this.button(this.text("添加服务","Add server"),()=>{if(!this.canLeave())return;this.selected="";this.edit({id:"",type:"stdio",enabled:false});}),this.button(this.text("重新加载","Reload"),()=>{if(!this.canLeave())return;this.loaded=false;this.load();}));
       this.list=node("div","mcp-server-list");this.form=node("div","mcp-detail");this.message=node("p","settings-feedback");this.message.setAttribute("role","status");this.root.append(heading,bar,this.list,this.form,this.message);this.renderList();
       const selected=this.config.servers.find(server=>server.id===this.selected);if(selected)this.edit(copy(selected));

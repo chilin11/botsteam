@@ -198,7 +198,7 @@
       if (typeof rawPath === "string" && isWebUrl(rawPath)) {
         return this.navigate(rawPath);
       }
-      const path = localPath(rawPath, this.options.project()?.root_path);
+      const path = localPath(rawPath, window.BotsTeamWorkspace.root(this.options.project()));
       if (!path) return;
       if (this.filesLoaded && !this.files.has(path)) { this.options.notice(this.text(`项目中找不到文件：${path}`, `File not found in this project: ${path}`), true); return; }
       this.open();
@@ -247,7 +247,7 @@
       if (!rawUrl || typeof rawUrl !== "string") return;
       const val = rawUrl.trim();
       if (!val) return;
-      if (this.nativeBrowser && !this.options.project()?.root_path) { if (reveal) this.options.notice(this.text("请先添加工作目录，再使用浏览器。", "Add a workspace directory before using Browser."), true); return; }
+      if (this.nativeBrowser && !window.BotsTeamWorkspace.root(this.options.project())) { if (reveal) this.options.notice(this.text("请先添加工作目录，再使用浏览器。", "Add a workspace directory before using Browser."), true); return; }
       if (reveal) { this.open(); this.select("preview"); }
       if (/^(https?:\/\/)/i.test(val) || val === "about:blank" || /^localhost(:\d+)?(\/.*)?$/i.test(val) || /^127\.0\.0\.1(:\d+)?(\/.*)?$/i.test(val)) {
         let target = val;
@@ -273,7 +273,7 @@
         if (this.el("preview-empty")) this.el("preview-empty").hidden = true;
         return;
       }
-      const path = localPath(val, this.options.project()?.root_path);
+      const path = localPath(val, window.BotsTeamWorkspace.root(this.options.project()));
       if (path) {
         await this.previewFile(path);
       } else {
@@ -298,7 +298,7 @@
       const view=this.memberView;if(!view||view.taskID!==task.id)return;
       const scroller=this.el("workbench-member-container")?.parentElement,top=scroller?.scrollTop||0;
       const follow=!view.fresh && !!scroller && scroller.scrollHeight-top-scroller.clientHeight<60;
-      (this.options.activity?.() || this.activity)?.renderTask(view.trace,task.id,{english:this.options.language()==="en",status:task.status,root:this.options.project()?.root_path,open:p=>this.openArtifact(p)});
+      (this.options.activity?.() || this.activity)?.renderTask(view.trace,task.id,{english:this.options.language()==="en",status:task.status,root:window.BotsTeamWorkspace.root(this.options.project()),open:p=>this.openArtifact(p)});
       if(scroller)scroller.scrollTop=view.fresh?0:follow?scroller.scrollHeight:top;
       view.fresh=false;
     }
@@ -351,7 +351,7 @@
       const suffix=acceptance?`\n\nAcceptance criteria:\n${acceptance}`:"";
       const brief=suffix&&task.description?.endsWith(suffix)?task.description.slice(0,-suffix.length):task.description;
       if (brief) {
-        renderMessage(briefBody, brief, { root: this.options.project()?.root_path, files: this.files, english, open: p => this.openArtifact(p) });
+        renderMessage(briefBody, brief, { root: window.BotsTeamWorkspace.root(this.options.project()), files: this.files, english, open: p => this.openArtifact(p) });
       } else {
         briefBody.textContent = this.text("暂无任务描述", "No brief provided");
       }
@@ -388,7 +388,7 @@
         const outputBox = node("div", "member-inspector-output");
         outputBox.appendChild(node("h5", "member-inspector-subheading", this.text("执行总结 / 成果汇报", "Summary & Report")));
         const outputBody = node("div", "member-inspector-body message-markdown");
-        renderMessage(outputBody, task.result_summary, { root: this.options.project()?.root_path, files: this.files, english, open: p => this.openArtifact(p) });
+        renderMessage(outputBody, task.result_summary, { root: window.BotsTeamWorkspace.root(this.options.project()), files: this.files, english, open: p => this.openArtifact(p) });
         outputBox.appendChild(outputBody);
         deliveryCard.appendChild(outputBox);
       }

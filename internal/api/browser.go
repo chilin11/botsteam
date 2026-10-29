@@ -158,7 +158,7 @@ func (s *Server) handleBrowserContext(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, err.Error())
 		return
 	}
-	out := map[string]any{"available": !core.IsDirectorylessProject(p) && strings.TrimSpace(p.RootPath) != "" && s.services.Browser.Available(), "scope": scope}
+	out := map[string]any{"available": !core.IsDirectorylessProject(p) && (strings.TrimSpace(p.RootPath) != "" || remoteProject(p)) && s.services.Browser.Available(), "scope": scope}
 	if state := s.services.Browser.State(scope); state != nil {
 		out["state"] = state
 	}
@@ -207,7 +207,7 @@ func (s *Server) serveBrowser(ctx context.Context, w http.ResponseWriter, r *htt
 		writeError(w, 403, "run project is unavailable")
 		return
 	}
-	if core.IsDirectorylessProject(p) || strings.TrimSpace(p.RootPath) == "" || strings.TrimSpace(run.Root) == "" {
+	if core.IsDirectorylessProject(p) || (strings.TrimSpace(p.RootPath) == "" && !remoteProject(p)) || strings.TrimSpace(run.Root) == "" {
 		writeError(w, 400, store.ErrDirectoryRequired.Error()+" before using Browser")
 		return
 	}

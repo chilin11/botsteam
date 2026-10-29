@@ -247,11 +247,14 @@ func (s *Store) RecoverInterruptedRuns(ctx context.Context) error {
 		return err
 	}
 	defer tx.Rollback()
-	now := time.Now().UTC()
-	if _, err = tx.ExecContext(ctx, `UPDATE runs SET status='aborted',exit_code=130,error_message='engine restarted; run interrupted',finished_at=? WHERE finished_at IS NULL`, now); err != nil {
+	if err = s.recoverRemoteExecutions(ctx, tx); err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE tasks SET status='interrupted',result_summary=CASE WHEN result_summary='' THEN 'Engine restarted before task finished; inspect workspace before retry.' ELSE result_summary END,updated_at=? WHERE status IN ('pending','running')`, now); err != nil {
+	now := time.Now().UTC()
+	if _, err = tx.ExecContext(ctx, `UPDATE runs SET status='aborted',exit_code=130,error_message='engine restarted; run interrupted',finished_at=? WHERE finished_at IS NULL AND id NOT IN (SELECT run_id FROM remote_executions WHERE state='unknown')`, now); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE tasks SET status='interrupted',result_summary=CASE WHEN result_summary='' THEN 'Engine restarted before task finished; inspect workspace before retry.' ELSE result_summary END,updated_at=? WHERE status IN ('pending','running') AND id NOT IN (SELECT task_id FROM remote_executions WHERE state='unknown')`, now); err != nil {
 		return err
 	}
 	return tx.Commit()

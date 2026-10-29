@@ -9,6 +9,11 @@ echo "=== 1. Compile the existing Go backend ==="
 mkdir -p build
 GO_BIN="${GO:-$(command -v go 2>/dev/null || echo /opt/homebrew/bin/go)}"
 "$GO_BIN" build -ldflags="-s -w" -o build/BotsTeam-backend .
+# Remote SSH helper assets from the same source tree (manifest SHA-pinned; uploaded
+# only after explicit per-host approval). Packaged as Contents/Resources/remote.
+rm -rf build/remote
+GO="$GO_BIN" ./scripts/build-remote.sh build/remote
+test -f build/remote/manifest.json
 
 PI_SOURCE="resources/pi-engine/pi"
 if [ ! -f "$PI_SOURCE" ] || ! file "$PI_SOURCE" | grep -q 'Mach-O'; then
@@ -39,6 +44,7 @@ codesign --verify --strict "$PI_BUNDLED"
 "$PI_BUNDLED" --version
 codesign --force --sign - --identifier com.chi.botsteam.backend "$APP_NAME/Contents/Resources/BotsTeam-backend"
 codesign --verify --strict "$APP_NAME/Contents/Resources/BotsTeam-backend"
+test -f "$APP_NAME/Contents/Resources/remote/manifest.json"
 
 echo "=== 5. Local ad-hoc outer signature (not notarization or TCC authorization) ==="
 codesign --force --deep --sign - --identifier com.chi.botsteam "$APP_NAME"

@@ -153,6 +153,11 @@ func computeFileDiff(ctx context.Context, rootPath, name string) (*fileDiff, err
 	if baseErr != nil && !errors.Is(baseErr, errTooLarge) {
 		return nil, baseErr
 	}
+	return buildFileDiff(name, current, exists, errors.Is(curErr, errTooLarge), base, tracked, errors.Is(baseErr, errTooLarge))
+}
+
+// buildFileDiff is shared by local and remote targets; inputs are already read.
+func buildFileDiff(name string, current []byte, exists, currentTooLarge bool, base []byte, tracked, baseTooLarge bool) (*fileDiff, error) {
 	if !exists && !tracked {
 		return nil, errNoSuchFile
 	}
@@ -168,7 +173,7 @@ func computeFileDiff(ctx context.Context, rootPath, name string) (*fileDiff, err
 	default:
 		out.Status = "modified"
 	}
-	if errors.Is(curErr, errTooLarge) || errors.Is(baseErr, errTooLarge) {
+	if currentTooLarge || baseTooLarge {
 		out.Truncated = true
 		return out, nil
 	}

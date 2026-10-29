@@ -1063,7 +1063,10 @@ input[type="range"] { width: 100%; margin: 8px 0; accent-color: var(--text-muted
 .role-nav-card { display: flex; align-items: center; gap: 8px; padding: 8px; min-width: 0; border-radius: var(--radius-sm); border: 1px solid var(--border-subtle); background: var(--bg-surface); cursor: pointer; text-align: left; }
 .role-nav-card:hover { background: var(--bg-hover); border-color: var(--border-medium); }
 .role-nav-card.active { background: var(--bg-active); border-color: var(--border-focus); }
-.role-nav-card-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.role-nav-card { flex-wrap: wrap; }
+/* Narrow settings columns: info drops below the avatar instead of one character per line. */
+.role-nav-card-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 72px; }
+.role-nav-card-tags > * { white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .role-nav-card-name { font-size: 13px; font-weight: 600; color: var(--text-main); overflow-wrap: anywhere; }
 .role-nav-card-tags { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; margin-top: 2px; }
 .role-badge-tag { font-size: 10.5px; padding: 1px 6px; border-radius: 4px; background: var(--bg-card); color: var(--text-muted); border: 1px solid var(--border-subtle); line-height: 1.4; }
@@ -1484,3 +1487,12 @@ button { transition: background-color var(--duration-fast) ease-out, border-colo
   .pipeline-stage:only-child .pipeline-node-name { white-space: normal; font-size: 11px; line-height: 1.4; }
   .pipeline-stage:only-child .pipeline-node-title { white-space: normal; font-size: 11px; }
 }
+
+/* GPT service-tier controls: no layout replacement or prompt/tool UI changes. */
+.service-tier-settings { grid-column: 1 / -1; min-width: 0; }
+.service-tier-settings label { display: block; font-size: 12px; }
+.service-tier-settings select { display: block; width: 100%; margin-top: 6px; }
+.service-tier-settings .field-hint { line-height: 1.6; }
+.composer-fast-chip { max-width: 180px; }
+.composer-fast-chip:disabled { cursor: not-allowed; opacity: .55; }
+.service-tier-run-status { color: var(--text-muted); font-size: 10px; line-height: 1.6; margin: 8px 0 0; overflow-wrap: anywhere; }

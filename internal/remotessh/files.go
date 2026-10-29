@@ -1,0 +1,205 @@
+package remotessh
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
+	"sync"
+	"unicode/utf8"
+)
+
+const MaxTextBytes = 512 * 1024
+
+var ruleNames = []string{"AGENTS.md", "AGENTS.override.md", "SYSTEM.md", "APPEND_SYSTEM.md"}
+
+func digest(b []byte) string { sum := sha256.Sum256(b); return hex.EncodeToString(sum[:]) }
+func relative(p string, allowRoot bool) error {
+	if allowRoot && (p == "" || p == ".") {
+		return nil
+	}
+	if p == "" || len(p) > 4096 || strings.ContainsAny(p, "\\\x00\r\n:") || strings.HasPrefix(p, "/") {
+		return ErrEscape
+	}
+	for _, part := range strings.Split(p, "/") {
+		if part == "" || part == "." || part == ".." || strings.HasSuffix(part, ".") || strings.HasSuffix(part, " ") {
+			return ErrEscape
+		}
+	}
+	return nil
+}
+
+type FileWorkspace struct {
+	mu     sync.Mutex
+	native nativeRoot
+	ref    WorkspaceRef
+}
+
+// OpenFileWorkspace is the helper-side executor. All access uses pinned,
+// no-follow directory handles, not RealPath+prefix checks. Private helper
+// storage and its parents/children cannot be opened as project workspaces.
+func OpenFileWorkspace(absolute, private string) (*FileWorkspace, error) {
+	if !filepath.IsAbs(absolute) || strings.HasPrefix(absolute, `\\`) || strings.HasPrefix(absolute, "//") {
+		return nil, ErrEscape
+	}
+	canonical, e := filepath.EvalSymlinks(absolute)
+	if e != nil {
+		return nil, e
+	}
+	if private != "" {
+		p, e := filepath.EvalSymlinks(private)
+		if e != nil {
+			return nil, e
+		}
+		if overlaps(canonical, p) {
+			return nil, errors.New("helper private storage cannot overlap workspace")
+		}
+	}
+	native, id, e := openNativeRoot(canonical)
+	if e != nil {
+		return nil, e
+	}
+	flavor := "posix"
+	if runtime.GOOS == "windows" {
+		flavor = "windows"
+	}
+	return &FileWorkspace{native: native, ref: WorkspaceRef{Kind: "ssh", RemoteOS: runtime.GOOS, PathFlavor: flavor, CanonicalRoot: canonical, RootIdentity: id}}, nil
+}
+func overlaps(a, b string) bool {
+	r, e := filepath.Rel(a, b)
+	if e == nil && (r == "." || r != ".." && !strings.HasPrefix(r, ".."+string(filepath.Separator))) {
+		return true
+	}
+	r, e = filepath.Rel(b, a)
+	return e == nil && (r == "." || r != ".." && !strings.HasPrefix(r, ".."+string(filepath.Separator)))
+}
+func (w *FileWorkspace) Ref() WorkspaceRef { return w.ref }
+func (w *FileWorkspace) Close() error      { w.mu.Lock(); defer w.mu.Unlock(); return w.native.close() }
+func (w *FileWorkspace) List(ctx context.Context, p string) ([]FileEntry, error) {
+	if e := ctx.Err(); e != nil {
+		return nil, e
+	}
+	if e := relative(p, true); e != nil {
+		return nil, e
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	entries, e := w.native.list(p)
+	if e != nil {
+		return nil, e
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Name < entries[j].Name })
+	return entries, nil
+}
+func (w *FileWorkspace) read(p string) (FileSnapshot, error) {
+	f, e := w.native.read(p)
+	if e != nil {
+		return FileSnapshot{}, e
+	}
+	defer f.Close()
+	st, e := f.Stat()
+	if e != nil {
+		return FileSnapshot{}, e
+	}
+	if !st.Mode().IsRegular() {
+		return FileSnapshot{}, ErrEscape
+	}
+	if st.Size() > MaxTextBytes {
+		return FileSnapshot{}, errors.New("text exceeds 512 KiB")
+	}
+	b, e := io.ReadAll(io.LimitReader(f, MaxTextBytes+1))
+	if e != nil {
+		return FileSnapshot{}, e
+	}
+	if len(b) > MaxTextBytes || !utf8.Valid(b) || strings.IndexByte(string(b), 0) >= 0 {
+		return FileSnapshot{}, errors.New("file is oversized or not UTF-8 text")
+	}
+	return FileSnapshot{Path: p, Content: string(b), Version: digest(b)}, nil
+}
+func (w *FileWorkspace) Read(ctx context.Context, p string) (FileSnapshot, error) {
+	if e := ctx.Err(); e != nil {
+		return FileSnapshot{}, e
+	}
+	if e := relative(p, false); e != nil {
+		return FileSnapshot{}, e
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.read(p)
+}
+
+// Apply serializes helper CAS and atomically publishes in the pinned parent
+// directory. External non-cooperating shell edits are not a filesystem transaction.
+func (w *FileWorkspace) Apply(ctx context.Context, p, expected, content string) (FileSnapshot, error) {
+	if e := ctx.Err(); e != nil {
+		return FileSnapshot{}, e
+	}
+	if e := relative(p, false); e != nil {
+		return FileSnapshot{}, e
+	}
+	if expected == "" {
+		return FileSnapshot{}, ErrVersionRequired
+	}
+	if len(content) > MaxTextBytes || !utf8.ValidString(content) || strings.ContainsRune(content, 0) {
+		return FileSnapshot{}, errors.New("invalid or oversized UTF-8 text")
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	before, e := w.read(p)
+	if e != nil && !os.IsNotExist(e) {
+		return FileSnapshot{}, e
+	}
+	version := before.Version
+	if os.IsNotExist(e) {
+		version = "missing"
+	}
+	if version != expected {
+		return FileSnapshot{}, ErrConflict
+	}
+	if e = w.native.replace(p, []byte(content), expected); e != nil {
+		return FileSnapshot{}, e
+	}
+	return FileSnapshot{Path: p, Content: content, Version: digest([]byte(content))}, nil
+}
+func (w *FileWorkspace) Diff(ctx context.Context, p, proposed string) (FileDiff, error) {
+	if len(proposed) > MaxTextBytes {
+		return FileDiff{}, fmt.Errorf("diff exceeds text limit")
+	}
+	s, e := w.Read(ctx, p)
+	if e != nil {
+		return FileDiff{}, e
+	}
+	return FileDiff{Before: s.Content, After: proposed, Version: s.Version}, nil
+}
+func (w *FileWorkspace) Rules(ctx context.Context) ([]RuleSnapshot, error) {
+	out := []RuleSnapshot{}
+	for _, p := range ruleNames {
+		s, e := w.Read(ctx, p)
+		if os.IsNotExist(e) {
+			continue
+		}
+		if e != nil {
+			return nil, e
+		}
+		if len(s.Content) > 64*1024 {
+			return nil, errors.New("rule exceeds 64 KiB")
+		}
+		out = append(out, RuleSnapshot{Path: p, Content: s.Content, SHA256: s.Version})
+	}
+	return out, nil
+}
+func protectedRule(p string) bool {
+	for _, rule := range ruleNames {
+		if p == rule {
+			return true
+		}
+	}
+	return false
+}

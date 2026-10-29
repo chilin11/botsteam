@@ -29,6 +29,7 @@ type Services struct {
 	ExtensionPath string
 	Computer      *computeruse.Service
 	Browser       *browserhost.Host
+	Remote        *RemoteService
 }
 
 func (s *Server) ConfigureServices(services Services) {

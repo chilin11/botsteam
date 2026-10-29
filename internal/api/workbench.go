@@ -35,18 +35,13 @@ func (s *Server) handlePermissionPolicy(w http.ResponseWriter, r *http.Request) 
 		}
 		projectID = req.ProjectID
 	}
-	root, err := s.projectRoot(r, projectID)
+	root, err := s.projectPermissionRoot(r, projectID)
 	if err != nil {
 		writeError(w, 400, err.Error())
 		return
 	}
 	if s.services.Permissions == nil {
 		writeError(w, 503, "permission service unavailable")
-		return
-	}
-	root, err = filepath.EvalSymlinks(root)
-	if err != nil {
-		writeError(w, 400, "project root unavailable")
 		return
 	}
 	if r.Method == http.MethodPost {
@@ -73,6 +68,9 @@ func (s *Server) previewURL(projectID, name string) string {
 	return "/preview/" + url.PathEscape(projectID) + "/" + s.previewToken(projectID) + "/" + strings.Join(parts, "/")
 }
 func (s *Server) handlePreviewURL(w http.ResponseWriter, r *http.Request) {
+	if s.serveRemotePreviewURL(w, r) {
+		return
+	}
 	projectID, name := r.URL.Query().Get("project_id"), r.URL.Query().Get("path")
 	root, err := s.projectRoot(r, projectID)
 	if err != nil {
@@ -116,6 +114,9 @@ func (s *Server) handlePreviewAsset(w http.ResponseWriter, r *http.Request) {
 	name := parts[2]
 	if strings.HasSuffix(name, "/") {
 		name += "index.html"
+	}
+	if s.serveRemotePreviewAsset(w, r, parts[0], name) {
+		return
 	}
 	if err != nil {
 		http.Error(w, err.Error(), 403)

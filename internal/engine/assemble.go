@@ -78,6 +78,10 @@ func (e *Engine) assemble(ctx context.Context, task *core.Task, project *core.Pr
 	if core.IsDirectorylessProject(project) {
 		workspace = ""
 		workspaceNote = "No workspace directory is selected. This is a single-Bot chat, not project work. Execution uses a private empty temporary directory, removed after this run; files do not persist between turns. Select a directory before using workspace, file, shell, preview, permission or MCP operations."
+	} else if remoteProject(project) {
+		instructions, err = e.remoteInstructions(ctx, project)
+		workspace = project.Workspace.CanonicalRoot // native path on the remote host
+		workspaceNote = "Remote SSH workspace: files, Pi and native shell run on the verified remote host. Browser runs locally and its results are sent to the remote Pi. Local Computer Use, plugins and MCP are unavailable. SSH and project authorization are separate; this is not an OS sandbox."
 	} else {
 		instructions, err = snapshotProjectInstructions(root)
 	}

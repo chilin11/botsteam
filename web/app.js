@@ -297,7 +297,7 @@
   function projectDisplayName(project) {
     if (!project) return t("brandTag");
     if (project.id === "proj_botsteam" && project.name === "botsteam (当前工作区)") {
-      const folder = (project.root_path || "").split("/").filter(Boolean).at(-1);
+      const folder = (window.BotsTeamWorkspace.root(project) || "").split("/").filter(Boolean).at(-1);
       return folder && folder !== "Workspace" ? folder : t("brandTag");
     }
     return project.name || project.id;
@@ -346,7 +346,7 @@
     notice.setAttribute("role", error ? "alert" : "status");
   }
 
-  function isDirectoryless(project = currentProject) { return !!project?.id?.startsWith("direct_") && !project.root_path; }
+  function isDirectoryless(project = currentProject) { return !!project?.id?.startsWith("direct_") && !window.BotsTeamWorkspace.root(project); }
 
   function updateWorkspaceUI() {
     const hasProject = !!currentProject;
@@ -505,7 +505,7 @@
 
     const filtered = projects.filter(p => {
       if (!sidebarSearchQuery) return true;
-      return `${projectDisplayName(p)} ${p.root_path || ""}`.toLowerCase().includes(sidebarSearchQuery);
+      return `${projectDisplayName(p)} ${window.BotsTeamWorkspace.root(p) || ""}`.toLowerCase().includes(sidebarSearchQuery);
     });
     if (!filtered.length) {
       const empty = document.createElement("p");
@@ -520,12 +520,13 @@
       const isSelected = (currentView.type === "project" && currentProject?.id === p.id);
       item.className = "sidebar-item" + (isSelected ? " is-active" : "");
       item.dataset.projectId = p.id;
-      item.title = p.root_path || p.name || p.id;
+      const remoteProject = window.BotsTeamWorkspace.isRemote(p);
+      item.title = remoteProject ? `SSH · ${p.name || ""}\n${window.BotsTeamWorkspace.root(p)}` : (window.BotsTeamWorkspace.root(p) || p.name || p.id);
       if (isSelected) item.setAttribute("aria-current", "page");
 
       const avatar = document.createElement("span");
       avatar.className = "sidebar-item-avatar";
-      mountIcon(avatar, "folder", 18);
+      mountIcon(avatar, remoteProject ? "globe" : "folder", 18);
 
       const name = document.createElement("span");
       name.className = "sidebar-item-name";
@@ -535,10 +536,10 @@
       info.className = "project-item-info";
       info.appendChild(name);
       // Paths repeat the composer footer; show one only to tell same-named folders apart.
-      if (p.root_path && filtered.some(other => other !== p && projectDisplayName(other) === projectDisplayName(p))) {
+      if (window.BotsTeamWorkspace.root(p) && filtered.some(other => other !== p && projectDisplayName(other) === projectDisplayName(p))) {
         const path = document.createElement("span");
         path.className = "sidebar-project-path";
-        path.textContent = p.root_path;
+        path.textContent = window.BotsTeamWorkspace.root(p);
         info.appendChild(path);
       }
       item.appendChild(avatar);
@@ -712,8 +713,8 @@
     bar.hidden = false;
     select.replaceChildren();
     if (!projects.length || isDirectoryless()) { const option = document.createElement("option"); option.textContent = currentLang === "en" ? "No workspace" : "无工作目录"; option.value = ""; select.appendChild(option); }
-    for (const project of projects) { const option = document.createElement("option"); option.value = project.id; option.textContent = `${projectDisplayName(project)} · ${project.root_path || ""}`; select.appendChild(option); }
-    select.value = isDirectoryless() ? "" : currentProject?.id || ""; select.title = currentProject?.root_path || ""; select.disabled = !projects.length || workspaceAttachBusy;
+    for (const project of projects) { const option = document.createElement("option"); option.value = project.id; option.textContent = `${projectDisplayName(project)} · ${window.BotsTeamWorkspace.root(project) || ""}`; select.appendChild(option); }
+    select.value = isDirectoryless() ? "" : currentProject?.id || ""; select.title = window.BotsTeamWorkspace.root(currentProject) || ""; select.disabled = !projects.length || workspaceAttachBusy;
   }
 
   function canLeaveProject() {
@@ -904,6 +905,9 @@
     const pending=(Array.isArray(reqs)?reqs:[]).filter(req=>req.status==="pending" && req.project_id===currentProject?.id),keep=new Set(pending.map(req=>req.id));
     for(const [id,ref]of approvalCards)if(!keep.has(id)){ref.card.remove();approvalCards.delete(id);}
     banner.classList.toggle("active",pending.length>0);
+    // Remote projects execute as the SSH account on that host, not this Mac's account.
+    const tip=banner.querySelector(".approval-tip");
+    if(tip)tip.textContent=window.BotsTeamWorkspace?.isRemote(currentProject)?(currentLang==="en"?"Runs as your SSH account on the remote host, not inside a sandbox.":"操作以远端主机上的 SSH 账号执行，不在沙箱中。"):t("approvalTip");
     for(const req of pending){
       let ref=approvalCards.get(req.id);
       if(!ref){
@@ -919,7 +923,7 @@
       const employee=employees.find(member=>member.id===req.employee_id),task=lastLoadedTasks.find(item=>item.id===req.task_id);
       ref.title.textContent=capabilityLabel(req.capability);
       const safeResource=window.BotsTeamActivity?.redact(req.resource)||String(req.resource||"").slice(0,2000);
-      const root=(currentProject?.root_path||"").replace(/\/$/,"");
+      const root=(window.BotsTeamWorkspace.root(currentProject)||"").replace(/\/$/,"");
       ref.resource.textContent=["file_read","file_write"].includes(req.capability)&&root&&safeResource.startsWith(root+"/")?safeResource.slice(root.length+1):safeResource;
       ref.resource.title=safeResource;
       ref.attribution.textContent=[employee?employeeDisplayName(employee):req.employee_id,task?.title||""].filter(Boolean).join(" · ").slice(0,300);
@@ -1040,7 +1044,7 @@
     return Array.from(document.querySelectorAll("#role-capabilities-chips input:checked"), input => input.value);
   }
   function roleFormSnapshot() {
-    return JSON.stringify([...["cfg-name", "cfg-role", "cfg-level", "cfg-avatar-input", "cfg-provider", "cfg-model", "cfg-thinking", "cfg-instructions", "cfg-compact-threshold"].map(id => document.getElementById(id)?.value || ""), document.getElementById("cfg-auto-compact")?.checked, selectedRoleCapabilities()]);
+    return JSON.stringify([...["cfg-name", "cfg-role", "cfg-level", "cfg-avatar-input", "cfg-provider", "cfg-model", "cfg-thinking", "cfg-service-tier", "cfg-instructions", "cfg-compact-threshold"].map(id => document.getElementById(id)?.value || ""), document.getElementById("cfg-auto-compact")?.checked, selectedRoleCapabilities()]);
   }
   function roleHasChanges() { return roleNewDraft || !!roleBaseline && roleBaseline !== roleFormSnapshot(); }
   function canDiscardRole() {
@@ -1256,11 +1260,16 @@
     }
     return all;
   }
+  function renderRoleServiceTier(value) {
+    const api=configuredProviders.find(p=>p.id===document.getElementById("cfg-provider").value)?.api;
+    window.BotsTeamServiceTier?.renderBot(selectedRoleModel(),api,currentLang==="en",value,roleSaving);
+  }
   function renderRoleModelPicker() {
     const list = document.getElementById("role-model-options"), selected = document.getElementById("cfg-model").value.trim();
     const provider = document.getElementById("cfg-provider").value, all = roleProviderModels();
     const model = all.find(item => item.id === selected), summary = document.getElementById("role-model-selected");
     summary.textContent = selected ? `${model?.name && model.name !== selected ? model.name + " · " : ""}${selected}${model ? "" : (currentLang === "en" ? " · manual / unlisted" : " · 手动 / 未列出")}` : (currentLang === "en" ? `Browse models · ${provider || "No provider"}` : `浏览模型 · ${provider || "未选服务商"}`);
+    renderRoleServiceTier();
     const query = document.getElementById("role-model-search").value.trim().toLowerCase();
     const filtered = all.filter(item => `${item.name || ""} ${item.id}`.toLowerCase().includes(query));
     list.replaceChildren();
@@ -1380,6 +1389,7 @@
       renderProviderSelect(leader?.provider_id || configuredProviders[0]?.id || "");
       document.getElementById("cfg-model").value = leader?.model_id || "";
       updateModelContextTip(false, leader?.thinking_level || "off");
+      renderRoleServiceTier("auto"); // a new Bot never inherits the Leader's paid preference
       document.getElementById("cfg-auto-compact").checked = true;
       document.getElementById("cfg-compact-threshold").value = 75;
       document.getElementById("cfg-threshold-val").textContent = "75%";
@@ -1406,6 +1416,7 @@
     renderProviderSelect(emp.provider_id || "");
     document.getElementById("cfg-model").value = emp.model_id || "";
     updateModelContextTip(false, emp.thinking_level || "off");
+    renderRoleServiceTier(emp.service_tier||"auto");
     document.getElementById("cfg-auto-compact").checked = emp.auto_compact !== false;
     document.getElementById("cfg-compact-threshold").value = emp.compact_threshold || 75;
     document.getElementById("cfg-threshold-val").textContent = `${emp.compact_threshold || 75}%`;
@@ -1435,6 +1446,7 @@
       renderProviderSelect(source.provider_id || "");
       document.getElementById("cfg-model").value = source.model_id || "";
       updateModelContextTip(false, source.thinking_level || "off");
+      renderRoleServiceTier("auto"); // cloning role/model is not consent to paid Fast
       document.getElementById("cfg-auto-compact").checked = source.auto_compact !== false;
       document.getElementById("cfg-compact-threshold").value = source.compact_threshold || 75;
       document.getElementById("cfg-threshold-val").textContent = `${source.compact_threshold || 75}%`;
@@ -1510,6 +1522,7 @@
       provider_id: provider,
       model_id: model,
       thinking_level: thinking,
+      service_tier: document.getElementById("cfg-service-tier")?.value || "auto",
       instructions: instructions,
       auto_compact: autoCompact,
       compact_threshold: threshold,
@@ -1773,7 +1786,7 @@
   }
 
   function renderActivity(ref) {
-    activityProjection?.render(ref.detailsBody,ref.taskId,ref.runID,{english:currentLang==="en",status:ref.status,root:currentProject?.root_path,open:path=>workbench?.openArtifact(path)});
+    activityProjection?.render(ref.detailsBody,ref.taskId,ref.runID,{english:currentLang==="en",status:ref.status,root:window.BotsTeamWorkspace.root(currentProject),open:path=>workbench?.openArtifact(path)});
     if (ref.delivery && ref.currentTask) deliveryUI?.show(ref.delivery, ref.currentTask, ref.latest);
   }
 
@@ -1793,7 +1806,7 @@
     const stamp=`${currentLang}:${currentProject?.id}:${fileRenderVersion}:${text}`;
     if(ref.renderedMessage===stamp)return;ref.renderedMessage=stamp;
     if (typeof window !== "undefined" && window.BotsTeamMessages) {
-      window.BotsTeamMessages.render(ref.sumTextNode, text, { root: currentProject?.root_path || "", files: workbench?.filesLoaded ? workbench.files : null, english: currentLang === "en", open: path => workbench?.openArtifact(path), openUrl: url => workbench?.navigate(url) });
+      window.BotsTeamMessages.render(ref.sumTextNode, text, { root: window.BotsTeamWorkspace.root(currentProject) || "", files: workbench?.filesLoaded ? workbench.files : null, english: currentLang === "en", open: path => workbench?.openArtifact(path), openUrl: url => workbench?.navigate(url) });
     } else ref.sumTextNode.textContent = text;
   }
 
@@ -1980,6 +1993,7 @@
         if(member&&ref.namedAs!==`${member.id}:${member.name}:${member.role}`){ref.namedAs=`${member.id}:${member.name}:${member.role}`;ref.nameNode.textContent=employeeDisplayName(member);mountBotAvatar(ref.avatarNode,member,24);}
         node.dataset.messageId=entry.id;node.dataset.taskId=task.id;node.dataset.side=single||task.mode==="leader"||employees.find(e=>e.id===task.assigned_employee_id)?.role==="leader"?"left":"right";
         applyTaskState(ref,entry.status,entry.text);
+        if(ref.serviceTierStatus){const label=window.BotsTeamServiceTier?.runLabel(taskStreams[task.id]?.tiers?.[ref.runID],currentLang==="en")||"";ref.serviceTierStatus.textContent=label;ref.serviceTierStatus.hidden=!label;ref.serviceTierStatus.title=`Run ${ref.runID}`;}
         if(!entry.text&&["pending","running"].includes(entry.status))renderMessageBody(ref, "");
         const speechOnly = !single && currentView.type === "project";
         conversationUI?.update(ref,entry,currentLang==="en",speechOnly);
@@ -2133,6 +2147,7 @@
     sumContent.appendChild(typingCursor);
 
     summaryBox.appendChild(sumContent);
+    const serviceTierStatus=document.createElement("p");serviceTierStatus.className="service-tier-run-status";serviceTierStatus.hidden=true;summaryBox.appendChild(serviceTierStatus);
 
     // Context Window Compaction & Usage Section
     const contextBox = document.createElement("div");
@@ -2231,6 +2246,7 @@
       card: card,
       actions,recoveryActions,phaseLabel,lastActivityLabel,interruptBtn,continueBtn,adjustBtn,copyBtn,latest:true,runID:task.run_id,control:task.control,phase:task.phase,
       details,delivery,currentTask:task,detailsHeader:summaryHeader,authorInfo,nameNode:name,avatarNode:avatar,namedAs:emp?emp.id:"",
+      serviceTierStatus,
       empId: task.assigned_employee_id,
       taskId: task.id,
       channel: task.channel || "project",
@@ -2293,6 +2309,7 @@
     stream.lastID = ev.id || stream.lastID;
     messageProjection?.ingest(ev);
     activityProjection?.ingest(ev);
+    if(ev.type.startsWith("service_tier_"))stream.tiers=window.BotsTeamServiceTier?.ingest(stream.tiers,ev);
     if(ev.type.startsWith("permission_"))pollPermissions();
     if (ev.type === "team_plan") {
       try {
@@ -2346,7 +2363,7 @@
     let mutatesFiles=false;
     if(ev.type==="tool_execution_end"){try{mutatesFiles=["write","edit","bash"].includes(JSON.parse(ev.payload).toolName);}catch{}}
     if(terminal||mutatesFiles)scheduleWorkspaceRefresh();
-    if(["run_starting","run_ready","text_delta","team_plan","todo_update","tool_execution_start","tool_execution_end","task_phase"].includes(ev.type)||ev.type.startsWith("permission_")||terminal)scheduleTimelineRender();
+    if(["run_starting","run_ready","text_delta","team_plan","todo_update","tool_execution_start","tool_execution_end","task_phase"].includes(ev.type)||ev.type.startsWith("permission_")||ev.type.startsWith("service_tier_")||terminal)scheduleTimelineRender();
   }
 
   // --- Workspace Files & Editor (Retained IDE Experience) ---
@@ -2358,6 +2375,13 @@
       const res = await apiFetch(`/api/files?project_id=${encodeURIComponent(projectID)}`);
       const files = await res.json();
       if (sequence !== fileListSequence || projectID !== currentProject?.id) return;
+      if (res.status === 503 && window.BotsTeamWorkspace?.isRemote(currentProject)) {
+        // An offline SSH project is a state, not an error: no local fallback, show how to reconnect.
+        renderFileList([]);
+        const empty = document.querySelector("#file-list .empty-state");
+        if (empty) empty.textContent = currentLang === "en" ? "SSH not connected. Reconnect from the workspace menu → SSH connection & approvals…" : "SSH 未连接。请在工作区菜单「SSH 连接与授权…」中重新连接。";
+        return;
+      }
       if (!res.ok) throw new Error(files.error || `HTTP ${res.status}`);
       renderFileList(Array.isArray(files) ? files : []);
     } catch (error) {
@@ -2728,6 +2752,11 @@
       changeWorkspace: async id => currentView.type === "bot" ? changeBotWorkspace(id) : switchProject(id),
       workspaceBusy: () => workspaceAttachBusy,
       addWorkspace: () => projectManager?.open(currentView.type === "bot" ? {...currentView} : undefined), openSettings: openBotSettings, notice: showNotice,
+      addRemoteWorkspace: () => projectManager?.openRemote(currentView.type === "bot" ? {...currentView} : undefined),
+      saveServiceTier: async (employee,value) => {
+        const response=await apiFetch(`/api/employees/${encodeURIComponent(employee.id)}`,{method:"POST",body:{service_tier:value}}),data=await response.json();
+        if(!response.ok)throw new Error(data.error||`HTTP ${response.status}`);await loadEmployees();
+      },
       saveModel: async (employee,provider,model,thinking) => {
         const supported=declaredThinkingLevels(model),same=employee.provider_id===provider&&employee.model_id===model.id;
         const preferred=thinking || (same&&supported.includes(employee.thinking_level)?employee.thinking_level:window.BotsTeamModelCapabilities.defaultThinking(model));
@@ -2772,7 +2801,9 @@
         renderSidebarProjects();
         if (target?.type === "bot") { if (currentView.type === "bot" && currentView.id === target.id) await changeBotWorkspace(project.id); }
         else switchProject(project.id);
-      }
+      },
+      // A remote host became ready again: refresh the current remote project's files.
+      onReady: () => { if (window.BotsTeamWorkspace?.isRemote(currentProject)) loadFiles(); }
     });
     projectManager.init();
 

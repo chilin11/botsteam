@@ -54,7 +54,7 @@ func (o *observedChanges) record(kind string, raw []byte) {
 	case "tool_execution_end":
 		path, ok := o.pending[event.ToolCallID]
 		delete(o.pending, event.ToolCallID)
-		if event.ToolName == "bash" {
+		if event.ToolName == "bash" || event.ToolName == "powershell" {
 			if event.IsError {
 				o.shellTried = true
 			} else {

@@ -24,7 +24,7 @@ const { execFileSync } = require('node:child_process');
       out: path.join(root, 'build/electron'), overwrite: true, asar: false, prune: false,
       icon: path.join(root, 'build/AppIcon.icns'), appVersion: manifest.version, buildVersion: manifest.version,
       appCategoryType: 'public.app-category.developer-tools', extendInfo: plist,
-      extraResource: [path.join(root, 'build/BotsTeam-backend'), path.join(root, 'resources/pi-engine')],
+      extraResource: [path.join(root, 'build/BotsTeam-backend'), path.join(root, 'resources/pi-engine'), path.join(root, 'build/remote')],
     });
     const target = path.join(root, 'BotsTeam.app');
     await fs.rm(target, { recursive: true, force: true });

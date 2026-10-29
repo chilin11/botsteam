@@ -9,7 +9,7 @@ func (r Run) AllowsTool(name string) bool {
 	switch name {
 	case "read", "write", "edit", "grep", "find", "ls":
 		group = "files"
-	case "bash":
+	case "bash", "powershell":
 		group = "shell"
 	case "Browser", "BrowserPreview", "preview_file":
 		group = "browser"

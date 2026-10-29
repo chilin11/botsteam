@@ -57,7 +57,7 @@
       const project = this.options.project();
       if (project?.id === this.projectID && this.loaded && this.dirty) { this.localize(); return; }
       const sequence = ++this.sequence; this.projectID = project?.id || ""; this.saved = []; this.loaded = false; this.dirty = false; this.busy = !!project;
-      this.el("permission-project-root").textContent = project?.root_path || this.text("先选择一个项目", "Select a project first");
+      this.el("permission-project-root").textContent = window.BotsTeamWorkspace.root(project) || this.text("先选择一个项目", "Select a project first");
       this.el("permission-policy-feedback").textContent = ""; this.el("permission-preset").value = "custom"; this.render();
       if (!project) return;
       try {

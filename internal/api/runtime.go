@@ -127,6 +127,8 @@ func (s *Server) serveRuntime(w http.ResponseWriter, r *http.Request, run permis
 	stop := context.AfterFunc(run.Context, cancel)
 	defer stop()
 	switch r.URL.Path {
+	case "/api/runtime/service-tier":
+		s.serveServiceTier(w, r.WithContext(ctx), run)
 	case "/api/runtime/browser":
 		if !run.AllowsTool("Browser") {
 			writeError(w, 403, "Browser is disabled for this role")
@@ -329,7 +331,7 @@ func (s *Server) builtinPermission(run permissions.Run, tool string, input json.
 			capability = "file_write"
 		}
 		return capability, filepath.Join(run.Root, path), fmt.Sprintf("%s file; input SHA256 %x. Project permission settings apply.", tool, digest[:]), nil
-	case "bash":
+	case "bash", "powershell":
 		return "shell", permissions.SafeText(args.Command, 4096), "Shell commands use your OS account and may access files and network outside the project. Not an OS sandbox.", nil
 	default:
 		return "", "", "", fmt.Errorf("unrecognized native tool %q blocked", tool)

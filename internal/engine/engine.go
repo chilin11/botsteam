@@ -20,6 +20,19 @@ type RunSetup struct {
 	Env           map[string]string
 	MCPSnapshot   json.RawMessage
 	Cleanup       func()
+	// Remote targets only: the host supplies a transport into the SAME Client and
+	// event pump (never another model loop). RemoteEpoch fences the execution
+	// record; CleanupProof returns the supervisor-confirmed receipt or an error.
+	ClientFactory func(piruntime.Config, RemoteSession) (*piruntime.Client, error)
+	RemoteEpoch   string
+	CleanupProof  func(context.Context) (json.RawMessage, error)
+}
+
+// RemoteSession names private remote Pi history using the same local planning
+// (key, exclusivity, IDs). MustExist is set when resuming a yielded Leader.
+type RemoteSession struct {
+	Key, ID   string
+	MustExist bool
 }
 type Options struct {
 	MaxConcurrentRuns int
@@ -30,7 +43,8 @@ type Options struct {
 	CleanupTimeout    time.Duration // starts on cleanup, never at prompt submission
 	// SessionDir (private, 0700) persists Leader team-turn sessions across yields so
 	// the resumed Leader keeps its history and cached prefix. Empty = ephemeral.
-	SessionDir string
+	SessionDir      string
+	RemoteWorkspace RemoteWorkspaceOpener
 }
 
 var ErrProjectStopping = errors.New("project dispatch is fenced while stopping")
@@ -47,23 +61,24 @@ type job struct {
 	runID, phase      string
 }
 type Engine struct {
-	store          *store.Store
-	opts           Options
-	sem            chan struct{}
-	mu             sync.Mutex
-	jobs           map[string]*job // registered before dispatch, including queued tasks
-	activeRuns     map[string]*piruntime.Client
-	stopping       map[string]bool
-	roots          map[string]*rootLease
-	changed        chan struct{}
-	closed         bool
-	closeDone      chan struct{}
-	closeErr       error
-	initErr        error
-	subMu          sync.RWMutex
-	subscribers    map[chan core.Event]struct{}
-	baselines      sync.Map // runID -> piruntime.TokenCounts of a continued session at run start
-	usageUncertain sync.Map // continued runs whose usage baseline could not be read
+	store              *store.Store
+	opts               Options
+	sem                chan struct{}
+	mu                 sync.Mutex
+	jobs               map[string]*job // registered before dispatch, including queued tasks
+	activeRuns         map[string]*piruntime.Client
+	stopping           map[string]bool
+	roots              map[string]*rootLease
+	remoteReservations map[string]func() // unknown executions retain slots until verified cleanup
+	changed            chan struct{}
+	closed             bool
+	closeDone          chan struct{}
+	closeErr           error
+	initErr            error
+	subMu              sync.RWMutex
+	subscribers        map[chan core.Event]struct{}
+	baselines          sync.Map // runID -> piruntime.TokenCounts of a continued session at run start
+	usageUncertain     sync.Map // continued runs whose usage baseline could not be read
 
 	workerSessions sync.Map // shared member-session directory -> exclusive task ID
 }
@@ -79,9 +94,13 @@ func NewEngine(s *store.Store, opts Options) *Engine {
 		opts.CleanupTimeout = 10 * time.Second
 	}
 	e := &Engine{store: s, opts: opts, sem: make(chan struct{}, opts.MaxConcurrentRuns), jobs: map[string]*job{}, activeRuns: map[string]*piruntime.Client{}, stopping: map[string]bool{}, roots: map[string]*rootLease{}, changed: make(chan struct{}), subscribers: map[chan core.Event]struct{}{}}
+	e.remoteReservations = map[string]func(){}
 	ctx, cancel := context.WithTimeout(context.Background(), opts.CleanupTimeout)
 	defer cancel()
 	e.initErr = s.RecoverInterruptedRuns(ctx)
+	if e.initErr == nil {
+		e.initErr = e.restoreRemoteReservations(ctx)
+	}
 	if e.initErr == nil {
 		e.pruneSessions(ctx)
 	}
@@ -374,7 +393,17 @@ func (e *Engine) ExecuteTask(ctx context.Context, id string) error {
 func (e *Engine) cleanupContext() (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.Background(), e.opts.CleanupTimeout)
 }
-func (e *Engine) ActiveCount() int      { e.mu.Lock(); defer e.mu.Unlock(); return len(e.activeRuns) }
+func (e *Engine) ActiveCount() int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	n := len(e.activeRuns)
+	for id := range e.remoteReservations {
+		if e.activeRuns[id] == nil {
+			n++
+		}
+	}
+	return n
+}
 func (e *Engine) ConcurrencyLimit() int { return cap(e.sem) }
 func (e *Engine) AgentDir() string      { return e.opts.AgentDir }
 func (e *Engine) GetTaskSessionStats(ctx context.Context, taskID string) (*piruntime.SessionStats, error) {
@@ -576,6 +605,9 @@ func (e *Engine) Close(ctx context.Context) error {
 // Roots that are equal OR nested overlap, even across project ids.
 func rootsOverlap(a, b string) bool {
 	if strings.HasPrefix(a, "direct:") || strings.HasPrefix(b, "direct:") {
+		return a == b
+	}
+	if strings.HasPrefix(a, "remote:") || strings.HasPrefix(b, "remote:") {
 		return a == b
 	}
 	rel, err := filepath.Rel(a, b)

@@ -27,7 +27,7 @@
         }
         const handoff = await this.cache.get(cacheKey);
         if (this.o.project()?.id !== scope || container.dataset.deliveryStamp !== stamp) return;
-        this.render(container, handoff, project.root_path || "");
+        this.render(container, handoff, window.BotsTeamWorkspace.root(project) || "");
       } catch (error) {
         this.cache.delete(cacheKey);
         if (this.o.project()?.id !== scope || container.dataset.deliveryStamp !== stamp) return;

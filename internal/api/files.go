@@ -46,6 +46,9 @@ func (s *Server) projectRoot(r *http.Request, id string) (string, error) {
 	if core.IsDirectorylessProject(p) {
 		return "", store.ErrDirectoryRequired
 	}
+	if remoteProject(p) {
+		return "", errors.New("remote workspace cannot be resolved on the local filesystem")
+	}
 	root := p.RootPath
 	if root == "." || root == "" {
 		root = s.workspaceRoot
@@ -109,6 +112,9 @@ func readText(root *os.Root, name string) ([]byte, error) {
 	return raw, nil
 }
 func (s *Server) handleListFiles(w http.ResponseWriter, r *http.Request) {
+	if s.serveRemoteFile(w, r, "list") {
+		return
+	}
 	rootPath, err := s.projectRoot(r, r.URL.Query().Get("project_id"))
 	if err != nil {
 		writeError(w, 400, err.Error())
@@ -151,6 +157,9 @@ func (s *Server) handleListFiles(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, files)
 }
 func (s *Server) handleReadFile(w http.ResponseWriter, r *http.Request) {
+	if s.serveRemoteFile(w, r, "read") {
+		return
+	}
 	rootPath, err := s.projectRoot(r, r.URL.Query().Get("project_id"))
 	if err != nil {
 		writeError(w, 400, err.Error())
@@ -188,6 +197,9 @@ func (s *Server) handleSaveFile(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Version == "" && req.ExpectedVersion != "" {
 		req.Version = req.ExpectedVersion
+	}
+	if s.serveRemoteSave(w, r, req.ProjectID, req.Path, req.Version, req.Content) {
+		return
 	}
 	rootPath, err := s.projectRoot(r, req.ProjectID)
 	if err != nil {
@@ -253,6 +265,9 @@ func (s *Server) handleSaveFile(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true, "path": req.Path, "version": fileVersion([]byte(req.Content))})
 }
 func (s *Server) handleFileDiff(w http.ResponseWriter, r *http.Request) {
+	if s.serveRemoteFile(w, r, "diff") {
+		return
+	}
 	rootPath, err := s.projectRoot(r, r.URL.Query().Get("project_id"))
 	if err != nil {
 		writeError(w, 400, err.Error())
