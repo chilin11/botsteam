@@ -398,7 +398,12 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 	if plan.dir != "" {
 		env["BOTSTEAM_SESSION_AFFINITY"] = plan.id
 	}
-	if emp.Role == "leader" && t.Mode == core.ModeLeader {
+	caps, err := json.Marshal(emp.ToolCapabilities)
+	if err != nil {
+		return err
+	}
+	env["BOTSTEAM_TOOL_CAPABILITIES"] = string(caps)
+	if emp.Role == "leader" && t.Mode == core.ModeLeader && t.ParentID == "" && core.AllowsToolCapability(emp.ToolCapabilities, "planning") {
 		env["BOTSTEAM_TOOLSET"] = "leader" // only team Leaders may delegate (enforced in Go too)
 	}
 	sessionFile := ""

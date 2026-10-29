@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -27,13 +28,14 @@ func ValidCapability(s string) bool { return capabilities[s] }
 
 // Run identity is supplied by Go, never by the model or a plugin.
 type Run struct {
-	RunID      string          `json:"run_id"`
-	TaskID     string          `json:"task_id"`
-	ProjectID  string          `json:"project_id"`
-	EmployeeID string          `json:"employee_id"`
-	Root       string          `json:"-"`
-	Context    context.Context `json:"-"`
-	MCPServers []string        `json:"-"` // immutable Go-owned server allowlist, never model input
+	RunID            string          `json:"run_id"`
+	TaskID           string          `json:"task_id"`
+	ProjectID        string          `json:"project_id"`
+	EmployeeID       string          `json:"employee_id"`
+	Root             string          `json:"-"`
+	Context          context.Context `json:"-"`
+	MCPServers       []string        `json:"-"` // immutable Go-owned server allowlist, never model input
+	ToolCapabilities []string        `json:"-"` // frozen role-native tool groups; nil is legacy all
 }
 type Request struct {
 	ID         string    `json:"id"`
@@ -94,6 +96,7 @@ func randomID() string {
 }
 func (b *Broker) Register(ctx context.Context, run Run) (string, func()) {
 	run.MCPServers = append([]string(nil), run.MCPServers...)
+	run.ToolCapabilities = slices.Clone(run.ToolCapabilities)
 	token := randomID()
 	run.Context = ctx
 	b.mu.Lock()
@@ -139,6 +142,7 @@ func (b *Broker) Lookup(token string) (Run, error) {
 	if !ok || (run.Context != nil && run.Context.Err() != nil) {
 		return Run{}, ErrInactive
 	}
+	run.ToolCapabilities = slices.Clone(run.ToolCapabilities)
 	return run, nil
 }
 func (b *Broker) activeLocked(run Run) bool {
@@ -286,6 +290,9 @@ func (b *Broker) Release(run Run, callID string) {
 func (b *Broker) Ask(ctx context.Context, run Run, capability, resource, reason string) error {
 	if !ValidCapability(capability) {
 		return fmt.Errorf("unknown capability %q", capability)
+	}
+	if !run.AllowsPermission(capability) {
+		return fmt.Errorf("%w: this tool category is disabled for the role", ErrDenied)
 	}
 	if len(resource) > 8192 || len(reason) > 8192 {
 		return errors.New("permission description too long")

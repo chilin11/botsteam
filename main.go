@@ -178,7 +178,7 @@ func run() error {
 			if err != nil {
 				return engine.RunSetup{}, err
 			}
-			token, cleanup := broker.Register(ctx, permissions.Run{RunID: runID, TaskID: task.ID, ProjectID: project.ID, EmployeeID: employee.ID, Root: root, MCPServers: servers})
+			token, cleanup := broker.Register(ctx, permissions.Run{RunID: runID, TaskID: task.ID, ProjectID: project.ID, EmployeeID: employee.ID, Root: root, MCPServers: servers, ToolCapabilities: employee.ToolCapabilities})
 			if len(servers) > 0 {
 				run, lookupErr := broker.Lookup(token)
 				if lookupErr == nil {

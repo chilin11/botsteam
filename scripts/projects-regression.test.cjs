@@ -79,8 +79,11 @@ test('project module DOM hooks exist and native bridge is main-frame origin rest
   const html = fs.readFileSync(path.join(root, 'web/index.html'), 'utf8');
   const ids = new Set([...html.matchAll(/id="([^"]+)"/g)].map(match => match[1]));
   for (const [, id] of source.matchAll(/this\.el\("([^"]+)"\)/g)) assert.ok(ids.has(id), id);
-  const swift = fs.readFileSync(path.join(root, 'scripts/app_launcher.swift'), 'utf8');
-  for (const check of ['message.frameInfo.isMainFrame', 'origin.host == targetURL.host', 'origin.port == targetURL.port', 'panel.canChooseFiles = false', 'panel.canCreateDirectories = true']) assert.ok(swift.includes(check), check);
+  const desktop = fs.readFileSync(path.join(root, 'desktop/main.cjs'), 'utf8');
+  const browser = fs.readFileSync(path.join(root, 'desktop/browser-host.cjs'), 'utf8');
+  for (const check of ["ipc('botsteam:choose-directory'", "trustedAppSender(event, win, baseURL)", "['openDirectory', 'createDirectory', 'dontAddToRecent']"]) assert.ok(desktop.includes(check), check);
+  for (const check of ['event.senderFrame', 'mainFrame', 'origin']) assert.ok(browser.includes(check), check);
+  assert.equal(fs.existsSync(path.join(root, 'scripts/app_launcher.swift')), false);
   assert.equal(/root_path:\s*["']\.["']/.test(fs.readFileSync(path.join(root, 'web/app.js'), 'utf8')), false);
 });
 

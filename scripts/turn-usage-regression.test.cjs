@@ -29,7 +29,8 @@ test('ready=false stays hidden through cleanup and retries without summing snaps
 });
 test('unknown and partial usage are explicit, never presented as exact zero totals',async()=>{
   const f=fixture();f.setAPI(async()=>({ok:true,json:async()=>data('root',{complete:false,tokens:null,bots:[{employee_id:'old',models:['legacy'],runs:1,known_runs:0,missing_runs:1,partial_runs:0,tokens:{input:0,output:0,cache_read:0,cache_write:0,total:0}}]})}));
-  const card=f.ui.card(group());await tick();assert.match(card.textContent,/Usage unknown/);assert.match(card.textContent,/incomplete/);assert.match(card.textContent,/unknown\/legacy runs excluded/);assert.doesNotMatch(card.textContent,/0 Tokens/);assert.match(card.textContent,/—/);
+  const card=f.ui.card(group());await tick();assert.match(card.textContent,/Usage unknown/);assert.match(card.textContent,/incomplete/);assert.match(card.textContent,/1 unknown \/ 0 partial/);assert.doesNotMatch(card.textContent,/0 Tokens/);assert.match(card.textContent,/—/);
+  const table=card.children[1].children[0].children[0],row=table.children[1].children[0];assert.match(row.children[0].children[2].title,/Unknown\/legacy runs excluded/);
 });
 test('late responses cannot cross scope and wrong identities can be retried',async()=>{
   const f=fixture();let finish;f.setAPI(()=>new Promise(resolve=>{finish=resolve;}));const old=f.ui.card(group());f.setScope('B:project:new');finish({ok:true,json:async()=>data()});await tick();assert.equal(old.hidden,true);assert.doesNotMatch(old.textContent,/237/);
@@ -41,4 +42,18 @@ test('final task timestamp replaces a cleanup retry timer and starts a fresh usa
   const f=fixture();let ready=false;f.setAPI(async()=>({ok:true,json:async()=>ready?data():{task_id:'root',project_id:'A',ready:false}}));
   const g=group(),card=f.ui.card(g);await tick();assert.equal(f.calls.length,1);assert.ok(f.ui.cards.get('root').timer);
   ready=true;g.root.updated_at='final-task-list-timestamp';f.ui.card(g);await tick();assert.equal(f.calls.length,2);assert.equal(card.hidden,false);assert.match(card.textContent,/237 Tokens/);
+});
+
+test('compact table has one row per Bot, five token columns and no duplicate single-Bot totals',async()=>{
+  const f=fixture(),card=f.ui.card(group());await tick();
+  const table=card.children[1].children[0].children[0];assert.equal(table.tagName,'table');
+  assert.equal(table.children[0].children[0].children.length,6);assert.equal(table.children[1].children.length,1);
+  assert.deepEqual(table.children[1].children[0].children.slice(1).map(cell=>cell.textContent),['30','5','200','2','237']);
+  assert.equal(table.children.some(el=>el.tagName==='tfoot'),false);assert.match(table.textContent,/actual-model · 2 Runs/);
+});
+test('multi-Bot partial totals stay a known subtotal with per-row uncertainty',async()=>{
+  const f=fixture();f.setAPI(async()=>({ok:true,json:async()=>data('root',{complete:false,bots:[...data().bots,{employee_id:'qa',models:['model-b'],runs:2,known_runs:1,missing_runs:0,partial_runs:1,tokens:totals}]})}));
+  const card=f.ui.card(group());await tick();const table=card.children[1].children[0].children[0];
+  assert.equal(table.children[1].children.length,2);assert.equal(table.children[2].tagName,'tfoot');
+  assert.match(table.textContent,/Known subtotal · incomplete/);assert.match(table.textContent,/Subtotal · 0 unknown \/ 1 partial/);
 });

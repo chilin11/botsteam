@@ -72,6 +72,7 @@ type Employee struct {
 	Instructions     string    `json:"instructions"`   // system prompt guidance
 	AutoCompact      bool      `json:"auto_compact"`
 	CompactThreshold int       `json:"compact_threshold"`
+	ToolCapabilities []string  `json:"tool_capabilities"` // nil preserves legacy defaults; empty disables all groups
 	CreatedAt        time.Time `json:"created_at"`
 	UpdatedAt        time.Time `json:"updated_at"`
 }

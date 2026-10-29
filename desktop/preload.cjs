@@ -2,6 +2,9 @@
 const { contextBridge, ipcRenderer } = require('electron');
 // No ipcRenderer, generic invoke, filesystem, environment or host token is exposed.
 if (process.isMainFrame) {
+  window.addEventListener('DOMContentLoaded', () => {
+    document.documentElement.dataset.desktopPlatform = process.platform;
+  }, { once: true });
   contextBridge.exposeInMainWorld('webkit', { messageHandlers: {
     chooseProjectDirectory: { postMessage: value => ipcRenderer.invoke('botsteam:choose-directory', value) },
     setAppLanguage: { postMessage: value => ipcRenderer.invoke('botsteam:set-language', value) },

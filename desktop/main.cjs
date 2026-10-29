@@ -117,9 +117,12 @@ async function createWindow() {
   win = new BrowserWindow({
     width: 1200, height: 820, ...safeBounds, minWidth: 860, minHeight: 580,
     show: false, title: 'BotsTeam', backgroundColor: '#0b0b0b',
+    titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false,
       partition: 'persist:app-ui', webSecurity: true, navigateOnDragDrop: false, safeDialogs: true },
   });
+  // Keep the native traffic lights, not the redundant application title strip.
+  win.on('page-title-updated', event => event.preventDefault());
   win.webContents.setZoomFactor(1);
   win.webContents.setVisualZoomLevelLimits(1, 1);
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));

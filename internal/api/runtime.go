@@ -128,6 +128,10 @@ func (s *Server) serveRuntime(w http.ResponseWriter, r *http.Request, run permis
 	defer stop()
 	switch r.URL.Path {
 	case "/api/runtime/browser":
+		if !run.AllowsTool("Browser") {
+			writeError(w, 403, "Browser is disabled for this role")
+			return
+		}
 		s.serveBrowser(ctx, w, r, run)
 	case "/api/runtime/catalog":
 		if s.services.Plugins == nil {
@@ -158,6 +162,10 @@ func (s *Server) serveRuntime(w http.ResponseWriter, r *http.Request, run permis
 		}
 		if decode(r, &req) != nil || req.CallID == "" {
 			writeError(w, 400, "invalid authorization request")
+			return
+		}
+		if !run.AllowsTool(req.Tool) {
+			writeError(w, 403, "tool category is disabled for this role")
 			return
 		}
 		cap, resource, reason, err := s.builtinPermission(run, req.Tool, req.Input)
@@ -191,6 +199,10 @@ func (s *Server) serveRuntime(w http.ResponseWriter, r *http.Request, run permis
 		}
 		if decode(r, &req) != nil || len(req.Args) > 128*1024 {
 			writeError(w, 400, "invalid tool request")
+			return
+		}
+		if !run.AllowsTool(req.Name) {
+			writeError(w, 403, "tool category is disabled for this role")
 			return
 		}
 		var result any

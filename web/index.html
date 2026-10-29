@@ -8,15 +8,6 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body class="grok-app">
-  <header class="app-titlebar">
-    <div class="titlebar-left">
-      <button type="button" class="icon-btn" id="btn-sidebar-toggle" aria-label="切换侧栏 / Toggle sidebar" title="切换侧栏 / Toggle sidebar" aria-controls="app-sidebar" aria-expanded="true"><span data-icon="sidebar"></span></button>
-      <span class="brand-title">BotsTeam</span>
-    </div>
-    <div class="titlebar-right">
-      <div class="status-indicator" role="status"><span class="pulse-dot" aria-hidden="true"></span><span id="active-runs-label">就绪</span></div>
-    </div>
-  </header>
   <div class="workspace-notice" id="workspace-notice" role="status" hidden><span id="workspace-notice-text"></span><button type="button" class="icon-btn" id="btn-dismiss-notice" aria-label="关闭提示 / Dismiss notification"><span data-icon="close" data-icon-size="16"></span></button></div>
 
 
@@ -43,8 +34,8 @@
 
     <main class="chat-workspace">
       <header class="workspace-context-bar" id="workspace-context-bar">
-        <div class="context-bar-left"><span class="context-avatar" id="context-view-avatar" data-icon="folder" data-icon-size="24"></span><div class="context-titles"><h1 class="context-title" id="context-view-title">工作区</h1><div class="context-subtitle" id="context-view-subtitle">选择项目，开始协作</div></div></div>
-        <div class="context-bar-right"><span class="context-pill" id="context-mode-pill">项目群聊</span><button type="button" class="grok-btn grok-btn-subtle" id="btn-context-files" aria-controls="files-drawer" aria-expanded="false" disabled><span data-icon="sidebar" data-icon-size="16"></span><span data-i18n="workbench">工作台</span></button></div>
+        <div class="context-bar-left"><button type="button" class="icon-btn" id="btn-sidebar-toggle" aria-label="切换侧栏 / Toggle sidebar" title="切换侧栏 / Toggle sidebar" aria-controls="app-sidebar" aria-expanded="true"><span data-icon="sidebar"></span></button><span class="context-avatar" id="context-view-avatar" data-icon="folder" data-icon-size="24"></span><div class="context-titles"><h1 class="context-title" id="context-view-title">工作区</h1><div class="context-subtitle" id="context-view-subtitle">选择项目，开始协作</div></div></div>
+        <div class="context-bar-right"><div class="status-indicator" role="status"><span class="pulse-dot" aria-hidden="true"></span><span id="active-runs-label">就绪</span></div><span class="context-pill" id="context-mode-pill">项目群聊</span><button type="button" class="grok-btn grok-btn-subtle" id="btn-context-files" aria-controls="files-drawer" aria-expanded="false" disabled><span data-icon="sidebar" data-icon-size="16"></span><span data-i18n="workbench">工作台</span></button></div>
       </header>
       <div class="team-control-bar" id="team-control-bar"><span id="team-active-count" role="status"></span><button type="button" class="icon-btn stop-icon-button" id="btn-stop-team" disabled aria-label="停止团队 / Stop team" title="停止团队 / Stop team"><span data-icon="square" data-icon-size="16"></span></button></div>
       <div class="chat-body">
@@ -132,6 +123,7 @@
         </nav>
         <div class="grok-modal-body settings-content">
           <section class="settings-tab-pane" id="pane-providers" aria-labelledby="tab-btn-providers">
+            <div class="settings-save-bar"><div class="settings-save-actions"><strong id="provider-editing-label">服务商</strong><button type="button" class="grok-btn grok-btn-danger" id="btn-prov-delete" data-i18n="delete">删除</button><button type="button" class="grok-btn grok-btn-primary" id="btn-prov-save" data-i18n="save">保存</button></div><div id="prov-test-feedback" class="prov-feedback-box" role="status" aria-live="polite" style="display: none;"></div></div>
             <div class="settings-pane-heading"><h3 data-i18n="settingsProviders">服务商</h3><p data-i18n="providersDescription">连接模型服务，选择团队可以使用的模型。</p></div>
             <div class="model-catalog-toolbar"><span id="model-catalog-status" class="field-hint" role="status"></span><button type="button" class="grok-btn grok-btn-subtle" id="btn-model-catalog-refresh">刷新公开模型资料 / Refresh model metadata</button></div>
             <div class="provider-workspace">
@@ -150,19 +142,18 @@
                 <div class="grok-form-group" id="prov-auth-group" hidden><label for="prov-auth-select" data-i18n="providerAuth">认证方式</label><select id="prov-auth-select" class="grok-select" data-choice="segments"><option value="default" data-i18n="authAnthropic">Anthropic 标准 · x-api-key</option><option value="bearer" data-i18n="authBearer">兼容网关 · Bearer</option></select></div>
                 <p class="field-hint provider-protocol-hint" id="provider-protocol-hint"></p>
                 <div class="provider-model-heading"><label for="prov-model-add-input" data-i18n="providerModels">可用模型</label><button type="button" class="grok-btn grok-btn-subtle" id="btn-prov-test"><span data-icon="refresh" data-icon-size="15"></span><span data-i18n="providerFetchModels">获取模型</span></button></div>
-                <div id="prov-test-feedback" class="prov-feedback-box" role="status" aria-live="polite" style="display: none;"></div>
                 <div class="model-catalog-toolbar"><input id="prov-model-search" type="search" class="grok-input" aria-label="搜索模型 / Search models" autocomplete="off"><span id="prov-model-selection-count" class="field-hint" role="status"></span></div>
                 <div class="model-selection-actions"><button type="button" class="text-btn" id="btn-model-select-all" data-i18n="selectAll">全选</button><button type="button" class="text-btn" id="btn-model-select-none" data-i18n="selectNone">全不选</button><button type="button" class="text-btn" id="btn-model-invert" data-i18n="invertSelection">反选</button><span class="field-hint" data-i18n="selectionFilterHint">仅作用于当前搜索结果</span></div>
                 <div id="prov-models-chips" class="model-catalog-list" aria-label="模型选择 / Model selection"></div>
                 <section class="model-editor" id="model-editor" hidden aria-labelledby="model-editor-id"><header><strong id="model-editor-id"></strong><button type="button" class="text-btn" id="btn-close-model-editor" aria-label="收起模型参数 / Close model parameters">×</button></header><div class="model-fields-grid" id="model-fields-body"></div></section>
                 <p class="field-hint model-config-note" data-i18n="modelConfigNote">只保存勾选模型。新获取的模型默认不勾选；各模型可单独设置上下文和思考等级，实际支持以 Pi 运行时回读为准。</p>
                 <div class="inline-form-row"><input type="text" id="prov-model-add-input" class="grok-input" placeholder="Model ID" aria-label="手动添加模型 ID / Add model ID" autocomplete="off" spellcheck="false"><button type="button" class="grok-btn grok-btn-subtle" id="btn-prov-add-model"><span data-icon="plus" data-icon-size="16"></span><span data-i18n="providerAddModel">添加</span></button></div>
-                <div class="provider-actions-bar"><button type="button" class="grok-btn grok-btn-danger" id="btn-prov-delete"><span data-icon="trash" data-icon-size="16"></span><span data-i18n="delete">删除</span></button><button type="button" class="grok-btn grok-btn-primary" id="btn-prov-save" data-i18n="save">保存</button></div>
               </div>
             </div>
           </section>
 
           <section class="settings-tab-pane" id="pane-bots" aria-labelledby="tab-btn-bots" style="display: none;">
+            <div class="settings-save-bar"><div class="settings-save-actions"><strong id="role-editing-label">角色</strong><button type="button" class="grok-btn grok-btn-primary" id="btn-save-bot-cfg" data-i18n="saveApply">保存角色配置</button></div><p id="bot-save-feedback" class="settings-feedback" role="status" aria-live="polite"></p></div>
             <div class="settings-pane-heading"><h3 data-i18n="settingsBots">模型与角色</h3><p data-i18n="botsDescription">为每位成员选择模型，定义它的工作方式与工具授权。</p></div>
             <div class="roles-workspace">
               <aside class="roles-list-panel" aria-label="团队成员 / Roles">
@@ -171,7 +162,7 @@
                   <button type="button" class="sidebar-icon-btn" id="btn-add-new-bot" aria-label="添加角色 / Add role" title="添加角色 / Add role"><span data-icon="plus" data-icon-size="16"></span></button>
                 </div>
                 <div id="roles-cards-list" class="roles-cards-list"></div>
-                <select id="cfg-bot-switcher" class="grok-select" data-choice="pills" style="display: none;"></select>
+                <select id="cfg-bot-switcher" hidden aria-label="切换角色 / Switch role"></select>
               </aside>
               <div class="role-detail-workspace">
                 <div class="role-detail-header">
@@ -207,14 +198,14 @@
                 </div>
                 <div class="grok-form-group">
                   <div class="field-label-row"><label for="cfg-model" data-i18n="cfgModel">模型</label><button type="button" class="text-btn" id="btn-sync-leader-model" data-i18n="syncLeaderModel">与 Leader 一致</button></div>
-                  <input type="text" id="cfg-model" class="grok-input" list="model-suggestions" placeholder="Model ID" spellcheck="false" autocomplete="off">
-                  <datalist id="model-suggestions"></datalist>
+                  <details class="role-model-picker" id="role-model-picker"><summary id="role-model-selected">选择模型 / Choose model</summary><input type="search" class="grok-input" id="role-model-search" placeholder="搜索名称或 ID / Search name or ID" aria-label="搜索此服务商模型 / Search provider models" autocomplete="off"><div class="role-model-options" id="role-model-options" aria-label="可用模型 / Available models"></div></details>
+                  <input type="text" id="cfg-model" class="grok-input" placeholder="手动模型 ID / Manual model ID" aria-label="手动模型 ID / Manual model ID" spellcheck="false" autocomplete="off">
                   <p class="model-context-tip" id="cfg-model-context-tip"></p>
                 </div>
                 <div class="grok-form-group">
-                  <label data-i18n="roleCapabilities">工具与能力分配</label>
-                  <div id="role-capabilities-chips" class="role-capabilities-chips"></div>
-                  <p class="field-hint" id="role-capabilities-hint">根据职责自动分配运行工具；Computer Use 是所有成员可用的内置技能，每次截屏/操作需你授权。</p>
+                  <label id="role-capabilities-label" data-i18n="roleCapabilities">工具与能力分配</label>
+                  <div id="role-capabilities-chips" class="role-capabilities-chips" role="group" aria-labelledby="role-capabilities-label" aria-describedby="role-capabilities-hint"></div>
+                  <p class="field-hint" id="role-capabilities-hint">仅后续 Run 生效，项目授权独立。统筹仅真实 Leader 的团队根任务可用；审查控制自动审查资格。</p>
                 </div>
                 <div class="grok-form-group">
                   <label for="cfg-instructions" data-i18n="cfgInstructions">角色指令</label>
@@ -229,10 +220,6 @@
                   <div class="field-label-row"><label for="cfg-compact-threshold" data-i18n="cfgCompactThreshold">压缩触发阈值</label><output id="cfg-threshold-val" for="cfg-compact-threshold">75%</output></div>
                   <input type="range" id="cfg-compact-threshold" min="50" max="90" step="5" value="75">
                 </div>
-                <footer class="bot-pane-footer">
-                  <p id="bot-save-feedback" class="settings-feedback" role="status" aria-live="polite"></p>
-                  <button type="button" class="grok-btn grok-btn-primary" id="btn-save-bot-cfg" data-i18n="saveApply">保存角色配置</button>
-                </footer>
               </div>
             </div>
           </section>

@@ -62,6 +62,21 @@ func TestProviderSettingsProtocolAndCredentialReuse(t *testing.T) {
 			}
 		})
 	}
+	// Updating one connection's protocol must never mutate another provider.
+	changed := map[string]any{"id": "openai-responses", "api": "openai-completions", "baseUrl": upstream.URL + "/v1", "apiKey": "replacement", "models": []map[string]any{{"id": "model-a"}}}
+	if w := call("/api/providers", changed); w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	mf, err := piruntime.ReadModelsFile(filepath.Join(dir, "agent"))
+	if err != nil || mf.Providers["openai-responses"].API != "openai-completions" || mf.Providers["anthropic-messages"].API != "anthropic-messages" || mf.Providers["anthropic-messages"].APIKey != "tiny" {
+		t.Fatal("provider protocols or credentials crossed IDs", err)
+	}
+	// Restore this fixture for the discovery assertions below.
+	changed["api"] = "openai-responses"
+	changed["apiKey"] = "tiny"
+	if w := call("/api/providers", changed); w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
 	w := httptest.NewRecorder()
 	srv.ServeHTTP(w, request("GET", "/api/providers", nil))
 	if strings.Contains(w.Body.String(), "tiny") {

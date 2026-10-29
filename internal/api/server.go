@@ -160,12 +160,26 @@ func (s *Server) handleListEmployees(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleUpdateEmployee(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	var req core.Employee
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	var raw json.RawMessage
+	if err := json.NewDecoder(r.Body).Decode(&raw); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	existing, _ := s.store.GetEmployee(r.Context(), id)
+	var req core.Employee
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &req) != nil || json.Unmarshal(raw, &fields) != nil || fields == nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if err := core.ValidateToolCapabilities(req.ToolCapabilities); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	existing, err := s.store.GetEmployee(r.Context(), id)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "could not load role configuration")
+		return
+	}
 	if existing != nil {
 		if req.Name != "" {
 			existing.Name = req.Name
@@ -188,10 +202,15 @@ func (s *Server) handleUpdateEmployee(w http.ResponseWriter, r *http.Request) {
 		if req.ThinkingLevel != "" {
 			existing.ThinkingLevel = req.ThinkingLevel
 		}
-		if req.Instructions != "" {
+		if _, present := fields["instructions"]; present {
 			existing.Instructions = req.Instructions
 		}
-		existing.AutoCompact = req.AutoCompact
+		if _, present := fields["tool_capabilities"]; present {
+			existing.ToolCapabilities = req.ToolCapabilities
+		}
+		if _, present := fields["auto_compact"]; present {
+			existing.AutoCompact = req.AutoCompact
+		}
 		if req.CompactThreshold > 0 {
 			existing.CompactThreshold = req.CompactThreshold
 		}
@@ -232,6 +251,10 @@ func (s *Server) handleCreateEmployee(w http.ResponseWriter, r *http.Request) {
 	var emp core.Employee
 	if err := json.NewDecoder(r.Body).Decode(&emp); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if err := core.ValidateToolCapabilities(emp.ToolCapabilities); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	if emp.ID == "" {

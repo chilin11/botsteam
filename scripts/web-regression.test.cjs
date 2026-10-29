@@ -522,7 +522,7 @@ test('stale per-tab CSRF refreshes credentials without replaying the failed writ
   assert.equal((await f.apiFetch('/api/tasks',{method:'POST',body:{title:'retry'}})).status,200);assert.equal(calls.at(-1).options.headers['X-Botsteam-CSRF'],'new-tab-token');
 });
 
-test('roles panel renders dual-pane card list; Computer Use is a skill on every role, not an operator role', () => {
+test('roles panel renders dual-pane cards and default capability checkboxes, preserving legacy roles', () => {
   const f = fixture();
   f.setEmployees([
     { id: 'bot_leader', name: 'Leader', role: 'leader', task_level: 'senior' },
@@ -541,7 +541,7 @@ test('roles panel renders dual-pane card list; Computer Use is a skill on every 
   assert.equal(f.document.getElementById('role-display-heading').textContent, '前端工程师');
   const chips = f.document.getElementById('role-capabilities-chips');
   const computer = chips.children.find(chip => /Computer Use/.test(chip.textContent));
-  assert.ok(computer && /active/.test(computer.className), 'every role can use the built-in Computer Use skill');
+  assert.ok(computer && computer.children[0].type === 'checkbox' && computer.children[0].checked, 'legacy null capabilities default Computer Use on and remain editable');
 
   cardsList.children[2].listeners.click();
   assert.equal(f.document.getElementById('cfg-role').value, 'operator', 'legacy roles are preserved, not blanked');

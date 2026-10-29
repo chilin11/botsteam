@@ -36,6 +36,19 @@ test('editing a saved provider never puts its masked key into the input or stora
   assert.equal(f.storage.size, 1); assert.equal(f.storage.get('botsteam_theme'), 'dark');
   assert.match(f.document.getElementById('prov-key-input').placeholder, /leave blank/);
 });
+test('switching providers refreshes the visible protocol and never changes another provider', async () => {
+  const f = fixture(), a = {...provider}, b = {id:'anthropic-b', api:'anthropic-messages', baseUrl:'https://other.example/v1', apiKey:'••••••••', authHeader:true, models:[{id:'claude-b'}]};
+  const refreshed = []; f.controller.setChoice = (id, value) => { f.document.getElementById(id).value = value; refreshed.push([id,value]); };
+  f.controller.providers = [a,b]; f.controller.loaded = true;
+  f.controller.edit(a); assert.equal(f.controller.draft().api,'openai-responses');
+  f.controller.edit(b); assert.equal(f.controller.draft().api,'anthropic-messages'); assert.equal(f.controller.draft().authHeader,true);
+  assert.ok(refreshed.some(([id,v]) => id === 'prov-api-select' && v === 'anthropic-messages'));
+  f.document.getElementById('prov-api-select').value='openai-completions'; f.document.getElementById('prov-key-input').value='replacement';
+  f.setHandler(async (url, options) => ({ok:true,json:async()=> url === '/api/providers' && !options ? [a,b] : {ok:true}}));
+  await f.controller.save(); const sent=f.requests.find(r=>r.options?.method==='POST' && r.url==='/api/providers').options.body;
+  assert.equal(sent.id,'anthropic-b'); assert.equal(sent.api,'openai-completions'); assert.equal(a.api,'openai-responses');
+  f.controller.edit(a); assert.equal(f.controller.draft().api,'openai-responses');
+});
 test('manual model addition de-duplicates and existing model metadata survives discovery and save', async () => {
   const f = fixture(); f.controller.providers = [provider]; f.controller.loaded = true; f.controller.edit(provider);
   f.document.getElementById('prov-model-add-input').value = 'model-a'; f.controller.addModel();

@@ -61,6 +61,23 @@ export default async function (pi: any) {
   // Every tool schema is resent on every model call; members never get Leader-only tools.
   const leaderOnly = new Set(["team_list", "delegate_tasks", "delegate_task", "task_result"]);
   const isLeader = process.env.BOTSTEAM_TOOLSET === "leader";
+  const groups = new Set(["files", "shell", "browser", "computer", "review", "planning"]);
+  const configured = JSON.parse(process.env.BOTSTEAM_TOOL_CAPABILITIES || "null");
+  if (configured !== null && (!Array.isArray(configured) || configured.length > groups.size || new Set(configured).size !== configured.length || configured.some((key: any) => !groups.has(key)))) throw new Error("Invalid role tool capabilities");
+  const enabled = (group: string) => configured === null || configured.includes(group);
+  const toolGroup = (name: string) => {
+    if (["read", "edit", "write", "grep", "find", "ls"].includes(name)) return "files";
+    if (name === "bash") return "shell";
+    if (["Browser", "BrowserPreview", "preview_file"].includes(name)) return "browser";
+    if (["computer_screenshot", "computer_action"].includes(name)) return "computer";
+    if (leaderOnly.has(name)) return "planning";
+    return "";
+  };
+  // Freeze once per process. Role settings never hot-rewrite a running toolset.
+  pi.on("session_start", () => {
+    if (configured === null) return;
+    pi.setActiveTools(pi.getActiveTools().filter((name: string) => !toolGroup(name) || enabled(toolGroup(name))));
+  });
   // Remove only our private identity from extension diagnostics; never print it.
   async function call(path: string, data: unknown, signal?: AbortSignal) {
     const timeout = AbortSignal.timeout(150_000);
@@ -85,6 +102,7 @@ export default async function (pi: any) {
   });
   for (const [name, definition] of Object.entries(tools)) {
     if (leaderOnly.has(name) && !isLeader) continue;
+    if (toolGroup(name) && !enabled(toolGroup(name))) continue;
     pi.registerTool({ name, label: name, description: definition.description, parameters: definition.parameters,
       async execute(callID: string, args: unknown, signal?: AbortSignal) {
         const result = name === "Browser" ? await call("browser", args, signal) : await call("tool", { name, call_id: callID, args }, signal);

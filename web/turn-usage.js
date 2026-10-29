@@ -56,13 +56,6 @@
       } finally { if (entry.loading === stamp) entry.loading = ""; if (current()) this.render(entry); }
     }
     number(value) { return Number.isSafeInteger(value) && value >= 0 ? value.toLocaleString(this.o.language() === "en" ? "en-US" : "zh-CN") : "—"; }
-    counts(tokens) {
-      const list = node("dl", "turn-usage-counts");
-      for (const [key, zh, en] of [["input", "输入", "Input"], ["output", "输出", "Output"], ["cache_read", "缓存读", "Cache read"], ["cache_write", "缓存写", "Cache write"]]) {
-        const cell = node("div", "turn-usage-count"); cell.append(node("dt", "", this.text(zh, en)), node("dd", "", this.number(tokens?.[key]))); list.appendChild(cell);
-      }
-      return list;
-    }
     render(entry) {
       const data = entry.data;
       entry.el.hidden = !data && !entry.error;
@@ -79,22 +72,33 @@
       const count = data.bots.length, total = data.tokens ? `${this.number(data.tokens.total)} Tokens` : this.text("用量未知", "Usage unknown");
       entry.meta.textContent = `${total} · ${count} Bot${count === 1 ? "" : "s"}${data.complete ? "" : this.text(" · 不完整", " · incomplete")}`;
       entry.el.dataset.complete = String(data.complete);
-      const parts = [];
-      if (data.tokens) {
-        parts.push(node("p", "turn-usage-total", this.text(data.complete ? "本轮合计" : "已知用量小计（非完整总量）", data.complete ? "Turn total" : "Known subtotal (not the full total)")), this.counts(data.tokens));
+      const table = node("table", "turn-usage-table"), head = node("thead", ""), headings = node("tr", ""), body = node("tbody", "");
+      const columns = [["input", "输入", "Input"], ["output", "输出", "Output"], ["cache_read", "缓存读", "Cache read"], ["cache_write", "缓存写", "Cache write"], ["total", "合计", "Total"]];
+      for (const label of [this.text("成员 / 模型 · Runs", "Bot / model · Runs"), ...columns.map(([, zh, en]) => this.text(zh, en))]) {
+        const cell = node("th", "", label); cell.scope = "col"; headings.appendChild(cell);
       }
+      head.appendChild(headings); table.append(head, body);
+      const appendCounts = (row, tokens) => { for (const [key] of columns) row.appendChild(node("td", "turn-usage-number", this.number(tokens?.[key]))); };
       for (const bot of data.bots) {
-        const row = node("section", "turn-usage-bot"), name = this.o.name(bot.employee_id) || bot.employee_id;
-        const known = bot.known_runs > 0 || bot.runs === 0;
-        const summary = known ? `${this.number(bot.tokens?.total)} Tokens${bot.missing_runs || bot.partial_runs ? this.text("（小计）", " (subtotal)") : ""}` : this.text("未知", "Unknown");
-        const head = node("div", "turn-usage-bot-head"); head.append(node("strong", "", name), node("span", "", summary)); row.appendChild(head);
-        row.appendChild(node("p", "turn-usage-model", `${(bot.models || []).join(" · ") || this.text("无模型调用", "No model calls")} · ${bot.runs} Run${bot.runs === 1 ? "" : "s"}`));
-        row.appendChild(this.counts(known ? bot.tokens : null));
-        if (bot.missing_runs || bot.partial_runs) row.appendChild(node("p", "turn-usage-note", this.text(`${bot.missing_runs || 0} 次记录未知/旧版未计入，${bot.partial_runs || 0} 次只有过程采样。`, `${bot.missing_runs || 0} unknown/legacy runs excluded; ${bot.partial_runs || 0} runs have non-final samples only.`)));
-        parts.push(row);
+        const row = node("tr", "turn-usage-bot"), identity = node("th", "turn-usage-identity"); identity.scope = "row";
+        const known = bot.known_runs > 0 || bot.runs === 0, uncertain = bot.missing_runs || bot.partial_runs;
+        identity.appendChild(node("strong", "", this.o.name(bot.employee_id) || bot.employee_id));
+        identity.appendChild(node("span", "turn-usage-model", `${(bot.models || []).join(" · ") || this.text("无模型调用", "No model calls")} · ${bot.runs} Run${bot.runs === 1 ? "" : "s"}`));
+        if (uncertain) {
+          const note = node("span", "turn-usage-uncertain", this.text(`${known ? "小计" : "未知"} · ${bot.missing_runs || 0} 未知 / ${bot.partial_runs || 0} 过程采样`, `${known ? "Subtotal" : "Unknown"} · ${bot.missing_runs || 0} unknown / ${bot.partial_runs || 0} partial`));
+          note.title = this.text("未知/旧版 Run 未计入；过程采样并非最终用量。", "Unknown/legacy runs excluded; partial samples are not final usage.");
+          identity.appendChild(note);
+        }
+        row.appendChild(identity); appendCounts(row, known ? bot.tokens : null); body.appendChild(row);
       }
-      parts.push(node("p", "turn-usage-note", this.text("每个 Run 只取最后一次用量，续聊扣除前轮基线。缓存读写独立列出；这是 Token 消耗，不是上下文占用或费用账单。", "Last usage snapshot per Run; continued sessions exclude earlier turns. Cache reads/writes are separate. Token usage is not context occupancy or a billing statement.")));
-      entry.body.replaceChildren(...parts);
+      if (count > 1 && data.tokens) {
+        const foot = node("tfoot", ""), row = node("tr", ""), label = node("th", "", this.text(data.complete ? "合计" : "已知小计 · 不完整", data.complete ? "Total" : "Known subtotal · incomplete"));
+        label.scope = "row"; row.appendChild(label); appendCounts(row, data.tokens); foot.appendChild(row); table.appendChild(foot);
+      }
+      const scroller = node("div", "turn-usage-table-scroll"); scroller.tabIndex = 0; scroller.appendChild(table);
+      const note = node("p", "turn-usage-note", this.text("Tokens · 非上下文占用或账单", "Tokens · not context occupancy or billing"));
+      note.title = this.text("每个 Run 只取最后用量；续聊扣除前轮基线，缓存读写单列。小计不含未知 Run，过程采样并非最终值。", "Last usage per Run; continuations exclude earlier baselines, cache reads/writes separate. Subtotals exclude unknown runs; partial samples are not final.");
+      entry.body.replaceChildren(scroller, note);
     }
     // Preserve the single-chat DOM structure; append exactly once after its real root.
     layout(groups, entries, nodes) {

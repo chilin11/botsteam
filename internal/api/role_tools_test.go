@@ -1,0 +1,48 @@
+package api_test
+
+import (
+	"context"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"botsteam/internal/api"
+	"botsteam/internal/permissions"
+)
+
+func TestDisabledRoleToolsAreRejectedBeforeApprovalOrExecution(t *testing.T) {
+	srv, db, request := setupTestServer(t)
+	defer db.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	broker := permissions.New(time.Second, nil)
+	srv.ConfigureServices(api.Services{Permissions: broker})
+	token, cleanup := broker.Register(ctx, permissions.Run{RunID: "role-run", TaskID: "role-task", ProjectID: "proj_botsteam", EmployeeID: "bot_frontend", Root: t.TempDir(), ToolCapabilities: []string{}})
+	defer cleanup()
+	for _, tc := range []struct{ path, body string }{
+		{"authorize", `{"call_id":"read","tool":"read","input":{"path":"fixture.txt"}}`},
+		{"authorize", `{"call_id":"write","tool":"write","input":{"path":"fixture.txt","content":"must not write"}}`},
+		{"authorize", `{"call_id":"shell","tool":"bash","input":{"command":"must not run"}}`},
+		{"browser", `{"action":"navigate","url":"http://127.0.0.1:9999/"}`},
+		{"tool", `{"name":"BrowserPreview","args":{"path":"fixture.html"}}`},
+		{"tool", `{"name":"preview_file","args":{"path":"fixture.html"}}`},
+		{"tool", `{"name":"computer_screenshot","args":{}}`},
+		{"tool", `{"name":"computer_action","args":{"action":"click","x":1,"y":1}}`},
+		{"tool", `{"name":"delegate_tasks","args":{}}`},
+		{"tool", `{"name":"team_list","args":{}}`},
+	} {
+		t.Run(tc.body, func(t *testing.T) {
+			r := request("POST", "/api/runtime/"+tc.path, strings.NewReader(tc.body))
+			r.Header.Set("Authorization", "Bearer "+token)
+			w := httptest.NewRecorder()
+			srv.ServeHTTP(w, r)
+			if w.Code != 403 || !strings.Contains(w.Body.String(), "disabled") {
+				t.Fatalf("%d %s", w.Code, w.Body.String())
+			}
+		})
+	}
+	if len(broker.List("")) != 0 {
+		t.Fatal("disabled tools produced permission requests")
+	}
+}

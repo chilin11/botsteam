@@ -33,12 +33,12 @@ func memberFocus(instructions string) string {
 }
 
 // reviewGateMember returns the reviewer used for automatic review gates, or nil.
-// A team opts in simply by having a member whose role is "reviewer".
+// A team opts in with a reviewer whose review capability is enabled.
 func reviewGateMember(rows []core.Employee) *core.Employee {
 	var best *core.Employee
 	rank := map[string]int{"principal": 0, "senior": 1, "mid": 2, "junior": 3}
 	for i := range rows {
-		if rows[i].Role != "reviewer" {
+		if rows[i].Role != "reviewer" || !core.AllowsToolCapability(rows[i].ToolCapabilities, "review") {
 			continue
 		}
 		r, ok := rank[rows[i].TaskLevel]

@@ -1,0 +1,69 @@
+package store
+
+import (
+	"botsteam/internal/core"
+	"context"
+	"database/sql"
+	"path/filepath"
+	"testing"
+)
+
+func TestRoleCapabilitiesMigrationAndRestart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "roles.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	emp, err := s.GetEmployee(ctx, "bot_frontend")
+	if err != nil || emp == nil || emp.ToolCapabilities != nil {
+		t.Fatalf("legacy: %+v %v", emp, err)
+	}
+	emp.ToolCapabilities = []string{}
+	if err = s.UpsertEmployee(ctx, emp); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	emp, err = s.GetEmployee(ctx, "bot_frontend")
+	if err != nil || emp.ToolCapabilities == nil || len(emp.ToolCapabilities) != 0 {
+		t.Fatalf("empty not persisted: %+v %v", emp, err)
+	}
+	emp.ToolCapabilities = []string{"browser", "shell"}
+	if err = s.UpsertEmployee(ctx, emp); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	s, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	emp, err = s.GetEmployee(ctx, "bot_frontend")
+	if err != nil || len(emp.ToolCapabilities) != 2 || emp.ToolCapabilities[0] != "browser" {
+		t.Fatalf("selection lost: %+v %v", emp, err)
+	}
+	s.Close()
+	// Simulate an existing installation whose employees table predates this column.
+	db, err := sql.Open("sqlite3", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec(`ALTER TABLE employees DROP COLUMN tool_capabilities`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	s, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	emp, err = s.GetEmployee(ctx, "bot_frontend")
+	if err != nil || emp.ToolCapabilities != nil || !core.AllowsToolCapability(emp.ToolCapabilities, "files") {
+		t.Fatalf("migration changed legacy behavior: %+v %v", emp, err)
+	}
+}

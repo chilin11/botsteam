@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -81,6 +82,7 @@ func (s *Store) migrate() error {
 		instructions TEXT NOT NULL DEFAULT '',
 		auto_compact INTEGER NOT NULL DEFAULT 1,
 		compact_threshold INTEGER NOT NULL DEFAULT 75,
+		tool_capabilities TEXT NOT NULL DEFAULT 'null',
 		created_at DATETIME NOT NULL,
 		updated_at DATETIME NOT NULL
 	);
@@ -388,15 +390,19 @@ func (s *Store) GetEmployee(ctx context.Context, id string) (*core.Employee, err
 	defer s.mu.RUnlock()
 
 	var emp core.Employee
+	var caps string
 	row := s.db.QueryRowContext(ctx, `
-		SELECT id, name, role, avatar, task_level, provider_id, model_id, thinking_level, instructions, auto_compact, compact_threshold, created_at, updated_at
+		SELECT id, name, role, avatar, task_level, provider_id, model_id, thinking_level, instructions, auto_compact, compact_threshold, created_at, updated_at, tool_capabilities
 		FROM employees WHERE id = ?
 	`, id)
-	err := row.Scan(&emp.ID, &emp.Name, &emp.Role, &emp.Avatar, &emp.TaskLevel, &emp.ProviderID, &emp.ModelID, &emp.ThinkingLevel, &emp.Instructions, &emp.AutoCompact, &emp.CompactThreshold, &emp.CreatedAt, &emp.UpdatedAt)
+	err := row.Scan(&emp.ID, &emp.Name, &emp.Role, &emp.Avatar, &emp.TaskLevel, &emp.ProviderID, &emp.ModelID, &emp.ThinkingLevel, &emp.Instructions, &emp.AutoCompact, &emp.CompactThreshold, &emp.CreatedAt, &emp.UpdatedAt, &caps)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
+		return nil, err
+	}
+	if err := decodeEmployeeCapabilities(caps, &emp); err != nil {
 		return nil, err
 	}
 	return &emp, nil
@@ -407,7 +413,7 @@ func (s *Store) ListEmployees(ctx context.Context) ([]core.Employee, error) {
 	defer s.mu.RUnlock()
 
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, name, role, avatar, task_level, provider_id, model_id, thinking_level, instructions, auto_compact, compact_threshold, created_at, updated_at
+		SELECT id, name, role, avatar, task_level, provider_id, model_id, thinking_level, instructions, auto_compact, compact_threshold, created_at, updated_at, tool_capabilities
 		FROM employees ORDER BY role = 'leader' DESC, name ASC
 	`)
 	if err != nil {
@@ -418,17 +424,37 @@ func (s *Store) ListEmployees(ctx context.Context) ([]core.Employee, error) {
 	var list []core.Employee
 	for rows.Next() {
 		var emp core.Employee
-		if err := rows.Scan(&emp.ID, &emp.Name, &emp.Role, &emp.Avatar, &emp.TaskLevel, &emp.ProviderID, &emp.ModelID, &emp.ThinkingLevel, &emp.Instructions, &emp.AutoCompact, &emp.CompactThreshold, &emp.CreatedAt, &emp.UpdatedAt); err != nil {
+		var caps string
+		if err := rows.Scan(&emp.ID, &emp.Name, &emp.Role, &emp.Avatar, &emp.TaskLevel, &emp.ProviderID, &emp.ModelID, &emp.ThinkingLevel, &emp.Instructions, &emp.AutoCompact, &emp.CompactThreshold, &emp.CreatedAt, &emp.UpdatedAt, &caps); err != nil {
+			return nil, err
+		}
+		if err := decodeEmployeeCapabilities(caps, &emp); err != nil {
 			return nil, err
 		}
 		list = append(list, emp)
 	}
 	return list, rows.Err()
 }
+func decodeEmployeeCapabilities(raw string, emp *core.Employee) error {
+	if err := json.Unmarshal([]byte(raw), &emp.ToolCapabilities); err != nil {
+		return fmt.Errorf("employee %s tool capabilities: %w", emp.ID, err)
+	}
+	if err := core.ValidateToolCapabilities(emp.ToolCapabilities); err != nil {
+		return fmt.Errorf("employee %s tool capabilities: %w", emp.ID, err)
+	}
+	return nil
+}
 
 func (s *Store) UpsertEmployee(ctx context.Context, emp *core.Employee) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := core.ValidateToolCapabilities(emp.ToolCapabilities); err != nil {
+		return err
+	}
+	caps, err := json.Marshal(emp.ToolCapabilities)
+	if err != nil {
+		return err
+	}
 
 	now := time.Now().UTC()
 	if emp.CreatedAt.IsZero() {
@@ -441,9 +467,9 @@ func (s *Store) UpsertEmployee(ctx context.Context, emp *core.Employee) error {
 	if emp.CompactThreshold <= 0 {
 		emp.CompactThreshold = 75
 	}
-	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO employees (id, name, role, avatar, task_level, provider_id, model_id, thinking_level, instructions, auto_compact, compact_threshold, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	_, err = s.db.ExecContext(ctx, `
+		INSERT INTO employees (id, name, role, avatar, task_level, provider_id, model_id, thinking_level, instructions, auto_compact, compact_threshold, created_at, updated_at, tool_capabilities)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			name = excluded.name,
 			role = excluded.role,
@@ -455,8 +481,9 @@ func (s *Store) UpsertEmployee(ctx context.Context, emp *core.Employee) error {
 			instructions = excluded.instructions,
 			auto_compact = excluded.auto_compact,
 			compact_threshold = excluded.compact_threshold,
+			tool_capabilities = excluded.tool_capabilities,
 			updated_at = excluded.updated_at
-	`, emp.ID, emp.Name, emp.Role, emp.Avatar, emp.TaskLevel, emp.ProviderID, emp.ModelID, emp.ThinkingLevel, emp.Instructions, emp.AutoCompact, emp.CompactThreshold, emp.CreatedAt, emp.UpdatedAt)
+	`, emp.ID, emp.Name, emp.Role, emp.Avatar, emp.TaskLevel, emp.ProviderID, emp.ModelID, emp.ThinkingLevel, emp.Instructions, emp.AutoCompact, emp.CompactThreshold, emp.CreatedAt, emp.UpdatedAt, string(caps))
 	return err
 }
 func (s *Store) DeleteEmployee(ctx context.Context, id string) error {

@@ -41,6 +41,10 @@
       this.tab = "providers";
     }
     el(id) { return document.getElementById(id); }
+    setChoice(id, value) {
+      if (window.BotsTeamChoices) window.BotsTeamChoices.setValue(id, value);
+      else this.el(id).value = value;
+    }
     text(zh, en) { return this.options.language() === "en" ? en : zh; }
     feedback(message = "", error = false) {
       const el = this.el("prov-test-feedback");
@@ -150,6 +154,7 @@
       localStorage.setItem("botsteam_theme", theme);
     }
     selectTab(tab) {
+      if (this.busy || this.options.roleBusy?.()) return;
       this.tab = settingsTabs.includes(tab) ? tab : "providers";
       settingsTabs.forEach(key => {
         const active = key === this.tab;
@@ -160,6 +165,7 @@
         this.el(`pane-${key}`).setAttribute("role", "tabpanel");
         this.el(`pane-${key}`).style.display = active ? "block" : "none";
       });
+      this.el("pane-providers").parentElement?.scrollTo(0, 0);
       if (this.tab === "permissions") this.options.onPermissions?.();
       if(this.tab==="skills")this.loadSkills();
       if(this.tab==="plugins")this.options.onPlugins?.();
@@ -197,14 +203,16 @@
       this.expandedModels.clear();
       this.editingModelId = this.models[0]?.id || "";
       this.el("prov-model-search").value = "";
-      this.el("prov-auth-select").value = provider?.authHeader === true ? "bearer" : "default";
+      this.setChoice("prov-auth-select", provider?.authHeader === true ? "bearer" : "default");
       this.el("prov-id-input").value = provider?.id || "";
       this.el("prov-id-input").disabled = !!provider;
-      this.el("prov-api-select").value = provider?.api || "openai-completions";
+      this.setChoice("prov-api-select", provider?.api || "openai-completions");
       this.el("prov-url-input").value = provider?.baseUrl || "";
       const key = this.el("prov-key-input");
       key.value = "";
       key.type = "password";
+      this.el("btn-prov-toggle-key").setAttribute("aria-pressed", "false");
+      this.el("provider-editing-label").textContent = provider?.id || this.text("新服务商 · 未保存", "New provider · unsaved");
       key.placeholder = provider?.apiKey ? this.text("已保存密钥 · 留空保留", "Saved key · leave blank to keep") : this.text("输入 API Key（本地服务可留空）", "API key (optional for local services)");
       this.el("prov-preset-select").value = "custom";
       this.el("btn-prov-delete").disabled = !provider;
@@ -226,11 +234,12 @@
       }
       this.el("prov-preset-select").value = key;
       this.el("prov-id-input").value = preset.id;
-      this.el("prov-api-select").value = preset.api;
+      this.setChoice("prov-api-select", preset.api);
       this.el("prov-url-input").value = preset.baseUrl;
       this.el("prov-key-input").value = preset.group === "local" ? preset.id : "";
       this.renderProtocolHint();
       this.dirty = true;
+      this.el("provider-editing-label").textContent = preset.id || this.text("新服务商", "New provider");
     }
     renderProviders() {
       const list = this.el("providers-cards-list");
@@ -242,7 +251,8 @@
         button.setAttribute("aria-pressed", String(this.selected === provider.id));
         const mark = node("span", "provider-monogram", provider.id.slice(0, 1).toUpperCase());
         const info = node("span", "provider-card-info");
-        info.append(node("span", "provider-card-name", provider.id), node("span", "provider-card-sub", `${provider.models?.length || 0} ${this.text("个模型", "models")}`));
+        const protocol = {"openai-completions":"Chat", "openai-responses":"Responses", "anthropic-messages":"Anthropic", "google-generative-ai":"Gemini"}[provider.api] || provider.api;
+        info.append(node("span", "provider-card-name", provider.id), node("span", "provider-card-sub", `${protocol} · ${provider.models?.length || 0} ${this.text("个模型", "models")}`));
         button.append(mark, info);
         button.disabled = this.busy;
         button.addEventListener("click", () => this.edit(provider));
@@ -331,6 +341,7 @@
         const card=node("div","model-catalog-card"+(selected.has(model.id)?" is-selected":""));card.dataset.modelId=model.id;
         const row=node("label","model-catalog-row"),checkbox=node("input");checkbox.type="checkbox";checkbox.checked=selected.has(model.id);checkbox.disabled=this.busy;checkbox.setAttribute("aria-label",`${this.text("选择","Select")} ${model.id}`);checkbox.addEventListener("change",()=>this.selectModel(model.id,checkbox.checked));
         const identity=node("span","model-catalog-identity");identity.appendChild(node("span","model-catalog-id",model.id));
+        if (model.name && model.name !== model.id) identity.appendChild(node("span", "model-catalog-name", model.name));
         row.append(checkbox,identity,node("span","model-catalog-meta",this.modelSummary(model)));
         const edit=node("button","model-row-edit",this.text("参数","Edit"));edit.type="button";edit.disabled=this.busy;edit.setAttribute("aria-label",`${this.text("编辑参数","Edit parameters")} · ${model.id}`);edit.setAttribute("aria-expanded",String(this.editingModelId===model.id));
         edit.addEventListener("click",()=>{this.editingModelId=model.id;this.renderModels();this.el("model-editor").scrollIntoView?.({block:"nearest"});});card.append(row,edit);list.appendChild(card);
@@ -391,6 +402,8 @@
       this.el("prov-id-input").disabled = value || !!this.selected;
       this.el("btn-prov-delete").disabled = value || !this.selected;
       this.renderModels();
+      window.BotsTeamChoices?.refresh("prov-api-select");
+      window.BotsTeamChoices?.refresh("prov-auth-select");
     }
     async discover() {
       if (this.busy) return;
@@ -422,11 +435,14 @@
         const draft = this.draft();
         this.validate(draft);
         this.setBusy(true);
+        this.feedback(this.text("正在保存…", "Saving…"));
         await this.json("/api/providers", { method: "POST", body: draft });
         this.selected = draft.id;
         this.dirty = false;
         this.el("prov-key-input").value = "";
         this.el("prov-key-input").type = "password";
+        this.el("btn-prov-toggle-key").setAttribute("aria-pressed", "false");
+        this.el("provider-editing-label").textContent = draft.id;
         await this.load();
         this.el("prov-key-input").placeholder = this.text("留空保留已保存的密钥", "Leave blank to keep the saved key");
         this.feedback(this.text("已保存。新配置用于后续任务。", "Saved. Changes apply to subsequent tasks."));

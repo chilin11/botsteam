@@ -1,6 +1,16 @@
 # BotsTeam 审查与验证记录
 
-## 最新开发验收：直接 Electron/Chromium、任务作用域 Browser 与完成态用量
+## 最新开发验收：紧凑角色/服务商设置与可配置工具能力
+
+- 删除不再使用的 `scripts/app_launcher.swift` 及其 WK 宿主测试，改为验证 Electron 同源主 frame IPC；保留旧数据目录和 WK 界面状态的只读迁移，避免丢失用户数据。
+- Role 与 Provider 的保存/反馈移到固定可见的设置顶部；Role 切换、关闭时保护未保存修改，保存期间防跨角色误写。Role 模型按当前 Provider 搜索/选择，也保留手动输入。不同 Provider 的协议与认证在切换时刷新真实选择状态；后端仍按 Provider ID 独立保存，修改协议或端点仍须重新输入密钥。
+- Role 工具能力改为实际复选项并持久化：文件、Shell、Browser、Computer Use、审查、统筹。旧角色默认维持原能力；显式空列表表示关闭全部。变更只影响后续 Run：Pi 工具注册与 Go runtime/Broker 均按运行开始时冻结的设置限制，项目授权独立；统筹仅真实团队 Leader 可用，审查控制自动审查资格。Shell/插件/MCP 以宿主权限执行，并非 OS 沙箱。
+- 本轮用量仍默认折叠，展开为每 Bot 一行的紧凑表格，含输入、输出、缓存读写、合计、实际模型和 Run；未知/partial 仍明确标注，不改变统计口径。去除写着 BotsTeam 的独立顶部栏，保留原有侧栏切换/状态及 macOS 红黄绿按钮和窗口拖动区。
+- 验证：全量 Go race/vet、前端 163 项、真 Electron/CDP、图标 5 项通过；真实捆绑 Pi 本地模型夹具验证默认、全禁、单文件、单浏览器四种工具列表，关闭的工具在 Go 拒绝且不产生审批；数据库迁移/重启、空列表与部分更新、双 Provider 协议隔离通过。零付费推理。
+- 真实打包 App 的 1280×820/1024×680、深浅色窗口检查通过：Provider 协议来回切换、Role 搜索选模型和修改能力后回读、滚动后保存按钮仍可见、单 Bot 用量无重复合计、原生 Browser 会话隔离/隐藏恢复、无页面溢出；实际截图已查看。
+- App/DMG、Pi 和 backend 严格验签及 DMG checksum 通过；确认无活动任务后备份并替换 `/Applications/BotsTeam.app`，旧包和数据库保存在本会话 scratch 的 `botsteam-role-update-20261028-231117/`。原库 inode、14 表 3003 行的原列、两份私密模型/权限配置不变；旧 Role 新字段为 `null` 保留原行为；301 项包文件/链接与实际服务前端一致，生产无远程调试端口。
+
+## 先前开发验收：直接 Electron/Chromium、任务作用域 Browser 与完成态用量
 
 - **直接替换宿主，不是双重套壳**：发布入口改为 `desktop/main.cjs`，Electron/Chromium 直接显示现有 `web/` 界面，并用独立 WebContentsView 承载 Browser；旧 Cocoa/WKWebView 不再参与发布启动。Go/SQLite 继续作为身份、调度、权限和事件的唯一权威，官方独立 Pi RPC 仍是唯一编码引擎；不重写 React、不增加第二套代理队列。用户无需另装 Node/npm、Chrome 或 Pi。
 - **真实 Browser 与 BrowserPreview**：按需内置 `browser-use` 技能，支持 AX snapshot/UID、click/fill、JPEG、console/evaluate 与受限 CDP。Go 从真实 run 推导项目/对话/Bot scope，观察与控制分别授权；无目录先添加目录。BrowserPreview 经授权后直接导航所属 guest，已有 Dev URL 优先。跨会话独立页面，后台不抢焦点，收起不销毁，最多 8 页 LRU；Browser 登录分区与 App Cookie/IPC 隔离。原生模式不再由完成摘要、预览事件或文件刷新自动导航当前会话。

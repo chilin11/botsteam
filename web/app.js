@@ -973,34 +973,70 @@
     }
     select.value = role;
   }
-  function renderRoleCapabilities(role) {
+  const roleCapabilityKeys = ["files", "shell", "browser", "computer", "review", "planning"];
+  let roleBaseline = "", roleNewDraft = false, roleSaving = false;
+  const roleDisabledControls = new Map();
+  function selectedRoleCapabilities() {
+    return Array.from(document.querySelectorAll("#role-capabilities-chips input:checked"), input => input.value);
+  }
+  function roleFormSnapshot() {
+    return JSON.stringify([...["cfg-name", "cfg-role", "cfg-level", "cfg-avatar-input", "cfg-provider", "cfg-model", "cfg-thinking", "cfg-instructions", "cfg-compact-threshold"].map(id => document.getElementById(id)?.value || ""), document.getElementById("cfg-auto-compact")?.checked, selectedRoleCapabilities()]);
+  }
+  function roleHasChanges() { return roleNewDraft || !!roleBaseline && roleBaseline !== roleFormSnapshot(); }
+  function canDiscardRole() {
+    return !roleSaving && (!roleHasChanges() || confirm(currentLang === "en" ? "Discard unsaved role changes?" : "放弃尚未保存的角色修改？"));
+  }
+  function roleDraftChanged() {
+    if (!roleSaving) document.getElementById("bot-save-feedback").textContent = roleHasChanges() ? (currentLang === "en" ? "Unsaved changes" : "有未保存的修改") : "";
+  }
+  function markRoleLoaded(isNew = false) {
+    roleNewDraft = isNew;
+    roleBaseline = roleFormSnapshot();
+    document.getElementById("role-editing-label").textContent = document.getElementById("cfg-name").value;
+    roleDraftChanged();
+  }
+  function setRoleBusy(busy) {
+    roleSaving = busy;
+    const pane = document.getElementById("pane-bots");
+    pane.setAttribute("aria-busy", String(busy));
+    if (busy) pane.querySelectorAll("input, select, textarea, button").forEach(el => { roleDisabledControls.set(el, el.disabled); el.disabled = true; });
+    else { roleDisabledControls.forEach((disabled, el) => { el.disabled = disabled; }); roleDisabledControls.clear(); }
+    window.BotsTeamChoices?.refreshAll();
+    renderRolesCardsList();
+  }
+  function selectRole(botId) {
+    if (botId && botId === editingBotId) return !roleSaving;
+    if (!canDiscardRole()) {
+      document.getElementById("cfg-bot-switcher").value = editingBotId || "";
+      return false;
+    }
+    loadBotConfigIntoForm(botId);
+    return true;
+  }
+  function renderRoleCapabilities(value) {
     const container = document.getElementById("role-capabilities-chips");
     if (!container) return;
+    const selected = new Set(Array.isArray(value) ? value : roleCapabilityKeys);
     container.replaceChildren();
-    const capabilities = [
-      { label: t("capFiles"), active: ["leader", "architect", "backend", "frontend", "fullstack", "qa", "reviewer", "operator"].includes(role) },
-      { label: t("capShell"), active: ["leader", "backend", "fullstack", "qa", "operator"].includes(role) },
-      { label: t("capBrowser"), active: ["frontend", "fullstack", "qa", "operator"].includes(role) },
-      { label: t("capComputer"), active: true }, // built-in skill for every Bot; each use is approved
-      { label: t("capReview"), active: ["leader", "reviewer"].includes(role) },
-      { label: t("capPlanning"), active: role === "leader" }
-    ];
-    capabilities.forEach(cap => {
-      const chip = document.createElement("span");
-      chip.className = "role-cap-chip" + (cap.active ? " active" : "");
-      chip.textContent = cap.label;
-      container.appendChild(chip);
-    });
+    for (const key of roleCapabilityKeys) {
+      const chip = document.createElement("label"), input = document.createElement("input"), label = document.createElement("span");
+      chip.className = "role-cap-chip";
+      input.type = "checkbox"; input.value = key; input.checked = selected.has(key); input.disabled = roleSaving;
+      label.textContent = t(`cap${key[0].toUpperCase()}${key.slice(1)}`);
+      input.addEventListener("change", roleDraftChanged);
+      chip.append(input, label); container.appendChild(chip);
+    }
+    document.getElementById("role-capabilities-hint").textContent = currentLang === "en" ? "Future runs only; project permissions are separate. Planning requires the actual Leader's team root task. Review controls automatic review eligibility." : "仅后续 Run 生效，项目授权独立。统筹仅真实 Leader 的团队根任务可用；审查控制自动审查资格。";
   }
   function renderRolesCardsList() {
     const list = document.getElementById("roles-cards-list");
     if (!list) return;
     list.replaceChildren();
     employees.forEach(emp => {
-      const card = document.createElement("div");
+      const card = document.createElement("button");
+      card.type = "button"; card.disabled = roleSaving;
       card.className = "role-nav-card" + (emp.id === editingBotId ? " active" : "");
-      card.setAttribute("role", "button");
-      card.setAttribute("tabindex", "0");
+      card.setAttribute("aria-pressed", String(emp.id === editingBotId));
       card.setAttribute("aria-label", employeeDisplayName(emp));
       const avatarBox = document.createElement("div");
       avatarBox.className = "avatar-preview-box";
@@ -1021,20 +1057,12 @@
       tags.append(roleBadge, levelBadge);
       info.append(name, tags);
       card.append(avatarBox, info);
-      const selectCard = () => {
-        editingBotId = emp.id;
-        const switcher = document.getElementById("cfg-bot-switcher");
-        if (switcher) switcher.value = emp.id;
-        Array.from(list.children || []).forEach(el => el.classList.remove("active"));
-        card.classList.add("active");
-        loadBotConfigIntoForm(emp.id);
-      };
-      card.addEventListener("click", selectCard);
-      card.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); selectCard(); } });
+      card.addEventListener("click", () => selectRole(emp.id));
       list.appendChild(card);
     });
   }
   function renderBotSwitcher(refreshForm = true) {
+    const preserveDraft = roleSaving || roleHasChanges();
     const switcher = document.getElementById("cfg-bot-switcher");
     if (switcher) {
       switcher.replaceChildren();
@@ -1046,13 +1074,13 @@
       });
     }
     if (employees.length > 0) {
-      if (!editingBotId || !employees.some(e => e.id === editingBotId)) {
+      if (!preserveDraft && (!editingBotId || !employees.some(e => e.id === editingBotId))) {
         editingBotId = employees[0].id;
       }
       if (switcher) switcher.value = editingBotId;
     }
     renderRolesCardsList();
-    if (refreshForm && editingBotId) loadBotConfigIntoForm(editingBotId);
+    if (refreshForm && editingBotId && !preserveDraft) loadBotConfigIntoForm(editingBotId);
   }
 
   async function loadAvailableModels() {
@@ -1080,9 +1108,9 @@
     return ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
   }
 
-  function updateModelContextTip(applyDefault = false) {
+  function updateModelContextTip(applyDefault = false, savedThinking) {
     const tip = document.getElementById("cfg-model-context-tip"), model = selectedRoleModel();
-    const select = document.getElementById("cfg-thinking"), previous = select.value || "off";
+    const select = document.getElementById("cfg-thinking"), previous = savedThinking ?? (select.value || "off");
     const supported = declaredThinkingLevels(model);
     const defaultLevel = window.BotsTeamModelCapabilities?.defaultThinking(model) || model?.botsteam?.thinkingLevel || model?.defaultThinkingLevel || "";
     const preferred = applyDefault ? (defaultLevel || (supported.includes(previous) ? previous : supported[0])) : previous;
@@ -1109,6 +1137,7 @@
     if (!settingsManager) {
       settingsManager = new window.BotsTeamSettings({
         api: apiFetch, language: () => currentLang, project:()=>currentProject, employees:()=>employees,
+        roleBusy: () => roleSaving,
         onProviders: providers => {
           configuredProviders = providers;
           renderProviderSelect();
@@ -1145,20 +1174,53 @@
     window.BotsTeamChoices?.refresh("cfg-provider");
   }
 
-  function updateModelSuggestions() {
-    const datalist = document.getElementById("model-suggestions");
-    datalist.replaceChildren();
+  function roleProviderModels() {
     const provider = document.getElementById("cfg-provider").value;
     const all = availableModels.filter(model => model.provider === provider);
     for (const model of configuredProviders.find(item => item.id === provider)?.models || []) {
-      if (!all.some(item => item.id === model.id)) all.push({ ...model, provider });
+      const index = all.findIndex(item => item.id === model.id);
+      if (index < 0) all.push({ ...model, provider }); else all[index] = { ...all[index], ...model };
     }
-    for (const model of all) {
-      const option = document.createElement("option");
-      option.value = model.id;
-      option.label = model.name || model.id;
-      datalist.appendChild(option);
+    return all;
+  }
+  function renderRoleModelPicker() {
+    const list = document.getElementById("role-model-options"), selected = document.getElementById("cfg-model").value.trim();
+    const provider = document.getElementById("cfg-provider").value, all = roleProviderModels();
+    const model = all.find(item => item.id === selected), summary = document.getElementById("role-model-selected");
+    summary.textContent = selected ? `${model?.name && model.name !== selected ? model.name + " · " : ""}${selected}${model ? "" : (currentLang === "en" ? " · manual / unlisted" : " · 手动 / 未列出")}` : (currentLang === "en" ? `Browse models · ${provider || "No provider"}` : `浏览模型 · ${provider || "未选服务商"}`);
+    const query = document.getElementById("role-model-search").value.trim().toLowerCase();
+    const filtered = all.filter(item => `${item.name || ""} ${item.id}`.toLowerCase().includes(query));
+    list.replaceChildren();
+    for (const item of filtered) {
+      const button = document.createElement("button"), name = document.createElement("span"), id = document.createElement("small");
+      button.type = "button"; button.className = "role-model-option"; button.disabled = roleSaving;
+      button.setAttribute("aria-pressed", String(item.id === selected));
+      name.textContent = item.name || item.id; id.textContent = item.id;
+      button.append(name, id);
+      button.addEventListener("click", () => {
+        if (roleSaving) return;
+        document.getElementById("cfg-model").value = item.id;
+        document.getElementById("role-model-picker").open = false;
+        updateModelSuggestions(); roleDraftChanged(); summary.focus();
+      });
+      list.appendChild(button);
     }
+    if (!filtered.length) {
+      const empty = document.createElement("p"); empty.className = "settings-empty";
+      empty.textContent = currentLang === "en" ? "No matching enabled models. Enter an exact model ID below, or configure this provider." : "无匹配的已启用模型。可在下方手动输入 ID，或配置此服务商。";
+      list.appendChild(empty);
+    }
+  }
+  function changeRoleProvider() {
+    // Keep only a model actually listed by the new provider. Manual IDs must
+    // be explicitly entered again; never mutate another role's configuration.
+    const input = document.getElementById("cfg-model");
+    if (!roleProviderModels().some(model => model.id === input.value.trim())) input.value = "";
+    document.getElementById("role-model-search").value = "";
+    updateModelSuggestions(); roleDraftChanged();
+  }
+  function updateModelSuggestions() {
+    renderRoleModelPicker();
     updateModelContextTip();
     window.BotsTeamChoices?.refreshAll(); composerControls?.refresh();
   }
@@ -1214,6 +1276,8 @@
   }
 
   function openBotSettings(targetTab = "providers", botID = "") {
+    if (roleSaving || settingsManager?.busy) return;
+    if (document.getElementById("bot-config-modal").classList.contains("active") && !canDiscardRole()) return;
     if (botID && employees.some(employee => employee.id === botID)) editingBotId = botID;
     if (employees.length > 0 && !editingBotId) editingBotId = employees[0].id;
     loadBotConfigIntoForm(editingBotId);
@@ -1223,6 +1287,8 @@
   }
 
   function loadBotConfigIntoForm(botId) {
+    document.getElementById("role-model-search").value = "";
+    document.getElementById("role-model-picker").open = false;
     const heading = document.getElementById("role-display-heading");
     const badge = document.getElementById("role-display-badge");
     const delBtn = document.getElementById("btn-delete-bot");
@@ -1240,13 +1306,14 @@
       document.getElementById("btn-sync-leader-model").hidden = false;
       renderProviderSelect(leader?.provider_id || configuredProviders[0]?.id || "");
       document.getElementById("cfg-model").value = leader?.model_id || "";
-      document.getElementById("cfg-thinking").value = leader ? leader.thinking_level : "off";
+      updateModelContextTip(false, leader?.thinking_level || "off");
       document.getElementById("cfg-auto-compact").checked = true;
       document.getElementById("cfg-compact-threshold").value = 75;
       document.getElementById("cfg-threshold-val").textContent = "75%";
       document.getElementById("cfg-instructions").value = "";
-      renderRoleCapabilities("backend");
+      renderRoleCapabilities(null);
       updateModelSuggestions();
+      markRoleLoaded(true);
       const list = document.getElementById("roles-cards-list");
       if (list) Array.from(list.children || []).forEach(el => el.classList.remove("active"));
       return;
@@ -1265,15 +1332,16 @@
     mountBotAvatar(document.getElementById("avatar-preview"), emp, 52);
     renderProviderSelect(emp.provider_id || "");
     document.getElementById("cfg-model").value = emp.model_id || "";
-    document.getElementById("cfg-thinking").value = emp.thinking_level || "off";
+    updateModelContextTip(false, emp.thinking_level || "off");
     document.getElementById("cfg-auto-compact").checked = emp.auto_compact !== false;
     document.getElementById("cfg-compact-threshold").value = emp.compact_threshold || 75;
     document.getElementById("cfg-threshold-val").textContent = `${emp.compact_threshold || 75}%`;
     document.getElementById("cfg-instructions").value = emp.instructions || "";
     const switcher = document.getElementById("cfg-bot-switcher");
     if (switcher) switcher.value = botId;
-    renderRoleCapabilities(emp.role);
+    renderRoleCapabilities(emp.tool_capabilities);
     updateModelSuggestions();
+    markRoleLoaded();
     const list = document.getElementById("roles-cards-list");
     if (list) {
       Array.from(list.children || []).forEach(el => {
@@ -1282,6 +1350,7 @@
     }
   }
   function duplicateCurrentBot() {
+    if (!canDiscardRole()) return;
     const source = editingBotId ? employees.find(e => e.id === editingBotId) : null;
     loadBotConfigIntoForm(null);
     if (source) {
@@ -1292,37 +1361,43 @@
       mountBotAvatar(document.getElementById("avatar-preview"), source, 52);
       renderProviderSelect(source.provider_id || "");
       document.getElementById("cfg-model").value = source.model_id || "";
-      document.getElementById("cfg-thinking").value = source.thinking_level || "off";
+      updateModelContextTip(false, source.thinking_level || "off");
       document.getElementById("cfg-auto-compact").checked = source.auto_compact !== false;
       document.getElementById("cfg-compact-threshold").value = source.compact_threshold || 75;
       document.getElementById("cfg-threshold-val").textContent = `${source.compact_threshold || 75}%`;
       document.getElementById("cfg-instructions").value = source.instructions || "";
-      renderRoleCapabilities(source.role);
+      renderRoleCapabilities(source.tool_capabilities);
     }
     const heading = document.getElementById("role-display-heading");
     const badge = document.getElementById("role-display-badge");
     if (heading) heading.textContent = currentLang === "en" ? "New Custom Role" : "定制新角色";
     if (badge) badge.textContent = currentLang === "en" ? "Derived copy" : "衍生副本";
+    updateModelSuggestions(); markRoleLoaded(true);
   }
   async function deleteCurrentBot() {
-    if (!editingBotId) return;
+    if (roleSaving || !editingBotId || !canDiscardRole()) return;
     const emp = employees.find(e => e.id === editingBotId);
     if (!emp || emp.role === "leader" || emp.id === "bot_leader") return;
     if (!confirm(currentLang === "en" ? `Delete role "${emp.name}"?` : `确定删除角色「${emp.name}」？`)) return;
+    const targetID = editingBotId;
+    setRoleBusy(true);
     try {
-      const res = await apiFetch(`/api/employees/${encodeURIComponent(editingBotId)}`, { method: "DELETE" });
+      const res = await apiFetch(`/api/employees/${encodeURIComponent(targetID)}`, { method: "DELETE" });
       if (!res.ok) {
         const data = await res.json();
         throw new Error(data.error || `HTTP ${res.status}`);
       }
-      editingBotId = employees.find(e => e.id !== editingBotId)?.id || null;
+      editingBotId = employees.find(e => e.id !== targetID)?.id || null;
       await loadEmployees();
+      loadBotConfigIntoForm(editingBotId);
     } catch (err) {
       alert((currentLang === "en" ? "Delete failed: " : "删除失败：") + err.message);
-    }
+    } finally { setRoleBusy(false); }
   }
 
   async function saveBotConfiguration() {
+    if (roleSaving) return;
+    const targetID = editingBotId;
     const name = document.getElementById("cfg-name").value.trim();
     const role = document.getElementById("cfg-role").value;
     const level = document.getElementById("cfg-level").value || "mid";
@@ -1351,7 +1426,8 @@
       feedback.textContent = currentLang === "en" ? "Choose a thinking level supported by this model, or update the model's capabilities first." : "请选择此模型支持的思考等级，或先在服务商中配置模型能力。";
       return;
     }
-    button.disabled = true;
+    setRoleBusy(true);
+    feedback.textContent = currentLang === "en" ? "Saving…" : "正在保存…";
 
     const payload = {
       name: name,
@@ -1363,21 +1439,25 @@
       thinking_level: thinking,
       instructions: instructions,
       auto_compact: autoCompact,
-      compact_threshold: threshold
+      compact_threshold: threshold,
+      tool_capabilities: selectedRoleCapabilities()
     };
 
     try {
-      const res = await apiFetch(editingBotId ? `/api/employees/${encodeURIComponent(editingBotId)}` : "/api/employees", {
+      const res = await apiFetch(targetID ? `/api/employees/${encodeURIComponent(targetID)}` : "/api/employees", {
         method: "POST", body: payload
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
-      if (!editingBotId) editingBotId = data.id;
+      editingBotId = targetID || data.id;
+      const saved = {...payload, id: editingBotId};
+      employees = targetID ? employees.map(emp => emp.id === targetID ? {...emp, ...saved} : emp) : [...employees, saved];
       await loadEmployees();
+      markRoleLoaded();
       feedback.textContent = currentLang === "en" ? "Saved. Applies to subsequent tasks." : "已保存，用于后续任务。";
     } catch (error) {
       feedback.textContent = error.message;
-    } finally { button.disabled = false; }
+    } finally { setRoleBusy(false); }
   }
 
   // --- Task Dispatching (Unified Send / Stop Button) ---
@@ -2366,7 +2446,12 @@
   }
 
   function hideModal(id) {
-    if ((id === "bot-config-modal" && (settingsManager?.busy || permissionsManager?.busy)) || (id === "project-folder-modal" && projectManager?.busy)) return;
+    if ((id === "bot-config-modal" && (roleSaving || settingsManager?.busy || permissionsManager?.busy)) || (id === "project-folder-modal" && projectManager?.busy)) return;
+    if (id === "bot-config-modal") {
+      if (!canDiscardRole() || (settingsManager && !settingsManager.canDiscard())) return;
+      roleBaseline = ""; roleNewDraft = false;
+      if (settingsManager?.dirty) settingsManager.edit(settingsManager.providers.find(provider => provider.id === settingsManager.selected) || null, true);
+    }
     if(id==="retry-task-modal"&&retryBusy)return;
     document.getElementById(id)?.classList.remove("active");
     syncModalState();
@@ -2594,10 +2679,12 @@
 
     getSettings();
     window.BotsTeamChoices?.init();
-    document.getElementById("cfg-provider").addEventListener("change", () => { updateModelSuggestions(); updateModelContextTip(true); });
+    document.getElementById("cfg-provider").addEventListener("change", changeRoleProvider);
+    document.getElementById("role-model-search").addEventListener("input", renderRoleModelPicker);
+    for (const event of ["input", "change"]) document.getElementById("pane-bots").addEventListener(event, roleDraftChanged);
+    window.addEventListener("beforeunload", event => { if (roleSaving || roleHasChanges() || settingsManager?.dirty || settingsManager?.busy) { event.preventDefault(); event.returnValue = ""; } });
     document.getElementById("cfg-role").addEventListener("change", () => {
       mountBotAvatar(document.getElementById("avatar-preview"), { role: document.getElementById("cfg-role").value }, 52);
-      renderRoleCapabilities(document.getElementById("cfg-role").value);
     });
 
     // Quick Attach Menu
@@ -2628,11 +2715,11 @@
 
 
     document.getElementById("cfg-bot-switcher").addEventListener("change", e => {
-      loadBotConfigIntoForm(e.target.value);
+      selectRole(e.target.value);
     });
 
     document.getElementById("btn-add-new-bot").addEventListener("click", () => {
-      loadBotConfigIntoForm(null);
+      selectRole(null);
     });
     document.getElementById("btn-duplicate-bot")?.addEventListener("click", duplicateCurrentBot);
     document.getElementById("btn-delete-bot")?.addEventListener("click", deleteCurrentBot);
@@ -2708,16 +2795,18 @@
 
 
     document.getElementById("btn-sync-leader-model").addEventListener("click", () => {
+      if (roleSaving) return;
       const leader = getLeaderEmployee();
       if (leader) {
         document.getElementById("cfg-model").value = leader.model_id || "";
         renderProviderSelect(leader.provider_id || "");
         updateModelSuggestions();
+        roleDraftChanged();
       }
     });
 
-    document.getElementById("cfg-model").addEventListener("input", () => updateModelContextTip());
-    document.getElementById("cfg-model").addEventListener("change", () => updateModelContextTip(true));
+    document.getElementById("cfg-model").addEventListener("input", () => { renderRoleModelPicker(); updateModelContextTip(); });
+    document.getElementById("cfg-model").addEventListener("change", () => updateModelContextTip());
 
     document.getElementById("cfg-compact-threshold").addEventListener("input", e => {
       document.getElementById("cfg-threshold-val").textContent = `${e.target.value}%`;

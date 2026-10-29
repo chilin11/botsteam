@@ -60,7 +60,7 @@ func (e *Engine) assemble(ctx context.Context, task *core.Task, project *core.Pr
 	system.WriteString(workerPolicy)
 	system.WriteString(knowledgePolicy)
 	fmt.Fprintf(&system, "\nSelected role: %s (%s)\n%s\n", emp.Name, emp.Role, strings.TrimSpace(emp.Instructions))
-	if emp.Role == "leader" && task.Mode == core.ModeLeader {
+	if emp.Role == "leader" && task.Mode == core.ModeLeader && core.AllowsToolCapability(emp.ToolCapabilities, "planning") {
 		system.WriteString(leaderPolicy)
 	}
 
@@ -82,7 +82,7 @@ func (e *Engine) assemble(ctx context.Context, task *core.Task, project *core.Pr
 	}
 	var team []teamMember
 	reviewGate := ""
-	if emp.Role == "leader" && task.Mode == core.ModeLeader {
+	if emp.Role == "leader" && task.Mode == core.ModeLeader && core.AllowsToolCapability(emp.ToolCapabilities, "planning") {
 		team, err = e.teamMembers(ctx)
 		if err != nil {
 			return promptPayload{}, nil, nil, err

@@ -5,7 +5,7 @@
 - **Electron/Chromium 替换 WKWebView 宿主**。原 `web/` 的 vanilla JavaScript 页面继续使用，不重写 React，也不让 CDP 充当前端框架。
 - **Go + SQLite 是任务、调度、权限和事件的唯一权威**；Pi 独立原生 RPC 是唯一编码引擎。Electron 不运行第二套代理队列。
 - Browser 使用真实 `WebContentsView` 与 Chromium CDP，AX 快照、UID 输入和截图都来自目标 guest，不是页面脚本伪造的 DOM 模拟。
-- 发布入口为 `desktop/main.cjs`；旧 `scripts/app_launcher.swift` 仅作历史源码保留。后端在 `Contents/Resources/BotsTeam-backend`，Pi 在 `Contents/Resources/pi-engine/pi`。用户无需另装 Node/npm、Chrome 或 Pi。
+- 唯一发布入口为 `desktop/main.cjs`；旧 Swift/WKWebView 启动器已删除，仅保留旧数据/界面偏好的只读迁移。后端在 `Contents/Resources/BotsTeam-backend`，Pi 在 `Contents/Resources/pi-engine/pi`。用户无需另装 Node/npm、Chrome 或 Pi。
 
 PI-Desktop 的 Electron/CDP 架构经过源码核对。本实现不依赖其主程序。Codex 内部架构未在本项目中核实，不据此作兼容承诺。
 

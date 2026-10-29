@@ -46,5 +46,13 @@
       refresh(select.id);
     });
   }
-  window.BotsTeamChoices = {init, refresh, refreshAll: () => controls.forEach((_, id) => refresh(id))};
+  // Programmatic .value writes do not emit change and are not observed by
+  // MutationObserver. Keep one explicit, side-effect-free path for form loads.
+  function setValue(id, value) {
+    const select = document.getElementById(id);
+    if (!select) return;
+    select.value = value;
+    refresh(id);
+  }
+  window.BotsTeamChoices = {init, refresh, setValue, refreshAll: () => controls.forEach((_, id) => refresh(id))};
 })();
