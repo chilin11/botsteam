@@ -12,52 +12,32 @@ const plan = { summary: 'API + page', tasks: [
 ] };
 const json = v => JSON.parse(JSON.stringify(v));
 
-test('current turn lists parallel members per stage and counts only running ones', () => {
-  const tasks = [task('root', { status: 'pending' }),
-    task('c-fe', { parent_id: 'root', assigned_employee_id: 'fe', status: 'running' }),
-    task('c-be', { parent_id: 'root', assigned_employee_id: 'be', status: 'running' }),
-    task('c-rv', { parent_id: 'root', assigned_employee_id: 'rv', status: 'pending', phase: 'waiting_dependency' })];
+test('member rail lists Bots, not pipeline stages, with actual waiting status', () => {
+  const tasks = [task('root'), task('c-fe', { parent_id: 'root', assigned_employee_id: 'fe', status: 'running' }), task('c-be', { parent_id: 'root', assigned_employee_id: 'be', status: 'running' }), task('c-rv', { parent_id: 'root', assigned_employee_id: 'rv', phase: 'waiting_dependency' })];
   const view = json(R.model(tasks, id => id === 'root' ? [plan] : [], id => names[id], true));
-  assert.equal(view.running, 2); assert.equal(view.turns.length, 1);
-  const [first, review] = view.turns[0].groups;
-  assert.equal(first.label, 'Step 1 · 2 in parallel'); assert.deepEqual(first.rows.map(r => r.name), ['Frontend', 'Backend']);
-  assert.equal(review.label, 'Review'); assert.equal(review.rows[0].label, 'Waiting for Frontend · Backend'); assert.equal(review.rows[0].title, 'Auto review of changes');
+  assert.equal(view.running, 2); assert.equal(view.turns.length, 1); assert.equal(view.turns[0].groups.length, 1);
+  const rows=view.turns[0].groups[0].rows;
+  assert.deepEqual(rows.map(r=>r.name),['Frontend','Backend','Reviewer']);
+  assert.match(rows[2].label,/Waiting for Frontend · Backend/);
 });
 
-test('follow-up plans and single delegations stay in the same turn; older settled turns drop out', () => {
-  const fix = { summary: 'Fix', tasks: [{ key: 'fix', task_id: 'c-fix', assigned_employee_id: 'fe', title: 'Fix review finding' }] };
-  const tasks = [task('old', { status: 'completed', created_at: at(0) }), task('c-old', { parent_id: 'old', assigned_employee_id: 'db', status: 'completed', created_at: at(0) }),
-    task('root', { status: 'pending', created_at: at(2) }),
-    task('c-fe', { parent_id: 'root', assigned_employee_id: 'fe', status: 'completed', created_at: at(2) }),
-    task('c-be', { parent_id: 'root', assigned_employee_id: 'be', status: 'completed', created_at: at(2) }),
-    task('c-rv', { parent_id: 'root', assigned_employee_id: 'rv', status: 'completed', result_summary: 'CHANGES_REQUESTED\nweb/a.js:1', created_at: at(2) }),
-    task('c-fix', { parent_id: 'root', assigned_employee_id: 'fe', status: 'running', created_at: at(3) }),
-    task('c-one', { parent_id: 'root', assigned_employee_id: 'db', status: 'pending', created_at: at(3) })];
-  const view = json(R.model(tasks, id => id === 'root' ? [plan, fix] : [], id => names[id], false));
-  assert.equal(view.turns.length, 1); assert.equal(view.turns[0].id, 'root');
-  const labels = view.turns[0].groups.map(g => g.label);
-  assert.deepEqual(labels, ['第 1 步 · 2 个并行', '审查', '追加 1 · 第 1 步', '单独委派']);
-  assert.equal(view.turns[0].groups[1].rows[0].state, 'changes');
-  assert.equal(view.turns[0].settled, 3); assert.equal(view.turns[0].total, 5);
+test('follow-up plans and single assignments merge into one Bot row in the same turn', () => {
+  const fix = { tasks: [{ key: 'fix', task_id: 'c-fix', assigned_employee_id: 'fe', title: 'Fix' }] };
+  const tasks = [task('old', { status: 'completed', created_at: at(0) }), task('c-old', { parent_id: 'old', assigned_employee_id: 'db', status: 'completed', created_at: at(0) }), task('root', {created_at:at(2)}),
+    task('c-fe', {parent_id:'root',assigned_employee_id:'fe',status:'completed'}),task('c-fix',{parent_id:'root',assigned_employee_id:'fe',status:'running'}),task('c-one',{parent_id:'root',assigned_employee_id:'db'})];
+  const view=json(R.model(tasks,id=>id==='root'?[plan,fix]:[],id=>names[id],false));
+  assert.equal(view.turns.length,1); const rows=view.turns[0].groups[0].rows;
+  assert.equal(rows.length,2); assert.deepEqual(rows[0].taskIDs,['c-fe','c-fix']);assert.deepEqual(rows[0].liveTaskIDs,['c-fix']);assert.equal(rows[0].taskID,'c-fix');assert.equal(rows[0].title,'本轮 2 项任务');
 });
 
-test('a live older turn is still shown next to the latest turn', () => {
-  const tasks = [task('a', { created_at: at(1) }), task('a1', { parent_id: 'a', assigned_employee_id: 'fe', status: 'running', created_at: at(1) }),
-    task('b', { created_at: at(5) }), task('b1', { parent_id: 'b', assigned_employee_id: 'be', status: 'completed', created_at: at(5) })];
-  const view = json(R.model(tasks, () => [], id => names[id], true));
-  assert.deepEqual(view.turns.map(t => t.id), ['a', 'b']);
+test('the same Bot in another live turn is not merged into the current stop scope', () => {
+  const tasks=[task('a',{created_at:at(1)}),task('a1',{parent_id:'a',assigned_employee_id:'fe',status:'running'}),task('b',{created_at:at(5)}),task('b1',{parent_id:'b',assigned_employee_id:'fe',status:'running'})];
+  const view=json(R.model(tasks,()=>[],id=>names[id],true));
+  assert.deepEqual(view.turns.map(t=>t.id),['b','a']);assert.deepEqual(view.turns[0].groups[0].rows[0].liveTaskIDs,['b1']);assert.deepEqual(view.turns[1].groups[0].rows[0].liveTaskIDs,['a1']);
 });
 
-test('loose tasks order by dependency depth and place review gates last', () => {
-  const tasks = [
-    task('root', { status: 'running', created_at: at(1) }),
-    task('c-review', { parent_id: 'root', assigned_employee_id: 'rv', kind: 'review', status: 'pending', dependency_task_ids: ['c-dep'], created_at: at(1) }),
-    task('c-dep', { parent_id: 'root', assigned_employee_id: 'be', status: 'pending', dependency_task_ids: ['c-base'], created_at: at(1) }),
-    task('c-base', { parent_id: 'root', assigned_employee_id: 'fe', status: 'running', created_at: at(1) }),
-  ];
-  const view = json(R.model(tasks, () => [], id => names[id], true));
-  assert.equal(view.turns.length, 1);
-  const rows = view.turns[0].groups[0].rows;
-  assert.deepEqual(rows.map(r => r.taskID), ['c-base', 'c-dep', 'c-review']);
-  assert.equal(rows[2].title, 'Auto review of changes');
+test('one Bot with simultaneous and queued steps counts once and retains all unfinished targets',()=>{
+  const tasks=[task('root'),task('one',{parent_id:'root',assigned_employee_id:'fe',status:'running'}),task('two',{parent_id:'root',assigned_employee_id:'fe',status:'running'}),task('three',{parent_id:'root',assigned_employee_id:'fe',dependency_task_ids:['one']}),task('done',{parent_id:'root',assigned_employee_id:'fe',status:'completed'})];
+  const view=json(R.model(tasks,()=>[],id=>names[id],true)),rows=view.turns[0].groups[0].rows;
+  assert.equal(view.running,1);assert.equal(rows.length,1);assert.deepEqual(rows[0].liveTaskIDs,['one','two','three']);assert.equal(rows[0].taskIDs.length,4);assert.match(rows[0].label,/3 unfinished/);
 });

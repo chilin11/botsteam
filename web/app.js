@@ -53,7 +53,7 @@
   let presenceTimer = null;
   const approvalCards = new Map(), resolvingPermissions = new Set();
   let permissionPollSequence = 0, taskRefreshTimer = null, timelineRenderPending = false, fileRenderVersion = 0;
-  const messageNodes = new Map(), messageRefs = new Map(), interruptingTasks = new Set();
+  const messageNodes = new Map(), messageRefs = new Map(), interruptingTasks = new Set(), interruptingBots = new Set();
   let retryTask = null, retryBusy = false, lastTimelineIDs = new Set();
   let permissionsManager = null;
   let mcpManager = null;
@@ -1854,6 +1854,32 @@
     finally { interruptingTasks.delete(ref.taskId); updateTaskActions(ref); if(projectID===currentProject?.id)loadTasks(); }
   }
 
+  async function interruptBot(rootID, employeeID) {
+    const projectID=currentProject?.id, key=`${rootID}\0${employeeID}`;
+    if(!projectID||interruptingBots.has(key))return;
+    const refs=Object.values(taskCards).filter(ref=>ref.latest && ref.currentTask?.project_id===projectID && ref.currentTask?.parent_id===rootID && ref.empId===employeeID && ["running","pending"].includes(ref.status));
+    const targets=refs.map(ref=>({id:ref.taskId,runID:ref.runID||ref.currentTask?.run_id||""}));
+    if(!targets.length)return;
+    interruptingBots.add(key);
+    for(const ref of refs){interruptingTasks.add(ref.taskId);updateTaskActions(ref);}
+    try {
+      const results=await Promise.allSettled(targets.map(async target=>{
+        const response=await apiFetch(`/api/tasks/${encodeURIComponent(target.id)}/cancel`,{method:"POST",body:{expected_run_id:target.runID,reason:"User stopped this Bot's unfinished work in this turn; no automatic redispatch"}}),task=await response.json();
+        if(!response.ok)throw new Error(task.error||`HTTP ${response.status}`);
+        return task;
+      }));
+      if(projectID===currentProject?.id){
+        for(const result of results)if(result.status==="fulfilled"){const index=lastLoadedTasks.findIndex(task=>task.id===result.value.id);if(index>=0)lastLoadedTasks[index]=result.value;}
+        const failures=results.filter(result=>result.status==="rejected");
+        if(failures.length)showNotice(`${currentLang==="en"?"Some Bot tasks could not be stopped":"部分 Bot 任务未能停止"}: ${failures.map(result=>result.reason?.message||String(result.reason)).join("; ")}`,true);
+      }
+    } finally {
+      interruptingBots.delete(key);
+      for(const ref of refs){interruptingTasks.delete(ref.taskId);updateTaskActions(ref);}
+      if(projectID===currentProject?.id)loadTasks();
+    }
+  }
+
   function openRetry(ref) {
     retryTask={id:ref.taskId,projectID:currentProject.id,revision:ref.control?.revision||0};
     const select=document.getElementById("retry-task-bot");select.replaceChildren();
@@ -1899,9 +1925,7 @@
   function teamPipeline() {
     if (!pipelineUI && typeof window !== "undefined" && window.BotsTeamPipeline) pipelineUI = new window.BotsTeamPipeline.UI({
       employee: id => employees.find(member => member.id === id), name: employeeDisplayName,
-      avatar: (container, emp, size) => mountBotAvatar(container, emp, size), focus: focusTask,
-      interrupt: id => taskCards[id] ? interruptTask(taskCards[id]) : null,
-      interrupting: id => interruptingTasks.has(id)
+      avatar: (container, emp, size) => mountBotAvatar(container, emp, size), focus: focusTask
     });
     return pipelineUI;
   }
@@ -1921,7 +1945,8 @@
         employee: id => employees.find(member => member.id === id), name: employeeDisplayName,
         avatar: (container, emp, size) => mountBotAvatar(container, emp, size), focus: focusTask,
         activity: taskID => { const ref = taskCards[taskID]; return ref?.presence && !ref.presence.hidden ? ref.presenceLabel?.textContent || "" : ""; },
-        interrupt: taskID => taskCards[taskID] ? interruptTask(taskCards[taskID]) : null,
+        interrupt: interruptBot,
+        interrupting: (rootID,employeeID) => interruptingBots.has(`${rootID}\0${employeeID}`),
         onCollapse: value => { try { localStorage.setItem("botsteam_rail_collapsed", value ? "1" : "0"); } catch { /* preference only */ } } });
     }
     teamRail.update(tasks, plansFor, currentLang === "en", currentView.type === "project" && !!currentProject && !isSingleBotChat());
@@ -2679,7 +2704,7 @@
         }
         return null;
       },
-      interrupt: (taskID) => { const ref = taskCards[taskID]; if (ref) return interruptTask(ref); },
+      interrupt: (taskID) => { const ref = taskCards[taskID]; if (ref) return ref.currentTask?.parent_id ? interruptBot(ref.currentTask.parent_id,ref.empId) : interruptTask(ref); },
       continue: (taskID) => { const ref = taskCards[taskID]; if (ref) continueTask(ref); },
       retry: (taskID) => { const ref = taskCards[taskID]; if (ref) openRetry(ref); }
     });

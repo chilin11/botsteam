@@ -60,16 +60,17 @@ test('pipeline board defaults to expanded so steps are visible immediately', () 
   assert.equal(list.hidden, false);
 });
 
-test('pipeline has separated stop and inspect targets; stopping one Bot never opens or stops another', async () => {
+test('pipeline steps only inspect; no step-scoped stop controls are built', () => {
   const doc={createElement:tag=>({tagName:tag,children:[],dataset:{},style:{},attributes:{},listeners:{},setAttribute(k,v){this.attributes[k]=v;},append(...v){this.children.push(...v);},appendChild(v){this.children.push(v);return v;},replaceChildren(...v){this.children=v;},addEventListener(k,fn){this.listeners[k]=fn;}})};
-  const Pipeline=load(doc),stops=[],inspects=[];
-  const ui=new Pipeline.UI({employee:id=>({id}),name:e=>e.id,avatar(){},focus:id=>inspects.push(id),interrupt:id=>stops.push(id)});
-  const root=ui.create(),tasks=new Map([['t-api',{status:'running'}],['t-page',{status:'pending'}],['t-review',{status:'completed'}]]);
-  ui.update(root,plan,tasks,true);
-  const api=root._refs.nodes.get('api'),page=root._refs.nodes.get('page');
-  assert.notEqual(api.stop,api.button);assert.equal(api.button.children.includes(api.stop),false);
-  assert.equal(api.stop.hidden,false);assert.equal(root._refs.nodes.get('review_gate').stop.hidden,true);
-  await api.stop.listeners.click({stopPropagation(){}});assert.deepEqual(stops,['t-api']);assert.deepEqual(inspects,[]);
-  page.button.listeners.click();assert.deepEqual(inspects,['t-page']);assert.deepEqual(stops,['t-api']);
-  tasks.set('t-api',{status:'running',control:{user_interrupted:true}});ui.update(root,plan,tasks,true);assert.equal(api.stop.disabled,true);
+  const Pipeline=load(doc),inspects=[];
+  const ui=new Pipeline.UI({employee:id=>({id}),name:e=>e.id,avatar(){},focus:id=>inspects.push(id)});
+  const root=ui.create();ui.update(root,plan,new Map([['t-api',{status:'running'}],['t-page',{status:'pending'}]]),true);
+  const all=node=>[node,...node.children.flatMap(all)];
+  assert.equal(all(root).some(node=>node.className==='pipeline-stop'||node.className==='pipeline-node-controls'),false);
+  root._refs.nodes.get('page').button.listeners.click();assert.deepEqual(inspects,['t-page']);
+});
+
+test('a settled capability blocker is not shown as completed or an infrastructure failure',()=>{
+  const model=run([{id:'t-page',status:'failed',result_summary:'ESCALATION_REQUIRED: unresolved ordering; focused check failed'}],false);
+  assert.equal(model.nodes.get('page').state,'changes');assert.equal(model.nodes.get('page').label,'能力瓶颈 · 待升级');
 });

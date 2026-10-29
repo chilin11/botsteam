@@ -136,15 +136,15 @@ func runBundledTeam(t *testing.T, batch, gate bool) {
 			}
 			if gate {
 				call("delegate-plan", "delegate_tasks", map[string]any{"plan_id": "hello-gate", "summary": "Create a page", "review": true, "tasks": []any{
-					map[string]any{"key": "page", "assigned_employee_id": "bot_frontend", "title": "Hello World page", "description": "Create hello.html, read it back and request preview_file. Preserve unrelated files.", "acceptance": "Actual hello.html exists and is read back; preview requested."},
+					map[string]any{"key": "page", "assigned_employee_id": "bot_frontend", "assessment": map[string]any{"work_class": "routine", "selection_reason": "Explicit frontend fixture for the specified local page"}, "title": "Hello World page", "description": "Create hello.html, read it back and request preview_file. Preserve unrelated files.", "acceptance": "Actual hello.html exists and is read back; preview requested."},
 				}})
 			} else if batch {
 				call("delegate-plan", "delegate_tasks", map[string]any{"plan_id": "hello-v1", "summary": "Create a page, then independently review its real file", "tasks": []any{
-					map[string]any{"key": "review", "assigned_employee_id": "bot_reviewer", "title": "Review page", "description": "Read hello.html after frontend delivery and report actual findings.", "acceptance": "Read the actual file; report findings, never claim a visual test.", "depends_on": []string{"page"}},
-					map[string]any{"key": "page", "assigned_employee_id": "bot_frontend", "title": "Hello World page", "description": "Create hello.html, read it back and request preview_file. Preserve unrelated files.", "acceptance": "Actual hello.html exists and is read back; preview requested."},
+					map[string]any{"key": "review", "assigned_employee_id": "bot_reviewer", "assessment": map[string]any{"work_class": "routine", "selection_reason": "Explicit reviewer fixture requested by this test"}, "title": "Review page", "description": "Read hello.html after frontend delivery and report actual findings.", "acceptance": "Read the actual file; report findings, never claim a visual test.", "depends_on": []string{"page"}},
+					map[string]any{"key": "page", "assigned_employee_id": "bot_frontend", "assessment": map[string]any{"work_class": "routine", "selection_reason": "Explicit frontend fixture for the specified local page"}, "title": "Hello World page", "description": "Create hello.html, read it back and request preview_file. Preserve unrelated files.", "acceptance": "Actual hello.html exists and is read back; preview requested."},
 				}})
 			} else {
-				call("delegate-frontend", "delegate_task", map[string]any{"assigned_employee_id": "bot_frontend", "title": "Hello World page", "description": "Create hello.html, read it back and request preview_file. Preserve unrelated files."})
+				call("delegate-frontend", "delegate_task", map[string]any{"assigned_employee_id": "bot_frontend", "assessment": map[string]any{"work_class": "routine", "selection_reason": "Explicit frontend fixture for the specified local page"}, "title": "Hello World page", "description": "Create hello.html, read it back and request preview_file. Preserve unrelated files."})
 			}
 		}
 		fmt.Fprint(w, "data: [DONE]\n\n")

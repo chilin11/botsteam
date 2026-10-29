@@ -89,9 +89,11 @@ func TestChatSessionPlanAndPrompts(t *testing.T) {
 	if p1.kind != sessionFresh || p1.taskScope || !strings.HasPrefix(filepath.Base(p1.dir), "c-") || p1.id != "bt-"+filepath.Base(p1.dir) {
 		t.Fatalf("first turn plan = %+v", p1)
 	}
-	if p := e.planSession(ctx, &core.Task{ID: "w1", ParentID: first.ID, Mode: core.ModeDirect}, front); p.dir != "" {
-		t.Fatal("delegated members must keep fresh isolated sessions")
+	memberSession := e.planSession(ctx, &core.Task{ID: "w1", ProjectID: first.ProjectID, ConversationID: first.ConversationID, ParentID: first.ID, Mode: core.ModeDirect}, front)
+	if memberSession.dir == "" || memberSession.dir == p1.dir || !strings.HasPrefix(filepath.Base(memberSession.dir), "w-") || memberSession.taskScope {
+		t.Fatal("members need a separate persisted conversation/member session")
 	}
+	memberSession.release()
 	if p := e.planSession(ctx, &core.Task{ID: "r1", Kind: core.TaskKindReview}, front); p.dir != "" {
 		t.Fatal("review gates must stay isolated")
 	}
@@ -166,5 +168,81 @@ func TestRunStatsExcludeEarlierTurns(t *testing.T) {
 	}
 	if same := (&piruntime.SessionStats{Tokens: piruntime.TokenCounts{Input: 5}}); e.runStats("fresh", same) != same {
 		t.Fatal("fresh runs report Pi stats unchanged")
+	}
+}
+
+func TestMemberSessionContinuesAcrossLeaderTurnsAndIsolatesConcurrentWork(t *testing.T) {
+	ctx := context.Background()
+	s, err := store.Open(filepath.Join(t.TempDir(), "member.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	e := NewEngine(s, Options{PiPath: "/nonexistent/offline-pi", SessionDir: t.TempDir()})
+	defer e.Close(ctx)
+	emp, _ := s.GetEmployee(ctx, "bot_frontend")
+	parent := &core.Task{ID: "parent-one", ProjectID: "proj_botsteam", AssignedEmployeeID: "bot_leader", Mode: core.ModeLeader, Title: "First project round"}
+	if err := s.CreateTask(ctx, parent); err != nil {
+		t.Fatal(err)
+	}
+	nextParent := &core.Task{ID: "parent-two", ProjectID: parent.ProjectID, ConversationID: parent.ConversationID, AssignedEmployeeID: "bot_leader", Mode: core.ModeLeader, Title: "Continue the same project"}
+	if err := s.CreateTask(ctx, nextParent); err != nil {
+		t.Fatal(err)
+	}
+	child := &core.Task{ID: "member-one", ProjectID: parent.ProjectID, ParentID: parent.ID, AssignedEmployeeID: emp.ID, Mode: core.ModeDirect, Title: "First member work"}
+	if err := s.CreateTask(ctx, child); err != nil {
+		t.Fatal(err)
+	}
+	first := e.planSession(ctx, child, emp)
+	if first.kind != sessionFresh || first.release == nil {
+		t.Fatal("first member session was not claimed")
+	}
+	os.MkdirAll(first.dir, 0700)
+	os.WriteFile(filepath.Join(first.dir, "history.jsonl"), []byte("{}"), 0600)
+	first.writeMarker(sessionMarker{TaskID: child.ID})
+	next := &core.Task{ID: "member-two", ProjectID: parent.ProjectID, ParentID: nextParent.ID, AssignedEmployeeID: emp.ID, Mode: core.ModeDirect, Title: "Continue existing page"}
+	if err := s.CreateTask(ctx, next); err != nil {
+		t.Fatal(err)
+	}
+	parallel := e.planSession(ctx, next, emp)
+	if !parallel.taskScope || parallel.dir == first.dir || parallel.release != nil {
+		t.Fatal("concurrent same-Bot work shared a mutable JSONL session")
+	}
+	first.release()
+	if err := s.FinalizeTask(ctx, child.ID, "", core.TaskCompleted, core.RunSettled, "Existing page and decisions", "", nil); err != nil {
+		t.Fatal(err)
+	}
+	continued := e.planSession(ctx, next, emp)
+	defer continued.release()
+	if continued.kind != sessionNewTurn || continued.dir != first.dir || continued.id != first.id {
+		t.Fatal("same Bot's next project round did not reuse its session")
+	}
+	for _, change := range []string{"project", "conversation", "member", "model"} {
+		other, member := *next, *emp
+		switch change {
+		case "project":
+			other.ProjectID = "another-project"
+		case "conversation":
+			other.ConversationID = "another-conversation"
+		case "member":
+			member.ID = "another-bot"
+		case "model":
+			member.ModelID = "another-model"
+		}
+		isolated := e.planSession(ctx, &other, &member)
+		if isolated.dir == first.dir {
+			t.Fatal("member history leaked across", change)
+		}
+		if isolated.release != nil {
+			isolated.release()
+		}
+	}
+	assignment := &assignmentContext{Assessment: &WorkAssessment{Class: "routine", Reason: "Continue the same specified page"}, Level: "senior"}
+	prompt := promptPayload{assignment: assignment, dependencies: []dependencyOutcome{{TaskID: "new-dependency", Summary: "Current upstream contract"}}}
+	text := newTurnPrompt(next, prompt, nil, "", &core.TaskControl{TaskID: next.ID}, continued.marker)
+	for _, field := range []string{"New delegated assignment", nextParent.ID, next.ID, "Current upstream contract", `"work_class":"routine"`} {
+		if !strings.Contains(text, field) {
+			t.Fatal("continued worker is missing current identity/assignment/dependencies", field, text)
+		}
 	}
 }

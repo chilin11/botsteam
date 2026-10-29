@@ -324,7 +324,8 @@
       const emp = this.options.employee?.(task.assigned_employee_id);
       const name = emp ? (this.options.employeeDisplayName?.(emp) || emp.name) : task.assigned_employee_id;
       const role = emp?.role || (task.kind === "review" ? "reviewer" : "backend");
-      const stamp=JSON.stringify([projectID,task.id,task.status,task.phase,task.control,task.title,task.description,task.result_summary,english,name,emp?.role]);
+      const planWork = this.options.planWork?.(taskID);
+      const stamp=JSON.stringify([projectID,task.id,task.status,task.phase,task.control,task.title,task.description,task.result_summary,english,name,emp?.role,planWork]);
       if(this.memberView?.stamp===stamp){this.renderTrace(task);return;}
       const root = node("div", "member-inspector-view");
 
@@ -346,13 +347,20 @@
       const briefCard = node("div", "member-inspector-card");
       briefCard.appendChild(node("h4", "member-inspector-card-title", this.text("任务目标与验收标准", "Task Brief & Acceptance")));
       const briefBody = node("div", "member-inspector-body");
-      const planWork = this.options.planWork?.(taskID), acceptance = task.acceptance || planWork?.acceptance;
+      const acceptance = task.acceptance || planWork?.acceptance;
       const suffix=acceptance?`\n\nAcceptance criteria:\n${acceptance}`:"";
       const brief=suffix&&task.description?.endsWith(suffix)?task.description.slice(0,-suffix.length):task.description;
       if (brief) {
         renderMessage(briefBody, brief, { root: this.options.project()?.root_path, files: this.files, english, open: p => this.openArtifact(p) });
       } else {
         briefBody.textContent = this.text("暂无任务描述", "No brief provided");
+      }
+      if (planWork?.assessment) {
+        const assessment=planWork.assessment, classes={routine:this.text("常规 / Junior 优先","Routine / junior preferred"),standard:this.text("标准 / Mid 优先","Standard / mid preferred"),complex:this.text("复杂 / Senior 优先","Complex / senior preferred")};
+        const assignmentBox=node("div","member-inspector-acceptance member-assignment");
+        assignmentBox.append(node("strong","",this.text("分级与选人（Leader 判断）：","Assignment (Leader assessment): ")),node("span","",`${classes[assessment.work_class]||assessment.work_class} · ${planWork.member_level||emp?.task_level||"—"}\n${assessment.selection_reason||""}`));
+        if(assessment.escalates_task_id) assignmentBox.append(node("span","",this.text(" · 接续一次能力升级"," · One capability escalation continuation")));
+        briefBody.appendChild(assignmentBox);
       }
       if (acceptance) {
         const acceptBox = node("div", "member-inspector-acceptance");
@@ -393,9 +401,9 @@
       if (live || stopped) {
         const actions = node("div", "member-inspector-actions");
         if (live && this.options.interrupt) {
-          const stopBtn = node("button", "grok-btn grok-btn-danger", this.text("停止此任务", "Stop task"));
+          const stopBtn = node("button", "grok-btn grok-btn-danger", task.parent_id ? this.text("停止此 Bot", "Stop Bot") : this.text("停止此任务", "Stop task"));
           stopBtn.type = "button";
-          stopBtn.addEventListener("click", () => this.options.interrupt(taskID));
+          stopBtn.addEventListener("click", () => { stopBtn.disabled=true;return Promise.resolve(this.options.interrupt(taskID)).finally(()=>{stopBtn.disabled=false;}); });
           actions.appendChild(stopBtn);
         }
         if (stopped && this.options.continue) {

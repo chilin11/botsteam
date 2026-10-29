@@ -216,6 +216,9 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 	// Root chat work continues one persisted Pi session (PI-Desktop style): later
 	// turns send only what is new, so earlier history stays a cached prefix.
 	plan := e.planSession(j.ctx, t, emp)
+	if plan.release != nil {
+		defer plan.release() // after Pi close/event drain/terminal persistence below
+	}
 	leaderTurn := emp.Role == "leader" && t.Mode == core.ModeLeader
 	var team []teamMember
 	reviewGate := ""
@@ -342,6 +345,10 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 		status, rs := core.TaskCompleted, core.RunSettled
 		reason := ""
 		summary := store.BoundText(strings.TrimSpace(finalText), 8192)
+		if needsCapabilityEscalation(t, summary) {
+			status = core.TaskFailed // model turn settled, but its work is not a successful dependency
+			reason = "Capability escalation requested; see the persisted delivery"
+		}
 		if result != nil || cleanupErr != nil {
 			status, rs = core.TaskFailed, core.RunFailed
 			reason = fmt.Sprint(errors.Join(result, cleanupErr))

@@ -68,7 +68,11 @@ func TestPiProtocolHelper(t *testing.T) {
 				send(map[string]any{"type": "tool_execution_start", "toolName": "read", "toolCallId": "read-fixture", "args": map[string]any{"path": "fixture.txt", "offset": 2}})
 				send(map[string]any{"type": "tool_execution_end", "toolName": "read", "toolCallId": "read-fixture", "result": map[string]any{"content": []any{map[string]any{"type": "text", "text": "PRIVATE FILE BODY"}}}})
 			}
-			message := map[string]any{"role": "assistant", "stopReason": "stop", "content": []any{map[string]any{"type": "text", "text": "OFFLINE FINAL RESULT"}}}
+			finalText := os.Getenv("BOTSTEAM_TEST_FINAL_TEXT")
+			if finalText == "" {
+				finalText = "OFFLINE FINAL RESULT"
+			}
+			message := map[string]any{"role": "assistant", "stopReason": "stop", "content": []any{map[string]any{"type": "text", "text": finalText}}}
 			send(map[string]any{"type": "agent_end", "messages": []any{message}})
 			send(map[string]any{"type": "agent_settled"})
 		}

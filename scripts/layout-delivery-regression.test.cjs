@@ -36,7 +36,7 @@ const terminal={id:'task',status:'completed',updated_at:'now'};
 const pointer=(x,extra={})=>({button:0,pointerId:1,clientX:x,preventDefault(){},...extra});
 test('layout keeps preferred width across viewport clamp and temporary empty projects',()=>{
   const f=fixture({open:true,tab:'files',width:700});f.layout.setOpen(true,false);
-  assert.equal(f.el('files-drawer').width,700);f.context.window.innerWidth=900;f.el('viewport').width=900;f.layout.apply();assert.equal(f.el('files-drawer').width,328);assert.equal(f.layout.preferred,700);
+  assert.equal(f.el('files-drawer').width,700);f.context.window.innerWidth=900;f.el('viewport').width=900;f.layout.apply();assert.equal(f.el('files-drawer').width,900-200-88-320,'88px visible Bot controls and a 320px chat remain reserved');assert.equal(f.layout.preferred,700);
   f.layout.setOpen(false,false);assert.equal(f.layout.opened,true);assert.equal(f.layout.tab,'files');
   f.context.window.innerWidth=1800;f.el('viewport').width=1800;f.layout.setOpen(true,false);assert.equal(f.el('files-drawer').width,700);
 });

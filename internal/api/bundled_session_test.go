@@ -92,14 +92,22 @@ func TestBundledLeaderResumesSameSessionWithStableCacheKey(t *testing.T) {
 		switch {
 		case role == "worker" && workerCalls == 1:
 			call("w1", "write", map[string]any{"path": "page.html", "content": "<h1>ok</h1>"})
+		case role == "worker" && strings.Contains(msgs, "Continue page in round three"):
+			final("Continued page.html using earlier decisions and check evidence.")
 		case role == "worker":
 			final("Wrote page.html.")
+		case strings.Contains(msgs, "Third user request"):
+			if strings.Contains(msgs, "Continued page.html using earlier decisions") {
+				final("Integrated the third-turn continuation.")
+			} else {
+				call("d2", "delegate_task", map[string]any{"assigned_employee_id": "bot_frontend", "assessment": map[string]any{"work_class": "routine", "selection_reason": "Same frontend Bot continues its own existing page"}, "title": "Continue page in round three", "description": "Use earlier page.html decisions; change only its heading, one focused existing check."})
+			}
 		case strings.Contains(msgs, "Second user question"):
 			final("Answered the follow-up from memory.")
 		case strings.Contains(msgs, "Delegated work has settled"):
 			final("Integrated the member delivery.")
 		default:
-			call("d1", "delegate_task", map[string]any{"assigned_employee_id": "bot_frontend", "title": "Write page", "description": "Create page.html"})
+			call("d1", "delegate_task", map[string]any{"assigned_employee_id": "bot_frontend", "assessment": map[string]any{"work_class": "routine", "selection_reason": "Explicit frontend fixture for the specified page"}, "title": "Write page", "description": "Create page.html"})
 		}
 		fmt.Fprint(w, "data: [DONE]\n\n")
 	}))
@@ -192,6 +200,25 @@ func TestBundledLeaderResumesSameSessionWithStableCacheKey(t *testing.T) {
 	if !nextUsage.Complete || nextUsage.Tokens == nil || *nextUsage.Tokens != (core.TokenUsage{Input: 40, Output: 10, CacheRead: 60, Total: 110}) {
 		t.Fatalf("follow-up must exclude every earlier request: %+v", nextUsage)
 	}
+	third, err := eng.SubmitTask(ctx, engine.SubmitTaskRequest{ProjectID: p.ID, Mode: core.ModeLeader, Title: "Third user request", ConversationID: task.ConversationID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for ctx.Err() == nil {
+		latest, _ := db.GetTask(ctx, third.ID)
+		if latest != nil && store.Terminal(latest.Status) {
+			third = latest
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if third.Status != core.TaskCompleted || third.ResultSummary != "Integrated the third-turn continuation." {
+		t.Fatalf("third turn: %+v", third)
+	}
+	thirdUsage := usageFor(third.ID)
+	if !thirdUsage.Complete || thirdUsage.Tokens == nil || *thirdUsage.Tokens != (core.TokenUsage{Input: 120, Output: 30, CacheRead: 180, Total: 330}) {
+		t.Fatalf("continued member usage must exclude prior turns: %+v", thirdUsage)
+	}
 	mu.Lock()
 	defer mu.Unlock()
 	var leader, worker []sessionProbe
@@ -205,8 +232,8 @@ func TestBundledLeaderResumesSameSessionWithStableCacheKey(t *testing.T) {
 			leader = append(leader, probe)
 		}
 	}
-	if len(leader) != 3 {
-		t.Fatalf("leader model calls = %d, want 3 (delegate ends the turn; one resume; one follow-up)", len(leader))
+	if len(leader) != 5 {
+		t.Fatalf("leader model calls = %d, want 5 across three user turns", len(leader))
 	}
 	first, resumed, next := leader[0], leader[1], leader[2]
 	if !strings.HasPrefix(next.messages, resumed.messages[:len(resumed.messages)-1]) || !strings.Contains(next.messages, "New user request in this same conversation") || !strings.Contains(next.messages, "Integrated the member delivery.") {
@@ -230,8 +257,14 @@ func TestBundledLeaderResumesSameSessionWithStableCacheKey(t *testing.T) {
 	if first.cacheKey == "" || !strings.HasPrefix(first.cacheKey, "bt-") || first.cacheKey != resumed.cacheKey {
 		t.Fatalf("leader cache keys %q / %q must be one stable BotsTeam key", first.cacheKey, resumed.cacheKey)
 	}
-	if len(worker) != 2 || worker[0].cacheKey != worker[1].cacheKey || !strings.HasPrefix(worker[0].cacheKey, "bt-") || worker[0].cacheKey == first.cacheKey {
+	if len(worker) != 3 || worker[0].cacheKey != worker[1].cacheKey || worker[0].cacheKey != worker[2].cacheKey || !strings.HasPrefix(worker[0].cacheKey, "bt-") || worker[0].cacheKey == first.cacheKey {
 		t.Fatalf("worker cache keys: %+v", worker)
+	}
+	if !strings.HasPrefix(worker[2].messages, worker[1].messages[:len(worker[1].messages)-1]) || !strings.Contains(worker[2].messages, "New delegated assignment in this Bot's same project-conversation session") || !strings.Contains(worker[2].messages, "Wrote page.html.") || strings.Count(worker[2].messages, "Task goal: Write page") != 1 {
+		t.Fatal("same member's later task must append to its earlier request prefix without resending initial context")
+	}
+	if worker[2].affinity != worker[0].affinity || strings.Join(worker[2].tools, ",") != strings.Join(worker[0].tools, ",") {
+		t.Fatal("member continuation changed its affinity/toolset")
 	}
 	has := func(names []string, n string) bool {
 		for _, name := range names {
@@ -250,7 +283,7 @@ func TestBundledLeaderResumesSameSessionWithStableCacheKey(t *testing.T) {
 		}
 	}
 	entries, _ := os.ReadDir(sessions)
-	if len(entries) != 1 || !strings.HasPrefix(entries[0].Name(), "c-") {
-		t.Fatalf("one persisted conversation session expected, got %v", entries)
+	if len(entries) != 2 || !strings.HasPrefix(entries[0].Name(), "c-") || !strings.HasPrefix(entries[1].Name(), "w-") {
+		t.Fatalf("separate persisted Leader and member sessions expected, got %v", entries)
 	}
 }

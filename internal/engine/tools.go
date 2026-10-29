@@ -134,6 +134,7 @@ func (e *Engine) RuntimeTool(ctx context.Context, taskID, name string, args json
 			Description        string                `json:"description"`
 			Handoff            *core.HandoffContract `json:"handoff,omitempty"`
 			DependencyTaskIDs  []string              `json:"dependency_task_ids,omitempty"`
+			Assessment         *WorkAssessment       `json:"assessment,omitempty"`
 		}
 		if err := decodeArgs(args, &req); err != nil {
 			return nil, err
@@ -159,7 +160,7 @@ func (e *Engine) RuntimeTool(ctx context.Context, taskID, name string, args json
 		if target.ID == t.AssignedEmployeeID || target.Role == "leader" {
 			return nil, errors.New("delegate to a worker member, not a Leader; recursive delegation is disabled")
 		}
-		child, err := e.DelegateSubtask(ctx, t.ID, req.AssignedEmployeeID, req.Title, req.Description, req.Handoff, req.DependencyTaskIDs...)
+		child, err := e.delegateSubtask(ctx, t.ID, req.AssignedEmployeeID, req.Title, req.Description, req.Handoff, req.Assessment, req.DependencyTaskIDs...)
 		if err != nil {
 			return nil, err
 		}

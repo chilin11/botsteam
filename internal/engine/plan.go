@@ -18,6 +18,8 @@ type PlannedWork struct {
 	Description string   `json:"description"`
 	Acceptance  string   `json:"acceptance"`
 	DependsOn   []string `json:"depends_on,omitempty"`
+
+	Assessment *WorkAssessment `json:"assessment,omitempty"`
 }
 type DelegationPlan struct {
 	ID      string        `json:"plan_id"`
@@ -35,6 +37,10 @@ type PlanNode struct {
 	Acceptance string   `json:"acceptance"`
 	DependsOn  []string `json:"depends_on,omitempty"`
 	Kind       string   `json:"kind,omitempty"`
+
+	Assessment *WorkAssessment `json:"assessment,omitempty"`
+
+	Level string `json:"member_level,omitempty"`
 }
 type PlanReceipt struct {
 	ID      string     `json:"plan_id"`
@@ -51,6 +57,9 @@ func orderPlan(plan DelegationPlan) ([]PlannedWork, error) {
 	for _, task := range plan.Tasks {
 		if task.Key == "" || len(task.Key) > 64 || strings.TrimSpace(task.EmployeeID) == "" || strings.TrimSpace(task.Title) == "" || strings.TrimSpace(task.Description) == "" || strings.TrimSpace(task.Acceptance) == "" || len(task.Title) > 512 || len(task.Description) > 12000 || len(task.Acceptance) > 2048 || len(task.DependsOn) > 8 {
 			return nil, errors.New("each task needs key, exact member ID, title, bounded brief and acceptance criteria")
+		}
+		if err := task.Assessment.validate(); err != nil {
+			return nil, fmt.Errorf("task %s: %w", task.Key, err)
 		}
 		if _, ok := nodes[task.Key]; ok {
 			return nil, errors.New("duplicate task key")
@@ -165,6 +174,7 @@ func (e *Engine) DelegatePlan(ctx context.Context, parentID string, plan Delegat
 	ids := map[string]string{}
 	tasks := make([]*core.Task, 0, len(ordered)+1)
 	hasReviewer := false
+	seenEscalations := map[string]bool{}
 	for _, work := range ordered {
 		emp, err := e.store.GetEmployee(ctx, work.EmployeeID)
 		if err != nil {
@@ -177,14 +187,18 @@ func (e *Engine) DelegatePlan(ctx context.Context, parentID string, plan Delegat
 			return nil, errors.New("plan targets must be worker members; recursive delegation is disabled")
 		}
 		hasReviewer = hasReviewer || emp.Role == "reviewer"
+		handoff, err := e.assessmentHandoff(ctx, parent, emp, work.Assessment, seenEscalations)
+		if err != nil {
+			return nil, fmt.Errorf("task %s: %w", work.Key, err)
+		}
 		id := core.NewID("task")
 		ids[work.Key] = id
 		dependencies := []string{}
 		for _, dep := range work.DependsOn {
 			dependencies = append(dependencies, ids[dep])
 		}
-		tasks = append(tasks, &core.Task{ID: id, ProjectID: parent.ProjectID, ParentID: parentID, AssignedEmployeeID: emp.ID, Title: work.Title, Description: work.Description + "\n\nAcceptance criteria:\n" + work.Acceptance, DependencyTaskIDs: dependencies, Mode: core.ModeDirect, Status: core.TaskPending})
-		receipt.Tasks = append(receipt.Tasks, PlanNode{Key: work.Key, TaskID: id, EmployeeID: emp.ID, Title: work.Title, Acceptance: work.Acceptance, DependsOn: work.DependsOn})
+		tasks = append(tasks, &core.Task{ID: id, ProjectID: parent.ProjectID, ParentID: parentID, AssignedEmployeeID: emp.ID, Title: work.Title, Description: work.Description + "\n\nAcceptance criteria:\n" + work.Acceptance, DependencyTaskIDs: dependencies, InputHandoff: handoff, Mode: core.ModeDirect, Status: core.TaskPending})
+		receipt.Tasks = append(receipt.Tasks, PlanNode{Key: work.Key, TaskID: id, EmployeeID: emp.ID, Title: work.Title, Acceptance: work.Acceptance, DependsOn: work.DependsOn, Assessment: work.Assessment, Level: emp.TaskLevel})
 	}
 	if plan.Review && !hasReviewer && len(children)+len(tasks) < 32 {
 		rows, err := e.store.ListEmployees(ctx)
@@ -245,7 +259,7 @@ func reviewGateTask(parent *core.Task, reviewerID string, plan DelegationPlan, t
 	title := "Review · " + store.BoundText(plan.Summary, 200)
 	id := core.NewID("task")
 	task := &core.Task{ID: id, ProjectID: parent.ProjectID, ParentID: parent.ID, AssignedEmployeeID: reviewerID, Title: title, Description: reviewGateBrief + "\n\nPlan summary: " + store.BoundText(plan.Summary, 2048) + "\n\nAcceptance criteria:\n" + acceptance, DependencyTaskIDs: deps, Mode: core.ModeDirect, Status: core.TaskPending, Kind: core.TaskKindReview}
-	return task, PlanNode{key, id, reviewerID, title, acceptance, keys, core.TaskKindReview}
+	return task, PlanNode{Key: key, TaskID: id, EmployeeID: reviewerID, Title: title, Acceptance: acceptance, DependsOn: keys, Kind: core.TaskKindReview}
 }
 
 // reviewHasWork reports whether any completed dependency produced observable changes.

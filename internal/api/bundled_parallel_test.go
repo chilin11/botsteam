@@ -147,8 +147,8 @@ func TestBundledPiParallelMembersWithFileOwnership(t *testing.T) {
 			final("Both members delivered in parallel.")
 		default:
 			call("plan", "delegate_tasks", map[string]any{"plan_id": "parallel-v1", "summary": "Parallel front and back", "tasks": []any{
-				map[string]any{"key": "fe", "assigned_employee_id": "bot_frontend", "title": "Frontend", "description": "Own shared.txt.", "acceptance": "shared.txt written"},
-				map[string]any{"key": "be", "assigned_employee_id": "bot_backend_senior", "title": "Backend", "description": "Own api.txt.", "acceptance": "api.txt written"},
+				map[string]any{"key": "fe", "assigned_employee_id": "bot_frontend", "assessment": map[string]any{"work_class": "routine", "selection_reason": "Explicit frontend fixture for the file-claim concurrency test"}, "title": "Frontend", "description": "Own shared.txt.", "acceptance": "shared.txt written"},
+				map[string]any{"key": "be", "assigned_employee_id": "bot_backend_senior", "assessment": map[string]any{"work_class": "routine", "selection_reason": "Explicit backend fixture for the file-claim concurrency test"}, "title": "Backend", "description": "Own api.txt.", "acceptance": "api.txt written"},
 			}})
 		}
 	}))

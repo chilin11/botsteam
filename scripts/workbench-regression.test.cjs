@@ -132,6 +132,7 @@ test('member inspector tab displays subtask brief, acceptance, tool activities a
     ...f.options,
     task: id => id === 'sub-1' ? taskData : null,
     employee: id => id === 'fe' ? empData : null,
+    planWork: () => ({member_level:'junior',assessment:{work_class:'routine',selection_reason:'Clear reversible UI under an existing contract <img onerror=bad>'}}),
     interrupt: id => { interrupted = id; },
     delivery: () => ({ show: (el, t) => deliveryCalled.push(t.id) }),
   };
@@ -148,6 +149,9 @@ test('member inspector tab displays subtask brief, acceptance, tool activities a
   assert.match(container.textContent, /Frontend Bot/);
   assert.match(container.textContent, /Build UI Component/);
   assert.match(container.textContent, /Passes test and matches mock/);
+  assert.match(container.textContent,/Routine \/ junior preferred · junior/);
+  assert.match(container.textContent,/Clear reversible UI under an existing contract <img onerror=bad>/);
+  assert.equal(descendants(container).some(el=>el.tagName==='img'),false,'selection reason is plain text, never injected HTML');
   assert.match(container.textContent, /Navbar implemented successfully/);
   assert.match(container.textContent, /Execution stream/);
   assert.equal(descendants(container).filter(el=>el.tagName==='details'||el.tagName==='summary').length,0,'the IDE stream is never folded');

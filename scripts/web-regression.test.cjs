@@ -481,17 +481,17 @@ test('long member speech remains complete inline, never folded into execution de
   f.renderTimeline([child]);assert.equal(ref.sumTextNode.parentElement,ref.sumContent);assert.equal(ref.sumTextNode.textContent,'Short delivery');
 });
 
-test('member rail shows the turn beside chat; Stop interrupts only that member; Bot view hides it', async () => {
+test('one Bot stop cancels all its unfinished steps in this turn, never another Bot/turn or settled work', async () => {
   const f = fixture(); f.setEmployees([{id:'bot_frontend',name:'Frontend Fixture'},{id:'bot_backend',name:'Backend Fixture'}]);
-  const child = (id, emp, extra={}) => ({...task('running'), id, parent_id:'task', channel:'project', assigned_employee_id:emp, run_id:`run-${id}`, ...extra});
-  f.renderTimeline([task('running'), child('fe','bot_frontend'), child('be','bot_backend')]);
+  const child = (id, emp, extra={}) => ({...task('running'), id, parent_id:'task', project_id:'A', channel:'project', assigned_employee_id:emp, run_id:`run-${id}`, ...extra});
+  f.renderTimeline([task('running'), child('fe','bot_frontend'), child('fe-next','bot_frontend',{status:'pending',run_id:''}),child('fe-done','bot_frontend',{status:'completed'}), child('be','bot_backend'), {...task('running'),id:'another-turn',title:'Another round'},child('other-fe','bot_frontend',{parent_id:'another-turn'})]);
   const rail = f.document.getElementById('team-rail');
-  assert.equal(rail.hidden, false); assert.match(rail.textContent, /Frontend Fixture/); assert.match(rail.textContent, /Backend Fixture/); assert.match(rail.textContent, /2 running/);
+  assert.equal(rail.hidden, false); assert.match(rail.textContent, /Frontend Fixture/); assert.match(rail.textContent, /Backend Fixture/);
   const stops = descendants(rail).filter(node => node.className === 'rail-stop');
-  assert.equal(stops.length, 2); assert.equal(stops[0].hidden, false); assert.equal(stops[0].textContent, ''); assert.match(stops[0].getAttribute('aria-label'), /Stop Frontend Fixture/);
-  await stops[0].listeners.click({ stopPropagation() {} });
-  await new Promise(resolve => setTimeout(resolve, 0));
-  assert.equal(f.cancelWrites.length, 1); assert.equal(f.cancelWrites[0].url, '/api/tasks/fe/cancel'); assert.equal(f.cancelWrites[0].body.expected_run_id, 'run-fe');
+  assert.equal(stops.length, 3,'two Bots this turn, one in a different turn; not five step buttons');assert.equal(stops[0].hidden,false);assert.match(stops[0].textContent,/Stop$/);assert.match(stops[0].getAttribute('aria-label'),/all unfinished tasks this turn/);
+  await stops[0].listeners.click({stopPropagation(){}});
+  assert.deepEqual(f.cancelWrites.map(write=>write.url).sort(),['/api/tasks/fe-next/cancel','/api/tasks/fe/cancel']);
+  assert.equal(f.cancelWrites.find(write=>write.url==='/api/tasks/fe/cancel').body.expected_run_id,'run-fe');assert.equal(f.cancelWrites.find(write=>write.url==='/api/tasks/fe-next/cancel').body.expected_run_id,'');
   assert.equal(f.taskWrites.some(write => write.url === '/api/team/stop'), false);
   await f.switchView({type:'bot', id:'bot_frontend'}); f.filterAndRenderTimeline([task('running'), child('fe','bot_frontend')]);
   assert.equal(rail.hidden, true);

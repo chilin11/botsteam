@@ -145,19 +145,33 @@ func insertPendingTask(ctx context.Context, tx *sql.Tx, t *core.Task) error {
 	_, err = tx.ExecContext(ctx, `INSERT INTO tasks (`+taskColumns+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, t.ID, t.ProjectID, t.ParentID, t.Title, t.Description, t.AssignedEmployeeID, t.Mode, t.Status, t.ResultSummary, t.ResultCommitSHA, t.CreatedAt, t.UpdatedAt, string(input), t.InputVersion, string(deps), t.Channel, t.Kind, t.ConversationID)
 	return err
 }
-func (s *Store) TaskPlan(ctx context.Context, parentID, planID string) (string, error) {
+
+// TaskPlans returns the durable plan receipts for one Leader turn, in commit order.
+func (s *Store) TaskPlans(ctx context.Context, parentID string) ([]string, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	rows, err := s.db.QueryContext(ctx, `SELECT payload FROM events WHERE task_id=? AND type='team_plan' ORDER BY id`, parentID)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	defer rows.Close()
+	var plans []string
 	for rows.Next() {
 		var raw string
 		if err = rows.Scan(&raw); err != nil {
-			return "", err
+			return nil, err
 		}
+		plans = append(plans, raw)
+	}
+	return plans, rows.Err()
+}
+
+func (s *Store) TaskPlan(ctx context.Context, parentID, planID string) (string, error) {
+	plans, err := s.TaskPlans(ctx, parentID)
+	if err != nil {
+		return "", err
+	}
+	for _, raw := range plans {
 		var p struct {
 			ID string `json:"plan_id"`
 		}
@@ -168,5 +182,5 @@ func (s *Store) TaskPlan(ctx context.Context, parentID, planID string) (string, 
 			return raw, nil
 		}
 	}
-	return "", rows.Err()
+	return "", nil
 }

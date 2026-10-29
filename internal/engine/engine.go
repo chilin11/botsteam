@@ -64,6 +64,8 @@ type Engine struct {
 	subscribers    map[chan core.Event]struct{}
 	baselines      sync.Map // runID -> piruntime.TokenCounts of a continued session at run start
 	usageUncertain sync.Map // continued runs whose usage baseline could not be read
+
+	workerSessions sync.Map // shared member-session directory -> exclusive task ID
 }
 
 func NewEngine(s *store.Store, opts Options) *Engine {
@@ -212,6 +214,13 @@ func (e *Engine) submit(ctx context.Context, req SubmitTaskRequest, insideFence 
 	return t, nil
 }
 func (e *Engine) DelegateSubtask(ctx context.Context, parentTaskID, assignedBotID, title, description string, upstreamHandoff *core.HandoffContract, dependencyTaskIDs ...string) (*core.Task, error) {
+	return e.delegateSubtask(ctx, parentTaskID, assignedBotID, title, description, upstreamHandoff, nil, dependencyTaskIDs...)
+}
+
+func (e *Engine) delegateSubtask(ctx context.Context, parentTaskID, assignedBotID, title, description string, upstreamHandoff *core.HandoffContract, assessment *WorkAssessment, dependencyTaskIDs ...string) (*core.Task, error) {
+	if err := assessment.validate(); err != nil {
+		return nil, err
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.closed {
@@ -240,13 +249,6 @@ func (e *Engine) DelegateSubtask(ctx context.Context, parentTaskID, assignedBotI
 	if store.Terminal(parent.Status) {
 		return nil, errors.New("cannot delegate from a terminal task")
 	}
-	children, err := e.store.ListSubtasks(ctx, parent.ID)
-	if err != nil {
-		return nil, err
-	}
-	if len(children) >= 32 {
-		return nil, errors.New("Leader task delegation budget exceeded (32 children)")
-	}
 	emp, err := e.store.GetEmployee(ctx, assignedBotID)
 	if err != nil {
 		return nil, err
@@ -254,7 +256,47 @@ func (e *Engine) DelegateSubtask(ctx context.Context, parentTaskID, assignedBotI
 	if emp == nil {
 		return nil, fmt.Errorf("target employee %s not found", assignedBotID)
 	}
-
+	var receipt *PlanReceipt
+	if assessment != nil {
+		if parentJob == nil || parent.Mode != core.ModeLeader || emp.Role == "leader" {
+			return nil, errors.New("assessed delegation requires a live team Leader and a worker target")
+		}
+		id, hash := singlePlanIdentity(assignedBotID, title, description, upstreamHandoff, dependencyTaskIDs, assessment)
+		existing, err := e.store.TaskPlan(ctx, parent.ID, id)
+		if err != nil {
+			return nil, err
+		}
+		if existing != "" {
+			var prior PlanReceipt
+			if json.Unmarshal([]byte(existing), &prior) != nil || prior.Hash != hash || len(prior.Tasks) != 1 {
+				return nil, errors.New("invalid stored single assignment")
+			}
+			return e.store.GetTask(ctx, prior.Tasks[0].TaskID)
+		}
+		receipt = &PlanReceipt{ID: id, Summary: title, Hash: hash}
+	}
+	children, err := e.store.ListSubtasks(ctx, parent.ID)
+	if err != nil {
+		return nil, err
+	}
+	if len(children) >= 32 {
+		return nil, errors.New("Leader task delegation budget exceeded (32 children)")
+	}
+	if assessment != nil && assessment.Escalates != "" {
+		for _, dependency := range dependencyTaskIDs {
+			if dependency == assessment.Escalates {
+				return nil, errors.New("an incomplete escalation source is not a successful dependency; omit it")
+			}
+		}
+	}
+	if handoff, err := e.assessmentHandoff(ctx, parent, emp, assessment, map[string]bool{}); err != nil {
+		return nil, err
+	} else if handoff != nil {
+		if upstreamHandoff != nil {
+			return nil, errors.New("escalation handoff is copied by Go; omit the model-supplied handoff")
+		}
+		upstreamHandoff = handoff
+	}
 	child := &core.Task{
 		ID:                 core.NewID("task"),
 		ProjectID:          parent.ProjectID,
@@ -267,11 +309,19 @@ func (e *Engine) DelegateSubtask(ctx context.Context, parentTaskID, assignedBotI
 		InputHandoff:       upstreamHandoff,
 		DependencyTaskIDs:  dependencyTaskIDs,
 	}
-	if err := e.store.CreateTask(ctx, child); err != nil {
+	if receipt != nil {
+		receipt.Tasks = []PlanNode{{Key: "work", TaskID: child.ID, EmployeeID: emp.ID, Title: title, Assessment: assessment, Level: emp.TaskLevel}}
+		payload, _ := json.Marshal(receipt)
+		err = e.store.CreateTaskPlan(ctx, []*core.Task{child}, string(payload))
+	} else {
+		err = e.store.CreateTask(ctx, child)
+	}
+	if err != nil {
 		return nil, fmt.Errorf("create child task: %w", err)
 	}
-	_ = e.emit(ctx, child.ID, "", "task_created", fmt.Sprintf("Delegated from %s to %s: %s", parent.ID, child.AssignedEmployeeID, child.Title))
-
+	if receipt == nil {
+		_ = e.emit(ctx, child.ID, "", "task_created", fmt.Sprintf("Delegated from %s to %s: %s", parent.ID, child.AssignedEmployeeID, child.Title))
+	}
 	childContext := context.Background()
 	if parentJob != nil {
 		childContext = parentJob.ctx

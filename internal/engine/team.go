@@ -16,6 +16,8 @@ type teamMember struct {
 	// Focus is the first paragraph of the member's role instructions, so user-added
 	// Bots with custom specialties can be matched without loading full instructions.
 	Focus string `json:"focus,omitempty"`
+
+	Tools []string `json:"tool_capabilities"`
 }
 
 const memberFocusBytes = 240
@@ -59,7 +61,13 @@ func (e *Engine) teamMembers(ctx context.Context) ([]teamMember, error) {
 	}
 	members := make([]teamMember, 0, len(rows))
 	for _, row := range rows {
-		members = append(members, teamMember{row.ID, row.Name, row.Role, row.TaskLevel, memberFocus(row.Instructions)})
+		tools := []string{}
+		for _, group := range []string{"files", "shell", "browser", "computer", "review", "planning"} {
+			if core.AllowsToolCapability(row.ToolCapabilities, group) && (group != "planning" || row.Role == "leader") {
+				tools = append(tools, group)
+			}
+		}
+		members = append(members, teamMember{ID: row.ID, Name: row.Name, Role: row.Role, Level: row.TaskLevel, Focus: memberFocus(row.Instructions), Tools: tools})
 	}
 	return members, nil
 }
@@ -76,7 +84,7 @@ func (e *Engine) teamDirectory(ctx context.Context, t *core.Task) (any, error) {
 	if p != nil {
 		leader = p.LeaderEmployeeID
 	}
-	out := map[string]any{"members": members, "leader_id": leader, "self_id": t.AssignedEmployeeID, "can_delegate": t.Mode == core.ModeLeader && t.AssignedEmployeeID == leader, "instruction": "Use exact member IDs with delegate_tasks for a complete multi-part plan, or delegate_task for one bounded assignment; match work to each member's role, level and focus. Do not invoke other agent frameworks or look for bots in plugin_list."}
+	out := map[string]any{"members": members, "leader_id": leader, "self_id": t.AssignedEmployeeID, "can_delegate": t.Mode == core.ModeLeader && t.AssignedEmployeeID == leader, "instruction": "Use exact member IDs with delegate_tasks for a complete multi-part plan, or delegate_task for one bounded assignment. Supply assessment.work_class and selection_reason; prefer a matching junior for routine work, mid for standard work and senior/principal for complex risk. Match actual role/focus and tool_capabilities first; honor explicit member choices and explain unavailable-level fallbacks. Never change configured models or invoke other agent frameworks. Tool availability is not an operational permission grant."}
 	if id := e.reviewGateID(ctx); id != "" {
 		out["review_gate_member_id"] = id
 	}

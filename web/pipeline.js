@@ -46,6 +46,7 @@
       }
       return { state: "done", label: pick(english, "已完成", "Done") };
     }
+    if (status === "failed" && text.startsWith("ESCALATION_REQUIRED:")) return { state: "changes", label: pick(english, "能力瓶颈 · 待升级", "Capability blocker · needs escalation") };
     if (status === "failed") return text.startsWith("Not executed") ? { state: "blocked", label: pick(english, "未执行 · 上游失败", "Not run · upstream failed") } : { state: "failed", label: pick(english, "失败", "Failed") };
     if (terminal(status)) return { state: "stopped", label: pick(english, "已停止", "Stopped") };
     if (task.control?.user_interrupted) return { state: "stopping", label: pick(english, "停止中", "Stopping") };
@@ -70,13 +71,13 @@
   const el = (tag, cls, text) => { const node = document.createElement(tag); node.className = cls; if (text !== undefined) node.textContent = text; return node; };
 
   class UI {
-    // options: employee, name, avatar, focus(taskID), interrupt(taskID), interrupting(taskID)
+    // options: employee, name, avatar, focus(taskID). Steps are inspection-only.
     constructor(options) { this.options = options; }
     nameOf(id) { const emp = this.options.employee(id); return emp ? this.options.name(emp) : id; }
     create() { const root = el("section", "team-plan"); root.setAttribute("aria-label", "Team pipeline"); return root; }
     update(root, plan, tasksByID, english = false) {
       const model = view(plan, tasksByID, id => this.nameOf(id), english);
-      const shape = `${english}|${(plan.tasks || []).map(work => `${work.key}:${work.task_id}:${this.nameOf(work.assigned_employee_id)}`).join(",")}`;
+      const shape = `${english}|${JSON.stringify((plan.tasks || []).map(work => [work.key,work.task_id,this.nameOf(work.assigned_employee_id),work.title,work.acceptance,work.assessment,work.member_level]))}`;
       if (root._shape !== shape) this.build(root, plan, model, english, shape);
       const refs = root._refs;
       refs.progress.textContent = model.settled === model.total ? pick(english, `全部结束 · ${model.total} 项`, `All settled · ${model.total}`) : `${model.settled}/${model.total} ${pick(english, "已结束", "settled")}`;
@@ -85,12 +86,6 @@
         const item = refs.nodes.get(key); if (!item) continue;
         if (item.button.dataset.state !== node.state) item.button.dataset.state = node.state;
         if (item.status.textContent !== node.label) item.status.textContent = node.label;
-        const task = tasksByID.get(node.work.task_id), busy = !!this.options.interrupting?.(node.work.task_id) || !!task?.control?.user_interrupted;
-        item.stop.hidden = !task || terminal(task.status);
-        item.stop.disabled = busy;
-        item.stop.setAttribute("aria-busy", String(busy));
-        item.stop.title = busy ? pick(english, "停止中", "Stopping") : pick(english, `停止 ${this.nameOf(node.work.assigned_employee_id)} 的此项任务`, `Stop this task · ${this.nameOf(node.work.assigned_employee_id)}`);
-        item.stop.setAttribute("aria-label", item.stop.title);
       }
       return model;
     }
@@ -111,18 +106,10 @@
         stage.dataset.parallel=String(column.length);
         for (const work of column) {
           const emp = this.options.employee(work.assigned_employee_id), button = el("button", "pipeline-node");
-          const tile = el("div", "pipeline-tile"), controls = el("div", "pipeline-node-controls"), stop = el("button", "pipeline-stop");
-          stop.type = "button"; stop.hidden = true;
-          if (window.BotsTeamAppearance) window.BotsTeamAppearance.mountIcon(stop, "square", 14); else stop.textContent = "■";
-          stop.addEventListener("click", event => {
-            event.stopPropagation();
-            if (stop.disabled || stop.hidden) return;
-            stop.disabled = true;
-            Promise.resolve(this.options.interrupt?.(work.task_id)).finally(() => { stop.disabled = !!this.options.interrupting?.(work.task_id); });
-          });
-          controls.appendChild(stop);
+          const tile = el("div", "pipeline-tile");
           button.type = "button"; button.dataset.kind = work.kind || "work";
           button.title = `${work.title}\n${pick(english, "验收：", "Acceptance: ")}${work.acceptance || ""}`;
+          if(work.assessment) button.title+=`\n${work.assessment.work_class} → ${work.member_level||emp?.task_level||"—"}: ${work.assessment.selection_reason||""}`;
           button.addEventListener("click", () => this.options.focus(work.task_id));
           const who = el("span", "pipeline-node-who"), avatar = el("span", "pipeline-node-avatar");
           this.options.avatar(avatar, emp || { id: work.assigned_employee_id }, 18);
@@ -130,7 +117,7 @@
           const status = el("span", "pipeline-node-status");
           status.setAttribute("role", "status");
           button.append(who, el("span", "pipeline-node-title", work.kind === "review" ? pick(english, "自动审查本轮改动", "Auto review of changes") : work.title), status);
-          tile.append(controls, button); body.appendChild(tile); nodes.set(work.key, { button, status, stop });
+          tile.appendChild(button); body.appendChild(tile); nodes.set(work.key, { button, status });
         }
         stage.append(label, body); list.appendChild(stage);
       });

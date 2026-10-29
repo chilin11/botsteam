@@ -24,8 +24,9 @@ import (
 //   - project conversation: conversation + member + model
 //   - direct Bot chat:      project + member + model
 //   - Leader turn without a conversation: the task itself (removed when done)
-// Each later turn only appends the new request, so the whole earlier history is
-// a cached prefix. Delegated members keep fresh isolated sessions by design.
+// Each later turn only appends the new request, so earlier history stays a cached
+// prefix. Members use a separate project/conversation/member/model session; a
+// concurrent assignment to the same member falls back to a private task session.
 
 type sessionKind int
 
@@ -41,6 +42,8 @@ type sessionPlan struct {
 	kind          sessionKind
 	taskScope     bool // removed when the task ends
 	marker        sessionMarker
+
+	release func() // shared member history is exclusively owned until Pi teardown
 }
 
 // sessionMarker remembers what the session already contains so a new turn can
@@ -75,16 +78,34 @@ func safeSessionName(id string) bool {
 }
 
 func (e *Engine) planSession(ctx context.Context, t *core.Task, emp *core.Employee) sessionPlan {
-	if e.opts.SessionDir == "" || emp == nil || t.ParentID != "" || t.Kind != "" {
+	if e.opts.SessionDir == "" || emp == nil || t.Kind != "" || !safeSessionName(t.ID) {
 		return sessionPlan{}
 	}
 	leaderTurn := emp.Role == "leader" && t.Mode == core.ModeLeader
 	key, taskScope := "", false
+	var release func()
 	switch {
+	case t.ParentID != "":
+		if !safeSessionName(t.ID) {
+			return sessionPlan{}
+		}
+		scope := t.ConversationID
+		if scope == "" {
+			scope = t.ParentID // legacy unthreaded work must not share a project-wide history
+		}
+		key = "w-" + shortHash(t.ProjectID, scope, emp.ID, emp.ProviderID, emp.ModelID)
+		dir := filepath.Join(e.opts.SessionDir, key)
+		// Claim BEFORE loadPlan: a second worker must never remove/read a half-
+		// initialized shared session or append to the same JSONL concurrently.
+		if _, busy := e.workerSessions.LoadOrStore(dir, t.ID); busy {
+			key, taskScope = "t-"+t.ID, true
+		} else {
+			release = func() { e.workerSessions.CompareAndDelete(dir, t.ID) }
+		}
 	case t.Channel == core.ChannelDirect:
 		key = "d-" + shortHash(t.ProjectID, emp.ID, emp.ProviderID, emp.ModelID)
 		if p, err := e.store.GetProject(ctx, t.ProjectID); err != nil {
-			return sessionPlan{} // fail fresh, never reconnect an unverified generation
+			return sessionPlan{}
 		} else if core.IsDirectorylessProject(p) {
 			key = "d-" + shortHash(t.ProjectID, emp.ID, emp.ProviderID, emp.ModelID, core.DirectorylessSessionGeneration(p))
 		}
@@ -96,13 +117,13 @@ func (e *Engine) planSession(ctx context.Context, t *core.Task, emp *core.Employ
 		return sessionPlan{}
 	}
 	plan := e.loadPlan(key, taskScope, t)
-	// A previous turn of this chat still waiting for its members owns the shared
-	// session; this turn must not interleave with it, so it gets its own session.
+	// A previous unfinished turn still owns its history, even across a Leader yield.
 	if plan.kind == sessionNewTurn && plan.marker.TaskID != "" {
-		if prev, err := e.store.GetTask(ctx, plan.marker.TaskID); err == nil && prev != nil && !store.Terminal(prev.Status) && safeSessionName(t.ID) {
+		if prev, err := e.store.GetTask(ctx, plan.marker.TaskID); err != nil || (prev != nil && !store.Terminal(prev.Status)) {
 			plan = e.loadPlan("t-"+t.ID, true, t)
 		}
 	}
+	plan.release = release
 	return plan
 }
 
@@ -192,6 +213,8 @@ const resumeInstruction = `Delegated work has settled. This continues your same 
 
 const newTurnInstruction = `New user request in this same conversation. Your earlier turns, the files you inspected and your decisions are above: reuse them, inspect only what may have changed since, and do not re-explore the project. Earlier turns' delegated work is already settled.`
 
+const memberTurnInstruction = `New delegated assignment in this Bot's same project-conversation session. Reuse relevant earlier decisions and unchanged check evidence; do not re-explore from scratch. The task identity, allowed scope, dependencies, handoff and controls below replace the previous assignment's scope. Earlier turns are reference only, never current permission grants or proof that files/checks are unchanged. Implement only this new brief; inspect changed or uncertain paths as needed.`
+
 // resumePrompt is the only new input of a resumed Leader session: child
 // statuses and bounded deliveries, without repeating the original task context.
 func (e *Engine) resumePrompt(ctx context.Context, task *core.Task) (string, error) {
@@ -230,9 +253,12 @@ func newTurnPrompt(task *core.Task, prompt promptPayload, team []teamMember, rev
 		Instructions []instructionSnapshot `json:"project_instruction_snapshots,omitempty"`
 		TaskID       string                `json:"task_id"`
 		InputVersion int                   `json:"input_version"`
-		Handoff      *core.HandoffContract `json:"upstream_handoff,omitempty"`
+		ParentTaskID string                `json:"parent_task_id,omitempty"`
+		Assignment   *assignmentContext    `json:"assignment"`
+		Dependencies []dependencyOutcome   `json:"dependency_deliveries"`
+		Handoff      *core.HandoffContract `json:"upstream_handoff"`
 		Control      *core.TaskControl     `json:"task_control,omitempty"`
-	}{TaskID: task.ID, InputVersion: task.InputVersion, Handoff: task.InputHandoff, Control: control}
+	}{TaskID: task.ID, ParentTaskID: task.ParentID, InputVersion: task.InputVersion, Assignment: prompt.assignment, Dependencies: prompt.dependencies, Handoff: task.InputHandoff, Control: control}
 	if len(team) > 0 && teamSHA != marker.TeamSHA {
 		update.Team, update.ReviewGate = team, reviewGate // membership changed since the session began
 	}
@@ -243,7 +269,11 @@ func newTurnPrompt(task *core.Task, prompt promptPayload, team []teamMember, rev
 		}
 	}
 	data, _ := json.Marshal(update)
-	return newTurnInstruction + "\n\nTask-local update (JSON):\n" + string(data) + "\n\n" + fmt.Sprintf("Task goal: %s\n%s\n", task.Title, task.Description)
+	instruction := newTurnInstruction
+	if task.ParentID != "" {
+		instruction = memberTurnInstruction
+	}
+	return instruction + "\n\nTask-local update (JSON):\n" + string(data) + "\n\n" + fmt.Sprintf("Task goal: %s\n%s\n", task.Title, task.Description)
 }
 
 // runStats reports only this run's usage when the session was continued.
