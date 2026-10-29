@@ -22,6 +22,8 @@ class Element {
   append(...children) { for(const child of children)this.appendChild(child); }
   replaceChildren(...children) { for(const child of this.children)child.parentElement=null;this.children=[];this._text='';this.append(...children); }
   addEventListener(name, callback) { this.listeners[name] = callback; }
+  insertBefore(child, before) { if(child.parentElement)child.parentElement.children=child.parentElement.children.filter(node=>node!==child);const index=this.children.indexOf(before);this.children.splice(index<0?this.children.length:index,0,child);child.parentElement=this;return child; }
+  remove() { if(this.parentElement)this.parentElement.children=this.parentElement.children.filter(child=>child!==this); }
   setAttribute(name, value) { this.attributes[name] = value; }
   getAttribute(name) { return this.attributes[name]; }
   removeAttribute(name) { delete this.attributes[name]; }
@@ -194,7 +196,9 @@ test('sidebar views filter bot-specific ongoing conversations while project view
   f.switchView({ type: 'project', id: 'A' });
   f.filterAndRenderTimeline(all);
   const timeline = f.document.getElementById('chat-timeline');
-  assert.equal(timeline.children.length, 5); // hero + 2 user messages + 2 member replies
+  assert.equal(timeline.children.length,3); // hero + two actual conversation turns
+  assert.equal(descendants(timeline).filter(node=>node.className==='chat-user-message').length,2);
+  assert.equal(descendants(timeline).filter(node=>node.dataset.messageId).length,2);
 
   // Bot Direct view filters only for that bot's persistent dialog
   await f.switchView({ type: 'bot', id: 'bot_frontend' });
@@ -372,8 +376,8 @@ test('legacy conversation keeps replies at their created positions instead of mo
     {...task('completed'),id:'leader',created_at:'2026-01-01T00:00:01Z',updated_at:'2026-01-01T00:00:04Z'},
     {...task('completed'),id:'worker',parent_id:'leader',created_at:'2026-01-01T00:00:02Z',updated_at:'2026-01-01T00:00:03Z'}
   ]);
-  const rows=f.document.getElementById('chat-timeline').children;
-  assert.equal(rows.length,4);assert.equal(rows[1].className,'chat-user-message'); assert.equal(rows[2].dataset.taskId,'leader');assert.equal(rows[3].dataset.taskId,'worker');
+  const turn=f.document.getElementById('chat-timeline').children[1],rows=turn.children;
+  assert.equal(rows.length,3);assert.equal(rows[0].className,'chat-user-message');assert.equal(rows[1].dataset.taskId,'leader');assert.equal(rows[2].dataset.taskId,'worker');
 });
 
 test('legacy stop-only Pivot remains in storage but is omitted from the conversation', () => {
@@ -460,25 +464,21 @@ test('direct stop ignores team and other Bots tasks in the same workspace', asyn
   f.filterAndRenderTimeline(all);assert.deepEqual([...f.activeTasks()],['mine']);await f.stopCurrentTasks();assert.deepEqual(f.taskWrites,[{url:'/api/tasks/mine/cancel'}]);
 });
 
-test('one disclosure and adjacent Stop preserve the observed task/run; recovery stays inside details', async () => {
-  const f=fixture(),child={...task('running'),parent_id:'parent',channel:'project',run_id:'observed-run'};f.renderTimeline([child]);const ref=f.refs().task;
-  assert.equal(ref.details.hidden,false,'subagent execution activities are displayed directly');assert.equal(ref.detailsHeader.getAttribute('aria-expanded'),'true');assert.equal(ref.detailsHeader.getAttribute('aria-controls'),ref.details.id);
-  assert.deepEqual(ref.actions.children,[ref.detailsHeader,ref.interruptBtn]);assert.equal(ref.interruptBtn.getAttribute('aria-label'),'Stop');assert.equal(ref.interruptBtn.textContent,'■');assert.equal(ref.interruptBtn.hidden,false);
-  assert.equal(ref.ctxBox.parentElement,ref.details);assert.equal(ref.continueBtn.parentElement,ref.recoveryActions);assert.equal(ref.recoveryActions.parentElement,ref.details);assert.equal(ref.toolsBtn,undefined);
-  ref.detailsHeader.listeners.click();assert.equal(ref.details.hidden,true);assert.equal(ref.detailsHeader.getAttribute('aria-expanded'),'false');assert.equal(ref.detailsHeader.textContent,'Expand for details');
+test('team reply hides all process/actions; interrupt still preserves observed task/run and recovery', async () => {
+  const f=fixture(),child={...task('running'),parent_id:'parent',channel:'project',run_id:'observed-run',result_summary:'I am implementing the page.'};f.renderTimeline([child]);const ref=f.refs().task;
+  assert.equal(ref.details.hidden,true);assert.equal(ref.actions.hidden,true);
+  assert.equal(ref.sumTextNode.parentElement,ref.sumContent);
   f.renderTimeline([child]);assert.equal(f.refs().task,ref);assert.equal(ref.details.hidden,true);
   await ref.interruptBtn.listeners.click();assert.equal(f.cancelWrites[0].url,'/api/tasks/task/cancel');assert.equal(f.cancelWrites[0].body.expected_run_id,'observed-run');
-  f.renderTimeline([{...child,status:'cancelled',control:{user_interrupted:true}}]);assert.equal(ref.interruptBtn.hidden,true);assert.equal(ref.recoveryActions.hidden,false);assert.equal(ref.continueBtn.hidden,false);
+  f.renderTimeline([{...child,status:'cancelled',control:{user_interrupted:true}}]);assert.equal(ref.interruptBtn.hidden,true);assert.equal(ref.details.hidden,true);
 });
 
-test('long child delivery has a short excerpt and one shared details panel; full reply is never lost', () => {
+test('long member speech remains complete inline, never folded into execution details', () => {
   const f=fixture(),child={...task('completed'),parent_id:'parent',result_summary:'Short delivery'};f.renderTimeline([child]);const ref=f.refs().task;
-  // Only the moved message/panel nodes need insertion in this flat legacy DOM fixture.
-  for(const parent of [ref.sumContent,ref.details])parent.insertBefore=function(child,before){if(child.parentElement)child.parentElement.children=child.parentElement.children.filter(node=>node!==child);const index=this.children.indexOf(before);this.children.splice(index<0?this.children.length:index,0,child);child.parentElement=this;};
   const full='Actual member delivery. '.repeat(40)+'[result.txt](./result.txt)';f.renderTimeline([{...child,result_summary:full}]);
-  assert.ok(ref.memberPreview.textContent.length<=241);assert.equal(ref.memberPreview.hidden,false);assert.equal(ref.sumTextNode.parentElement,ref.fullReply);assert.equal(ref.sumTextNode.textContent,full);assert.equal(ref.fullReply.parentElement,ref.details);
-  assert.equal(descendants(ref.card).filter(node=>node.tagName==='details').length,0);assert.equal(ref.details.hidden,false);assert.equal(ref.sumTextNode.textContent,full);
-  f.renderTimeline([child]);assert.equal(ref.memberPreview.hidden,true);assert.equal(ref.sumTextNode.parentElement,ref.sumContent);assert.equal(ref.sumTextNode.textContent,'Short delivery');
+  assert.equal(ref.memberPreview,undefined);assert.equal(ref.sumTextNode.parentElement,ref.sumContent);assert.equal(ref.sumTextNode.textContent,full);
+  assert.equal(ref.details.hidden,true);assert.equal(ref.actions.hidden,true);
+  f.renderTimeline([child]);assert.equal(ref.sumTextNode.parentElement,ref.sumContent);assert.equal(ref.sumTextNode.textContent,'Short delivery');
 });
 
 test('member rail shows the turn beside chat; Stop interrupts only that member; Bot view hides it', async () => {

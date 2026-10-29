@@ -15,12 +15,13 @@ class Element {
   addEventListener(key,fn) {this.listeners[key]=fn;}
   querySelectorAll(selector) {return descendants(this).filter(el=>selector==='input:checked'?el.tagName==='input'&&el.checked:el.tagName===selector);}
   remove() {this.parent.children=this.parent.children.filter(c=>c!==this);}
+  insertBefore(child,before) { if(child.parent)child.parent.children=child.parent.children.filter(node=>node!==child);const index=this.children.indexOf(before);this.children.splice(index<0?this.children.length:index,0,child);child.parent=this;return child; }
 }
 const response = (data,ok=true)=>({ok,json:async()=>data});
 function fixture() {
   const elements=new Map(), requests=[], notices=[];let project={id:'A',root_path:'/work/A'}, language='en',confirm=true,api=async()=>response({capabilities:[],url:'/preview/A/token/index.html'});
   const document={createElement:tag=>new Element(tag),getElementById:id=>{if(!elements.has(id)) elements.set(id,new Element());return elements.get(id);}};
-  const context={window:{},document,confirm:()=>confirm};vm.createContext(context);
+  const context={window:{},document,confirm:()=>confirm,setTimeout,clearTimeout};vm.createContext(context);
   for(const file of ['activity.js','workbench.js','permissions.js']) vm.runInContext(fs.readFileSync(path.join(__dirname,'../web',file),'utf8'),context);
   const options={project:()=>project,language:()=>language,api:(url,options)=>{requests.push({url,options});return api(url,options);},notice:(...args)=>notices.push(args),openFile:async p=>notices.push(['source',p]),refreshFiles:()=>{}};
   return {document,context,options,requests,notices,el:id=>document.getElementById(id),setProject:p=>{project=p;},setLanguage:l=>{language=l;},setAPI:fn=>{api=fn;},setConfirm:v=>{confirm=v;},workbench:()=>new context.window.BotsTeamWorkbench(options),permissions:()=>{const p=new context.window.BotsTeamPermissions(options);p.init();return p;}};
@@ -148,7 +149,8 @@ test('member inspector tab displays subtask brief, acceptance, tool activities a
   assert.match(container.textContent, /Build UI Component/);
   assert.match(container.textContent, /Passes test and matches mock/);
   assert.match(container.textContent, /Navbar implemented successfully/);
-  assert.match(container.textContent, /Tool Executions/);
+  assert.match(container.textContent, /Execution stream/);
+  assert.equal(descendants(container).filter(el=>el.tagName==='details'||el.tagName==='summary').length,0,'the IDE stream is never folded');
   assert.match(container.textContent, /src\/file\.js/);
   assert.deepEqual(deliveryCalled, ['sub-1']);
 
@@ -258,4 +260,22 @@ test('native scoped Browser never auto-navigates from background completion, pre
   w.setFiles(['index.html','private-B.html']);
   assert.deepEqual(navigations,[]);assert.equal(w.files.has('index.html'),true,'file metadata still refreshes');
   w.navigate('http://localhost:3000/user-chosen');assert.deepEqual(navigations,['http://localhost:3000/user-chosen']);
+});
+
+test('unfolded member transcript keeps speech/tool order across runs and reuses unchanged rows', () => {
+  const f=fixture(),projection=new f.context.window.BotsTeamActivity.Projection(),container=new Element();
+  const add=(id,type,run,payload)=>projection.ingest({id,type,run_id:run,task_id:'worker',payload:typeof payload==='string'?payload:JSON.stringify(payload)});
+  add(0,'task_phase','',{phase:'waiting_dependency'});
+  add(1,'text_delta','r1','Implementing only the assigned file.');
+  add(2,'tool_execution_start','r1',{toolName:'bash',toolCallId:'check',args:{command:'node --check src/app.js'}});
+  add(3,'tool_execution_end','r1',{toolName:'bash',toolCallId:'check',summary:'syntax ok'});
+  add(4,'text_delta','r1','Done.');add(5,'text_delta','r2','One follow-up fix.');
+  projection.renderTask(container,'worker',{english:true,status:'completed'});
+  assert.doesNotMatch(container.textContent,/No execution activity/);
+  assert.match(container.textContent,/Implementing.*Run command.*syntax ok.*Done.*One follow-up/s);
+  assert.equal(descendants(container).filter(el=>['summary','details'].includes(el.tagName)).length,0);
+  const first=container.children[0],row=first.children[1];
+  add(6,'text_delta','r2',' Still streaming.');projection.renderTask(container,'worker',{english:true,status:'running'});
+  assert.equal(container.children[0],first);assert.equal(first.children[1],row);
+  assert.equal(container.textContent.split('node --check').length,2);
 });

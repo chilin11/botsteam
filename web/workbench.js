@@ -94,7 +94,7 @@
     }
   }
   class Workbench {
-    constructor(options) { this.options = options; this.sequence = 0; this.projectID = ""; this.files = new Set(); this.filesLoaded = false; this.previewPath = ""; this.tools = new Map(); this.tab = "preview"; this.inspectedTaskID = null; }
+    constructor(options) { this.options = options; this.sequence = 0; this.projectID = ""; this.files = new Set(); this.filesLoaded = false; this.previewPath = ""; this.tools = new Map(); this.tab = "preview"; this.inspectedTaskID = null; this.activity = options.activity ? null : (window.BotsTeamActivity ? new window.BotsTeamActivity.Projection() : null); }
     el(id) { return document.getElementById(id); }
     text(zh, en) { return this.options.language() === "en" ? en : zh; }
     init() {
@@ -163,7 +163,7 @@
       if (tab === "member" && this.inspectedTaskID) this.renderMember(this.inspectedTaskID);
     }
     reset(project) {
-      this.sequence++; this.projectID = project?.id || ""; this.previewPath = ""; this.files = new Set(); this.filesLoaded = false; this.tools.clear();
+      this.sequence++; this.projectID = project?.id || ""; this.previewPath = ""; this.files = new Set(); this.filesLoaded = false; this.tools.clear(); this.activity?.clear(); this.memberView = null;
       this.el("preview-frame").src = "about:blank"; this.el("preview-frame").hidden = true; this.el("preview-empty").hidden = false; this.el("preview-path").textContent = "";
       if (this.el("browser-url-input")) this.el("browser-url-input").value = "";
       this.inspectedTaskID = null; this.el("workbench-member-container")?.replaceChildren(); if (this.el("workbench-member-empty")) this.el("workbench-member-empty").hidden = false;
@@ -288,14 +288,24 @@
     }
     async inspectMember(taskID) {
       if (!taskID) return;
+      clearTimeout(this._memberUpdateTimer);this._memberUpdateTimer=null;
       this.inspectedTaskID = taskID;
       this.open();
       if (this.tab !== "member") this.select("member");
       else await this.renderMember(taskID);
     }
+    renderTrace(task) {
+      const view=this.memberView;if(!view||view.taskID!==task.id)return;
+      const scroller=this.el("workbench-member-container")?.parentElement,top=scroller?.scrollTop||0;
+      const follow=!view.fresh && !!scroller && scroller.scrollHeight-top-scroller.clientHeight<60;
+      (this.options.activity?.() || this.activity)?.renderTask(view.trace,task.id,{english:this.options.language()==="en",status:task.status,root:this.options.project()?.root_path,open:p=>this.openArtifact(p)});
+      if(scroller)scroller.scrollTop=view.fresh?0:follow?scroller.scrollHeight:top;
+      view.fresh=false;
+    }
     async renderMember(taskID) {
       const container = this.el("workbench-member-container"), empty = this.el("workbench-member-empty");
       if (!container) return;
+      const projectID=this.projectID;
       let task = this.options.task?.(taskID);
       if (!task && this.options.api) {
         try {
@@ -303,7 +313,7 @@
           if (res.ok) task = await res.json();
         } catch { /* network error */ }
       }
-      if (this.inspectedTaskID !== taskID) return;
+      if (this.inspectedTaskID !== taskID || this.projectID !== projectID) return;
       if (!task) {
         if (empty) { empty.textContent = this.text("找不到该子任务记录。", "Task not found."); empty.hidden = false; }
         container.replaceChildren();
@@ -314,6 +324,8 @@
       const emp = this.options.employee?.(task.assigned_employee_id);
       const name = emp ? (this.options.employeeDisplayName?.(emp) || emp.name) : task.assigned_employee_id;
       const role = emp?.role || (task.kind === "review" ? "reviewer" : "backend");
+      const stamp=JSON.stringify([projectID,task.id,task.status,task.phase,task.control,task.title,task.description,task.result_summary,english,name,emp?.role]);
+      if(this.memberView?.stamp===stamp){this.renderTrace(task);return;}
       const root = node("div", "member-inspector-view");
 
       // Header / Hero
@@ -334,13 +346,14 @@
       const briefCard = node("div", "member-inspector-card");
       briefCard.appendChild(node("h4", "member-inspector-card-title", this.text("任务目标与验收标准", "Task Brief & Acceptance")));
       const briefBody = node("div", "member-inspector-body");
-      if (task.description) {
-        renderMessage(briefBody, task.description, { root: this.options.project()?.root_path, files: this.files, english, open: p => this.openArtifact(p) });
+      const planWork = this.options.planWork?.(taskID), acceptance = task.acceptance || planWork?.acceptance;
+      const suffix=acceptance?`\n\nAcceptance criteria:\n${acceptance}`:"";
+      const brief=suffix&&task.description?.endsWith(suffix)?task.description.slice(0,-suffix.length):task.description;
+      if (brief) {
+        renderMessage(briefBody, brief, { root: this.options.project()?.root_path, files: this.files, english, open: p => this.openArtifact(p) });
       } else {
         briefBody.textContent = this.text("暂无任务描述", "No brief provided");
       }
-      const planWork = this.options.planWork?.(taskID);
-      const acceptance = task.acceptance || planWork?.acceptance;
       if (acceptance) {
         const acceptBox = node("div", "member-inspector-acceptance");
         acceptBox.append(node("strong", "", this.text("验收标准：", "Acceptance: ")), node("span", "", acceptance));
@@ -348,6 +361,11 @@
       }
       briefCard.appendChild(briefBody);
       root.appendChild(briefCard);
+
+      // Continuous IDE-style transcript, no disclosures and no nested output scrollers.
+      const traceCard=node("section","member-inspector-card member-transcript-card"),trace=node("div","member-transcript");
+      traceCard.append(node("h4","member-inspector-card-title",this.text("执行现场","Execution stream")),trace);
+      root.appendChild(traceCard);
 
       // Section: Delivery & Result summary
       const deliveryCard = node("div", "member-inspector-card");
@@ -368,30 +386,6 @@
       }
       root.appendChild(deliveryCard);
 
-      // Section: Tool Executions
-      const toolCard = node("div", "member-inspector-card");
-      const toolHeading = node("h4", "member-inspector-card-title", this.text("工具活动记录", "Tool Executions"));
-      toolCard.appendChild(toolHeading);
-      const toolList = node("div", "member-inspector-tools");
-      const matchingTools = [...this.tools.values()].filter(t => t.taskID === taskID);
-      if (matchingTools.length) {
-        for (const entry of matchingTools) {
-          const toolItem = node("details", "workbench-tool-card" + (entry.error ? " is-error" : ""));
-          toolItem.open = false;
-          const activity = window.BotsTeamActivity;
-          const view = activity?.describe(entry, english, entry.status);
-          const toolTitle = node("summary", "", `${entry.ended ? (entry.error ? "✕" : "✓") : "◌"} ${view?.title || entry.name || this.text("工具活动", "Tool activity")}`);
-          const toolBody = node("div", "activity-tool-body");
-          if (activity) activity.renderTool(toolBody, entry, { english, status: entry.status, root: this.options.project()?.root_path, open: p => this.openArtifact(p) });
-          else toolBody.textContent = entry.args?.path || entry.args?.command || "";
-          toolItem.append(toolTitle, toolBody);
-          toolList.appendChild(toolItem);
-        }
-      } else {
-        toolList.appendChild(node("p", "workbench-empty", this.text("该子任务尚未产生工具执行记录。", "No tool executions for this subtask yet.")));
-      }
-      toolCard.appendChild(toolList);
-      root.appendChild(toolCard);
 
       // Section: Actions Footer (Interrupt / Continue / Retry)
       const live = ["running", "pending"].includes(task.status);
@@ -420,15 +414,18 @@
       }
 
       container.replaceChildren(root);
+      this.memberView={stamp,taskID,trace,fresh:this.memberView?.taskID!==taskID};
+      this.renderTrace(task);
     }
-    // Tool calls are kept as data for the member inspector only; the conversation
-    // cards show live activity, so no separate tools pane is rendered.
+    // Task-scoped activity comes from the same durable event projection as chat.
     refreshMember(taskID) {
       if (this.tab !== "member" || this.inspectedTaskID !== taskID) return;
-      clearTimeout(this._memberUpdateTimer);
-      this._memberUpdateTimer = setTimeout(() => { if (this.tab === "member" && this.inspectedTaskID === taskID) this.renderMember(taskID); }, 50);
+      if(this._memberUpdateTimer)return;
+      this._memberUpdateTimer = setTimeout(() => { this._memberUpdateTimer=null;if (this.tab === "member" && this.inspectedTaskID === taskID) this.renderMember(taskID); }, 50);
     }
     event(event, employeeName, replay = false) {
+      this.activity?.ingest(event);
+      if(["text_delta","run_ready","run_starting","task_phase"].includes(event.type))this.refreshMember(event.task_id);
       if (event.type === "workspace_preview") { if (!replay && !this.nativeBrowser) { try { this.previewFile(JSON.parse(event.payload).path); } catch { /* malformed old event */ } } return; }
       if (event.type === "task_phase" && window.BotsTeamActivity) {
         try {

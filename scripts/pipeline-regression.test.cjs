@@ -59,3 +59,17 @@ test('pipeline board defaults to expanded so steps are visible immediately', () 
   const list = root.children.find(c => c.className === 'pipeline-stages');
   assert.equal(list.hidden, false);
 });
+
+test('pipeline has separated stop and inspect targets; stopping one Bot never opens or stops another', async () => {
+  const doc={createElement:tag=>({tagName:tag,children:[],dataset:{},style:{},attributes:{},listeners:{},setAttribute(k,v){this.attributes[k]=v;},append(...v){this.children.push(...v);},appendChild(v){this.children.push(v);return v;},replaceChildren(...v){this.children=v;},addEventListener(k,fn){this.listeners[k]=fn;}})};
+  const Pipeline=load(doc),stops=[],inspects=[];
+  const ui=new Pipeline.UI({employee:id=>({id}),name:e=>e.id,avatar(){},focus:id=>inspects.push(id),interrupt:id=>stops.push(id)});
+  const root=ui.create(),tasks=new Map([['t-api',{status:'running'}],['t-page',{status:'pending'}],['t-review',{status:'completed'}]]);
+  ui.update(root,plan,tasks,true);
+  const api=root._refs.nodes.get('api'),page=root._refs.nodes.get('page');
+  assert.notEqual(api.stop,api.button);assert.equal(api.button.children.includes(api.stop),false);
+  assert.equal(api.stop.hidden,false);assert.equal(root._refs.nodes.get('review_gate').stop.hidden,true);
+  await api.stop.listeners.click({stopPropagation(){}});assert.deepEqual(stops,['t-api']);assert.deepEqual(inspects,[]);
+  page.button.listeners.click();assert.deepEqual(inspects,['t-page']);assert.deepEqual(stops,['t-api']);
+  tasks.set('t-api',{status:'running',control:{user_interrupted:true}});ui.update(root,plan,tasks,true);assert.equal(api.stop.disabled,true);
+});

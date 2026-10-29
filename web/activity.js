@@ -84,12 +84,32 @@
       const runs=this.tasks.get(taskID)?.runs,run=runs?.get(runID||"legacy"),status=run?.status||options.status||"running";
       const stamp=`${taskID}:${runID}:${run?.version||0}:${status}:${options.english}`;
       if(container._activityStamp===stamp)return;container._activityStamp=stamp;
-      container.replaceChildren();
-      if(!run?.entries.length){container.appendChild(node("p","activity-empty",options.english?"No execution activity observed yet.":"尚未观察到执行活动。"));return;}
-      for(const entry of run.entries){
-        if(entry.kind==="text")container.appendChild(node("p","activity-assistant",redact(entry.text)));
-        else {const row=node("div","activity-row");renderTool(row,entry,{...options,status});container.appendChild(row);}
+      const rows=container._activityRows ||= new Map(), desired=[];
+      if(!run?.entries.length){container.replaceChildren(node("p","activity-empty",options.english?"No execution activity observed yet.":"尚未观察到执行活动。"));rows.clear();return;}
+      for(const [index,entry] of run.entries.entries()){
+        const key=entry.kind==="tool"?entry.id:`text:${index}`;
+        let row=rows.get(key);
+        if(!row){row=node("div",entry.kind==="text"?"activity-assistant":"activity-row");rows.set(key,row);}
+        if(entry.kind==="text"){const text=redact(entry.text);if(row.textContent!==text)row.textContent=text;}
+        else if(row._version!==`${entry.version}:${status}:${options.english}`){renderTool(row,entry,{...options,status});row._version=`${entry.version}:${status}:${options.english}`;}
+        desired.push(row);
       }
+      for(let i=0;i<desired.length;i++)if(container.children[i]!==desired[i])container.insertBefore(desired[i],container.children[i]||null);
+      for(const child of Array.from(container.children))if(!desired.includes(child))child.remove();
+      for(const [key,row]of rows)if(!desired.includes(row))rows.delete(key);
+    }
+    renderTask(container,taskID,options={}){
+      const runs=this.tasks.get(taskID)?.runs;
+      const populated=runs?[...runs].filter(([,run])=>run.entries.length).map(([id])=>id):[];
+      const ids=populated.length?populated:[runs?.size?[...runs.keys()].at(-1):"legacy"];
+      if(container._taskID!==taskID){container.replaceChildren();container._runViews=new Map();container._taskID=taskID;}
+      const views=container._runViews;
+      for(const id of ids){
+        let body=views.get(id);
+        if(!body){body=node("section","member-run-trace");body.dataset.runId=id;views.set(id,body);container.appendChild(body);}
+        this.render(body,taskID,id,options);
+      }
+      for(const [id,body]of views)if(!ids.includes(id)){body.remove();views.delete(id);}
     }
   }
   window.BotsTeamActivity=Object.freeze({Projection,merge,describe,renderTool,redact,handoff});

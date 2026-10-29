@@ -1555,7 +1555,7 @@
     stop.title = currentLang === "en" ? "Stop this chat, including queued follow-ups" : "停止此会话（含排队中的追问）"; stop.setAttribute("aria-label", stop.title);
     document.getElementById("team-control-bar").hidden = single || activeTaskIDs.size === 0;
     document.getElementById("btn-stop-team").disabled = !currentProject || dispatchBusy || activeTaskIDs.size === 0;
-    document.getElementById("team-active-count").textContent = activeTaskIDs.size ? `${activeTaskIDs.size} ${currentLang === "en" ? "active tasks" : "项任务进行中"}` : "";
+    document.getElementById("team-active-count").textContent = activeTaskIDs.size ? `${activeTaskIDs.size} ${currentLang === "en" ? "unfinished tasks" : "项任务未结束"}` : "";
     document.getElementById("dispatcher-hint-text").textContent = isRunning ? (currentLang === "en" ? "Enter to queue · square to stop" : "Enter 排队 · 方形按钮停止") : (currentLang === "en" ? "Enter to send · Shift+Enter for newline" : "Enter 发送 · Shift+Enter 换行");
     btn.classList.toggle("btn-stop", stopOnly);
     btn.classList.toggle("btn-send", !stopOnly);
@@ -1899,7 +1899,9 @@
   function teamPipeline() {
     if (!pipelineUI && typeof window !== "undefined" && window.BotsTeamPipeline) pipelineUI = new window.BotsTeamPipeline.UI({
       employee: id => employees.find(member => member.id === id), name: employeeDisplayName,
-      avatar: (container, emp, size) => mountBotAvatar(container, emp, size), focus: focusTask
+      avatar: (container, emp, size) => mountBotAvatar(container, emp, size), focus: focusTask,
+      interrupt: id => taskCards[id] ? interruptTask(taskCards[id]) : null,
+      interrupting: id => interruptingTasks.has(id)
     });
     return pipelineUI;
   }
@@ -1949,17 +1951,19 @@
         node.dataset.messageId=entry.id;node.dataset.taskId=task.id;node.dataset.side=single||task.mode==="leader"||employees.find(e=>e.id===task.assigned_employee_id)?.role==="leader"?"left":"right";
         applyTaskState(ref,entry.status,entry.text);
         if(!entry.text&&["pending","running"].includes(entry.status))renderMessageBody(ref, "");
-        conversationUI?.update(ref,entry,currentLang==="en");
-        const isLeader = task.mode === "leader" || employees.find(e => e.id === task.assigned_employee_id)?.role === "leader";
-        const isSubtask = !!task.parent_id;
-        const isSingle = !task.parent_id || currentView.type === "bot";
-        if ((isSubtask || isLeader || isSingle) && ref.details.dataset.userToggled !== "true" && ref.details.hidden) {
-          ref.details.hidden = false;
-          ref.detailsHeader.setAttribute("aria-expanded", "true");
-          renderActivity(ref);
+        const speechOnly = !single && currentView.type === "project";
+        conversationUI?.update(ref,entry,currentLang==="en",speechOnly);
+        ref.card.classList.toggle("speech-only",speechOnly);
+        // No process, metadata or duplicate stop controls below a team reply.
+        ref.actions.hidden = speechOnly;
+        ref.details.hidden = speechOnly;
+        ref.card.hidden = speechOnly && !entry.text;
+        if(!speechOnly){
+          if(ref.details.dataset.userToggled!=="true")ref.details.hidden=false;
+          ref.detailsHeader.setAttribute("aria-expanded",String(!ref.details.hidden));
+          ref.detailsHeader.textContent=t(ref.details.hidden ? "expandDetails" : "collapseDetails");
+          if(!ref.details.hidden)renderActivity(ref);
         }
-        ref.detailsHeader.textContent=t(ref.details.hidden ? "expandDetails" : "collapseDetails");
-        if(!ref.details.hidden)renderActivity(ref);
       }
       messageNodes.set(entry.id,node);return node;
     });
@@ -1976,6 +1980,7 @@
     updateTeamRail(tasks);
     updateSendStopButton();
     workbench?.syncBrowserContext?.();
+    if(workbench?.inspectedTaskID)workbench.refreshMember?.(workbench.inspectedTaskID);
   }
 
   function renderBadgeContent(badge, status) {
@@ -2026,8 +2031,10 @@
     const header = document.createElement("div");
     header.className = "chat-card-header";
 
-    const author = document.createElement("div");
+    const author = document.createElement("button");
+    author.type = "button"; author.title = t("inspectDetailsHint");
     author.className = "chat-author";
+    author.addEventListener("click", () => focusTask(task.id));
 
     const avatarWrap = document.createElement("div");
     avatarWrap.className = "chat-author-avatar-wrapper";
@@ -2657,7 +2664,7 @@
     if (conversationUI) conversationUI.footer = (group,latest) => [turnChangesUI?.card(group,latest),turnUsageUI?.card(group)].filter(Boolean);
     workbench = new window.BotsTeamWorkbench({
       api: apiFetch, project: () => currentProject, language: () => currentLang, refreshFiles: loadFiles, openFile, notice: showNotice, layout: workspaceLayout,
-      browserContext,
+      browserContext, activity: () => activityProjection,
       task: (id) => lastLoadedTasks.find(t => t.id === id) || taskCards[id]?.currentTask,
       employee: (id) => employees.find(e => e.id === id),
       employeeDisplayName: (emp) => employeeDisplayName(emp),
@@ -2672,7 +2679,7 @@
         }
         return null;
       },
-      interrupt: (taskID) => { const ref = taskCards[taskID]; if (ref) interruptTask(ref); },
+      interrupt: (taskID) => { const ref = taskCards[taskID]; if (ref) return interruptTask(ref); },
       continue: (taskID) => { const ref = taskCards[taskID]; if (ref) continueTask(ref); },
       retry: (taskID) => { const ref = taskCards[taskID]; if (ref) openRetry(ref); }
     });

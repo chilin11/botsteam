@@ -1,6 +1,6 @@
 // Live team pipeline for a persisted Leader plan. Stages come from the plan's real
 // dependency keys; node state comes only from durable task status/phase/control,
-// never from elapsed time. Read-only: clicking a node focuses the member's message.
+// never from elapsed time. Clicking a Bot opens the expanded right-side execution view.
 (function () {
   "use strict";
   const MAX_TASKS = 9; // 8 Leader tasks + 1 engine-appended review gate
@@ -70,7 +70,7 @@
   const el = (tag, cls, text) => { const node = document.createElement(tag); node.className = cls; if (text !== undefined) node.textContent = text; return node; };
 
   class UI {
-    // options: employee(id) -> employee|undefined, name(employee) -> string, avatar(container, employee, size), focus(taskID)
+    // options: employee, name, avatar, focus(taskID), interrupt(taskID), interrupting(taskID)
     constructor(options) { this.options = options; }
     nameOf(id) { const emp = this.options.employee(id); return emp ? this.options.name(emp) : id; }
     create() { const root = el("section", "team-plan"); root.setAttribute("aria-label", "Team pipeline"); return root; }
@@ -85,6 +85,12 @@
         const item = refs.nodes.get(key); if (!item) continue;
         if (item.button.dataset.state !== node.state) item.button.dataset.state = node.state;
         if (item.status.textContent !== node.label) item.status.textContent = node.label;
+        const task = tasksByID.get(node.work.task_id), busy = !!this.options.interrupting?.(node.work.task_id) || !!task?.control?.user_interrupted;
+        item.stop.hidden = !task || terminal(task.status);
+        item.stop.disabled = busy;
+        item.stop.setAttribute("aria-busy", String(busy));
+        item.stop.title = busy ? pick(english, "停止中", "Stopping") : pick(english, `停止 ${this.nameOf(node.work.assigned_employee_id)} 的此项任务`, `Stop this task · ${this.nameOf(node.work.assigned_employee_id)}`);
+        item.stop.setAttribute("aria-label", item.stop.title);
       }
       return model;
     }
@@ -102,8 +108,19 @@
       track.setAttribute("aria-hidden", "true"); track.appendChild(bar); head.append(title, summary, progress, toggle);
       model.columns.forEach((column, index) => {
         const stage = el("li", "pipeline-stage"), label = el("span", "pipeline-stage-label", model.labels[index]), body = el("div", "pipeline-stage-nodes");
+        stage.dataset.parallel=String(column.length);
         for (const work of column) {
           const emp = this.options.employee(work.assigned_employee_id), button = el("button", "pipeline-node");
+          const tile = el("div", "pipeline-tile"), controls = el("div", "pipeline-node-controls"), stop = el("button", "pipeline-stop");
+          stop.type = "button"; stop.hidden = true;
+          if (window.BotsTeamAppearance) window.BotsTeamAppearance.mountIcon(stop, "square", 14); else stop.textContent = "■";
+          stop.addEventListener("click", event => {
+            event.stopPropagation();
+            if (stop.disabled || stop.hidden) return;
+            stop.disabled = true;
+            Promise.resolve(this.options.interrupt?.(work.task_id)).finally(() => { stop.disabled = !!this.options.interrupting?.(work.task_id); });
+          });
+          controls.appendChild(stop);
           button.type = "button"; button.dataset.kind = work.kind || "work";
           button.title = `${work.title}\n${pick(english, "验收：", "Acceptance: ")}${work.acceptance || ""}`;
           button.addEventListener("click", () => this.options.focus(work.task_id));
@@ -113,7 +130,7 @@
           const status = el("span", "pipeline-node-status");
           status.setAttribute("role", "status");
           button.append(who, el("span", "pipeline-node-title", work.kind === "review" ? pick(english, "自动审查本轮改动", "Auto review of changes") : work.title), status);
-          body.appendChild(button); nodes.set(work.key, { button, status });
+          tile.append(controls, button); body.appendChild(tile); nodes.set(work.key, { button, status, stop });
         }
         stage.append(label, body); list.appendChild(stage);
       });

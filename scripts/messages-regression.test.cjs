@@ -59,10 +59,20 @@ test('single delegated child is displayed directly without collapsing into team 
     { id: 'reply:r1:r', kind: 'reply', task: rootTask, time: rootTask.created_at, text: 'Planning' },
     { id: 'reply:c1:r', kind: 'reply', task: childTask, time: childTask.created_at, text: 'Executing single task' },
   ];
-  const nodes = entries.map(e => ({ className: 'card', id: e.id, dataset: {}, children: [] }));
+  const nodes = entries.map(e => ({ className: 'card', classList:{add(){}}, id: e.id, dataset: {}, children: [] }));
   const turns = ui.layout(entries, nodes, [rootTask, childTask], 'scope', true);
   assert.equal(turns.length, 1);
   const turn = turns[0];
   assert.equal(turn.children.some(ch => ch.className === 'team-call-group'), false);
   assert.equal(turn.children.some(ch => ch.id === 'reply:c1:r'), true);
+});
+
+test('two member replies stay inline beneath their pipeline, without a folded team activity group', () => {
+  const doc={createElement:tag=>({tagName:tag,children:[],dataset:{},insertBefore(child,before){const index=this.children.indexOf(before);this.children.splice(index<0?this.children.length:index,0,child);},remove(){}})};
+  const c={window:{},document:doc};vm.createContext(c);vm.runInContext(fs.readFileSync(require('node:path').join(__dirname,'../web/messages.js'),'utf8'),c);
+  const ui=new c.window.BotsTeamConversationUI(),root={...task},one={...root,id:'one',parent_id:root.id},two={...one,id:'two'};
+  const entries=[{id:'user',kind:'user',task:root},{id:'reply-one',kind:'reply',task:one},{id:'plan',kind:'plan',task:root},{id:'reply-two',kind:'reply',task:two}];
+  const nodes=entries.map(entry=>({id:entry.id,classList:{add(){}}})),turn=ui.layout(entries,nodes,[root,one,two],'p',true)[0];
+  assert.deepEqual(turn.children.map(node=>node.id),['user','plan','reply-one','reply-two']);
+  assert.equal(turn.children.some(node=>node.tagName==='details'),false);
 });

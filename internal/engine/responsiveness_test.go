@@ -75,3 +75,19 @@ func TestHostPermissionEventPersistsAndPublishesExactlyOnce(t *testing.T) {
 		t.Fatalf("expected exactly one audit event: %v %v", saved, err)
 	}
 }
+
+func TestVerificationPolicyHasOneOwnerAndNoDuplicateSweeps(t *testing.T) {
+	for _, rule := range []string{"ONE smallest relevant existing check", "Do not run the full suite", "Reuse earlier check evidence", "do not install a browser/test stack"} {
+		if !strings.Contains(workerPolicy, rule) {
+			t.Fatalf("missing worker check boundary: %s", rule)
+		}
+	}
+	for _, rule := range []string{"Name ONE integration-check owner", "depends_on ONLY for a real need", "normal UI/CRUD changes with a clear contract do not need a review gate"} {
+		if !strings.Contains(leaderPolicy, rule) {
+			t.Fatalf("missing coordination boundary: %s", rule)
+		}
+	}
+	if !strings.Contains(reviewGateBrief, "do not rerun their tests") {
+		t.Fatal("review must consume implementation evidence, not repeat it")
+	}
+}

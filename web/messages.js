@@ -85,24 +85,15 @@
   const reconcile=(parent,nodes)=>{for(let i=0;i<nodes.length;i++)if(parent.children[i]!==nodes[i])parent.insertBefore(nodes[i],parent.children[i]||null);const keep=new Set(nodes);for(const child of Array.from(parent.children))if(!keep.has(child))child.remove();};
   class ConversationUI {
     constructor(){this.scope="";this.turns=new Map();this.calls=new Map();this.footer=null;}
-    update(ref,entry,english=false){
+    update(ref,entry,english=false,speechOnly=false){
       if(!ref.presence){
         ref.presence=node("div","chat-response-state");ref.presence.setAttribute("role","status");
         const dots=node("span","response-dots");dots.setAttribute("aria-hidden","true");for(let i=0;i<3;i++)dots.appendChild(node("i",""));
         ref.presenceLabel=node("span","response-label");ref.presenceTime=node("time","response-last-time");ref.presence.append(dots,ref.presenceLabel,ref.presenceTime);ref.authorInfo.appendChild(ref.presence);
       }
       const state=entry.activity;ref.presence.hidden=!state;ref.typingCursor.style.display=state?.kind==="typing"&&entry.text?"inline-block":"none";
-      // Long member deliveries share the same disclosure as execution details.
-      const abbreviated=!!entry.task.parent_id&&entry.text?.length>320;
-      if(abbreviated&&!ref.memberPreview){
-        ref.memberPreview=node("p","member-reply-preview");ref.sumContent.insertBefore(ref.memberPreview,ref.typingCursor);
-        ref.fullReply=node("div","member-full-reply");ref.fullReplyLabel=node("h4","");ref.fullReply.appendChild(ref.fullReplyLabel);ref.details.insertBefore(ref.fullReply,ref.detailsBody);
-      }
-      if(ref.memberPreview){
-        ref.memberPreview.hidden=ref.fullReply.hidden=!abbreviated;
-        if(abbreviated){ref.memberPreview.textContent=entry.text.replace(/\s+/g," ").trim().slice(0,240)+"…";ref.fullReplyLabel.textContent=english?"Full member reply":"成员完整回复";if(ref.sumTextNode.parentElement!==ref.fullReply)ref.fullReply.appendChild(ref.sumTextNode);}
-        else if(ref.sumTextNode.parentElement!==ref.sumContent)ref.sumContent.insertBefore(ref.sumTextNode,ref.memberPreview);
-      }
+      // Main team conversation is speech-only. Full replies stay inline; tools and
+      // context live in the right-side IDE view, never inside a disclosure here.
       const last=entry.lastActivity,view=last&&window.BotsTeamActivity?.describe({name:last.tool,args:{},ended:last.ended,error:last.error},english,entry.status);
       const observed=last&&view?`${english?"Last observed":"最近活动"}：${view.title} · ${view.outcome} · ${new Date(last.at).toLocaleTimeString(english?"en-GB":"zh-CN",{hour12:false})}`:"";
       ref.lastActivityLabel.textContent=observed;
@@ -111,8 +102,9 @@
       if(!state)return;
       const labels={typing:["正在回复","Replying"],responding:["等待响应","Waiting for response"],starting:["正在启动","Starting"],queued:["已收到 · 等待执行","Received · queued"],waiting_children:["等待本轮成员交付","Waiting for this turn’s members"],waiting_dependency:["等待前置交付","Waiting for dependency"],workspace_queue:["等待工作区","Waiting for workspace"],run_slot_queue:["等待空闲执行位","Waiting for a run slot"],waiting_approval:["等待你的授权","Waiting for your approval"],dispatch_paused:["自动派工已暂停","Auto-dispatch paused"]};
       labels.conversation_queue = ["等待前一条回复", "Waiting for the previous response"];
-      const label=state.kind==="tool"?(window.BotsTeamActivity?.describe({name:state.tool,args:{}},english).title||(english?"Using tool":"正在使用工具")):(labels[state.kind]||labels.responding)[english?1:0];
+      const label=speechOnly && ["tool", "responding"].includes(state.kind) ? (english ? "Working" : "执行中") : state.kind==="tool"?(window.BotsTeamActivity?.describe({name:state.tool,args:{}},english).title||(english?"Using tool":"正在使用工具")):(labels[state.kind]||labels.responding)[english?1:0];
       if(ref.presenceLabel.textContent!==label)ref.presenceLabel.textContent=label;ref.presence.dataset.state=state.kind;
+      if(speechOnly)ref.presenceTime.hidden=true;
     }
     layout(entries,nodes,tasks,scope,english=false){
       if(this.scope!==scope){this.scope=scope;this.turns.clear();this.calls.clear();}
@@ -120,42 +112,11 @@
       const latestTeam=[...groups].reverse().find(group=>group.children.length)?.id;
       return groups.map(group=>{
         let turn=this.turns.get(group.id);if(!turn){turn=node("section","conversation-turn");turn.dataset.conversationId=group.id;this.turns.set(group.id,turn);}
-        const children=new Set(group.children.map(task=>task.id)),items=[];let added=false;
-        for(const entry of group.entries){
-          if(!children.has(entry.task.id)){items.push(rendered.get(entry.id));continue;}
-          if(group.children.length <= 1){items.push(rendered.get(entry.id));continue;}
-          if(added)continue;added=true;
-          let call=this.calls.get(group.id);
-          if(!call){
-            const el=node("details","team-call-group"),summary=node("summary","team-call-heading"),title=node("span","team-call-title"),status=node("span","team-call-progress"),body=node("div","team-call-body");
-            summary.append(title,status);el.append(summary,body);
-            el.addEventListener("toggle",()=>{el.dataset.userToggled="true";});
-            call={el,title,status,body};this.calls.set(group.id,call);
-          }
-          const isLive = group.children.some(task => !terminal(task.status));
-          if(call.el.dataset.userToggled !== "true") call.el.open = true;
-          const members=new Set(group.children.map(task=>task.assigned_employee_id)),settled=group.children.filter(task=>terminal(task.status)).length,failed=group.children.filter(task=>["failed","cancelled","interrupted"].includes(task.status)).length;
-          call.title.textContent=english?`Team activity · ${members.size} Bots`:`本轮成员活动 · ${members.size} 位 Bot`;
-          call.status.textContent=english?`${settled}/${group.children.length} settled${failed?` · ${failed} incomplete`:""}`:`${settled}/${group.children.length} 已结算${failed?` · ${failed} 未完成`:""}`;
-          call.el.dataset.parentTaskId=group.id;
-          const childByID=new Map(group.children.map(c=>[c.id,c])),childDepth=new Map(),indexByID=new Map(group.children.map((c,i)=>[c.id,i]));
-          const visitChild=(t,visited)=>{
-            if(childDepth.has(t.id))return childDepth.get(t.id);
-            if(visited.has(t.id))return 0;visited.add(t.id);let d=0;
-            for(const depID of t.dependency_task_ids||[]){const dep=childByID.get(depID);if(dep)d=Math.max(d,visitChild(dep,visited)+1);else d=Math.max(d,1);}
-            childDepth.set(t.id,d);return d;
-          };
-          const childEntries=group.entries.filter(item=>children.has(item.task.id));
-          childEntries.sort((a,b)=>{
-            const aRev=a.task.kind==="review"?1:0,bRev=b.task.kind==="review"?1:0;
-            if(aRev!==bRev)return aRev-bRev;
-            const da=visitChild(a.task,new Set()),db=visitChild(b.task,new Set());
-            if(da!==db)return da-db;
-            const dt=(Date.parse(a.task.created_at)||0)-(Date.parse(b.task.created_at)||0);if(dt!==0)return dt;return (indexByID.get(a.task.id)||0)-(indexByID.get(b.task.id)||0);
-          });
-          const childNodes=childEntries.map(item=>{const child=rendered.get(item.id);if(child)child.classList.add("team-member-call");return child;}).filter(Boolean);
-          reconcile(call.body,childNodes);items.push(call.el);
-        }
+        const children=new Set(group.children.map(task=>task.id));
+        // Pipeline is the first team surface after the user's message, not buried
+        // under a long Leader preamble. Speech stays chronological below it.
+        const ordered=[...group.entries.filter(e=>e.kind==="user"),...group.entries.filter(e=>e.kind==="plan"),...group.entries.filter(e=>e.kind!=="user"&&e.kind!=="plan")];
+        const items=ordered.map(entry=>{const child=rendered.get(entry.id);if(child&&children.has(entry.task.id))child.classList.add("team-member-call");return child;}).filter(Boolean);
         const footer=this.footer?.(group,group.id===latestTeam,english);if(footer)items.push(...(Array.isArray(footer)?footer:[footer]));
         reconcile(turn,items);return turn;
       });
