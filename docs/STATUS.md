@@ -14,6 +14,7 @@
   - 真捆绑 Pi → Go Broker/API → Electron/CDP → AX/fill/click/JPEG → Pi image 全链路；本地模型夹具 10 次请求，SQLite 不保存页面秘密，零付费模型调用。续聊用量夹具验证首轮三 Run 合计 440，后续追问仅 110，不带前轮。
   - 真 Chromium 回归覆盖 stale UID、清空输入、最终 UTF-8 字节上限、首次 console、后台 A/B 焦点、detach、App origin/重定向拒绝、sandbox/IPC、Bearer 去重、LRU、WK/WAL 只读迁移和真实子进程优雅退出。预期失败/拒绝场景的 stderr 不属于测试失败。
   - 开发版与真正打包 App 均在 1280×820、1024×680 和深浅色通过完整窗口检查：中文/emoji 草稿迁移、刷新、折叠用量（仅取末次快照得到 237）、原生 slot 非 iframe、表单跨会话保留、后台状态不串页、弹层隐藏/恢复、无溢出；实际窗口截图已查看。
+  - CI 首轮暴露夹具临时路径差异：系统 `/var` 可为符号链接，而 WK 迁移严格拒绝符号链接来源。隔离 symlink 根已复现相同 `unavailable` 失败；仅将测试启动器新建目录 realpath 化，正式迁移安全策略不变。普通根/symlink 根的真 Electron 回归及 Node 160/160 重跑通过，无需重装 App。
 - **已构建、备份替换并启动本机新版**：App/Pi/backend 的 strict 签名、DMG 签名与 `hdiutil verify` 通过。替换前无活动任务/未结束 Run，旧包及有效数据库/UI 状态保存在本会话 scratch 的 `botsteam-local-update-20261028-222132/`。安装后原数据库 inode、14 表 3003 行及 2 份私密配置不变，301 项包 manifest 与 26 份实际服务前端逐字节一致；正式迁移 9 个界面键，旧 WK DB/WAL/SHM 哈希及 mtime 不变。生产 active_runs=0、max_concurrency=4，无生产远程调试端口；隔离测试进程和端口已清理。
 - **交付边界**：当前只构建/验收 macOS。Windows 可复用现有 UI、Electron 与 CDP，但还需 Windows Pi/Go、路径差异、Unix PGID 的进程树清理替代、JXA Computer Use 替代、安装签名和真实回归，不能说只换打包平台就已支持。新 Electron 宿主真实 Computer Use TCC、Apple 公证仍未验；长期整体缓存 90%+ 尚未确认，本轮不改 CPA，也不保证 Electron 比 WKWebView 更快或更省内存。
 

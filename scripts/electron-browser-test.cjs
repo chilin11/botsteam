@@ -5,7 +5,9 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const scratch = process.env.PI_SCRATCH_DIR || os.tmpdir();
-const home = fs.mkdtempSync(path.join(scratch, 'botsteam-electron-test-'));
+// Canonicalize only our new fixture root; macOS /var is a system symlink.
+// Production migration must continue to reject symlinked source paths.
+const home = fs.realpathSync(fs.mkdtempSync(path.join(scratch, 'botsteam-electron-test-')));
 const env = { ...process.env, BOTSTEAM_DATA_HOME: home };
 delete env.ELECTRON_RUN_AS_NODE;
 const child = spawn(require('electron'), [path.resolve(__dirname, '../desktop/test-main.cjs')], { env, stdio: 'inherit' });
