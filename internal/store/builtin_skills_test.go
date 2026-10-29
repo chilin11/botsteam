@@ -19,7 +19,13 @@ func TestBuiltinComputerUseSkillIsDiscoverableReadableAndReserved(t *testing.T) 
 	ctx := context.Background()
 	for _, query := range []string{"computer use", "desktop screenshot click", "桌面"} {
 		found, err := s.SearchSkills(ctx, "proj_botsteam", "bot_frontend", query)
-		if err != nil || len(found) != 1 || found[0].Name != "computer-use" || !found[0].Builtin {
+		present := false
+		for _, skill := range found {
+			if skill.Name == "computer-use" && skill.Builtin {
+				present = true
+			}
+		}
+		if err != nil || !present {
 			t.Fatalf("query %q: every bot must discover the built-in skill, got %+v %v", query, found, err)
 		}
 	}
@@ -37,7 +43,7 @@ func TestBuiltinComputerUseSkillIsDiscoverableReadableAndReserved(t *testing.T) 
 		t.Fatalf("built-in name must be reserved, got %v", err)
 	}
 	listed, err := s.ListProjectSkills(ctx, "proj_botsteam")
-	if err != nil || len(listed) != 1 || !listed[0].Builtin || listed[0].Body == "" {
+	if err != nil || len(listed) != len(store.BuiltinSkills()) || !listed[0].Builtin || listed[0].Body == "" {
 		t.Fatalf("UI listing must include the built-in skill with its static body: %+v %v", listed, err)
 	}
 }
@@ -102,5 +108,37 @@ func TestDeletedPresetRoleIsNotReseeded(t *testing.T) {
 	}
 	if emp, _ := s.GetEmployee(ctx, "bot_frontend"); emp == nil {
 		t.Fatal("other presets must still be seeded")
+	}
+}
+
+func TestBuiltinBrowserUseSkillIsOnDemandAndReserved(t *testing.T) {
+	s, err := store.Open(filepath.Join(t.TempDir(), "browser.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	for _, employee := range []string{"bot_frontend", "bot_reviewer"} {
+		for _, query := range []string{"browser", "浏览器", "AX snapshot"} {
+			found, err := s.SearchSkills(ctx, "proj_botsteam", employee, query)
+			present := false
+			for _, skill := range found {
+				if skill.ID == "builtin_browser_use" && skill.Builtin {
+					present = true
+				}
+			}
+			if err != nil || !present {
+				t.Fatalf("browser skill missing for %s / %s: %+v %v", employee, query, found, err)
+			}
+		}
+		for _, key := range []string{"browser-use", "builtin_browser_use"} {
+			skill, err := s.GetSkill(ctx, "proj_botsteam", employee, key)
+			if err != nil || skill == nil || !skill.Builtin || !strings.Contains(skill.Body, "snapshot_id") || !strings.Contains(skill.Body, "browser_observe") {
+				t.Fatalf("invalid browser skill: %+v %v", skill, err)
+			}
+		}
+	}
+	if err := s.SaveSkill(ctx, &core.Skill{ProjectID: "proj_botsteam", EmployeeID: "bot_frontend", Name: "browser-use", Description: "shadow", Body: "x", Active: true}); err == nil {
+		t.Fatal("browser built-in can be shadowed")
 	}
 }

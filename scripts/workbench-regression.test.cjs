@@ -250,3 +250,12 @@ test('task completion with service URL auto-navigates workbench browser and pres
   assert.equal(w.previewPath, 'http://127.0.0.1:3000', 'must stay on running web dev service, not regress to static index.html');
   assert.equal(f.el('browser-url-input').value, 'http://127.0.0.1:3000');
 });
+
+test('native scoped Browser never auto-navigates from background completion, preview or file events',()=>{
+  const f=fixture(),w=f.workbench(),navigations=[];w.nativeBrowser={};w.navigate=url=>navigations.push(url);w.previewFile=path=>navigations.push(path);
+  w.event({type:'task_completed',task_id:'other-chat-B',payload:JSON.stringify({summary:'Ready at http://localhost:9999/private-B'})},'Bot B');
+  w.event({type:'workspace_preview',task_id:'other-chat-B',payload:JSON.stringify({path:'private-B.html'})},'Bot B');
+  w.setFiles(['index.html','private-B.html']);
+  assert.deepEqual(navigations,[]);assert.equal(w.files.has('index.html'),true,'file metadata still refreshes');
+  w.navigate('http://localhost:3000/user-chosen');assert.deepEqual(navigations,['http://localhost:3000/user-chosen']);
+});

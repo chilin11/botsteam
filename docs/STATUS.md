@@ -1,6 +1,24 @@
 # BotsTeam 审查与验证记录
 
-## 最新开发验收：完整交互式浏览器、Pipeline默认展开与单一Bot直接呈现
+## 最新开发验收：直接 Electron/Chromium、任务作用域 Browser 与完成态用量
+
+- **直接替换宿主，不是双重套壳**：发布入口改为 `desktop/main.cjs`，Electron/Chromium 直接显示现有 `web/` 界面，并用独立 WebContentsView 承载 Browser；旧 Cocoa/WKWebView 不再参与发布启动。Go/SQLite 继续作为身份、调度、权限和事件的唯一权威，官方独立 Pi RPC 仍是唯一编码引擎；不重写 React、不增加第二套代理队列。用户无需另装 Node/npm、Chrome 或 Pi。
+- **真实 Browser 与 BrowserPreview**：按需内置 `browser-use` 技能，支持 AX snapshot/UID、click/fill、JPEG、console/evaluate 与受限 CDP。Go 从真实 run 推导项目/对话/Bot scope，观察与控制分别授权；无目录先添加目录。BrowserPreview 经授权后直接导航所属 guest，已有 Dev URL 优先。跨会话独立页面，后台不抢焦点，收起不销毁，最多 8 页 LRU；Browser 登录分区与 App Cookie/IPC 隔离。原生模式不再由完成摘要、预览事件或文件刷新自动导航当前会话。
+- **宿主与页面边界**：guest 无 Node/preload、启用隔离沙箱，默认拒绝权限/下载/弹窗；阻止访问 App API，只有服务端校验生成的静态 `/preview/` 能力 URL 例外。宿主 Bearer 仅 main/Go 持有，Go 消费后清除环境变量，普通 UI/run 令牌不能冒充宿主；生产不开放调试端口。工具页面数据、输入、表达式、console 和图片不写入 SQLite 活动事件，但 Pi 私有会话历史仍可能保留工具返回/图片，不宣称完全不落盘。
+- **完成态 Token**：根 completed、真实后代终态、全部 Run 结束且 engine job 清理完才显示默认折叠的“本轮用量”，展开各 Bot 的输入/输出/缓存读写及实际模型。每 Run 仅取最后一份显式 run 快照，续聊扣基线，不累加过程累计值；旧记录、基线缺失与非最终快照标 unknown/partial，不冒充准确零或费用账单。
+- **旧数据与 UI 迁移**：原 dataHome/数据库/私密配置/Workspace 原地保留；只读快照 WK 数据库及 WAL，限定旧 App 来源与 `botsteam_` 字符串键，一次性迁移草稿/视图/布局。先加载无聊天脚本的同源导入页，再加载正式 UI，避免首次 pagehide 覆盖刚导入的草稿；完成标记防止旧状态反复覆盖新状态。退出等待 owned Go 完成真实清理后结束。
+- **许可与可复现打包**：独立复用 PI-Desktop `79fb39b` 的未修改 BrowserCdp TS，适用 LGPLv3（非 MIT）；保留源/机械 CJS/完整许可/NOTICE/转译脚本与锁定清单，`asar:false` 允许替换。Electron 43.4.1、真实 Chromium 150.0.7871.224；backend 位于 `Contents/Resources/BotsTeam-backend`，Pi 位于 `Contents/Resources/pi-engine/pi`。详细合同见 `docs/BROWSER.md`。
+- **一次定向审查已收敛**：修复后台 B 事件导航 A、用量 stamp 切换后轮询停住、空 fill 的 text 被 omitempty 删除、最终 JSON 的 UTF-8/转义大小超限、首次 console 未 attach 五项确认问题并补回归；完整窗口夹具另确认并修复空 Chromium target 初始化和导入 pagehide 竞态。
+- **集中验收通过**：
+  - `BOTSTEAM_PI_PATH="$PWD/resources/pi-engine/pi" go test -count=1 -race ./...`、`go vet ./...`、Node 160/160、`npm run desktop:test`、图标 5/5、JS 语法与 `git diff --check`。
+  - 真捆绑 Pi → Go Broker/API → Electron/CDP → AX/fill/click/JPEG → Pi image 全链路；本地模型夹具 10 次请求，SQLite 不保存页面秘密，零付费模型调用。续聊用量夹具验证首轮三 Run 合计 440，后续追问仅 110，不带前轮。
+  - 真 Chromium 回归覆盖 stale UID、清空输入、最终 UTF-8 字节上限、首次 console、后台 A/B 焦点、detach、App origin/重定向拒绝、sandbox/IPC、Bearer 去重、LRU、WK/WAL 只读迁移和真实子进程优雅退出。预期失败/拒绝场景的 stderr 不属于测试失败。
+  - 开发版与真正打包 App 均在 1280×820、1024×680 和深浅色通过完整窗口检查：中文/emoji 草稿迁移、刷新、折叠用量（仅取末次快照得到 237）、原生 slot 非 iframe、表单跨会话保留、后台状态不串页、弹层隐藏/恢复、无溢出；实际窗口截图已查看。
+- **已构建、备份替换并启动本机新版**：App/Pi/backend 的 strict 签名、DMG 签名与 `hdiutil verify` 通过。替换前无活动任务/未结束 Run，旧包及有效数据库/UI 状态保存在本会话 scratch 的 `botsteam-local-update-20261028-222132/`。安装后原数据库 inode、14 表 3003 行及 2 份私密配置不变，301 项包 manifest 与 26 份实际服务前端逐字节一致；正式迁移 9 个界面键，旧 WK DB/WAL/SHM 哈希及 mtime 不变。生产 active_runs=0、max_concurrency=4，无生产远程调试端口；隔离测试进程和端口已清理。
+- **交付边界**：当前只构建/验收 macOS。Windows 可复用现有 UI、Electron 与 CDP，但还需 Windows Pi/Go、路径差异、Unix PGID 的进程树清理替代、JXA Computer Use 替代、安装签名和真实回归，不能说只换打包平台就已支持。新 Electron 宿主真实 Computer Use TCC、Apple 公证仍未验；长期整体缓存 90%+ 尚未确认，本轮不改 CPA，也不保证 Electron 比 WKWebView 更快或更省内存。
+
+## 先前开发验收：完整交互式浏览器、Pipeline默认展开与单一Bot直接呈现（旧 WK/iframe 阶段）
+
 
 - **右侧工作台升级为完整浏览器（类 PI-Desktop / Codex 桌面体验）**：
   - 标签页明确为「浏览器」（`Browser`），提供现代原生浏览器工具栏：后退（`‹`）、前进（`›`）、刷新（`↻`）、主页（`⌂`）、以及一键前往源码按钮。

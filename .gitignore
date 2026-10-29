@@ -28,3 +28,6 @@ Thumbs.db
 test_safe_read.txt
 test_safe.txt
 assets/
+
+# Electron development dependencies (never bundled from the repository)
+node_modules/

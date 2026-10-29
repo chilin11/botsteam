@@ -12,9 +12,9 @@ DMG_NAME="BotsTeam.dmg"
 STAGING_DIR="${PI_SCRATCH_DIR:-/tmp}/botsteam-dmg-staging"
 TEMP_DMG="${PI_SCRATCH_DIR:-/tmp}/botsteam-temp.dmg"
 
-echo "=== 1. 检查并确保原生应用与签名存在 ==="
-if [ ! -d "$APP_NAME" ]; then
-    echo "未发现 $APP_NAME，开始执行构建脚本..."
+echo "=== 1. 检查 Electron 应用与签名 ==="
+if [ ! -f "$APP_NAME/Contents/Resources/app/desktop/main.cjs" ]; then
+    echo "未发现 Electron $APP_NAME，开始执行构建脚本..."
     ./scripts/build-app.sh
 fi
 
@@ -59,6 +59,7 @@ echo "镜像已挂载至: $MOUNT_DIR ($DEVICE)"
 
 # 尝试通过 AppleScript 配置 Finder 窗口外观与图标坐标
 echo "配置 Finder 图标坐标与背景..."
+if [ "${BOTSTEAM_DMG_NO_FINDER:-0}" != "1" ]; then
 osascript -e '
 on run argv
     set volName to item 1 of argv
@@ -90,6 +91,7 @@ on run argv
     return "ok"
 end run
 ' "$VOLUME_NAME" || true
+fi
 
 # 同步写入磁盘并卸载
 sync || true

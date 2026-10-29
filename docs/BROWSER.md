@@ -1,0 +1,73 @@
+# Chromium Browser 与桌面宿主
+
+## 分层
+
+- **Electron/Chromium 替换 WKWebView 宿主**。原 `web/` 的 vanilla JavaScript 页面继续使用，不重写 React，也不让 CDP 充当前端框架。
+- **Go + SQLite 是任务、调度、权限和事件的唯一权威**；Pi 独立原生 RPC 是唯一编码引擎。Electron 不运行第二套代理队列。
+- Browser 使用真实 `WebContentsView` 与 Chromium CDP，AX 快照、UID 输入和截图都来自目标 guest，不是页面脚本伪造的 DOM 模拟。
+- 发布入口为 `desktop/main.cjs`；旧 `scripts/app_launcher.swift` 仅作历史源码保留。后端在 `Contents/Resources/BotsTeam-backend`，Pi 在 `Contents/Resources/pi-engine/pi`。用户无需另装 Node/npm、Chrome 或 Pi。
+
+PI-Desktop 的 Electron/CDP 架构经过源码核对。本实现不依赖其主程序。Codex 内部架构未在本项目中核实，不据此作兼容承诺。
+
+## 页面与安全边界
+
+- scope 由 Go 从真实项目、conversation、direct Bot/generation 或无 conversation 的实际根任务推导，模型不能自行指定 scope/project。
+- 每 scope 独立页面；项目会话中的 Leader/成员共享该会话页面。不同会话不默认操作当前可见页。
+- 最多保留 8 页，隐藏页面用后台窗口承载，收起面板/切会话只 detach，不主动销毁；空闲页通过 LRU 淘汰。
+- Browser 的持久 Cookie 分区与 App UI 完全独立。多个工作页共享 Browser 登录分区，但不能取得 App Cookie、preload 或 IPC。
+- guest 禁用 Node，启用 context isolation/sandbox；默认拒绝权限、弹窗和下载。只允许 http(s)/about:blank 导航，重定向同样检查。
+- guest 的 App 服务导航及网络请求被阻断；唯独 Go 校验后生成的 `/preview/` 能力 URL 可访问项目静态预览。静态预览另有 opaque-origin CSP 沙箱，不开放 API、联网、表单或宿主权限。
+- App IPC 仅允许自身来源的主 frame，只有选目录、语言与 Browser panel 三个入口。宿主令牌只在 Electron main/Go 间传递，Go 在启动子进程前从环境中消费并移除。
+- Host poll/result/state 是独立认证端点，UI Cookie、普通登录令牌和 run 令牌都不能冒充宿主。
+- 操作串行、有界且只投递一次；超时不重投。超时/取消不证明远程副作用从未发生，后续应先观察。
+- App 默认不开放远程调试。只有显式 `BOTSTEAM_DATA_HOME` 隔离启动且设置 `BOTSTEAM_REMOTE_DEBUG_PORT` 时才启用测试调试端口。
+
+应用权限和 guest 沙箱不是限制所有 Shell/插件的 OS 沙箱；TCC、签名和公证也各自独立。
+
+## Bot 工具
+
+按需通过 `skill_list` / `skill_read` 读取内置 `browser-use`（`builtin_browser_use`），不注入启动目录，不新增角色。
+
+- `Browser`：navigate、snapshot、screenshot、click、fill、console、evaluate、受限 cdp，以及 back/forward/reload。
+- `BrowserPreview({path})`：把真实相对项目文件直接导航到当前任务所属的 Chromium guest，后台会话也有效。不是视觉验收。
+- 原 `preview_file` 保留 Web 调试入口的显示请求；原生 Browser 不从后台完成/预览事件自动导航当前页，自动控制只走真实 run 的 Browser/BrowserPreview 授权路径。事件不能代替导航或截图证据。
+- 本地文件先实际写入并读回，再 BrowserPreview，然后 snapshot/screenshot。已有 Dev URL 时优先导航运行服务，刷新不退回静态 index.html。
+- snapshot 返回真实 AX tree 与 `snapshot_id`；click/fill 必须使用该 scope 最新快照的 UID 和 snapshot_id。导航、点击、填写和脚本改变页面后重新观察。
+- 观察需要 `browser_observe`；导航/控制/脚本需要 `browser_control`。旧 `browser_read` 插件授权不自动升级。无目录单聊必须先添加工作目录，不能借临时 CWD 绕过。
+- AX 语义、导航成功或页面 HTML 不等于视觉检查；只有实际取得并检查截图才可报告视觉结论。
+- screenshot 返回有界 JPEG；页面 AX、输入、脚本、console、HTML 和图片不保存为 SQLite 活动事件。**Pi 的私有会话历史仍可能保存工具返回及图片**，这不等于所有落盘历史都被删除。
+
+## 旧数据与界面状态
+
+继续使用原 dataHome、数据库、`.botsteam` 配置与 Workspace，不复制覆盖活动数据库。隔离测试显式设置 `BOTSTEAM_DATA_HOME`。
+
+首次换壳只读迁移 App 旧来源的 WK localStorage，导入 `botsteam_` 前缀 string 项（草稿、视图、布局等）。中间导入文件位于 `Desktop/ui-state-import.json`、0600；成功后删除并记录一次性完成标记，避免以后用 WK 旧状态覆盖 Electron 新草稿。Electron 页面/窗口偏好位于 dataHome 的 `Desktop/`，与 guest 隔离。
+
+## 完成态用量
+
+`GET /api/tasks/{rootID}/usage` 只在根 completed、所有真实后代终态、所有 Run 结束且 engine job 清理完成后返回 ready 与统计。前端在回合末尾显示默认折叠的“本轮用量”，单聊和团队都适用。
+
+- 每 Run 只取最后一份 `context_usage`，绝不累加过程累计快照。
+- 续聊先读取会话基线并扣除旧轮用量；基线丢失/计数回退标 unknown，不冒充零。
+- Run 记录显式 `usage_scope` / `usage_final`；旧版累计或无效记录不计入精确总量，未取得最终快照标 partial。
+- 展开列各 Bot 的输入、输出、缓存读写、Run 数和实际模型。缺失/partial 只显示已知小计与说明。
+- Token 消耗与上下文占用不同；不展示估算账单，不把缓存读当普通输入计费。
+
+## 许可证与复现
+
+独立复用 PI-Desktop `79fb39b` 的 `browser-cdp.ts`，适用 **LGPLv3，不是 MIT**。未修改源 TS、机械转译 CJS、完整许可证、GPLv3 附文、NOTICE 和转译脚本位于 `desktop/vendor/pi-browser-cdp/`。App 使用 `asar:false`，附带宿主源码与锁定构建清单，允许替换/调试模块；重新签名不等于公证。
+
+```sh
+npm ci
+npm run desktop:test
+BOTSTEAM_PI_PATH="$PWD/resources/pi-engine/pi" go test -count=1 -race ./...
+node --test scripts/*.test.cjs
+./scripts/build-app.sh
+BOTSTEAM_DMG_NO_FINDER=1 ./scripts/build-dmg.sh
+```
+
+Go 的 `TestBundledBrowserUsesRealChromiumAndDoesNotPersistPageData` 使用真实捆绑 Pi 与 Electron、本地模型/HTML 夹具，覆盖 BrowserPreview → AX → fill → snapshot → click → screenshot → console/evaluate，并检查图片回到 Pi、活动事件无页面/输入秘密；不调用付费模型。
+
+## Windows 适配边界
+
+Electron/Chromium、WebContentsView/CDP 和现有网页界面可跨平台复用，无需另写 Windows 前端。但当前发行与实测仍仅为 macOS：Windows 还需要官方 Pi Windows 可执行文件、Go/Pi 进程树清理（当前使用 Unix PGID，需改成 Windows Job Object 等机制）、路径/权限差异、原生 Computer Use 替代 JXA，以及 Windows 安装包/签名和真机回归。换成 Electron 缩小了宿主/UI 的适配范围，不代表更改打包平台即可得到已验证的 Windows 版本。

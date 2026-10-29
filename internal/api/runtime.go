@@ -127,6 +127,8 @@ func (s *Server) serveRuntime(w http.ResponseWriter, r *http.Request, run permis
 	stop := context.AfterFunc(run.Context, cancel)
 	defer stop()
 	switch r.URL.Path {
+	case "/api/runtime/browser":
+		s.serveBrowser(ctx, w, r, run)
 	case "/api/runtime/catalog":
 		if s.services.Plugins == nil {
 			writeJSON(w, 200, []any{})
@@ -193,6 +195,10 @@ func (s *Server) serveRuntime(w http.ResponseWriter, r *http.Request, run permis
 		}
 		var result any
 		var err error
+		if req.Name == "BrowserPreview" {
+			s.serveBrowserPreview(ctx, w, r, run, req.Args)
+			return
+		}
 		if req.Name == "preview_file" {
 			if _, rootErr := s.projectRoot(r, run.ProjectID); rootErr != nil {
 				writeError(w, 400, rootErr.Error())
@@ -427,6 +433,17 @@ func (s *Server) serveComputerUse(ctx context.Context, w http.ResponseWriter, ru
 	if s.services.Computer == nil {
 		writeError(w, 503, "Computer Use is not available in this build")
 		return
+	}
+	if s.store != nil {
+		project, err := s.store.GetProject(ctx, run.ProjectID)
+		if err != nil || project == nil {
+			writeError(w, 403, "run project is unavailable")
+			return
+		}
+		if core.IsDirectorylessProject(project) || strings.TrimSpace(project.RootPath) == "" || strings.TrimSpace(run.Root) == "" {
+			writeError(w, 400, store.ErrDirectoryRequired.Error()+" before using Computer Use")
+			return
+		}
 	}
 	if name == "computer_screenshot" {
 		if err := s.services.Permissions.Ask(ctx, run, "computer_observe", "Screenshot of the main display", "Captures everything currently visible on screen, including other apps and notifications. The image is sent to this Bot's model."); err != nil {

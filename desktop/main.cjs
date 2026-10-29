@@ -1,0 +1,208 @@
+'use strict';
+const { app, BrowserWindow, Menu, dialog, ipcMain, screen } = require('electron');
+const fs = require('node:fs');
+const path = require('node:path');
+const { spawn, execFileSync } = require('node:child_process');
+const { randomBytes } = require('node:crypto');
+const { BrowserHost, trustedAppSender } = require('./browser-host.cjs');
+const { HostBridge } = require('./bridge.cjs');
+const { exportLegacyUI, pendingUIState, importUIState, safeWindowBounds, legacyWindowBounds } = require('./legacy-ui.cjs');
+const { gracefulQuit } = require('./lifecycle.cjs');
+
+app.setName('BotsTeam');
+const isolated = !!process.env.BOTSTEAM_DATA_HOME;
+const legacy = app.isPackaged ? path.resolve(path.dirname(process.execPath), '../../..') : path.resolve(__dirname, '..');
+function chooseDataHome() {
+  if (isolated) return path.resolve(process.env.BOTSTEAM_DATA_HOME);
+  if (process.platform === 'darwin') {
+    try {
+      const saved = execFileSync('/usr/bin/defaults', ['read', 'com.chi.botsteam', 'dataHome'], { encoding: 'utf8', timeout: 2000, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+      if (path.isAbsolute(saved) && fs.statSync(path.join(saved, 'botsteam.db')).isFile()) return saved;
+    } catch { /* No valid legacy preference. Never copy an active database. */ }
+  }
+  if (fs.existsSync(path.join(legacy, 'botsteam.db'))) return legacy;
+  return path.join(app.getPath('appData'), 'BotsTeam');
+}
+const dataHome = chooseDataHome();
+const desktopHome = path.join(dataHome, 'Desktop');
+fs.mkdirSync(desktopHome, { recursive: true, mode: 0o700 });
+app.setPath('userData', desktopHome);
+app.setPath('sessionData', desktopHome);
+const address = process.env.BOTSTEAM_ADDR || '127.0.0.1:8099';
+if (!/^127\.0\.0\.1:[1-9][0-9]{0,4}$/.test(address) || Number(address.split(':')[1]) > 65535) throw new Error('BOTSTEAM_ADDR must be 127.0.0.1:PORT');
+const baseURL = `http://${address}`;
+// Ignore caller-supplied tokens: this launch owns its backend capability.
+delete process.env.BOTSTEAM_BROWSER_HOST_TOKEN;
+const hostToken = randomBytes(32).toString('hex');
+for (const flag of ['remote-debugging-port', 'remote-debugging-address', 'remote-debugging-pipe']) app.commandLine.removeSwitch(flag);
+if (isolated && /^[1-9][0-9]{0,4}$/.test(process.env.BOTSTEAM_REMOTE_DEBUG_PORT || '') && Number(process.env.BOTSTEAM_REMOTE_DEBUG_PORT) <= 65535) {
+  app.commandLine.appendSwitch('remote-debugging-port', process.env.BOTSTEAM_REMOTE_DEBUG_PORT);
+  app.commandLine.appendSwitch('remote-debugging-address', '127.0.0.1');
+}
+// UI zoom must stay at one CSS pixel per content DIP for the native panel slot.
+app.commandLine.appendSwitch('force-color-profile', 'srgb');
+let win, host, bridge, backend, quitting = false, choosingDirectory = false;
+const prefsPath = path.join(desktopHome, 'window-state.json');
+let prefs = {};
+try { prefs = JSON.parse(fs.readFileSync(prefsPath, 'utf8')); } catch { /* First launch. */ }
+function savePreferences() {
+  if (!win || win.isDestroyed()) return;
+  try {
+    prefs = { bounds: win.getNormalBounds(), maximized: win.isMaximized(), language: prefs.language || 'zh' };
+    fs.writeFileSync(prefsPath, JSON.stringify(prefs), { mode: 0o600 });
+  } catch { /* Preferences cannot prevent shutdown. */ }
+}
+function menu(language) {
+  const en = language === 'en';
+  prefs.language = en ? 'en' : 'zh';
+  Menu.setApplicationMenu(Menu.buildFromTemplate([
+    { label: 'BotsTeam', submenu: [{ role: 'about', label: en ? 'About BotsTeam' : '关于 BotsTeam' }, { type: 'separator' },
+      { role: 'hide', label: en ? 'Hide BotsTeam' : '隐藏 BotsTeam' }, { role: 'hideOthers', label: en ? 'Hide Others' : '隐藏其他' },
+      { role: 'unhide', label: en ? 'Show All' : '显示全部' }, { type: 'separator' }, { role: 'quit', label: en ? 'Quit BotsTeam' : '退出 BotsTeam' }] },
+    { label: en ? 'Edit' : '编辑', submenu: [
+      { role: 'undo', label: en ? 'Undo' : '撤销' }, { role: 'redo', label: en ? 'Redo' : '重做' }, { type: 'separator' },
+      { role: 'cut', label: en ? 'Cut' : '剪切' }, { role: 'copy', label: en ? 'Copy' : '复制' },
+      { role: 'paste', label: en ? 'Paste' : '粘贴' }, { role: 'selectAll', label: en ? 'Select All' : '全选' },
+    ] },
+    { label: en ? 'Window' : '窗口', submenu: [{ role: 'minimize', label: en ? 'Minimize' : '最小化' },
+      { role: 'zoom', label: en ? 'Zoom' : '缩放' }, { role: 'togglefullscreen', label: en ? 'Toggle Full Screen' : '切换全屏' },
+      { type: 'separator' }, { role: 'close', label: en ? 'Close' : '关闭' }] },
+  ]));
+}
+function ipc(channel, handler) {
+  ipcMain.handle(channel, (event, value) => {
+    if (!trustedAppSender(event, win, baseURL)) throw new Error('IPC is restricted to the app main frame');
+    return handler(value);
+  });
+}
+function startBackend() {
+  const root = path.resolve(__dirname, '..');
+  const binary = app.isPackaged ? path.join(process.resourcesPath, 'BotsTeam-backend') : path.join(root, 'build/BotsTeam-backend');
+  const pi = app.isPackaged ? path.join(process.resourcesPath, 'pi-engine/pi') : path.join(root, 'resources/pi-engine/pi');
+  const workspace = dataHome === legacy ? legacy : path.join(dataHome, 'Workspace');
+  fs.mkdirSync(workspace, { recursive: true });
+  backend = spawn(binary, [`-addr=${address}`, '-open=false', `-db=${path.join(dataHome, 'botsteam.db')}`,
+    `-data-dir=${path.join(dataHome, '.botsteam')}`, `-workspace=${workspace}`, `-pi=${pi}`], {
+    cwd: dataHome, env: { ...process.env, BOTSTEAM_BROWSER_HOST_TOKEN: hostToken }, stdio: ['ignore', 'ignore', 'ignore'],
+  });
+  backend.on('error', () => fail('Could not launch the bundled backend. Build the application first.'));
+  backend.on('exit', () => { if (!quitting) fail('Backend exited. Check the listen port and data directory. No existing data was replaced.'); });
+}
+function fail(message) {
+  if (quitting) return;
+  dialog.showErrorBox('BotsTeam could not start', message);
+  app.quit();
+}
+async function waitReady() {
+  const end = Date.now() + 45000;
+  while (Date.now() < end && !quitting) {
+    try {
+      // Require possession of our token, not merely an unrelated server on this port.
+      const response = await bridge.request('/api/browser-host/poll?ready=1', undefined, 1500);
+      if (response.status === 204) return;
+      // The authenticated readiness endpoint must be exactly 204. Never attach
+      // to a backend accepting the wrong token or consume a queued action here.
+      await response.body?.cancel();
+    } catch { /* Go is still starting or poll is waiting. */ }
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  throw new Error('Backend startup timed out. No existing data was replaced.');
+}
+async function createWindow() {
+  exportLegacyUI({ desktopHome, baseURL, isolated, home: app.getPath('home'), tempRoot: app.getPath('temp') });
+  const displays = screen.getAllDisplays();
+  const bounds = prefs.bounds || (!fs.existsSync(prefsPath) ? legacyWindowBounds({ isolated, displays,
+    primaryDisplay: screen.getPrimaryDisplay() }) : null);
+  const safeBounds = safeWindowBounds(bounds, displays) || {};
+  win = new BrowserWindow({
+    width: 1200, height: 820, ...safeBounds, minWidth: 860, minHeight: 580,
+    show: false, title: 'BotsTeam', backgroundColor: '#0b0b0b',
+    webPreferences: { preload: path.join(__dirname, 'preload.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false,
+      partition: 'persist:app-ui', webSecurity: true, navigateOnDragDrop: false, safeDialogs: true },
+  });
+  win.webContents.setZoomFactor(1);
+  win.webContents.setVisualZoomLevelLimits(1, 1);
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  const guard = (event, url) => {
+    try { if (new URL(url).origin === new URL(baseURL).origin) return; } catch { /* Deny. */ }
+    event.preventDefault();
+  };
+  win.webContents.on('will-navigate', guard);
+  win.webContents.on('will-redirect', guard);
+  win.webContents.on('will-attach-webview', event => event.preventDefault());
+  const uiSession = win.webContents.session;
+  uiSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
+  uiSession.setPermissionCheckHandler(() => false);
+  uiSession.on('will-download', event => event.preventDefault());
+  uiSession.webRequest.onBeforeRequest({ urls: ['<all_urls>'] }, (details, callback) => {
+    let allowed = true;
+    if (details.resourceType === 'mainFrame') {
+      try { allowed = new URL(details.url).origin === new URL(baseURL).origin; } catch { allowed = false; }
+    }
+    callback({ cancel: !allowed });
+  });
+  host = new BrowserHost({ window: win, baseURL, isolated, onState: state => {
+    bridge?.state(state);
+    if (!win.isDestroyed()) {
+      try { if (new URL(win.webContents.getURL()).origin === new URL(baseURL).origin) win.webContents.mainFrame.send('botsteam:browser-state', state); } catch { /* UI not ready. */ }
+    }
+  } });
+  bridge = new HostBridge({ baseURL, token: hostToken, host });
+  ipc('botsteam:browser-panel', value => host.panel(value));
+  ipc('botsteam:set-language', value => { menu(value?.language); savePreferences(); return { ok: true }; });
+  ipc('botsteam:choose-directory', async value => {
+    if (choosingDirectory) throw new Error('A folder selection is already open');
+    choosingDirectory = true;
+    try {
+      const en = value?.language === 'en';
+      const result = await dialog.showOpenDialog(win, { title: en ? 'Open project folder' : '打开项目文件夹',
+        message: en ? 'Choose or create a local project folder. Files stay on your Mac.' : '选择或新建本地项目文件夹。文件始终保留在你的 Mac 上。',
+        buttonLabel: en ? 'Open project' : '打开项目', properties: ['openDirectory', 'createDirectory', 'dontAddToRecent'] });
+      return result.canceled || !result.filePaths[0] ? { cancelled: true } : { path: fs.realpathSync(result.filePaths[0]) };
+    } finally { choosingDirectory = false; }
+  });
+  menu(prefs.language);
+  win.on('close', event => {
+    savePreferences();
+    if (!shutdown.ready) { event.preventDefault(); app.quit(); }
+  });
+  win.on('closed', () => app.quit());
+  startBackend();
+  await waitReady();
+  if (quitting) return;
+  if (pendingUIState(desktopHome, isolated)) {
+    // Import before any chat-state/pagehide handler can overwrite restored drafts.
+    await win.loadURL(`${baseURL}/desktop-import.html`);
+    if (!await importUIState({ desktopHome, webContents: win.webContents, baseURL, isolated })) {
+      throw new Error('Could not restore the saved interface state. The migration source was kept; no database was replaced.');
+    }
+  }
+  await win.loadURL(baseURL);
+  if (prefs.maximized) win.maximize();
+  win.show();
+  bridge.start().catch(() => {});
+}
+if (!app.requestSingleInstanceLock()) app.quit();
+else {
+  app.on('second-instance', () => { if (!quitting && win && !win.isDestroyed()) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); } });
+  app.whenReady().then(createWindow).catch(error => fail(error.message));
+}
+const shutdown = gracefulQuit({
+  app, getBackend: () => backend,
+  prepare: () => {
+    quitting = true;
+    savePreferences();
+    if (win && !win.isDestroyed()) win.hide();
+    bridge?.stop();
+    host?.close();
+  },
+  onOutcome: outcome => {
+    if (outcome.cleanupTimedOut) {
+      console.error(outcome.status === 'forced-exit'
+        ? 'BotsTeam backend exceeded the 25s cleanup deadline and was forcibly terminated; task cleanup is not guaranteed.'
+        : 'BotsTeam could not confirm owned backend exit after SIGTERM/SIGKILL; exiting with failure.');
+    }
+  },
+});
+app.on('before-quit', event => shutdown.beforeQuit(event));
+app.on('window-all-closed', () => app.quit());

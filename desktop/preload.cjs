@@ -1,0 +1,17 @@
+'use strict';
+const { contextBridge, ipcRenderer } = require('electron');
+// No ipcRenderer, generic invoke, filesystem, environment or host token is exposed.
+if (process.isMainFrame) {
+  contextBridge.exposeInMainWorld('webkit', { messageHandlers: {
+    chooseProjectDirectory: { postMessage: value => ipcRenderer.invoke('botsteam:choose-directory', value) },
+    setAppLanguage: { postMessage: value => ipcRenderer.invoke('botsteam:set-language', value) },
+    browserPanel: { postMessage: value => ipcRenderer.invoke('botsteam:browser-panel', value) },
+  } });
+  ipcRenderer.on('botsteam:browser-state', (_event, state) => {
+    // Structured arguments, not interpolated JavaScript or HTML.
+    contextBridge.executeInMainWorld({
+      func: detail => window.dispatchEvent(new CustomEvent('botsteam-browser-state', { detail })),
+      args: [state],
+    });
+  });
+}

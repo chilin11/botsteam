@@ -1,0 +1,18 @@
+{
+  "name": "botsteam-desktop",
+  "version": "1.0.0",
+  "private": true,
+  "description": "BotsTeam Electron host (existing Go/web application)",
+  "main": "desktop/main.cjs",
+  "scripts": {
+    "desktop": "electron .",
+    "desktop:vendor": "node desktop/transpile-vendor.cjs",
+    "desktop:test": "node scripts/electron-browser-test.cjs",
+    "desktop:package": "node desktop/package.cjs"
+  },
+  "devDependencies": {
+    "@electron/packager": "20.3.0",
+    "electron": "43.4.1",
+    "typescript": "5.9.3"
+  }
+}

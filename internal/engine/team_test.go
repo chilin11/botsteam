@@ -71,3 +71,13 @@ func TestEscapedToolEventsStayWithinAggregateLimit(t *testing.T) {
 		t.Fatal("invalid aggregate limit", len(payload))
 	}
 }
+
+func TestBrowserToolEventsExcludePageDataAndSensitiveInput(t *testing.T) {
+	for _, name := range []string{"Browser", "BrowserPreview"} {
+		raw, _ := json.Marshal(map[string]any{"type": "tool_execution_end", "toolName": name, "toolCallId": "browser-call", "args": map[string]any{"action": "fill", "text": "PRIVATE INPUT", "expression": "PRIVATE SCRIPT", "url": "PRIVATE URL"}, "result": map[string]any{"content": []any{map[string]any{"type": "text", "text": "PRIVATE PAGE AX HTML CONSOLE"}, map[string]any{"type": "image", "data": "PRIVATE IMAGE"}}}})
+		payload := toolEventPayload(raw)
+		if !json.Valid([]byte(payload)) || strings.Contains(payload, "PRIVATE") || !strings.Contains(payload, `"toolCallId":"browser-call"`) {
+			t.Fatalf("Browser data persisted: %s", payload)
+		}
+	}
+}

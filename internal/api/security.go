@@ -1,6 +1,7 @@
 package api
 
 import (
+	"botsteam/internal/browserhost"
 	"botsteam/internal/computeruse"
 	"crypto/rand"
 	"crypto/subtle"
@@ -27,9 +28,15 @@ type Services struct {
 	PiPath        string
 	ExtensionPath string
 	Computer      *computeruse.Service
+	Browser       *browserhost.Host
 }
 
-func (s *Server) ConfigureServices(services Services) { s.services = services }
+func (s *Server) ConfigureServices(services Services) {
+	if services.Browser == nil {
+		services.Browser = s.services.Browser
+	}
+	s.services = services
+}
 
 type securityState struct {
 	token, session, csrf, preview string
@@ -84,6 +91,21 @@ func (s *Server) serveSecure(w http.ResponseWriter, r *http.Request) {
 	}
 	if site := r.Header.Get("Sec-Fetch-Site"); site == "cross-site" {
 		writeError(w, 403, "cross-site request denied")
+		return
+	}
+	// The Electron main bridge is a separate trust domain: never accept UI
+	// cookies/login tokens or model run identities here. Keep origin/loopback
+	// checks above it; do not widen authentication for any other API.
+	if strings.HasPrefix(r.URL.Path, "/api/browser-host/") {
+		auth := r.Header.Get("Authorization")
+		if len(r.Header.Values("Authorization")) != 1 || !strings.HasPrefix(auth, "Bearer ") || !s.services.Browser.Authenticate(strings.TrimPrefix(auth, "Bearer ")) {
+			writeError(w, 401, "dedicated Browser host identity required")
+			return
+		}
+		if r.Body != nil {
+			r.Body = http.MaxBytesReader(w, r.Body, browserhost.MaxResultBytes+(8<<10))
+		}
+		s.mux.ServeHTTP(w, r)
 		return
 	}
 	if r.Body != nil {

@@ -98,12 +98,16 @@
     el(id) { return document.getElementById(id); }
     text(zh, en) { return this.options.language() === "en" ? en : zh; }
     init() {
+      if (window.BotsTeamNativeBrowser?.supported()) {
+        this.nativeBrowser = new window.BotsTeamNativeBrowser({ api: this.options.api, context: () => this.options.browserContext?.() || { project_id: this.options.project()?.id || "" }, slot: () => this.el("preview-native-slot"), text: (zh,en) => this.text(zh,en), visible: () => this.el("files-drawer").classList.contains("open") && this.tab === "preview", onState: state => this.nativeState(state) });
+        this.nativeBrowser.init();
+      }
       for (const tab of ["preview", "files", "member"]) this.el(`workbench-tab-${tab}`)?.addEventListener("click", () => this.select(tab));
       this.el("btn-refresh-files")?.addEventListener("click", this.options.refreshFiles);
       this.el("btn-preview-reload")?.addEventListener("click", () => this.reload());
       this.el("btn-browser-reload")?.addEventListener("click", () => this.reload());
-      this.el("btn-browser-back")?.addEventListener("click", () => { try { this.el("preview-frame")?.contentWindow?.history.back(); } catch {} });
-      this.el("btn-browser-forward")?.addEventListener("click", () => { try { this.el("preview-frame")?.contentWindow?.history.forward(); } catch {} });
+      this.el("btn-browser-back")?.addEventListener("click", () => this.history("back"));
+      this.el("btn-browser-forward")?.addEventListener("click", () => this.history("forward"));
       this.el("btn-browser-home")?.addEventListener("click", () => this.home());
       this.el("browser-address-form")?.addEventListener("submit", (e) => {
         e.preventDefault();
@@ -112,6 +116,30 @@
       });
       this.el("btn-preview-source")?.addEventListener("click", () => { if (this.previewPath) { this.select("files"); this.options.openFile(this.previewPath); } });
       this.localize();
+    }
+    history(action) {
+      if (this.nativeBrowser) return this.nativeBrowser.action(action).catch(error => this.options.notice(error.message, true));
+      try { this.el("preview-frame")?.contentWindow?.history[action](); } catch { /* Cross-origin web fallback. */ }
+    }
+    syncBrowserContext() {
+      if (!this.nativeBrowser) return;
+      const key = JSON.stringify(this.options.browserContext?.() || { project_id: this.options.project()?.id || "" });
+      if (key === this.nativeContextKey) return this.nativeBrowser.pending;
+      this.nativeContextKey = key; this.nativeReady = false; this.sequence++;
+      return this.nativeBrowser.sync().then(() => { if (key !== this.nativeContextKey) return; this.nativeReady = true; if (this.filesLoaded) this.setFiles([...this.files]); });
+    }
+    nativeState(state) {
+      const hasPage = !!state?.url && state.url !== "about:blank";
+      if (!state) this.previewPath = "";
+      else if (hasPage && state.url !== this.nativeFileURL) { this.previewPath = state.url; this.nativeFileURL = ""; }
+      this.el("preview-frame").hidden = true;
+      this.el("preview-native-slot").hidden = !hasPage;
+      this.el("preview-empty").hidden = hasPage;
+      this.el("preview-path").textContent = this.previewPath;
+      if (document.activeElement !== this.el("browser-url-input")) this.el("browser-url-input").value = this.previewPath;
+      this.el("btn-browser-back").disabled = !state?.can_go_back;
+      this.el("btn-browser-forward").disabled = !state?.can_go_forward;
+      this.el("btn-preview-source").disabled = !this.previewPath || isWebUrl(this.previewPath);
     }
     localize() {
       for (const [tab, zh, en] of [["preview", "浏览器", "Browser"], ["files", "文件", "Files"], ["member", "成员详情", "Member"]]) { const b = this.el(`workbench-tab-${tab}`); if (b) b.textContent = this.text(zh, en); }
@@ -142,6 +170,7 @@
       this.select(this.options.layout?.tab || "preview", false);
       if (this.options.layout) this.options.layout.setOpen(!!project && this.options.layout.opened, false);
       else if (project) this.open();
+      this.syncBrowserContext();
     }
     getProjectDevUrl() {
       if (!this.projectID) return "";
@@ -149,6 +178,7 @@
     }
     setFiles(files) {
       this.files = new Set(files.filter(item => typeof item === "string")); this.filesLoaded = true;
+      if (this.nativeBrowser) return; // Never turn background events/file refreshes into current-scope navigation.
       const isWeb = isWebUrl(this.previewPath);
       if (this.previewPath && !isWeb && !this.files.has(this.previewPath)) {
         this.sequence++; this.previewPath = ""; this.el("preview-path").textContent = "";
@@ -157,7 +187,7 @@
       if (!this.previewPath) {
         const savedUrl = this.getProjectDevUrl();
         if (savedUrl) {
-          this.navigate(savedUrl);
+          this.navigate(savedUrl, false);
         } else {
           const preferred = this.files.has("index.html") ? "index.html" : [...this.files].find(path => /\.(html?|svg)$/i.test(path));
           if (preferred) this.previewFile(preferred, false);
@@ -185,11 +215,15 @@
         if (!data.url?.startsWith("/preview/")) throw new Error("Invalid preview URL");
         this.previewPath = path; this.el("preview-path").textContent = path;
         if (this.el("browser-url-input")) this.el("browser-url-input").value = path;
-        this.el("preview-frame").src = data.url + `?rev=${sequence}`; this.el("preview-frame").hidden = false; this.el("preview-empty").hidden = true;
+        if (this.nativeBrowser) {
+          this.nativeFileURL = new URL(data.url + `?rev=${sequence}`, window.location.href).href;
+          await this.nativeBrowser.action("navigate", { url: this.nativeFileURL });
+        } else { this.el("preview-frame").src = data.url + `?rev=${sequence}`; this.el("preview-frame").hidden = false; this.el("preview-empty").hidden = true; }
         if (select) { this.open(); this.select("preview"); }
       } catch (error) { if (sequence === this.sequence) this.options.notice(error.message, true); }
     }
     reload() {
+      if (this.nativeBrowser) return this.history("reload");
       if (this.previewPath) {
         if (/^(https?:\/\/)/i.test(this.previewPath)) {
           const frame = this.el("preview-frame");
@@ -209,13 +243,13 @@
       if (preferred) this.previewFile(preferred);
       else if (this.options.project()) this.navigate("http://localhost:3000");
     }
-    async navigate(rawUrl) {
+    async navigate(rawUrl, reveal = true) {
       if (!rawUrl || typeof rawUrl !== "string") return;
       const val = rawUrl.trim();
       if (!val) return;
-      this.open();
-      this.select("preview");
-      if (/^(https?:\/\/|data:|about:)/i.test(val) || /^localhost(:\d+)?(\/.*)?$/i.test(val) || /^127\.0\.0\.1(:\d+)?(\/.*)?$/i.test(val)) {
+      if (this.nativeBrowser && !this.options.project()?.root_path) { if (reveal) this.options.notice(this.text("请先添加工作目录，再使用浏览器。", "Add a workspace directory before using Browser."), true); return; }
+      if (reveal) { this.open(); this.select("preview"); }
+      if (/^(https?:\/\/)/i.test(val) || val === "about:blank" || /^localhost(:\d+)?(\/.*)?$/i.test(val) || /^127\.0\.0\.1(:\d+)?(\/.*)?$/i.test(val)) {
         let target = val;
         if (/^(localhost|127\.0\.0\.1)/i.test(target)) target = "http://" + target;
         this.sequence++;
@@ -225,6 +259,12 @@
         }
         if (this.el("preview-path")) this.el("preview-path").textContent = target;
         if (this.el("browser-url-input")) this.el("browser-url-input").value = target;
+        if (this.nativeBrowser) {
+          const sequence = this.sequence;
+          try { await this.nativeBrowser.action("navigate", { url: target }); }
+          catch (error) { if (sequence === this.sequence) this.options.notice(error.message, true); }
+          return;
+        }
         const frame = this.el("preview-frame");
         if (frame) {
           frame.src = target;
@@ -389,7 +429,7 @@
       this._memberUpdateTimer = setTimeout(() => { if (this.tab === "member" && this.inspectedTaskID === taskID) this.renderMember(taskID); }, 50);
     }
     event(event, employeeName, replay = false) {
-      if (event.type === "workspace_preview") { if (!replay) { try { this.previewFile(JSON.parse(event.payload).path); } catch { /* malformed old event */ } } return; }
+      if (event.type === "workspace_preview") { if (!replay && !this.nativeBrowser) { try { this.previewFile(JSON.parse(event.payload).path); } catch { /* malformed old event */ } } return; }
       if (event.type === "task_phase" && window.BotsTeamActivity) {
         try {
           if (JSON.parse(event.payload).phase === "waiting_children") {
@@ -402,7 +442,7 @@
       if (["task_completed", "task_cancelled", "task_failed", "task_interrupted"].includes(event.type)) {
         for (const entry of this.tools.values()) if (entry.taskID === event.task_id && !entry.ended) entry.status = event.type.slice(5);
         this.refreshMember(event.task_id);
-        if (event.type === "task_completed" && !replay) {
+        if (event.type === "task_completed" && !replay && !this.nativeBrowser) {
           let summary = ""; try { summary = JSON.parse(event.payload).summary || ""; } catch { /* no summary */ }
           const detectedUrl = extractWebUrl(summary);
           if (detectedUrl) this.navigate(detectedUrl);

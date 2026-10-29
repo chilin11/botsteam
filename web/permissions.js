@@ -7,12 +7,13 @@
     ["plugin_execute", "执行已启用插件", "Run enabled plugins", "插件仍须手动启用；还需要授予其声明的能力", "Plugins must still be enabled and their declared capabilities granted"],
     ["mcp_execute", "连接和调用已启用 MCP", "Connect and call enabled MCP", "stdio 使用系统账号，HTTP 会联网；仅限当前任务的配置快照", "Stdio uses your OS account; HTTP uses the network. Only the run's explicit configuration snapshot"],
     ["network", "插件联网", "Plugin network access", "允许声明联网能力的插件", "For plugins declaring network access"],
-    ["browser_read", "浏览器读取", "Browser observation", "允许已接入工具读取浏览器", "For connected browser observation tools"],
+    ["browser_read", "旧插件浏览器读取", "Legacy plugin browser read", "保留旧插件声明的读取授权；不自动升级为新的 Browser 工具权限", "Retains old plugin grants; does not silently grant the new Browser tools"],
+    ["browser_observe", "浏览器观察", "Browser observation", "Chromium 页面快照、截图和日志，页面数据可能发给模型", "Chromium snapshots, screenshots and logs; page data may be sent to the model"],
     ["browser_control", "浏览器操作", "Browser control", "允许已接入工具导航、点击或输入", "For connected navigation, click and input tools"],
     ["computer_observe", "桌面观察", "Desktop observation", "Computer Use 截屏（含其他应用画面，会发给模型）；需 macOS 屏幕录制权限", "Computer Use screenshots (other apps included, sent to the model); needs macOS Screen Recording"],
     ["computer_control", "桌面控制", "Desktop control", "高权限：Computer Use 真实鼠标键盘输入与打开应用；需 macOS 辅助功能权限", "High privilege: real mouse/keyboard input and app launching; needs macOS Accessibility"]
   ];
-  const presets = {ask:[], files:["file_write"], trusted:["file_write", "shell", "plugin_execute", "mcp_execute", "network", "browser_read", "browser_control"]};
+  const presets = {ask:[], files:["file_write"], trusted:["file_write", "shell", "plugin_execute", "mcp_execute", "network", "browser_read", "browser_observe", "browser_control"]};
   const modeFor = values => Object.keys(presets).find(key => presets[key].length === values.length && presets[key].every(value => values.includes(value))) || "custom";
   class Permissions {
     constructor(options) { this.options = options; this.sequence = 0; this.projectID = ""; this.saved = []; this.busy = false; this.loaded = false; this.dirty = false; }

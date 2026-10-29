@@ -557,9 +557,23 @@ func (c *Client) GetSessionStats(ctx context.Context) (*SessionStats, error) {
 	if err != nil {
 		return nil, err
 	}
+	return decodeSessionStats(r.Data)
+}
+
+func decodeSessionStats(raw json.RawMessage) (*SessionStats, error) {
 	var s SessionStats
-	if err := json.Unmarshal(r.Data, &s); err != nil {
+	var wire struct {
+		Tokens map[string]json.RawMessage `json:"tokens"`
+	}
+	if json.Unmarshal(raw, &s) != nil || json.Unmarshal(raw, &wire) != nil || wire.Tokens == nil {
 		return nil, errors.New("invalid Pi session stats response")
+	}
+	for _, key := range []string{"input", "output", "cacheRead", "cacheWrite"} {
+		value, ok := wire.Tokens[key]
+		var n *int
+		if !ok || json.Unmarshal(value, &n) != nil || n == nil || *n < 0 || int64(*n) > 1e12 {
+			return nil, errors.New("invalid Pi session token counts")
+		}
 	}
 	return &s, nil
 }

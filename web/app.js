@@ -25,7 +25,7 @@
   let taskCards = {}; // taskID -> DOM element references
   let eventSource = null;
   let streamState = "connecting", statusActiveRuns = 0, statusReachable = true;
-  let workspaceLayout = null, deliveryUI = null, turnChangesUI = null;
+  let workspaceLayout = null, deliveryUI = null, turnChangesUI = null, turnUsageUI = null;
   let conversationsUI = null, currentConversationId = "", conversationRail = null, todoDock = null;
   let sessionRenewal = null;
 
@@ -575,6 +575,9 @@
   }
 
   function draftKey(projectID = currentProject?.id, view = currentView, conversation = currentConversationId) { return `${projectID || ""}:${view.type === "bot" ? `bot:${view.id}` : `project:${conversation || ""}`}`; }
+  function browserContext() {
+    return { project_id: currentProject?.id || "", conversation_id: currentView.type === "project" ? currentConversationId : undefined, employee_id: currentView.type === "bot" ? currentView.id : undefined, task_id: currentView.type === "project" && !currentConversationId ? lastLoadedTasks.filter(task => !task.parent_id && taskInCurrentView(task)).at(-1)?.id : undefined };
+  }
 
   // Selecting a conversation keeps each thread's unsent draft separate.
   function selectConversation(id) {
@@ -774,6 +777,7 @@
     workbench?.reset(next);
     deliveryUI?.reset();
     turnChangesUI?.reset();
+    turnUsageUI?.reset();
     messageProjection?.clear(); messageNodes.clear(); messageRefs.clear(); lastTimelineIDs.clear();
     if (settingsManager?.tab === "permissions") permissionsManager?.load();
     if(mcpManager?.projectID)mcpManager.load();
@@ -834,6 +838,7 @@
   function capabilityLabel(capability) {
     const labels={file_read:["读取文件","Read files"],file_write:["写入项目文件","Write project files"],shell:["运行终端命令","Run a shell command"],plugin_execute:["执行插件","Run a plugin"],network:["访问网络","Access network"],browser_read:["读取浏览器","Observe browser"],browser_control:["操作浏览器","Control browser"],computer_observe:["观察桌面","Observe desktop"],computer_control:["操作桌面","Control desktop"]};
     labels.mcp_execute=["连接 / 调用 MCP","Connect / call MCP"];
+    labels.browser_observe=["观察浏览器","Observe browser"];
     return (labels[capability] || ["使用扩展能力","Use an extended capability"])[currentLang==="en"?1:0];
   }
 
@@ -1800,7 +1805,8 @@
       }
       messageNodes.set(entry.id,node);return node;
     });
-    const layout=!single&&currentView.type==="project"&&conversationUI&&timeline.insertBefore?conversationUI.layout(entries,nodes,tasks,currentProject?.id||"",currentLang==="en"):nodes;
+    const grouped = !single && currentView.type === "project" && conversationUI && timeline.insertBefore;
+    const layout = grouped ? conversationUI.layout(entries,nodes,tasks,currentProject?.id||"",currentLang==="en") : turnUsageUI && messageProjection ? turnUsageUI.layout(messageProjection.group(entries,tasks),entries,nodes) : nodes;
     const desired=[hero,...layout].filter(Boolean);
     if(timeline.insertBefore){for(let i=0;i<desired.length;i++){if(timeline.children[i]!==desired[i])timeline.insertBefore(desired[i],timeline.children[i]||null);}const keep=new Set(desired);for(const child of Array.from(timeline.children))if(!keep.has(child))child.remove();}
     else timeline.replaceChildren(...desired);
@@ -1811,6 +1817,7 @@
     if(atBottom)document.getElementById("btn-new-messages").hidden=true;
     updateTeamRail(tasks);
     updateSendStopButton();
+    workbench?.syncBrowserContext?.();
   }
 
   function renderBadgeContent(badge, status) {
@@ -2481,9 +2488,12 @@
     deliveryUI = new window.BotsTeamDelivery({api:apiFetch,project:()=>currentProject,language:()=>currentLang,open:path=>workbench?.openArtifact(path)});
     if (window.BotsTeamTodos) todoDock = new window.BotsTeamTodos.TodoDock(document.getElementById("todo-dock"), {language:()=>currentLang,name:id=>{const member=employees.find(e=>e.id===id);return member?employeeDisplayName(member):"";}});
     if (window.BotsTeamConversations) conversationsUI = new window.BotsTeamConversations({api:apiFetch,project:()=>isDirectoryless()?null:currentProject,language:()=>currentLang,icon:mountIcon,onSelect:selectConversation,notice:showNotice,rerender:renderConversationRail});
-    if (window.BotsTeamTurnChanges) { turnChangesUI = new window.BotsTeamTurnChanges({api:apiFetch,project:()=>currentProject,language:()=>currentLang,open:(path,mode)=>mode==="diff"?openFile(path,"diff"):workbench?.openArtifact(path),name:id=>{const member=employees.find(e=>e.id===id);return member?employeeDisplayName(member):"";}}); if (conversationUI) conversationUI.footer=(group,latest)=>turnChangesUI.card(group,latest); }
+    if (window.BotsTeamTurnChanges) turnChangesUI = new window.BotsTeamTurnChanges({api:apiFetch,project:()=>currentProject,language:()=>currentLang,open:(path,mode)=>mode==="diff"?openFile(path,"diff"):workbench?.openArtifact(path),name:id=>{const member=employees.find(e=>e.id===id);return member?employeeDisplayName(member):"";}});
+    if (window.BotsTeamTurnUsage) turnUsageUI = new window.BotsTeamTurnUsage({api:apiFetch,project:()=>currentProject,scope:()=>draftKey(),language:()=>currentLang,name:id=>{const member=employees.find(e=>e.id===id);return member?employeeDisplayName(member):"";}});
+    if (conversationUI) conversationUI.footer = (group,latest) => [turnChangesUI?.card(group,latest),turnUsageUI?.card(group)].filter(Boolean);
     workbench = new window.BotsTeamWorkbench({
       api: apiFetch, project: () => currentProject, language: () => currentLang, refreshFiles: loadFiles, openFile, notice: showNotice, layout: workspaceLayout,
+      browserContext,
       task: (id) => lastLoadedTasks.find(t => t.id === id) || taskCards[id]?.currentTask,
       employee: (id) => employees.find(e => e.id === id),
       employeeDisplayName: (emp) => employeeDisplayName(emp),

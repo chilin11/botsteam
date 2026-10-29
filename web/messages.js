@@ -156,7 +156,7 @@
           const childNodes=childEntries.map(item=>{const child=rendered.get(item.id);if(child)child.classList.add("team-member-call");return child;}).filter(Boolean);
           reconcile(call.body,childNodes);items.push(call.el);
         }
-        const footer=this.footer?.(group,group.id===latestTeam,english);if(footer)items.push(footer);
+        const footer=this.footer?.(group,group.id===latestTeam,english);if(footer)items.push(...(Array.isArray(footer)?footer:[footer]));
         reconcile(turn,items);return turn;
       });
     }

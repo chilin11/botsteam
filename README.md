@@ -1,6 +1,6 @@
 # BotsTeam
 
-轻量级本地 AI 开发团队工作台：**Go + SQLite WAL 控制面、独立 Pi Coding Agent RPC 侧车、Cocoa + WKWebView 原生 macOS 窗口**。不需要 Electron、常驻 Node 服务或用户另装 Pi。
+本地 AI 开发团队工作台：**Go + SQLite WAL 控制面、独立 Pi Coding Agent RPC 编码引擎、Electron + Chromium 原生 macOS 窗口**。现有网页界面不重写；Chromium/CDP 提供会话隔离的真实 Browser 工具。不依赖 PI-Desktop 主程序，不要求用户安装 Node/npm、Chrome 或 Pi。
 
 ## 核心能力
 
@@ -104,7 +104,7 @@ open BotsTeam.app
 后端参数应传给 `BotsTeam-backend`，而不是原生窗口启动器：
 
 ```sh
-./BotsTeam.app/Contents/MacOS/BotsTeam-backend \
+./BotsTeam.app/Contents/Resources/BotsTeam-backend \
   -addr 127.0.0.1:8099 -db /absolute/path/botsteam.db \
   -data-dir /absolute/path/private-data -workspace /absolute/path/project
 ```
@@ -122,9 +122,9 @@ open BotsTeam.app
 BOTSTEAM_PI_PATH="$PWD/resources/pi-engine/pi" /opt/homebrew/bin/go test -count=1 -race ./...
 /opt/homebrew/bin/go vet ./...
 node --test scripts/*.test.cjs
-swiftc -typecheck -framework Cocoa -framework WebKit scripts/app_launcher.swift
+npm ci && npm run desktop:test
 ```
 
-Node 只用于开发期的无依赖前端回归测试，不是 App 运行依赖。真实自带 Pi 的记忆、单成员与批量依赖集成测试连接隔离本地模型夹具，不消耗外部模型额度。
+Node/npm 仅用于开发构建与回归；正式 App 自带 Electron/Chromium 和独立 Pi，不依赖用户安装的 Node。真实捆绑 Pi 的记忆、委派、用量与 Browser 集成测试连接隔离本地模型夹具，不消耗外部模型额度。Browser 内核复用 PI-Desktop 的独立 LGPLv3 模块，保留可替换源码、许可证与构建说明，见 [Browser 与宿主设计](docs/BROWSER.md)。
 
 覆盖范围和已知边界见 [交付/审查记录](docs/STATUS.md)；请勿把 RPC 开关成功、进程结束或模型自报结果当作完整工程验收。

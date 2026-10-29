@@ -1,6 +1,7 @@
 package api
 
 import (
+	"botsteam/internal/browserhost"
 	"botsteam/internal/piruntime"
 	"context"
 	"encoding/json"
@@ -46,9 +47,11 @@ func NewServer(s *store.Store, eng *engine.Engine, webFS fs.FS, workspaceRoot ..
 		mux:           http.NewServeMux(),
 	}
 	srv.security = newSecurityState()
+	srv.services.Browser = browserhost.NewFromEnv()
 	srv.routes()
 	srv.extraRoutes()
 	srv.workbenchRoutes()
+	srv.browserRoutes()
 	return srv
 }
 
@@ -90,6 +93,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/tasks", s.handleSubmitTask)
 	s.mux.HandleFunc("GET /api/tasks/{id}", s.handleGetTask)
 	s.mux.HandleFunc("GET /api/tasks/{id}/changes", s.handleTurnChanges)
+	s.mux.HandleFunc("GET /api/tasks/{id}/usage", s.handleTurnUsage)
 	s.mux.HandleFunc("GET /api/conversations", s.handleListConversations)
 	s.mux.HandleFunc("POST /api/conversations", s.handleCreateConversation)
 	s.mux.HandleFunc("POST /api/conversations/{id}", s.handleUpdateConversation)

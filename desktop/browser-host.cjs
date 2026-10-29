@@ -1,0 +1,343 @@
+'use strict';
+const { BrowserWindow, WebContentsView, session, nativeImage } = require('electron');
+const { randomBytes } = require('node:crypto');
+const { BrowserCdp, isAllowedCdpMethod } = require('./vendor/pi-browser-cdp/browser-cdp.cjs');
+const SCOPE = /^[a-f0-9]{32}$/;
+const MAX_IMAGE_BASE64 = Math.floor(1.4 * 1024 * 1024);
+const READ_ONLY_CDP = new Set([
+  'Page.enable', 'Page.getLayoutMetrics', 'DOM.enable', 'DOM.getDocument',
+  'DOM.querySelector', 'DOM.querySelectorAll', 'DOM.getBoxModel', 'DOM.describeNode',
+  'DOM.getOuterHTML', 'DOM.getAttributes', 'Runtime.enable', 'Runtime.getProperties',
+  'Accessibility.enable', 'Accessibility.getFullAXTree', 'Accessibility.getPartialAXTree', 'Console.enable',
+]);
+function validScope(scope) {
+  if (typeof scope !== 'string' || !SCOPE.test(scope)) throw new Error('Invalid browser scope');
+  return scope;
+}
+function guestURLAllowed(value, baseURL) {
+  if (value === 'about:blank') return true;
+  try {
+    const url = new URL(value), base = new URL(baseURL);
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return false;
+    // Deny this server's port even through DNS/loopback aliases. Other dev ports work.
+    const port = url.port || (url.protocol === 'https:' ? '443' : '80');
+    const basePort = base.port || '80';
+    if (port === basePort) return url.origin === base.origin && url.pathname.startsWith('/preview/');
+    return true;
+  } catch { return false; }
+}
+function trustedAppSender(event, win, baseURL) {
+  if (!win || win.isDestroyed() || event.sender !== win.webContents) return false;
+  const frame = event.senderFrame;
+  if (!frame || frame !== win.webContents.mainFrame) return false;
+  try { return new URL(frame.url).origin === new URL(baseURL).origin; } catch { return false; }
+}
+// Bound the complete wire JSON, including metadata, UTF-8 and JSON escaping.
+function boundRuntimeResult(result) {
+  const limit = 64 * 1024;
+  if (Buffer.byteLength(JSON.stringify(result), 'utf8') <= limit) return result;
+  const source = typeof result.value === 'string' ? result.value : JSON.stringify(result.value);
+  const out = { ...result, value: { truncated: true, json: '' } };
+  if (Buffer.byteLength(JSON.stringify(out), 'utf8') > limit) throw new Error('Browser result metadata exceeds limit');
+  let low = 0, high = source.length;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    out.value.json = source.slice(0, mid);
+    if (Buffer.byteLength(JSON.stringify(out), 'utf8') <= limit) low = mid;
+    else high = mid - 1;
+  }
+  out.value.json = source.slice(0, low);
+  if (/[\uD800-\uDBFF]$/.test(out.value.json)) out.value.json = out.value.json.slice(0, -1);
+  return out;
+}
+class BrowserHost {
+  constructor({ window, baseURL, isolated = false, onState = () => {} }) {
+    this.window = window;
+    this.baseURL = baseURL;
+    this.onState = onState;
+    this.pages = new Map();
+    this.visibleScope = null;
+    this.activeScope = null;
+    this.tail = Promise.resolve();
+    this.closed = false;
+    this.partition = isolated ? `work-browser-${randomBytes(16).toString('hex')}` : 'persist:work-browser';
+    this.session = session.fromPartition(this.partition);
+    this.session.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
+    this.session.setPermissionCheckHandler(() => false);
+    this.session.setDevicePermissionHandler(() => false);
+    this.session.on('will-download', event => event.preventDefault());
+    this.session.webRequest.onBeforeRequest({ urls: ['<all_urls>'] }, (details, callback) => {
+      callback({ cancel: !guestURLAllowed(details.url, this.baseURL) });
+    });
+    this.backing = new BrowserWindow({
+      show: false, skipTaskbar: true, width: 1280, height: 900,
+      webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false },
+    });
+    this.backing.loadURL('about:blank').catch(() => {});
+  }
+  enqueue(task) {
+    const next = this.tail.then(() => {
+      if (this.closed) throw new Error('Browser host closed');
+      return task();
+    });
+    this.tail = next.catch(() => {});
+    return next;
+  }
+  state(page) {
+    const wc = page.view.webContents;
+    return { scope: page.scope, url: wc.getURL() || 'about:blank', title: wc.getTitle(),
+      can_go_back: wc.navigationHistory.canGoBack(), can_go_forward: wc.navigationHistory.canGoForward() };
+  }
+  changed(page) {
+    if (this.closed || page.view.webContents.isDestroyed()) return;
+    const state = this.state(page);
+    Promise.resolve(this.onState(state)).catch(() => {});
+  }
+  invalidate(page) { page.snapshotId = null; page.epoch += 1; }
+  page(scope) {
+    validScope(scope);
+    let page = this.pages.get(scope);
+    if (page) { page.used = Date.now(); return page; }
+    if (this.pages.size >= 8) {
+      const candidates = [...this.pages.values()].filter(p => p.scope !== this.visibleScope && p.scope !== this.activeScope).sort((a, b) => a.used - b.used);
+      this.destroyPage(candidates[0]);
+    }
+    const view = new WebContentsView({ webPreferences: {
+      partition: this.partition, sandbox: true, contextIsolation: true, nodeIntegration: false,
+      webSecurity: true, allowRunningInsecureContent: false, backgroundThrottling: false,
+      navigateOnDragDrop: false, disableDialogs: true, disableHtmlFullscreenWindowResize: true,
+    } });
+    page = { scope, view, cdp: new BrowserCdp(), snapshotId: null, epoch: 0, used: Date.now(), parent: this.backing,
+      rect: { x: 0, y: 0, width: 1280, height: 800 }, loadError: null };
+    this.pages.set(scope, page);
+    this.backing.contentView.addChildView(view);
+    view.setBounds(page.rect);
+    const wc = view.webContents;
+    wc.setWindowOpenHandler(() => ({ action: 'deny' }));
+    wc.on('will-attach-webview', event => event.preventDefault());
+    const guard = (event, url) => {
+      if (!guestURLAllowed(url, this.baseURL)) {
+        event.preventDefault();
+        page.loadError = 'Navigation denied by browser host';
+        this.invalidate(page);
+      }
+    };
+    wc.on('will-navigate', guard);
+    wc.on('will-redirect', guard);
+    wc.on('will-frame-navigate', (event) => guard(event, event.url));
+    wc.on('did-start-navigation', (_event, _url, _inPlace, mainFrame) => {
+      if (mainFrame) { page.loadError = null; this.invalidate(page); }
+    });
+    wc.on('did-fail-load', (_event, code, description, _url, mainFrame) => {
+      if (mainFrame && code !== -3) { page.loadError = `Navigation failed: ${description} (${code})`; this.changed(page); }
+    });
+    for (const name of ['did-navigate', 'did-navigate-in-page', 'did-stop-loading', 'page-title-updated']) {
+      wc.on(name, () => this.changed(page));
+    }
+    // Guest has no preload, native IPC bridge, popup, permissions or downloads.
+    wc.on('render-process-gone', () => { this.invalidate(page); page.loadError = 'Browser renderer exited'; });
+    // New WebContentsViews otherwise have an uninitialized empty target. Give
+    // state/snapshot and scoped CDP a real blank document before the first action.
+    page.ready = wc.loadURL('about:blank');
+    page.ready.catch(() => {}); // destroyed/evicted pages are handled by the command deadline
+    return page;
+  }
+  destroyPage(page) {
+    if (!page) return;
+    if (page.parent && !page.parent.isDestroyed()) page.parent.contentView.removeChildView(page.view);
+    page.cdp.detach(page.view.webContents);
+    if (!page.view.webContents.isDestroyed()) page.view.webContents.close({ waitForBeforeUnload: false });
+    this.pages.delete(page.scope);
+    if (this.visibleScope === page.scope) this.visibleScope = null;
+  }
+  hide(page) {
+    if (page.parent === this.window && !this.window.isDestroyed()) this.window.contentView.removeChildView(page.view);
+    if (page.parent !== this.backing) this.backing.contentView.addChildView(page.view);
+    page.parent = this.backing;
+    page.view.setBounds({ x: 0, y: 0, width: page.rect.width, height: page.rect.height });
+    if (this.visibleScope === page.scope) this.visibleScope = null;
+  }
+  present(input) {
+    validScope(input.scope);
+    if (typeof input.visible !== 'boolean') throw new Error('visible must be boolean');
+    // Hiding an absent page must not create it or evict another session.
+    if (!input.visible) {
+      const old = this.pages.get(input.scope);
+      if (old) this.hide(old);
+      return old ? this.state(old) : { scope: input.scope };
+    }
+    const rect = input.rect;
+    if (!rect || !['x', 'y', 'width', 'height'].every(k => Number.isFinite(rect[k]))) throw new Error('Invalid panel rectangle');
+    const [width, height] = this.window.getContentSize();
+    const x = Math.max(0, Math.min(width, Math.round(rect.x)));
+    const y = Math.max(0, Math.min(height, Math.round(rect.y)));
+    const bounds = { x, y, width: Math.max(0, Math.min(width - x, Math.round(rect.width))),
+      height: Math.max(0, Math.min(height - y, Math.round(rect.height))) };
+    if (bounds.width < 1 || bounds.height < 1) return this.present({ ...input, visible: false });
+    const page = this.page(input.scope);
+    if (this.visibleScope && this.visibleScope !== page.scope) this.hide(this.pages.get(this.visibleScope));
+    if (page.parent !== this.window) {
+      this.backing.contentView.removeChildView(page.view);
+      this.window.contentView.addChildView(page.view);
+    }
+    page.parent = this.window;
+    page.rect = bounds;
+    page.view.setBounds(bounds);
+    this.visibleScope = page.scope;
+    return this.state(page);
+  }
+  async navigation(page, action, url) {
+    const wc = page.view.webContents;
+    this.invalidate(page);
+    page.loadError = null;
+    if (action === 'navigate') {
+      if (typeof url !== 'string' || !guestURLAllowed(url, this.baseURL)) throw new Error('Navigation URL denied');
+      await wc.loadURL(url);
+    } else {
+      if (action === 'back' && !wc.navigationHistory.canGoBack()) throw new Error('No back history');
+      if (action === 'forward' && !wc.navigationHistory.canGoForward()) throw new Error('No forward history');
+      await new Promise((resolve, reject) => {
+        const finish = error => { cleanup(); error ? reject(error) : resolve(); };
+        const done = () => finish(page.loadError ? new Error(page.loadError) : null);
+        const inPage = (_event, _url, mainFrame) => { if (mainFrame) done(); };
+        const destroyed = () => finish(new Error('Browser page closed during navigation'));
+        const fail = (_event, code, description, _url, mainFrame) => {
+          if (mainFrame && code !== -3) finish(new Error(`Navigation failed: ${description} (${code})`));
+        };
+        const cleanup = () => {
+          clearTimeout(timer); wc.off('did-stop-loading', done); wc.off('did-fail-load', fail);
+          wc.off('did-navigate-in-page', inPage); wc.off('destroyed', destroyed);
+        };
+        const timer = setTimeout(() => { finish(new Error('Navigation timed out')); wc.stop(); }, 20000);
+        wc.on('did-stop-loading', done); wc.on('did-fail-load', fail);
+        wc.on('did-navigate-in-page', inPage); wc.on('destroyed', destroyed);
+        try {
+          if (action === 'reload') wc.reload();
+          else if (action === 'back') wc.navigationHistory.goBack();
+          else wc.navigationHistory.goForward();
+        } catch (error) { finish(error); }
+      });
+    }
+    if (page.loadError) throw new Error(page.loadError);
+  }
+  async screenshot(page, fullPage) {
+    const wc = page.view.webContents;
+    let preScaled = false;
+    if (fullPage) {
+      const metrics = await page.cdp.send(wc, 'Page.getLayoutMetrics');
+      const size = metrics.cssContentSize || metrics.contentSize || {};
+      preScaled = size.width > 1280 || size.height > 2048;
+    }
+    const image = await page.cdp.screenshot(wc, { fullPage });
+    let bitmap = nativeImage.createFromBuffer(Buffer.from(image.data, 'base64'));
+    if (bitmap.isEmpty()) throw new Error('Screenshot is empty');
+    let { width, height } = bitmap.getSize();
+    const scale = Math.min(1, 1280 / width, 2048 / height);
+    let resized = preScaled || scale < 1, quality = 70;
+    if (scale < 1) bitmap = bitmap.resize({ width: Math.max(1, Math.floor(width * scale)), height: Math.max(1, Math.floor(height * scale)) });
+    let buffer = scale < 1 ? bitmap.toJPEG(quality) : Buffer.from(image.data, 'base64');
+    while (buffer.toString('base64').length > MAX_IMAGE_BASE64) {
+      if (quality > 35) quality -= 10;
+      else {
+        const size = bitmap.getSize();
+        bitmap = bitmap.resize({ width: Math.max(1, Math.floor(size.width * .8)), height: Math.max(1, Math.floor(size.height * .8)) });
+        resized = true;
+      }
+      buffer = bitmap.toJPEG(quality);
+    }
+    ({ width, height } = bitmap.getSize());
+    return { image_base64: buffer.toString('base64'), mime_type: 'image/jpeg', width, height,
+      quality, resized, truncated: false, full_page: !!fullPage };
+  }
+  command(input) {
+    return this.enqueue(async () => {
+      const page = this.page(input.scope), wc = page.view.webContents;
+      const deadline = Number.isFinite(input.deadline_ms) ? input.deadline_ms : Date.now() + 20000;
+      if (deadline <= Date.now()) throw new Error('Browser command deadline exceeded');
+      this.activeScope = page.scope;
+      let timer;
+      try {
+        return await Promise.race([
+          this.execute(page, input),
+          new Promise((_resolve, reject) => {
+            timer = setTimeout(() => {
+              this.invalidate(page);
+              reject(new Error('Browser command deadline exceeded; page closed to cancel pending effects'));
+              // Destroy, rather than just racing an unresolved CDP call: it must
+              // never resume later and apply input after the reported timeout.
+              this.destroyPage(page);
+            }, Math.min(60000, deadline - Date.now()));
+          }),
+        ]);
+      } finally { clearTimeout(timer); this.activeScope = null; }
+    });
+  }
+  async execute(page, input) {
+    await page.ready;
+    const wc = page.view.webContents, action = input.action;
+    let extra = {};
+    switch (action) {
+      case 'navigate': case 'back': case 'forward': case 'reload':
+        await this.navigation(page, action, input.url); break;
+      case 'snapshot': {
+        if (page.loadError) throw new Error(page.loadError);
+        const epoch = page.epoch;
+        extra = await page.cdp.snapshot(wc);
+        if (page.epoch !== epoch) throw new Error('Page changed during snapshot; request snapshot again');
+        page.snapshotId = randomBytes(16).toString('hex');
+        extra.snapshot_id = page.snapshotId; break;
+      }
+      case 'click': case 'fill':
+        if (!page.snapshotId || input.snapshot_id !== page.snapshotId) throw new Error('Stale snapshot_id; request snapshot again');
+        if (typeof input.uid !== 'string' || !/^e[1-9][0-9]*$/.test(input.uid)) throw new Error('Invalid accessibility UID');
+        if (action === 'fill') {
+          if (typeof input.text !== 'string') throw new Error('fill requires text');
+          await page.cdp.fill(wc, input.uid, input.text);
+        } else await page.cdp.click(wc, input.uid);
+        this.invalidate(page); break;
+      case 'screenshot': extra = await this.screenshot(page, input.fullPage === true); break;
+      case 'evaluate':
+        if (typeof input.expression !== 'string') throw new Error('evaluate requires expression');
+        this.invalidate(page);
+        extra.value = await page.cdp.evaluate(wc, input.expression); break;
+      case 'console': await page.cdp.attach(wc); extra.messages = page.cdp.console(input.limit); break;
+      case 'cdp': {
+        const method = typeof input.method === 'string' ? input.method.trim() : '';
+        if (!isAllowedCdpMethod(method) || method === 'Page.bringToFront') throw new Error(`CDP method not allowed: ${method}`);
+        const params = input.params || {};
+        if (!params || typeof params !== 'object' || Array.isArray(params)) throw new Error('Invalid CDP params');
+        if (!READ_ONLY_CDP.has(method)) this.invalidate(page);
+        // Enforce the same bounded screenshot/evaluation contract through raw CDP.
+        if (method === 'Page.captureScreenshot') extra = await this.screenshot(page, false);
+        else if (method === 'Runtime.evaluate') extra.value = await page.cdp.evaluate(wc, String(params.expression || ''));
+        else if (method === 'Page.reload') await this.navigation(page, 'reload');
+        else extra.value = await page.cdp.send(wc, method, params);
+        break;
+      }
+      case 'state': break;
+      default: throw new Error(`Unknown browser action: ${action}`);
+    }
+    this.changed(page);
+    const result = { ok: true, action, ...this.state(page), ...extra };
+    return action === 'evaluate' || action === 'cdp' && String(input.method).startsWith('Runtime.') ? boundRuntimeResult(result) : result;
+  }
+  panel(input) {
+    if (!input || typeof input !== 'object') return Promise.reject(new Error('Invalid panel message'));
+    if (input.op === 'present') {
+      // Presentation must not wait for a twenty-second model navigation. It
+      // changes only native attachment, never the command's scoped target.
+      try {
+        if (this.closed) throw new Error('Browser host closed');
+        return Promise.resolve(this.present(input));
+      } catch (error) { return Promise.reject(error); }
+    }
+    if (!['navigate', 'back', 'forward', 'reload', 'state'].includes(input.op)) return Promise.reject(new Error('Panel operation denied'));
+    return this.command({ ...input, action: input.op });
+  }
+  close() {
+    this.closed = true;
+    for (const page of [...this.pages.values()]) this.destroyPage(page);
+    if (!this.backing.isDestroyed()) this.backing.destroy();
+  }
+}
+module.exports = { BrowserHost, guestURLAllowed, trustedAppSender, validScope };

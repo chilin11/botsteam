@@ -55,7 +55,7 @@ func TestPiProtocolHelper(t *testing.T) {
 		case "prompt":
 			data = map[string]any{"disposition": "accepted"}
 		case "get_session_stats":
-			data = map[string]any{"tokens": map[string]int{"total": 123}}
+			data = map[string]any{"tokens": map[string]int{"input": 100, "output": 23, "cacheRead": 0, "cacheWrite": 0, "total": 123}}
 		case "set_auto_compaction":
 			autoCompact, _ = req["enabled"].(bool)
 		}

@@ -1,0 +1,27 @@
+PI-Desktop BrowserCdp (GNU Lesser General Public License version 3)
+Copyright: PI-Desktop contributors (upstream project vastsa/PI-Desktop).
+Upstream: https://github.com/vastsa/PI-Desktop
+Source revision: 79fb39b4524fed3542d325d7b6e0e62756feb76b
+Original path: apps/desktop/electron/main/browser-cdp.ts
+
+browser-cdp.ts is an unmodified copy of the upstream source. The upstream
+file has no individual copyright header; upstream's root LICENSE is copied
+in full as LICENSE. COPYING.GPL-3.0 supplies the full GPLv3 terms incorporated
+by LGPLv3. This module is NOT MIT-licensed.
+
+BotsTeam changes: browser-cdp.cjs is a mechanical TypeScript 5.9.3 ES2022 /
+CommonJS transpilation with an attribution header; no behavioral changes
+were made to the vendor source. Additional navigation/security/snapshot and
+image-size policies are implemented outside this module in browser-host.cjs.
+
+The unarchived app includes this source, generated module, the calling host
+sources, transpile-vendor.cjs and exact npm build manifests in build-source/.
+Rebuild: copy app/desktop and app/build-source/{package.json,package-lock.json}
+to a writable working directory, run npm ci, then npm run desktop:vendor.
+Replace app/desktop/vendor/pi-browser-cdp/browser-cdp.cjs with the rebuilt
+module. No asar/unpacking or external Node is required to run the application.
+Modification/relinking and reverse engineering for debugging modifications
+to this LGPL module are permitted. A changed macOS bundle may need a new
+local ad-hoc signature: codesign --force --deep --sign - /path/BotsTeam.app.
+The distributed build uses no integrity/fuse restriction on replacing this
+module. Electron and Chromium have their own accompanying license notices.

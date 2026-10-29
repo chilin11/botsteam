@@ -73,7 +73,11 @@ func TestBundledLeaderResumesSameSessionWithStableCacheKey(t *testing.T) {
 		mu.Unlock()
 		w.Header().Set("Content-Type", "text/event-stream")
 		emit := func(delta any, reason any) {
-			raw, _ := json.Marshal(map[string]any{"id": "x", "object": "chat.completion.chunk", "created": 1, "model": "m", "choices": []any{map[string]any{"index": 0, "delta": delta, "finish_reason": reason}}})
+			chunk := map[string]any{"id": "x", "object": "chat.completion.chunk", "created": 1, "model": "m", "choices": []any{map[string]any{"index": 0, "delta": delta, "finish_reason": reason}}}
+			if reason != nil {
+				chunk["usage"] = map[string]any{"prompt_tokens": 100, "completion_tokens": 10, "total_tokens": 110, "prompt_tokens_details": map[string]int{"cached_tokens": 60}}
+			}
+			raw, _ := json.Marshal(chunk)
 			fmt.Fprintf(w, "data: %s\n\n", raw)
 		}
 		call := func(id, name string, args any) {
@@ -149,6 +153,25 @@ func TestBundledLeaderResumesSameSessionWithStableCacheKey(t *testing.T) {
 	if task.Status != core.TaskCompleted || task.ResultSummary != "Integrated the member delivery." {
 		t.Fatalf("leader turn: %s %q", task.Status, task.ResultSummary)
 	}
+	usageFor := func(id string) *core.TurnUsage {
+		t.Helper()
+		for ctx.Err() == nil {
+			u, err := eng.GetTurnUsage(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if u.Ready {
+				return u
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatal("usage never finished cleanup")
+		return nil
+	}
+	firstUsage := usageFor(task.ID)
+	if !firstUsage.Complete || firstUsage.KnownRuns != 3 || len(firstUsage.Bots) != 2 || firstUsage.Tokens == nil || *firstUsage.Tokens != (core.TokenUsage{Input: 160, Output: 40, CacheRead: 240, Total: 440}) {
+		t.Fatalf("delegated turn usage (4 requests, 3 runs): %+v", firstUsage)
+	}
 	// Second user turn in the same conversation continues the same Pi session.
 	followUp, err := eng.SubmitTask(ctx, engine.SubmitTaskRequest{ProjectID: p.ID, Mode: core.ModeLeader, Title: "Second user question", ConversationID: task.ConversationID})
 	if err != nil {
@@ -164,6 +187,10 @@ func TestBundledLeaderResumesSameSessionWithStableCacheKey(t *testing.T) {
 	}
 	if followUp.Status != core.TaskCompleted || followUp.ResultSummary != "Answered the follow-up from memory." {
 		t.Fatalf("follow-up: %s %q", followUp.Status, followUp.ResultSummary)
+	}
+	nextUsage := usageFor(followUp.ID)
+	if !nextUsage.Complete || nextUsage.Tokens == nil || *nextUsage.Tokens != (core.TokenUsage{Input: 40, Output: 10, CacheRead: 60, Total: 110}) {
+		t.Fatalf("follow-up must exclude every earlier request: %+v", nextUsage)
 	}
 	mu.Lock()
 	defer mu.Unlock()

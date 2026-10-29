@@ -16,6 +16,7 @@ var builtinSkillFS embed.FS
 
 var builtinSkillDefs = []struct{ name, description string }{
 	{"computer-use", "Computer Use 桌面操作：截屏观察并操作 macOS 应用（点击/拖拽/滚动/输入/按键/打开应用）— desktop GUI automation, screenshot, click, type, keyboard"},
+	{"browser-use", "Browser 浏览器操作：会话隔离的后台 Chromium，导航、AX 快照、UID 点击/填写、网页截图、JavaScript、console 与 CDP；browser navigation accessibility snapshot screenshot click fill evaluate"},
 }
 
 var builtinEpoch = time.Date(2026, 10, 29, 0, 0, 0, 0, time.UTC)

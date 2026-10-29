@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"botsteam/internal/api"
+	"botsteam/internal/browserhost"
 	"botsteam/internal/core"
 	"botsteam/internal/engine"
 	"botsteam/internal/mcpconfig"
@@ -46,6 +47,7 @@ func main() {
 	}
 }
 func run() error {
+	browser := browserhost.NewFromEnv() // consume private host secret before any child can inherit it
 	addrFlag := flag.String("addr", getEnvOrDefault("PORT", "127.0.0.1:8099"), "Loopback HTTP address")
 	dbFlag := flag.String("db", getEnvOrDefault("BOTSTEAM_DB", "botsteam.db"), "SQLite path (existing state is preserved)")
 	piFlag := flag.String("pi", getEnvOrDefault("BOTSTEAM_PI_PATH", ""), "Standalone Pi executable")
@@ -203,7 +205,7 @@ func run() error {
 		return err
 	}
 	srv := api.NewServer(db, eng, webFS, workspace)
-	srv.ConfigureServices(api.Services{Permissions: broker, Plugins: pluginManager, DataDir: dataDir, MCP: mcpManager, PiPath: piPath, ExtensionPath: extensionPath, Computer: computeruse.New()})
+	srv.ConfigureServices(api.Services{Permissions: broker, Plugins: pluginManager, DataDir: dataDir, MCP: mcpManager, PiPath: piPath, ExtensionPath: extensionPath, Computer: computeruse.New(), Browser: browser})
 	httpServer := &http.Server{Handler: srv, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second}
 	serverError := make(chan error, 1)
 	go func() { serverError <- httpServer.Serve(listener) }()

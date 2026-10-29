@@ -19,7 +19,7 @@ var ErrInactive = errors.New("run is no longer active")
 
 var capabilities = map[string]bool{
 	"file_read": true, "file_write": true, "shell": true, "network": true,
-	"browser_read": true, "browser_control": true, "computer_observe": true,
+	"browser_read": true, "browser_observe": true, "browser_control": true, "computer_observe": true,
 	"computer_control": true, "plugin_execute": true, "mcp_execute": true,
 }
 

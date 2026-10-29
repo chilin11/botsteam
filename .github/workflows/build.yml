@@ -22,13 +22,19 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.23'
+          go-version-file: go.mod
           cache: true
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '24'
+
+      - name: Install Electron Build Dependencies
+        run: npm ci
+
+      - name: Validate Chromium Browser Host
+        run: npm run desktop:test
 
       - name: Ensure Pi Engine Executable
         run: |
@@ -53,6 +59,8 @@ jobs:
           node --check web/delivery.js
           node --check web/turn-changes.js
           node --check web/conversations.js
+          node --check web/browser.js
+          node --check web/turn-usage.js
           node --test scripts/*.test.cjs
 
       - name: Run Go Unit & Concurrency Race Tests
@@ -70,8 +78,16 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.23'
+          go-version-file: go.mod
           cache: true
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Install Electron Build Dependencies
+        run: npm ci
 
       - name: Setup Python
         uses: actions/setup-python@v5
@@ -94,7 +110,7 @@ jobs:
 
       - name: Package DMG Installer
         run: |
-          ./scripts/build-dmg.sh
+          BOTSTEAM_DMG_NO_FINDER=1 ./scripts/build-dmg.sh
           hdiutil verify BotsTeam.dmg
 
       - name: Archive App Bundle

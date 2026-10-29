@@ -1,0 +1,249 @@
+'use strict';
+const { app, BrowserWindow, ipcMain, nativeImage } = require('electron');
+const assert = require('node:assert/strict');
+const http = require('node:http');
+const path = require('node:path');
+const fs = require('node:fs');
+const { spawn } = require('node:child_process');
+const { once } = require('node:events');
+const { DatabaseSync } = require('node:sqlite');
+const { exportLegacyUI, importUIState, IMPORT_FILE, COMPLETE_FILE } = require('./legacy-ui.cjs');
+const { gracefulQuit } = require('./lifecycle.cjs');
+const { randomBytes } = require('node:crypto');
+if (!process.env.BOTSTEAM_DATA_HOME) throw new Error('Tests require an isolated data home');
+app.setPath('userData', process.env.BOTSTEAM_DATA_HOME);
+app.setPath('sessionData', process.env.BOTSTEAM_DATA_HOME);
+const { BrowserHost, guestURLAllowed, trustedAppSender } = require('./browser-host.cjs');
+const { HostBridge } = require('./bridge.cjs');
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+const listen = server => new Promise(resolve => server.listen(0, '127.0.0.1', () => resolve(`http://127.0.0.1:${server.address().port}`)));
+let host, bridge, win, attacker, api, fixture;
+app.whenReady().then(async () => {
+  const token = randomBytes(32).toString('hex');
+  let apiRequests = 0, authenticated = 0, queued = [], replies = [], states = [], nativeCalls = 0;
+  api = http.createServer(async (req, res) => {
+    if (req.url.startsWith('/api/browser-host/')) {
+      if (req.headers.authorization !== `Bearer ${token}`) { res.writeHead(401); res.end(); return; }
+      assert(!req.url.includes(token));
+      authenticated++;
+      if (req.url === '/api/browser-host/poll?ready=1') { res.writeHead(204); res.end(); return; }
+      if (req.url.endsWith('/poll')) {
+        if (queued.length) { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(queued.shift())); }
+        else { res.writeHead(204); res.end(); }
+      } else {
+        let raw = ''; for await (const chunk of req) raw += chunk;
+        assert(!raw.includes(token));
+        const body = JSON.parse(raw);
+        if (req.url.endsWith('/result')) replies.push(body); else states.push(body);
+        res.writeHead(204); res.end();
+      }
+      return;
+    }
+    if (req.url.startsWith('/api/')) { apiRequests++; res.end('PRIVATE API'); return; }
+    res.setHeader('Content-Type', 'text/html');
+    res.end('<!doctype html><title>App fixture</title><input id="app-input"><script>window.states=[];addEventListener("botsteam-browser-state",e=>states.push(e.detail))</script>');
+  });
+  const baseURL = await listen(api);
+  fixture = http.createServer((req, res) => {
+    if (req.url === '/fail') { req.socket.destroy(); return; }
+    if (req.url === '/redirect-api') { res.writeHead(302, { Location: baseURL + '/api/private' }); res.end(); return; }
+    res.setHeader('Content-Type', 'text/html');
+    setTimeout(() => res.end(`<!doctype html><title>Fixture ${req.url}</title>
+      <label>Name<input id="name"></label><button onclick="window.clicks=(window.clicks||0)+1">Increment</button>
+      <main style="height:4000px">Local Chromium fixture</main><script>window.marker=${JSON.stringify(req.url)};console.log('fixture loaded')</script>`), 60);
+  });
+  const fixtureURL = await listen(fixture);
+  win = new BrowserWindow({ show: false, width: 1200, height: 820, webPreferences: {
+    preload: path.join(__dirname, 'preload.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false,
+    partition: 'test-app-ui',
+  } });
+  host = new BrowserHost({ window: win, baseURL, isolated: true, onState: state => {
+    bridge?.state(state);
+    if (!win.isDestroyed()) win.webContents.mainFrame.send('botsteam:browser-state', state);
+  } });
+  bridge = new HostBridge({ baseURL, token, host });
+  queued.push({ id: 'must-not-consume-on-readiness' });
+  const readyAt = Date.now();
+  assert.equal((await bridge.request('/api/browser-host/poll?ready=1', undefined, 1500)).status, 204);
+  assert(Date.now() - readyAt < 1000); assert.equal(queued.length, 1); queued.length = 0;
+  const foreignBridge = new HostBridge({ baseURL, token: 'wrong-token', host });
+  const deniedReady = await foreignBridge.request('/api/browser-host/poll?ready=1', undefined, 1500);
+  assert.equal(deniedReady.status, 401); await deniedReady.body?.cancel();
+  for (const channel of ['botsteam:choose-directory', 'botsteam:set-language', 'botsteam:browser-panel']) {
+    ipcMain.handle(channel, (event, input) => {
+      if (!trustedAppSender(event, win, baseURL)) throw new Error('IPC denied');
+      if (channel === 'botsteam:browser-panel') return host.panel(input);
+      nativeCalls++; return { ok: true };
+    });
+  }
+  await win.loadURL(baseURL);
+  // Actual Electron main-process SQLite + Chromium localStorage migration. All
+  // source/target files are synthetic and under the launcher's disposable home.
+  const migrationHome = path.join(process.env.BOTSTEAM_DATA_HOME, 'migration');
+  const webkitRoot = path.join(migrationHome, 'WK/Default');
+  const client = path.join(webkitRoot, 'topHash/clientHash');
+  const importHome = path.join(migrationHome, 'Desktop');
+  fs.mkdirSync(path.join(client, 'LocalStorage'), { recursive: true }); fs.mkdirSync(importHome);
+  const latin1 = text => { const length = Buffer.alloc(5); length.writeUInt32LE(text.length); length[4] = 1; return Buffer.concat([length, Buffer.from(text, 'latin1')]); };
+  const port = Buffer.alloc(3); port[0] = 1; port.writeUInt16LE(Number(new URL(baseURL).port), 1);
+  const encoded = Buffer.concat([latin1('http'), latin1('127.0.0.1'), port]);
+  fs.writeFileSync(path.join(client, 'origin'), Buffer.concat([encoded, encoded]));
+  const sqlitePath = path.join(client, 'LocalStorage/localstorage.sqlite3');
+  const sqlite = new DatabaseSync(sqlitePath);
+  sqlite.exec('CREATE TABLE ItemTable(key TEXT UNIQUE, value BLOB)');
+  sqlite.prepare('INSERT INTO ItemTable(key,value) VALUES (?,?)').run('botsteam_draft', Buffer.from('测试迁移😀 </script> " \\u2028', 'utf16le'));
+  sqlite.close();
+  const readOnly = new DatabaseSync(sqlitePath, { readOnly: true });
+  assert.throws(() => readOnly.exec('CREATE TABLE forbidden(a)'), /readonly|read.only/i); readOnly.close();
+  const migrationArgs = { desktopHome: importHome, baseURL, isolated: false, platform: 'darwin', webkitRoot, tempRoot: migrationHome };
+  assert.equal(exportLegacyUI(migrationArgs).status, 'exported');
+  assert.equal(await importUIState({ desktopHome: importHome, webContents: win.webContents, baseURL }), true);
+  assert.equal(await win.webContents.executeJavaScript('localStorage.getItem("botsteam_draft")'), '测试迁移😀 </script> " \\u2028');
+  assert(fs.existsSync(path.join(importHome, COMPLETE_FILE))); assert(!fs.existsSync(path.join(importHome, IMPORT_FILE)));
+  const reloaded = once(win.webContents, 'did-finish-load'); win.webContents.reload(); await reloaded;
+  await win.webContents.executeJavaScript('localStorage.setItem("botsteam_draft", "new Chromium draft")');
+  assert.equal(exportLegacyUI(migrationArgs).status, 'completed');
+  assert.equal(await importUIState({ desktopHome: importHome, webContents: win.webContents, baseURL }), false);
+  assert.equal(await win.webContents.executeJavaScript('localStorage.getItem("botsteam_draft")'), 'new Chromium draft');
+  const A = 'a'.repeat(32), B = 'b'.repeat(32);
+  const cmd = (scope, action, extra = {}) => host.command({ scope, action, ...extra });
+  const evalPage = async (scope, expression) => (await cmd(scope, 'evaluate', { expression })).value;
+  await cmd(A, 'navigate', { url: fixtureURL + '/a' });
+  await host.panel({ op: 'present', scope: A, visible: true, rect: { x: 500, y: 100, width: 9999, height: 9999 } });
+  assert(host.pages.get(A).view.getBounds().width <= 700);
+  const beforeFocus = BrowserWindow.getFocusedWindow();
+  await cmd(B, 'navigate', { url: fixtureURL + '/b' });
+  assert.equal(host.pages.get(B).cdp.isAttached(host.pages.get(B).view.webContents), false);
+  assert((await cmd(B, 'console')).messages.some(message => message.text.includes('fixture loaded')), 'first console must attach and read existing page logs');
+  assert.equal(host.visibleScope, A);
+  assert.equal(BrowserWindow.getFocusedWindow(), beforeFocus);
+  let snapshot = await cmd(B, 'snapshot');
+  assert.match(snapshot.tree, /- e\d+ RootWebArea/);
+  let uid = snapshot.tree.match(/- (e\d+) textbox "Name"/)[1];
+  await assert.rejects(cmd(B, 'fill', { uid, snapshot_id: 'old', text: 'no' }), /Stale snapshot/);
+  await cmd(B, 'fill', { uid, snapshot_id: snapshot.snapshot_id, text: 'hello Chromium' });
+  assert.equal(await evalPage(B, 'document.querySelector("input").value'), 'hello Chromium');
+  snapshot = await cmd(B, 'snapshot');
+  uid = snapshot.tree.match(/- (e\d+) textbox "Name"/)[1];
+  await cmd(B, 'fill', { uid, snapshot_id: snapshot.snapshot_id, text: '' });
+  assert.equal(await evalPage(B, 'document.querySelector("input").value'), '');
+  snapshot = await cmd(B, 'snapshot');
+  uid = snapshot.tree.match(/- (e\d+) button "Increment"/)[1];
+  await cmd(B, 'click', { uid, snapshot_id: snapshot.snapshot_id });
+  assert.equal(await evalPage(B, 'window.clicks'), 1);
+  assert.equal(await evalPage(A, 'window.marker'), '/a');
+  assert.equal(host.visibleScope, A);
+  assert.equal(BrowserWindow.getFocusedWindow(), beforeFocus);
+  assert.equal(host.pages.get(B).parent, host.backing);
+  assert.equal(host.backing.isVisible(), false);
+  const image = await cmd(B, 'screenshot', { fullPage: true });
+  assert.equal(image.mime_type, 'image/jpeg');
+  assert(image.width <= 1280 && image.height <= 2048);
+  assert.equal(image.resized, true);
+  assert(image.image_base64.length <= 1.4 * 1024 * 1024);
+  assert.equal(Buffer.from(image.image_base64, 'base64').readUInt16BE(0), 0xffd8);
+  assert(!nativeImage.createFromBuffer(Buffer.from(image.image_base64, 'base64')).isEmpty());
+  for (const expression of ['Promise.resolve("x".repeat(70000))', '"汉😀\\\"\\n".repeat(20000)']) {
+    const long = await cmd(B, 'evaluate', { expression });
+    assert.equal(long.value.truncated, true); assert(Buffer.byteLength(JSON.stringify(long), 'utf8') <= 65536);
+    const rawLong = await cmd(B, 'cdp', { method: 'Runtime.evaluate', params: { expression } });
+    assert.equal(rawLong.value.truncated, true); assert(Buffer.byteLength(JSON.stringify(rawLong), 'utf8') <= 65536);
+  }
+  await evalPage(B, 'Array.from({length:120},(_,i)=>console.log("log",i));true');
+  assert.equal((await cmd(B, 'console', { limit: 200 })).messages.length, 100);
+  assert.equal((await cmd(B, 'console')).messages.length, 50);
+  snapshot = await cmd(B, 'snapshot');
+  await cmd(B, 'reload');
+  await assert.rejects(cmd(B, 'click', { uid, snapshot_id: snapshot.snapshot_id }), /Stale snapshot/);
+  await cmd(B, 'navigate', { url: fixtureURL + '/b2' });
+  await cmd(B, 'back'); assert.equal(new URL((await cmd(B, 'state')).url).pathname, '/b');
+  await cmd(B, 'forward'); assert.equal(new URL((await cmd(B, 'state')).url).pathname, '/b2');
+  for (const method of ['Target.getTargets', 'Network.getCookies', 'Browser.close', 'Page.bringToFront']) {
+    await assert.rejects(cmd(B, 'cdp', { method }), /not allowed/);
+  }
+  assert((await cmd(B, 'cdp', { method: 'DOM.getDocument' })).value.root);
+  await assert.rejects(cmd(B, 'navigate', { url: baseURL }), /denied/);
+  await assert.rejects(cmd(B, 'navigate', { url: baseURL + '/api/private' }), /denied/);
+  assert.equal(await evalPage(B, `fetch(${JSON.stringify(baseURL + '/api/private')}).then(()=>"LEAK",()=>"denied")`), 'denied');
+  await assert.rejects(cmd(B, 'navigate', { url: fixtureURL + '/redirect-api' }));
+  assert.equal(apiRequests, 0);
+  await assert.rejects(cmd(B, 'navigate', { url: fixtureURL + '/fail' }));
+  await cmd(B, 'navigate', { url: fixtureURL + '/b' });
+  assert.equal(await evalPage(B, 'typeof window.webkit'), 'undefined');
+  assert.equal(await evalPage(B, 'typeof require'), 'undefined');
+  assert.equal(await evalPage(B, 'window.open("https://example.invalid") === null'), true);
+  assert.equal(await evalPage(B, 'Notification.requestPermission()'), 'denied');
+  assert.equal(guestURLAllowed(baseURL.replace('127.0.0.1', 'localhost') + '/api/private', baseURL), false);
+  assert.equal(guestURLAllowed(baseURL + '/preview/checked-capability/index.html', baseURL), true);
+  for (const url of ['file:///etc/passwd', 'javascript:alert(1)', 'data:text/html,hi']) assert.equal(guestURLAllowed(url, baseURL), false);
+  // A hostile window intentionally gets the same preload: main validates the
+  // actual sender/frame/origin, not possession of the JavaScript facade.
+  attacker = new BrowserWindow({ show: false, webPreferences: {
+    preload: path.join(__dirname, 'preload.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false,
+  } });
+  await attacker.loadURL(fixtureURL + '/attacker');
+  for (const name of ['chooseProjectDirectory', 'browserPanel']) {
+    const denied = await attacker.webContents.executeJavaScript(`window.webkit.messageHandlers.${name}.postMessage({op:'state',scope:'${A}'}).then(()=>false,()=>true)`);
+    assert.equal(denied, true);
+  }
+  assert.equal(nativeCalls, 0);
+  assert.equal(trustedAppSender({ sender: win.webContents, senderFrame: { url: baseURL } }, win, baseURL), false);
+  assert.equal(await win.webContents.executeJavaScript(`window.webkit.messageHandlers.browserPanel.postMessage({op:'state',scope:'${A}'}).then(s=>s.scope)`), A);
+  await evalPage(B, `document.title = ${JSON.stringify('</script> " dangerous \\ title')}`);
+  await sleep(150);
+  assert((await win.webContents.executeJavaScript('window.states')).some(s => s.scope === B && s.title.includes('</script>')));
+  await host.panel({ op: 'present', scope: A, visible: false });
+  assert(host.pages.has(A)); assert.equal(host.visibleScope, null);
+  assert.equal(await evalPage(A, 'window.marker'), '/a');
+  await host.panel({ op: 'present', scope: A, visible: true, rect: { x: 400, y: 80, width: 600, height: 600 } });
+  const pending = cmd(B, 'evaluate', { expression: 'new Promise(resolve=>setTimeout(()=>resolve(7),250))' });
+  await sleep(20);
+  const presentedAt = Date.now();
+  await host.panel({ op: 'present', scope: A, visible: false });
+  assert(Date.now() - presentedAt < 100); // Presentation is not blocked by CDP.
+  assert.equal(host.visibleScope, null);
+  await host.panel({ op: 'present', scope: A, visible: true, rect: { x: 400, y: 80, width: 600, height: 600 } });
+  assert.equal((await pending).value, 7);
+  assert.equal(host.visibleScope, A);
+  // Transport: authenticate, send one result, and deduplicate a repeated side effect.
+  queued.push({ id: 'once', scope: B, action: 'evaluate', expression: 'window.once=(window.once||0)+1' });
+  queued.push({ id: 'once', scope: B, action: 'evaluate', expression: 'window.once=(window.once||0)+1' });
+  const loop = bridge.start();
+  for (let i = 0; i < 100 && replies.length < 2; i++) await sleep(20);
+  assert.equal(replies.length, 2); assert.equal(replies[0].result.value, 1); assert.equal(replies[1].result.value, 1);
+  assert.equal(await evalPage(B, 'window.once'), 1);
+  assert(authenticated > 0); assert(states.length > 0);
+  bridge.stop(); await loop;
+  await assert.rejects(cmd(B, 'evaluate', { expression: 'new Promise(resolve=>setTimeout(()=>resolve(1),10000))', deadline_ms: Date.now() + 50 }), /deadline exceeded/);
+  assert.equal(host.pages.has(B), false); // No pending input can resume after timeout.
+  await cmd(B, 'navigate', { url: fixtureURL + '/b' });
+  for (let i = 1; i <= 9; i++) await cmd(i.toString(16).padStart(32, '0'), 'state');
+  assert.equal(host.pages.size, 8); assert(host.pages.has(A));
+  assert.equal(host.visibleScope, A); assert.equal(BrowserWindow.getFocusedWindow(), beforeFocus);
+  console.log(JSON.stringify({ ok: true, electron: process.versions.electron, chromium: process.versions.chrome,
+    tests: ['navigation/load-error', 'real AX snapshot/UID click/fill', 'stale snapshots', 'bounded JPEG', 'evaluate/console limits',
+      'background A/B and focus', 'detach retains page', 'App API/redirect network denial', 'guest sandbox', 'cross-origin IPC denial',
+      'safe state events', 'CDP allowlist', 'Bearer poll/result/state + dedup', '8-page LRU', 'WK UTF16 migration / Electron SQLite readOnly'] }, null, 2));
+}).then(() => finish(0)).catch(error => { console.error(error.stack); finish(1); });
+async function finish(code) {
+  bridge?.stop(); host?.close();
+  if (attacker && !attacker.isDestroyed()) attacker.destroy();
+  api?.closeAllConnections(); api?.close(); fixture?.closeAllConnections(); fixture?.close();
+  if (code !== 0) { if (win && !win.isDestroyed()) win.destroy(); app.exit(code); return; }
+  try {
+    const marker = path.join(process.env.BOTSTEAM_DATA_HOME, 'owned-backend-cleaned');
+    const script = `process.on('SIGTERM',()=>setTimeout(()=>{require('node:fs').writeFileSync(${JSON.stringify(marker)},'cleaned');process.exit(0)},150));setInterval(()=>{},1000);console.log('ready')`;
+    const child = spawn(process.execPath, ['-e', script], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, stdio: ['ignore', 'pipe', 'ignore'] });
+    await once(child.stdout, 'data');
+    let prepared = 0;
+    const shutdown = gracefulQuit({ app, getBackend: () => child, prepare: () => { prepared++; win.hide(); }, graceMs: 2000, forceMs: 500 });
+    app.on('before-quit', event => shutdown.beforeQuit(event));
+    app.on('will-quit', () => {
+      try {
+        assert.equal(child.exitCode, 0); assert.equal(prepared, 1); assert(fs.existsSync(marker));
+        console.log('Electron before-quit: owned child cleanup and exit confirmed before final quit (reentry guarded).');
+      } catch (error) { console.error(error.message); app.exit(1); }
+    });
+    app.quit(); app.quit();
+  } catch (error) { console.error(error.message); app.exit(1); }
+}

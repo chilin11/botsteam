@@ -47,22 +47,23 @@ type job struct {
 	runID, phase      string
 }
 type Engine struct {
-	store       *store.Store
-	opts        Options
-	sem         chan struct{}
-	mu          sync.Mutex
-	jobs        map[string]*job // registered before dispatch, including queued tasks
-	activeRuns  map[string]*piruntime.Client
-	stopping    map[string]bool
-	roots       map[string]*rootLease
-	changed     chan struct{}
-	closed      bool
-	closeDone   chan struct{}
-	closeErr    error
-	initErr     error
-	subMu       sync.RWMutex
-	subscribers map[chan core.Event]struct{}
-	baselines   sync.Map // runID -> piruntime.TokenCounts of a continued session at run start
+	store          *store.Store
+	opts           Options
+	sem            chan struct{}
+	mu             sync.Mutex
+	jobs           map[string]*job // registered before dispatch, including queued tasks
+	activeRuns     map[string]*piruntime.Client
+	stopping       map[string]bool
+	roots          map[string]*rootLease
+	changed        chan struct{}
+	closed         bool
+	closeDone      chan struct{}
+	closeErr       error
+	initErr        error
+	subMu          sync.RWMutex
+	subscribers    map[chan core.Event]struct{}
+	baselines      sync.Map // runID -> piruntime.TokenCounts of a continued session at run start
+	usageUncertain sync.Map // continued runs whose usage baseline could not be read
 }
 
 func NewEngine(s *store.Store, opts Options) *Engine {

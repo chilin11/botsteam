@@ -42,7 +42,8 @@ func toolEventPayload(raw []byte) string {
 	summary := ""
 	// File contents/diffs are artifacts, not activity logs (including legacy Pi results).
 	fileTool := event.ToolName == "read" || event.ToolName == "write" || event.ToolName == "edit"
-	if !fileTool {
+	privateResult := event.ToolName == "Browser" || event.ToolName == "BrowserPreview"
+	if !fileTool && !privateResult {
 		for _, content := range event.Result.Content {
 			if content.Type == "text" {
 				summary = store.BoundText(summary+content.Text, 2048)

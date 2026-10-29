@@ -278,6 +278,10 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 	observed := newObservedChanges(root)
 	finalText := ""
 	yielded := false
+	prompted, usageSettled := false, false
+	if plan.kind == sessionNewTurn || plan.kind == sessionDelegated {
+		e.usageUncertain.Store(runID, true) // cleared only after a confirmed baseline
+	}
 	// All terminal writes use a timeout created HERE, after the attempt has ended.
 	defer func() {
 		if stopRefresh != nil {
@@ -292,7 +296,18 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 				if abortErr != nil && cleanup.Err() != nil {
 					cleanupErr = errors.Join(cleanupErr, abortErr)
 				}
+				if prompted && abortErr == nil && !usageSettled {
+					settleCtx, stop := context.WithTimeout(cleanup, 2*time.Second)
+					usageSettled = client.WaitSettled(settleCtx) == nil
+					stop()
+				}
 			}
+			// Refresh has joined, so no process snapshot can overwrite this final one.
+			statsCtx, stop := context.WithTimeout(cleanup, 2*time.Second)
+			if stats, err := client.GetSessionStats(statsCtx); err == nil {
+				e.emitRunUsage(cleanup, t.ID, runID, stats, usageSettled)
+			}
+			stop()
 			cleanupErr = errors.Join(cleanupErr, client.Close())
 		}
 		wip := ""
@@ -305,6 +320,7 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 			setup.Cleanup()
 		}
 		e.baselines.Delete(runID)
+		e.usageUncertain.Delete(runID)
 		if plan.taskScope && !(yielded && j.ctx.Err() == nil && cleanupErr == nil) {
 			_ = os.RemoveAll(plan.dir) // terminal: nothing will resume a task-scoped session
 		}
@@ -425,9 +441,11 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 		// Usage of this run excludes earlier turns already in the continued session.
 		if base, statsErr := client.GetSessionStats(j.ctx); statsErr == nil && base != nil {
 			e.baselines.Store(runID, base.Tokens)
+			e.usageUncertain.Delete(runID)
 		}
 	}
 	finishEvents, stopRefresh = e.streamEvents(client, t.ID, runID, emp, observed)
+	prompted = true // a failed prompt acknowledgement may still have started work
 	disposition, err := client.Prompt(j.ctx, prompt.full)
 	if err != nil {
 		return err
@@ -454,7 +472,8 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 		grace := time.NewTimer(yieldGrace)
 		defer grace.Stop()
 		select {
-		case <-settled:
+		case settleErr := <-settled:
+			usageSettled = settleErr == nil
 		case <-grace.C:
 			waitCancel()
 			<-settled
@@ -468,6 +487,7 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 		if err != nil {
 			return err
 		}
+		usageSettled = true
 	}
 	// A delegate may have arrived with the settle event; it wins over completion.
 	select {
@@ -475,11 +495,6 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 		yielded = true
 		return errYield
 	default:
-	}
-	stopRefresh()
-	if stats, err := client.GetSessionStats(waitCtx); err == nil && stats != nil && stats.ContextUsage != nil {
-		statsPayload, _ := json.Marshal(e.runStats(runID, stats))
-		_ = e.emit(waitCtx, t.ID, runID, "context_usage", string(statsPayload))
 	}
 	finalText, err = client.FinalResult(j.ctx)
 	if err != nil {
@@ -607,14 +622,14 @@ func (e *Engine) streamEvents(client *piruntime.Client, taskID, runID string, em
 
 func (e *Engine) refreshRunStats(ctx context.Context, client *piruntime.Client, taskID, runID string, emp *core.Employee) {
 	stats, err := client.GetSessionStats(ctx)
-	if err != nil || stats == nil || stats.ContextUsage == nil {
+	if err != nil || stats == nil {
 		return
 	}
 	threshold := 75
 	if emp != nil && emp.CompactThreshold > 0 {
 		threshold = emp.CompactThreshold
 	}
-	if emp != nil && emp.AutoCompact && stats.ContextUsage.Percent != nil && *stats.ContextUsage.Percent >= float64(threshold) {
+	if emp != nil && emp.AutoCompact && stats.ContextUsage != nil && stats.ContextUsage.Percent != nil && *stats.ContextUsage.Percent >= float64(threshold) {
 		if result, err := client.Compact(ctx, "Auto-compact context due to threshold limit"); err == nil && result != nil {
 			if raw, err := json.Marshal(result); err == nil {
 				_ = e.emit(ctx, taskID, runID, "context_compacted", string(raw))
@@ -624,9 +639,7 @@ func (e *Engine) refreshRunStats(ctx context.Context, client *piruntime.Client, 
 			}
 		}
 	}
-	if raw, err := json.Marshal(e.runStats(runID, stats)); err == nil {
-		_ = e.emit(ctx, taskID, runID, "context_usage", string(raw))
-	}
+	e.emitRunUsage(ctx, taskID, runID, stats, false)
 }
 
 var errDependencyFailed = errors.New("upstream dependency did not complete")
