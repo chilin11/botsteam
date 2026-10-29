@@ -1,12 +1,13 @@
 # BotsTeam 审查与验证记录
 
-## 最新开发验收（未提交）：Remote SSH 首个单元 + 逐 Bot GPT Fast
+## 最新开发验收：Remote SSH 首个单元 + 逐 Bot GPT Fast（110f8c5）
 
 - 范围：设计见 [remote-ssh.md](design/remote-ssh.md)（第 0 节为实际状态）与 [gpt-fast.md](design/gpt-fast.md)。只开放 `darwin/arm64->darwin/arm64:posix`；Linux/Windows 远端与非 macOS 客户端 fail closed。
 - 本轮收尾修复：后端二次启动因 `known_hosts` 已存在而整体退出（`OpenTrustStore` 把 `IsExist` 当错误返回）——已修并加重启测试，且 SSH 初始化失败改为仅禁用 SSH（API 503），不再拖垮本地项目；首次连接需下载官方 Pi 时口令在下载确认前被清空导致“口令错误”——已修并加前端回归（含反向验证能抓住原缺陷）；创建 Bot 时空 `service_tier` 被拒（REST 测试失败）——创建时空串视为 auto，更新仍严格；远端写入授权资源改为“规范根/相对路径”；连接列表补 `user@host:port`；远端项目授权卡提示“远端 SSH 账号”。
 - UI 交互（内置 Chromium ~1024 宽，深/浅、中/英，真实 sshd + 远端官方 Pi + LAN 假 Provider）：添加入口 → 表单 → 官方 Pi 下载同意 → 指纹核对 → 安装计划 → Provider 投放同意/撤销 → 目录浏览（私有目录祖先被拒）→ 打开项目 → 侧栏地球图标/输入栏 `SSH · 目录` → 远端 Run 两次授权、文件与 diff → Fast 切换（wire `fast`、Run 卡 confirmed）→ 团队模式 Leader Run → 断开 sshd 会话 → 隔离阻止新任务（草稿保留）→ 后端重启后隔离保留 → 重连后就绪页直接“读取清理回执”→ interrupted 并解除。顺带修：对话框滚动/按钮对齐/行内代码块底色断裂、忙碌态、断开后无返回、已存连接不像可点、离线项目只弹错误、重连后文件不刷新、设置角色列表一字一行。
 - 检查：`ssh_e2e.py` 修复后重跑 53 项 failed=[]；Go `-race` store/remotessh/process/piruntime/permissions/core/engine/api 通过，`go vet ./...`、Windows/Linux 交叉 vet、gofmt 干净；前端 `scripts/*.test.cjs` 全绿（新增 `remote-regression`）。凭据扫描：App SQLite/WAL、后端日志、远端 home 与会话历史均无测试密钥/口令。
-- 未做：高风险边界独立复审（审查代理额度冷却，改为主线程自查回执/回调/凭据/授权路径，未发现新缺陷）；端口转发；远端 BrowserPreview 二进制；远端会话清理；App 打包已接入 `Contents/Resources/remote` 但未执行打包/签名/安装；Linux/Windows 原生验收；真实 Provider Fast 计费与速度。未提交、未推送、未替换正式 App。
+- 未做：高风险边界独立复审（审查代理额度冷却，改为主线程自查回执/回调/凭据/授权路径，未发现新缺陷）；端口转发；远端 BrowserPreview 二进制；远端会话清理；Linux/Windows 原生验收；真实 Provider Fast 计费与速度。
+- 交付：App/DMG 构建、Pi/backend/外层 strict 验签与 DMG checksum 通过；包内 6 个 helper 与 manifest SHA 一致，用**打包后的 backend**（不设资产/验收环境变量）重跑真实 SSH E2E 53 项 failed=[]。全树 `go test -race ./...`、vet、`desktop:test` 通过后推送 `110f8c5`，CI 40961837359 两 job 成功。正式 App 未运行、无未结束任务时备份到本会话 scratch `botsteam-ssh-fast-20261029-145427/` 并替换启动：原 14 表 3856 行旧列哈希、4 配置、库 inode、310 项包清单与全部 web 资源一致，新增 `remote_executions/ssh_profiles/task_workspaces` 表，`user_version` 仍为 2（首个远端项目保存后才升 3，此前可回滚旧版），SSH 服务可用，active_runs=0。
 
 ## 先前修复验收：审查发现的交互与会话边界
 

@@ -1,13 +1,13 @@
 # Remote SSH：远程工作区，本地团队控制
 
-> **已实现首个验收单元（未提交、未打包安装）。** 基线 `75a1331`。仅开放 **macOS arm64 客户端 → macOS arm64 远端（POSIX shell）**：真实用户级 OpenSSH sshd、应用内 Go SSH/SFTP、helper、远端官方独立 Pi v1.4.0、LAN 假 Provider 端到端与 UI 交互已验；其它客户端/远端组合编译通过但按设计 **fail closed**。下文第 1–12 节为设计合同，第 0 节为实际状态。原型文件仍是模拟。
+> **已实现首个验收单元（`110f8c5`，已打包安装）。**仅开放 **macOS arm64 客户端 → macOS arm64 远端（POSIX shell）**：真实用户级 OpenSSH sshd、应用内 Go SSH/SFTP、helper、远端官方独立 Pi v1.4.0、LAN 假 Provider 端到端与 UI 交互已验；其它客户端/远端组合编译通过但按设计 **fail closed**。下文第 1–12 节为设计合同，第 0 节为实际状态。原型文件仍是模拟。
 
 ## 0. 实现状态（2026-10-29）
 
 - **已开放**：`darwin/arm64->darwin/arm64:posix`（`main.go validatedSSHTargets`）。Linux 目标缺原生 sshd 验收（本机 Docker 未运行），Windows 远端文件层（DACL/no-follow/reparse/CAS）、原生 PowerShell、Job Object、`git_head` 尚未实现或未验，均闭锁并给出原因。
 - **已实现并实测**：工作区菜单/侧栏“＋”进入 SSH；官方 Pi 固定资产下载需显式同意（URL/大小/SHA256）；首次指纹核对（复选确认）、变更硬阻断无绕过；安装计划同意、同 manifest release 复用不重复同意；Provider 逐项投放同意（仅本连接内存）、loopback/本机 endpoint 拒绝投放；远端目录浏览与打开（私有安装目录及其祖先拒绝）；远端项目侧栏地球图标、输入栏 `SSH · 目录`；文件列表/读取/CAS 保存/Git diff；单 Bot 直聊 Run（ls/read/edit/bash 在远端根，权限卡显示远端相对路径与“SSH 账号”提示）；远端私有历史续聊；逐 Bot GPT Fast；停止与断开；断线 → `unknown` 隔离（任务保持 running、阻止新任务、跨后端重启保留）→ 重连读取 helper 回执解除或人工确认；离线项目文件区显示“SSH 未连接”且无本地回退；后端重启后信任库与 release 复用重连。团队模式 Leader Run 已在远端实测完成并确认清理；假 Provider 未触发派工，Leader→成员的远端派工轮次尚未单独实测。
 - **验收证据**：`ssh_e2e.py` 53 项（50 PASS 项全部通过）；UI 在内置 Chromium 约 1024 宽深/浅、中/英走完整流程（含后端重启后重连与回执对账）；Go race 定向测试与前端回归全绿。均为本机隔离数据、零付费模型调用。
-- **未完成**：端口转发 API/UI；远端 BrowserPreview 仅 UTF-8 文本；远端 `sessions/` 定期清理；`build-app.sh` 已接入 `build/remote` → `Contents/Resources/remote`，但本轮未执行打包/签名验证；`engine/assemble.go O_NOFOLLOW`、`api/diff.go O_NONBLOCK` 的跨平台拆分（客户端 Windows 构建前置）。
+- **未完成**：端口转发 API/UI；远端 BrowserPreview 仅 UTF-8 文本；远端 `sessions/` 定期清理；`engine/assemble.go O_NOFOLLOW`、`api/diff.go O_NONBLOCK` 的跨平台拆分（客户端 Windows 构建前置）。
 
 ## 1. 推荐与非目标
 
