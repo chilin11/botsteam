@@ -2,6 +2,8 @@ package api
 
 import (
 	"botsteam/internal/computeruse"
+	"botsteam/internal/core"
+	"botsteam/internal/store"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -26,6 +28,17 @@ func (s *Server) extraRoutes() {
 	s.mux.HandleFunc("POST /api/mcp", s.handleSaveMCP)
 	s.mux.HandleFunc("POST /api/mcp/test", s.handleTestMCP)
 	s.mux.HandleFunc("GET /api/permissions", func(w http.ResponseWriter, r *http.Request) {
+		if id := r.URL.Query().Get("project_id"); id != "" {
+			p, err := s.store.GetProject(r.Context(), id)
+			if err != nil {
+				writeError(w, 500, err.Error())
+				return
+			}
+			if core.IsDirectorylessProject(p) {
+				writeError(w, 400, store.ErrDirectoryRequired.Error())
+				return
+			}
+		}
 		if s.services.Permissions == nil {
 			writeJSON(w, 200, []permissions.Request{})
 			return
@@ -181,6 +194,10 @@ func (s *Server) serveRuntime(w http.ResponseWriter, r *http.Request, run permis
 		var result any
 		var err error
 		if req.Name == "preview_file" {
+			if _, rootErr := s.projectRoot(r, run.ProjectID); rootErr != nil {
+				writeError(w, 400, rootErr.Error())
+				return
+			}
 			var args struct {
 				Path string `json:"path"`
 			}
@@ -239,6 +256,15 @@ func (s *Server) serveRuntime(w http.ResponseWriter, r *http.Request, run permis
 	}
 }
 func (s *Server) builtinPermission(run permissions.Run, tool string, input json.RawMessage) (string, string, string, error) {
+	if s.store != nil {
+		project, err := s.store.GetProject(context.Background(), run.ProjectID)
+		if err != nil {
+			return "", "", "", err
+		}
+		if core.IsDirectorylessProject(project) {
+			return "", "", "", store.ErrDirectoryRequired
+		}
+	}
 	if strings.HasPrefix(tool, "mcp__") {
 		parts := strings.SplitN(strings.TrimPrefix(tool, "mcp__"), "__", 2)
 		if len(parts) != 2 || parts[1] == "" || !json.Valid(input) {

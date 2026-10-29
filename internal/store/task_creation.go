@@ -87,6 +87,14 @@ func insertPendingTask(ctx context.Context, tx *sql.Tx, t *core.Task) error {
 			return err
 		}
 	}
+	var project core.Project
+	project.ID = t.ProjectID
+	if err := tx.QueryRowContext(ctx, `SELECT root_path,mode,default_employee_id FROM projects WHERE id=?`, t.ProjectID).Scan(&project.RootPath, &project.Mode, &project.DefaultEmployeeID); err != nil {
+		return err
+	}
+	if core.IsDirectorylessProject(&project) && (t.Channel != core.ChannelDirect || t.Mode != core.ModeDirect || t.AssignedEmployeeID != project.DefaultEmployeeID || t.ParentID != "" || t.ConversationID != "") {
+		return errors.New("directoryless chat requires its selected Bot in the direct channel and direct mode")
+	}
 	var n int
 	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM employees WHERE id=?`, t.AssignedEmployeeID).Scan(&n); err != nil {
 		return err

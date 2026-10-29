@@ -86,9 +86,21 @@ func (e *Engine) execute(j *job) (result error) {
 		if getErr != nil {
 			return getErr
 		}
-		root, getErr := filepath.Abs(p.RootPath)
-		if getErr != nil {
-			return getErr
+		root := ""
+		if core.IsDirectorylessProject(p) {
+			if t.Channel != core.ChannelDirect || t.Mode != core.ModeDirect || t.AssignedEmployeeID != p.DefaultEmployeeID || t.ParentID != "" {
+				return errors.New("invalid directoryless direct task")
+			}
+			root, getErr = os.MkdirTemp("", "botsteam-direct-")
+			if getErr != nil {
+				return getErr
+			}
+			defer os.RemoveAll(root) // after Pi close, stream drain and run cleanup
+		} else {
+			root, getErr = filepath.Abs(p.RootPath)
+			if getErr != nil {
+				return getErr
+			}
 		}
 		root, getErr = filepath.EvalSymlinks(root)
 		if getErr != nil {
@@ -106,7 +118,11 @@ func (e *Engine) execute(j *job) (result error) {
 		if t.ParentID != "" {
 			group = "team:" + t.ParentID // siblings of one Leader turn run in parallel
 		}
-		release, getErr := e.acquireLane(j.ctx, root, group, func() { e.setPhase(j, "run_slot_queue") })
+		lane := root
+		if core.IsDirectorylessProject(p) {
+			lane = "direct:" + p.ID // serialize one chat, not random temporary paths
+		}
+		release, getErr := e.acquireLane(j.ctx, lane, group, func() { e.setPhase(j, "run_slot_queue") })
 		if getErr != nil {
 			return getErr
 		}
@@ -333,7 +349,16 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 		result = errors.Join(result, cleanupErr, persistErr)
 	}()
 	if e.opts.PrepareRun != nil {
-		setup, err = e.opts.PrepareRun(j.ctx, t, p, emp, runID)
+		// Hosts register permission/MCP roots through PrepareRun. Give them the
+		// actual private CWD, never an empty path that resolves to the app source.
+		runtimeProject := *p
+		if core.IsDirectorylessProject(p) {
+			runtimeProject.RootPath = root
+		}
+		setup, err = e.opts.PrepareRun(j.ctx, t, &runtimeProject, emp, runID)
+		if core.IsDirectorylessProject(p) {
+			setup.MCPSnapshot = nil // no project MCP configuration in directoryless chats
+		}
 		if err != nil {
 			return fmt.Errorf("prepare run: %w", err)
 		}
@@ -357,7 +382,14 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 	if emp.Role == "leader" && t.Mode == core.ModeLeader {
 		env["BOTSTEAM_TOOLSET"] = "leader" // only team Leaders may delegate (enforced in Go too)
 	}
-	client, err = piruntime.NewClient(piruntime.Config{PiPath: e.opts.PiPath, WorkDir: root, AgentDir: e.opts.AgentDir, SystemPrompt: prompt.system, ExtensionPath: setup.ExtensionPath, Env: env, MCPSnapshot: setup.MCPSnapshot, ProviderID: emp.ProviderID, ModelID: emp.ModelID, ThinkingLevel: thinking, AutoCompaction: &emp.AutoCompact, SessionDir: plan.dir, SessionID: plan.id})
+	sessionFile := ""
+	if core.IsDirectorylessProject(p) {
+		sessionFile = plan.file // Pi's --session-id lookup is scoped to CWD
+		if err = rebaseDirectorylessSession(sessionFile, root); err != nil {
+			return err
+		}
+	}
+	client, err = piruntime.NewClient(piruntime.Config{PiPath: e.opts.PiPath, WorkDir: root, AgentDir: e.opts.AgentDir, SystemPrompt: prompt.system, ExtensionPath: setup.ExtensionPath, Env: env, MCPSnapshot: setup.MCPSnapshot, ProviderID: emp.ProviderID, ModelID: emp.ModelID, ThinkingLevel: thinking, AutoCompaction: &emp.AutoCompact, SessionDir: plan.dir, SessionID: plan.id, SessionFile: sessionFile})
 	if err != nil {
 		return err
 	}

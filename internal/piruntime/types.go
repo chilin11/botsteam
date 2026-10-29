@@ -30,8 +30,11 @@ type Config struct {
 	// SessionDir+SessionID persist one Pi session on disk (private 0700 dir) so a
 	// later client can resume it with the same history and prompt-cache prefix.
 	// Empty keeps the default ephemeral --no-session run.
-	SessionDir      string
-	SessionID       string
+	SessionDir string
+	SessionID  string
+	// SessionFile resumes an exact private file, bypassing Pi's CWD-scoped ID
+	// lookup when a directoryless chat uses a different temporary CWD each run.
+	SessionFile     string
 	Env             map[string]string
 	ApprovalHandler func(context.Context, UIRequest) (bool, error)
 	CommandTimeout  time.Duration // defaults to 30 seconds, including writes

@@ -207,6 +207,16 @@ func (c *Client) Start(ctx context.Context) error {
 			return fmt.Errorf("session dir: %w", err)
 		}
 		session = []string{"--session-dir", c.cfg.SessionDir, "--session-id", c.cfg.SessionID}
+		if c.cfg.SessionFile != "" {
+			if filepath.Clean(filepath.Dir(c.cfg.SessionFile)) != filepath.Clean(c.cfg.SessionDir) || filepath.Ext(c.cfg.SessionFile) != ".jsonl" {
+				return errors.New("session file must belong to the private session directory")
+			}
+			st, err := os.Lstat(c.cfg.SessionFile)
+			if err != nil || !st.Mode().IsRegular() {
+				return errors.New("private session file is unavailable")
+			}
+			session = []string{"--session-dir", c.cfg.SessionDir, "--session", c.cfg.SessionFile}
+		}
 	}
 	args := []string{"--mode", "rpc"}
 	args = append(args, session...)

@@ -1,21 +1,27 @@
 package api
 
 import (
+	"botsteam/internal/core"
 	"botsteam/internal/mcpconfig"
 	"botsteam/internal/piruntime"
+	"botsteam/internal/store"
 	"errors"
 	"net/http"
 	"path/filepath"
 )
 
 func (s *Server) mcpProject(w http.ResponseWriter, r *http.Request, id string) (string, bool) {
-	if s.services.MCP == nil {
-		writeError(w, 503, "MCP configuration unavailable")
-		return "", false
-	}
 	project, err := s.store.GetProject(r.Context(), id)
 	if id == "" || err != nil || project == nil {
 		writeError(w, 404, "project not found")
+		return "", false
+	}
+	if core.IsDirectorylessProject(project) {
+		writeError(w, 400, store.ErrDirectoryRequired.Error())
+		return "", false
+	}
+	if s.services.MCP == nil {
+		writeError(w, 503, "MCP configuration unavailable")
 		return "", false
 	}
 	root, err := filepath.Abs(project.RootPath)

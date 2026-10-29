@@ -74,7 +74,7 @@
       const project = await response.json();
       if (!response.ok) throw new Error(project.error || `HTTP ${response.status}`);
       if (!project.id || !project.root_path) throw new Error(this.text("项目响应无效。", "Invalid project response."));
-      this.options.onOpen(project, target);
+      await this.options.onOpen(project, target);
     }
   }
   window.BotsTeamProjects = Projects;

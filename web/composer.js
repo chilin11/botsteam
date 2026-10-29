@@ -32,27 +32,28 @@
       const scope=`${project?.id||""}:${view.type}:${view.id||""}`;
       if(scope!==this.scope){this.close(false);this.scope=scope;}
       this.el("composer-target-label").textContent=view.type==="bot"?this.options.employeeName(employee):this.options.target()==="team"?this.text("团队协作","Team"):this.options.employeeName(employee);
-      this.el("btn-composer-target").disabled=!project||view.type==="bot"||this.busy;
+      const workspaceBusy = !!this.options.workspaceBusy?.(), hasWorkspace = !!project?.root_path;
+      this.el("btn-composer-target").disabled=!project||view.type==="bot"||this.busy||workspaceBusy;
       this.el("composer-model-label").textContent=employee?.model_id||this.text("选择模型","Choose model");
-      this.el("btn-composer-model").disabled=!project||!employee||this.busy;
+      this.el("btn-composer-model").disabled=!employee||this.busy||workspaceBusy;
       this.el("btn-composer-model").title=employee?`${employee.provider_id||""} / ${employee.model_id||""} · ${employee.thinking_level||"off"}`:"";
       const model=employee&&this.options.model(employee),levels=model?window.BotsTeamModelCapabilities.supported(model):[];
       const available=levels.some(level=>level!=="off"),level=employee?.thinking_level||window.BotsTeamModelCapabilities.defaultThinking(model);
       this.el("composer-reasoning-label").textContent=`Reasoning · ${model?(available?window.BotsTeamModelCapabilities.label(level,this.options.language()==="en"):this.text("不支持","Unavailable")):this.text("未确认","Unconfirmed")}`;
-      this.el("btn-composer-reasoning").disabled=!project||!employee||!model||!available||this.busy;
+      this.el("btn-composer-reasoning").disabled=!employee||!model||!available||this.busy||workspaceBusy;
       this.el("btn-composer-reasoning").title=this.text("当前成员的后续任务推理强度；实际以 Pi 回读为准","Reasoning for this member's next tasks; native Pi readback is authoritative");
       const manager=this.options.permissions(),mode=manager?.mode()||"unknown";
       const labels={ask:this.text("每次询问","Ask"),files:this.text("允许编辑","Allow edits"),trusted:this.text("信任项目","Trusted"),custom:this.text("自定义权限","Custom"),unknown:this.text(manager?.busy?"读取权限…":"权限未载入",manager?.busy?"Loading…":"Permissions unavailable")};
-      this.el("composer-permission-label").textContent=labels[mode];
+      this.el("composer-permission-label").textContent=hasWorkspace?labels[mode]:this.text("无工作目录","No workspace");
       this.el("btn-composer-permission").dataset.mode=mode;
-      this.el("btn-composer-permission").disabled=!project;
+      this.el("btn-composer-permission").disabled=!hasWorkspace||workspaceBusy;
       this.el("btn-composer-permission").setAttribute("aria-busy",String(!!manager?.busy));
       const root=project?.root_path||"",name=root.split("/").filter(Boolean).at(-1)||this.text("添加工作目录","Add workspace");
       this.el("composer-workspace-label").textContent=name;
       this.el("btn-composer-workspace").title=root||this.text("选择本地目录","Choose a local folder");
       this.el("composer-workspace-path").textContent=root;
-      this.el("btn-composer-workspace").disabled=this.busy;
-      this.el("btn-bot-workspace-folder").disabled=this.busy;
+      this.el("btn-composer-workspace").disabled=this.busy||workspaceBusy;
+      this.el("btn-bot-workspace-folder").disabled=this.busy||workspaceBusy;
       if(this.kind==="permission")this.renderModes();
       this.positionPopover();
     }
@@ -89,12 +90,12 @@
       const current=this.options.project();
       const body=this.searchable(this.text("搜索名称或绝对路径","Search name or absolute path"),(query,list)=>{
         list.replaceChildren();const projects=this.options.projects().filter(p=>`${p.name} ${p.root_path}`.toLowerCase().includes(query));
-        for(const project of projects)list.appendChild(this.row(project.name,project.root_path,project.id===current?.id,()=>{if(this.options.changeWorkspace(project.id))this.close();}));
+        for(const project of projects)list.appendChild(this.row(project.name,project.root_path,project.id===current?.id,async()=>{if(await this.options.changeWorkspace(project.id))this.close();}));
         if(!projects.length)list.appendChild(node("p","field-hint",this.text("没有匹配的目录","No matching workspace")));
       });
       const add=node("button","composer-add-workspace",this.text("＋ 添加本地文件夹…","＋ Add local folder…"));add.type="button";
       add.addEventListener("click",()=>{this.close(false);this.options.addWorkspace();});
-      body.append(add,node("p","composer-popover-note",this.text("文件留在原目录；切换不会移动文件或停止任务。","Files stay in place. Switching does not move files or stop work.")));
+      body.append(add,node("p","composer-popover-note",this.options.view().type==="bot"?this.text("添加目录后，当前单聊会归入该项目并继续与此 Bot 对话；文件不会移动。","Adding a folder moves this chat into the project and keeps the same Bot. Files stay in place."):this.text("文件留在原目录；切换不会移动文件或停止任务。","Files stay in place. Switching does not move files or stop work.")));
     }
     renderTargets() {
       const body=this.searchable(this.text("搜索团队成员","Search team members"),(query,list)=>{

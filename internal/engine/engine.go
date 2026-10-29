@@ -162,6 +162,9 @@ func (e *Engine) submit(ctx context.Context, req SubmitTaskRequest, insideFence 
 	if channel != core.ChannelProject && channel != core.ChannelDirect {
 		return nil, errors.New("invalid conversation channel")
 	}
+	if core.IsDirectorylessProject(p) && (channel != core.ChannelDirect || req.Mode == core.ModeLeader || req.AssignedEmployeeID != p.DefaultEmployeeID || req.ConversationID != "") {
+		return nil, errors.New("directoryless chat requires its selected Bot in the direct channel and direct mode")
+	}
 	mode := req.Mode
 	if channel == core.ChannelDirect {
 		if mode == core.ModeLeader || req.AssignedEmployeeID == "" {
@@ -521,6 +524,9 @@ func (e *Engine) Close(ctx context.Context) error {
 
 // Roots that are equal OR nested overlap, even across project ids.
 func rootsOverlap(a, b string) bool {
+	if strings.HasPrefix(a, "direct:") || strings.HasPrefix(b, "direct:") {
+		return a == b
+	}
 	rel, err := filepath.Rel(a, b)
 	if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return true

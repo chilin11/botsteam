@@ -1,6 +1,8 @@
 package api
 
 import (
+	"botsteam/internal/core"
+	"botsteam/internal/store"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -40,6 +42,9 @@ func (s *Server) projectRoot(r *http.Request, id string) (string, error) {
 	}
 	if p == nil {
 		return "", errors.New("project not found")
+	}
+	if core.IsDirectorylessProject(p) {
+		return "", store.ErrDirectoryRequired
 	}
 	root := p.RootPath
 	if root == "." || root == "" {

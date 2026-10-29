@@ -29,13 +29,15 @@ class Element {
 }
 
 function fixture(initialStorage = {}) {
-  const elements = new Map(); const writes = []; const taskWrites = []; const cancelWrites = []; const sources = []; let accept = true; let fileResponse, listResponse, saveResponse, taskResponse, fetchResponse;
+  const elements = new Map(); const writes = []; const taskWrites = []; const cancelWrites = []; const sources = []; const moves = []; let accept = true; let fileResponse, listResponse, saveResponse, taskResponse, fetchResponse, moveResponse;
   const storage = new Map([['botsteam_lang','en'], ...Object.entries(initialStorage)]);
   const document = { getElementById(id) { if (!elements.has(id)) elements.set(id, new Element()); return elements.get(id); }, createElement: tag => new Element(tag), querySelectorAll: () => [], querySelector: () => null };
   document.getElementById('chat-timeline').appendChild(new Element());
   const pending = () => new Promise(() => {});
   const context = { console, document, navigator: { language: 'en' }, localStorage: { getItem: key => storage.get(key) || null, setItem: (key,value) => storage.set(key,value) }, setTimeout() {}, clearTimeout() {}, alert() {}, confirm: () => accept, EventSource: class { constructor(url) {this.url=url;this.listeners={};sources.push(this);} addEventListener(name,fn) {this.listeners[name]=fn;} close() {this.closed=true;} }, FormData: class {}, fetch: async (url, options = {}) => {
     if (fetchResponse) return fetchResponse(url, options);
+    if (url === '/api/direct') { const {employee_id}=JSON.parse(options.body); return {ok:true,json:async()=>({id:'direct_'+employee_id,root_path:'',default_employee_id:employee_id})}; }
+    if (url === '/api/direct/attach') { const body=JSON.parse(options.body);moves.push(body);return moveResponse?moveResponse(body):{ok:true,json:async()=>({...body,conversation_id:'moved-'+body.employee_id})}; }
     if (url.startsWith('/api/file?')) return fileResponse ? fileResponse(url) : { ok: true, json: async () => ({ content: 'original common content', version: 'sha-common' }) };
     if (url.startsWith('/api/files?')) return listResponse ? listResponse(url) : pending();
     if (url === '/api/tasks' && options.method === 'POST') { taskWrites.push(JSON.parse(options.body)); return taskResponse ? taskResponse(url, options) : { ok: true, json: async () => ({ id: 'submitted' }) }; }
@@ -50,13 +52,13 @@ function fixture(initialStorage = {}) {
     apiFetch, startSSE, pollStatus, focusTask,
     setWorkbench: value => {workbench=value;}, connection: () => streamState,
     renderFileList, loadFiles, updateWorkspaceUI, handleComposerKeydown, submitCurrentTask, updateSendStopButton, stopCurrentTasks,
-    renderTargetPicker, employeeDisplayName, projectDisplayName, updateModelContextTip, updateContextUI, changeBotWorkspace, openBotSettings, renderBotSwitcher, loadBotConfigIntoForm,
+    renderTargetPicker, renderSidebarBots, selectConversation, employeeDisplayName, projectDisplayName, updateModelContextTip, updateContextUI, changeBotWorkspace, openBotSettings, renderBotSwitcher, loadBotConfigIntoForm,
     setLanguageForTest: value => { currentLang = value; }, setProviders: value => { configuredProviders = value; },
     project: () => currentProject, view: () => currentView, setCurrentProject: p => { currentProject = p; },
     setProjects: p => { projects = p; }, setEmployees: e => { employees = e; }, refs: () => taskCards, activeTasks: () => activeTaskIDs };`);
   context.window={};vm.createContext(context);for(const file of ['messages.js','activity.js','pipeline.js','team-rail.js'])vm.runInContext(fs.readFileSync(path.join(root,'web',file),'utf8'),context);vm.runInContext(source, context);
   context.harness.setProjects([{ id: 'A' }, { id: 'B' }]); context.harness.switchProject('A');
-  return { ...context.harness, document, writes, taskWrites, cancelWrites, storage, sources, setFetch: fn => {fetchResponse=fn;}, setConfirm: value => { accept = value; }, setFileResponse: value => { fileResponse = value; },
+  return { ...context.harness, document, writes, taskWrites, cancelWrites, storage, sources, moves, setMoveResponse: fn => {moveResponse=fn;}, setFetch: fn => {fetchResponse=fn;}, setConfirm: value => { accept = value; }, setFileResponse: value => { fileResponse = value; },
     setListResponse: value => { listResponse = value; }, setSaveResponse: value => { saveResponse = value; }, setTaskResponse: value => { taskResponse = value; } };
 }
 
@@ -176,7 +178,7 @@ test('project send stays available while team stop is a separate explicit contro
   assert.equal(label.textContent, 'Send');
 });
 
-test('sidebar views filter bot-specific ongoing conversations while project view shows full stream', () => {
+test('sidebar views filter bot-specific ongoing conversations while project view shows full stream', async () => {
   const f = fixture();
   f.setEmployees([
     { id: 'bot_frontend', name: '前端工程师', role: 'frontend', avatar: '🎨' },
@@ -193,18 +195,18 @@ test('sidebar views filter bot-specific ongoing conversations while project view
   assert.equal(timeline.children.length, 5); // hero + 2 user messages + 2 member replies
 
   // Bot Direct view filters only for that bot's persistent dialog
-  f.switchView({ type: 'bot', id: 'bot_frontend' });
+  await f.switchView({ type: 'bot', id: 'bot_frontend' });
   f.filterAndRenderTimeline(all);
   assert.equal(timeline.children.length, 3); // hero + user message + member reply
   assert.match(timeline.children[1].textContent, /Design button/);
 
-  f.switchView({ type: 'bot', id: 'bot_backend' });
+  await f.switchView({ type: 'bot', id: 'bot_backend' });
   f.filterAndRenderTimeline(all);
   assert.equal(timeline.children.length, 3);
   assert.match(timeline.children[1].textContent, /Build REST endpoint/);
 });
 
-test('3D robot avatars render dimensional chassis and role-specific features', () => {
+test('3D robot avatars render dimensional chassis and role-specific features', async () => {
   const f = fixture();
   f.setEmployees([
     { id: 'bot_leader', name: 'Leader', role: 'leader' },
@@ -212,7 +214,7 @@ test('3D robot avatars render dimensional chassis and role-specific features', (
     { id: 'bot_backend_senior', name: 'Backend Senior', role: 'backend' },
     { id: 'bot_reviewer', name: 'Reviewer', role: 'reviewer' }
   ]);
-  f.switchView({ type: 'bot', id: 'bot_leader' });
+  await f.switchView({ type: 'bot', id: 'bot_leader' });
   const botItem = f.document.getElementById('sidebar-bot-list').children[0];
   assert.ok(botItem);
   assert.match(botItem.textContent, /Leader/);
@@ -401,36 +403,58 @@ test('persisted team plan renders once as a live pipeline; the reviewer visibly 
   assert.equal(again[0], board); assert.equal(buttons[0].dataset.state,'done'); assert.equal(buttons[1].dataset.state,'approved'); assert.match(board.textContent,/All settled/);
 });
 
-test('each Bot remembers its workspace without rebinding the project group', () => {
-  const f=fixture();f.switchView({type:'bot',id:'frontend'});f.changeBotWorkspace('B');assert.equal(f.project().id,'B');assert.equal(f.view().id,'frontend');
-  f.switchProject('A');f.switchView({type:'bot',id:'backend'});f.changeBotWorkspace('A');f.switchView({type:'bot',id:'frontend'});assert.equal(f.project().id,'B');
-  const saved=JSON.parse(f.storage.get('botsteam_bot_workspaces'));assert.equal(saved.frontend,'B');assert.equal(saved.backend,'A');assert.equal(f.storage.get('botsteam_project'),'A');
-  const reloaded=fixture({botsteam_bot_workspaces:JSON.stringify(saved)});reloaded.switchView({type:'bot',id:'frontend'});assert.equal(reloaded.project().id,'B');
+test('Bot defaults to no workspace, ignoring legacy implicit bindings and the selected project', async () => {
+  const f=fixture({botsteam_bot_workspaces:JSON.stringify({frontend:'B'})});await f.switchView({type:'bot',id:'frontend'});
+  assert.equal(f.project().id,'direct_frontend');assert.equal(f.project().root_path,'');assert.equal(f.document.getElementById('chat-input-text').disabled,false);
+  assert.equal(f.document.getElementById('btn-context-files').disabled,true);assert.equal(f.storage.get('botsteam_project'),'A');
+  f.switchProject('B');await f.switchView({type:'bot',id:'backend'});assert.equal(f.project().id,'direct_backend');
 });
 
-test('group, Bot and Bot-workspace drafts remain separate', () => {
-  const f=fixture(),input=f.document.getElementById('chat-input-text');input.value='group A';f.switchView({type:'bot',id:'frontend'});assert.equal(input.value,'');input.value='frontend A';
-  f.switchView({type:'bot',id:'backend'});assert.equal(input.value,'');input.value='backend A';f.switchView({type:'bot',id:'frontend'});assert.equal(input.value,'frontend A');
-  f.changeBotWorkspace('B');assert.equal(input.value,'');input.value='frontend B';f.changeBotWorkspace('A');assert.equal(input.value,'frontend A');f.switchProject('A');assert.equal(input.value,'group A');
+test('adding a workspace moves the current chat and draft into a project conversation with the same Bot', async () => {
+  const f=fixture(),input=f.document.getElementById('chat-input-text');input.value='group A';await f.switchView({type:'bot',id:'frontend'});input.value='unsent direct message';
+  assert.equal(await f.changeBotWorkspace('B'),true);assert.equal(f.project().id,'B');assert.equal(f.view().type,'project');assert.equal(input.value,'unsent direct message');
+  assert.deepEqual(f.moves,[{employee_id:'frontend',project_id:'B'}]);assert.equal(f.document.getElementById('dispatch-target-select').value,'frontend');
+  await f.submitCurrentTask();assert.equal(f.taskWrites[0].channel,'project');assert.equal(f.taskWrites[0].conversation_id,'moved-frontend');assert.equal(f.taskWrites[0].assigned_employee_id,'frontend');assert.equal(f.taskWrites[0].mode,'direct');
+  f.switchProject('A');assert.equal(input.value,'group A');await f.switchView({type:'bot',id:'frontend'});assert.equal(input.value,'');assert.equal(f.project().root_path,'');
 });
 
-test('cancelled Bot workspace switch preserves binding, file and draft', async () => {
-  const f=fixture();f.switchView({type:'bot',id:'frontend'});await f.openFile('README.md');f.document.getElementById('code-content').value='unsaved A';f.setConfirm(false);
-  assert.equal(f.changeBotWorkspace('B'),false);assert.equal(f.project().id,'A');assert.equal(f.view().id,'frontend');assert.equal(JSON.parse(f.storage.get('botsteam_bot_workspaces')).frontend,'A');
+test('Bot drafts remain separate and a failed workspace move keeps the original draft and view', async () => {
+  const f=fixture(),input=f.document.getElementById('chat-input-text');await f.switchView({type:'bot',id:'frontend'});input.value='frontend';
+  await f.switchView({type:'bot',id:'backend'});assert.equal(input.value,'');input.value='backend';await f.switchView({type:'bot',id:'frontend'});assert.equal(input.value,'frontend');
+  f.setMoveResponse(()=>({ok:false,status:409,json:async()=>({error:'Stop this chat first'})}));assert.equal(await f.changeBotWorkspace('B'),false);
+  assert.equal(input.value,'frontend');assert.equal(f.project().id,'direct_frontend');assert.equal(f.view().type,'bot');
 });
 
-test('Bot single chat sends the chosen workspace, direct channel and exact Bot', async () => {
-  const f=fixture();f.switchView({type:'bot',id:'bot_leader'});f.changeBotWorkspace('B');f.document.getElementById('chat-input-text').value='direct goal';await f.submitCurrentTask();
-  assert.equal(f.taskWrites[0].project_id,'B');assert.equal(f.taskWrites[0].channel,'direct');assert.equal(f.taskWrites[0].mode,'direct');assert.equal(f.taskWrites[0].assigned_employee_id,'bot_leader');
+test('running Bot cannot move its workspace; leaving unsaved project edits can be cancelled', async () => {
+  const f=fixture();await f.openFile('README.md');f.document.getElementById('code-content').value='unsaved A';f.setConfirm(false);
+  assert.equal(await f.switchView({type:'bot',id:'frontend'}),false);assert.equal(f.project().id,'A');
+  f.setConfirm(true);await f.switchView({type:'bot',id:'frontend'});f.filterAndRenderTimeline([{...task('running'),channel:'direct',assigned_employee_id:'frontend'}]);
+  assert.equal(await f.changeBotWorkspace('B'),false);assert.equal(f.moves.length,0);assert.equal(f.project().id,'direct_frontend');
+});
+
+test('directoryless Bot single chat sends its private scope, direct channel and exact Bot', async () => {
+  const f=fixture();await f.switchView({type:'bot',id:'bot_leader'});f.document.getElementById('chat-input-text').value='direct goal';await f.submitCurrentTask();
+  assert.equal(f.taskWrites[0].project_id,'direct_bot_leader');assert.equal(f.taskWrites[0].channel,'direct');assert.equal(f.taskWrites[0].mode,'direct');assert.equal(f.taskWrites[0].assigned_employee_id,'bot_leader');
+});
+
+test('sidebar shows escaped model names as small secondary text instead of repeating roles', () => {
+  const f=fixture();f.setEmployees([{id:'bot',name:'Custom Bot',role:'frontend',provider_id:'provider',model_id:'<img src=x onerror=alert(1)>'}]);f.renderSidebarBots();
+  const list=f.document.getElementById('sidebar-bot-list'),sub=descendants(list).find(node=>node.className==='sidebar-bot-sub');
+  assert.equal(sub.textContent,'<img src=x onerror=alert(1)>');assert.equal(sub.children.length,0);assert.match(sub.title,/provider/);
+});
+
+test('late Bot scope response cannot replace a subsequently selected project', async () => {
+  const f=fixture();let finish;f.setFetch(()=>new Promise(resolve=>{finish=resolve;}));const switching=f.switchView({type:'bot',id:'frontend'});const complete=finish;
+  f.switchProject('B');complete({ok:true,json:async()=>({id:'direct_frontend',root_path:''})});assert.equal(await switching,false);assert.equal(f.project().id,'B');
 });
 
 test('late send success cannot clear another Bot draft in the same workspace', async () => {
-  const f=fixture();let finish;f.setTaskResponse(()=>new Promise(resolve=>{finish=resolve;}));f.switchView({type:'bot',id:'frontend'});f.document.getElementById('chat-input-text').value='same words';const pending=f.submitCurrentTask();
-  f.switchView({type:'bot',id:'backend'});f.document.getElementById('chat-input-text').value='same words';finish({ok:true,json:async()=>({id:'new'})});await pending;assert.equal(f.document.getElementById('chat-input-text').value,'same words');
+  const f=fixture();let finish;f.setTaskResponse(()=>new Promise(resolve=>{finish=resolve;}));await f.switchView({type:'bot',id:'frontend'});f.document.getElementById('chat-input-text').value='same words';const pending=f.submitCurrentTask();
+  await f.switchView({type:'bot',id:'backend'});f.document.getElementById('chat-input-text').value='same words';finish({ok:true,json:async()=>({id:'new'})});await pending;assert.equal(f.document.getElementById('chat-input-text').value,'same words');
 });
 
 test('direct stop ignores team and other Bots tasks in the same workspace', async () => {
-  const f=fixture();f.switchView({type:'bot',id:'frontend'});const all=[{...task('running'),id:'team',assigned_employee_id:'frontend',channel:'project'},{...task('running'),id:'mine',assigned_employee_id:'frontend',channel:'direct'},{...task('running'),id:'other',assigned_employee_id:'backend',channel:'direct'}];
+  const f=fixture();await f.switchView({type:'bot',id:'frontend'});const all=[{...task('running'),id:'team',assigned_employee_id:'frontend',channel:'project'},{...task('running'),id:'mine',assigned_employee_id:'frontend',channel:'direct'},{...task('running'),id:'other',assigned_employee_id:'backend',channel:'direct'}];
   f.filterAndRenderTimeline(all);assert.deepEqual([...f.activeTasks()],['mine']);await f.stopCurrentTasks();assert.deepEqual(f.taskWrites,[{url:'/api/tasks/mine/cancel'}]);
 });
 
@@ -467,7 +491,7 @@ test('member rail shows the turn beside chat; Stop interrupts only that member; 
   await new Promise(resolve => setTimeout(resolve, 0));
   assert.equal(f.cancelWrites.length, 1); assert.equal(f.cancelWrites[0].url, '/api/tasks/fe/cancel'); assert.equal(f.cancelWrites[0].body.expected_run_id, 'run-fe');
   assert.equal(f.taskWrites.some(write => write.url === '/api/team/stop'), false);
-  f.switchView({type:'bot', id:'bot_frontend'}); f.filterAndRenderTimeline([task('running'), child('fe','bot_frontend')]);
+  await f.switchView({type:'bot', id:'bot_frontend'}); f.filterAndRenderTimeline([task('running'), child('fe','bot_frontend')]);
   assert.equal(rail.hidden, true);
 });
 
@@ -547,4 +571,9 @@ test('diff viewer: deleted files are reviewable, errors stay text and late respo
   assert.equal(viewer.children[0].textContent, '<img src=x onerror=alert(1)>/child');
   lateA({ ok: true, json: async () => ({ status: 'modified', diff: '@@ -1,1 +1,1 @@\n-old A\n+new A\n', additions: 1, deletions: 1 }) }); await tick();
   assert.doesNotMatch(viewer.textContent, /new A/, 'a late diff for another file must not replace the current one');
+});
+
+test('empty moved conversation retains its Bot after reloading local preferences', () => {
+  const f=fixture({botsteam_conversation_targets:JSON.stringify({'new-empty-thread':'frontend'})});f.selectConversation('new-empty-thread');
+  assert.equal(f.document.getElementById('dispatch-target-select').value,'frontend');
 });

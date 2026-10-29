@@ -133,7 +133,7 @@ a { color: var(--accent-cyan); text-underline-offset: 3px; }
 .sidebar-bot-info { flex: 1; min-width: 0; }
 .sidebar-bot-top-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
 .sidebar-bot-time { color: var(--text-dim); font-size: 10px; margin-left: auto; }
-.sidebar-bot-sub { margin-top: 2px; font-size: 11px; color: var(--text-dim); overflow-wrap: anywhere; }
+.sidebar-bot-sub { margin-top: 2px; font-size: 11px; line-height: 1.4; color: var(--text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sidebar-item-dot { display: none; width: 5px; height: 5px; border-radius: 50%; flex: 0 0 5px; background: var(--accent-emerald); }
 .sidebar-item.is-running .sidebar-item-dot { display: block; }
 .sidebar-item.is-running .sidebar-bot-time { color: var(--accent-emerald); }

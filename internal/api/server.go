@@ -70,6 +70,8 @@ func (s *Server) routes() {
 	// Projects
 	s.mux.HandleFunc("GET /api/projects", s.handleListProjects)
 	s.mux.HandleFunc("POST /api/projects", s.handleUpsertProject)
+	s.mux.HandleFunc("POST /api/direct", s.handleResolveDirect)
+	s.mux.HandleFunc("POST /api/direct/attach", s.handleAttachDirect)
 
 	// Employees (Bots)
 	s.mux.HandleFunc("GET /api/employees", s.handleListEmployees)
@@ -124,7 +126,13 @@ func (s *Server) handleListProjects(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, projects)
+	visible := make([]core.Project, 0, len(projects))
+	for _, p := range projects {
+		if !core.IsDirectorylessProject(&p) {
+			visible = append(visible, p)
+		}
+	}
+	writeJSON(w, http.StatusOK, visible)
 }
 
 func (s *Server) handleListEmployees(w http.ResponseWriter, r *http.Request) {

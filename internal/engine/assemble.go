@@ -64,7 +64,19 @@ func (e *Engine) assemble(ctx context.Context, task *core.Task, project *core.Pr
 		system.WriteString(leaderPolicy)
 	}
 
-	instructions, err := snapshotProjectInstructions(root)
+	// A directoryless chat has no project rules and no selected workspace. The
+	// temporary process CWD is an implementation detail, never stable chat input.
+	instructions := []instructionSnapshot{}
+	workspace := root
+	workspaceNote := ""
+	var err error
+	if core.IsDirectorylessProject(project) {
+		workspace = ""
+		workspaceNote = "No workspace directory is selected. This is a single-Bot chat, not project work. Execution uses a private empty temporary directory, removed after this run; files do not persist between turns. Select a directory before using workspace, file, shell, preview, permission or MCP operations."
+	} else {
+		instructions, err = snapshotProjectInstructions(root)
+	}
+
 	if err != nil {
 		return promptPayload{}, nil, nil, err
 	}
@@ -126,6 +138,7 @@ func (e *Engine) assemble(ctx context.Context, task *core.Task, project *core.Pr
 		ProjectID         string                `json:"project_id"`
 		Project           string                `json:"project"`
 		Workspace         string                `json:"workspace"`
+		WorkspaceNote     string                `json:"workspace_note,omitempty"`
 		Instructions      []instructionSnapshot `json:"project_instruction_snapshots"`
 		Recap             []priorTurn           `json:"conversation_recap,omitempty"`
 		TaskID            string                `json:"task_id"`
@@ -137,7 +150,7 @@ func (e *Engine) assemble(ctx context.Context, task *core.Task, project *core.Pr
 		OmittedDeliveries []string              `json:"omitted_delivery_task_ids,omitempty"`
 		Dependencies      []dependencyOutcome   `json:"dependency_deliveries,omitempty"`
 		Control           *core.TaskControl     `json:"task_control"`
-	}{team, reviewGate, project.ID, project.Name, root, instructions, recap, task.ID, task.ParentID, task.InputVersion, task.InputHandoff, children, deliveries, omittedDeliveries, dependencies, control})
+	}{team, reviewGate, project.ID, project.Name, workspace, workspaceNote, instructions, recap, task.ID, task.ParentID, task.InputVersion, task.InputHandoff, children, deliveries, omittedDeliveries, dependencies, control})
 	if err != nil {
 		return promptPayload{}, nil, nil, err
 	}

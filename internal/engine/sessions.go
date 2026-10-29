@@ -37,10 +37,10 @@ const (
 )
 
 type sessionPlan struct {
-	dir, id   string
-	kind      sessionKind
-	taskScope bool // removed when the task ends
-	marker    sessionMarker
+	dir, id, file string
+	kind          sessionKind
+	taskScope     bool // removed when the task ends
+	marker        sessionMarker
 }
 
 // sessionMarker remembers what the session already contains so a new turn can
@@ -83,6 +83,11 @@ func (e *Engine) planSession(ctx context.Context, t *core.Task, emp *core.Employ
 	switch {
 	case t.Channel == core.ChannelDirect:
 		key = "d-" + shortHash(t.ProjectID, emp.ID, emp.ProviderID, emp.ModelID)
+		if p, err := e.store.GetProject(ctx, t.ProjectID); err != nil {
+			return sessionPlan{} // fail fresh, never reconnect an unverified generation
+		} else if core.IsDirectorylessProject(p) {
+			key = "d-" + shortHash(t.ProjectID, emp.ID, emp.ProviderID, emp.ModelID, core.DirectorylessSessionGeneration(p))
+		}
 	case t.ConversationID != "":
 		key = "c-" + shortHash(t.ConversationID, emp.ID, emp.ProviderID, emp.ModelID)
 	case leaderTurn && safeSessionName(t.ID):
@@ -107,13 +112,13 @@ func (e *Engine) loadPlan(key string, taskScope bool, t *core.Task) sessionPlan 
 	if err != nil {
 		return plan
 	}
-	hasSession := false
+	sessionFile := ""
 	for _, entry := range entries {
-		if strings.HasSuffix(entry.Name(), ".jsonl") {
-			hasSession = true
+		if entry.Type().IsRegular() && strings.HasSuffix(entry.Name(), ".jsonl") {
+			sessionFile = filepath.Join(plan.dir, entry.Name())
 		}
 	}
-	if !hasSession {
+	if sessionFile == "" {
 		return plan
 	}
 	if raw, err := os.ReadFile(filepath.Join(plan.dir, markerFile)); err == nil {
@@ -124,6 +129,7 @@ func (e *Engine) loadPlan(key string, taskScope bool, t *core.Task) sessionPlan 
 		_ = os.RemoveAll(plan.dir)
 		return plan
 	}
+	plan.file = sessionFile
 	plan.kind = sessionNewTurn
 	if plan.marker.TaskID == t.ID {
 		plan.kind = sessionDelegated

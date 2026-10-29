@@ -23,10 +23,6 @@ func (s *Server) workbenchRoutes() {
 	s.mux.HandleFunc("GET /api/preview", s.handlePreviewURL)
 }
 func (s *Server) handlePermissionPolicy(w http.ResponseWriter, r *http.Request) {
-	if s.services.Permissions == nil {
-		writeError(w, 503, "permission service unavailable")
-		return
-	}
 	projectID := r.URL.Query().Get("project_id")
 	var req struct {
 		ProjectID    string   `json:"project_id"`
@@ -42,6 +38,10 @@ func (s *Server) handlePermissionPolicy(w http.ResponseWriter, r *http.Request) 
 	root, err := s.projectRoot(r, projectID)
 	if err != nil {
 		writeError(w, 400, err.Error())
+		return
+	}
+	if s.services.Permissions == nil {
+		writeError(w, 503, "permission service unavailable")
 		return
 	}
 	root, err = filepath.EvalSymlinks(root)
@@ -75,7 +75,11 @@ func (s *Server) previewURL(projectID, name string) string {
 func (s *Server) handlePreviewURL(w http.ResponseWriter, r *http.Request) {
 	projectID, name := r.URL.Query().Get("project_id"), r.URL.Query().Get("path")
 	root, err := s.projectRoot(r, projectID)
-	if err != nil || s.allowedFile(root, name) != nil {
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	if s.allowedFile(root, name) != nil {
 		writeError(w, 403, "preview requires an allowed project file")
 		return
 	}
@@ -113,7 +117,11 @@ func (s *Server) handlePreviewAsset(w http.ResponseWriter, r *http.Request) {
 	if strings.HasSuffix(name, "/") {
 		name += "index.html"
 	}
-	if err != nil || s.allowedFile(root, name) != nil {
+	if err != nil {
+		http.Error(w, err.Error(), 403)
+		return
+	}
+	if s.allowedFile(root, name) != nil {
 		http.Error(w, "preview path denied", 403)
 		return
 	}

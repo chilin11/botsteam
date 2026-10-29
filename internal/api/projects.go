@@ -32,6 +32,10 @@ func (s *Server) handleUpsertProject(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
+	if strings.HasPrefix(p.ID, "direct_") {
+		writeError(w, http.StatusBadRequest, "directoryless chat records cannot be changed into project folders; use /api/direct/attach")
+		return
+	}
 	root, err := canonicalProjectRoot(p.RootPath)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -47,6 +51,9 @@ func (s *Server) handleUpsertProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, existing := range projects {
+		if core.IsDirectorylessProject(&existing) {
+			continue
+		}
 		path := existing.RootPath
 		if path == "" || path == "." {
 			path, _ = filepath.Abs(s.workspaceRoot)
