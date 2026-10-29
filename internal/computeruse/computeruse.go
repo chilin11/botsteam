@@ -62,9 +62,11 @@ type Service struct {
 	mu     sync.Mutex
 	frames map[string]frame
 	order  []string
-	run    Runner
-	goos   string
-	sleep  func(time.Duration)
+	// prompted limits the system consent alert + Settings pane to once per app launch per permission.
+	prompted map[string]bool
+	run      Runner
+	goos     string
+	sleep    func(time.Duration)
 }
 
 func New() *Service { return newService(execRunner, runtime.GOOS) }
@@ -77,7 +79,7 @@ func NewWithRunner(run Runner, goos string) *Service {
 }
 
 func newService(run Runner, goos string) *Service {
-	return &Service{frames: map[string]frame{}, run: run, goos: goos, sleep: time.Sleep}
+	return &Service{frames: map[string]frame{}, prompted: map[string]bool{}, run: run, goos: goos, sleep: time.Sleep}
 }
 
 type screenInfo struct {
@@ -107,6 +109,31 @@ func (s *Service) info(ctx context.Context) (screenInfo, error) {
 	return info, nil
 }
 
+var settingsPanes = map[string]string{
+	"screen":        "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
+	"accessibility": "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+}
+
+// requestAccess asks macOS for a missing permission. Apps cannot grant
+// themselves TCC access, so the first miss per launch shows the system consent
+// alert and opens the matching Settings pane; later misses only report.
+// Callers hold s.mu.
+func (s *Service) requestAccess(ctx context.Context, kind string) error {
+	base, hint := ErrScreenCapture, "after enabling it, BotsTeam must be restarted"
+	if kind == "accessibility" {
+		base, hint = ErrAccessibility, "it applies immediately after enabling"
+	}
+	if s.prompted[kind] {
+		return fmt.Errorf("%w. The system prompt was already shown in this session; ask the user to enable BotsTeam in System Settings (%s)", base, hint)
+	}
+	s.prompted[kind] = true
+	_, _ = s.helper(ctx, map[string]any{"op": "request", "kind": kind})
+	octx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	_, _ = s.run(octx, "/usr/bin/open", settingsPanes[kind])
+	return fmt.Errorf("%w. BotsTeam just showed the macOS permission prompt and opened the matching System Settings pane; ask the user to switch on BotsTeam there (%s), then retry. Do not retry in a loop", base, hint)
+}
+
 // Screenshot is the main display, downscaled to MaxImageEdge as JPEG.
 type Screenshot struct {
 	Data          []byte  `json:"-"`
@@ -129,7 +156,7 @@ func (s *Service) Screenshot(ctx context.Context, runID string) (*Screenshot, er
 		return nil, err
 	}
 	if !info.ScreenRecording {
-		return nil, ErrScreenCapture
+		return nil, s.requestAccess(ctx, "screen")
 	}
 	dir, err := os.MkdirTemp("", "botsteam-cu-")
 	if err != nil {
@@ -273,7 +300,7 @@ func (s *Service) Act(ctx context.Context, runID string, a Action) (map[string]a
 		return nil, err
 	}
 	if !info.Accessibility {
-		return nil, ErrAccessibility
+		return nil, s.requestAccess(ctx, "accessibility")
 	}
 	payload := map[string]any{}
 	if a.needsPointer() {

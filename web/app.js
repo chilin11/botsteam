@@ -26,7 +26,7 @@
   let eventSource = null;
   let streamState = "connecting", statusActiveRuns = 0, statusReachable = true;
   let workspaceLayout = null, deliveryUI = null, turnChangesUI = null;
-  let conversationsUI = null, currentConversationId = "", conversationRail = null;
+  let conversationsUI = null, currentConversationId = "", conversationRail = null, todoDock = null;
   let sessionRenewal = null;
 
   // Active View State (PI-Desktop & Codex style dual workspace)
@@ -461,7 +461,8 @@
       const info = document.createElement("span");
       info.className = "project-item-info";
       info.appendChild(name);
-      if (p.root_path) {
+      // Paths repeat the composer footer; show one only to tell same-named folders apart.
+      if (p.root_path && filtered.some(other => other !== p && projectDisplayName(other) === projectDisplayName(p))) {
         const path = document.createElement("span");
         path.className = "sidebar-project-path";
         path.textContent = p.root_path;
@@ -571,6 +572,7 @@
     if (!conversationRail || !conversationsUI) return;
     const live = new Set(lastLoadedTasks.filter(task => ["pending", "running"].includes(task.status) && task.conversation_id).map(task => task.conversation_id));
     conversationsUI.render(conversationRail, live);
+    updateContextBarUI();
   }
 
   function rememberBotWorkspace(view, projectID) {
@@ -613,16 +615,19 @@
     if (currentView.type === "bot") {
       const bot = employees.find(e => e.id === currentView.id);
       if (bot) {
-        if (avatar) mountBotAvatar(avatar, bot, 32);
-        if (title) title.textContent = employeeDisplayName(bot);
+        if (avatar) { avatar.hidden = false; mountBotAvatar(avatar, bot, 32); }
+        if (title) { title.textContent = employeeDisplayName(bot); title.title = title.textContent; }
         if (subtitle) subtitle.textContent = t("botDirectChat");
-        if (pill) pill.textContent = t("botDirectChat");
+        if (pill) { pill.hidden = false; pill.textContent = t("botDirectChat"); }
       }
     } else {
-      if (avatar) mountIcon(avatar, "folder", 20);
-      if (title) title.textContent = projectDisplayName(currentProject);
+      // The composer footer already names the project folder and path; the header carries the
+      // thread being read, like a session title, instead of repeating the working directory.
+      const conversation = conversationsUI?.current();
+      if (avatar) { avatar.hidden = true; avatar.replaceChildren(); }
+      if (title) { title.textContent = conversation ? conversationsUI.title(conversation) : (currentProject ? (currentLang === "en" ? "New conversation" : "新对话") : projectDisplayName(currentProject)); title.title = title.textContent; }
       if (subtitle) subtitle.textContent = "";
-      if (pill) { const conversation = conversationsUI?.current(); pill.textContent = conversation ? conversationsUI.title(conversation) : t("projectMode"); pill.title = pill.textContent; }
+      if (pill) { pill.hidden = true; pill.textContent = ""; }
     }
     if (subtitle) subtitle.title = "";
   }
@@ -1301,7 +1306,7 @@
     const isRunning = currentView.type === "bot" && activeTaskIDs.size > 0;
     btn.disabled = !currentProject || dispatchBusy || (!isRunning && !document.getElementById("chat-input-text").value.trim());
     btn.setAttribute("aria-busy", String(dispatchBusy));
-    document.getElementById("team-control-bar").hidden = currentView.type === "bot";
+    document.getElementById("team-control-bar").hidden = currentView.type === "bot" || activeTaskIDs.size === 0;
     document.getElementById("btn-stop-team").disabled = !currentProject || dispatchBusy || activeTaskIDs.size === 0;
     document.getElementById("team-active-count").textContent = activeTaskIDs.size ? `${activeTaskIDs.size} ${currentLang === "en" ? "active tasks" : "项任务进行中"}` : "";
     btn.classList.toggle("btn-stop", isRunning);
@@ -1485,6 +1490,13 @@
     const filtered = tasks.filter(taskInCurrentView);
     activeTaskIDs = new Set(filtered.filter(task => ["pending", "running"].includes(task.status)).map(task => task.id));
     renderTimeline(filtered);
+    renderTodoDock(filtered);
+  }
+
+  function renderTodoDock(filtered) {
+    if (!todoDock || !window.BotsTeamTodos) return;
+    const lists = new Map(filtered.filter(task => taskStreams[task.id]?.todos).map(task => [task.id, taskStreams[task.id].todos]));
+    todoDock.render(window.BotsTeamTodos.select(filtered, lists));
   }
 
   function taskInCurrentView(task) {
@@ -1981,6 +1993,7 @@
         if (Array.isArray(plan.tasks) && plan.tasks.length <= 9 && plan.tasks.every(work => work && typeof work.title === "string" && (!work.depends_on || Array.isArray(work.depends_on)))) (stream.plans ||= []).push({plan, created_at:ev.created_at});
       } catch { /* invalid historical events do not become markup */ }
     }
+    if (ev.type === "todo_update") { const todos = window.BotsTeamTodos?.parse(ev.payload); if (todos) stream.todos = todos; }
     if (ev.type === "text_delta") stream.text += ev.payload;
     if(ev.type==="text_delta"){clearTimeout(presenceTimer);presenceTimer=setTimeout(()=>scheduleTimelineRender(),1650);}
     if (stream.text.length > 1024 * 1024) stream.text = stream.text.slice(-900000);
@@ -2026,7 +2039,7 @@
     let mutatesFiles=false;
     if(ev.type==="tool_execution_end"){try{mutatesFiles=["write","edit","bash"].includes(JSON.parse(ev.payload).toolName);}catch{}}
     if(terminal||mutatesFiles)scheduleWorkspaceRefresh();
-    if(["run_starting","run_ready","text_delta","team_plan","tool_execution_start","tool_execution_end","task_phase"].includes(ev.type)||ev.type.startsWith("permission_")||terminal)scheduleTimelineRender();
+    if(["run_starting","run_ready","text_delta","team_plan","todo_update","tool_execution_start","tool_execution_end","task_phase"].includes(ev.type)||ev.type.startsWith("permission_")||terminal)scheduleTimelineRender();
   }
 
   // --- Workspace Files & Editor (Retained IDE Experience) ---
@@ -2362,6 +2375,7 @@
   function setupEventListeners() {
     workspaceLayout = new window.BotsTeamLayout(); workspaceLayout.init();
     deliveryUI = new window.BotsTeamDelivery({api:apiFetch,project:()=>currentProject,language:()=>currentLang,open:path=>workbench?.openArtifact(path)});
+    if (window.BotsTeamTodos) todoDock = new window.BotsTeamTodos.TodoDock(document.getElementById("todo-dock"), {language:()=>currentLang,name:id=>{const member=employees.find(e=>e.id===id);return member?employeeDisplayName(member):"";}});
     if (window.BotsTeamConversations) conversationsUI = new window.BotsTeamConversations({api:apiFetch,project:()=>currentProject,language:()=>currentLang,icon:mountIcon,onSelect:selectConversation,notice:showNotice,rerender:renderConversationRail});
     if (window.BotsTeamTurnChanges) { turnChangesUI = new window.BotsTeamTurnChanges({api:apiFetch,project:()=>currentProject,language:()=>currentLang,open:(path,mode)=>mode==="diff"?openFile(path,"diff"):workbench?.openArtifact(path),name:id=>{const member=employees.find(e=>e.id===id);return member?employeeDisplayName(member):"";}}); if (conversationUI) conversationUI.footer=(group,latest)=>turnChangesUI.card(group,latest); }
     workbench = new window.BotsTeamWorkbench({

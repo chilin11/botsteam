@@ -207,6 +207,10 @@ func (s *Server) serveRuntime(w http.ResponseWriter, r *http.Request, run permis
 			writeJSON(w, 200, map[string]any{"ok": true, "path": args.Path, "status": "preview_requested", "note": "File exists; preview requested in the workbench. This is not visual verification."})
 			return
 		}
+		if req.Name == "todo_write" {
+			s.serveTodoWrite(ctx, w, run, req.Args)
+			return
+		}
 		if req.Name == "computer_screenshot" || req.Name == "computer_action" {
 			s.serveComputerUse(ctx, w, run, req.Name, req.Args)
 			return

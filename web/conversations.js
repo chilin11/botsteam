@@ -29,6 +29,7 @@
         let saved = ""; try { saved = localStorage.getItem(storageKey(scope)) || ""; } catch { /* ignore */ }
         const next = [preferred, this.selected, saved].find(id => id && list.some(item => item.id === id)) || list[0]?.id || "";
         if (next !== this.selected) { this.selected = next; this.remember(); this.o.onSelect(next); }
+        else this.o.rerender?.(); // titles/order may change without a selection change
       } catch (error) { if (sequence === this.sequence) this.o.notice(error.message, true); }
     }
     select(id) { if (!id || id === this.selected || !this.list.some(item => item.id === id)) return; this.selected = id; this.remember(); this.o.onSelect(id); }

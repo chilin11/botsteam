@@ -61,6 +61,7 @@
 
       <div class="new-messages-anchor"><button type="button" class="new-messages-button" id="btn-new-messages" hidden data-i18n="newMessages">有新消息 ↓</button></div>
       <div class="dispatcher-island-wrapper">
+        <section class="todo-dock" id="todo-dock" aria-label="工作清单 / Checklist" hidden></section>
         <section class="approval-floating-container composer-approvals" id="approval-banner" aria-label="权限审批 / Permission requests" aria-live="polite">
           <div class="approval-title-box"><span data-icon="shield" class="approval-warning-icon"></span><strong data-i18n="approvalTitle">需要你的授权</strong><span class="approval-tip" data-i18n="approvalTip">操作以当前宿主账号执行，不在沙箱中。</span></div>
           <div id="approval-inbox"></div>
@@ -336,6 +337,7 @@
   <script src="delivery.js"></script>
   <script src="turn-changes.js"></script>
   <script src="conversations.js"></script>
+  <script src="todos.js"></script>
   <script src="permissions.js"></script>
   <script src="messages.js"></script>
   <script src="pipeline.js"></script>

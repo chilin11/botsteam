@@ -1,0 +1,93 @@
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const assert = require('node:assert/strict');
+const {test} = require('node:test');
+
+class Element {
+  constructor(tag='div') { this.tagName=tag;this.children=[];this.listeners={};this.attributes={};this._text='';this.hidden=false;this.className='';const classes=new Set();this.classList={toggle:(x,on)=>on?classes.add(x):classes.delete(x),contains:x=>classes.has(x)}; }
+  set textContent(value) {this._text=String(value);this.children=[];}
+  get textContent() {return this._text+this.children.map(c=>c.textContent).join('');}
+  appendChild(child) {this.children.push(child);return child;}
+  append(...children) {children.forEach(c=>this.appendChild(c));}
+  replaceChildren(...children) {this._text='';this.children=[];this.append(...children);}
+  addEventListener(key,fn) {this.listeners[key]=fn;}
+  setAttribute(key,value) {this.attributes[key]=value;}
+}
+const all=el=>el.children.flatMap(c=>[c,...all(c)]);
+const find=(el,cls)=>all(el).filter(c=>c.className.split(' ').includes(cls));
+const source=fs.readFileSync(path.join(__dirname,'../web/todos.js'),'utf8');
+function load() {
+  const context={window:{},document:{createElement:tag=>new Element(tag)}};vm.createContext(context);
+  vm.runInContext(source,context);return context.window.BotsTeamTodos;
+}
+const T=load();
+const names={bot_leader:'Leader',bot_frontend:'Frontend',bot_backend:'Backend'};
+const todo=(content,status)=>({content,status});
+
+test('todo_update payloads are parsed strictly; malformed history is ignored',()=>{
+  assert.deepEqual(JSON.parse(JSON.stringify(T.parse('{"todos":[{"content":"a","status":"pending","priority":"high"}]}'))),[{content:'a',status:'pending'}]);
+  assert.deepEqual(JSON.parse(JSON.stringify(T.parse('{"todos":[]}'))),[]);
+  for(const bad of ['nope','{}','{"todos":[{"content":"a","status":"done"}]}','{"todos":[{"content":1,"status":"pending"}]}',JSON.stringify({todos:Array(51).fill({content:'x',status:'pending'})})])assert.equal(T.parse(bad),null,bad);
+});
+
+test('dock shows only the newest turn: root first, then its members; older turns never leak',()=>{
+  const tasks=[
+    {id:'old',created_at:'2026-10-28T10:00:00Z',assigned_employee_id:'bot_leader'},
+    {id:'root',created_at:'2026-10-28T11:00:00Z',assigned_employee_id:'bot_leader'},
+    {id:'fe',parent_id:'root',created_at:'2026-10-28T11:01:00Z',assigned_employee_id:'bot_frontend'},
+    {id:'be',parent_id:'root',created_at:'2026-10-28T11:00:30Z',assigned_employee_id:'bot_backend'}];
+  const lists=new Map([['old',[todo('stale','pending')]],['fe',[todo('ui','in_progress')]],['root',[todo('plan','completed')]],['be',[todo('api','completed')]]]);
+  const sel=T.select(tasks,lists);
+  assert.equal(sel.rootID,'root');
+  assert.deepEqual(sel.groups.map(g=>g.task.id),['root','be','fe']);
+  assert.equal(T.select(tasks,new Map([['old',[todo('stale','pending')]]])),null,'a newer turn without a checklist hides the old one');
+  assert.equal(T.select([],lists),null);
+});
+
+test('collapsed header summarises progress and current step; expanding lists every row as text',()=>{
+  const el=new Element('section');const dock=new T.TodoDock(el,{language:()=>'zh',name:id=>names[id]});
+  const sel={rootID:'r',groups:[{task:{id:'r',assigned_employee_id:'bot_leader'},todos:[todo('读需求','completed'),todo('<img src=x onerror=alert(1)>','in_progress'),todo('跑测试','pending'),todo('旧方案','cancelled')]}]};
+  dock.render(sel);
+  assert.equal(el.hidden,false);
+  const header=find(el,'todo-dock-header')[0];
+  assert.equal(find(el,'todo-dock-label')[0].textContent,'1/3 完成');
+  assert.equal(find(el,'todo-dock-current')[0].textContent,'<img src=x onerror=alert(1)>','model text stays literal text');
+  assert.equal(header.attributes['aria-expanded'],'false');
+  assert.equal(find(el,'todo-dock-list')[0].hidden,true);
+  header.listeners.click();
+  assert.equal(find(el,'todo-dock-list')[0].hidden,false);
+  assert.equal(find(el,'todo-dock-current').length,0,'expanded view does not repeat the current step in the header');
+  const rows=find(el,'todo-dock-row');
+  assert.deepEqual(rows.map(r=>r.className),['todo-dock-row is-completed','todo-dock-row is-in_progress','todo-dock-row is-pending','todo-dock-row is-cancelled']);
+  assert.equal(find(el,'todo-dock-group').length,0,'single bot needs no group heading');
+  assert.doesNotMatch(source,/innerHTML|insertAdjacentHTML/);
+});
+
+test('unchanged renders keep the DOM (focus); a new turn collapses; finished and multi-bot labels',()=>{
+  const el=new Element('section');const dock=new T.TodoDock(el,{language:()=>'en',name:id=>names[id]});
+  const groups=[{task:{id:'r',assigned_employee_id:'bot_leader'},todos:[todo('plan','completed')]},{task:{id:'c',assigned_employee_id:'bot_frontend'},todos:[todo('page','in_progress')]}];
+  dock.render({rootID:'r',groups});const header=find(el,'todo-dock-header')[0];
+  assert.equal(find(el,'todo-dock-current')[0].textContent,'Frontend · page');
+  dock.render({rootID:'r',groups:JSON.parse(JSON.stringify(groups))});
+  assert.equal(find(el,'todo-dock-header')[0],header,'same content does not rebuild');
+  header.listeners.click();
+  assert.deepEqual(find(el,'todo-dock-group').map(g=>g.textContent),['Leader · 1/1','Frontend · 0/1']);
+  dock.render({rootID:'next',groups:[{task:{id:'next',assigned_employee_id:'bot_leader'},todos:[todo('a','completed'),todo('b','cancelled')]}]});
+  assert.equal(find(el,'todo-dock-list')[0].hidden,true,'a new turn starts collapsed');
+  assert.equal(find(el,'todo-dock-label')[0].textContent,'1/1 done');
+  assert.equal(find(el,'todo-dock-symbol')[0].textContent,'✓');
+  dock.render(null);assert.equal(el.hidden,true);
+});
+
+test('app wires todo_update events into the stream and the dock above the composer',()=>{
+  const app=fs.readFileSync(path.join(__dirname,'../web/app.js'),'utf8');
+  const html=fs.readFileSync(path.join(__dirname,'../web/index.html'),'utf8');
+  assert.match(app,/ev\.type === "todo_update"\) \{ const todos = window\.BotsTeamTodos\?\.parse\(ev\.payload\); if \(todos\) stream\.todos = todos; \}/);
+  assert.match(app,/renderTimeline\(filtered\);\n\s+renderTodoDock\(filtered\);/);
+  assert.match(app,/"team_plan","todo_update","tool_execution_start"/);
+  assert.ok(html.indexOf('id="todo-dock"')<html.indexOf('id="chat-input-text"'),'dock sits above the composer');
+  assert.ok(html.indexOf('src="todos.js"')<html.indexOf('src="app.js"'));
+  const ext=fs.readFileSync(path.join(__dirname,'../resources/extensions/control.ts'),'utf8');
+  assert.match(ext,/todo_write: \{ description: "Keep this run's visible working checklist/);
+});

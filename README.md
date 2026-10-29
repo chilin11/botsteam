@@ -42,7 +42,8 @@
 ### 独立 Skills / Plugins / MCP 设置
 
 - Skills 显示真实项目元数据，Bot 仍按需检索/读取；Plugins 独立进入原有指纹/启用管理器，不伪造工具目录。
-- **内置 Computer Use 技能（不是角色）**：所有 Bot 可通过 `skill_list/skill_read` 发现 `computer-use`，再调用 `computer_screenshot` / `computer_action`（点击、拖拽、滚动、按键、粘贴输入、打开应用）。每次截图走 `computer_observe`、每次操作走 `computer_control` 授权（可按项目长期授予）；桌面操作全局串行，坐标基于本 Run 最新截图；截图只回传给模型、不入库。需在「系统设置 → 隐私与安全性」为 BotsTeam 开启**屏幕录制**与**辅助功能**。
+- **内置 Computer Use 技能（不是角色）**：所有 Bot 可通过 `skill_list/skill_read` 发现 `computer-use`，再调用 `computer_screenshot` / `computer_action`（点击、拖拽、滚动、按键、粘贴输入、打开应用）。每次截图走 `computer_observe`、每次操作走 `computer_control` 授权（可按项目长期授予）；桌面操作全局串行，坐标基于本 Run 最新截图；截图只回传给模型、不入库。需在「系统设置 → 隐私与安全性」为 BotsTeam 开启**屏幕录制**与**辅助功能**：App 无法自行授予，首次缺权限时（每次启动每项一次）会自动弹出系统授权框并打开对应设置页，屏幕录制开启后需重启 BotsTeam。
+- **工作清单（todo_write）**：多步骤任务中每个 Bot 维护一份实时清单（整表替换、单项进行中、完成需验证），作为任务事件持久化并经 SSE 回放；输入框上方的折叠 Dock 显示当前这轮“2/5 完成 · 当前项”，展开按成员分组。
 - 文件 Diff 只用 `git cat-file` 读取 HEAD 基线并在 Go 内计算，不执行仓库 textconv/external diff/fsmonitor，不接受 pathspec；拒绝特殊文件，>512 KiB 截断、二进制仅标注。
 - MCP 支持显式配置的项目 stdio / Streamable HTTP 服务，默认停用；不加载项目 `.pi/mcp.json` 或其他应用私有配置，不自动安装，暂不支持 OAuth。保存不连接；手动测试只做原生握手与工具发现，不调用模型或工具。
 - Go 冻结启用服务的每 Run 快照；连接前和工具调用分别经过 `mcp_execute` 授权。Pi 原生 MCP 负责协议和工具循环，stdio 子进程保留在 Go 监督的 Run 进程组，清理完成后才释放工作区。宿主程序使用你的系统账号，**不是 OS 沙箱**。

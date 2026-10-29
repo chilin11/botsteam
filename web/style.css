@@ -141,6 +141,33 @@ a { color: var(--accent-cyan); text-underline-offset: 3px; }
 .project-item-info { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
 .project-item-info .sidebar-item-name, .sidebar-project-path { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sidebar-project-path { font-size: 10px; color: var(--text-dim); }
+/* Conversations nest under the active project: indented with a guide line, one line per thread,
+   actions revealed on hover/focus so the list reads like a quiet session history. */
+.sidebar-conversations { display: flex; flex-direction: column; gap: 1px; margin: 2px 0 6px 19px; padding-left: 9px; border-left: 1px solid var(--border-subtle); min-width: 0; }
+.conversation-head { display: flex; align-items: center; justify-content: space-between; min-height: 24px; padding: 0 0 0 4px; }
+.conversation-head-title { font-size: 11px; font-weight: 500; color: var(--text-dim); }
+.conversation-head .conversation-new { width: 22px; height: 22px; }
+.conversation-list { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.conversation-row { display: flex; align-items: center; gap: 2px; min-width: 0; min-height: 28px; padding-right: 2px; border-radius: var(--radius-sm); color: var(--text-muted); }
+.conversation-row:hover { background: var(--bg-hover); color: var(--text-main); }
+.conversation-row.is-active { background: var(--bg-active); color: var(--text-main); }
+.conversation-main { display: flex; align-items: center; gap: 7px; flex: 1; min-width: 0; height: 28px; padding: 0 4px; text-align: left; color: inherit; background: transparent; border-radius: var(--radius-sm); }
+.conversation-dot { flex: 0 0 5px; width: 5px; height: 5px; border-radius: 50%; background: transparent; }
+.conversation-row.is-running .conversation-dot { background: var(--accent-emerald); }
+.conversation-title { flex: 1; min-width: 0; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.conversation-row.is-active .conversation-title { font-weight: 500; }
+.conversation-action { flex: 0 0 auto; font-size: 12px; color: var(--text-dim); border-radius: 6px; padding: 2px 6px; }
+.conversation-action.icon { display: none; align-items: center; justify-content: center; width: 22px; height: 22px; padding: 0; }
+.conversation-row:hover .conversation-action.icon, .conversation-row:focus-within .conversation-action.icon { display: inline-flex; }
+.conversation-action:hover:not(:disabled) { background: var(--bg-active); color: var(--text-main); }
+.conversation-action:disabled { cursor: not-allowed; opacity: .35 !important; }
+.conversation-rename { flex: 1; min-width: 0; height: 26px; padding: 0 6px; font-size: 13px; color: var(--text-main); background: var(--bg-input, transparent); border: 1px solid var(--border-focus, var(--border-subtle)); border-radius: var(--radius-sm); }
+.conversation-empty { margin: 0; padding: 4px 4px 6px; font-size: 12px; line-height: 1.4; color: var(--text-dim); }
+.conversation-archived-toggle { align-self: flex-start; margin-top: 2px; padding: 3px 4px; font-size: 11px; color: var(--text-dim); border-radius: 6px; }
+.conversation-archived-toggle:hover { color: var(--text-main); background: var(--bg-hover); }
+.conversation-list.is-archived .conversation-row { min-height: 26px; padding-left: 16px; }
+.conversation-list.is-archived .conversation-title { font-size: 12px; color: var(--text-dim); }
+@media (hover: none) { .conversation-action.icon { display: inline-flex; } }
 .sidebar-bottom-bar { display: flex; flex-direction: column; gap: 2px; flex-shrink: 0; margin-top: 12px; padding: 10px 2px 0; border-top: 1px solid var(--border-subtle); }
 .sidebar-nav-item { display: flex; align-items: center; gap: 12px; padding: 9px 10px; text-align: left; border-radius: var(--radius-sm); font-size: 13px; color: var(--text-muted); }
 .sidebar-nav-item:hover { background: var(--bg-hover); color: var(--text-main); }
@@ -151,7 +178,8 @@ a { color: var(--accent-cyan); text-underline-offset: 3px; }
 .context-bar-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .context-avatar { display: inline-flex; justify-content: center; align-items: center; flex: 0 0 28px; color: var(--text-muted); }
 .context-titles { min-width: 0; display: flex; align-items: center; }
-.context-title { font-size: 13.5px; font-weight: 600; overflow-wrap: anywhere; }
+.context-title { min-width: 0; font-size: 13.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.context-avatar[hidden], .context-pill[hidden] { display: none !important; }
 .context-subtitle { display: none !important; }
 .context-bar-right { display: flex; align-items: center; flex-shrink: 0; gap: 16px; }
 .context-pill { font-size: 12px; color: var(--text-dim); }
@@ -808,6 +836,27 @@ input[type="range"] { width: 100%; margin: 8px 0; accent-color: var(--text-muted
 .activity-row.is-error .activity-outcome { color: var(--accent-rose); }
 .activity-tool-body { padding: 10px 12px; }
 
+/* Live checklist dock (todo_write): one quiet line above the composer, expandable. */
+.todo-dock { margin-bottom: 8px; border: 1px solid var(--border-subtle); border-radius: 12px; background: var(--bg-card); overflow: hidden; }
+.todo-dock[hidden] { display: none; }
+.todo-dock-header { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 34px; padding: 6px 12px; text-align: left; font-size: 12px; color: var(--text-muted); background: transparent; }
+.todo-dock-header:hover { color: var(--text-main); background: var(--bg-hover); }
+.todo-dock-symbol { flex: 0 0 auto; width: 14px; text-align: center; color: var(--text-dim); }
+.todo-dock-symbol.is-done { color: var(--accent-emerald); }
+.todo-dock-label { flex: 0 0 auto; font-weight: 500; color: var(--text-main); font-variant-numeric: tabular-nums; }
+.todo-dock-current { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text-muted); }
+.todo-dock-chevron { flex: 0 0 auto; margin-left: auto; font-size: 13px; line-height: 1; color: var(--text-dim); }
+.todo-dock-list { max-height: min(220px, 30vh); overflow: auto; overscroll-behavior: contain; padding: 2px 12px 8px; border-top: 1px solid var(--border-subtle); }
+.todo-dock-list[hidden] { display: none; }
+.todo-dock-group { padding: 8px 0 2px; font-size: 11px; font-weight: 500; color: var(--text-dim); }
+.todo-dock-row { display: flex; align-items: flex-start; gap: 8px; padding: 3px 0; font-size: 12.5px; line-height: 1.45; color: var(--text-muted); }
+.todo-dock-row-symbol { flex: 0 0 14px; height: 14px; margin-top: 2px; display: inline-flex; align-items: center; justify-content: center; font-size: 10px; border: 1px solid var(--border-medium); border-radius: 50%; color: var(--text-dim); }
+.todo-dock-row-content { min-width: 0; overflow-wrap: anywhere; }
+.todo-dock-row.is-in_progress { color: var(--text-main); }
+.todo-dock-row.is-in_progress .todo-dock-row-symbol { border-color: var(--text-main); color: var(--text-main); }
+.todo-dock-row.is-completed .todo-dock-row-symbol { border-color: var(--accent-emerald); background: var(--accent-emerald); color: var(--bg-card); }
+.todo-dock-row.is-completed .todo-dock-row-content { color: var(--text-dim); }
+.todo-dock-row.is-cancelled .todo-dock-row-content { color: var(--text-dim); text-decoration: line-through; }
 /* Pending approvals belong immediately above the composer; input never scrolls away. */
 .dispatcher-island-wrapper .composer-approvals { max-height: min(210px, 27vh); overflow: auto; overscroll-behavior: contain; padding: 10px 12px; margin-bottom: 8px; border: 1px solid var(--border-medium); border-radius: 12px; background: var(--bg-card); }
 .composer-approvals .approval-title-box { gap: 5px 8px; font-size: 12px; }

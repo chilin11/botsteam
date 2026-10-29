@@ -82,7 +82,7 @@ func runBundledTeam(t *testing.T, batch, gate bool) {
 			}
 		}
 		tools := string(body.Tools)
-		if strings.Contains(tools, `"team_list"`) && strings.Contains(tools, `"delegate_tasks"`) && strings.Contains(tools, `"preview_file"`) && strings.Contains(tools, `"computer_screenshot"`) && strings.Contains(tools, `"computer_action"`) {
+		if strings.Contains(tools, `"team_list"`) && strings.Contains(tools, `"delegate_tasks"`) && strings.Contains(tools, `"preview_file"`) && strings.Contains(tools, `"computer_screenshot"`) && strings.Contains(tools, `"computer_action"`) && strings.Contains(tools, `"todo_write"`) {
 			sawTools.Store(true)
 		}
 		w.Header().Set("Content-Type", "text/event-stream")

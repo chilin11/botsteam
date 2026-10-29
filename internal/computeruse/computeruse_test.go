@@ -74,12 +74,38 @@ func TestScreenshotScalesCoordinatesIntoScreenPoints(t *testing.T) {
 }
 
 func TestPermissionsAndPlatformAreReportedHonestly(t *testing.T) {
-	s, _ := newFake(screenInfo{Width: 100, Height: 100, ScreenRecording: false, Accessibility: false})
-	if _, err := s.Screenshot(context.Background(), "r"); !errors.Is(err, ErrScreenCapture) {
-		t.Fatalf("missing screen recording = %v", err)
+	s, host := newFake(screenInfo{Width: 100, Height: 100, ScreenRecording: false, Accessibility: false})
+	count := func(op, kind, pane string) (prompts, panes int) {
+		for _, h := range host.helpers {
+			if h["op"] == op && h["kind"] == kind {
+				prompts++
+			}
+		}
+		for _, c := range host.calls {
+			if c[0] == "/usr/bin/open" && len(c) == 2 && strings.Contains(c[1], pane) {
+				panes++
+			}
+		}
+		return
 	}
-	if _, err := s.Act(context.Background(), "r", Action{Action: "key", Keys: "cmd+s"}); !errors.Is(err, ErrAccessibility) {
-		t.Fatalf("missing accessibility = %v", err)
+	for i := 0; i < 2; i++ {
+		if _, err := s.Screenshot(context.Background(), "r"); !errors.Is(err, ErrScreenCapture) || !strings.Contains(err.Error(), "restart") {
+			t.Fatalf("missing screen recording = %v", err)
+		}
+		if _, err := s.Act(context.Background(), "r", Action{Action: "key", Keys: "cmd+s"}); !errors.Is(err, ErrAccessibility) {
+			t.Fatalf("missing accessibility = %v", err)
+		}
+	}
+	if p, o := count("request", "screen", "Privacy_ScreenCapture"); p != 1 || o != 1 {
+		t.Fatalf("screen recording prompt/pane = %d/%d, want once per launch", p, o)
+	}
+	if p, o := count("request", "accessibility", "Privacy_Accessibility"); p != 1 || o != 1 {
+		t.Fatalf("accessibility prompt/pane = %d/%d, want once per launch", p, o)
+	}
+	for _, h := range host.helpers {
+		if h["op"] == "key" {
+			t.Fatal("input must not be sent without accessibility")
+		}
 	}
 	linux := newService(func(context.Context, string, ...string) ([]byte, error) {
 		t.Fatal("must not run host commands")

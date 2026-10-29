@@ -1,0 +1,101 @@
+// Live working checklists (PI-Desktop TodoDock): bots publish them with todo_write; each
+// todo_update event replaces that task's list. The dock above the composer shows the latest
+// turn in the current view, collapsed to "2/5 done · current step" until expanded.
+(function () {
+  "use strict";
+  const STATUSES = new Set(["pending", "in_progress", "completed", "cancelled"]);
+  const node = (tag, cls, text) => { const el = document.createElement(tag); if (cls) el.className = cls; if (text !== undefined) el.textContent = text; return el; };
+
+  // Parses an event payload; anything malformed yields null and is ignored.
+  function parse(payload) {
+    try {
+      const data = typeof payload === "string" ? JSON.parse(payload) : payload;
+      if (!Array.isArray(data?.todos) || data.todos.length > 50) return null;
+      const todos = [];
+      for (const item of data.todos) {
+        if (!item || typeof item.content !== "string" || !STATUSES.has(item.status)) return null;
+        todos.push({ content: item.content.slice(0, 500), status: item.status });
+      }
+      return todos;
+    } catch { return null; }
+  }
+
+  function progress(todos) {
+    const completed = todos.filter(t => t.status === "completed").length;
+    const cancelled = todos.filter(t => t.status === "cancelled").length;
+    const total = todos.length - cancelled;
+    const finished = todos.every(t => t.status === "completed" || t.status === "cancelled");
+    return { completed, total, finished, allCancelled: todos.length > 0 && cancelled === todos.length, current: todos.find(t => t.status === "in_progress") || null };
+  }
+
+  // tasks: tasks visible in the current view. lists: Map(taskID -> todos).
+  // Returns {rootID, groups:[{task, todos}]} for the newest turn, or null when that turn has none.
+  function select(tasks, lists) {
+    if (!tasks?.length) return null;
+    const byID = new Map(tasks.map(task => [task.id, task]));
+    const rootOf = task => { let current = task, guard = 0; while (current.parent_id && byID.has(current.parent_id) && guard++ < 32) current = byID.get(current.parent_id); return current; };
+    const time = task => Date.parse(task.created_at || "") || 0;
+    let latest = null;
+    for (const task of tasks) { const root = rootOf(task); if (!latest || time(root) > time(latest) || (time(root) === time(latest) && root.id > latest.id)) latest = root; }
+    if (!latest) return null;
+    const groups = tasks.filter(task => rootOf(task).id === latest.id && lists.get(task.id)?.length)
+      .sort((a, b) => (a.id === latest.id ? -1 : b.id === latest.id ? 1 : time(a) - time(b)))
+      .map(task => ({ task, todos: lists.get(task.id) }));
+    return groups.length ? { rootID: latest.id, groups } : null;
+  }
+
+  class TodoDock {
+    // options: language(), name(employeeID) -> display name
+    constructor(container, options) { this.el = container; this.o = options; this.expanded = false; this.rootID = ""; }
+    text(zh, en) { return this.o.language() === "en" ? en : zh; }
+    statusLabel(status) {
+      return { pending: this.text("待办", "Pending"), in_progress: this.text("进行中", "In progress"), completed: this.text("已完成", "Completed"), cancelled: this.text("已取消", "Cancelled") }[status];
+    }
+    render(selection) {
+      const el = this.el; if (!el) return;
+      if (!selection) { el.hidden = true; el.replaceChildren(); this.rootID = ""; this.signature = ""; return; }
+      if (selection.rootID !== this.rootID) { this.rootID = selection.rootID; this.expanded = false; }
+      // Timeline renders are frequent; rebuild only when what the dock shows changed (keeps focus).
+      const signature = JSON.stringify([this.o.language(), this.expanded, selection.groups.map(group => [group.task.id, group.task.assigned_employee_id, this.o.name(group.task.assigned_employee_id), group.todos])]);
+      if (signature === this.signature && !el.hidden) return;
+      this.signature = signature;
+      const all = selection.groups.flatMap(group => group.todos);
+      const p = progress(all);
+      const multi = selection.groups.length > 1;
+      el.hidden = false; el.replaceChildren();
+      el.classList.toggle("is-expanded", this.expanded);
+      const header = node("button", "todo-dock-header"); header.type = "button";
+      header.setAttribute("aria-expanded", String(this.expanded)); header.setAttribute("aria-controls", "todo-dock-list");
+      header.title = this.expanded ? this.text("收起清单", "Collapse checklist") : this.text("展开清单", "Expand checklist");
+      const symbol = node("span", "todo-dock-symbol" + (p.finished ? " is-done" : ""), p.allCancelled ? "⊘" : p.finished ? "✓" : "◐"); symbol.setAttribute("aria-hidden", "true");
+      const label = node("span", "todo-dock-label", p.allCancelled ? this.text("已取消", "Cancelled") : p.finished ? this.text(`${p.completed}/${p.total} 已完成`, `${p.completed}/${p.total} done`) : this.text(`${p.completed}/${p.total} 完成`, `${p.completed}/${p.total} done`));
+      header.append(symbol, label);
+      if (p.current && !this.expanded) {
+        const owner = multi ? selection.groups.find(group => group.todos.includes(p.current)) : null;
+        const current = node("span", "todo-dock-current", (owner ? `${this.o.name(owner.task.assigned_employee_id) || ""} · ` : "") + p.current.content);
+        current.title = p.current.content; header.appendChild(current);
+      }
+      const chevron = node("span", "todo-dock-chevron", this.expanded ? "▾" : "▴"); chevron.setAttribute("aria-hidden", "true");
+      header.appendChild(chevron);
+      header.addEventListener("click", () => { this.expanded = !this.expanded; this.render(selection); this.el.querySelector?.(".todo-dock-header")?.focus?.(); });
+      el.appendChild(header);
+      const list = node("div", "todo-dock-list"); list.id = "todo-dock-list"; list.hidden = !this.expanded; list.setAttribute("role", "list");
+      for (const group of selection.groups) {
+        if (multi) {
+          const gp = progress(group.todos);
+          list.appendChild(node("div", "todo-dock-group", `${this.o.name(group.task.assigned_employee_id) || group.task.title || ""} · ${gp.completed}/${gp.total}`));
+        }
+        for (const todo of group.todos) {
+          const row = node("div", `todo-dock-row is-${todo.status}`); row.setAttribute("role", "listitem");
+          const mark = node("span", "todo-dock-row-symbol", todo.status === "completed" ? "✓" : todo.status === "in_progress" ? "•" : todo.status === "cancelled" ? "−" : "");
+          mark.setAttribute("role", "img"); mark.setAttribute("aria-label", this.statusLabel(todo.status)); mark.title = this.statusLabel(todo.status);
+          const content = node("span", "todo-dock-row-content", todo.content); content.title = todo.content;
+          row.append(mark, content); list.appendChild(row);
+        }
+      }
+      el.appendChild(list);
+    }
+  }
+
+  window.BotsTeamTodos = { parse, progress, select, TodoDock };
+})();

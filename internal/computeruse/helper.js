@@ -4,6 +4,8 @@ ObjC.import('AppKit');
 ObjC.import('CoreGraphics');
 ObjC.bindFunction('CGPreflightScreenCaptureAccess', ['bool', []]);
 ObjC.bindFunction('AXIsProcessTrusted', ['bool', []]);
+ObjC.bindFunction('CGRequestScreenCaptureAccess', ['bool', []]);
+ObjC.bindFunction('AXIsProcessTrustedWithOptions', ['bool', ['id']]);
 
 const TAP = 0; // kCGHIDEventTap
 const pt = (x, y) => $.CGPointMake(x, y);
@@ -73,6 +75,12 @@ function run(argv) {
       const s = $.NSScreen.mainScreen, f = s.frame;
       return JSON.stringify({ width: f.size.width, height: f.size.height, scale: s.backingScaleFactor,
         screen_recording: $.CGPreflightScreenCaptureAccess(), accessibility: $.AXIsProcessTrusted() });
+    }
+    case 'request': {
+      // Shows the system consent alert (macOS only shows it until the user answers once).
+      const granted = a.kind === 'screen' ? $.CGRequestScreenCaptureAccess()
+        : $.AXIsProcessTrustedWithOptions($({ AXTrustedCheckOptionPrompt: true }));
+      return JSON.stringify({ ok: true, granted: granted });
     }
     case 'move': move(a.x, a.y); break;
     case 'click': click(a.x, a.y, a.button, a.count || 1); break;

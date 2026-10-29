@@ -28,7 +28,8 @@ Use this only when the task genuinely needs a desktop GUI: verifying a native ap
 - Screenshots go to the model provider. Mention this if the screen may contain sensitive data.
 
 ## Permissions & failures
-- "Screen Recording permission is not granted" → ask the user to enable BotsTeam in System Settings → Privacy & Security → Screen Recording, then restart BotsTeam.
-- "Accessibility permission is not granted" → enable BotsTeam in Privacy & Security → Accessibility.
+- macOS permissions cannot be granted by an app itself. On the first miss per launch BotsTeam automatically shows the system consent prompt and opens the matching System Settings pane — tell the user exactly which switch to turn on, then stop and wait; do not retry in a loop.
+  - "Screen Recording permission is not granted" → Privacy & Security → Screen Recording → BotsTeam, then restart BotsTeam.
+  - "Accessibility permission is not granted" → Privacy & Security → Accessibility → BotsTeam (effective immediately; retry once).
 - Denied approval means the user declined: do not retry the same action; explain and continue without it.
 - Only the main display is captured. Report honestly what you could and could not verify.
