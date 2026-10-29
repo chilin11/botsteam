@@ -370,8 +370,8 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 		if status != core.TaskCompleted {
 			h.UnresolvedIssues = store.BoundText(unresolved+" "+reason, 2048)
 		}
-		persistErr := e.store.FinalizeTask(cleanup, t.ID, runID, status, rs, summary, reason, h)
-		// FinalizeTask persists the terminal event atomically with task/run/handoff.
+		persistErr := e.store.FinalizeTaskWithReply(cleanup, t.ID, runID, status, rs, summary, reason, h, finalText)
+		// The full final reply and bounded handoff commit with the terminal event.
 		result = errors.Join(result, cleanupErr, persistErr)
 	}()
 	if e.opts.PrepareRun != nil {
@@ -466,7 +466,13 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 		return fmt.Errorf("unexpected prompt disposition %q", disposition)
 	}
 	// Only a session that received a full turn may be continued later.
-	plan.writeMarker(sessionMarker{TaskID: t.ID, TeamSHA: teamSHA, RulesSHA: rulesSHA})
+	if markerErr := plan.writeMarker(sessionMarker{TaskID: t.ID, TeamSHA: teamSHA, RulesSHA: rulesSHA}); markerErr != nil {
+		// Do not silently promise reliable history reuse or abort otherwise valid
+		// model work. Persist a non-secret, Run-scoped warning in the execution flow.
+		if err := e.emit(j.ctx, t.ID, runID, "session_warning", `{"code":"session_checkpoint_unavailable"}`); err != nil {
+			return fmt.Errorf("persist session checkpoint warning: %w", errors.Join(markerErr, err))
+		}
+	}
 	waitCtx, waitCancel := context.WithCancel(j.ctx)
 	defer waitCancel()
 	settled := make(chan error, 1)

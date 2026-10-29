@@ -76,3 +76,19 @@ test('two member replies stay inline beneath their pipeline, without a folded te
   assert.deepEqual(turn.children.map(node=>node.id),['user','plan','reply-one','reply-two']);
   assert.equal(turn.children.some(node=>node.tagName==='details'),false);
 });
+
+test('authoritative final reply survives bounded summaries, replay and stale snapshots without mixing runs',()=>{
+ const final='BEGIN完整原文🙂\n'+'结果与限制。'.repeat(10000)+'\nEND_FINAL';
+ const events=[ev(1,'run_starting','run1',''),ev(2,'text_delta','run1','Unverified preview'),ev(3,'task_completed','run1',JSON.stringify({summary:'Bounded handoff\n[bounded]',reply:final}))];
+ for(const p of [create(),create()]){
+  for(const event of events)p.ingest(event);p.ingest(events[2]);
+  for(const status of ['completed','running']){const reply=p.project([{...task,status,result_summary:'Bounded handoff\n[bounded]'}]).find(row=>row.kind==='reply');assert.equal(reply.text,final);assert.equal(reply.status,'completed');}
+  p.ingest(ev(4,'run_starting','run2',''));p.ingest(ev(5,'text_delta','run2','Next run only'));
+  const rows=p.project([task]).filter(row=>row.kind==='reply');assert.equal(rows[0].text,final);assert.equal(rows[1].text,'Next run only');
+ }
+});
+
+test('live reply retains both ends of text longer than the former 40000 character window',()=>{
+ const p=create(),text='BEGIN '+ 'x'.repeat(45000)+' END';p.ingest(ev(1,'text_delta','run1',text));
+ assert.equal(p.project([task]).find(row=>row.kind==='reply').text,text);
+});

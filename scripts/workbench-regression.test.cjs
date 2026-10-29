@@ -61,7 +61,7 @@ test('deleted preview clears address and missing artifacts never invent a previe
 test('tool activity merges matching start/end and retains actual failure',()=>{
   const f=fixture(),w=f.workbench();const data={toolName:'write',toolCallId:'call-1',args:{path:'index.html'}};
   w.event({id:1,run_id:'r',type:'tool_execution_start',payload:JSON.stringify(data)},'Frontend');w.event({id:2,run_id:'r',type:'tool_execution_end',payload:JSON.stringify({...data,isError:true,summary:'denied'})},'Frontend');
-  assert.equal(w.tools.size,1);const entry=[...w.tools.values()][0];assert.equal(entry.error,true);assert.equal(entry.ended,true);assert.equal(entry.args.path,'index.html');
+  const calls=w.activity.tasks.get(undefined).runs.get('r').calls;assert.equal(calls.size,1);const entry=[...calls.values()][0];assert.equal(entry.error,true);assert.equal(entry.ended,true);assert.equal(entry.args.path,'index.html');
   const view=f.context.window.BotsTeamActivity.describe(entry,true,entry.status);assert.match(view.outcome,/Failed/);assert.equal(f.el('workbench-tool-list').children.length,0,'no hidden tools pane is built');
 });
 test('permission editor cannot save before authoritative load or after a failed load',async()=>{
@@ -110,7 +110,7 @@ test('confirmed scheduler handoff is not a failed delegation or a completed chil
   const events=[event(1,'tool_execution_start',{toolName:'delegate_task',toolCallId:'one',args:{title:'Child'}}),event(2,'tool_execution_end',{toolName:'delegate_task',toolCallId:'one',isError:true,summary:'Unexpected end of JSON input'}),event(3,'task_phase',{phase:'waiting_children'})];
   for(const e of events){p.ingest(e);w.event(e,'Leader');}p.render(container,'leader','initial',{english:true,status:'settled'});
   assert.match(container.textContent,/Handed off.*waiting for child tasks/);assert.doesNotMatch(container.textContent,/Failed|Completed|Unexpected end/);
-  const tool=[...w.tools.values()][0];assert.equal(tool.error,false);assert.match(A.describe(tool,true,'settled').outcome,/Handed off/);
+  const tool=[...w.activity.tasks.get('leader').runs.get('initial').calls.values()][0];assert.equal(tool.error,false);assert.match(A.describe(tool,true,'settled').outcome,/Handed off/);
 });
 
 test('history does not reopen a preview; live preview still opens the artifact',()=>{
@@ -282,4 +282,27 @@ test('unfolded member transcript keeps speech/tool order across runs and reuses 
   add(6,'text_delta','r2',' Still streaming.');projection.renderTask(container,'worker',{english:true,status:'running'});
   assert.equal(container.children[0],first);assert.equal(first.children[1],row);
   assert.equal(container.textContent.split('node --check').length,2);
+});
+
+test('long continuous execution text keeps its beginning and latest tail while redacting beyond 4000 characters',()=>{
+  const f=fixture(),p=new f.context.window.BotsTeamActivity.Projection(),out=new Element();
+  const add=(id,text)=>{p.ingest({id,type:'text_delta',task_id:'worker',run_id:'run',payload:text});p.render(out,'worker','run',{english:true});};
+  const beginning='BEGIN '+ 'x'.repeat(4100);add(1,beginning);const row=out.children[0];
+  add(2,' LATEST_VISIBLE_TEXT');assert.equal(out.textContent,beginning+' LATEST_VISIBLE_TEXT');assert.equal(out.children[0],row);
+  add(3,' y'.repeat(5000)+' password=fixture-secret END');
+  assert.ok(out.textContent.startsWith('BEGIN '));assert.ok(out.textContent.endsWith('password=[redacted] END'));assert.doesNotMatch(out.textContent,/fixture-secret/);
+  p.ingest({id:3,type:'text_delta',task_id:'worker',run_id:'run',payload:'duplicate'});p.render(out,'worker','run',{english:true});assert.doesNotMatch(out.textContent,/duplicate/);
+});
+
+test('shared activity is ingested only by its owner; Workbench has no competing tool map',()=>{
+  const f=fixture(),p=new f.context.window.BotsTeamActivity.Projection();f.options.activity=()=>p;const w=f.workbench();
+  const event={id:1,type:'tool_execution_start',task_id:'worker',run_id:'r',payload:JSON.stringify({toolName:'read',toolCallId:'c',args:{path:'real.txt'}})};
+  p.ingest(event);w.event(event,'Bot');assert.equal(w.activity,null);assert.equal(w.tools,undefined);assert.equal(p.tasks.get('worker').runs.get('r').version,1);
+  w.reset(f.options.project());assert.equal(p.tasks.size,1,'only the shared projection owner clears it');
+});
+
+test('session checkpoint failure is a visible non-secret Run-scoped diagnostic',()=>{
+  const f=fixture(),p=new f.context.window.BotsTeamActivity.Projection(),out=new Element();
+  p.ingest({id:1,type:'session_warning',task_id:'worker',run_id:'r',payload:JSON.stringify({code:'session_checkpoint_unavailable',error:'PRIVATE PATH'})});
+  p.renderTask(out,'worker',{english:true});assert.match(out.textContent,/checkpoint could not be saved/);assert.doesNotMatch(out.textContent,/PRIVATE PATH|Run tool/);
 });

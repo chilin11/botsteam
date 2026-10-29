@@ -139,28 +139,45 @@ func awaitTask(t *testing.T, s *store.Store, id string) *core.Task {
 }
 
 func TestAcceptedPromptActuallyCompletesAndRecordsOutcome(t *testing.T) {
-	e, s := offlineEngine(t, nil)
-	ctx := context.Background()
-	task, err := e.SubmitTask(ctx, SubmitTaskRequest{ProjectID: "proj_botsteam", Title: "offline task", Mode: core.ModeDirect})
-	if err != nil {
-		t.Fatal(err)
-	}
-	result := awaitTask(t, s, task.ID)
-	if result.Status != core.TaskCompleted || result.ResultSummary != "OFFLINE FINAL RESULT" {
-		t.Fatalf("accepted task failed or streaming preview used as final: %+v", result)
-	}
-	events, err := s.ListEvents(ctx, task.ID, 0, 100)
-	if err != nil {
-		t.Fatal(err)
-	}
-	terminal := 0
-	for _, ev := range events {
-		if ev.Type == "task_completed" || ev.Type == "task_failed" || ev.Type == "task_cancelled" || ev.Type == "task_interrupted" {
-			terminal++
-		}
-	}
-	if terminal != 1 {
-		t.Fatalf("expected one atomic terminal event, got %d", terminal)
+	for _, tc := range []struct{ name, reply string }{
+		{"short", "OFFLINE FINAL RESULT"},
+		{"long", "BEGIN\n" + strings.Repeat("完整结果🙂\n", 3000) + "END_FINAL"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("BOTSTEAM_TEST_FINAL_TEXT", tc.reply)
+			e, s := offlineEngine(t, nil)
+			ctx := context.Background()
+			task, err := e.SubmitTask(ctx, SubmitTaskRequest{ProjectID: "proj_botsteam", Title: "offline task", Mode: core.ModeDirect})
+			if err != nil {
+				t.Fatal(err)
+			}
+			result := awaitTask(t, s, task.ID)
+			if result.Status != core.TaskCompleted || result.ResultSummary != store.BoundText(tc.reply, 8192) {
+				t.Fatalf("accepted task failed or streaming preview used as final: %+v", result)
+			}
+			events, err := s.ListEvents(ctx, task.ID, 0, 100)
+			if err != nil {
+				t.Fatal(err)
+			}
+			terminal := 0
+			for _, ev := range events {
+				if ev.Type == "task_completed" || ev.Type == "task_failed" || ev.Type == "task_cancelled" || ev.Type == "task_interrupted" {
+					terminal++
+					var output struct {
+						Reply string `json:"reply"`
+					}
+					if err := json.Unmarshal([]byte(ev.Payload), &output); err != nil {
+						t.Fatal(err)
+					}
+					if output.Reply != tc.reply {
+						t.Fatal("terminal event lost full authoritative reply")
+					}
+				}
+			}
+			if terminal != 1 {
+				t.Fatalf("expected one atomic terminal event, got %d", terminal)
+			}
+		})
 	}
 }
 

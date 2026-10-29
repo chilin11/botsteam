@@ -22,7 +22,7 @@
       if (!run) { run = {id:`reply:${event.task_id}:${key}`,kind:"reply",runID:event.run_id || "",time:event.created_at,eventID:event.id,text:"",status:"running",tools:new Map(),approvals:new Set()}; state.runs.set(key,run); }
       if(event.type==="run_starting")run.phase="starting";
       if(event.type==="run_ready")run.phase="responding";
-      if (event.type === "text_delta") {run.text = (run.text + event.payload).slice(-40000);run.phase="typing";run.textAt=Date.parse(event.created_at)||0;}
+      if (event.type === "text_delta") {run.text += event.payload;run.phase="typing";run.textAt=Date.parse(event.created_at)||0;}
       if(event.type==="task_phase")run.phase=data.phase;
       if(event.type==="tool_execution_start") {run.tools.set(data.toolCallId||event.id,data.toolName||"");run.phase="tool";}
       if(event.type==="tool_execution_end") {run.tools.delete(data.toolCallId||event.id);if(run.phase!=="waiting_children")run.phase=run.tools.size?"tool":"responding";}
@@ -33,7 +33,7 @@
       if(["permission_requested","permission_pending"].includes(event.type))run.approvals.add(data.id||event.id);
       else if(event.type.startsWith("permission_"))run.approvals.delete(data.id||event.id);
       if(event.type==="task_phase"&&data.phase==="waiting_children")run.tools.clear();
-      if (["task_completed","task_failed","task_cancelled","task_interrupted"].includes(event.type)) { run.status=event.type.slice(5); run.summary=data.summary || ""; run.terminal=true;run.tools.clear();run.approvals.clear(); }
+      if (["task_completed","task_failed","task_cancelled","task_interrupted"].includes(event.type)) { run.status=event.type.slice(5); run.summary=data.summary || ""; run.finalText=typeof data.reply==="string"?data.reply:undefined; run.terminal=true;run.tools.clear();run.approvals.clear(); }
       return true;
     }
     response(task,run,latest=true,now=Date.now()) {
@@ -58,9 +58,9 @@
         const last=runs.at(-1);
         for (const run of runs) {
           const latest=run===last;
-          if (!latest && !run.text && !run.summary) continue;
+          if (!latest && !run.text && !run.summary && !run.finalText) continue;
           const status=latest ? (run.terminal&&!terminal(task.status)?run.status:task.status) : (run.terminal ? run.status : "settled");
-          const text=latest && terminal(status) ? (task.result_summary || run.summary || run.text) : (run.summary || run.text);
+          const text=run.finalText ?? (latest && terminal(status) ? (task.result_summary || run.summary || run.text) : (run.summary || run.text));
           if (!text && state.plans.size && (!latest || task.status==="pending")) continue;
           entries.push({...run,kind:"reply",task,latest,status,text,activity:this.response(task,run,latest),runID:run.runID || (latest?task.run_id:"") || ""});
         }

@@ -94,7 +94,7 @@
     }
   }
   class Workbench {
-    constructor(options) { this.options = options; this.sequence = 0; this.projectID = ""; this.files = new Set(); this.filesLoaded = false; this.previewPath = ""; this.tools = new Map(); this.tab = "preview"; this.inspectedTaskID = null; this.activity = options.activity ? null : (window.BotsTeamActivity ? new window.BotsTeamActivity.Projection() : null); }
+    constructor(options) { this.options = options; this.sequence = 0; this.projectID = ""; this.files = new Set(); this.filesLoaded = false; this.previewPath = ""; this.tab = "preview"; this.inspectedTaskID = null; this.activity = options.activity ? null : (window.BotsTeamActivity ? new window.BotsTeamActivity.Projection() : null); }
     el(id) { return document.getElementById(id); }
     text(zh, en) { return this.options.language() === "en" ? en : zh; }
     init() {
@@ -163,7 +163,7 @@
       if (tab === "member" && this.inspectedTaskID) this.renderMember(this.inspectedTaskID);
     }
     reset(project) {
-      this.sequence++; this.projectID = project?.id || ""; this.previewPath = ""; this.files = new Set(); this.filesLoaded = false; this.tools.clear(); this.activity?.clear(); this.memberView = null;
+      this.sequence++; this.projectID = project?.id || ""; this.previewPath = ""; this.files = new Set(); this.filesLoaded = false; this.activity?.clear(); this.memberView = null;
       this.el("preview-frame").src = "about:blank"; this.el("preview-frame").hidden = true; this.el("preview-empty").hidden = false; this.el("preview-path").textContent = "";
       if (this.el("browser-url-input")) this.el("browser-url-input").value = "";
       this.inspectedTaskID = null; this.el("workbench-member-container")?.replaceChildren(); if (this.el("workbench-member-empty")) this.el("workbench-member-empty").hidden = false;
@@ -432,37 +432,18 @@
       this._memberUpdateTimer = setTimeout(() => { this._memberUpdateTimer=null;if (this.tab === "member" && this.inspectedTaskID === taskID) this.renderMember(taskID); }, 50);
     }
     event(event, employeeName, replay = false) {
+      // The App ingests its shared projection once. Only standalone Workbenches
+      // own a fallback projection; never keep a competing tools/status map here.
       this.activity?.ingest(event);
-      if(["text_delta","run_ready","run_starting","task_phase"].includes(event.type))this.refreshMember(event.task_id);
-      if (event.type === "workspace_preview") { if (!replay && !this.nativeBrowser) { try { this.previewFile(JSON.parse(event.payload).path); } catch { /* malformed old event */ } } return; }
-      if (event.type === "task_phase" && window.BotsTeamActivity) {
-        try {
-          if (JSON.parse(event.payload).phase === "waiting_children") {
-            const entry = [...this.tools.values()].reverse().find(call => call.taskID === event.task_id && call.runID === event.run_id && ["delegate_task", "delegate_tasks"].includes(call.name));
-            if (entry) { window.BotsTeamActivity.handoff(entry); this.refreshMember(event.task_id); }
-          }
-        } catch { /* Ignore malformed historical phases. */ }
-        return;
+      if (["text_delta","run_ready","run_starting","task_phase","session_warning","tool_execution_start","tool_execution_end","task_completed","task_cancelled","task_failed","task_interrupted"].includes(event.type)) this.refreshMember(event.task_id);
+      if (replay || this.nativeBrowser) return;
+      if (event.type === "workspace_preview") {
+        try { this.previewFile(JSON.parse(event.payload).path); } catch { /* malformed old event */ }
+      } else if (event.type === "task_completed") {
+        let summary = ""; try { summary = JSON.parse(event.payload).summary || ""; } catch { /* no summary */ }
+        const detectedUrl = extractWebUrl(summary);
+        if (detectedUrl) this.navigate(detectedUrl);
       }
-      if (["task_completed", "task_cancelled", "task_failed", "task_interrupted"].includes(event.type)) {
-        for (const entry of this.tools.values()) if (entry.taskID === event.task_id && !entry.ended) entry.status = event.type.slice(5);
-        this.refreshMember(event.task_id);
-        if (event.type === "task_completed" && !replay && !this.nativeBrowser) {
-          let summary = ""; try { summary = JSON.parse(event.payload).summary || ""; } catch { /* no summary */ }
-          const detectedUrl = extractWebUrl(summary);
-          if (detectedUrl) this.navigate(detectedUrl);
-        }
-        return;
-      }
-      if (!["tool_execution_start", "tool_execution_end"].includes(event.type)) return;
-      let data; try { data = JSON.parse(event.payload); } catch { return; }
-      if (!data || typeof data !== "object") return;
-      const key = `${event.run_id || event.task_id}:${data.toolCallId || event.id}`;
-      const previous = this.tools.get(key); if (previous?.ended && event.type === "tool_execution_start") return;
-      const call = window.BotsTeamActivity?.merge(previous, event) || { name: data.toolName, args: previous?.args || data.args || {}, ended: event.type === "tool_execution_end", error: !!data.isError };
-      this.tools.set(key, { ...call, taskID: event.task_id, employeeName: employeeName || previous?.employeeName || "Bot", status: "running" });
-      if (this.tools.size > 100) this.tools.delete(this.tools.keys().next().value);
-      this.refreshMember(event.task_id);
     }
   }
   window.BotsTeamWorkbench = Workbench;

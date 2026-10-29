@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -108,7 +109,9 @@ func TestChatSessionPlanAndPrompts(t *testing.T) {
 	team, _ := e.teamMembers(ctx)
 	prompt := promptPayload{instructions: []instructionSnapshot{{Path: "AGENTS.md", Content: "RULE"}}}
 	teamSHA, rulesSHA := contextHashes(prompt, team)
-	p1.writeMarker(sessionMarker{TaskID: first.ID, TeamSHA: teamSHA, RulesSHA: rulesSHA})
+	if err := p1.writeMarker(sessionMarker{TaskID: first.ID, TeamSHA: teamSHA, RulesSHA: rulesSHA}); err != nil {
+		t.Fatal(err)
+	}
 	if p := e.planSession(ctx, first, leader); p.kind != sessionDelegated {
 		t.Fatal("same Leader task after delegation resumes with deliveries")
 	}
@@ -145,7 +148,7 @@ func TestChatSessionPlanAndPrompts(t *testing.T) {
 	if k1 := promptCacheKey(leader, "sys"); k1 != promptCacheKey(leader, "sys") || !strings.HasPrefix(k1, "bt-") || k1 == promptCacheKey(front, "sys") || k1 == promptCacheKey(leader, "other") {
 		t.Fatal("cache key must be stable per member+model+system and differ otherwise")
 	}
-	// Startup pruning: finished task-scoped sessions and idle chat sessions go.
+	// Finished task sessions go; an old directory with recent chat activity stays.
 	taskDir := filepath.Join(dir, "t-"+first.ID)
 	os.MkdirAll(taskDir, 0o700)
 	old := time.Now().Add(-sessionRetention - time.Hour)
@@ -154,8 +157,8 @@ func TestChatSessionPlanAndPrompts(t *testing.T) {
 	if _, err := os.Stat(taskDir); !os.IsNotExist(err) {
 		t.Fatal("finished task-scoped session must be pruned")
 	}
-	if _, err := os.Stat(p1.dir); !os.IsNotExist(err) {
-		t.Fatal("idle chat session must be pruned")
+	if _, err := os.Stat(p1.dir); err != nil {
+		t.Fatal("recent chat history must survive an old directory mtime", err)
 	}
 }
 
@@ -244,5 +247,115 @@ func TestMemberSessionContinuesAcrossLeaderTurnsAndIsolatesConcurrentWork(t *tes
 		if !strings.Contains(text, field) {
 			t.Fatal("continued worker is missing current identity/assignment/dependencies", field, text)
 		}
+	}
+}
+
+func TestPruneSessionsUsesLatestCheckpointAndHistoryActivity(t *testing.T) {
+	ctx := context.Background()
+	s, err := store.Open(filepath.Join(t.TempDir(), "prune.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	dir := t.TempDir()
+	e := NewEngine(s, Options{PiPath: "/nonexistent/offline-pi", SessionDir: dir})
+	defer e.Close(ctx)
+	old := time.Now().Add(-sessionRetention - time.Hour)
+	for _, tc := range []struct {
+		name, marker     string
+		freshJSONL, keep bool
+	}{
+		{"c-recent-marker", `{"updated_at":"` + time.Now().UTC().Format(time.RFC3339Nano) + `"}`, false, true},
+		{"d-recent-jsonl", `{"updated_at":"` + old.UTC().Format(time.RFC3339) + `"}`, true, true},
+		{"w-idle", `{"updated_at":"` + old.UTC().Format(time.RFC3339) + `"}`, false, false},
+		{"c-malformed", `{broken`, false, true},
+		{"w-legacy", `{"task_id":"old-format"}`, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(dir, tc.name)
+			if err := os.MkdirAll(path, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			for name, body := range map[string]string{markerFile: tc.marker, "history.jsonl": "{}\n"} {
+				file := filepath.Join(path, name)
+				if err := os.WriteFile(file, []byte(body), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if name != "history.jsonl" || !tc.freshJSONL {
+					if err := os.Chtimes(file, old, old); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if err := os.Chtimes(path, old, old); err != nil {
+				t.Fatal(err)
+			}
+			e.pruneSessions(ctx)
+			_, err := os.Stat(path)
+			if tc.keep && err != nil {
+				t.Fatal("active or uncertain session deleted", err)
+			}
+			if !tc.keep && !os.IsNotExist(err) {
+				t.Fatal("truly idle session retained", err)
+			}
+		})
+	}
+}
+
+func TestNewTurnExplicitlyRevokesAllDeletedProjectRules(t *testing.T) {
+	before := promptPayload{instructions: []instructionSnapshot{{Path: "AGENTS.md", Content: "OLD_RULE"}}}
+	_, rulesSHA := contextHashes(before, nil)
+	for _, parent := range []string{"", "leader-round"} {
+		task := &core.Task{ID: "new", ParentID: parent, Title: "Current goal"}
+		text := newTurnPrompt(task, promptPayload{}, nil, "", nil, sessionMarker{RulesSHA: rulesSHA})
+		raw := strings.Split(strings.Split(text, "Task-local update (JSON):\n")[1], "\n\nTask goal:")[0]
+		var update map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(raw), &update); err != nil {
+			t.Fatal(err)
+		}
+		if string(update["project_instruction_snapshots"]) != "[]" {
+			t.Fatalf("deleted rules were not explicitly cleared: %s", raw)
+		}
+		if !strings.Contains(text, "empty list revokes") || strings.Contains(text, "OLD_RULE") {
+			t.Fatal("rule revocation instruction missing or stale rule reintroduced")
+		}
+		_, emptySHA := contextHashes(promptPayload{}, nil)
+		next := newTurnPrompt(task, promptPayload{}, nil, "", nil, sessionMarker{RulesSHA: emptySHA})
+		if strings.Contains(next, `"project_instruction_snapshots"`) {
+			t.Fatal("unchanged empty rules should not be resent")
+		}
+	}
+}
+
+func TestSessionMarkerAtomicWriteReportsFailures(t *testing.T) {
+	plan := sessionPlan{dir: t.TempDir()}
+	if err := plan.writeMarker(sessionMarker{TaskID: "first"}); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(plan.dir, markerFile)
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatal("marker must be private", err)
+	}
+	if err := plan.writeMarker(sessionMarker{TaskID: "second"}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	var marker sessionMarker
+	if err != nil || json.Unmarshal(raw, &marker) != nil || marker.TaskID != "second" || marker.UpdatedAt == "" {
+		t.Fatal("atomic marker replacement failed", err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := plan.writeMarker(sessionMarker{TaskID: "third"}); err == nil {
+		t.Fatal("marker write failure silently ignored")
+	}
+	files, err := os.ReadDir(plan.dir)
+	if err != nil || len(files) != 1 || files[0].Name() != markerFile {
+		t.Fatal("failed checkpoint left temporary files", err)
 	}
 }

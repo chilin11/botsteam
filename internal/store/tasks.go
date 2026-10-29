@@ -158,6 +158,16 @@ func (s *Store) SaveHandoff(ctx context.Context, h *core.HandoffContract) error 
 
 // FinalizeTask commits the task, run and output together; terminal tasks are never rewritten.
 func (s *Store) FinalizeTask(ctx context.Context, taskID, runID string, status core.TaskStatus, runStatus core.RunStatus, summary, errMsg string, h *core.HandoffContract) error {
+	return s.finalizeTask(ctx, taskID, runID, status, runStatus, summary, errMsg, h, "")
+}
+
+// FinalizeTaskWithReply preserves the authoritative final assistant text in the
+// same terminal event transaction; bounded handoff summaries remain unchanged.
+func (s *Store) FinalizeTaskWithReply(ctx context.Context, taskID, runID string, status core.TaskStatus, runStatus core.RunStatus, summary, errMsg string, h *core.HandoffContract, reply string) error {
+	return s.finalizeTask(ctx, taskID, runID, status, runStatus, summary, errMsg, h, reply)
+}
+
+func (s *Store) finalizeTask(ctx context.Context, taskID, runID string, status core.TaskStatus, runStatus core.RunStatus, summary, errMsg string, h *core.HandoffContract, reply string) error {
 	if !Terminal(status) {
 		return errors.New("terminal task status required")
 	}
@@ -214,7 +224,13 @@ func (s *Store) FinalizeTask(ctx context.Context, taskID, runID string, status c
 			return err
 		}
 	}
-	payload, err := json.Marshal(map[string]any{"status": status, "summary": summary})
+	output := map[string]any{"status": status, "summary": summary}
+	// User interruption wins above. Never present an unverified/failed run as a
+	// complete reply, even if FinalResult arrived immediately before cancellation.
+	if runStatus == core.RunSettled && (status == core.TaskCompleted || status == core.TaskFailed) && reply != "" {
+		output["reply"] = reply
+	}
+	payload, err := json.Marshal(output)
 	if err != nil {
 		return err
 	}

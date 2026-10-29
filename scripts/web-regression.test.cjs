@@ -34,11 +34,12 @@ class Element {
 
 function fixture(initialStorage = {}) {
   const elements = new Map(); const writes = []; const taskWrites = []; const cancelWrites = []; const sources = []; const moves = []; let accept = true; let fileResponse, listResponse, saveResponse, taskResponse, fetchResponse, moveResponse;
+  const timers = new Set();
   const storage = new Map([['botsteam_lang','en'], ...Object.entries(initialStorage)]);
   const document = { getElementById(id) { if (!elements.has(id)) elements.set(id, new Element()); return elements.get(id); }, createElement: tag => new Element(tag), querySelectorAll: () => [], querySelector: () => null };
   document.getElementById('chat-timeline').appendChild(new Element());
   const pending = () => new Promise(() => {});
-  const context = { console, document, navigator: { language: 'en' }, localStorage: { getItem: key => storage.get(key) || null, setItem: (key,value) => storage.set(key,value) }, setTimeout() {}, clearTimeout() {}, alert() {}, confirm: () => accept, EventSource: class { constructor(url) {this.url=url;this.listeners={};sources.push(this);} addEventListener(name,fn) {this.listeners[name]=fn;} close() {this.closed=true;} }, FormData: class {}, Event: class { constructor(type) { this.type = type; } }, fetch: async (url, options = {}) => {
+  const context = { console, document, navigator: { language: 'en' }, localStorage: { getItem: key => storage.get(key) || null, setItem: (key,value) => storage.set(key,value) }, setTimeout(callback,delay) {const timer={callback,delay};timers.add(timer);return timer;}, clearTimeout(timer) {timers.delete(timer);}, alert() {}, confirm: () => accept, EventSource: class { constructor(url) {this.url=url;this.listeners={};sources.push(this);} addEventListener(name,fn) {this.listeners[name]=fn;} close() {this.closed=true;} }, FormData: class {}, Event: class { constructor(type) { this.type = type; } }, fetch: async (url, options = {}) => {
     if (fetchResponse) return fetchResponse(url, options);
     if (url === '/api/direct') { const {employee_id}=JSON.parse(options.body); return {ok:true,json:async()=>({id:'direct_'+employee_id,root_path:'',default_employee_id:employee_id})}; }
     if (url === '/api/direct/attach') { const body=JSON.parse(options.body);moves.push(body);return moveResponse?moveResponse(body):{ok:true,json:async()=>({...body,conversation_id:'moved-'+body.employee_id})}; }
@@ -55,7 +56,7 @@ function fixture(initialStorage = {}) {
   source = source.replace(marker, `  globalThis.harness = { switchProject, switchView, filterAndRenderTimeline: (tasks) => { if(tasks)lastLoadedTasks=tasks; filterAndRenderTimeline(tasks); }, openFile, saveCurrentFile, renderTimeline: tasks => { lastLoadedTasks=tasks; renderTimeline(tasks); }, handleStreamEvent,
     apiFetch, startSSE, pollStatus, focusTask, copyReply, setClipboard: fn => {navigator.clipboard={writeText:fn};}, flushDrafts: () => composerDrafts.flush?.(),
     setWorkbench: value => {workbench=value;}, connection: () => streamState,
-    renderFileList, loadFiles, loadProjects, updateWorkspaceUI, handleComposerKeydown, handleSendOrStop, saveComposerDraft, submitCurrentTask, updateSendStopButton, stopCurrentTasks,
+    renderFileList, loadFiles, loadTasks, loadProjects, updateWorkspaceUI, handleComposerKeydown, handleSendOrStop, saveComposerDraft, submitCurrentTask, updateSendStopButton, stopCurrentTasks,
     renderTargetPicker, renderSidebarBots, selectConversation, employeeDisplayName, projectDisplayName, updateModelContextTip, updateContextUI, changeBotWorkspace, openBotSettings, renderBotSwitcher, loadBotConfigIntoForm, saveBotConfiguration, loadEmployees, employees: () => employees, renderHeroTeam,
     setLanguageForTest: value => { currentLang = value; }, setProviders: value => { configuredProviders = value; },
     project: () => currentProject, view: () => currentView, setCurrentProject: p => { currentProject = p; },
@@ -63,7 +64,7 @@ function fixture(initialStorage = {}) {
   context.window={};vm.createContext(context);for(const file of ['chat-state.js','messages.js','activity.js','pipeline.js','team-rail.js'])vm.runInContext(fs.readFileSync(path.join(root,'web',file),'utf8'),context);vm.runInContext(source, context);
   context.harness.setProjects([{ id: 'A' }, { id: 'B' }]); context.harness.switchProject('A');
   return { ...context.harness, document, writes, taskWrites, cancelWrites, storage, sources, moves, setMoveResponse: fn => {moveResponse=fn;}, setFetch: fn => {fetchResponse=fn;}, setConfirm: value => { accept = value; }, setFileResponse: value => { fileResponse = value; },
-    setListResponse: value => { listResponse = value; }, setSaveResponse: value => { saveResponse = value; }, setTaskResponse: value => { taskResponse = value; } };
+    setListResponse: value => { listResponse = value; }, setSaveResponse: value => { saveResponse = value; }, setTaskResponse: value => { taskResponse = value; }, flushTimers: async delay => { for(const timer of [...timers].filter(timer=>timer.delay===delay)){timers.delete(timer);await timer.callback();} } };
 }
 
 const task = status => ({ id: 'task', assigned_employee_id: 'bot', status, title: 'Goal', description: 'original goal', result_summary: status === 'completed' ? 'final answer' : '' });
@@ -667,4 +668,40 @@ test('welcome lineup puts the bots first: picking one only changes the handler, 
   assert.equal(f.view().type, 'project', 'choosing a handler never leaves the project conversation');
   f.renderHeroTeam();
   assert.equal(host.children[1].children.find(b => b.dataset.target === 'bot_frontend').attributes['aria-pressed'], 'true');
+});
+
+test('full authoritative terminal reply remains inline and copyable after snapshot refresh and history replay',async()=>{
+  const child={...task('running'),parent_id:'parent',channel:'project'},full='BEGIN完整原文🙂\n'+'结果与限制。'.repeat(10000)+'\nEND_FINAL',summary='Bounded handoff\n[bounded]';
+  const events=[{id:1,task_id:'task',run_id:'r',type:'text_delta',payload:'Not the final answer'}, {id:2,task_id:'task',run_id:'r',type:'task_completed',payload:JSON.stringify({summary,reply:full})}];
+  for(const replay of [false,true]){
+    const f=fixture();f.handleStreamEvent({task_id:'task',run_id:'r',type:'run_starting',payload:'bot'},replay);f.renderTimeline([child]);const card=f.refs().task.card;
+    for(const event of events)f.handleStreamEvent(event,replay);
+    f.renderTimeline([{...child,status:'completed',result_summary:summary}]);
+    const ref=f.refs().task;assert.equal(ref.card,card);assert.equal(ref.sumTextNode.textContent,full);assert.equal(ref.details.hidden,true);
+    let copied;f.setClipboard(async text=>{copied=text;});await f.copyReply(ref);assert.equal(copied,full);
+  }
+});
+
+test('App workspace refresh updates file metadata without reloading native Browser on live or replay events',async()=>{
+  const f=fixture(),navigations=[];let lists=0,updates=0;
+  f.setListResponse(async()=>{lists++;return {ok:true,json:async()=>['index.html']};});
+  const w={nativeBrowser:{},previewPath:'http://localhost:3000/current-B',event(){},setFiles(){updates++;},reload:()=>navigations.push('reload'),previewFile:path=>navigations.push(path),navigate:url=>navigations.push(url)};
+  f.setWorkbench(w);f.filterAndRenderTimeline([{...task('running'),id:'current-B'},{...task('running'),id:'background-A',conversation_id:'other-chat'}]);
+  let id=0;
+  for(const replay of [false,true]){
+    for(const toolName of ['write','edit','bash'])f.handleStreamEvent({id:++id,task_id:'background-A',type:'tool_execution_end',payload:JSON.stringify({toolName})},replay);
+    f.handleStreamEvent({id:++id,task_id:'background-A',type:'task_completed',payload:JSON.stringify({summary:'Done'})},replay);
+    await f.flushTimers(150);
+  }
+  w.previewPath='index.html';f.handleStreamEvent({id:++id,task_id:'current-B',type:'tool_execution_end',payload:JSON.stringify({toolName:'edit'})});await f.flushTimers(150);
+  assert.equal(lists,3);assert.equal(updates,3);assert.deepEqual(navigations,[]);
+});
+
+test('failed or invalid task snapshot stays visible and reports a safe recoverable error',async()=>{
+  const f=fixture();f.filterAndRenderTimeline([task('running')]);const card=f.refs().task.card;
+  for(const ok of [false,true]){
+    f.setFetch(async()=>({ok,status:ok?200:500,json:async()=>({error:'PRIVATE SERVER DETAILS'})}));await f.loadTasks();
+    assert.equal(f.refs().task.card,card);assert.match(f.document.getElementById('workspace-notice-text').textContent,/previous snapshot was kept/);assert.doesNotMatch(f.document.getElementById('workspace-notice-text').textContent,/PRIVATE/);
+  }
+  f.setFetch(async()=>({ok:true,json:async()=>[{...task('completed')}]}));await f.loadTasks();assert.equal(f.refs().task.sumTextNode.textContent,'final answer');
 });

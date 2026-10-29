@@ -4,7 +4,7 @@
   const parse = value => { try { const data=JSON.parse(value);return data && typeof data==="object" && !Array.isArray(data)?data:{}; } catch { return {}; } };
   const clip = (value, max = 2000) => typeof value === "string" ? value.slice(0, max) : "";
   function redact(value) {
-    return clip(value, 4000).replace(/(\b(?:Bearer|Basic)\s+)[\w.+/=-]+/gi, "$1[redacted]")
+    return (typeof value === "string" ? value : "").replace(/(\b(?:Bearer|Basic)\s+)[\w.+/=-]+/gi, "$1[redacted]")
       .replace(/((?:api[_-]?key|access[_-]?token|password|secret|authorization)\s*[=:]\s*)(?:"[^"]*"|'[^']*'|[^\s;&]+)/gi, "$1[redacted]")
       .replace(/((?:--api-key|--token|--password|--secret)\s+)(?:"[^"]*"|'[^']*'|[^\s;&]+)/gi, "$1[redacted]")
       .replace(/\bsk-[a-z\d_-]{12,}/gi, "[redacted]");
@@ -64,20 +64,20 @@
       let task=this.tasks.get(event.task_id);if(!task){task={lastID:0,runs:new Map()};this.tasks.set(event.task_id,task);}
       if(event.id && event.id<=task.lastID)return false;task.lastID=event.id||task.lastID;
       const key=event.run_id||"legacy";let run=task.runs.get(key);
-      if(!run){run={entries:[],calls:new Map(),version:0};task.runs.set(key,run);if(task.runs.size>40)task.runs.delete(task.runs.keys().next().value);}
+      if(!run){run={entries:[],calls:new Map(),version:0};task.runs.set(key,run);}
       if(event.type==="text_delta"){
         let last=run.entries.at(-1);if(last?.kind!=="text"){last={kind:"text",text:""};run.entries.push(last);}
-        last.text=(last.text+event.payload).slice(-8000);run.version++;
+        last.text+=event.payload;run.version++;
       }else if(["tool_execution_start","tool_execution_end"].includes(event.type)){
         const data=parse(event.payload),id=`${key}:${data.toolCallId||event.id}`,previous=run.calls.get(id),call=merge(previous,event);
         if(previous){const index=run.entries.indexOf(previous);if(index>=0)run.entries[index]=call;}else run.entries.push(call);
         run.calls.set(id,call);run.version++;
-      }else if(event.type.startsWith("task_")&&["task_completed","task_failed","task_cancelled","task_interrupted"].includes(event.type)) {run.status=event.type.slice(5);run.version++;}
+      }else if(event.type==="session_warning" && parse(event.payload).code==="session_checkpoint_unavailable") {run.entries.push({kind:"notice"});run.version++;}
+      else if(event.type.startsWith("task_")&&["task_completed","task_failed","task_cancelled","task_interrupted"].includes(event.type)) {run.status=event.type.slice(5);run.version++;}
       if(event.type==="task_phase" && parse(event.payload).phase==="waiting_children"){
         const call=[...run.calls.values()].reverse().find(call=>["delegate_task","delegate_tasks"].includes(call.name));
         if(call){handoff(call);run.version++;}
       }
-      while(run.entries.length>160){const entry=run.entries.shift();if(entry.kind==="tool")for(const [id,call]of run.calls)if(call===entry)run.calls.delete(id);}
       return true;
     }
     render(container,taskID,runID,options={}){
@@ -91,6 +91,7 @@
         let row=rows.get(key);
         if(!row){row=node("div",entry.kind==="text"?"activity-assistant":"activity-row");rows.set(key,row);}
         if(entry.kind==="text"){const text=redact(entry.text);if(row.textContent!==text)row.textContent=text;}
+        else if(entry.kind==="notice")row.textContent=options.english?"Session checkpoint could not be saved. History reuse is not reliable for this turn.":"会话 checkpoint 未能保存，本轮历史续用不保证可靠。";
         else if(row._version!==`${entry.version}:${status}:${options.english}`){renderTool(row,entry,{...options,status});row._version=`${entry.version}:${status}:${options.english}`;}
         desired.push(row);
       }

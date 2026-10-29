@@ -158,13 +158,28 @@ func (e *Engine) loadPlan(key string, taskScope bool, t *core.Task) sessionPlan 
 	return plan
 }
 
-func (p sessionPlan) writeMarker(m sessionMarker) {
+func (p sessionPlan) writeMarker(m sessionMarker) error {
 	if p.dir == "" {
-		return
+		return nil
 	}
-	m.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
-	raw, _ := json.Marshal(m)
-	_ = os.WriteFile(filepath.Join(p.dir, markerFile), raw, 0o600)
+	m.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
+	raw, err := json.Marshal(m)
+	if err != nil {
+		return err
+	}
+	file, err := os.CreateTemp(p.dir, ".turn-*") // private 0600, replace atomically
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name())
+	defer file.Close()
+	if _, err = file.Write(raw); err != nil {
+		return err
+	}
+	if err = file.Close(); err != nil {
+		return err
+	}
+	return os.Rename(file.Name(), filepath.Join(p.dir, markerFile))
 }
 
 // pruneSessions runs at startup: task-scoped sessions of finished tasks and chat
@@ -190,10 +205,57 @@ func (e *Engine) pruneSessions(ctx context.Context) {
 			}
 			continue
 		}
-		if info, err := entry.Info(); err == nil && time.Since(info.ModTime()) > sessionRetention {
-			_ = os.RemoveAll(dir)
+		if info, err := entry.Info(); err == nil {
+			lastUsed, err := sessionLastActivity(dir, info.ModTime())
+			if err == nil && time.Since(lastUsed) > sessionRetention {
+				_ = os.RemoveAll(dir)
+			}
 		}
 	}
+}
+
+// Rewriting an existing JSONL does not touch its parent's mtime. Prefer the
+// newest checkpoint/history activity, retaining unreadable or malformed history.
+func sessionLastActivity(dir string, lastUsed time.Time) (time.Time, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return lastUsed, err
+	}
+	for _, entry := range entries {
+		if entry.Name() != markerFile && !strings.HasSuffix(entry.Name(), ".jsonl") {
+			continue
+		}
+		if !entry.Type().IsRegular() {
+			return lastUsed, fmt.Errorf("unexpected session file type")
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return lastUsed, err
+		}
+		if info.ModTime().After(lastUsed) {
+			lastUsed = info.ModTime()
+		}
+		if entry.Name() == markerFile {
+			raw, err := os.ReadFile(filepath.Join(dir, markerFile))
+			var marker sessionMarker
+			if err != nil {
+				return lastUsed, err
+			}
+			if err = json.Unmarshal(raw, &marker); err != nil {
+				return lastUsed, err
+			}
+			if marker.UpdatedAt != "" {
+				updated, err := time.Parse(time.RFC3339Nano, marker.UpdatedAt)
+				if err != nil {
+					return lastUsed, err
+				}
+				if updated.After(lastUsed) {
+					lastUsed = updated
+				}
+			}
+		}
+	}
+	return lastUsed, nil
 }
 
 // promptCacheKey is stable per member, model and fixed system prompt, so every
@@ -248,30 +310,34 @@ func (e *Engine) resumePrompt(ctx context.Context, task *core.Task) (string, err
 func newTurnPrompt(task *core.Task, prompt promptPayload, team []teamMember, reviewGate string, control *core.TaskControl, marker sessionMarker) string {
 	teamSHA, rulesSHA := contextHashes(prompt, team)
 	update := struct {
-		Team         []teamMember          `json:"team_directory,omitempty"`
-		ReviewGate   string                `json:"review_gate_member_id,omitempty"`
-		Instructions []instructionSnapshot `json:"project_instruction_snapshots,omitempty"`
-		TaskID       string                `json:"task_id"`
-		InputVersion int                   `json:"input_version"`
-		ParentTaskID string                `json:"parent_task_id,omitempty"`
-		Assignment   *assignmentContext    `json:"assignment"`
-		Dependencies []dependencyOutcome   `json:"dependency_deliveries"`
-		Handoff      *core.HandoffContract `json:"upstream_handoff"`
-		Control      *core.TaskControl     `json:"task_control,omitempty"`
+		Team         []teamMember           `json:"team_directory,omitempty"`
+		ReviewGate   string                 `json:"review_gate_member_id,omitempty"`
+		Instructions *[]instructionSnapshot `json:"project_instruction_snapshots,omitempty"`
+		TaskID       string                 `json:"task_id"`
+		InputVersion int                    `json:"input_version"`
+		ParentTaskID string                 `json:"parent_task_id,omitempty"`
+		Assignment   *assignmentContext     `json:"assignment"`
+		Dependencies []dependencyOutcome    `json:"dependency_deliveries"`
+		Handoff      *core.HandoffContract  `json:"upstream_handoff"`
+		Control      *core.TaskControl      `json:"task_control,omitempty"`
 	}{TaskID: task.ID, ParentTaskID: task.ParentID, InputVersion: task.InputVersion, Assignment: prompt.assignment, Dependencies: prompt.dependencies, Handoff: task.InputHandoff, Control: control}
 	if len(team) > 0 && teamSHA != marker.TeamSHA {
 		update.Team, update.ReviewGate = team, reviewGate // membership changed since the session began
 	}
 	if rulesSHA != marker.RulesSHA {
-		update.Instructions = prompt.instructions // project rule files changed
-		if update.Instructions == nil {
-			update.Instructions = []instructionSnapshot{}
+		instructions := prompt.instructions
+		if instructions == nil {
+			instructions = []instructionSnapshot{}
 		}
+		update.Instructions = &instructions // non-nil empty slice must serialize as []
 	}
 	data, _ := json.Marshal(update)
 	instruction := newTurnInstruction
 	if task.ParentID != "" {
 		instruction = memberTurnInstruction
+	}
+	if update.Instructions != nil {
+		instruction += " Project rules in this update fully replace the earlier snapshots; an empty list revokes every earlier project rule snapshot."
 	}
 	return instruction + "\n\nTask-local update (JSON):\n" + string(data) + "\n\n" + fmt.Sprintf("Task goal: %s\n%s\n", task.Title, task.Description)
 }

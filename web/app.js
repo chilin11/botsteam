@@ -18,6 +18,7 @@
   let currentFileMissing = false; // deleted from the working tree: diff only, nothing to save
   let diffSequence = 0;
   let taskLoadSequence = 0;
+  let taskLoadFailureProject = "";
   let knowledgeManager = null;
   let taskStreams = {};
   let editingBotId = null; // null represents "new bot" mode
@@ -1726,14 +1727,20 @@
     try {
       const res = await apiFetch(`/api/tasks?project_id=${encodeURIComponent(projectID)}`);
       const tasks = await res.json();
-      if (res.ok && sequence === taskLoadSequence && projectID === currentProject?.id) {
-        lastLoadedTasks = tasks;
-        conversationsUI?.observe(new Set(tasks.filter(task => task.channel !== "direct").map(task => task.conversation_id)));
-        if (currentView.type === "project") syncTargetPickerWithView();
-        filterAndRenderTimeline(tasks);
-        renderConversationRail();
+      if (sequence !== taskLoadSequence || projectID !== currentProject?.id) return;
+      if (!res.ok || !Array.isArray(tasks)) throw new Error("Task snapshot unavailable");
+      taskLoadFailureProject = "";
+      lastLoadedTasks = tasks;
+      conversationsUI?.observe(new Set(tasks.filter(task => task.channel !== "direct").map(task => task.conversation_id)));
+      if (currentView.type === "project") syncTargetPickerWithView();
+      filterAndRenderTimeline(tasks);
+      renderConversationRail();
+    } catch {
+      if (sequence === taskLoadSequence && projectID === currentProject?.id && taskLoadFailureProject !== projectID) {
+        taskLoadFailureProject = projectID;
+        showNotice(currentLang === "en" ? "Could not refresh tasks. The previous snapshot was kept." : "任务状态刷新失败，已保留上一份记录。", true);
       }
-    } catch (e) {}
+    }
   }
 
   function filterAndRenderTimeline(tasks = lastLoadedTasks) {
@@ -1777,10 +1784,8 @@
       workspaceRefreshTimer = null;
       if (projectID !== currentProject?.id) return;
       await loadFiles();
-      if (projectID === currentProject?.id && workbench?.previewPath) {
-        if (/^https?:\/\//i.test(workbench.previewPath)) workbench.reload();
-        else workbench.previewFile(workbench.previewPath, false);
-      }
+      // File metadata is not Browser navigation authority. Background tasks and
+      // replay must not reload another conversation's page or discard its forms.
     }, 150);
   }
 
