@@ -63,6 +63,9 @@ func (e *Engine) execute(j *job) (result error) {
 		if err = e.waitDependencies(j.ctx, t); err != nil {
 			return err
 		}
+		if err = e.waitDirectTurn(j.ctx, t, func() { e.setPhase(j, "conversation_queue") }); err != nil {
+			return err
+		}
 		if t.Kind == core.TaskKindReview {
 			if skipped, skipErr := e.skipIdleReview(j.ctx, t); skipErr != nil || skipped {
 				return skipErr

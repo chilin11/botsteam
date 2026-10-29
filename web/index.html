@@ -78,7 +78,7 @@
               <button type="button" class="composer-chip composer-reasoning-chip" id="btn-composer-reasoning" data-composer-control aria-controls="composer-popover" aria-expanded="false" aria-label="推理强度 / Reasoning level"><span id="composer-reasoning-label">Reasoning</span></button>
               <button type="button" class="composer-chip composer-permission-chip" id="btn-composer-permission" data-composer-control aria-controls="composer-popover" aria-expanded="false" aria-label="权限模式 / Permission mode"><span data-icon="shield" data-icon-size="14"></span><span id="composer-permission-label">读取权限…</span></button>
             </div>
-            <div class="dispatcher-right-actions"><span class="dispatcher-hint-text" id="dispatcher-hint-text">Enter 发送</span><button type="button" class="grok-action-btn btn-send" id="btn-send-stop" title="发送 / Send" aria-labelledby="action-btn-label" disabled><span class="action-btn-icon" id="action-btn-icon" data-icon="arrowUp" data-icon-size="20"></span><span class="sr-only action-btn-label" id="action-btn-label" data-i18n="send">发送</span></button></div>
+            <div class="dispatcher-right-actions"><span class="dispatcher-hint-text" id="dispatcher-hint-text">Enter 发送</span><button type="button" class="grok-action-btn btn-stop" id="btn-stop-current" title="停止此会话 / Stop this chat" aria-label="停止此会话 / Stop this chat" hidden><span data-icon="square" data-icon-size="16"></span></button><button type="button" class="grok-action-btn btn-send" id="btn-send-stop" title="发送 / Send" aria-labelledby="action-btn-label" disabled><span class="action-btn-icon" id="action-btn-icon" data-icon="arrowUp" data-icon-size="20"></span><span class="sr-only action-btn-label" id="action-btn-label" data-i18n="send">发送</span></button></div>
           </div>
           <div class="composer-workspace-footer" id="bot-workspace-bar"><select id="bot-workspace-select" hidden aria-label="单聊工作区 / Direct conversation workspace"></select><button type="button" class="composer-workspace-button" id="btn-composer-workspace" data-composer-control aria-controls="composer-popover" aria-expanded="false"><span data-icon="folder" data-icon-size="14"></span><span id="composer-workspace-label">添加工作目录</span><span id="composer-workspace-path"></span></button><button type="button" class="icon-btn composer-add-folder" id="btn-bot-workspace-folder" aria-label="添加工作目录 / Add workspace" title="添加工作目录 / Add workspace"><span data-icon="plus" data-icon-size="15"></span></button></div>
           <section id="composer-popover" class="composer-popover" role="dialog" aria-modal="false" aria-labelledby="composer-popover-title" tabindex="-1" hidden><header><h2 id="composer-popover-title"></h2><button type="button" class="icon-btn" id="btn-close-composer-popover" aria-label="关闭 / Close"><span data-icon="close" data-icon-size="15"></span></button></header><div id="composer-popover-body"></div></section>
@@ -344,6 +344,7 @@
   <script src="team-rail.js"></script>
   <script src="mcp.js"></script>
   <script src="composer.js"></script>
+  <script src="chat-state.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

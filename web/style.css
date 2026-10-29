@@ -242,7 +242,7 @@ a { color: var(--accent-cyan); text-underline-offset: 3px; }
 .dispatcher-island:focus-within { border-color: var(--border-focus); }
 .grok-textarea { display: block; width: 100%; min-width: 0; padding: 10px 12px; border: 1px solid var(--border-medium); border-radius: var(--radius-sm); background: var(--bg-input); line-height: 1.65; resize: vertical; }
 .grok-textarea::placeholder, .grok-input::placeholder { color: var(--text-dim); }
-.grok-textarea.composer-input { min-height: 60px; max-height: 200px; padding: 0 4px; border: 0; border-radius: 4px; background: transparent; resize: vertical; font-size: 14px; }
+.grok-textarea.composer-input { min-height: 60px; max-height: 200px; padding: 0 4px; border: 0; border-radius: 4px; background: transparent; resize: none; overflow-y: hidden; font-size: 14px; }
 .composer-input:focus-visible { outline: none; }
 .dispatcher-bottom-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 12px; }
 .dispatcher-left-controls, .dispatcher-right-actions { display: flex; align-items: center; gap: 8px; min-width: 0; }

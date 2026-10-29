@@ -40,7 +40,7 @@
       if(!latest||run?.terminal||terminal(task.status))return null;
       if(task.control?.dispatch_paused)return {kind:"dispatch_paused"};
       if(run?.approvals?.size||task.phase==="waiting_approval")return {kind:"waiting_approval"};
-      if(["waiting_children","waiting_dependency","workspace_queue","run_slot_queue","queued"].includes(run?.phase||task.phase))return {kind:run?.phase||task.phase};
+      if(["waiting_children","waiting_dependency","conversation_queue","workspace_queue","run_slot_queue","queued"].includes(run?.phase||task.phase))return {kind:run?.phase||task.phase};
       if(run?.tools?.size)return {kind:"tool",tool:[...run.tools.values()].at(-1)};
       if(run?.phase==="typing"&&now-(run.textAt||0)>=0&&now-run.textAt<1600)return {kind:"typing"};
       if(task.status==="pending")return {kind:"queued"};
@@ -110,6 +110,7 @@
       if(observed){ref.presenceTime.textContent=`· ${new Date(last.at).toLocaleTimeString(english?"en-GB":"zh-CN",{hour12:false})}`;ref.presenceTime.dateTime=new Date(last.at).toISOString();ref.presenceTime.title=observed;}
       if(!state)return;
       const labels={typing:["正在回复","Replying"],responding:["等待响应","Waiting for response"],starting:["正在启动","Starting"],queued:["已收到 · 等待执行","Received · queued"],waiting_children:["等待本轮成员交付","Waiting for this turn’s members"],waiting_dependency:["等待前置交付","Waiting for dependency"],workspace_queue:["等待工作区","Waiting for workspace"],run_slot_queue:["等待空闲执行位","Waiting for a run slot"],waiting_approval:["等待你的授权","Waiting for your approval"],dispatch_paused:["自动派工已暂停","Auto-dispatch paused"]};
+      labels.conversation_queue = ["等待前一条回复", "Waiting for the previous response"];
       const label=state.kind==="tool"?(window.BotsTeamActivity?.describe({name:state.tool,args:{}},english).title||(english?"Using tool":"正在使用工具")):(labels[state.kind]||labels.responding)[english?1:0];
       if(ref.presenceLabel.textContent!==label)ref.presenceLabel.textContent=label;ref.presence.dataset.state=state.kind;
     }

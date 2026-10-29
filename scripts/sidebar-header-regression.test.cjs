@@ -24,7 +24,7 @@ test('project header shows the thread title, not the working directory the compo
 });
 
 test('idle team bar is hidden; sidebar paths only disambiguate duplicate names; rail rerenders after reload', () => {
-  assert.match(app, /"team-control-bar"\)\.hidden = currentView\.type === "bot" \|\| activeTaskIDs\.size === 0;/);
+  assert.match(app, /"team-control-bar"\)\.hidden = single \|\| activeTaskIDs\.size === 0;/);
   assert.match(app, /filtered\.some\(other => other !== p && projectDisplayName\(other\) === projectDisplayName\(p\)\)/);
   assert.match(conversations, /else this\.o\.rerender\?\.\(\);/);
   assert.match(app, /conversationsUI\.render\(conversationRail, live\);\n\s+updateContextBarUI\(\);/);

@@ -6,9 +6,9 @@
   const storageKey = projectID => `botsteam_conversation:${projectID}`;
   class Conversations {
     // options: api(url, init), project(), language(), icon(el, name, size), onSelect(id), notice(message, error)
-    constructor(options) { this.o = options; this.list = []; this.archived = []; this.selected = ""; this.scope = ""; this.sequence = 0; this.showArchived = false; this.editing = ""; this.busy = false; }
+    constructor(options) { this.o = options; this.list = []; this.archived = []; this.selected = ""; this.scope = ""; this.sequence = 0; this.showArchived = false; this.editing = ""; this.editDrafts = new Map(); this.busy = false; }
     text(zh, en) { return this.o.language() === "en" ? en : zh; }
-    reset() { this.sequence++; this.list = []; this.archived = []; this.selected = ""; this.scope = this.o.project()?.id || ""; this.showArchived = false; this.editing = ""; }
+    reset() { this.sequence++; this.list = []; this.archived = []; this.selected = ""; this.scope = this.o.project()?.id || ""; this.showArchived = false; this.editing = ""; this.editDrafts.clear(); }
     current() { return this.list.find(item => item.id === this.selected) || null; }
     title(item) { return item?.title || this.text("新对话", "New conversation"); }
     remember() { try { if (this.scope && this.selected) localStorage.setItem(storageKey(this.scope), this.selected); } catch { /* preference only */ } }
@@ -48,13 +48,19 @@
       finally { this.busy = false; }
     }
     async update(id, patch) {
-      const project = this.o.project(); if (!project) return;
-      try { await this.request(`/api/conversations/${encodeURIComponent(id)}`, { project_id: project.id, ...patch }); if (this.o.project()?.id === project.id) await this.load(); }
-      catch (error) { this.o.notice(error.message, true); }
+      const project = this.o.project(); if (!project || this.busy) return false;
+      this.busy = true;
+      try {
+        await this.request(`/api/conversations/${encodeURIComponent(id)}`, { project_id: project.id, ...patch });
+        if (this.o.project()?.id !== project.id) return false;
+        if (patch.title !== undefined && this.editing === id) { this.editing = ""; this.editDrafts.delete(id); }
+        await this.load(); return true;
+      } catch (error) { if (this.o.project()?.id === project.id) this.o.notice(error.message, true); return false; }
+      finally { this.busy = false; if (this.o.project()?.id === project.id) this.o.rerender?.(); }
     }
     async archive(id, archived) {
-      if (archived && id === this.selected) { const other = this.list.find(item => item.id !== id); this.selected = other?.id || ""; this.remember(); this.o.onSelect(this.selected); }
-      await this.update(id, { archived });
+      // Keep the current chat selected until the server accepts the archive.
+      return this.update(id, { archived });
     }
     // live: Set of conversation IDs with pending/running work, derived from loaded tasks.
     render(container, live = new Set()) {
@@ -89,13 +95,22 @@
     row(item, live) {
       const row = node("div", "conversation-row" + (item.id === this.selected ? " is-active" : "") + (live ? " is-running" : "")); row.setAttribute("role", "listitem"); row.dataset.conversationId = item.id;
       if (this.editing === item.id) {
-        const input = node("input", "conversation-rename"); input.type = "text"; input.value = item.title || ""; input.maxLength = 120;
+        const input = node("input", "conversation-rename"); input.type = "text"; input.value = this.editDrafts.get(item.id) ?? item.title ?? ""; input.maxLength = 120; input.disabled = this.busy;
         input.setAttribute("aria-label", this.text("对话名称", "Conversation name"));
-        let done = false;
-        const finish = save => { if (done) return; done = true; this.editing = ""; const value = input.value.trim(); if (save && value && value !== item.title) this.update(item.id, { title: value }); else this.o.rerender(); };
-        input.addEventListener("keydown", event => { if (event.key === "Enter") { event.preventDefault(); finish(true); } else if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); finish(false); } });
+        let done = false, saving = false;
+        const finish = async save => {
+          if (done || saving) return;
+          const value = input.value.trim(); this.editDrafts.set(item.id, input.value);
+          if (!save || value === item.title) { done = true; this.editing = ""; this.editDrafts.delete(item.id); this.o.rerender(); return; }
+          if (!value) { input.setAttribute("aria-invalid", "true"); this.o.notice(this.text("对话名称不能为空", "Conversation name cannot be empty"), true); return; }
+          saving = true; input.disabled = true;
+          if (await this.update(item.id, {title:value})) done = true;
+          else { saving = false; input.disabled = false; input.setAttribute("aria-invalid", "true"); }
+        };
+        input.addEventListener("input", () => this.editDrafts.set(item.id, input.value));
+        input.addEventListener("keydown", event => { if (event.isComposing || event.keyCode === 229) return; if (event.key === "Enter") { event.preventDefault(); return finish(true); } else if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); return finish(false); } });
         input.addEventListener("blur", () => finish(true));
-        row.appendChild(input); setTimeout(() => { input.focus(); input.select?.(); }, 0);
+        row.appendChild(input); setTimeout(() => { if (!input.disabled) { input.focus(); input.select?.(); } }, 0);
         return row;
       }
       const main = node("button", "conversation-main"); main.type = "button";
@@ -106,7 +121,7 @@
       main.addEventListener("dblclick", () => { this.editing = item.id; this.o.rerender(); });
       const rename = node("button", "conversation-action icon"); rename.type = "button"; rename.title = this.text("重命名", "Rename"); rename.setAttribute("aria-label", rename.title); this.o.icon(rename, "pencil", 13);
       rename.addEventListener("click", () => { this.editing = item.id; this.o.rerender(); });
-      const archive = node("button", "conversation-action icon"); archive.type = "button"; archive.title = live ? this.text("运行中，先停止再归档", "Running; stop before archiving") : this.text("归档", "Archive"); archive.setAttribute("aria-label", archive.title); archive.disabled = live; this.o.icon(archive, "archive", 13);
+      const archive = node("button", "conversation-action icon"); archive.type = "button"; archive.title = live ? this.text("运行中，先停止再归档", "Running; stop before archiving") : this.text("归档", "Archive"); archive.setAttribute("aria-label", archive.title); archive.disabled = live || this.busy; this.o.icon(archive, "archive", 13);
       archive.addEventListener("click", () => this.archive(item.id, true));
       row.append(main, rename, archive);
       return row;

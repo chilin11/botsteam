@@ -49,14 +49,14 @@ function fixture(initialStorage = {}) {
   let source = fs.readFileSync(path.join(root, 'web/app.js'), 'utf8');
   const marker = '  initSession();'; assert.equal(source.split(marker).length, 2, 'test entry point must be uniquely anchored');
   source = source.replace(marker, `  globalThis.harness = { switchProject, switchView, filterAndRenderTimeline: (tasks) => { if(tasks)lastLoadedTasks=tasks; filterAndRenderTimeline(tasks); }, openFile, saveCurrentFile, renderTimeline: tasks => { lastLoadedTasks=tasks; renderTimeline(tasks); }, handleStreamEvent,
-    apiFetch, startSSE, pollStatus, focusTask,
+    apiFetch, startSSE, pollStatus, focusTask, copyReply, setClipboard: fn => {navigator.clipboard={writeText:fn};}, flushDrafts: () => composerDrafts.flush?.(),
     setWorkbench: value => {workbench=value;}, connection: () => streamState,
-    renderFileList, loadFiles, updateWorkspaceUI, handleComposerKeydown, submitCurrentTask, updateSendStopButton, stopCurrentTasks,
+    renderFileList, loadFiles, loadProjects, updateWorkspaceUI, handleComposerKeydown, handleSendOrStop, saveComposerDraft, submitCurrentTask, updateSendStopButton, stopCurrentTasks,
     renderTargetPicker, renderSidebarBots, selectConversation, employeeDisplayName, projectDisplayName, updateModelContextTip, updateContextUI, changeBotWorkspace, openBotSettings, renderBotSwitcher, loadBotConfigIntoForm,
     setLanguageForTest: value => { currentLang = value; }, setProviders: value => { configuredProviders = value; },
     project: () => currentProject, view: () => currentView, setCurrentProject: p => { currentProject = p; },
     setProjects: p => { projects = p; }, setEmployees: e => { employees = e; }, refs: () => taskCards, activeTasks: () => activeTaskIDs };`);
-  context.window={};vm.createContext(context);for(const file of ['messages.js','activity.js','pipeline.js','team-rail.js'])vm.runInContext(fs.readFileSync(path.join(root,'web',file),'utf8'),context);vm.runInContext(source, context);
+  context.window={};vm.createContext(context);for(const file of ['chat-state.js','messages.js','activity.js','pipeline.js','team-rail.js'])vm.runInContext(fs.readFileSync(path.join(root,'web',file),'utf8'),context);vm.runInContext(source, context);
   context.harness.setProjects([{ id: 'A' }, { id: 'B' }]); context.harness.switchProject('A');
   return { ...context.harness, document, writes, taskWrites, cancelWrites, storage, sources, moves, setMoveResponse: fn => {moveResponse=fn;}, setFetch: fn => {fetchResponse=fn;}, setConfirm: value => { accept = value; }, setFileResponse: value => { fileResponse = value; },
     setListResponse: value => { listResponse = value; }, setSaveResponse: value => { saveResponse = value; }, setTaskResponse: value => { taskResponse = value; } };
@@ -576,4 +576,43 @@ test('diff viewer: deleted files are reviewable, errors stay text and late respo
 test('empty moved conversation retains its Bot after reloading local preferences', () => {
   const f=fixture({botsteam_conversation_targets:JSON.stringify({'new-empty-thread':'frontend'})});f.selectConversation('new-empty-thread');
   assert.equal(f.document.getElementById('dispatch-target-select').value,'frontend');
+});
+
+test('Enter while running queues a follow-up, never cancels; empty Enter does nothing', async () => {
+  const f=fixture();await f.switchView({type:'bot',id:'frontend'});f.filterAndRenderTimeline([{...task('running'),channel:'direct',assigned_employee_id:'frontend'}]);
+  const input=f.document.getElementById('chat-input-text');
+  f.handleComposerKeydown({key:'Enter',preventDefault(){}});assert.equal(f.cancelWrites.length,0);assert.equal(f.taskWrites.length,0);
+  input.value='next request';f.saveComposerDraft();assert.equal(f.document.getElementById('btn-stop-current').hidden,false);assert.match(f.document.getElementById('action-btn-label').textContent,/Queue/);
+  await f.handleSendOrStop();assert.equal(f.cancelWrites.length,0);assert.equal(f.taskWrites[0].description,'next request');
+  assert.equal(input.value,'');assert.equal(f.document.getElementById('btn-stop-current').hidden,true);
+});
+
+test('project-bound single Bot keeps direct layout and stops only this conversation', async () => {
+  const f=fixture({botsteam_conversation_targets:JSON.stringify({solo:'frontend'})});f.selectConversation('solo');
+  f.filterAndRenderTimeline([{...task('running'),id:'own',mode:'direct',conversation_id:'solo',assigned_employee_id:'frontend'},{...task('running'),id:'other',mode:'leader',conversation_id:'another'}]);
+  assert.equal(f.document.getElementById('chat-timeline').dataset.view,'bot');assert.equal(f.refs().own.card.dataset.side,'left');assert.equal(f.document.getElementById('team-control-bar').hidden,true);
+  assert.deepEqual([...f.activeTasks()],['own']);await f.stopCurrentTasks();assert.deepEqual(f.taskWrites,[{url:'/api/tasks/own/cancel'}],f.document.getElementById('workspace-notice-text').textContent);
+});
+
+test('composer drafts persist per scope and successful sends remove only the submitted draft', async () => {
+  const f=fixture(),input=f.document.getElementById('chat-input-text');input.value='group draft';f.saveComposerDraft();
+  await f.switchView({type:'bot',id:'frontend'});input.value='private draft';f.saveComposerDraft();
+  await f.submitCurrentTask();f.switchProject('A');assert.equal(input.value,'group draft');
+  f.flushDrafts();const reloaded=fixture(Object.fromEntries(f.storage));assert.equal(reloaded.document.getElementById('chat-input-text').value,'group draft');
+  await reloaded.switchView({type:'bot',id:'frontend'});assert.equal(reloaded.document.getElementById('chat-input-text').value,'');
+});
+
+test('copy reply uses the original Markdown, only after completion, and reports clipboard failure', async () => {
+  const f=fixture(),copied=[];f.setClipboard(async text=>copied.push(text));const text='**Original Markdown**\n\n- one\n- two';
+  f.renderTimeline([{...task('completed'),result_summary:text}]);const ref=f.refs().task;assert.equal(ref.copyBtn.hidden,false);await f.copyReply(ref);assert.deepEqual(copied,[text]);assert.equal(ref.copyBtn.textContent,'Copied');
+  f.setClipboard(async()=>{throw new Error('denied');});await f.copyReply(ref);assert.match(f.document.getElementById('workspace-notice-text').textContent,/Could not copy/);
+  f.renderTimeline([task('running')]);assert.equal(ref.copyBtn.hidden,true);await f.copyReply(ref);assert.deepEqual(copied,[text]);
+});
+
+test('startup restore never steals a newer pending Bot navigation', async () => {
+  const f=fixture({botsteam_last_view:JSON.stringify({type:'bot',id:'frontend'})});f.setCurrentProject(null);let restore,manual;
+  f.setFetch((url,options)=>url==='/api/projects'?Promise.resolve({ok:true,json:async()=>[{id:'A'},{id:'B'}]}):url==='/api/direct'?new Promise(resolve=>{if(JSON.parse(options.body).employee_id==='frontend')restore=resolve;else manual=resolve;}):new Promise(()=>{}));
+  const loading=f.loadProjects();await new Promise(resolve=>setImmediate(resolve));assert.equal(typeof restore,'function');const changing=f.switchView({type:'bot',id:'backend'});
+  restore({ok:true,json:async()=>({id:'direct_frontend',root_path:''})});await loading;assert.equal(f.project(),null);
+  manual({ok:true,json:async()=>({id:'direct_backend',root_path:''})});assert.equal(await changing,true);assert.equal(f.project().id,'direct_backend');
 });
