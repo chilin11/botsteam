@@ -46,21 +46,19 @@ echo "=== 4. 创建可读写临时磁盘镜像 (UDRW) ==="
 rm -f "$TEMP_DMG" "$DMG_NAME"
 hdiutil create -ov -fs HFS+ -srcfolder "$STAGING_DIR" -volname "$VOLUME_NAME" -format UDRW "$TEMP_DMG"
 
-echo "=== 5. 挂载镜像并定制 Finder 视窗布局 (拖拽指引) ==="
-MOUNT_OUTPUT=$(hdiutil attach -readwrite -noverify -noautoopen "$TEMP_DMG")
-DEVICE=$(echo "$MOUNT_OUTPUT" | grep '^/dev/' | head -1 | awk '{print $1}')
-MOUNT_DIR=$(echo "$MOUNT_OUTPUT" | grep '/Volumes/' | awk -F '/Volumes/' '{print "/Volumes/" $2}')
-
-if [ -z "$MOUNT_DIR" ]; then
-    MOUNT_DIR="/Volumes/$VOLUME_NAME"
-fi
-
-echo "镜像已挂载至: $MOUNT_DIR ($DEVICE)"
-
-# 尝试通过 AppleScript 配置 Finder 窗口外观与图标坐标
-echo "配置 Finder 图标坐标与背景..."
 if [ "${BOTSTEAM_DMG_NO_FINDER:-0}" != "1" ]; then
-osascript -e '
+    echo "=== 5. 挂载镜像并定制 Finder 视窗布局 (拖拽指引) ==="
+    MOUNT_OUTPUT=$(hdiutil attach -readwrite -noverify -noautoopen "$TEMP_DMG")
+    DEVICE=$(echo "$MOUNT_OUTPUT" | grep '^/dev/' | head -1 | awk '{print $1}')
+    MOUNT_DIR=$(echo "$MOUNT_OUTPUT" | grep '/Volumes/' | awk -F '/Volumes/' '{print "/Volumes/" $2}')
+
+    if [ -z "$MOUNT_DIR" ]; then
+        MOUNT_DIR="/Volumes/$VOLUME_NAME"
+    fi
+
+    echo "镜像已挂载至: $MOUNT_DIR ($DEVICE)"
+    echo "配置 Finder 图标坐标与背景..."
+    osascript -e '
 on run argv
     set volName to item 1 of argv
     try
@@ -91,13 +89,18 @@ on run argv
     return "ok"
 end run
 ' "$VOLUME_NAME" || true
+
+    sync || true
+    sleep 1
+    for attempt in 1 2 3 4 5; do
+        if hdiutil detach "$DEVICE" -force 2>/dev/null || hdiutil detach "$MOUNT_DIR" -force 2>/dev/null; then
+            break
+        fi
+        sleep 2
+    done
+else
+    echo "=== 5. 跳过 Finder 视窗定制 (BOTSTEAM_DMG_NO_FINDER=1) ==="
 fi
-
-# 同步写入磁盘并卸载
-sync || true
-sleep 1
-hdiutil detach "$DEVICE" -force || hdiutil detach "$MOUNT_DIR" -force
-
 echo "=== 6. 转换为高压缩只读发布镜像 ($DMG_NAME) ==="
 hdiutil convert "$TEMP_DMG" -format UDZO -imagekey zlib-level=9 -o "$DMG_NAME" -ov
 rm -f "$TEMP_DMG"
