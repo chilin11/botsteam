@@ -43,6 +43,7 @@
 
 - Skills 显示真实项目元数据，Bot 仍按需检索/读取；Plugins 独立进入原有指纹/启用管理器，不伪造工具目录。
 - **内置 Computer Use 技能（不是角色）**：所有 Bot 可通过 `skill_list/skill_read` 发现 `computer-use`，再调用 `computer_screenshot` / `computer_action`（点击、拖拽、滚动、按键、粘贴输入、打开应用）。每次截图走 `computer_observe`、每次操作走 `computer_control` 授权（可按项目长期授予）；桌面操作全局串行，坐标基于本 Run 最新截图；截图只回传给模型、不入库。需在「系统设置 → 隐私与安全性」为 BotsTeam 开启**屏幕录制**与**辅助功能**：App 无法自行授予，首次缺权限时（每次启动每项一次）会自动弹出系统授权框并打开对应设置页，屏幕录制开启后需重启 BotsTeam。
+- **Prompt 缓存（参考 PI-Desktop）**：项目对话（按对话+成员+模型）和单聊（按项目+Bot+模型）各续用一个私有持久 Pi 会话，后续消息只追加新请求；Leader 派工后用 `terminate` 结束本轮、在同一会话中只收到交付增量，不再重新调查。首条消息固定内容在前（团队名册、项目、规则、回顾），任务字段在后；每个成员使用稳定 `prompt_cache_key`，并带 `x-session-affinity` 让网关固定后端。成员子任务仍是隔离会话且不加载 Leader 专用工具。闲置会话 7 天后清理。
 - **工作清单（todo_write）**：多步骤任务中每个 Bot 维护一份实时清单（整表替换、单项进行中、完成需验证），作为任务事件持久化并经 SSE 回放；输入框上方的折叠 Dock 显示当前这轮“2/5 完成 · 当前项”，展开按成员分组。
 - 文件 Diff 只用 `git cat-file` 读取 HEAD 基线并在 Go 内计算，不执行仓库 textconv/external diff/fsmonitor，不接受 pathspec；拒绝特殊文件，>512 KiB 截断、二进制仅标注。
 - MCP 支持显式配置的项目 stdio / Streamable HTTP 服务，默认停用；不加载项目 `.pi/mcp.json` 或其他应用私有配置，不自动安装，暂不支持 OAuth。保存不连接；手动测试只做原生握手与工具发现，不调用模型或工具。

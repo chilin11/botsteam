@@ -39,6 +39,26 @@ export default async function (pi: any) {
   // Last hook wins: MCP/server text never becomes additional system authority.
   const systemPrompt = process.env.BOTSTEAM_SYSTEM_PROMPT;
   if (systemPrompt) pi.on("before_agent_start", () => ({ systemPrompt }));
+  // Prompt cache: Pi keys OpenAI-style caches by its per-run session id, so every
+  // run started cold. Go supplies one stable key per member/model/system prompt;
+  // only an existing string key is replaced (other provider payloads untouched).
+  const cacheKey = process.env.BOTSTEAM_CACHE_KEY;
+  if (cacheKey) pi.on("before_provider_request", (event: any) => {
+    const payload = event?.payload;
+    if (payload && typeof payload === "object" && typeof payload.prompt_cache_key === "string") return { ...payload, prompt_cache_key: cacheKey };
+  });
+  // Like PI-Desktop: a hyphenated session header lets a gateway keep one
+  // conversation on one backend (its cache) even when proxies drop session_id.
+  const affinity = process.env.BOTSTEAM_SESSION_AFFINITY;
+  if (affinity) pi.on("before_provider_headers", (event: any) => {
+    const headers = event?.headers;
+    if (!headers || typeof headers !== "object") return;
+    for (const key of Object.keys(headers)) if (key.toLowerCase() === "x-session-affinity") delete headers[key];
+    headers["x-session-affinity"] = affinity;
+  });
+  // Every tool schema is resent on every model call; members never get Leader-only tools.
+  const leaderOnly = new Set(["team_list", "delegate_tasks", "delegate_task", "task_result"]);
+  const isLeader = process.env.BOTSTEAM_TOOLSET === "leader";
   // Remove only our private identity from extension diagnostics; never print it.
   async function call(path: string, data: unknown, signal?: AbortSignal) {
     const timeout = AbortSignal.timeout(150_000);
@@ -62,9 +82,13 @@ export default async function (pi: any) {
     await call("release", { call_id: event.toolCallId, failed: event.isError === true });
   });
   for (const [name, definition] of Object.entries(tools)) {
+    if (leaderOnly.has(name) && !isLeader) continue;
     pi.registerTool({ name, label: name, description: definition.description, parameters: definition.parameters,
       async execute(callID: string, args: unknown, signal?: AbortSignal) {
         const result = await call("tool", { name, call_id: callID, args }, signal);
+        // Successful delegation ends the Leader's turn here (no extra model call);
+        // Go resumes the same session with the members' deliveries.
+        if (name === "delegate_tasks" || name === "delegate_task") return { content: [{ type: "text", text: JSON.stringify(result) }], details: undefined, terminate: true };
         if (typeof result?.image_base64 === "string") {
           const { image_base64, ...meta } = result;
           return { content: [{ type: "image", data: image_base64, mimeType: meta.mime_type || "image/jpeg" }, { type: "text", text: JSON.stringify(meta) }], details: undefined };

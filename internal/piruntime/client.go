@@ -174,6 +174,18 @@ func NewClient(cfg Config) (*Client, error) {
 		writeSem: make(chan struct{}, 1), uiSem: make(chan struct{}, 1), changed: make(chan struct{})}, nil
 }
 
+func validSessionID(id string) bool {
+	if len(id) == 0 || len(id) > 64 {
+		return false
+	}
+	for _, r := range id {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_') {
+			return false
+		}
+	}
+	return true
+}
+
 func (c *Client) Start(ctx context.Context) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -186,7 +198,19 @@ func (c *Client) Start(ctx context.Context) error {
 	if err := checkProjectMigration(c.cfg.WorkDir); err != nil {
 		return err
 	}
-	args := []string{"--mode", "rpc", "--no-session", "--no-extensions", "--no-mcp", "--no-skills", "--no-prompt-templates", "--no-themes", "--no-context-files", "--no-approve", "--system-prompt", c.cfg.SystemPrompt, "--append-system-prompt", ""}
+	session := []string{"--no-session"}
+	if c.cfg.SessionDir != "" && c.cfg.SessionID != "" {
+		if !validSessionID(c.cfg.SessionID) {
+			return errors.New("invalid Pi session id")
+		}
+		if err := os.MkdirAll(c.cfg.SessionDir, 0o700); err != nil {
+			return fmt.Errorf("session dir: %w", err)
+		}
+		session = []string{"--session-dir", c.cfg.SessionDir, "--session-id", c.cfg.SessionID}
+	}
+	args := []string{"--mode", "rpc"}
+	args = append(args, session...)
+	args = append(args, "--no-extensions", "--no-mcp", "--no-skills", "--no-prompt-templates", "--no-themes", "--no-context-files", "--no-approve", "--system-prompt", c.cfg.SystemPrompt, "--append-system-prompt", "")
 	if c.cfg.ExtensionPath != "" {
 		args = append(args, "-e", c.cfg.ExtensionPath)
 	}

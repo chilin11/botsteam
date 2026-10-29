@@ -194,6 +194,34 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 	if err != nil {
 		return err
 	}
+	// Root chat work continues one persisted Pi session (PI-Desktop style): later
+	// turns send only what is new, so earlier history stays a cached prefix.
+	plan := e.planSession(j.ctx, t, emp)
+	leaderTurn := emp.Role == "leader" && t.Mode == core.ModeLeader
+	var team []teamMember
+	reviewGate := ""
+	if leaderTurn {
+		if team, err = e.teamMembers(j.ctx); err != nil {
+			return err
+		}
+		reviewGate = e.reviewGateID(j.ctx)
+	}
+	teamSHA, rulesSHA := contextHashes(prompt, team)
+	if plan.kind == sessionDelegated && !leaderTurn {
+		plan.kind = sessionNewTurn // only a Leader resumes after delegation
+	}
+	switch plan.kind {
+	case sessionDelegated:
+		if prompt.full, err = e.resumePrompt(j.ctx, t); err != nil {
+			return err
+		}
+	case sessionNewTurn:
+		control, controlErr := e.store.TaskControl(j.ctx, t.ID)
+		if controlErr != nil {
+			return controlErr
+		}
+		prompt.full = newTurnPrompt(t, prompt, team, reviewGate, control, plan.marker)
+	}
 	systemHash, taskHash := sha256.Sum256([]byte(prompt.system)), sha256.Sum256([]byte(prompt.full))
 	instructionRefs := append([]instructionSnapshot(nil), prompt.instructions...)
 	for i := range instructionRefs {
@@ -257,6 +285,10 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 		if setup.Cleanup != nil {
 			setup.Cleanup()
 		}
+		e.baselines.Delete(runID)
+		if plan.taskScope && !(yielded && j.ctx.Err() == nil && cleanupErr == nil) {
+			_ = os.RemoveAll(plan.dir) // terminal: nothing will resume a task-scoped session
+		}
 		e.mu.Lock()
 		delete(e.activeRuns, t.ID)
 		e.mu.Unlock()
@@ -310,7 +342,22 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 	if thinking == "" {
 		thinking = "off"
 	}
-	client, err = piruntime.NewClient(piruntime.Config{PiPath: e.opts.PiPath, WorkDir: root, AgentDir: e.opts.AgentDir, SystemPrompt: prompt.system, ExtensionPath: setup.ExtensionPath, Env: setup.Env, MCPSnapshot: setup.MCPSnapshot, ProviderID: emp.ProviderID, ModelID: emp.ModelID, ThinkingLevel: thinking, AutoCompaction: &emp.AutoCompact})
+	env := map[string]string{}
+	for k, v := range setup.Env {
+		env[k] = v
+	}
+	// Stable per-member cache key: runs share the cached tools+system prefix.
+	env["BOTSTEAM_CACHE_KEY"] = promptCacheKey(emp, prompt.system)
+	// Gateways route one conversation to one backend by this hyphenated header
+	// (proxies often drop Pi's underscore session_id), keeping its cache warm.
+	env["BOTSTEAM_SESSION_AFFINITY"] = runID
+	if plan.dir != "" {
+		env["BOTSTEAM_SESSION_AFFINITY"] = plan.id
+	}
+	if emp.Role == "leader" && t.Mode == core.ModeLeader {
+		env["BOTSTEAM_TOOLSET"] = "leader" // only team Leaders may delegate (enforced in Go too)
+	}
+	client, err = piruntime.NewClient(piruntime.Config{PiPath: e.opts.PiPath, WorkDir: root, AgentDir: e.opts.AgentDir, SystemPrompt: prompt.system, ExtensionPath: setup.ExtensionPath, Env: env, MCPSnapshot: setup.MCPSnapshot, ProviderID: emp.ProviderID, ModelID: emp.ModelID, ThinkingLevel: thinking, AutoCompaction: &emp.AutoCompact, SessionDir: plan.dir, SessionID: plan.id})
 	if err != nil {
 		return err
 	}
@@ -339,6 +386,12 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 		return err
 	}
 	e.setPhase(j, "running")
+	if plan.kind == sessionNewTurn || plan.kind == sessionDelegated {
+		// Usage of this run excludes earlier turns already in the continued session.
+		if base, statsErr := client.GetSessionStats(j.ctx); statsErr == nil && base != nil {
+			e.baselines.Store(runID, base.Tokens)
+		}
+	}
 	finishEvents, stopRefresh = e.streamEvents(client, t.ID, runID, emp, observed)
 	disposition, err := client.Prompt(j.ctx, prompt.full)
 	if err != nil {
@@ -347,6 +400,8 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 	if disposition != "accepted" {
 		return fmt.Errorf("unexpected prompt disposition %q", disposition)
 	}
+	// Only a session that received a full turn may be continued later.
+	plan.writeMarker(sessionMarker{TaskID: t.ID, TeamSHA: teamSHA, RulesSHA: rulesSHA})
 	waitCtx, waitCancel := context.WithCancel(j.ctx)
 	defer waitCancel()
 	settled := make(chan error, 1)
@@ -358,8 +413,21 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 		return j.ctx.Err()
 	case <-j.yield:
 		yielded = true
-		waitCancel()
-		<-settled
+		// The delegate tool ends the turn itself (terminate) right after its result
+		// is recorded; wait briefly so the persisted session ends cleanly instead
+		// of aborting mid-call. Abort only if the model keeps going.
+		grace := time.NewTimer(yieldGrace)
+		defer grace.Stop()
+		select {
+		case <-settled:
+		case <-grace.C:
+			waitCancel()
+			<-settled
+		case <-j.ctx.Done():
+			waitCancel()
+			<-settled
+			return j.ctx.Err()
+		}
 		return errYield
 	case err = <-settled:
 		if err != nil {
@@ -375,7 +443,7 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 	}
 	stopRefresh()
 	if stats, err := client.GetSessionStats(waitCtx); err == nil && stats != nil && stats.ContextUsage != nil {
-		statsPayload, _ := json.Marshal(stats)
+		statsPayload, _ := json.Marshal(e.runStats(runID, stats))
 		_ = e.emit(waitCtx, t.ID, runID, "context_usage", string(statsPayload))
 	}
 	finalText, err = client.FinalResult(j.ctx)
@@ -391,6 +459,9 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 // The pump owns WIP text. Its closure joins the goroutine before reading it; deltas
 // never feed finalText. The run subscription is reliable so persisted tool events and
 // observed changed_files are complete; SQLite events are the replayable history.
+// yieldGrace bounds how long a yielding Leader may finish its current turn.
+var yieldGrace = 15 * time.Second
+
 func (e *Engine) streamEvents(client *piruntime.Client, taskID, runID string, emp *core.Employee, observed *observedChanges) (func() (string, error), func()) {
 	ch := make(chan piruntime.EventRecord, 256)
 	client.SubscribeEventsReliable(ch)
@@ -518,7 +589,7 @@ func (e *Engine) refreshRunStats(ctx context.Context, client *piruntime.Client, 
 			}
 		}
 	}
-	if raw, err := json.Marshal(stats); err == nil {
+	if raw, err := json.Marshal(e.runStats(runID, stats)); err == nil {
 		_ = e.emit(ctx, taskID, runID, "context_usage", string(raw))
 	}
 }

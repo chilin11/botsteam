@@ -162,7 +162,7 @@ func run() error {
 			piPath = resolved
 		}
 	}
-	eng := engine.NewEngine(db, engine.Options{PiPath: piPath, AgentDir: agentDir, MaxConcurrentRuns: *concurrency,
+	eng := engine.NewEngine(db, engine.Options{PiPath: piPath, AgentDir: agentDir, MaxConcurrentRuns: *concurrency, SessionDir: filepath.Join(dataDir, "sessions"),
 		PrepareRun: func(ctx context.Context, task *core.Task, project *core.Project, employee *core.Employee, runID string) (engine.RunSetup, error) {
 			root, err := filepath.Abs(project.RootPath)
 			if err != nil {

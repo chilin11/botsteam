@@ -17,16 +17,21 @@ type UIRequest struct {
 // Config configures a fresh Pi subprocess. AgentDir is an explicitly selected
 // read-only template; every client gets a private writable snapshot, removed by Close.
 type Config struct {
-	PiPath          string
-	WorkDir         string
-	AgentDir        string
-	SystemPrompt    string // immutable per-client snapshot; no task/project/run metadata
-	ExtensionPath   string
-	ProviderID      string
-	ModelID         string
-	ThinkingLevel   string
-	AutoCompaction  *bool           // optional per-run override in the private settings snapshot
-	MCPSnapshot     json.RawMessage // Go-owned explicit project configuration; private per-run file
+	PiPath         string
+	WorkDir        string
+	AgentDir       string
+	SystemPrompt   string // immutable per-client snapshot; no task/project/run metadata
+	ExtensionPath  string
+	ProviderID     string
+	ModelID        string
+	ThinkingLevel  string
+	AutoCompaction *bool           // optional per-run override in the private settings snapshot
+	MCPSnapshot    json.RawMessage // Go-owned explicit project configuration; private per-run file
+	// SessionDir+SessionID persist one Pi session on disk (private 0700 dir) so a
+	// later client can resume it with the same history and prompt-cache prefix.
+	// Empty keeps the default ephemeral --no-session run.
+	SessionDir      string
+	SessionID       string
 	Env             map[string]string
 	ApprovalHandler func(context.Context, UIRequest) (bool, error)
 	CommandTimeout  time.Duration // defaults to 30 seconds, including writes

@@ -28,6 +28,9 @@ type Options struct {
 	SkillDir          string // deprecated/ignored: Skills are DB-only, never materialized
 	PrepareRun        func(context.Context, *core.Task, *core.Project, *core.Employee, string) (RunSetup, error)
 	CleanupTimeout    time.Duration // starts on cleanup, never at prompt submission
+	// SessionDir (private, 0700) persists Leader team-turn sessions across yields so
+	// the resumed Leader keeps its history and cached prefix. Empty = ephemeral.
+	SessionDir string
 }
 
 var ErrProjectStopping = errors.New("project dispatch is fenced while stopping")
@@ -59,6 +62,7 @@ type Engine struct {
 	initErr     error
 	subMu       sync.RWMutex
 	subscribers map[chan core.Event]struct{}
+	baselines   sync.Map // runID -> piruntime.TokenCounts of a continued session at run start
 }
 
 func NewEngine(s *store.Store, opts Options) *Engine {
@@ -75,6 +79,9 @@ func NewEngine(s *store.Store, opts Options) *Engine {
 	ctx, cancel := context.WithTimeout(context.Background(), opts.CleanupTimeout)
 	defer cancel()
 	e.initErr = s.RecoverInterruptedRuns(ctx)
+	if e.initErr == nil {
+		e.pruneSessions(ctx)
+	}
 	return e
 }
 func (e *Engine) signalLocked() { close(e.changed); e.changed = make(chan struct{}) }
