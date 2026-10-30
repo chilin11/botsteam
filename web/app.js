@@ -2003,7 +2003,11 @@
         // No process, metadata or duplicate stop controls below a team reply.
         ref.actions.hidden = speechOnly;
         ref.details.hidden = speechOnly;
-        ref.card.hidden = speechOnly && !entry.text;
+        // A working Leader may call tools before saying anything; keep its
+        // presence visible (avatar + state) instead of hiding the whole card.
+        const statusOnly = speechOnly && !entry.text && !!entry.activity;
+        ref.card.classList.toggle("status-only", statusOnly);
+        ref.card.hidden = speechOnly && !entry.text && !entry.activity;
         if(!speechOnly){
           if(ref.details.dataset.userToggled!=="true")ref.details.hidden=false;
           ref.detailsHeader.setAttribute("aria-expanded",String(!ref.details.hidden));

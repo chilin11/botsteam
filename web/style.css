@@ -1470,6 +1470,7 @@ button { transition: background-color var(--duration-fast) ease-out, border-colo
 .chat-card .chat-author { padding: 2px 0; text-align: left; border-radius: 8px; }
 .chat-card .chat-author:hover .chat-author-name { text-decoration: underline; text-underline-offset: 4px; }
 .chat-card.speech-only .task-message-actions, .chat-card.speech-only .bot-details { display: none; }
+.chat-card.speech-only.status-only .chat-summary-box { display: none; }
 .conversation-turn > .team-member-call { align-self: flex-start; width: 100%; max-width: 820px; }
 .conversation-turn > .team-member-call + .team-member-call { margin-top: 10px; }
 .member-inspector-view .card-status-badge { display: inline-flex; }
