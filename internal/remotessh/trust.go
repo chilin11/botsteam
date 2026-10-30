@@ -136,8 +136,5 @@ func atomicPrivateWrite(path string, data []byte) error {
 	if e = checkPrivate(name, false); e != nil {
 		return e
 	}
-	if e = os.Rename(name, path); e != nil {
-		return e
-	}
-	return syncDirectory(filepath.Dir(path))
+	return publishPrivateFile(name, path)
 }

@@ -5,8 +5,17 @@ package remotessh
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"syscall"
 )
+
+// EnsurePrivateDirectory creates private application storage or validates it.
+func EnsurePrivateDirectory(path string) error {
+	if err := os.MkdirAll(path, 0700); err != nil {
+		return err
+	}
+	return checkPrivate(path, true)
+}
 
 func checkPrivate(path string, dir bool) error {
 	st, e := os.Lstat(path)
@@ -26,4 +35,11 @@ func syncDirectory(path string) error {
 	}
 	defer f.Close()
 	return f.Sync()
+}
+
+func publishPrivateFile(from, to string) error {
+	if err := os.Rename(from, to); err != nil {
+		return err
+	}
+	return syncDirectory(filepath.Dir(to))
 }

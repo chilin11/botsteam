@@ -81,7 +81,7 @@
     async open(target = null) {
       this.target = target; this.returnFocus = document.activeElement;
       const generation = this.makeDialog(this.text("SSH 工作区", "SSH workspaces"));
-      this.body.appendChild(node("p", "ssh-note", this.text("内置 Go SSH/SFTP：不依赖本机 OpenSSH、WSL 或 Node。服务端需支持 exec 与 SFTP；尚未实测验收的系统组合会明确阻断。", "Built-in Go SSH/SFTP: no local OpenSSH, WSL or Node. The server needs exec and SFTP; target combinations without real acceptance evidence fail closed.")));
+      this.body.appendChild(node("p", "ssh-note", this.text("macOS / Windows / Linux 客户端均使用内置 Go SSH/SFTP，不依赖本机 OpenSSH、WSL 或 Node。主要支持 Linux VPS（amd64 / arm64，POSIX）；服务端需启用 exec、SFTP，并允许私有目录执行。Windows 远端执行暂不支持。", "macOS / Windows / Linux clients use built-in Go SSH/SFTP: no local OpenSSH, WSL or Node. Linux VPS (amd64 / arm64, POSIX) is the main target; the server needs exec, SFTP and an executable private directory. Remote Windows execution is not yet supported.")));
       try {
         const [connections, executions, profiles] = await Promise.all([this.api("/api/ssh/connections"), this.api("/api/ssh/executions"), this.api("/api/ssh/profiles")]);
         if (generation !== this.seq) return;

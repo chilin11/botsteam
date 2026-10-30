@@ -24,7 +24,7 @@ func TestServiceTierEmployeeAPIIsPerBotAndPartial(t *testing.T) {
 		srv.ServeHTTP(w, request("POST", path, strings.NewReader(body)))
 		return w
 	}
-	if w := call("/api/providers", `{"id":"p","api":"openai-responses","baseUrl":"http://127.0.0.1:9/v1","apiKey":"fixture","models":[{"id":"gpt-5.4","botsteam":{"serviceTier":{"mode":"priority","verification":"user-tested"}}},{"id":"gpt-5.3"},{"id":"not-gpt-5.4","botsteam":{"serviceTier":{"mode":"fast","verification":"user-tested"}}},{"id":"gpt-5.2","api":"anthropic-messages","botsteam":{"serviceTier":{"mode":"fast","verification":"user-tested"}}}]}`); w.Code != 200 {
+	if w := call("/api/providers", `{"id":"p","api":"openai-responses","baseUrl":"http://127.0.0.1:9/v1","apiKey":"fixture","models":[{"id":"gpt-5.4","botsteam":{"serviceTier":{"mode":"priority","verification":"user-tested"}}},{"id":"gpt-5.3","botsteam":{"serviceTier":{"mode":"standard"}}},{"id":"not-gpt-5.4","botsteam":{"serviceTier":{"mode":"fast","verification":"user-tested"}}},{"id":"gpt-5.2","api":"anthropic-messages","botsteam":{"serviceTier":{"mode":"fast","verification":"user-tested"}}},{"id":"gpt-5.5"}]}`); w.Code != 200 {
 		t.Fatal(w.Body.String())
 	}
 	update := func(body string) *httptest.ResponseRecorder { return call("/api/employees/bot_frontend", body) }
@@ -85,8 +85,50 @@ func TestServiceTierEmployeeAPIIsPerBotAndPartial(t *testing.T) {
 			t.Fatalf("unsupported model accepted: %s %d", id, w.Code)
 		}
 	}
+	// Standard GPT models with no custom declaration are eligible and supported by default
+	if w := update(`{"model_id":"gpt-5.5","service_tier":"fast"}`); w.Code != 200 {
+		t.Fatalf("standard GPT model should accept fast: %d %s", w.Code, w.Body.String())
+	}
 	if w := call("/api/employees", `{"name":"legacy new"}`); w.Code != 201 || !strings.Contains(w.Body.String(), `"service_tier":"auto"`) {
 		t.Fatalf("legacy create: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestServiceTierPrefixedGPTWithoutDeclarationSavesThreeStates(t *testing.T) {
+	srv, db, request := setupTestServer(t)
+	defer db.Close()
+	dir := t.TempDir()
+	srv.ConfigureServices(api.Services{DataDir: dir})
+	call := func(path, body string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		srv.ServeHTTP(w, request("POST", path, strings.NewReader(body)))
+		return w
+	}
+	if w := call("/api/providers", `{"id":"gateway","api":"openai-responses","baseUrl":"http://127.0.0.1:9/v1","apiKey":"fixture","models":[{"id":"gateway/gpt-custom","reasoning":true}]}`); w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	other, _ := db.GetEmployee(context.Background(), "bot_leader")
+	for _, preference := range []string{"fast", "default", "auto"} {
+		w := call("/api/employees/bot_frontend", `{"provider_id":"gateway","model_id":"gateway/gpt-custom","thinking_level":"xhigh","service_tier":"`+preference+`"}`)
+		if w.Code != 200 {
+			t.Fatalf("save %s: %d %s", preference, w.Code, w.Body.String())
+		}
+		emp, _ := db.GetEmployee(context.Background(), "bot_frontend")
+		if emp.ServiceTier != preference || emp.ThinkingLevel != "xhigh" || emp.ModelID != "gateway/gpt-custom" {
+			t.Fatalf("save mutated Bot: %+v", emp)
+		}
+		snapshot, err := piruntime.ResolveServiceTier(filepath.Join(dir, "agent"), emp.ProviderID, emp.ModelID, emp.ServiceTier)
+		want := preference
+		if preference == "auto" {
+			want = ""
+		}
+		if err != nil || snapshot.Wire != want {
+			t.Fatalf("%s: %+v %v", preference, snapshot, err)
+		}
+	}
+	after, _ := db.GetEmployee(context.Background(), "bot_leader")
+	if other.ServiceTier != after.ServiceTier {
+		t.Fatal("Fast leaked to another Bot")
 	}
 }
 

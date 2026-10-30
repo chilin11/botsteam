@@ -38,10 +38,20 @@ type Manager struct {
 	epoch       atomic.Uint64
 }
 
-// ValidationKey identifies the CLIENT/remote native matrix cell, including the
-// server's declared default shell adapter. No cells ship enabled by default.
+// ValidationKey identifies a client/remote cell for reporting and opt-in tests,
+// not a production allowlist that blocks other native SSH clients.
 func ValidationKey(p Profile) string {
-	return runtime.GOOS + "/" + runtime.GOARCH + "->" + p.OS + "/" + p.Arch + ":" + p.Shell
+	return runtime.GOOS + "/" + runtime.GOARCH + "->" + TargetKey(p)
+}
+
+func TargetKey(p Profile) string { return p.OS + "/" + p.Arch + ":" + p.Shell }
+
+func targetAvailable(opts Options, p Profile, clientOS, clientArch string) bool {
+	if (clientOS != "darwin" && clientOS != "linux" && clientOS != "windows") || (clientArch != "amd64" && clientArch != "arm64") || p.OS == "windows" {
+		return false
+	}
+	cell := clientOS + "/" + clientArch + "->" + TargetKey(p)
+	return opts.SupportedTargets[TargetKey(p)] || opts.ValidatedTargets[cell] != ""
 }
 func NewManager(opts Options) (*Manager, error) {
 	trust, e := OpenTrustStore(opts.TrustFile)
@@ -51,6 +61,11 @@ func NewManager(opts Options) (*Manager, error) {
 	if opts.Timeout <= 0 {
 		opts.Timeout = 2 * time.Minute
 	}
+	supported := map[string]bool{}
+	for k, v := range opts.SupportedTargets {
+		supported[k] = v
+	}
+	opts.SupportedTargets = supported
 	gates := map[string]string{}
 	for k, v := range opts.ValidatedTargets {
 		gates[k] = v
@@ -327,8 +342,8 @@ func (m *Manager) connect(c *connection, credentials Credentials) {
 		failure(fmt.Errorf("%w: windows_DACL_nofollow_CAS_and_native_PowerShell_validation_pending", ErrUnsupported))
 		return
 	}
-	if m.opts.ValidatedTargets[ValidationKey(c.profile)] == "" {
-		failure(fmt.Errorf("%w: native_matrix_cell_not_validated: %s", ErrUnsupported, ValidationKey(c.profile)))
+	if !targetAvailable(m.opts, c.profile, runtime.GOOS, runtime.GOARCH) {
+		failure(fmt.Errorf("%w: client_or_remote_capability_unavailable: %s", ErrUnsupported, ValidationKey(c.profile)))
 		return
 	}
 	if e = m.install(ctx, c); e != nil {

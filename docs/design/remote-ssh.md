@@ -1,20 +1,24 @@
 # Remote SSH：远程工作区，本地团队控制
 
-> **已实现首个验收单元（`110f8c5`，已打包安装）。**仅开放 **macOS arm64 客户端 → macOS arm64 远端（POSIX shell）**：真实用户级 OpenSSH sshd、应用内 Go SSH/SFTP、helper、远端官方独立 Pi v1.4.0、LAN 假 Provider 端到端与 UI 交互已验；其它客户端/远端组合编译通过但按设计 **fail closed**。下文第 1–12 节为设计合同，第 0 节为实际状态。原型文件仍是模拟。
+> **以 Linux VPS 为主要目标，不再限定 Mac→Mac。** 当前源码允许 macOS / Windows / Linux（amd64、arm64）客户端通过共享 Go SSH/SFTP 连接 Linux amd64/arm64 POSIX 目标，并保留 macOS arm64 远端；远端 Windows 仍不支持。本轮 Linux/Fast 修复已按用户授权构建并替换本地 App，交付记录见 `docs/STATUS.md`。下文第 0 节是当前事实，其余章节保留设计合同与历史源码研究；原型仍是模拟。
 
-## 0. 实现状态（2026-10-29）
+## 0. 实现状态
 
-- **已开放**：`darwin/arm64->darwin/arm64:posix`（`main.go validatedSSHTargets`）。Linux 目标缺原生 sshd 验收（本机 Docker 未运行），Windows 远端文件层（DACL/no-follow/reparse/CAS）、原生 PowerShell、Job Object、`git_head` 尚未实现或未验，均闭锁并给出原因。
-- **已实现并实测**：工作区菜单/侧栏“＋”进入 SSH；官方 Pi 固定资产下载需显式同意（URL/大小/SHA256）；首次指纹核对（复选确认）、变更硬阻断无绕过；安装计划同意、同 manifest release 复用不重复同意；Provider 逐项投放同意（仅本连接内存）、loopback/本机 endpoint 拒绝投放；远端目录浏览与打开（私有安装目录及其祖先拒绝）；远端项目侧栏地球图标、输入栏 `SSH · 目录`；文件列表/读取/CAS 保存/Git diff；单 Bot 直聊 Run（ls/read/edit/bash 在远端根，权限卡显示远端相对路径与“SSH 账号”提示）；远端私有历史续聊；逐 Bot GPT Fast；停止与断开；断线 → `unknown` 隔离（任务保持 running、阻止新任务、跨后端重启保留）→ 重连读取 helper 回执解除或人工确认；离线项目文件区显示“SSH 未连接”且无本地回退；后端重启后信任库与 release 复用重连。团队模式 Leader Run 已在远端实测完成并确认清理；假 Provider 未触发派工，Leader→成员的远端派工轮次尚未单独实测。
-- **验收证据**：`ssh_e2e.py` 53 项（50 PASS 项全部通过）；UI 在内置 Chromium 约 1024 宽深/浅、中/英走完整流程（含后端重启后重连与回执对账）；Go race 定向测试与前端回归全绿。均为本机隔离数据、零付费模型调用。
-- **未完成**：端口转发 API/UI；远端 BrowserPreview 仅 UTF-8 文本；远端 `sessions/` 定期清理；`engine/assemble.go O_NOFOLLOW`、`api/diff.go O_NONBLOCK` 的跨平台拆分（客户端 Windows 构建前置）。
+- **支持与验收分开**：`main.go supportedSSHTargets` 按远端 `OS/arch:shell` 定义能力；客户端 macOS/Windows/Linux 使用同一 Go SSH/SFTP，不再按“只有某个客户端验过”锁死其他客户端。`ValidatedTargets` / `BOTSTEAM_SSH_ACCEPTANCE_TARGETS` 仅供精确组合的显式验收，不是日常连接 Linux 的必要配置。安装仍核验真实远端 OS/arch、helper/Pi SHA、私有目录与协议。
+- **Linux 原生实测**：macOS arm64→Linux arm64 **55 项**、Linux arm64→Linux arm64 **56 项**有效断言通过。独立 Debian 12 容器原生运行于 Linux arm64 VM，glibc 2.36、服务端 UID10001；Linux 客户端使用真实 CGO SQLite 后端、非 root。客户端 PATH 为空，服务端无 Node/npm。容器不是公网 VPS，也不证明原生 amd64/Windows 已验。
+- **amd64 兼容性实测**：macOS arm64→Linux amd64 在 Docker 模拟执行下 **57 项**有效断言通过，包括停止、断线隔离与回执恢复；未设置 `BOTSTEAM_SSH_ACCEPTANCE_TARGETS`，验证的是默认产品路径。此组验证 x64 官方 Pi/helper 实际执行，但不是原生 x86 性能/平台验收。夹具已修正模拟环境参数首项不同导致的进程漏检，并为异常退出显式记失败。
+- **链路已验**：固定官方 Pi v1.4.0 经应用 API 显式下载并校验；指纹核对/变更硬阻断、安装批准/复用、Provider 独立投放同意、目录/文件/CAS/穿越与 symlink 防护/Git diff、官方 Pi 远端工具与 Shell、历史续聊、Fast 三档、停止；真实杀断 SSH→unknown 隔离且任务不落终态/阻止新任务→helper 清理 Pi→重连读取绑定回执→interrupted→恢复新 Run；离线不回退本地。历史 Mac→Mac 首版也已完整验收。
+- **本轮修复**：官方 Linux arm64 `pi/pi` 为107260048字节，超过原100MiB单文件解包上限，已调至128MiB并保留总量300MiB/计数/路径/链接防护及回归；Unix-only flags 移入 `internal/safefile` 平台适配，Windows 全树交叉编译通过；Windows 本机信任库新增受保护 DACL 创建/owner-ACE-reparse 检查与 write-through 原子替换，不把 `chmod` 当 ACL。
+- **原生 CI 入口**：Ubuntu/Windows job 构建后端并运行本机 trust/ACL/safefile/Fast 测试，推送后由 GitHub Actions 执行，运行结果单独核对。本机没有 Windows 原生运行环境，不以交叉编译冒称通过。Windows/Linux 整个桌面 App 的打包/安装/Computer Use 不随 SSH 核心改动宣称完成。
+- **范围与前提**：Linux amd64/arm64 VPS 须提供 SSH exec、SFTP、POSIX shell、可执行私有目录及官方 Pi 兼容的系统 libc；本轮原生 Linux 基线为 Debian12/glibc2.36，musl/32-bit 不承诺。Git/项目工具缺失明确报错，不自动安装。网络、防火墙、账号及服务端策略仍会影响连通，不能保证任意主机都可连接。
+- **仍未完成**：远端 Windows 文件/原生 Shell/Git 安全验收、端口转发 API/UI、二进制 BrowserPreview、远端 sessions 定期清理、Leader→成员完整远端派工专门验收、真实 Provider Fast 速度与费用。主机信任、Provider 投放、Run 身份与 unknown 隔离合同均未放宽。
 
 ## 1. 推荐与非目标
 
 **采用随 App 分发的共享 Go SSH/SFTP 内核 + 无调度权的最小 Go helper + 远端官方独立 Pi。** 客户端目标 macOS / Windows / Linux；远端目标 Linux / macOS / Windows。Electron/Chromium 与 Go/SQLite 留在本地，项目文件、Git、Shell、Pi 在选定远端；同一 UI、同一 Run 协议，不按平台另造产品。
 - 单 Bot 与团队使用同一远程项目、现有任务/依赖/权限/用量合同；连接只是项目的一种位置，不建立“SSH 聊天”产品，不是把本地 `root_path` 改成 `ssh://` 或镜像后本地执行。
 - 本地 Go/SQLite 是唯一身份、权限、队列、调度、Run 与终态权威；**官方独立 Pi 是唯一编码引擎**。helper 只执行明确命令、转发协议、约束文件访问和监督子进程；无 DB、队列、模型路由、派工、任务重试器或第二模型循环。
-- **MVP 功能合同跨平台一致**：应用内 Host/指纹/认证、远端目录、单 Bot/团队、文件 CAS/Git/原生 Shell、手动 Dev 端口转发、本地 Browser。逐客户端 OS/arch × 远端 OS/arch 验收后开放，不把“Go 可编译”当已支持。基础路径不要求用户安装 WSL、Git Bash、Homebrew、Node/npm 或 OpenSSH 客户端，也不要求 Windows agent 服务。
+- **MVP 功能合同跨平台一致**：应用内 Host/指纹/认证、远端目录、单 Bot/团队、文件 CAS/Git/原生 Shell、手动 Dev 端口转发、本地 Browser。支持范围按远端能力定义，实测覆盖另列，不因客户端不是 Mac 就阻断 Linux VPS，也不把“Go 可编译”冒充全平台实机验收。基础路径不要求 WSL、Git Bash、Homebrew、Node/npm、OpenSSH 客户端或 Windows agent 服务。
 - 远端仍须由管理员提供可达的 **SSH server（exec + SFTP subsystem）**、账号与可执行私有目录；这是服务端前提，不是要求客户端装 ssh。项目自己的 Git/编译器是显式工具能力，缺失只禁用相应操作，不借机安装一套外部运行环境。
 - 不做完整 `ssh_config`、任意 ProxyCommand、GSSAPI/FIDO/交互 MFA、OAuth Provider、远程插件/MCP/Computer Use、无人值守断网续跑、远端调度后台、自动仓库镜像、自动项目依赖安装或完整终端。系统 SSH 至多为后续高级可选兼容后端，不是基础依赖或静默降级。
 - SSH 加密仅保护传输。**远端同账号进程及管理员可读取 Run 配置、Provider 凭据、聊天、图片和项目；远端执行不是 OS 沙箱。** 不信任主机就不要投放凭据。
@@ -40,17 +44,17 @@
 - **推荐取舍**：多承担受限配置、跳板、agent 连接器与 OS 文件/进程适配，换来三平台一致的认证/host-key 结构化事件、无 askpass 文本解析、无需外部 ssh/sftp/scp。现有高级 OpenSSH 配置不会无损沿用；明确报“不支持”优于假兼容。基础功能不依赖 Unix socket / ControlMaster。
 
 ### 官方独立 Pi 发行与平台矩阵（资产存在 ≠ 可发布）
-- 沿用 `badlogic/pi-mono` API 重定向到 `earendil-works/pi` 的固定 [v1.4.0](https://github.com/earendil-works/pi/releases/tag/v1.4.0)（2026-10-21），commit `4a080252f06caf63a525d7873c5d94d3c23887e0`。本次补查该 tag 的 API、[SHA256SUMS](https://github.com/earendil-works/pi/releases/download/v1.4.0/SHA256SUMS) 与构建源码，**没有下载/运行二进制**，不自动升级现用 Pi。
+- 源码研究基线为 `badlogic/pi-mono` API 重定向到 `earendil-works/pi` 的固定 [v1.4.0](https://github.com/earendil-works/pi/releases/tag/v1.4.0)（2026-10-21），commit `4a080252f06caf63a525d7873c5d94d3c23887e0`。当时仅核对 API/[SHA256SUMS](https://github.com/earendil-works/pi/releases/download/v1.4.0/SHA256SUMS) 与源码；实施后已真实下载/运行 darwin-arm64、linux-arm64，以及模拟执行的 linux-x64，最新证据以第0节为准，不自动升级本地捆绑 Pi。
 - [build-binaries.sh:108–159](https://github.com/earendil-works/pi/blob/4a080252f06caf63a525d7873c5d94d3c23887e0/scripts/build-binaries.sh#L108-L159) 明列六目标，`bun build --compile`，x64 baseline，Windows 输出 `pi.exe`；同架构 native helpers/WASM/theme 等随包。Windows 是 zip，Unix 是 tar.gz（165–174 行）；**不能只复制单个可执行文件或把 npm/PATH 包装当独立包**。
 
 | OS / Go arch（Pi 名称） | 官方 v1.4.0 原生候选资产 / bytes | 客户端目标 | 远端目标与当前缺口 |
 | --- | --- | --- | --- |
-| macOS / arm64 | `pi-darwin-arm64.tar.gz` / 31,098,931 | 目标；现有 App 为 macOS 路线 | 目标；SSH/helper/本候选 RPC 未验 |
-| macOS / amd64（x64） | `pi-darwin-x64.tar.gz` / 33,558,360 | 目标；不可用另一架构既有验收代替 | 目标；同上，签名/quarantine/最低 OS 未验 |
-| Linux / amd64（x64） | `pi-linux-x64.tar.gz` / 42,645,744 | 目标；App 包/桌面集成未验 | 目标；glibc/内核下限、RPC 未验 |
-| Linux / arm64 | `pi-linux-arm64.tar.gz` / 42,745,801 | 目标；App 包/桌面集成未验 | 目标；同上，musl 未承诺 |
-| Windows / amd64（x64） | `pi-windows-x64.zip` / 45,136,547 | 目标；App/Job Object/ACL 未适配 | 目标；原生 Shell/文件/RPC 未验 |
-| Windows / arm64 | `pi-windows-arm64.zip` / 43,770,747 | 目标；App/Job Object/ACL 未适配 | **此固定发行确有 arm64 资产和原生构建目标**；PE 架构、资源与无模拟实机运行未验，不能报已支持 |
+| macOS / arm64 | `pi-darwin-arm64.tar.gz` / 31,098,931 | 既有 App；连接 Mac/Linux 已验 | 支持；真实 SSH/RPC/文件/停止/断线回执已验 |
+| macOS / amd64（x64） | `pi-darwin-x64.tar.gz` / 33,558,360 | SSH 核心可用，原生 App 未验 | 尚未开放，原生验收缺失 |
+| Linux / amd64（x64） | `pi-linux-x64.tar.gz` / 42,645,744 | SSH 核心可用；原生桌面包未验 | 主要支持目标；amd64 模拟全链路通过，原生 x86 未验 |
+| Linux / arm64 | `pi-linux-arm64.tar.gz` / 42,745,801 | 真实 Linux 后端连接 Linux 已验；桌面包未验 | 主要支持目标；Debian12/glibc2.36 原生全链路已验 |
+| Windows / amd64（x64） | `pi-windows-x64.zip` / 45,136,547 | SSH 核心/本机 ACL 已适配；原生测试待 CI，桌面包未验 | 不支持，原生 Shell/文件/RPC 安全验收未完成 |
+| Windows / arm64 | `pi-windows-arm64.zip` / 43,770,747 | SSH 核心可编译；原生测试/桌面包未验 | 发行有原生资产，但 BotsTeam 远端执行未开放 |
 | 32-bit x86 / armv7、独立 musl 目标及其他 OS | 本次固定发行无对应专用资产 | 不开放/另立验收 | 发行缺口，不用 WSL、npm、Rosetta/x64 模拟器顶替 |
 
 六平台 API digest 与 SHA256SUMS 本次逐项相等：
@@ -230,7 +234,7 @@ Terminal 仍使用 settled/failed/aborted；Task 仍使用现有终态语义。
 | `remote_leases` | `authority/root/range,owner_install_id,task_id,run_id,epoch,state`；quarantine 必须落本地 DB，进程重启不丢；无第二队列 |
 | `forwards` | 上节字段与 expires/状态；可仅存本地会话内存，App 重启不自动重开；SSH profile 持久化不代表持续授权 |
 
-- 本地 UI API 沿用 Cookie+CSRF：`GET/POST /api/ssh/profiles`、`PATCH .../{id}`（revision CAS）；不返回完整配置/agent key 列表/secret。能力接口只返回已验矩阵与拒绝原因，不把 UI 下拉目标当支持声明。
+- 本地 UI API 沿用 Cookie+CSRF：`GET/POST /api/ssh/profiles`、`PATCH .../{id}`（revision CAS）；不返回完整配置/agent key 列表/secret。能力与实测证据分开说明，不把 UI 下拉目标或请求成功当实际运行验收。
 - `POST /api/ssh/connections {profile_id,profile_revision}` → attempt_id；`GET .../{id}` → stage、local_platform、remote_platform/arch（hint 与 observed 分开）、shell_kind、capabilities、脱敏错误；SSE `ssh_connection_changed` 带 epoch，旧请求不抢当前选择。
 - `POST .../{id}/trust {challenge_id,attempt_id,hop,fingerprint,decision}` 仅当前首次 challenge 有效；`POST .../{id}/auth {challenge_id,attempt_id,credential}` 一次性内存，鉴权/CSRF、请求大小/超时、禁止 body 日志/SSE/DB；文件引用由原生 picker 限权交给 Go，浏览器不读取私钥正文。`POST .../{id}/install {manifest_hash,observed_platform}` 是具体安装同意，不是通用执行 API。
 - `POST .../{id}/directories {path_flavor,absolute_path}` 返回远端显示路径、结构化 root/volume、canonical identity 和受限能力；`POST /api/projects/open-remote {connection_id,canonical_root,root_identity}` 在 Go/helper 核验去重。路径不能送本机 `canonicalProjectRoot`，UNC 不支持须专门错误。

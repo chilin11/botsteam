@@ -68,6 +68,28 @@ jobs:
         run: |
           BOTSTEAM_PI_PATH="$PWD/resources/pi-engine/pi" go test -count=1 -race ./...
           go vet ./...
+  native-ssh-client:
+    name: Native SSH Client (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    env:
+      CGO_ENABLED: '0'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Build Native Client Backend
+        run: go build ./...
+      - name: Verify Native Trust, ACL and Workspace Reads
+        run: go test -count=1 -v ./internal/remotessh ./internal/safefile
+      - name: Verify GPT Fast Model and Transport Matching
+        run: go test -count=1 ./internal/piruntime -run ServiceTier
+
   build-macos:
     name: Build macOS App & DMG
     needs: test

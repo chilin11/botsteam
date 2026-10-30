@@ -14,15 +14,24 @@ import (
 	"botsteam/internal/piruntime"
 )
 
-func TestServiceTierCapabilityRequiresGPTProtocolAndDeclaration(t *testing.T) {
+func TestServiceTierCapabilityUsesGPTLeafAndProtocol(t *testing.T) {
 	for _, tc := range []struct {
 		id, api, meta, state string
 		supported            bool
 	}{
-		{"gpt-5.4", "openai-responses", ``, "unverified", false},
+		{"gpt-5.4", "openai-responses", ``, "available", true},
+		{"cpa/gpt-6.1-terra", "openai-responses", ``, "available", true},
+		{"azure/openai/gpt-4o", "openai-completions", ``, "available", true},
+		{"GPT-custom", "openai-responses", ``, "available", true},
+		{"gpt-", "openai-responses", ``, "unsupported", false},
+		{"gpt-4o/claude-sonnet", "openai-responses", ``, "unsupported", false},
+		{"cpa/gpt-4o spaced", "openai-responses", ``, "unsupported", false},
+		{"gpt-4o", "openai-codex-responses", ``, "unsupported", false},
 		{"not-gpt-5.4", "openai-responses", `,"botsteam":{"serviceTier":{"mode":"fast","verification":"user-tested"}}`, "unsupported", false},
 		{"gpt-5.4", "anthropic-messages", `,"botsteam":{"serviceTier":{"mode":"fast","verification":"user-tested"}}`, "unsupported", false},
-		{"gpt-5.4", "openai-responses", `,"botsteam":{"serviceTier":{"mode":"fast"}}`, "unverified", false},
+		{"gpt-5.4", "openai-responses", `,"botsteam":{"serviceTier":{"mode":"fast"}}`, "available", true},
+		{"gpt-5.4", "openai-responses", `,"botsteam":{"serviceTier":{"mode":"priority"}}`, "available", true},
+		{"gpt-5.4", "openai-responses", `,"api":"anthropic-messages"`, "unsupported", false},
 		{"gpt-5.4", "openai-responses", `,"botsteam":{"serviceTier":{"mode":"standard"}}`, "standard-only", false},
 		{"gpt-5.4", "openai-completions", `,"botsteam":{"serviceTier":{"mode":"priority","verification":"user-tested"}}`, "user-tested", true},
 	} {
@@ -33,6 +42,32 @@ func TestServiceTierCapabilityRequiresGPTProtocolAndDeclaration(t *testing.T) {
 		cap := model.ServiceTierCapability(tc.api)
 		if cap.State != tc.state || cap.Supported != tc.supported {
 			t.Fatalf("%+v: %+v", tc, cap)
+		}
+	}
+}
+
+func TestServiceTierManualIDsRequireConfiguredTransport(t *testing.T) {
+	dir := t.TempDir()
+	models := `{"providers":{"p":{"api":"openai-responses","baseUrl":"http://127.0.0.1:9/v1","models":[]},"a":{"api":"anthropic-messages","models":[]}}}`
+	if err := os.WriteFile(filepath.Join(dir, "models.json"), []byte(models), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, provider := range []string{"p", "a", "missing"} {
+		for _, preference := range []string{"fast", "default", "auto"} {
+			s, err := piruntime.ResolveServiceTier(dir, provider, "cpa/gpt-custom", preference)
+			wantErr := provider != "p" && preference != "auto"
+			if (err != nil) != wantErr {
+				t.Fatalf("%s %s: %+v %v", provider, preference, s, err)
+			}
+			if err == nil && provider == "p" {
+				want := preference
+				if preference == "auto" {
+					want = ""
+				}
+				if s.Wire != want {
+					t.Fatalf("%s: wire=%q want %q", preference, s.Wire, want)
+				}
+			}
 		}
 	}
 }

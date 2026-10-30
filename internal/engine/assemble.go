@@ -8,10 +8,10 @@ import (
 	"io"
 	"os"
 	"strings"
-	"syscall"
 	"unicode/utf8"
 
 	"botsteam/internal/core"
+	"botsteam/internal/safefile"
 )
 
 // Only fixed policy and the selected role belong in system. Project/task/handoff
@@ -191,7 +191,7 @@ func snapshotProjectInstructions(root string) ([]instructionSnapshot, error) {
 		if err != nil || !st.Mode().IsRegular() || st.Size() > 64*1024 {
 			return nil, fmt.Errorf("project instruction %s must be a regular file <=64 KiB", name)
 		}
-		f, err := dir.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+		f, err := safefile.OpenRegular(dir, name)
 		if err != nil {
 			return nil, fmt.Errorf("read project instruction %s: %w", name, err)
 		}

@@ -1262,7 +1262,8 @@
   }
   function renderRoleServiceTier(value) {
     const api=configuredProviders.find(p=>p.id===document.getElementById("cfg-provider").value)?.api;
-    window.BotsTeamServiceTier?.renderBot(selectedRoleModel(),api,currentLang==="en",value,roleSaving);
+    const model=selectedRoleModel() || {id:document.getElementById("cfg-model").value.trim()};
+    window.BotsTeamServiceTier?.renderBot(model,api,currentLang==="en",value,roleSaving);
   }
   function renderRoleModelPicker() {
     const list = document.getElementById("role-model-options"), selected = document.getElementById("cfg-model").value.trim();
@@ -1851,6 +1852,7 @@
     ref.interruptBtn.hidden = !ref.latest || !live;
     ref.interruptBtn.disabled = interruptingTasks.has(ref.taskId) || !!ref.control?.user_interrupted;
     const stopLabel = ref.interruptBtn.disabled ? t("interrupting") : t("interruptTask");
+    if (ref.interruptLabel) ref.interruptLabel.textContent = stopLabel;
     ref.interruptBtn.title = stopLabel;
     ref.interruptBtn.setAttribute("aria-label", stopLabel);
     ref.interruptBtn.setAttribute("aria-busy", String(interruptingTasks.has(ref.taskId)));
@@ -2230,7 +2232,7 @@
     const actions=document.createElement("div");actions.className="task-message-actions";
     const interruptBtn=document.createElement("button"),continueBtn=document.createElement("button"),adjustBtn=document.createElement("button");
     for(const button of [interruptBtn,continueBtn,adjustBtn]){button.type="button";button.className="task-message-button";}
-    interruptBtn.classList.add("interrupt-task-button");mountIcon(interruptBtn,"square",16);continueBtn.classList.add("continue-task-button");adjustBtn.classList.add("adjust-task-button");
+    interruptBtn.classList.add("interrupt-task-button");const interruptIcon=document.createElement("span"),interruptLabel=document.createElement("span");interruptIcon.className="interrupt-task-icon";interruptLabel.className="interrupt-task-label";interruptLabel.textContent=t("interruptTask");mountIcon(interruptIcon,"square",12);interruptBtn.append(interruptIcon,interruptLabel);continueBtn.classList.add("continue-task-button");adjustBtn.classList.add("adjust-task-button");
     actions.append(summaryHeader,interruptBtn);recoveryActions.append(continueBtn,adjustBtn);
     details.append(detailsMeta,contextBox,recoveryActions,delivery,detailsBody);
     summaryHeader.addEventListener("click",()=>{
@@ -2244,7 +2246,7 @@
 
     taskCards[task.id] = {
       card: card,
-      actions,recoveryActions,phaseLabel,lastActivityLabel,interruptBtn,continueBtn,adjustBtn,copyBtn,latest:true,runID:task.run_id,control:task.control,phase:task.phase,
+      actions,recoveryActions,phaseLabel,lastActivityLabel,interruptBtn,interruptLabel,continueBtn,adjustBtn,copyBtn,latest:true,runID:task.run_id,control:task.control,phase:task.phase,
       details,delivery,currentTask:task,detailsHeader:summaryHeader,authorInfo,nameNode:name,avatarNode:avatar,namedAs:emp?emp.id:"",
       serviceTierStatus,
       empId: task.assigned_employee_id,

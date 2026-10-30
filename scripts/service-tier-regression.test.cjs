@@ -18,36 +18,42 @@ function fixture(){
   querySelectorAll(){return this.children.flatMap(c=>[c,...c.querySelectorAll()]);}
   focus(){}
  }
- const document={createElement:tag=>new Element(tag),getElementById:id=>elements.get(id)||null};
+ const document={createElement:tag=>new Element(tag),createElementNS:(ns,tag)=>new Element(tag),getElementById:id=>elements.get(id)||null};
  const add=(id,tag='div')=>{const e=new Element(tag);e.id=id;return e;};
  const context={window:{},document,URL,localStorage:{getItem(){return null;},setItem(){}},confirm:()=>true};vm.createContext(context);
  for(const file of ['settings.js','composer.js'])vm.runInContext(fs.readFileSync(path.join(root,'web',file),'utf8'),context);
  return {context,document,add,Element,tier:context.window.BotsTeamServiceTier};
 }
 const tested={id:'gpt-5.4',botsteam:{serviceTier:{mode:'fast',verification:'user-tested'},thinkingLevel:'high',future:true},reasoning:true,compat:{supportsDeveloperRole:false}};
-test('Fast eligibility requires exact GPT family, supported protocol AND explicit tested capability',()=>{
+test('Fast is requestable for GPT model leaves and Provider prefixes, never an acceleration claim', () => {
  const {tier}=fixture();
- assert.equal(tier.capability({id:'gpt-5.4'},'openai-responses').state,'unverified');
+ assert.equal(tier.capability({id:'gpt-5.4'},'openai-responses').state,'available');
+ assert.equal(tier.capability({id:'gpt-5.4'},'openai-responses').supported,true);
  assert.equal(tier.capability(tested,'openai-responses').supported,true);
- for(const model of [{...tested,id:'not-gpt-5.4'},{...tested,id:'claude-gpt-fast'},{...tested,api:'anthropic-messages'}])assert.equal(tier.capability(model,'openai-responses').supported,false);
+ assert.equal(tier.capability({id:'openai/gpt-4o'},'openai-responses').supported,true);
+ assert.equal(tier.capability({id:'cpa/gpt-6.1-terra'},'openai-responses').supported,true);
+ assert.equal(tier.capability({id:'azure/openai/gpt-4'},'openai-completions').supported,true);
+ assert.equal(tier.capability({id:'gpt-5.4',botsteam:{serviceTier:{mode:'standard'}}},'openai-responses').supported,false);
+ for(const model of [{...tested,id:'not-gpt-5.4'},{...tested,id:'claude-gpt-fast'},{...tested,id:'gpt-'},{...tested,id:'gpt-4o/claude'},{...tested,api:'anthropic-messages'}])assert.equal(tier.capability(model,'openai-responses').supported,false);
  assert.equal(tier.capability(tested,'openai-codex-responses').supported,false,'untested runtime protocol must not be guessed');
- assert.equal(tier.capability({...tested,botsteam:{serviceTier:{mode:'fast'}}},'openai-responses').supported,false);
 });
-test('per-model editor retains unrelated metadata and labels declarations as user-tested, never official verification',()=>{
+test('gateway wire override retains unrelated metadata without fabricating user-tested verification',()=>{
  const f=fixture();f.add('prov-api-select','select').value='openai-responses';
  f.add('prov-models-chips');
  const controller=new f.context.window.BotsTeamSettings({language:()=> 'en'});
  controller.catalog=[JSON.parse(JSON.stringify(tested))];controller.models=[JSON.parse(JSON.stringify(tested))];
  const parent=new f.Element();controller.renderModelFields(controller.catalog[0],parent);
  const select=parent.querySelectorAll().find(e=>e.dataset.modelField==='serviceTier');assert.ok(select);assert.equal(select.disabled,false);
- assert.match(parent.textContent,/user declaration/);select.value='priority';select.listeners.change();
- assert.equal(controller.models[0].botsteam.serviceTier.mode,'priority');assert.equal(controller.models[0].botsteam.serviceTier.verification,'user-tested');
+ assert.match(parent.textContent,/gateway override/);select.value='priority';select.listeners.change();
+ assert.equal(controller.models[0].botsteam.serviceTier.mode,'priority');assert.equal(controller.models[0].botsteam.serviceTier.verification,undefined);
  assert.equal(controller.models[0].botsteam.thinkingLevel,'high');assert.equal(controller.models[0].botsteam.future,true);assert.equal(controller.models[0].compat.supportsDeveloperRole,false);
 });
-test('Bot settings preserve explicit off and disable unsupported Fast without auto-enabling it',()=>{
+test('Bot settings preserve explicit off and disable unsupported Fast without auto-enabling it', () => {
  const f=fixture(),parent=new f.Element();parent.appendChild(f.add('cfg-model-context-tip'));
- let select=f.tier.renderBot({id:'gpt-5.4'},'openai-responses',true,'auto');
+ let select=f.tier.renderBot({id:'claude-3-5-sonnet'},'anthropic-messages',true,'auto');
  assert.equal(select.value,'auto');assert.equal(select.children.find(e=>e.value==='fast').disabled,true);
+ select=f.tier.renderBot({id:'gpt-5.4'},'openai-responses',true,'auto');
+ assert.equal(select.value,'auto');assert.equal(select.children.find(e=>e.value==='fast').disabled,false);
  select=f.tier.renderBot(tested,'openai-responses',true,'default');assert.equal(select.value,'default');assert.equal(select.children.find(e=>e.value==='fast').disabled,false);
  assert.match(f.document.getElementById('cfg-service-tier-hint').textContent,/cost extra.*unknown.*subsequent Runs/);
 });
@@ -81,4 +87,51 @@ test('real extension changes only service_tier and existing cache key; HTTP succ
  for(const key of ['model','reasoning','messages','tools'])assert.equal(payload[key],original[key],key+' changed');
  for(const hook of hooks.get('turn_end'))await hook({});assert.deepEqual(posts.map(p=>p.data.phase),['requested','unknown']);
  assert.deepEqual(Object.keys(posts[0].data).sort(),['call','phase','requested']);assert.ok(!JSON.stringify(posts).includes('system fixture'));assert.ok(!JSON.stringify(posts).includes('history fixture'));
+});
+
+test('unlisted prefixed GPT can turn Fast on/off/auto; unsupported model can clear a stale preference',async()=>{
+ const f=fixture(),body=f.add('composer-popover-body');
+ const employee={id:'bot_a',provider_id:'p',model_id:'cpa/gpt-custom',service_tier:'auto',thinking_level:'xhigh'};
+ const saved=[],notices=[];
+ const controller=new f.context.window.BotsTeamComposer({language:()=> 'en',employee:()=>employee,model:()=>undefined,providers:()=>[{id:'p',api:'openai-responses'}],saveServiceTier:async(emp,value)=>{saved.push([emp.id,value]);emp.service_tier=value;},notice:m=>notices.push(m)});
+ controller.refresh=()=>{};controller.close=()=>{};
+ for(const value of ['fast','default','auto']){
+   controller.renderFast();const choice=body.children.find(e=>e.dataset.serviceTier===value);
+   assert.equal(choice.disabled,false);await choice.listeners.click();assert.equal(employee.service_tier,value);
+ }
+ assert.deepEqual(saved,[['bot_a','fast'],['bot_a','default'],['bot_a','auto']]);
+ assert.equal(employee.thinking_level,'xhigh');
+ assert.match(body.textContent,/unverified/);assert.deepEqual(notices,[]);
+ employee.model_id='claude-sonnet';employee.service_tier='fast';controller.renderFast();
+ assert.equal(body.children.find(e=>e.dataset.serviceTier==='fast').disabled,true);
+ const reset=body.children.find(e=>e.dataset.serviceTier==='auto');assert.equal(reset.disabled,false);
+ await reset.listeners.click();assert.equal(employee.service_tier,'auto');
+});
+
+test('Fast save failures keep the preference, clear busy and allow retry',async()=>{
+ const f=fixture(),body=f.add('composer-popover-body');
+ const employee={id:'a',provider_id:'p',model_id:'gpt-4o',service_tier:'default'},notices=[];
+ let fail=true;
+ const c=new f.context.window.BotsTeamComposer({language:()=> 'en',employee:()=>employee,model:()=>({id:employee.model_id}),providers:()=>[{id:'p',api:'openai-responses'}],saveServiceTier:async(emp,v)=>{if(fail)throw new Error('save failed');emp.service_tier=v;},notice:m=>notices.push(m)});
+ c.refresh=()=>{};c.close=()=>{};c.kind='fast';c.renderFast();
+ await body.children.find(e=>e.dataset.serviceTier==='fast').listeners.click();
+ assert.equal(c.busy,false);assert.equal(employee.service_tier,'default');assert.deepEqual(notices,['save failed']);
+ fail=false;await body.children.find(e=>e.dataset.serviceTier==='fast').listeners.click();
+ assert.equal(employee.service_tier,'fast');
+});
+
+test('Fast control is an icon-only lightning with accessible per-Bot on/off/auto state',()=>{
+ const f=fixture(),employee={id:'a',provider_id:'p',model_id:'cpa/gpt-custom',service_tier:'auto'};
+ const c=new f.context.window.BotsTeamComposer({language:()=> 'en',providers:()=>[{id:'p',api:'openai-responses'}]});
+ const button=c.createFastButton();
+ assert.equal(button.textContent,'');assert.equal(button.children[0].tagName,'SVG');
+ assert.equal(button.children[0].attrs['aria-hidden'],'true');assert.ok(button.children[0].children[0].attrs.d);
+ for(const state of ['fast','default','auto']){
+  employee.service_tier=state;c.refreshFast(employee,{id:employee.model_id});
+  assert.equal(button.dataset.state,state);assert.equal(button.attrs['aria-pressed'],String(state==='fast'));
+  assert.match(button.attrs['aria-label'],/^GPT Fast/);assert.match(button.title,/support unverified/);assert.equal(button.disabled,false);assert.equal(button.textContent,'');
+ }
+ c.busy=true;c.refreshFast(employee,{id:employee.model_id});assert.equal(button.disabled,true);
+ c.busy=false;c.refreshFast(employee,{id:'claude-sonnet'});assert.equal(button.dataset.state,'unavailable');assert.equal(button.disabled,false,'keep the explanation and Auto reset accessible');
+ assert.equal(button.attrs['aria-pressed'],'false');assert.match(button.attrs['aria-label'],/Unavailable/);
 });

@@ -1,6 +1,19 @@
 # BotsTeam 审查与验证记录
 
-## 最新开发验收：Remote SSH 首个单元 + 逐 Bot GPT Fast（110f8c5）
+## 最新工作区验收：Fast 闪电入口 + Linux VPS SSH
+
+- **交付状态**：已按用户授权构建 App/DMG、备份替换并启动本地 App；本轮源码提交推送后由 GitHub Actions 单独验证。安装脚本未修改正式数据库、Provider 或用户 SSH 配置，实际启动前后全表/配置校验通过。
+- **Fast 修复**：取消“必须先在模型编辑器声明能力”的前置条件；`gpt-*` 与任意 Provider 路径前缀后的 GPT leaf，在已配置 Responses/Chat 协议下默认可请求 Fast。保留 standard-only/priority 覆盖，修改配置不伪造 user-tested。支持手动 ID 继承已配置协议，明确 standard 与 Auto 的区别；不支持模型可 Auto 清旧设置，保存失败可重试，不串 Bot/不改变当前 Run。
+- **闪电入口**：按用户要求底栏仅一个 SVG 闪电（30×28 按钮、16px 图标），开启实心高亮，标准/Auto 中性描边；保留 tooltip、aria 状态与三档弹层，不再显示 Fast 文字。真实 Chromium 检查深/浅色、开/关、无溢出。未声明能力的 `gpt-custom` 与 `cpa/gpt-custom` 各从 UI 保存并经官方 Pi 实发三档，六次请求均为 `fast/default/缺省`；刷新与切 Bot 各自保留。
+- **SSH 不再 Mac 专属**：共享 Go SSH/SFTP 支持三种客户端 amd64/arm64，默认按远端能力开放 Linux amd64/arm64 POSIX，并保留原 macOS arm64 远端。客户端 OS 不再因缺少某一精确矩阵条目而被挡；Windows 远端执行仍不支持。支持、实测覆盖与整个桌面包可用性分别说明，见 [remote-ssh.md](design/remote-ssh.md) 第0节。
+- **真实 Linux 证据**：macOS→Linux arm64 55 项、独立 Linux arm64 客户端→Linux arm64 56 项有效断言全部通过，原生 Debian12/glibc2.36 容器，无 Node/npm、客户端空 PATH，真实 SQLite/SSH/SFTP/官方 Pi。macOS→Linux amd64 模拟执行另有57项通过，且未使用验收放行变量；不把模拟称作原生 x86 或公网 VPS 实测。覆盖安装/信任/Provider 投放/文件-CAS-Git/工具-Shell/Fast 三档/历史/停止/真实 SSH 丢失→unknown 隔离→重连回执→恢复。
+- **具体修复**：Linux 官方 Pi 单文件107260048字节超过原100MiB上限，调为128MiB并保持300MiB总量与其它归档防护；Unix nofollow/nonblock 拆到 safefile，规则和 diff 读取保持前后身份/类型校验；Windows 本机 trust 创建 protected DACL，验证 owner/ACE/reparse，使用 write-through 原子替换。Unix-only MCP 进程组夹具按 build tag 隔离，不阻碍 Windows 测试编译。
+- **源码检查**：全树 `go test -count=1 -race ./...`、`go vet ./...`、前端188项、`npm run desktop:test`、六平台源码构建、Windows安全/Fast测试二进制交叉编译、gofmt/JS语法/`git diff --check` 通过；一次限定只读审查未发现具体问题。Ubuntu/Windows 原生 trust/ACL/safefile/Fast CI job 已补，运行结果与本机证据分开核对。交叉编译 CGO=0 不证明 SQLite 后端可在该平台运行；Linux 实测客户端单独使用 CGO=1。
+- **发布包检查**：App/Pi/backend strict 签名、DMG checksum、图标字节及六个 helper 的 manifest SHA 校验通过。使用包内 backend、包内资产且不设资产/验收覆盖变量，重跑真实 Linux arm64 SSH 全链路57项有效断言，零失败，包含停止和断线回执恢复。
+- **本地替换**：正式实例未运行、无未结束任务/Run/未清远端执行后备份到本会话 scratch `botsteam-fast-linux-20261029-180053/`。17张表3858行所有旧列逐行哈希、5份配置/信任文件、原数据库 inode 不变，`user_version=2`；310项包清单、全部实际网页资源与源码一致，SSH可用，active_runs=0/max_concurrency=4。正式只读能力API确认 CPA 的3个GPT型号均可请求Fast；未修改 Bot 档位、不调用模型。
+- **边界与清理**：零真实/付费模型调用，未访问公网 VPS。Windows 整个原生 App、原生 x86、Windows/Linux 桌面包、真实供应商 Fast 速度/费用仍未验；CI 本机安全单测不等于完整跨系统连接验收。所有隔离 backend、SSH 测试容器/网络均关闭，临时 Docker 仅用于发布包验收。原先端口转发/远端二进制预览/会话回收的未完项不在本轮完成范围。
+
+## 先前开发验收：Remote SSH 首个单元 + 逐 Bot GPT Fast（110f8c5）
 
 - 范围：设计见 [remote-ssh.md](design/remote-ssh.md)（第 0 节为实际状态）与 [gpt-fast.md](design/gpt-fast.md)。只开放 `darwin/arm64->darwin/arm64:posix`；Linux/Windows 远端与非 macOS 客户端 fail closed。
 - 本轮收尾修复：后端二次启动因 `known_hosts` 已存在而整体退出（`OpenTrustStore` 把 `IsExist` 当错误返回）——已修并加重启测试，且 SSH 初始化失败改为仅禁用 SSH（API 503），不再拖垮本地项目；首次连接需下载官方 Pi 时口令在下载确认前被清空导致“口令错误”——已修并加前端回归（含反向验证能抓住原缺陷）；创建 Bot 时空 `service_tier` 被拒（REST 测试失败）——创建时空串视为 auto，更新仍严格；远端写入授权资源改为“规范根/相对路径”；连接列表补 `user@host:port`；远端项目授权卡提示“远端 SSH 账号”。

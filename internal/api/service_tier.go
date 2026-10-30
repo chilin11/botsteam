@@ -27,7 +27,7 @@ func (s *Server) validateEmployeeServiceTier(ctx context.Context, emp *core.Empl
 		return err
 	}
 	emp.ServiceTier = pref
-	if pref != "fast" {
+	if pref == "auto" {
 		return nil
 	}
 	resolved, err := s.engine.ResolveEmployeeModel(ctx, nil, emp)

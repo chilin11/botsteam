@@ -1,6 +1,7 @@
 package api
 
 import (
+	"botsteam/internal/safefile"
 	"bytes"
 	"context"
 	"errors"
@@ -11,7 +12,6 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 	"unicode/utf8"
 )
@@ -61,7 +61,7 @@ func readWorkingFile(rootPath, name string) ([]byte, bool, error) {
 	if st.Size() > maxFileBytes {
 		return nil, true, errTooLarge
 	}
-	f, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	f, err := safefile.OpenRegular(root, name)
 	if err != nil {
 		return nil, false, err
 	}

@@ -17,7 +17,16 @@ import (
 )
 
 const maxExtracted = 300 << 20
-const maxExtractFile = 100 << 20
+
+// The pinned official Linux Pi executable is ~102.3 MiB (not the 40 MiB archive).
+const maxExtractFile = 128 << 20
+
+func checkArchiveExpansion(name string, count int, size, total int64) error {
+	if count > 20000 || size < 0 || size > maxExtractFile || total > maxExtracted-size {
+		return fmt.Errorf("archive expansion limit exceeded: %s (%d bytes, total %d)", name, size, total)
+	}
+	return nil
+}
 
 // ExtractArchive creates a NEW private destination. No archive link, device,
 // ADS, case collision, absolute path or traversal is accepted. It uses os.Root
@@ -51,8 +60,8 @@ func ExtractArchive(source, format, destination string) error {
 		}
 		seen[key] = true
 		count++
-		if count > 20000 || size < 0 || size > maxExtractFile || total+size > maxExtracted {
-			return errors.New("archive expansion limit exceeded")
+		if e := checkArchiveExpansion(name, count, size, total); e != nil {
+			return e
 		}
 		total += size
 		if dir {

@@ -7,7 +7,7 @@
     el(id) { return document.getElementById(id); }
     text(zh,en) { return this.options.language()==="en"?en:zh; }
     init() {
-      const fast=node("button","composer-chip composer-fast-chip");fast.type="button";fast.id="btn-composer-fast";fast.dataset.composerControl="";fast.setAttribute("aria-controls","composer-popover");fast.setAttribute("aria-expanded","false");fast.setAttribute("aria-label","GPT Fast");const label=node("span");label.id="composer-fast-label";fast.appendChild(label);this.el("btn-composer-reasoning").after(fast);fast.addEventListener("click",()=>this.toggle("fast"));
+      const fast=this.createFastButton();this.el("btn-composer-reasoning").after(fast);
       for(const kind of ["target","model","reasoning","permission","workspace"])this.el(`btn-composer-${kind}`).addEventListener("click",()=>this.toggle(kind));
       this.el("btn-close-composer-popover").addEventListener("click",()=>this.close());
       document.addEventListener("click",event=>{if(this.kind&&!event.composedPath().includes(this.el("composer-popover"))&&!event.target.closest?.("[data-composer-control]"))this.close(false);});
@@ -21,6 +21,21 @@
       window.addEventListener("resize",()=>this.positionPopover());
       new ResizeObserver(()=>this.positionPopover()).observe(this.el("bot-workspace-bar").closest(".dispatcher-island"));
       this.refresh();
+    }
+    createFastButton() {
+      const fast=node("button","composer-chip composer-fast-chip");fast.type="button";fast.id="btn-composer-fast";fast.dataset.composerControl="";
+      fast.setAttribute("aria-controls","composer-popover");fast.setAttribute("aria-expanded","false");fast.setAttribute("aria-label","GPT Fast");
+      const svg=document.createElementNS("http://www.w3.org/2000/svg","svg"),path=document.createElementNS("http://www.w3.org/2000/svg","path");
+      for(const [key,value]of Object.entries({viewBox:"0 0 24 24",width:"16",height:"16",fill:"none",stroke:"currentColor","stroke-width":"1.7","stroke-linecap":"round","stroke-linejoin":"round","aria-hidden":"true",focusable:"false"}))svg.setAttribute(key,value);
+      path.setAttribute("d","m13 2-9 12h7l-1 8 10-12h-7l1-8Z");svg.appendChild(path);fast.appendChild(svg);
+      fast.addEventListener("click",()=>this.toggle("fast"));return fast;
+    }
+    refreshFast(employee,model,workspaceBusy=false) {
+      const tier=window.BotsTeamServiceTier,cap=tier.capability(model||{id:employee?.model_id},this.options.providers().find(p=>p.id===employee?.provider_id)?.api),button=this.el("btn-composer-fast");
+      const preference=employee?.service_tier||"auto",available=cap.eligible&&cap.supported,state=!available?"unavailable":preference;
+      const label=state==="unavailable"?this.text("不支持","Unavailable"):state==="fast"?this.text("已开启","On"):state==="default"?this.text("已关闭 · 标准档","Off · standard"):"Auto";
+      button.dataset.state=state;button.setAttribute("aria-pressed",String(state==="fast"));button.setAttribute("aria-label",`GPT Fast · ${label}`);
+      button.disabled=!employee||this.busy||workspaceBusy;button.title=`GPT Fast · ${label} — ${tier.stateLabel(cap,this.options.language()==="en")}${this.options.language()==="en"?". ":"。"}${tier.warning(this.options.language()==="en")}`;
     }
     employee() { return this.options.employee(); }
     positionPopover() {
@@ -43,9 +58,7 @@
       this.el("composer-reasoning-label").textContent=`Reasoning · ${model?(available?window.BotsTeamModelCapabilities.label(level,this.options.language()==="en"):this.text("不支持","Unavailable")):this.text("未确认","Unconfirmed")}`;
       this.el("btn-composer-reasoning").disabled=!employee||!model||!available||this.busy||workspaceBusy;
       this.el("btn-composer-reasoning").title=this.text("当前成员的后续任务推理强度；实际以 Pi 回读为准","Reasoning for this member's next tasks; native Pi readback is authoritative");
-      const tier=window.BotsTeamServiceTier,cap=tier.capability(model,this.options.providers().find(p=>p.id===employee?.provider_id)?.api),fastButton=this.el("btn-composer-fast");
-      this.el("composer-fast-label").textContent=`Fast · ${!cap.supported?tier.stateLabel(cap,this.options.language()==="en"):employee?.service_tier==="fast"?this.text("开启","On"):employee?.service_tier==="default"?this.text("关闭","Off"):"Auto"}`;
-      fastButton.disabled=!employee||this.busy||workspaceBusy||(!cap.supported&&employee.service_tier!=="fast");fastButton.title=`${tier.stateLabel(cap,this.options.language()==="en")}${this.options.language()==="en"?". ":"。"}${tier.warning(this.options.language()==="en")}`;
+      this.refreshFast(employee,model,workspaceBusy);
       const manager=this.options.permissions(),mode=manager?.mode()||"unknown";
       const labels={ask:this.text("每次询问","Ask"),files:this.text("允许编辑","Allow edits"),trusted:this.text("信任项目","Trusted"),custom:this.text("自定义权限","Custom"),unknown:this.text(manager?.busy?"读取权限…":"权限未载入",manager?.busy?"Loading…":"Permissions unavailable")};
       this.el("composer-permission-label").textContent=hasWorkspace?labels[mode]:this.text("无工作目录","No workspace");
@@ -155,11 +168,17 @@
     }
     renderFast() {
       const employee=this.employee(),body=this.el("composer-popover-body"),tier=window.BotsTeamServiceTier;body.replaceChildren();if(!employee)return;
-      const cap=tier.capability(this.options.model(employee),this.options.providers().find(p=>p.id===employee.provider_id)?.api);
+      const model=this.options.model(employee) || {id:employee.model_id},api=this.options.providers().find(p=>p.id===employee.provider_id)?.api;
+      const cap=tier.capability(model,api);
       body.appendChild(node("p","field-hint",tier.stateLabel(cap,this.options.language()==="en")));
-      for(const[value,zh,en]of[["fast","开启 Fast（可能额外收费）","Fast on (may cost extra)"],["default","关闭 Fast · 明确标准档","Fast off · explicit standard"],["auto","跟随服务商（非明确关闭）","Auto · inherit provider (not explicit off)"]]){
-        const button=this.row(this.text(zh,en),value==="fast"?`service_tier=${cap.wire||"?"}`:value==="default"?"service_tier=default":"No override",(employee.service_tier||"auto")===value,()=>this.saveTier(employee,value));
-        button.disabled=this.busy||(value==="fast"&&!cap.supported);button.dataset.serviceTier=value;body.appendChild(button);
+      if(!cap.eligible) body.appendChild(node("p","composer-popover-note",this.text(`当前模型「${model.id||"未选模型"}」或协议不能请求 Fast；仍可选择 Auto 清除旧设置。`,`Current model "${model.id||"No model"}" or protocol cannot request Fast. Auto can clear a stale preference.`)));
+      for(const[value,zh,en]of[["fast","开启 Fast（可能额外收费）","Fast on (may cost extra)"],["default","关闭 Fast · 明确标准档","Fast off · explicit standard"],["auto","跟随服务商（兼容旧配置）","Auto · inherit provider"]]){
+        const button=this.row(this.text(zh,en),value==="fast"?`service_tier=${cap.wire||"fast"}`:value==="default"?"service_tier=default":"No override",(employee.service_tier||"auto")===value,()=>this.saveTier(employee,value));
+        button.disabled=this.busy||(value==="fast"&&!cap.supported)||(value==="default"&&!cap.eligible);button.dataset.serviceTier=value;body.appendChild(button);
+      }
+      if(cap.state==="standard-only") {
+        const settings=node("button","text-btn",this.text("修改服务商的 Fast 限制…","Change Provider Fast override…"));settings.type="button";
+        settings.addEventListener("click",()=>{this.close(false);this.options.openSettings?.("providers");});body.appendChild(settings);
       }
       body.appendChild(node("p","composer-popover-note",tier.warning(this.options.language()==="en")));
     }

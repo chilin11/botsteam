@@ -1,3 +1,6 @@
+//go:build linux || darwin
+
+// Native MCP fixture verifies Unix process groups and deliberately uses /bin/sh.
 package piruntime_test
 
 import (

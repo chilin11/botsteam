@@ -1,6 +1,6 @@
 // Package remotessh provides application-owned SSH, SFTP bootstrap and a
 // stateless, root-confined helper protocol. It never schedules work or grants
-// permissions. Platform candidates are unavailable until explicitly validated.
+// permissions. Client platforms and remote execution capabilities are separate.
 package remotessh
 
 import (
@@ -96,8 +96,11 @@ type Options struct {
 	PiArchivesDir string // explicitly provisioned, fixed official archives; no auto-download
 	OnStatus      func(ConnectionStatus)
 	OnTrust       func(context.Context, TrustChallenge) (bool, error) // optional; otherwise RespondTrust
-	// ValidatedTargets is an application release gate, NOT detection. An empty map
-	// fails closed. Values are validation evidence identifiers, not boolean claims.
+	// SupportedTargets names remote OS/arch:shell capabilities, independent of
+	// client OS. Supporting a target is not a claim that every matrix cell was tested.
+	SupportedTargets map[string]bool
+	// ValidatedTargets is only for explicitly opted-in acceptance runs of exact
+	// client->remote cells. An empty supported/acceptance configuration fails closed.
 	ValidatedTargets map[string]string
 	Timeout          time.Duration
 }

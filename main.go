@@ -255,22 +255,18 @@ func run() error {
 	return httpErr
 }
 
-// validatedSSHTargets are client->remote native cells with real end-to-end
-// acceptance evidence (real SSH server, helper, official Pi, fake Provider).
-// Every other cell fails closed; compiling the helper is not validation.
-var validatedSSHTargets = map[string]string{
-	// Real OpenSSH sshd on macOS 26 arm64 + this helper + official Pi 1.4.0:
-	// trust, install/reuse, files/CAS/escape, Git diff, Runs, stop, transport
-	// loss quarantine and receipt reconciliation (scratch E2E, 2026-10-29).
-	"darwin/arm64->darwin/arm64:posix": "e2e-2026-10-29-openssh-macos-arm64",
+// Remote capabilities do not depend on the client's OS. Go SSH/SFTP is shared
+// by macOS, Linux and Windows clients; the remote helper verifies native OS/arch.
+// Native acceptance coverage is documented separately, not inferred from this map.
+var supportedSSHTargets = map[string]bool{
+	"linux/amd64:posix":  true,
+	"linux/arm64:posix":  true,
+	"darwin/arm64:posix": true,
 }
 
 func newRemoteService(dataDir, assets string) (*api.RemoteService, error) {
 	dir := filepath.Join(dataDir, "ssh")
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return nil, err
-	}
-	if err := os.Chmod(dir, 0700); err != nil {
+	if err := remotessh.EnsurePrivateDirectory(dir); err != nil {
 		return nil, err
 	}
 	if assets == "" {
@@ -282,18 +278,19 @@ func newRemoteService(dataDir, assets string) (*api.RemoteService, error) {
 		}
 	}
 	assets, _ = filepath.Abs(assets)
-	targets := map[string]string{}
-	for k, v := range validatedSSHTargets {
-		targets[k] = v
+	supported := map[string]bool{}
+	for k, v := range supportedSSHTargets {
+		supported[k] = v
 	}
-	// Explicit native-acceptance runs only (never set by the app): unvalidated
-	// cells stay closed unless an operator names them for a real acceptance test.
+	// Exact-cell overrides are only for explicit acceptance runs, never needed
+	// by normal Linux VPS connections and never set by the desktop app.
+	targets := map[string]string{}
 	for _, cell := range strings.Split(os.Getenv("BOTSTEAM_SSH_ACCEPTANCE_TARGETS"), ",") {
 		if cell = strings.TrimSpace(cell); cell != "" {
 			targets[cell] = "acceptance-run-unvalidated"
 		}
 	}
-	return api.NewRemoteService(remotessh.Options{TrustFile: filepath.Join(dir, "known_hosts"), AssetsDir: assets, PiArchivesDir: filepath.Join(dir, "pi-archives"), ValidatedTargets: targets})
+	return api.NewRemoteService(remotessh.Options{TrustFile: filepath.Join(dir, "known_hosts"), AssetsDir: assets, PiArchivesDir: filepath.Join(dir, "pi-archives"), SupportedTargets: supported, ValidatedTargets: targets})
 }
 
 func loopbackAddress(addr string) (string, error) {

@@ -3,12 +3,13 @@ package piruntime
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"regexp"
 )
 
-// GPT eligibility is intentionally narrower than a substring or protocol match.
-// A GPT-looking ID alone NEVER grants Fast capability; an explicit declaration is required.
-var gptFamily = regexp.MustCompile(`^(?:openai/)?gpt-[0-9]+(?:\.[0-9]+)?[a-z]?(?:-[a-z0-9]+)*$`)
+// Match the model leaf, allowing provider path prefixes without mistaking a
+// substring in another model name for GPT. Availability is not provider proof.
+var gptFamily = regexp.MustCompile(`(?i)^(?:[^/\\\s]+/)*gpt-[^/\\\s]+$`)
 
 func IsGPTFamily(id string) bool { return gptFamily.MatchString(id) }
 
@@ -27,12 +28,12 @@ type ServiceTierCapability struct {
 	Eligible  bool   `json:"eligible"`
 	Supported bool   `json:"supported"`
 	Wire      string `json:"wire,omitempty"`
-	State     string `json:"state"` // unsupported, unverified, standard-only, user-tested
+	State     string `json:"state"` // unsupported, unverified, standard-only, available, user-tested
 }
 
-// ServiceTierCapability never promotes OpenAI-compatible transport, a catalog name,
-// or an HTTP success into verified support. This version has no official model allowlist.
-// Gateway declarations are user-owned and explicitly labelled as such.
+// Matching GPT models may request Fast on supported transports without a custom
+// declaration. This is request availability, not evidence of a gateway's actual
+// service tier. Explicit standard-only and legacy priority settings still apply.
 func (m ModelSpec) ServiceTierCapability(providerAPI string) ServiceTierCapability {
 	c := ServiceTierCapability{State: "unsupported"}
 	api := providerAPI
@@ -46,23 +47,28 @@ func (m ModelSpec) ServiceTierCapability(providerAPI string) ServiceTierCapabili
 	if !IsGPTFamily(m.ID) || (api != "openai-completions" && api != "openai-responses") {
 		return c
 	}
-	c.Eligible, c.State = true, "unverified"
+	c.Eligible = true
 	var app struct {
 		ServiceTier struct {
 			Mode         string `json:"mode"`
 			Verification string `json:"verification"`
 		} `json:"serviceTier"`
 	}
-	if json.Unmarshal(m.raw["botsteam"], &app) != nil {
-		return c
-	}
+	_ = json.Unmarshal(m.raw["botsteam"], &app)
 	d := app.ServiceTier
 	if d.Mode == "standard" {
 		c.State = "standard-only"
 		return c
 	}
-	if (d.Mode == "fast" || d.Mode == "priority") && d.Verification == "user-tested" {
-		c.Supported, c.Wire, c.State = true, d.Mode, "user-tested"
+	c.Supported = true
+	c.Wire = "fast"
+	if d.Mode == "priority" {
+		c.Wire = "priority"
+	}
+	if d.Verification == "user-tested" {
+		c.State = "user-tested"
+	} else {
+		c.State = "available"
 	}
 	return c
 }
@@ -83,9 +89,11 @@ func ResolveServiceTier(agentDir, providerID, modelID, preference string) (Servi
 	if err != nil {
 		return s, err
 	}
-	mf, err := ReadModelsFile(agentDir)
-	if err == nil {
+	if mf, err := ReadModelsFile(agentDir); err == nil {
 		if provider, ok := mf.Providers[providerID]; ok {
+			// Manual IDs inherit only the explicit Provider transport, never a
+			// guessed protocol from the model name or Provider label.
+			s.Capability = (ModelSpec{ID: modelID}).ServiceTierCapability(provider.API)
 			for _, model := range provider.Models {
 				if model.ID == modelID {
 					s.Capability = model.ServiceTierCapability(provider.API)
@@ -94,20 +102,21 @@ func ResolveServiceTier(agentDir, providerID, modelID, preference string) (Servi
 			}
 		}
 	}
-	// Legacy auto is deliberately a no-op, including existing Provider inheritance.
 	if pref == "auto" {
 		return s, nil
 	}
 	if pref == "default" {
 		if s.Capability.Eligible {
 			s.Wire = "default"
-		} else if IsGPTFamily(modelID) {
-			return s, errors.New("cannot enforce explicit standard tier: GPT service-tier transport is unsupported or unverified")
+			return s, nil
 		}
-		return s, nil
+		return s, fmt.Errorf("explicit standard service tier is only available for GPT-family models; model %q is ineligible", modelID)
 	}
 	if !s.Capability.Supported {
-		return s, errors.New("GPT Fast is unsupported or unverified for this provider/model; declare tested service-tier capability in the model editor first")
+		if !s.Capability.Eligible {
+			return s, fmt.Errorf("GPT Fast is only available for GPT-family models on OpenAI protocol; model %q is ineligible", modelID)
+		}
+		return s, fmt.Errorf("GPT Fast is disabled for model %q (marked standard-only in settings)", modelID)
 	}
 	s.Wire = s.Capability.Wire
 	return s, nil

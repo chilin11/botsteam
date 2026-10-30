@@ -32,6 +32,7 @@ func TestTrustStoreReopensAfterRestart(t *testing.T) {
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	preparePrivateTestDir(t, dir)
 	path := filepath.Join(dir, "known_hosts")
 	first, err := OpenTrustStore(path)
 	if err != nil || !first.Initialized {
