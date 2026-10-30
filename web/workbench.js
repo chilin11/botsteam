@@ -347,9 +347,10 @@
       const briefCard = node("div", "member-inspector-card");
       briefCard.appendChild(node("h4", "member-inspector-card-title", this.text("任务目标与验收标准", "Task Brief & Acceptance")));
       const briefBody = node("div", "member-inspector-body");
-      const acceptance = task.acceptance || planWork?.acceptance;
-      const suffix=acceptance?`\n\nAcceptance criteria:\n${acceptance}`:"";
-      const brief=suffix&&task.description?.endsWith(suffix)?task.description.slice(0,-suffix.length):task.description;
+      const marker="\n\nAcceptance criteria:\n",at=task.description?.lastIndexOf(marker)??-1;
+      const acceptance = task.acceptance || planWork?.acceptance || (at>=0?task.description.slice(at+marker.length).trim():"");
+      const suffix=acceptance?`${marker}${acceptance}`:"";
+      const brief=at>=0&&acceptance?task.description.slice(0,at):task.description;
       if (brief) {
         renderMessage(briefBody, brief, { root: window.BotsTeamWorkspace.root(this.options.project()), files: this.files, english, open: p => this.openArtifact(p) });
       } else {

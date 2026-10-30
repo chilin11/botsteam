@@ -232,11 +232,6 @@ func (e *Engine) DelegatePlan(ctx context.Context, parentID string, plan Delegat
 const reviewGateKey = "review_gate"
 const reviewSkippedPrefix = "[Review skipped]"
 
-const reviewGateBrief = `Automatic review gate. Review only the work delivered by the dependency tasks of this plan.
-Start from dependency_deliveries[].changed_files (engine-observed write/edit paths) and each delivery's stated scope; use git diff when the workspace is a git repository. Inspect direct callers/tests only as needed; do not re-explore the whole project.
-Do not modify project files: this is a read-and-report review. Reuse dependency deliveries' check evidence; do not rerun their tests or repeat a browser/viewport sweep. Inspect the changed paths and direct callers only. Run at most one focused existing check ONLY to confirm a specific suspected defect not covered by that evidence; otherwise report a read-only review and its limits.
-Report format: first line exactly APPROVE or CHANGES_REQUESTED. Then each concrete defect as path:line, severity, and the minimal fix. Then the checks actually run. Skip style nits that cause no defect and do not restate the deliveries.`
-
 // reviewGateTask appends a reviewer node that waits for every implementation task.
 // Dependencies are direct so the reviewer receives each delivery's changed files.
 func reviewGateTask(parent *core.Task, reviewerID string, plan DelegationPlan, tasks []*core.Task, nodes []PlanNode) (*core.Task, PlanNode) {

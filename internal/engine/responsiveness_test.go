@@ -78,7 +78,7 @@ func TestHostPermissionEventPersistsAndPublishesExactlyOnce(t *testing.T) {
 
 func TestVerificationPolicyHasOneOwnerAndNoDuplicateSweeps(t *testing.T) {
 	for _, rule := range []string{"ONE smallest relevant existing check", "Do not run the full suite", "Reuse earlier check evidence", "do not install a browser/test stack"} {
-		if !strings.Contains(workerPolicy, rule) {
+		if !strings.Contains(basePolicy, rule) {
 			t.Fatalf("missing worker check boundary: %s", rule)
 		}
 	}

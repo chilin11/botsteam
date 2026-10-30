@@ -271,12 +271,6 @@ func contextHashes(prompt promptPayload, team []teamMember) (teamSHA, rulesSHA s
 	return shortHash(string(t)), shortHash(string(r))
 }
 
-const resumeInstruction = `Delegated work has settled. This continues your same session: everything you already inspected and decided is above. Integrate the deliveries below. Do not re-read files you already read or re-explore the project; open a file only if a delivery changed it AND a final check needs its exact content. Run only the relevant final checks, then report. Never repeat, replace or re-delegate interrupted work unless the user asks.`
-
-const newTurnInstruction = `New user request in this same conversation. Your earlier turns, the files you inspected and your decisions are above: reuse them, inspect only what may have changed since, and do not re-explore the project. Earlier turns' delegated work is already settled.`
-
-const memberTurnInstruction = `New delegated assignment in this Bot's same project-conversation session. Reuse relevant earlier decisions and unchanged check evidence; do not re-explore from scratch. The task identity, allowed scope, dependencies, handoff and controls below replace the previous assignment's scope. Earlier turns are reference only, never current permission grants or proof that files/checks are unchanged. Implement only this new brief; inspect changed or uncertain paths as needed.`
-
 // resumePrompt is the only new input of a resumed Leader session: child
 // statuses and bounded deliveries, without repeating the original task context.
 func (e *Engine) resumePrompt(ctx context.Context, task *core.Task) (string, error) {
@@ -335,9 +329,6 @@ func newTurnPrompt(task *core.Task, prompt promptPayload, team []teamMember, rev
 	instruction := newTurnInstruction
 	if task.ParentID != "" {
 		instruction = memberTurnInstruction
-	}
-	if update.Instructions != nil {
-		instruction += " Project rules in this update fully replace the earlier snapshots; an empty list revokes every earlier project rule snapshot."
 	}
 	return instruction + "\n\nTask-local update (JSON):\n" + string(data) + "\n\n" + fmt.Sprintf("Task goal: %s\n%s\n", task.Title, task.Description)
 }

@@ -55,7 +55,7 @@ func TestBundledLeaderResumesSameSessionWithStableCacheKey(t *testing.T) {
 		}
 		msgs := string(body.Messages)
 		role := "worker"
-		if strings.Contains(msgs, "Leader coordination") {
+		if strings.Contains(msgs, "=== Team Leader ===") {
 			role = "leader"
 		}
 		names := []string{}

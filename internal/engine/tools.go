@@ -132,6 +132,7 @@ func (e *Engine) RuntimeTool(ctx context.Context, taskID, name string, args json
 			AssignedEmployeeID string                `json:"assigned_employee_id"`
 			Title              string                `json:"title"`
 			Description        string                `json:"description"`
+			Acceptance         string                `json:"acceptance,omitempty"`
 			Handoff            *core.HandoffContract `json:"handoff,omitempty"`
 			DependencyTaskIDs  []string              `json:"dependency_task_ids,omitempty"`
 			Assessment         *WorkAssessment       `json:"assessment,omitempty"`
@@ -159,6 +160,13 @@ func (e *Engine) RuntimeTool(ctx context.Context, taskID, name string, args json
 		}
 		if target.ID == t.AssignedEmployeeID || target.Role == "leader" {
 			return nil, errors.New("delegate to a worker member, not a Leader; recursive delegation is disabled")
+		}
+		// Same persisted shape as delegate_tasks so the workbench shows acceptance separately.
+		if acceptance := strings.TrimSpace(req.Acceptance); acceptance != "" {
+			if len(acceptance) > 2048 {
+				return nil, errors.New("acceptance must be at most 2048 bytes")
+			}
+			req.Description = strings.TrimRight(req.Description, "\n") + "\n\nAcceptance criteria:\n" + acceptance
 		}
 		child, err := e.delegateSubtask(ctx, t.ID, req.AssignedEmployeeID, req.Title, req.Description, req.Handoff, req.Assessment, req.DependencyTaskIDs...)
 		if err != nil {
