@@ -61,8 +61,11 @@
           if (!latest && !run.text && !run.summary && !run.finalText) continue;
           const status=latest ? (run.terminal&&!terminal(task.status)?run.status:task.status) : (run.terminal ? run.status : "settled");
           const text=run.finalText ?? (latest && terminal(status) ? (task.result_summary || run.summary || run.text) : (run.summary || run.text));
-          if (!text && state.plans.size && (!latest || task.status==="pending")) continue;
-          entries.push({...run,kind:"reply",task,latest,status,text,activity:this.response(task,run,latest),runID:run.runID || (latest?task.run_id:"") || ""});
+          const activity=this.response(task,run,latest);
+          // A working Leader (e.g. waiting for its members) stays visible as a
+          // status line next to the Pipeline; only idle empty entries collapse.
+          if (!text && state.plans.size && (!latest || (task.status==="pending" && !activity))) continue;
+          entries.push({...run,kind:"reply",task,latest,status,text,activity,runID:run.runID || (latest?task.run_id:"") || ""});
         }
       }
       const time=e=>Date.parse(e.time)||0;
