@@ -298,7 +298,7 @@
       const view=this.memberView;if(!view||view.taskID!==task.id)return;
       const scroller=this.el("workbench-member-container")?.parentElement,top=scroller?.scrollTop||0;
       const follow=!view.fresh && !!scroller && scroller.scrollHeight-top-scroller.clientHeight<60;
-      (this.options.activity?.() || this.activity)?.renderTask(view.trace,task.id,{english:this.options.language()==="en",status:task.status,root:window.BotsTeamWorkspace.root(this.options.project()),open:p=>this.openArtifact(p)});
+      (this.options.activity?.() || this.activity)?.renderTask(view.trace,task.id,{english:this.options.language()==="en",status:task.status,phase:task.phase,root:window.BotsTeamWorkspace.root(this.options.project()),open:p=>this.openArtifact(p)});
       if(scroller)scroller.scrollTop=view.fresh?0:follow?scroller.scrollHeight:top;
       view.fresh=false;
     }
@@ -436,7 +436,7 @@
       // The App ingests its shared projection once. Only standalone Workbenches
       // own a fallback projection; never keep a competing tools/status map here.
       this.activity?.ingest(event);
-      if (["text_delta","run_ready","run_starting","task_phase","session_warning","tool_execution_start","tool_execution_end","task_completed","task_cancelled","task_failed","task_interrupted"].includes(event.type)) this.refreshMember(event.task_id);
+      if (["text_delta","thinking_delta","run_ready","run_starting","task_phase","session_warning","tool_execution_start","tool_execution_end","task_completed","task_cancelled","task_failed","task_interrupted"].includes(event.type)) this.refreshMember(event.task_id);
       if (replay || this.nativeBrowser) return;
       if (event.type === "workspace_preview") {
         try { this.previewFile(JSON.parse(event.payload).path); } catch { /* malformed old event */ }

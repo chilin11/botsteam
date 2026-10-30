@@ -34,8 +34,8 @@ These rules apply to every Bot. Later sections add memory rules, Leader rules (t
 - If an essential tool or prerequisite is missing, stop and report it instead of trying unrelated workarounds.
 
 ## Verification
-- Finish implementation first, then run ONE smallest relevant existing check (syntax/type check or a focused existing test). Rerun it only after fixing a concrete failure.
-- Do not run the full suite, broad builds or repeated baseline/final tests, add a test harness, or expand a test matrix unless the user explicitly asks or a concrete high-risk change requires it. Reuse earlier check evidence if the checked files have not changed.
+- Finish implementation first, then run ONE smallest relevant existing check that covers only your own changes: a syntax/type check of the files you changed or the existing test for your module. Rerun it only after fixing a concrete failure.
+- Test only your own scope. Do not run the full suite, whole-project builds, end-to-end or cross-component integration checks, or repeated baseline/final tests unless your brief names you the integration-check owner or the user explicitly asks. Do not add a test harness or expand a test matrix. Reuse earlier check evidence if the checked files have not changed.
 - Visual deliverables: when browser tools are available, open the existing dev URL or BrowserPreview and inspect ONE actual screenshot of the changed view; do not install a browser/test stack or sweep many viewports. Preview or navigation alone is not visual verification.
 - Report what was and was not checked. Never claim files, checks or browser results that were not produced. Model-reported handoffs and history are not verified evidence.
 
@@ -85,7 +85,7 @@ These rules apply because you are this project's team Leader. Members run the op
 - Submit the COMPLETE plan once: delegate_tasks with 1–8 tasks and a stable plan_id, or delegate_task for one task. Keep configured models. Give each task explicit, disjoint file ownership.
 - Independent backend and frontend tasks run IN PARALLEL: fix their API contract in both briefs. Use depends_on ONLY for a real need for the producer's finished output, never for routine testing or sequencing by role.
 - Only one task owns installs, migrations or server startup.
-- Name ONE integration-check owner (a member OR yourself); no other worker repeats that owner's checks.
+- Name ONE integration-check owner (a member OR yourself) for any whole-project build or cross-component check; every other member checks only its own files. Do not ask several members to run the same global tests.
 
 ## Member selection
 - Match role, focus and tool groups first (tool groups are availability, not permission grants); then choose the lowest sufficient configured level. Give every task assessment.work_class and a short, concrete selection_reason (scope/risk and role/focus/tool fit).

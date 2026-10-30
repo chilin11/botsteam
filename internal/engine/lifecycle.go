@@ -16,6 +16,9 @@ import (
 	"time"
 )
 
+// maxRunThinkingBytes bounds persisted reasoning text per Run.
+const maxRunThinkingBytes = 256 * 1024
+
 func (e *Engine) execute(j *job) (result error) {
 	// Load on a fresh context so even cancellation before the goroutine starts is durable.
 	load, cancel := e.cleanupContext()
@@ -660,7 +663,8 @@ func (e *Engine) streamEvents(client *piruntime.Client, taskID, runID string, em
 			cancel()
 		}
 	}()
-	var wip, pending strings.Builder
+	var wip, pending, thinking strings.Builder
+	thought := 0 // bounded per Run; reasoning is shown in the member trace only
 	var streamErr error
 	go func() {
 		defer close(done)
@@ -672,7 +676,14 @@ func (e *Engine) streamEvents(client *piruntime.Client, taskID, runID string, em
 			streamErr = errors.Join(streamErr, e.emit(ctx, taskID, runID, kind, payload))
 			cancel()
 		}
+		flushThinking := func() {
+			if thinking.Len() > 0 {
+				emit("thinking_delta", thinking.String())
+				thinking.Reset()
+			}
+		}
 		flush := func() {
+			flushThinking()
 			if pending.Len() > 0 {
 				emit("text_delta", pending.String())
 				pending.Reset()
@@ -688,8 +699,9 @@ func (e *Engine) streamEvents(client *piruntime.Client, taskID, runID string, em
 					return
 				}
 				if rec.Type == "message_update" {
-					// Partial-message updates repeat the whole message; decode only text deltas.
-					if !bytes.Contains(rec.Raw, []byte(`"text_delta"`)) {
+					// Partial-message updates repeat the whole message; decode only
+					// visible text and reasoning deltas.
+					if !bytes.Contains(rec.Raw, []byte(`"text_delta"`)) && !bytes.Contains(rec.Raw, []byte(`"thinking_delta"`)) {
 						continue
 					}
 					var update struct {
@@ -698,7 +710,25 @@ func (e *Engine) streamEvents(client *piruntime.Client, taskID, runID string, em
 							Delta string `json:"delta"`
 						} `json:"assistantMessageEvent"`
 					}
-					if json.Unmarshal(rec.Raw, &update) == nil && update.AssistantMessageEvent.Type == "text_delta" {
+					if json.Unmarshal(rec.Raw, &update) != nil {
+						continue
+					}
+					if update.AssistantMessageEvent.Type == "thinking_delta" {
+						// Never part of WIP, handoff or the final reply.
+						if delta := update.AssistantMessageEvent.Delta; thought < maxRunThinkingBytes && delta != "" {
+							if pending.Len() > 0 {
+								flush() // keep text/thinking order in durable replay
+							}
+							delta = store.BoundText(delta, maxRunThinkingBytes-thought)
+							thought += len(delta)
+							thinking.WriteString(delta)
+							if first || thinking.Len() >= 4096 {
+								flushThinking()
+								first = false
+							}
+						}
+					} else if update.AssistantMessageEvent.Type == "text_delta" {
+						flushThinking()
 						text := update.AssistantMessageEvent.Delta
 						if wip.Len() < 7800 {
 							wip.WriteString(store.BoundText(text, 7800-wip.Len()))

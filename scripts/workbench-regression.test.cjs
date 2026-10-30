@@ -89,11 +89,12 @@ test('readable execution excludes file bodies, merges replay and isolates Leader
   p.ingest(event(1,'text_delta','initial','Inspecting files.'));
   const start=event(2,'tool_execution_start','initial',{toolName:'read',toolCallId:'one',args:{path:'src/app.js',offset:'2',limit:'10'}});p.ingest(start);p.ingest(start);
   p.ingest(event(3,'tool_execution_end','initial',{toolName:'read',toolCallId:'one',summary:'PRIVATE FILE BODY'}));
-  p.ingest(event(4,'text_delta','final','Consolidated results.'));p.ingest(event(5,'thinking_delta','final','PRIVATE REASONING'));
+  p.ingest(event(4,'text_delta','final','Consolidated results.'));p.ingest(event(5,'thinking_delta','final','**Checking scope**\nFull reasoning body'));
   p.render(container,'leader','initial',{english:true,status:'settled'});
-  assert.match(container.textContent,/Read file/);assert.match(container.textContent,/src\/app.js/);assert.match(container.textContent,/Completed/);assert.doesNotMatch(container.textContent,/PRIVATE|tool_execution|Consolidated/);
-  assert.equal(container.textContent.split('src/app.js').length,2);
-  p.render(container,'leader','final',{english:true,status:'completed'});assert.match(container.textContent,/Consolidated/);assert.doesNotMatch(container.textContent,/PRIVATE|src\/app.js/);
+  assert.match(container.textContent,/Read file/);assert.match(container.textContent,/Completed/);assert.doesNotMatch(container.textContent,/src\/app.js|PRIVATE|tool_execution|Consolidated|reasoning/,'tool details are collapsed by default');
+  const heading=descendants(container).find(el=>el.className==='activity-heading');assert.equal(heading.attributes['aria-expanded'],'false');heading.listeners.click();
+  assert.equal(container.textContent.split('src/app.js').length,2,'opening shows the path once');assert.doesNotMatch(container.textContent,/PRIVATE FILE BODY/,'file bodies are never shown');
+  p.render(container,'leader','final',{english:true,status:'completed'});assert.match(container.textContent,/Consolidated.*Thought.*Full reasoning body/s);assert.doesNotMatch(container.textContent,/src\/app.js|Checking scope/);
 });
 test('unfinished tools never look successful; commands redact obvious credentials',()=>{
   const f=fixture(),A=f.context.window.BotsTeamActivity,call=A.merge(null,{id:1,run_id:'r',type:'tool_execution_start',payload:JSON.stringify({toolName:'bash',args:{command:'API_KEY=fixture-secret curl -H "Authorization: Bearer private-token" --token abc https://localhost'}})});
@@ -155,6 +156,9 @@ test('member inspector tab displays subtask brief, acceptance, tool activities a
   assert.match(container.textContent, /Navbar implemented successfully/);
   assert.match(container.textContent, /Execution stream/);
   assert.equal(descendants(container).filter(el=>el.tagName==='details'||el.tagName==='summary').length,0,'the IDE stream is never folded');
+  assert.match(container.textContent, /Read file/);
+  assert.doesNotMatch(container.textContent, /src\/file\.js/, 'tool details stay collapsed until opened');
+  descendants(container).find(el=>el.className==='activity-heading').listeners.click();
   assert.match(container.textContent, /src\/file\.js/);
   assert.deepEqual(deliveryCalled, ['sub-1']);
 
@@ -266,7 +270,7 @@ test('native scoped Browser never auto-navigates from background completion, pre
   w.navigate('http://localhost:3000/user-chosen');assert.deepEqual(navigations,['http://localhost:3000/user-chosen']);
 });
 
-test('unfolded member transcript keeps speech/tool order across runs and reuses unchanged rows', () => {
+test('member transcript keeps speech/tool order, collapses tool details and keeps a row open across live updates', () => {
   const f=fixture(),projection=new f.context.window.BotsTeamActivity.Projection(),container=new Element();
   const add=(id,type,run,payload)=>projection.ingest({id,type,run_id:run,task_id:'worker',payload:typeof payload==='string'?payload:JSON.stringify(payload)});
   add(0,'task_phase','',{phase:'waiting_dependency'});
@@ -276,12 +280,17 @@ test('unfolded member transcript keeps speech/tool order across runs and reuses 
   add(4,'text_delta','r1','Done.');add(5,'text_delta','r2','One follow-up fix.');
   projection.renderTask(container,'worker',{english:true,status:'completed'});
   assert.doesNotMatch(container.textContent,/No execution activity/);
-  assert.match(container.textContent,/Implementing.*Run command.*syntax ok.*Done.*One follow-up/s);
+  assert.match(container.textContent,/Implementing.*Run command.*Done.*One follow-up/s);
+  assert.doesNotMatch(container.textContent,/node --check|syntax ok/,'command and output are collapsed by default');
   assert.equal(descendants(container).filter(el=>['summary','details'].includes(el.tagName)).length,0);
   const first=container.children[0],row=first.children[1];
+  row.children[0].listeners.click();assert.match(container.textContent,/Run command.*node --check src\/app.js.*syntax ok/s);
   add(6,'text_delta','r2',' Still streaming.');projection.renderTask(container,'worker',{english:true,status:'running'});
   assert.equal(container.children[0],first);assert.equal(first.children[1],row);
-  assert.equal(container.textContent.split('node --check').length,2);
+  assert.equal(container.textContent.split('node --check').length,2,'an opened row stays open after live updates');
+  assert.match(container.textContent,/Still streaming\.Waiting for the model…$/,'the newest live Run shows that the model is still working');
+  add(7,'thinking_delta','r2','**Planning fix**\nCompare the two callers');projection.renderTask(container,'worker',{english:true,status:'running'});
+  assert.match(container.textContent,/Thinking.*Compare the two callers/s);assert.doesNotMatch(container.textContent,/Waiting for the model|Planning fix/,'a live thinking row replaces the generic indicator and stays collapsed');
 });
 
 test('long continuous execution text keeps its beginning and latest tail while redacting beyond 4000 characters',()=>{

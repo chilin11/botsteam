@@ -45,12 +45,13 @@ test('dock shows only the newest turn: root first, then its members; older turns
   assert.equal(T.select([],lists),null);
 });
 
-test('collapsed header summarises progress and current step; expanding lists every row as text',()=>{
+test('collapsed header names the owning Bot with its own progress; expanding lists every row as text',()=>{
   const el=new Element('section');const dock=new T.TodoDock(el,{language:()=>'zh',name:id=>names[id]});
   const sel={rootID:'r',groups:[{task:{id:'r',assigned_employee_id:'bot_leader'},todos:[todo('读需求','completed'),todo('<img src=x onerror=alert(1)>','in_progress'),todo('跑测试','pending'),todo('旧方案','cancelled')]}]};
   dock.render(sel);
   assert.equal(el.hidden,false);
   const header=find(el,'todo-dock-header')[0];
+  assert.equal(find(el,'todo-dock-owner')[0].textContent,names.bot_leader,'a single checklist still says whose it is');
   assert.equal(find(el,'todo-dock-label')[0].textContent,'1/3 完成');
   assert.equal(find(el,'todo-dock-current')[0].textContent,'<img src=x onerror=alert(1)>','model text stays literal text');
   assert.equal(header.attributes['aria-expanded'],'false');
@@ -60,15 +61,18 @@ test('collapsed header summarises progress and current step; expanding lists eve
   assert.equal(find(el,'todo-dock-current').length,0,'expanded view does not repeat the current step in the header');
   const rows=find(el,'todo-dock-row');
   assert.deepEqual(rows.map(r=>r.className),['todo-dock-row is-completed','todo-dock-row is-in_progress','todo-dock-row is-pending','todo-dock-row is-cancelled']);
-  assert.equal(find(el,'todo-dock-group').length,0,'single bot needs no group heading');
+  assert.deepEqual(find(el,'todo-dock-group').map(g=>g.textContent),[`${names.bot_leader} · 1/3`],'expanded rows sit under their Bot');
   assert.doesNotMatch(source,/innerHTML|insertAdjacentHTML/);
 });
 
-test('unchanged renders keep the DOM (focus); a new turn collapses; finished and multi-bot labels',()=>{
+test('unchanged renders keep the DOM (focus); a new turn collapses; several Bots never mix progress',()=>{
   const el=new Element('section');const dock=new T.TodoDock(el,{language:()=>'en',name:id=>names[id]});
   const groups=[{task:{id:'r',assigned_employee_id:'bot_leader'},todos:[todo('plan','completed')]},{task:{id:'c',assigned_employee_id:'bot_frontend'},todos:[todo('page','in_progress')]}];
   dock.render({rootID:'r',groups});const header=find(el,'todo-dock-header')[0];
-  assert.equal(find(el,'todo-dock-current')[0].textContent,'Frontend · page');
+  assert.equal(find(el,'todo-dock-owner')[0].textContent,'Frontend','header follows the Bot doing the current step');
+  assert.equal(find(el,'todo-dock-label')[0].textContent,'0/1 done','progress is that Bot\'s own, not a sum across Bots');
+  assert.equal(find(el,'todo-dock-current')[0].textContent,'page');
+  assert.equal(find(el,'todo-dock-others')[0].textContent,'+1 Bot');
   dock.render({rootID:'r',groups:JSON.parse(JSON.stringify(groups))});
   assert.equal(find(el,'todo-dock-header')[0],header,'same content does not rebuild');
   header.listeners.click();

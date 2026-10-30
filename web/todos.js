@@ -59,9 +59,12 @@
       const signature = JSON.stringify([this.o.language(), this.expanded, selection.groups.map(group => [group.task.id, group.task.assigned_employee_id, this.o.name(group.task.assigned_employee_id), group.todos])]);
       if (signature === this.signature && !el.hidden) return;
       this.signature = signature;
-      const all = selection.groups.flatMap(group => group.todos);
-      const p = progress(all);
-      const multi = selection.groups.length > 1;
+      // Every checklist belongs to one Bot: the collapsed header shows that Bot and
+      // its own progress (never a sum across Bots); expanding lists each Bot apart.
+      const owner = group => this.o.name(group.task.assigned_employee_id) || group.task.title || "";
+      const focus = selection.groups.find(group => progress(group.todos).current) || selection.groups.find(group => !progress(group.todos).finished) || selection.groups.at(-1);
+      const p = progress(focus.todos);
+      const others = selection.groups.length - 1;
       el.hidden = false; el.replaceChildren();
       // The dock element persists, so its progress line transitions between updates.
       el.style?.setProperty?.("--todo-progress", String(p.total ? p.completed / p.total : 0));
@@ -70,23 +73,22 @@
       header.setAttribute("aria-expanded", String(this.expanded)); header.setAttribute("aria-controls", "todo-dock-list");
       header.title = this.expanded ? this.text("收起清单", "Collapse checklist") : this.text("展开清单", "Expand checklist");
       const symbol = node("span", "todo-dock-symbol" + (p.finished ? " is-done" : ""), p.allCancelled ? "⊘" : p.finished ? "✓" : "◐"); symbol.setAttribute("aria-hidden", "true");
+      const who = node("span", "todo-dock-owner", owner(focus)); who.title = this.text(`${owner(focus)} 的清单`, `${owner(focus)}'s checklist`);
       const label = node("span", "todo-dock-label", p.allCancelled ? this.text("已取消", "Cancelled") : p.finished ? this.text(`${p.completed}/${p.total} 已完成`, `${p.completed}/${p.total} done`) : this.text(`${p.completed}/${p.total} 完成`, `${p.completed}/${p.total} done`));
-      header.append(symbol, label);
+      header.append(symbol, who, label);
       if (p.current && !this.expanded) {
-        const owner = multi ? selection.groups.find(group => group.todos.includes(p.current)) : null;
-        const current = node("span", "todo-dock-current", (owner ? `${this.o.name(owner.task.assigned_employee_id) || ""} · ` : "") + p.current.content);
+        const current = node("span", "todo-dock-current", p.current.content);
         current.title = p.current.content; header.appendChild(current);
       }
+      if (others > 0) header.appendChild(node("span", "todo-dock-others", this.text(`另 ${others} 个 Bot`, `+${others} Bot${others > 1 ? "s" : ""}`)));
       const chevron = node("span", "todo-dock-chevron", this.expanded ? "▾" : "▴"); chevron.setAttribute("aria-hidden", "true");
       header.appendChild(chevron);
       header.addEventListener("click", () => { this.expanded = !this.expanded; this.render(selection); this.el.querySelector?.(".todo-dock-header")?.focus?.(); });
       el.appendChild(header);
       const list = node("div", "todo-dock-list"); list.id = "todo-dock-list"; list.hidden = !this.expanded; list.setAttribute("role", "list");
       for (const group of selection.groups) {
-        if (multi) {
-          const gp = progress(group.todos);
-          list.appendChild(node("div", "todo-dock-group", `${this.o.name(group.task.assigned_employee_id) || group.task.title || ""} · ${gp.completed}/${gp.total}`));
-        }
+        const gp = progress(group.todos);
+        list.appendChild(node("div", "todo-dock-group", `${owner(group)} · ${gp.completed}/${gp.total}`));
         for (const todo of group.todos) {
           const row = node("div", `todo-dock-row is-${todo.status}`); row.setAttribute("role", "listitem");
           const mark = node("span", "todo-dock-row-symbol", todo.status === "completed" ? "✓" : todo.status === "in_progress" ? "•" : todo.status === "cancelled" ? "−" : "");

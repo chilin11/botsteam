@@ -837,6 +837,18 @@ input[type="range"] { width: 100%; margin: 8px 0; accent-color: var(--text-muted
 .activity-empty { color: var(--text-muted); font-size: 11px; margin: 4px 0; }
 .activity-row.is-active { border-color: var(--accent-cyan); }
 .activity-row.is-error .activity-outcome { color: var(--accent-rose); }
+button.activity-heading { width: 100%; padding: 0; border: 0; background: none; color: inherit; font: inherit; font-size: 12px; text-align: left; cursor: pointer; flex-wrap: nowrap; min-width: 0; }
+button.activity-heading:hover strong { text-decoration: underline; text-underline-offset: 3px; }
+button.activity-heading:focus-visible { outline: 2px solid var(--accent-cyan); outline-offset: 2px; border-radius: 3px; }
+.activity-heading .activity-outcome { color: var(--text-muted); white-space: nowrap; }
+.activity-chevron { margin-left: auto; color: var(--text-muted); font-size: 10px; flex-shrink: 0; }
+.activity-thinking .activity-heading strong { color: var(--text-muted); font-weight: 500; }
+.activity-thinking-preview { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-muted); font-style: italic; }
+.activity-thinking-body { margin: 4px 0 0 19px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; line-height: 1.65; color: var(--text-muted); }
+.activity-thinking.is-active .activity-mark { animation: response-breathe 1.2s ease-in-out infinite; }
+.activity-live { display: flex; align-items: center; gap: 8px; margin: 8px 0 4px 2px; font-size: 12px; color: var(--text-muted); }
+.activity-live .response-dots i { animation: response-breathe 1.2s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { .activity-thinking.is-active .activity-mark, .activity-live .response-dots i { animation: none; } }
 .activity-tool-body { padding: 10px 12px; }
 
 /* Live checklist dock (todo_write): one quiet line above the composer, expandable. */
@@ -848,6 +860,9 @@ input[type="range"] { width: 100%; margin: 8px 0; accent-color: var(--text-muted
 .todo-dock-symbol.is-done { color: var(--accent-emerald); }
 .todo-dock-label { flex: 0 0 auto; font-weight: 500; color: var(--text-main); font-variant-numeric: tabular-nums; }
 .todo-dock-current { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text-muted); }
+.todo-dock-owner { flex: 0 1 auto; max-width: 160px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 600; color: var(--text-main); padding: 1px 7px; border-radius: 999px; background: var(--bg-input); }
+.todo-dock-others { flex: 0 0 auto; color: var(--text-muted); font-size: 11px; white-space: nowrap; }
+.todo-dock-group { font-weight: 600; }
 .todo-dock-chevron { flex: 0 0 auto; margin-left: auto; font-size: 13px; line-height: 1; color: var(--text-dim); }
 .todo-dock-list { max-height: min(220px, 30vh); overflow: auto; overscroll-behavior: contain; padding: 2px 12px 8px; border-top: 1px solid var(--border-subtle); }
 .todo-dock-list[hidden] { display: none; }

@@ -46,16 +46,57 @@
     return {title, detail, outcome, output, path:args.path || "", error:call.error, active:!call.ended && ["running","pending"].includes(status)};
   }
   const node = (tag, cls, value) => { const el=document.createElement(tag); el.className=cls; if(value !== undefined)el.textContent=value; return el; };
+  // One compact line per tool call. Command, path and output stay collapsed until
+  // the user opens that row; the open state survives live re-renders of the row.
   function renderTool(container, call, options = {}) {
-    const view=describe(call, options.english, options.status), header=node("div","activity-heading"), mark=node("span","activity-mark",call.handedOff?"↳":view.active?"◌":call.ended?(view.error?"✕":"✓"):"–");
+    container._call=call;container._options=options;
+    const view=describe(call, options.english, options.status), open=!!container._open, expandable=!!(view.detail||view.output);
+    const header=node(expandable?"button":"div","activity-heading"), mark=node("span","activity-mark",call.handedOff?"↳":view.active?"◌":call.ended?(view.error?"✕":"✓"):"–");
     header.append(mark,node("strong","",view.title),node("span","activity-outcome",view.outcome));
+    if(expandable){
+      header.type="button";header.setAttribute("aria-expanded",String(open));
+      header.title=options.english?(open?"Hide details":"Show details"):(open?"收起详情":"查看详情");
+      header.append(node("span","activity-chevron",open?"▾":"▸"));
+      header.addEventListener("click",()=>{container._open=!container._open;renderTool(container,container._call,container._options);});
+    }
+    container.replaceChildren(header);
+    container.classList.toggle("is-error",view.error); container.classList.toggle("is-active",view.active); container.classList.toggle("is-open",open);
+    if(!open)return;
     const body=node("div","activity-detail");
     const path=view.path && window.BotsTeamMessages?.localPath(view.path,options.root);
     if(path && options.open){const link=node("button","message-file-link",view.detail);link.type="button";link.dataset.artifactPath=path;link.addEventListener("click",()=>options.open(path));body.appendChild(link);}
     else body.textContent=view.detail;
-    container.replaceChildren(header,body);
-    container.classList.toggle("is-error",view.error); container.classList.toggle("is-active",view.active);
+    if(view.detail)container.appendChild(body);
     if(view.output)container.appendChild(node("pre","activity-output",view.output));
+  }
+  // Reasoning stays one collapsed line: a short preview of its latest heading/line,
+  // animated while the model is still thinking; open it to read the full text.
+  function renderThinking(container, entry, options = {}) {
+    container._entry=entry;container._options=options;
+    const english=options.english, open=!!container._open, active=!!options.streaming, text=redact(entry.text);
+    const lines=text.split("\n").map(line=>line.replace(/[*_`#>]+/g,"").trim()).filter(Boolean), preview=(lines.at(-1)||"").slice(0,120);
+    const header=node("button","activity-heading activity-thinking-heading");header.type="button";header.setAttribute("aria-expanded",String(open));
+    header.title=english?(open?"Hide thinking":"Show thinking"):(open?"收起思考":"展开思考");
+    const mark=node("span","activity-mark",active?"◌":"✻"),label=node("strong","",active?(english?"Thinking":"思考中"):(english?"Thought":"已思考"));
+    header.append(mark,label);
+    if(preview&&!open)header.append(node("span","activity-thinking-preview",preview));
+    header.append(node("span","activity-chevron",open?"▾":"▸"));
+    header.addEventListener("click",()=>{container._open=!container._open;renderThinking(container,container._entry,container._options);});
+    container.replaceChildren(header);
+    container.classList.toggle("is-active",active);container.classList.toggle("is-open",open);
+    if(open)container.appendChild(node("div","activity-thinking-body",text));
+  }
+  // Live state shown after the newest Run's entries so a quiet model never looks stuck.
+  const WAITING={queued:["排队等待中","Queued"],conversation_queue:["等待前一条回复","Waiting for the previous response"],workspace_queue:["等待工作区","Waiting for workspace"],run_slot_queue:["等待空闲执行位","Waiting for a run slot"],waiting_dependency:["等待前置交付","Waiting for dependency"],waiting_approval:["等待你的授权","Waiting for your approval"]};
+  function liveState(run,options,status){
+    if(!options.live||!["running","pending"].includes(status)||run?.status)return null;
+    const phase=options.phase||"";
+    if(phase==="waiting_children")return null; // the handed-off delegate row already says so
+    if(WAITING[phase])return WAITING[phase][options.english?1:0];
+    if(status==="pending")return WAITING.queued[options.english?1:0];
+    if(run?.entries.some(entry=>entry.kind==="tool"&&!entry.ended&&!entry.handedOff))return null; // the running tool row shows it
+    if(run?.entries.at(-1)?.kind==="thinking")return null; // the thinking row is live
+    return options.english?"Waiting for the model":"等待模型响应";
   }
   class Projection {
     constructor(){this.clear();}
@@ -65,9 +106,10 @@
       if(event.id && event.id<=task.lastID)return false;task.lastID=event.id||task.lastID;
       const key=event.run_id||"legacy";let run=task.runs.get(key);
       if(!run){run={entries:[],calls:new Map(),version:0};task.runs.set(key,run);}
-      if(event.type==="text_delta"){
-        let last=run.entries.at(-1);if(last?.kind!=="text"){last={kind:"text",text:""};run.entries.push(last);}
-        last.text+=event.payload;run.version++;
+      if(event.type==="text_delta"||event.type==="thinking_delta"){
+        const kind=event.type==="text_delta"?"text":"thinking";
+        let last=run.entries.at(-1);if(last?.kind!==kind){last={kind,text:"",version:0};run.entries.push(last);}
+        last.text+=event.payload;last.version++;run.version++;
       }else if(["tool_execution_start","tool_execution_end"].includes(event.type)){
         const data=parse(event.payload),id=`${key}:${data.toolCallId||event.id}`,previous=run.calls.get(id),call=merge(previous,event);
         if(previous){const index=run.entries.indexOf(previous);if(index>=0)run.entries[index]=call;}else run.entries.push(call);
@@ -82,19 +124,23 @@
     }
     render(container,taskID,runID,options={}){
       const runs=this.tasks.get(taskID)?.runs,run=runs?.get(runID||"legacy"),status=run?.status||options.status||"running";
-      const stamp=`${taskID}:${runID}:${run?.version||0}:${status}:${options.english}`;
+      const live=liveState(run,options,status);
+      const stamp=`${taskID}:${runID}:${run?.version||0}:${status}:${options.english}:${live}`;
       if(container._activityStamp===stamp)return;container._activityStamp=stamp;
       const rows=container._activityRows ||= new Map(), desired=[];
-      if(!run?.entries.length){container.replaceChildren(node("p","activity-empty",options.english?"No execution activity observed yet.":"尚未观察到执行活动。"));rows.clear();return;}
+      const indicator=()=>{let row=rows.get("live");if(!row){row=node("div","activity-live");row.setAttribute("role","status");const dots=node("span","response-dots");dots.setAttribute("aria-hidden","true");for(let i=0;i<3;i++)dots.appendChild(node("i",""));row._label=node("span","activity-live-label");row.append(dots,row._label);rows.set("live",row);}row._label.textContent=`${live}…`;return row;};
+      if(!run?.entries.length){rows.clear();container.replaceChildren(live?indicator():node("p","activity-empty",options.english?"No execution activity observed yet.":"尚未观察到执行活动。"));return;}
       for(const [index,entry] of run.entries.entries()){
-        const key=entry.kind==="tool"?entry.id:`text:${index}`;
+        const key=entry.kind==="tool"?entry.id:`${entry.kind}:${index}`;
         let row=rows.get(key);
-        if(!row){row=node("div",entry.kind==="text"?"activity-assistant":"activity-row");rows.set(key,row);}
-        if(entry.kind==="text"){const text=redact(entry.text);if(row.textContent!==text)row.textContent=text;}
+        if(!row){row=node("div",entry.kind==="text"?"activity-assistant":entry.kind==="thinking"?"activity-row activity-thinking":"activity-row");rows.set(key,row);}
+        if(entry.kind==="thinking"){const streaming=!!options.live&&status==="running"&&!run.status&&options.phase!=="waiting_children"&&index===run.entries.length-1;const version=`${entry.version}:${streaming}:${options.english}`;if(row._version!==version){renderThinking(row,entry,{...options,streaming});row._version=version;}}
+        else if(entry.kind==="text"){const text=redact(entry.text);if(row.textContent!==text)row.textContent=text;}
         else if(entry.kind==="notice")row.textContent=options.english?"Session checkpoint could not be saved. History reuse is not reliable for this turn.":"会话 checkpoint 未能保存，本轮历史续用不保证可靠。";
         else if(row._version!==`${entry.version}:${status}:${options.english}`){renderTool(row,entry,{...options,status});row._version=`${entry.version}:${status}:${options.english}`;}
         desired.push(row);
       }
+      if(live)desired.push(indicator());
       for(let i=0;i<desired.length;i++)if(container.children[i]!==desired[i])container.insertBefore(desired[i],container.children[i]||null);
       for(const child of Array.from(container.children))if(!desired.includes(child))child.remove();
       for(const [key,row]of rows)if(!desired.includes(row))rows.delete(key);
@@ -108,7 +154,7 @@
       for(const id of ids){
         let body=views.get(id);
         if(!body){body=node("section","member-run-trace");body.dataset.runId=id;views.set(id,body);container.appendChild(body);}
-        this.render(body,taskID,id,options);
+        this.render(body,taskID,id,{...options,live:id===ids.at(-1)});
       }
       for(const [id,body]of views)if(!ids.includes(id)){body.remove();views.delete(id);}
     }
