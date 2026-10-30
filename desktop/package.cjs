@@ -11,7 +11,7 @@ const { execFileSync } = require('node:child_process');
   const stage = await fs.mkdtemp(path.join(process.env.PI_SCRATCH_DIR || os.tmpdir(), 'botsteam-electron-'));
   try {
     await fs.mkdir(path.join(stage, 'desktop'), { recursive: true });
-    for (const name of ['main.cjs', 'preload.cjs', 'browser-host.cjs', 'bridge.cjs', 'legacy-ui.cjs', 'lifecycle.cjs', 'transpile-vendor.cjs', 'vendor']) {
+    for (const name of ['main.cjs', 'preload.cjs', 'browser-host.cjs', 'bridge.cjs', 'legacy-ui.cjs', 'lifecycle.cjs', 'shell-path.cjs', 'transpile-vendor.cjs', 'vendor']) {
       await fs.cp(path.join(__dirname, name), path.join(stage, 'desktop', name), { recursive: true });
     }
     await fs.writeFile(path.join(stage, 'package.json'), JSON.stringify({ name: manifest.name, productName: 'BotsTeam', version: manifest.version, main: manifest.main }));

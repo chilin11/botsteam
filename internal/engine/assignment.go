@@ -44,6 +44,12 @@ func (a *WorkAssessment) validate() error {
 	if a == nil {
 		return nil // compatibility for existing API clients and persisted sessions
 	}
+	// Strict function-calling modes make models fill every optional field, e.g.
+	// escalates_task_id ":none". Only a real task ID requests an escalation; a
+	// placeholder means ordinary new work. A wrong real ID still fails below.
+	if a.Escalates = strings.TrimSpace(a.Escalates); !strings.HasPrefix(a.Escalates, "task_") {
+		a.Escalates = ""
+	}
 	if a.Class != "routine" && a.Class != "standard" && a.Class != "complex" {
 		return errors.New("assessment.work_class must be routine, standard or complex")
 	}
@@ -51,7 +57,7 @@ func (a *WorkAssessment) validate() error {
 		return errors.New("assessment needs a bounded selection_reason (1–1024 bytes) and source task ID")
 	}
 	if a.Escalates != "" && a.Class != "complex" {
-		return errors.New("capability escalation must use work_class=complex")
+		return errors.New("escalates_task_id is only for continuing one settled ESCALATION_REQUIRED task with work_class=complex; omit it for new work")
 	}
 	return nil
 }

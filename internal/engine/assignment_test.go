@@ -15,12 +15,12 @@ func assessedWork(key, member, class, reason string) PlannedWork {
 }
 
 func TestWorkAssessmentValidation(t *testing.T) {
-	for _, a := range []*WorkAssessment{nil, {Class: "routine", Reason: "Local reversible UI"}, {Class: "standard", Reason: "Bounded module"}, {Class: "complex", Reason: "Auth boundary", Escalates: "source"}} {
+	for _, a := range []*WorkAssessment{nil, {Class: "routine", Reason: "Local reversible UI"}, {Class: "standard", Reason: "Bounded module"}, {Class: "complex", Reason: "Auth boundary", Escalates: "task_source"}} {
 		if err := a.validate(); err != nil {
 			t.Fatal(err)
 		}
 	}
-	for _, a := range []*WorkAssessment{{Class: "cheap", Reason: "wrong class"}, {Class: "routine", Reason: " "}, {Class: "complex", Reason: strings.Repeat("x", 1025)}, {Class: "routine", Reason: "wrong escalation", Escalates: "source"}} {
+	for _, a := range []*WorkAssessment{{Class: "cheap", Reason: "wrong class"}, {Class: "routine", Reason: " "}, {Class: "complex", Reason: strings.Repeat("x", 1025)}, {Class: "routine", Reason: "wrong escalation", Escalates: "task_source"}} {
 		plan := DelegationPlan{ID: "invalid", Summary: "Invalid assessment", Tasks: []PlannedWork{assessedWork("one", "bot_frontend", "routine", "placeholder")}}
 		plan.Tasks[0].Assessment = a
 		if _, err := orderPlan(plan); err == nil {
@@ -108,7 +108,7 @@ func capabilitySource(t *testing.T, s *store.Store, parent *core.Task, id string
 func TestCapabilityEscalationCopiesHandoffAndHasOneSharedBudget(t *testing.T) {
 	e, s, parent, _ := planFixture(t)
 	ctx := context.Background()
-	source := capabilitySource(t, s, parent, "junior-source", core.TaskFailed, escalationRequiredPrefix+" unresolved cancellation ordering; page.html preserved")
+	source := capabilitySource(t, s, parent, "task_junior_source", core.TaskFailed, escalationRequiredPrefix+" unresolved cancellation ordering; page.html preserved")
 	args := map[string]any{"assigned_employee_id": "bot_frontend", "title": "Resolve remaining ordering", "description": "Continue page.html; reuse the recorded check", "assessment": &WorkAssessment{Class: "complex", Reason: "Concrete cancellation-ordering bottleneck; matching senior continues existing changes", Escalates: source.ID}}
 	raw, _ := json.Marshal(args)
 	result, err := e.RuntimeTool(ctx, parent.ID, "delegate_task", raw)
@@ -129,7 +129,7 @@ func TestCapabilityEscalationCopiesHandoffAndHasOneSharedBudget(t *testing.T) {
 	if _, err := e.DelegatePlan(ctx, parent.ID, DelegationPlan{ID: "new-id", Summary: "Must not repeat", Tasks: []PlannedWork{work}}); err == nil {
 		t.Fatal("multi-plan path reset single escalation budget")
 	}
-	other := capabilitySource(t, s, parent, "other-source", core.TaskFailed, escalationRequiredPrefix+" specific unresolved decision")
+	other := capabilitySource(t, s, parent, "task_other_source", core.TaskFailed, escalationRequiredPrefix+" specific unresolved decision")
 	work.Assessment.Escalates = other.ID
 	second := work
 	second.Key = "second"
@@ -161,7 +161,7 @@ func TestCapabilityEscalationRejectsRunningEnvironmentAndInterruptedWork(t *test
 			if name == "foreign" {
 				sourceParent = &core.Task{ProjectID: parent.ProjectID}
 			}
-			source := capabilitySource(t, s, sourceParent, "source", status, summary)
+			source := capabilitySource(t, s, sourceParent, "task_source", status, summary)
 			if name == "live-writer" {
 				e.mu.Lock()
 				j := e.newJobLocked(ctx, source)
@@ -219,5 +219,23 @@ func TestCapabilityReportFailsWorkButSettlesRunAndBlocksDependencies(t *testing.
 	}
 	if run, _ := s.GetLatestRunByTask(ctx, downstream.ID); run != nil {
 		t.Fatal("blocked downstream started a model")
+	}
+}
+
+// Real Leader runs filled the optional field with placeholders (":none") under
+// strict function calling; that must mean ordinary new work, not an escalation.
+func TestEscalationPlaceholderMeansNewWork(t *testing.T) {
+	for _, placeholder := range []string{"", " ", ":none", "none", "null", "N/A", "-"} {
+		a := &WorkAssessment{Class: "standard", Reason: "Matching frontend member", Escalates: placeholder}
+		if err := a.validate(); err != nil || a.Escalates != "" {
+			t.Fatalf("placeholder %q: err=%v escalates=%q", placeholder, err, a.Escalates)
+		}
+	}
+	real := &WorkAssessment{Class: "standard", Reason: "Continue", Escalates: " task_0123456789abcdef "}
+	if err := real.validate(); err == nil || !strings.Contains(err.Error(), "omit it for new work") {
+		t.Fatalf("a real escalation ID must still require complex: %v", err)
+	}
+	if real.Escalates != "task_0123456789abcdef" {
+		t.Fatalf("real ID must be kept trimmed: %q", real.Escalates)
 	}
 }

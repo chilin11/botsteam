@@ -8,6 +8,7 @@ const { BrowserHost, trustedAppSender } = require('./browser-host.cjs');
 const { HostBridge } = require('./bridge.cjs');
 const { exportLegacyUI, pendingUIState, importUIState, safeWindowBounds, legacyWindowBounds } = require('./legacy-ui.cjs');
 const { gracefulQuit } = require('./lifecycle.cjs');
+const { userShellEnv } = require('./shell-path.cjs');
 
 app.setName('BotsTeam');
 const isolated = !!process.env.BOTSTEAM_DATA_HOME;
@@ -84,7 +85,7 @@ function startBackend() {
   fs.mkdirSync(workspace, { recursive: true });
   backend = spawn(binary, [`-addr=${address}`, '-open=false', `-db=${path.join(dataHome, 'botsteam.db')}`,
     `-data-dir=${path.join(dataHome, '.botsteam')}`, `-workspace=${workspace}`, `-pi=${pi}`], {
-    cwd: dataHome, env: { ...process.env, BOTSTEAM_BROWSER_HOST_TOKEN: hostToken }, stdio: ['ignore', 'ignore', 'ignore'],
+    cwd: dataHome, env: { ...process.env, ...userShellEnv(), BOTSTEAM_BROWSER_HOST_TOKEN: hostToken }, stdio: ['ignore', 'ignore', 'ignore'],
   });
   backend.on('error', () => fail('Could not launch the bundled backend. Build the application first.'));
   backend.on('exit', () => { if (!quitting) fail('Backend exited. Check the listen port and data directory. No existing data was replaced.'); });
