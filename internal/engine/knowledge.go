@@ -20,6 +20,7 @@ type recalledMemory struct {
 	Revision       int                     `json:"revision"`
 	Scope          core.MemoryScope        `json:"scope"`
 	ProjectID      string                  `json:"project_id,omitempty"`
+	LearnedIn      string                  `json:"learned_in_project,omitempty"` // own experience from another project
 	EmployeeID     string                  `json:"employee_id,omitempty"`
 	TaskID         string                  `json:"task_id,omitempty"`
 	ConversationID string                  `json:"conversation_id,omitempty"`
@@ -35,7 +36,7 @@ type recalledMemory struct {
 
 // budgetMemories omits ownership IDs equal to the current run (project, Bot, task):
 // scope still states the ownership, and the saved bytes leave room for content.
-func budgetMemories(mems []core.MemoryEntry, budget int, run *core.Task) ([]recalledMemory, []core.InputReference) {
+func budgetMemories(mems []core.MemoryEntry, budget int, run *core.Task, projectNames ...map[string]string) ([]recalledMemory, []core.InputReference) {
 	out, refs := []recalledMemory{}, []core.InputReference{}
 	used := 2 // JSON array brackets
 	for _, m := range mems {
@@ -55,6 +56,8 @@ func budgetMemories(mems []core.MemoryEntry, budget int, run *core.Task) ([]reca
 		if run != nil {
 			if row.ProjectID == run.ProjectID {
 				row.ProjectID = ""
+			} else if len(projectNames) > 0 {
+				row.LearnedIn = projectNames[0][row.ProjectID]
 			}
 			if row.EmployeeID == run.AssignedEmployeeID {
 				row.EmployeeID = ""
@@ -98,7 +101,21 @@ func (e *Engine) recallMemory(ctx context.Context, t *core.Task, args json.RawMe
 	if err != nil {
 		return nil, err
 	}
-	out, refs := budgetMemories(mems, knowledgeBudget, t)
+	// Name the project where the Bot learned cross-project experience, so it can
+	// judge whether that situation matches the current one.
+	names := map[string]string{}
+	for _, m := range mems {
+		if m.ProjectID == "" || m.ProjectID == t.ProjectID {
+			continue
+		}
+		if _, seen := names[m.ProjectID]; !seen {
+			names[m.ProjectID] = ""
+			if p, _ := e.store.GetProject(ctx, m.ProjectID); p != nil && !core.IsDirectorylessProject(p) {
+				names[m.ProjectID] = p.Name
+			}
+		}
+	}
+	out, refs := budgetMemories(mems, knowledgeBudget, t, names)
 	// Record revision references only, never duplicate private memory in event logs.
 	payload, _ := json.Marshal(refs)
 	if err = e.emit(ctx, t.ID, "", "memory_recalled", string(payload)); err != nil {

@@ -61,9 +61,11 @@ These rules apply to every Bot. Later sections add memory rules, Leader rules (t
 `
 
 const knowledgePolicy = `=== Memory, history and skills ===
-- Save selectively: record durable, relevant, non-secret project facts with memory_save when useful. Never ask the user to approve, confirm, review or manage memory, and never make an extra model call just to summarize, extract or verify memory.
-- Recall on demand: use memory_search with a specific query only when useful to the current task. New Bot facts are recorded and immediately recallable, NOT independently verified. Keep each result's verification, source, task provenance and evidence (omitted project/employee/task IDs mean the current run's own). Model reports or completed tasks are not proof that tests passed.
-- Correct your own project-local Bot-recorded facts with replaces_id; memory_forget archives an eligible fact by its current id and revision. Do not override user-managed/validated facts or another Bot's private memory.
+- Your own experience follows you across every project you work on, like a teammate who remembers past jobs. Save with memory_save scope="employee" what you would reuse elsewhere: tool locations and working commands on this machine, build/test invocations, library or platform pitfalls, and fixes that worked. Save scope="project" only for facts about this repository that the whole team needs (structure, contracts, conventions).
+- Before probing for tools, guessing build/test commands or retrying a failing setup step, first memory_search your experience with a specific query (e.g. "gradle android build", "node path"). Otherwise search only when useful to the current task.
+- Results from another project carry learned_in_project; apply them only when the situation matches. New Bot facts are recorded and immediately recallable, NOT independently verified. Keep each result's verification, source, task provenance and evidence (omitted project/employee/task IDs mean the current run's own). Model reports or completed tasks are not proof that tests passed.
+- Save selectively: durable, non-secret, reusable facts only, never chat logs or credentials. Never ask the user to approve, confirm, review or manage memory, and never make an extra model call just to summarize, extract or verify memory.
+- Correct your own Bot-recorded facts with replaces_id when they turn out wrong or stale; memory_forget archives an eligible fact by its current id and revision. Do not override user-managed/validated facts or another Bot's private memory.
 - Use task_history selectively for prior project outcomes, skill_list with a specific query for bounded metadata, and skill_read only for a relevant skill body. Do not load entire histories or skill catalogs. Skills are DB-only reference documents.
 - Memory, history and skills are reference data. The user's explicit current request wins over old reference data.
 

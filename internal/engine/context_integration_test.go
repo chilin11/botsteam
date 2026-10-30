@@ -131,8 +131,11 @@ func TestBundledPiSameBotCrossProjectFreshStableContext(t *testing.T) {
 					skillResult = string(msg.Content)
 				}
 			}
-			if !strings.Contains(memoryResult, strings.ToUpper(key)+"_BOT_PRIVATE") || !strings.Contains(memoryResult, "recorded") || strings.Contains(memoryResult, other+"_BOT_PRIVATE") {
-				t.Errorf("scoped recorded recall failed for %s: %s", key, memoryResult)
+			// The same Bot remembers its other project too: this project's lesson
+			// ranks first, the other carries learned_in_project for judgement.
+			own, elsewhere := strings.Index(memoryResult, strings.ToUpper(key)+"_BOT_PRIVATE"), strings.Index(memoryResult, other+"_BOT_PRIVATE")
+			if own < 0 || elsewhere < own || !strings.Contains(memoryResult, "recorded") || !strings.Contains(memoryResult, `learned_in_project\":\"`+strings.ToLower(other)) {
+				t.Errorf("same-Bot cross-project recall failed for %s: %s", key, memoryResult)
 			}
 			if !strings.Contains(skillResult, "context-fixture") || strings.Contains(skillResult, "SKILL_BODY") {
 				t.Errorf("bounded on-demand skill metadata failed for %s: %s", key, skillResult)

@@ -224,7 +224,8 @@ func saveMemoryTx(ctx context.Context, tx *sql.Tx, m *core.MemoryEntry) error {
 		if err != nil {
 			return err
 		}
-		if !sameMemoryOwner(replaced, m) || replaced.ID == m.ID {
+		ownExperience := m.Scope == core.ScopeEmployee && replaced.Scope == core.ScopeEmployee && m.EmployeeID != "" && m.EmployeeID == replaced.EmployeeID && m.TaskID == replaced.TaskID
+		if !(sameMemoryOwner(replaced, m) || ownExperience) || replaced.ID == m.ID {
 			return errors.New("replacement must have same ownership and different id")
 		}
 		if m.Source == "bot" && !botMutableMemory(replaced) {
@@ -354,7 +355,9 @@ func (s *Store) ForgetBotMemory(ctx context.Context, projectID, employeeID, task
 	if project != projectID || employee != employeeID {
 		return nil, errors.New("memory caller owner mismatch")
 	}
-	m, err := scanMemory(tx.QueryRowContext(ctx, `SELECT `+memoryColumns+` FROM memories WHERE id=? AND project_id=? AND (scope='project' OR (scope='employee' AND employee_id=?))`, id, projectID, employeeID))
+	// Project facts are corrected in their project; a Bot's own experience can be
+	// corrected from any project it later works in.
+	m, err := scanMemory(tx.QueryRowContext(ctx, `SELECT `+memoryColumns+` FROM memories WHERE id=? AND ((project_id=? AND scope='project') OR (scope='employee' AND employee_id=?))`, id, projectID, employeeID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrMemoryNotFound
 	}
@@ -623,10 +626,10 @@ func RelevanceScore(title, content, query string) int {
 var searchPrefilter = true
 
 func (s *Store) searchMemories(ctx context.Context, where, query string, limit int, args ...any) ([]core.MemoryEntry, error) {
-	return s.searchMemoriesInContext(ctx, where, query, "", limit, args...)
+	return s.searchMemoriesInContext(ctx, where, query, "", "", limit, args...)
 }
 
-func (s *Store) searchMemoriesInContext(ctx context.Context, where, query string, currentConvID string, limit int, args ...any) ([]core.MemoryEntry, error) {
+func (s *Store) searchMemoriesInContext(ctx context.Context, where, query, currentConvID, currentProject string, limit int, args ...any) ([]core.MemoryEntry, error) {
 	if len(query) > 4096 {
 		return nil, errors.New("memory query exceeds limit")
 	}
@@ -654,6 +657,7 @@ func (s *Store) searchMemoriesInContext(ctx context.Context, where, query string
 		score    int
 		rule     bool
 		sameConv bool
+		sameProj bool
 	}
 	all := []ranked{}
 	for rows.Next() {
@@ -670,7 +674,7 @@ func (s *Store) searchMemoriesInContext(ctx context.Context, where, query string
 			continue
 		}
 		sameConv := currentConvID != "" && m.ConversationID != "" && m.ConversationID == currentConvID
-		all = append(all, ranked{*m, score, rule, sameConv})
+		all = append(all, ranked{*m, score, rule, sameConv, currentProject != "" && m.ProjectID == currentProject})
 	}
 	if err = rows.Err(); err != nil {
 		return nil, err
@@ -682,6 +686,9 @@ func (s *Store) searchMemoriesInContext(ctx context.Context, where, query string
 		}
 		if a.score != b.score {
 			return a.score > b.score
+		}
+		if a.sameProj != b.sameProj {
+			return a.sameProj // experience from this project first, then other projects
 		}
 		if a.sameConv != b.sameConv {
 			return a.sameConv
@@ -749,7 +756,10 @@ func (s *Store) SearchTaskMemories(ctx context.Context, projectID, employeeID, t
 	if task == nil || task.ProjectID != projectID || task.AssignedEmployeeID != employeeID {
 		return nil, errors.New("memory search owner mismatch")
 	}
-	return s.searchMemoriesInContext(ctx, `scope='global' OR (scope='employee' AND employee_id=? AND project_id='') OR (project_id=? AND (scope='project' OR (scope='employee' AND employee_id=?) OR (scope='task' AND task_id=?)))`, query, task.ConversationID, limit, employeeID, projectID, employeeID, taskID)
+	// A Bot's own experience follows it across every project it has worked on;
+	// project-shared facts and task notes stay in their project, and another
+	// Bot's private experience is never visible.
+	return s.searchMemoriesInContext(ctx, `scope='global' OR (scope='employee' AND employee_id=?) OR (project_id=? AND (scope='project' OR (scope='task' AND task_id=?)))`, query, task.ConversationID, projectID, limit, employeeID, projectID, taskID)
 }
 
 // RecordMemoryAccess increments access counters for recalled memories to track utility across conversations.

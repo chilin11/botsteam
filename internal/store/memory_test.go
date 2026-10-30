@@ -128,7 +128,8 @@ func TestMemoryOwnershipMatrix(t *testing.T) {
 		{core.ScopeTask, "proj_botsteam", "", "current", true},
 		{core.ScopeTask, "proj_botsteam", "", "sibling", false},
 		{core.ScopeProject, "other", "", "", false},
-		{core.ScopeEmployee, "other", "bot_backend_senior", "", false},
+		{core.ScopeEmployee, "other", "bot_backend_senior", "", true}, // own experience follows the Bot
+		{core.ScopeEmployee, "other", "bot_frontend", "", false},      // another Bot's experience stays private
 	}
 	for _, row := range rows {
 		m := putMemory(t, s, core.MemoryEntry{Scope: row.scope, ProjectID: row.project, EmployeeID: row.employee, TaskID: row.task, Verification: core.VerificationValidated})
@@ -488,9 +489,22 @@ func TestBotReplacementAndForgetRespectTrustAndOwners(t *testing.T) {
 		putMemory(t, s, core.MemoryEntry{Scope: base.Scope, ProjectID: base.ProjectID, EmployeeID: base.EmployeeID, Source: "user", Verification: core.VerificationValidated}),
 		putMemory(t, s, core.MemoryEntry{Scope: base.Scope, ProjectID: base.ProjectID, EmployeeID: base.EmployeeID, Source: "user"}),
 		putMemory(t, s, core.MemoryEntry{Scope: base.Scope, ProjectID: base.ProjectID, EmployeeID: peer.AssignedEmployeeID, Source: "bot", SourceTaskID: peer.ID}),
-		putMemory(t, s, core.MemoryEntry{Scope: base.Scope, ProjectID: foreign.ProjectID, EmployeeID: base.EmployeeID, Source: "bot", SourceTaskID: foreign.ID}),
 		putMemory(t, s, core.MemoryEntry{Scope: core.ScopeGlobal, Verification: core.VerificationValidated}),
 		archived,
+	}
+	// The Bot's own experience recorded in another project can be corrected here.
+	ownElsewhere := putMemory(t, s, core.MemoryEntry{Scope: base.Scope, ProjectID: foreign.ProjectID, EmployeeID: base.EmployeeID, Source: "bot", SourceTaskID: foreign.ID})
+	if _, err := s.ForgetBotMemory(ctx, current.ProjectID, current.AssignedEmployeeID, current.ID, ownElsewhere.ID, ownElsewhere.Revision); err != nil {
+		t.Fatalf("Bot could not archive its own experience from another project: %v", err)
+	}
+	staleElsewhere := putMemory(t, s, core.MemoryEntry{Scope: base.Scope, ProjectID: foreign.ProjectID, EmployeeID: base.EmployeeID, Source: "bot", SourceTaskID: foreign.ID})
+	fix := base
+	fix.Title, fix.Content, fix.ReplacesID = "corrected tool path", "needle corrected elsewhere", staleElsewhere.ID
+	if err := s.SaveMemory(ctx, &fix); err != nil {
+		t.Fatalf("Bot could not correct its own experience from another project: %v", err)
+	}
+	if old, _ := s.GetMemory(ctx, staleElsewhere.ID); old.Verification != core.VerificationStale {
+		t.Fatal("corrected cross-project experience must be archived")
 	}
 	confirmedBot := putMemory(t, s, base)
 	confirmedBot, _ = s.ReviewMemory(ctx, confirmedBot.ID, base.ProjectID, 1, core.VerificationValidated, "user checked")
