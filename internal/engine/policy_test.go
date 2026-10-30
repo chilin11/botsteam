@@ -28,7 +28,7 @@ func TestSystemPromptHasConstantPrefixAndRoleLast(t *testing.T) {
 			t.Fatal("fixed policy must not contain format verbs or per-run placeholders")
 		}
 	}
-	for _, rule := range []string{"same message as the tool call", "before delegating", "Put checkable outcomes in acceptance", "Never restate it"} {
+	for _, rule := range []string{"same message as the tool call", "before delegating", "Put checkable outcomes in acceptance", "Never restate it", "Do the work yourself when the whole request is small enough", "it must buy parallelism, specialty or focus"} {
 		if !strings.Contains(leaderPolicy, rule) {
 			t.Fatal("missing Leader conversation/brief rule:", rule)
 		}
