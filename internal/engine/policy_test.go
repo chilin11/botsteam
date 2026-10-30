@@ -34,3 +34,13 @@ func TestSystemPromptHasConstantPrefixAndRoleLast(t *testing.T) {
 		}
 	}
 }
+
+// Level follows the judgment a task needs, not the stakes of its outcome; going
+// higher must name a concrete unresolved decision. No task-type special cases.
+func TestMemberSelectionUsesJudgmentNotStakes(t *testing.T) {
+	for _, rule := range []string{"not by how important, visible or irreversible its outcome is", "is routine even when it publishes, deploys, releases", "the specific unresolved decision that level cannot be expected to make", "having done the previous task are not reasons"} {
+		if !strings.Contains(leaderPolicy, rule) {
+			t.Fatal("missing selection rule:", rule)
+		}
+	}
+}
