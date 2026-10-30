@@ -92,3 +92,4 @@ test('live reply retains both ends of text longer than the former 40000 characte
  const p=create(),text='BEGIN '+ 'x'.repeat(45000)+' END';p.ingest(ev(1,'text_delta','run1',text));
  assert.equal(p.project([task]).find(row=>row.kind==='reply').text,text);
 });
+test('Leader thinking is kept per Run for the conversation, never mixed into its words',()=>{const p=create();p.ingest(ev(1,'run_starting','run1',''));p.ingest(ev(2,'thinking_delta','run1','**Plan**\nCheck build first'));let row=p.project([task]).find(r=>r.kind==='reply');assert.equal(row.thinking,'**Plan**\nCheck build first');assert.equal(row.lastStream,'thinking');assert.equal(row.text,'');p.ingest(ev(3,'text_delta','run1','I will check the build.'));row=p.project([task]).find(r=>r.kind==='reply');assert.equal(row.text,'I will check the build.');assert.equal(row.lastStream,'text');assert.doesNotMatch(row.text,/Plan/);});

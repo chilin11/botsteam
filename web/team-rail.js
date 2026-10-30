@@ -9,12 +9,13 @@
   function model(tasks, plansFor, nameOf, english = false, maxTurns = 3) {
     const byID = new Map(tasks.map(task => [task.id, task])), children = new Map();
     for (const task of tasks) if (task.parent_id && byID.has(task.parent_id)) (children.get(task.parent_id) || children.set(task.parent_id, []).get(task.parent_id)).push(task);
-    const roots = tasks.filter(task => !task.parent_id && children.has(task.id)).sort((a, b) => time(b) - time(a) || String(b.id).localeCompare(String(a.id)));
-    const chosen = roots.filter(root => children.get(root.id).some(child => !terminal(child.status)));
+    // A Leader turn is listed even when the Leader did the work itself.
+    const roots = tasks.filter(task => !task.parent_id && (children.has(task.id) || task.mode === "leader")).sort((a, b) => time(b) - time(a) || String(b.id).localeCompare(String(a.id)));
+    const chosen = roots.filter(root => !terminal(root.status) || (children.get(root.id) || []).some(child => !terminal(child.status)));
     if (roots[0] && !chosen.includes(roots[0])) chosen.push(roots[0]);
     let running = 0;
     const turns = chosen.slice(0, maxTurns).map(root => {
-      const kids = children.get(root.id), byMember = new Map(), nodes = new Map(), pipeline = window.BotsTeamPipeline;
+      const kids = children.get(root.id) || [], byMember = new Map(), nodes = new Map(), pipeline = window.BotsTeamPipeline;
       for (const plan of plansFor(root.id) || []) {
         for (const node of pipeline.view(plan, byID, nameOf, english).nodes.values()) nodes.set(node.work.task_id, node);
       }
@@ -37,7 +38,13 @@
           label:stopping ? pick(english,"停止中…","Stopping…") : (live.length ? pick(english,`${live.length} 项未结束 · `,`${live.length} unfinished · `) : "") + current.node.label};
       });
       const settled = kids.filter(task => terminal(task.status)).length;
-      return {id:root.id, title:root.title, groups:[{label:pick(english,"本轮 Bot","Bots this turn"),rows}], settled, total:kids.length, live:settled < kids.length};
+      // The Leader is inspectable like any Bot (thinking, replies, tools). Its stop
+      // is the team stop at the top, so the row has no separate stop control.
+      const leadState = terminal(root.status) ? (root.status === "completed" ? "done" : root.status === "failed" ? "failed" : "stopped") : root.phase === "waiting_children" ? "waiting" : "running";
+      const lead = root.mode === "leader" ? {employeeID:root.assigned_employee_id, taskID:root.id, taskIDs:[root.id], liveTaskIDs:terminal(root.status)?[]:[root.id], name:nameOf(root.assigned_employee_id), live:!terminal(root.status), lead:true, state:leadState,
+        title:pick(english,"主管 · 协调本轮","Lead · coordinates this turn"),
+        label:{done:pick(english,"已完成","Done"),failed:pick(english,"失败","Failed"),stopped:pick(english,"已停止","Stopped"),waiting:pick(english,"等待成员交付","Waiting for members"),running:pick(english,"执行中","Working")}[leadState]} : null;
+      return {id:root.id, title:root.title, lead, groups:[{label:pick(english,"本轮 Bot","Bots this turn"),rows}], settled, total:kids.length, live:!terminal(root.status) || settled < kids.length};
     });
     return {turns, running};
   }
@@ -67,20 +74,20 @@
       this.toggle.textContent = this.collapsed ? "‹" : "›";
       this.toggle.title = this.collapsed ? pick(english, "展开成员栏", "Expand member rail") : pick(english, "紧凑成员栏", "Compact member rail");
       this.toggle.setAttribute("aria-label", this.toggle.title); this.toggle.setAttribute("aria-expanded", String(!this.collapsed));
-      const shape = `${english}|${this.collapsed}|` + JSON.stringify(view.turns.map(turn => [turn.id,turn.title,turn.groups[0].rows.map(row => [row.employeeID,row.name])]));
+      const shape = `${english}|${this.collapsed}|` + JSON.stringify(view.turns.map(turn => [turn.id,turn.title,turn.lead?.name,turn.groups[0].rows.map(row => [row.employeeID,row.name])]));
       if (shape !== this.shape) this.build(view, english, shape);
       for (const turn of view.turns) {
         const refs = this.turnRefs.get(turn.id); if (!refs) continue;
         refs.section.dataset.live = String(turn.live);
-        refs.progress.style.width = `${turn.total ? Math.round(turn.settled / turn.total * 100) : 0}%`; refs.meta.textContent = `${turn.settled}/${turn.total}`;
-        for (const r of turn.groups[0].rows) {
+        refs.progress.style.width = `${turn.total ? Math.round(turn.settled / turn.total * 100) : 0}%`; refs.meta.textContent = turn.total ? `${turn.settled}/${turn.total}` : "";
+        for (const r of [turn.lead, ...turn.groups[0].rows].filter(Boolean)) {
           const item = this.rows.get(`${turn.id}:${r.employeeID}`); if (!item) continue;
           item.current = r;
           const busy = !!this.o.interrupting?.(turn.id,r.employeeID) || r.state === "stopping";
           item.node.dataset.state = busy ? "stopping" : r.state;
           item.status.textContent = busy ? pick(english,"停止中…","Stopping…") : r.label;
           item.summary.textContent = r.title; item.main.title = `${r.name} · ${r.title}\n${r.label}`;
-          item.stop.hidden = false; item.stop.disabled = !r.live || busy;
+          item.stop.hidden = !!r.lead; item.stop.disabled = !r.live || busy;
           item.stopLabel.textContent = busy ? pick(english,"停止中","Stopping") : r.live ? pick(english,"停止","Stop") : pick(english,"已结束","Settled");
           item.stop.title = r.live ? pick(english,`停止 ${r.name}（本轮全部未结束任务）`,`Stop ${r.name} (all unfinished tasks this turn)`) : pick(english,`${r.name} 本轮已结束`,`${r.name} has settled this turn`);
           item.stop.setAttribute("aria-label", item.stop.title); item.stop.setAttribute("aria-busy", String(busy));
@@ -94,8 +101,8 @@
         const section = el("section", "rail-turn"), header = el("div", "rail-turn-head"), title = el("span", "rail-turn-title", turn.title), meta = el("span", "rail-turn-meta");
         title.title = turn.title; const track = el("div", "rail-track"), bar = el("i", ""); track.appendChild(bar); track.setAttribute("aria-hidden", "true"); header.append(title, meta); section.append(header); if (!this.collapsed) section.append(track);
         const list = el("ul", "rail-members");
-        for (const r of turn.groups[0].rows) {
-          const key = `${turn.id}:${r.employeeID}`, li = el("li", "rail-member"), main = el("button", "rail-member-main"), avatar = el("span", "rail-avatar");
+        for (const r of [turn.lead, ...turn.groups[0].rows].filter(Boolean)) {
+          const key = `${turn.id}:${r.employeeID}`, li = el("li", r.lead ? "rail-member rail-lead" : "rail-member"), main = el("button", "rail-member-main"), avatar = el("span", "rail-avatar");
           li.dataset.employeeId = r.employeeID; li.dataset.rootId = turn.id;
           main.type = "button"; main.addEventListener("click", () => this.o.focus(this.rows.get(key)?.current.taskID || r.taskID));
           this.o.avatar(avatar,this.o.employee(r.employeeID) || {id:r.employeeID},28);

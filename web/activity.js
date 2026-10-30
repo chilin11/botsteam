@@ -84,7 +84,10 @@
     header.addEventListener("click",()=>{container._open=!container._open;renderThinking(container,container._entry,container._options);});
     container.replaceChildren(header);
     container.classList.toggle("is-active",active);container.classList.toggle("is-open",open);
-    if(open)container.appendChild(node("div","activity-thinking-body",text));
+    if(!open)return;
+    const body=node("div","activity-thinking-body message-markdown");
+    if(window.BotsTeamMessages?.render)window.BotsTeamMessages.render(body,text,{english,root:options.root||""});else body.textContent=text;
+    container.appendChild(body);
   }
   // Live state shown after the newest Run's entries so a quiet model never looks stuck.
   const WAITING={queued:["排队等待中","Queued"],conversation_queue:["等待前一条回复","Waiting for the previous response"],workspace_queue:["等待工作区","Waiting for workspace"],run_slot_queue:["等待空闲执行位","Waiting for a run slot"],waiting_dependency:["等待前置交付","Waiting for dependency"],waiting_approval:["等待你的授权","Waiting for your approval"]};
@@ -159,5 +162,5 @@
       for(const [id,body]of views)if(!ids.includes(id)){body.remove();views.delete(id);}
     }
   }
-  window.BotsTeamActivity=Object.freeze({Projection,merge,describe,renderTool,redact,handoff});
+  window.BotsTeamActivity=Object.freeze({Projection,merge,describe,renderTool,renderThinking,redact,handoff});
 })();

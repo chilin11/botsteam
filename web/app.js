@@ -2005,9 +2005,20 @@
         ref.details.hidden = speechOnly;
         // A working Leader may call tools before saying anything; keep its
         // presence visible (avatar + state) instead of hiding the whole card.
+        // The Leader is the user's conversation partner: its reasoning for each Run
+        // sits above that Run's words as one collapsed line (open for the full text).
+        const leaderThought = speechOnly && task.mode === "leader" && !task.parent_id && entry.thinking ? entry.thinking : "";
+        if (leaderThought && window.BotsTeamActivity?.renderThinking) {
+          if (!ref.thinkingRow) { ref.thinkingRow = document.createElement("div"); ref.thinkingRow.className = "activity-row activity-thinking chat-thinking"; ref.card.insertBefore(ref.thinkingRow, ref.card.children[1] || null); }
+          const streaming = !!entry.activity && entry.lastStream === "thinking";
+          const version = `${entry.thinkingVersion}:${streaming}:${currentLang}`;
+          if (ref.thinkingRow._version !== version) { window.BotsTeamActivity.renderThinking(ref.thinkingRow, {text: leaderThought}, {english: currentLang === "en", streaming}); ref.thinkingRow._version = version; }
+        }
+        if (ref.thinkingRow) ref.thinkingRow.hidden = !leaderThought;
         const statusOnly = speechOnly && !entry.text && !!entry.activity;
         ref.card.classList.toggle("status-only", statusOnly);
-        ref.card.hidden = speechOnly && !entry.text && !entry.activity;
+        ref.card.classList.toggle("thought-only", speechOnly && !entry.text && !entry.activity && !!leaderThought);
+        ref.card.hidden = speechOnly && !entry.text && !entry.activity && !leaderThought;
         if(!speechOnly){
           if(ref.details.dataset.userToggled!=="true")ref.details.hidden=false;
           ref.detailsHeader.setAttribute("aria-expanded",String(!ref.details.hidden));

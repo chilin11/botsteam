@@ -35,7 +35,7 @@
   function renderMessage(container, text, options = {}) {
     container.replaceChildren();
     const inline = (parent, value) => {
-      const pattern = /\[([^\]\n]+)\]\(([^)\n]+)\)|(https?:\/\/[^\s<>()"']+)|`([^`\n]+)`|\*\*([^*\\n]+)\*\*/g;
+      const pattern = /\[([^\]\n]+)\]\(([^)\n]+)\)|(https?:\/\/[^\s<>()"']+)|`([^`\n]+)`|\*\*([^*\n]+)\*\*/g;
       let match, offset = 0;
       while ((match = pattern.exec(value))) {
         if (match.index > offset) parent.appendChild(node("span", "", value.slice(offset, match.index)));

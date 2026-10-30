@@ -315,3 +315,9 @@ test('session checkpoint failure is a visible non-secret Run-scoped diagnostic',
   p.ingest({id:1,type:'session_warning',task_id:'worker',run_id:'r',payload:JSON.stringify({code:'session_checkpoint_unavailable',error:'PRIVATE PATH'})});
   p.renderTask(out,'worker',{english:true});assert.match(out.textContent,/checkpoint could not be saved/);assert.doesNotMatch(out.textContent,/PRIVATE PATH|Run tool/);
 });
+
+test('bold Markdown renders for any text, including the letter n',()=>{
+  const f=fixture(),out=new Element();f.context.window.BotsTeamMessages.render(out,'**Inspecting release** and **Linux amd64 构建**',{english:true});
+  const bold=descendants(out).filter(el=>el.tagName==='strong').map(el=>el.textContent);
+  assert.deepEqual(bold,['Inspecting release','Linux amd64 构建']);assert.doesNotMatch(out.textContent,/\*\*/);
+});

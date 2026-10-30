@@ -15,14 +15,16 @@
       if (event.type === "team_plan") {
         if (Array.isArray(data.tasks) && data.tasks.length <= 9 && data.tasks.every(work => work && typeof work.title === "string" && (!work.depends_on || Array.isArray(work.depends_on)))) state.plans.set(event.id, {id:`plan:${event.id}`,kind:"plan",plan:data,time:event.created_at,eventID:event.id});
       }
-      if (!["run_starting","run_ready","text_delta","task_phase","tool_execution_start","tool_execution_end","task_completed","task_failed","task_cancelled","task_interrupted"].includes(event.type)&&!event.type.startsWith("permission_")) return true;
+      if (!["run_starting","run_ready","text_delta","thinking_delta","task_phase","tool_execution_start","tool_execution_end","task_completed","task_failed","task_cancelled","task_interrupted"].includes(event.type)&&!event.type.startsWith("permission_")) return true;
       const key = event.run_id || "legacy";
       let run = state.runs.get(key);
       if(!run&&event.type==="tool_execution_end")return true;
       if (!run) { run = {id:`reply:${event.task_id}:${key}`,kind:"reply",runID:event.run_id || "",time:event.created_at,eventID:event.id,text:"",status:"running",tools:new Map(),approvals:new Set()}; state.runs.set(key,run); }
       if(event.type==="run_starting")run.phase="starting";
       if(event.type==="run_ready")run.phase="responding";
-      if (event.type === "text_delta") {run.text += event.payload;run.phase="typing";run.textAt=Date.parse(event.created_at)||0;}
+      if (event.type === "text_delta") {run.text += event.payload;run.phase="typing";run.textAt=Date.parse(event.created_at)||0;run.lastStream="text";}
+      if (event.type === "thinking_delta") {run.thinking=(run.thinking||"")+event.payload;run.thinkingVersion=(run.thinkingVersion||0)+1;run.lastStream="thinking";}
+      if (event.type === "tool_execution_start") run.lastStream="tool";
       if(event.type==="task_phase")run.phase=data.phase;
       if(event.type==="tool_execution_start") {run.tools.set(data.toolCallId||event.id,data.toolName||"");run.phase="tool";}
       if(event.type==="tool_execution_end") {run.tools.delete(data.toolCallId||event.id);if(run.phase!=="waiting_children")run.phase=run.tools.size?"tool":"responding";}
@@ -58,13 +60,13 @@
         const last=runs.at(-1);
         for (const run of runs) {
           const latest=run===last;
-          if (!latest && !run.text && !run.summary && !run.finalText) continue;
+          if (!latest && !run.text && !run.summary && !run.finalText && !run.thinking) continue;
           const status=latest ? (run.terminal&&!terminal(task.status)?run.status:task.status) : (run.terminal ? run.status : "settled");
           const text=run.finalText ?? (latest && terminal(status) ? (task.result_summary || run.summary || run.text) : (run.summary || run.text));
           const activity=this.response(task,run,latest);
           // A working Leader (e.g. waiting for its members) stays visible as a
           // status line next to the Pipeline; only idle empty entries collapse.
-          if (!text && state.plans.size && (!latest || (task.status==="pending" && !activity))) continue;
+          if (!text && !run.thinking && state.plans.size && (!latest || (task.status==="pending" && !activity))) continue;
           entries.push({...run,kind:"reply",task,latest,status,text,activity,runID:run.runID || (latest?task.run_id:"") || ""});
         }
       }

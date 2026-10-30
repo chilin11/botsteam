@@ -41,3 +41,14 @@ test('one Bot with simultaneous and queued steps counts once and retains all unf
   const view=json(R.model(tasks,()=>[],id=>names[id],true)),rows=view.turns[0].groups[0].rows;
   assert.equal(view.running,1);assert.equal(rows.length,1);assert.deepEqual(rows[0].liveTaskIDs,['one','two','three']);assert.equal(rows[0].taskIDs.length,4);assert.match(rows[0].label,/3 unfinished/);
 });
+
+test('the Leader is listed first in its turn, also when it did the work itself, without its own stop', () => {
+  const tasks = [task('root', { mode: 'leader', status: 'running', phase: 'waiting_children' }), task('c-fe', { parent_id: 'root', assigned_employee_id: 'fe', status: 'running' })];
+  const view = json(R.model(tasks, () => [], id => names[id], true));
+  assert.equal(view.turns[0].lead.name, 'Leader'); assert.equal(view.turns[0].lead.taskID, 'root'); assert.equal(view.turns[0].lead.label, 'Waiting for members');
+  assert.deepEqual(view.turns[0].groups[0].rows.map(r => r.name), ['Frontend'], 'members are unchanged');
+  const solo = json(R.model([task('solo', { mode: 'leader', status: 'running' })], () => [], id => names[id], true));
+  assert.equal(solo.turns.length, 1); assert.equal(solo.turns[0].lead.label, 'Working'); assert.equal(solo.turns[0].total, 0);
+  const direct = json(R.model([task('chat', { mode: 'direct' })], () => [], id => names[id], true));
+  assert.equal(direct.turns.length, 0, 'a direct chat is not a team turn');
+});
