@@ -281,13 +281,13 @@ test('member transcript keeps speech/tool order, collapses tool details and keep
   projection.renderTask(container,'worker',{english:true,status:'completed'});
   assert.doesNotMatch(container.textContent,/No execution activity/);
   assert.match(container.textContent,/Implementing.*Run command.*Done.*One follow-up/s);
-  assert.doesNotMatch(container.textContent,/node --check|syntax ok/,'command and output are collapsed by default');
+  assert.match(container.textContent,/node --check src\/app.js/,'collapsed command identifies the real operation');assert.doesNotMatch(container.textContent,/syntax ok/,'output stays collapsed by default');
   assert.equal(descendants(container).filter(el=>['summary','details'].includes(el.tagName)).length,0);
   const first=container.children[0],row=first.children[1];
   row.children[0].listeners.click();assert.match(container.textContent,/Run command.*node --check src\/app.js.*syntax ok/s);
   add(6,'text_delta','r2',' Still streaming.');projection.renderTask(container,'worker',{english:true,status:'running'});
   assert.equal(container.children[0],first);assert.equal(first.children[1],row);
-  assert.equal(container.textContent.split('node --check').length,2,'an opened row stays open after live updates');
+  assert.equal(container.textContent.split('node --check').length,3,'an opened row retains its command header and expanded details after live updates');
   assert.match(container.textContent,/Still streaming\.Waiting for the model…$/,'the newest live Run shows that the model is still working');
   add(7,'thinking_delta','r2','**Planning fix**\nCompare the two callers');projection.renderTask(container,'worker',{english:true,status:'running'});
   assert.match(container.textContent,/Thinking.*Compare the two callers/s);assert.doesNotMatch(container.textContent,/Waiting for the model|Planning fix/,'a live thinking row replaces the generic indicator and stays collapsed');
@@ -320,4 +320,50 @@ test('bold Markdown renders for any text, including the letter n',()=>{
   const f=fixture(),out=new Element();f.context.window.BotsTeamMessages.render(out,'**Inspecting release** and **Linux amd64 构建**',{english:true});
   const bold=descendants(out).filter(el=>el.tagName==='strong').map(el=>el.textContent);
   assert.deepEqual(bold,['Inspecting release','Linux amd64 构建']);assert.doesNotMatch(out.textContent,/\*\*/);
+});
+
+test('collapsed writes identify actual paths and only observed numeric changes, never bodies or diffs',()=>{
+  const f=fixture(),A=f.context.window.BotsTeamActivity,p=new A.Projection(),out=new Element();
+  const add=(id,type,payload)=>p.ingest({id,type,task_id:'worker',run_id:'r',payload:JSON.stringify(payload)});
+  const path='src/'+ 'deep-directory/'.repeat(8)+'recognizable-file.ts';
+  add(1,'tool_execution_start',{toolName:'edit',toolCallId:'edit',args:{path,oldText:'PRIVATE BEFORE',newText:'PRIVATE AFTER',changes:{added:999,removed:999}}});
+  p.render(out,'worker','r',{english:true});assert.match(out.textContent,/recognizable-file.ts.*\+\? -\?.*Running/);assert.doesNotMatch(out.textContent,/PRIVATE|999|\+0/);
+  const subject=descendants(out).find(el=>el.tagName==='code');assert.equal(subject.textContent,'recognizable-file.ts','filename remains identifiable in a narrow folded row');assert.equal(subject.title,path,'full path remains available on hover');
+  const row=out.children[0];assert.equal(row.children[0].attributes['aria-expanded'],'false');row.children[0].listeners.click();
+  add(2,'tool_execution_end',{toolName:'edit',toolCallId:'edit',changes:{added:7,removed:2},summary:'PRIVATE BODY',result:{details:{diff:'PRIVATE DIFF',patch:'PRIVATE PATCH'}}});
+  p.render(out,'worker','r',{english:true});assert.match(row.children[0].textContent,/recognizable-file.ts.*\+7-2.*Completed/);assert.equal(row.children[0].attributes['aria-expanded'],'true');
+  assert.doesNotMatch(out.textContent,/PRIVATE|999/);assert.match(out.textContent,/src\/deep-directory/,'opened path is not abbreviated');
+  for(const value of [undefined,{added:0},{added:-1,removed:2},{added:'7',removed:2},{added:1.5,removed:2}]){
+    const legacy=A.merge(null,{type:'tool_execution_end',payload:JSON.stringify({toolName:'write',changes:value,result:{details:{diff:'+PRIVATE'}}})});
+    const el=new Element();A.renderTool(el,legacy,{english:true});assert.match(el.textContent,/\+\? -\?/);assert.doesNotMatch(el.textContent,/\+0|PRIVATE/);
+  }
+  const el=new Element();A.renderTool(el,A.merge(null,{type:'tool_execution_end',payload:JSON.stringify({toolName:'write',args:{path:'empty.txt'},changes:{added:0,removed:0}})}),{english:false});assert.match(el.textContent,/写入文件.*empty.txt.*\+0-0.*已完成/);
+});
+
+test('Shell headers show sanitized real commands and state; expanded previews retain JSON and explicit truncation',()=>{
+  const f=fixture(),A=f.context.window.BotsTeamActivity,out=new Element();
+  const start={id:1,task_id:'worker',run_id:'run',type:'tool_execution_start',payload:JSON.stringify({toolName:'bash',toolCallId:'shell',args:{command:'API_KEY=private-command node --check src/real.js'}})};
+  let call=A.merge(null,start);A.renderTool(out,call,{english:true,status:'running'});assert.match(out.textContent,/node --check src\/real.js.*Running/);assert.doesNotMatch(out.textContent,/private-command|Output/);
+  out.children[0].listeners.click();
+  call=A.merge(call,{...start,type:'tool_execution_end',payload:JSON.stringify({toolName:'bash',exitCode:7,outputTruncated:true,summary:'{"errors":["actual failure"],"password":"private-output"}'})});
+  A.renderTool(out,call,{english:true});assert.equal(out.children[0].attributes['aria-expanded'],'true');assert.match(out.textContent,/Failed · exit 7.*Output\/error preview · truncated \(not a complete log\).*actual failure/s);assert.doesNotMatch(out.textContent,/private-command|private-output/);
+  const unknown=A.merge(null,{type:'tool_execution_end',payload:JSON.stringify({toolName:'powershell',args:{command:'Write-Output ok'},summary:'ok'})});
+  assert.match(A.describe(unknown,true).outcome,/Succeeded · exit unknown/);assert.doesNotMatch(A.describe(unknown,true).outcome,/exit 0/);
+  const long=A.merge(null,{type:'tool_execution_end',payload:JSON.stringify({toolName:'bash',args:{command:'echo '+ 'x'.repeat(1500)},summary:'z'.repeat(5000)})});
+  const view=A.describe(long,false);assert.equal(view.commandTruncated,true);assert.match(view.outputLabel,/已截断.*非完整日志/);assert.ok(view.output.length<=2048);assert.match(view.output,/\[bounded\]/);
+});
+
+test('tool expansion survives end updates, replay, language changes and inspector remount, isolated by task and Run',()=>{
+  const f=fixture(),A=f.context.window.BotsTeamActivity,p=new A.Projection(),out=new Element();
+  const event=(id,type,task='worker',run='r1')=>({id,type,task_id:task,run_id:run,payload:JSON.stringify({toolName:'bash',toolCallId:'same-id',args:{command:'node check.js'},exitCode:type==='tool_execution_end'?0:undefined,summary:type==='tool_execution_end'?'real output':undefined})});
+  const first=event(1,'tool_execution_start');p.ingest(first);p.render(out,'worker','r1',{english:true});out.children[0].children[0].listeners.click();
+  const end=event(2,'tool_execution_end');p.ingest(end);p.render(out,'worker','r1',{english:false});assert.match(out.textContent,/成功 · exit 0.*real output/s);
+  assert.equal(p.ingest(first),false);assert.equal(p.ingest(end),false);
+  const remount=new Element();p.render(remount,'worker','r1',{english:true});assert.equal(remount.children[0].children[0].attributes['aria-expanded'],'true');assert.match(remount.textContent,/real output/);
+  remount.children[0].children[0].listeners.click();p.ingest(event(3,'tool_execution_end'));p.render(remount,'worker','r1',{english:true});assert.equal(remount.children[0].children[0].attributes['aria-expanded'],'false');assert.doesNotMatch(remount.textContent,/real output/);
+  p.ingest(event(4,'tool_execution_end','worker','r2'));p.render(remount,'worker','r2',{english:true});assert.equal(remount.children[0].children[0].attributes['aria-expanded'],'false');
+  p.render(remount,'worker','r1',{english:true});remount.children[0].children[0].listeners.click();
+  p.ingest(event(1,'tool_execution_end','other','r1'));p.render(remount,'other','r1',{english:true});assert.equal(remount.children[0].children[0].attributes['aria-expanded'],'false','identical Run/call IDs in a different task never reuse an open row');
+  p.clear();p.ingest(first);p.ingest(end);const replayed=new Element();p.render(replayed,'worker','r1',{english:true});assert.equal(replayed.children[0].children[0].attributes['aria-expanded'],'true','rebuilding the event projection retains the same task/Run disclosure choice');assert.match(replayed.textContent,/real output/);
+  const replay=new A.Projection();replay.ingest(first);replay.ingest(end);const fresh=new Element();replay.render(fresh,'worker','r1',{english:true});assert.equal(fresh.children[0].children[0].attributes['aria-expanded'],'false');assert.match(fresh.textContent,/node check.js.*Succeeded · exit 0/);assert.doesNotMatch(fresh.textContent,/real output/);
 });

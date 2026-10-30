@@ -94,6 +94,8 @@ func TestBundledLeaderResumesSameSessionWithStableCacheKey(t *testing.T) {
 			call("w1", "write", map[string]any{"path": "page.html", "content": "<h1>ok</h1>"})
 		case role == "worker" && strings.Contains(msgs, "Continue page in round three"):
 			final("Continued page.html using earlier decisions and check evidence.")
+		case role == "worker" && strings.Contains(msgs, "Rework page in same round"):
+			final("Reworked page.html in the same round.")
 		case role == "worker":
 			final("Wrote page.html.")
 		case strings.Contains(msgs, "Third user request"):
@@ -105,7 +107,11 @@ func TestBundledLeaderResumesSameSessionWithStableCacheKey(t *testing.T) {
 		case strings.Contains(msgs, "Second user question"):
 			final("Answered the follow-up from memory.")
 		case strings.Contains(msgs, "Delegated work has settled"):
-			final("Integrated the member delivery.")
+			if strings.Contains(msgs, "Reworked page.html in the same round.") {
+				final("Integrated the member delivery.")
+			} else {
+				call("d-rework", "delegate_task", map[string]any{"assigned_employee_id": "bot_frontend", "assessment": map[string]any{"work_class": "routine", "selection_reason": "Focused rework on the same specified heading"}, "title": "Rework page in same round", "description": "Fix the heading to satisfy the original acceptance."})
+			}
 		default:
 			call("d1", "delegate_task", map[string]any{"assigned_employee_id": "bot_frontend", "assessment": map[string]any{"work_class": "routine", "selection_reason": "Explicit frontend fixture for the specified page"}, "title": "Write page", "description": "Create page.html"})
 		}
@@ -177,8 +183,8 @@ func TestBundledLeaderResumesSameSessionWithStableCacheKey(t *testing.T) {
 		return nil
 	}
 	firstUsage := usageFor(task.ID)
-	if !firstUsage.Complete || firstUsage.KnownRuns != 3 || len(firstUsage.Bots) != 2 || firstUsage.Tokens == nil || *firstUsage.Tokens != (core.TokenUsage{Input: 160, Output: 40, CacheRead: 240, Total: 440}) {
-		t.Fatalf("delegated turn usage (4 requests, 3 runs): %+v", firstUsage)
+	if !firstUsage.Complete || firstUsage.KnownRuns != 5 || len(firstUsage.Bots) != 2 || firstUsage.Tokens == nil || *firstUsage.Tokens != (core.TokenUsage{Input: 240, Output: 60, CacheRead: 360, Total: 660}) {
+		t.Fatalf("delegated turn with rework usage (6 requests, 5 runs): %+v", firstUsage)
 	}
 	// Second user turn in the same conversation continues the same Pi session.
 	followUp, err := eng.SubmitTask(ctx, engine.SubmitTaskRequest{ProjectID: p.ID, Mode: core.ModeLeader, Title: "Second user question", ConversationID: task.ConversationID})
@@ -217,7 +223,7 @@ func TestBundledLeaderResumesSameSessionWithStableCacheKey(t *testing.T) {
 	}
 	thirdUsage := usageFor(third.ID)
 	if !thirdUsage.Complete || thirdUsage.Tokens == nil || *thirdUsage.Tokens != (core.TokenUsage{Input: 120, Output: 30, CacheRead: 180, Total: 330}) {
-		t.Fatalf("continued member usage must exclude prior turns: %+v", thirdUsage)
+		t.Fatalf("new-round member usage must exclude prior turns: %+v", thirdUsage)
 	}
 	mu.Lock()
 	defer mu.Unlock()
@@ -232,10 +238,10 @@ func TestBundledLeaderResumesSameSessionWithStableCacheKey(t *testing.T) {
 			leader = append(leader, probe)
 		}
 	}
-	if len(leader) != 5 {
-		t.Fatalf("leader model calls = %d, want 5 across three user turns", len(leader))
+	if len(leader) != 6 {
+		t.Fatalf("leader model calls = %d, want 6 across three user turns and same-round rework", len(leader))
 	}
-	first, resumed, next := leader[0], leader[1], leader[2]
+	first, resumed, next := leader[0], leader[2], leader[3]
 	if !strings.HasPrefix(next.messages, resumed.messages[:len(resumed.messages)-1]) || !strings.Contains(next.messages, "New user request in this same conversation") || !strings.Contains(next.messages, "Integrated the member delivery.") {
 		t.Fatal("follow-up turn must extend the whole earlier conversation byte-for-byte")
 	}
@@ -257,14 +263,20 @@ func TestBundledLeaderResumesSameSessionWithStableCacheKey(t *testing.T) {
 	if first.cacheKey == "" || !strings.HasPrefix(first.cacheKey, "bt-") || first.cacheKey != resumed.cacheKey {
 		t.Fatalf("leader cache keys %q / %q must be one stable BotsTeam key", first.cacheKey, resumed.cacheKey)
 	}
-	if len(worker) != 3 || worker[0].cacheKey != worker[1].cacheKey || worker[0].cacheKey != worker[2].cacheKey || !strings.HasPrefix(worker[0].cacheKey, "bt-") || worker[0].cacheKey == first.cacheKey {
+	if len(worker) != 4 || worker[0].cacheKey != worker[1].cacheKey || worker[0].cacheKey != worker[2].cacheKey || worker[0].cacheKey != worker[3].cacheKey || !strings.HasPrefix(worker[0].cacheKey, "bt-") || worker[0].cacheKey == first.cacheKey {
 		t.Fatalf("worker cache keys: %+v", worker)
 	}
 	if !strings.HasPrefix(worker[2].messages, worker[1].messages[:len(worker[1].messages)-1]) || !strings.Contains(worker[2].messages, "New delegated assignment in this Bot's same project-conversation session") || !strings.Contains(worker[2].messages, "Wrote page.html.") || strings.Count(worker[2].messages, "Task goal: Write page") != 1 {
-		t.Fatal("same member's later task must append to its earlier request prefix without resending initial context")
+		t.Fatal("same-round rework must append to the earlier prefix without resending initial context")
 	}
 	if worker[2].affinity != worker[0].affinity || strings.Join(worker[2].tools, ",") != strings.Join(worker[0].tools, ",") {
 		t.Fatal("member continuation changed its affinity/toolset")
+	}
+	if worker[3].affinity == worker[0].affinity || strings.Contains(worker[3].messages, "Task goal: Write page") || strings.Contains(worker[3].messages, "Wrote page.html.") || strings.Contains(worker[3].messages, "New delegated assignment") || !strings.Contains(worker[3].messages, "Task goal: Continue page in round three") {
+		t.Fatal("a new Leader round must start a new member history, not replay its earlier tools/replies")
+	}
+	if strings.Join(worker[3].tools, ",") != strings.Join(worker[0].tools, ",") {
+		t.Fatal("a fresh member session must keep the stable tool schemas")
 	}
 	has := func(names []string, n string) bool {
 		for _, name := range names {
@@ -283,7 +295,7 @@ func TestBundledLeaderResumesSameSessionWithStableCacheKey(t *testing.T) {
 		}
 	}
 	entries, _ := os.ReadDir(sessions)
-	if len(entries) != 2 || !strings.HasPrefix(entries[0].Name(), "c-") || !strings.HasPrefix(entries[1].Name(), "w-") {
-		t.Fatalf("separate persisted Leader and member sessions expected, got %v", entries)
+	if len(entries) != 3 || !strings.HasPrefix(entries[0].Name(), "c-") || !strings.HasPrefix(entries[1].Name(), "w-") || !strings.HasPrefix(entries[2].Name(), "w-") {
+		t.Fatalf("one Leader session and one member session per Leader round expected, got %v", entries)
 	}
 }

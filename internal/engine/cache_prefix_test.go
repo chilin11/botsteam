@@ -92,7 +92,7 @@ func TestChatSessionPlanAndPrompts(t *testing.T) {
 	}
 	memberSession := e.planSession(ctx, &core.Task{ID: "w1", ProjectID: first.ProjectID, ConversationID: first.ConversationID, ParentID: first.ID, Mode: core.ModeDirect}, front)
 	if memberSession.dir == "" || memberSession.dir == p1.dir || !strings.HasPrefix(filepath.Base(memberSession.dir), "w-") || memberSession.taskScope {
-		t.Fatal("members need a separate persisted conversation/member session")
+		t.Fatal("members need a separate persisted Leader-turn/member session")
 	}
 	memberSession.release()
 	if p := e.planSession(ctx, &core.Task{ID: "r1", Kind: core.TaskKindReview}, front); p.dir != "" {
@@ -105,7 +105,7 @@ func TestChatSessionPlanAndPrompts(t *testing.T) {
 		t.Fatal("unmarked session must not be continued")
 	}
 	os.MkdirAll(p1.dir, 0o700)
-	os.WriteFile(filepath.Join(p1.dir, "s.jsonl"), []byte("{}"), 0o600)
+	os.WriteFile(filepath.Join(p1.dir, "history_"+p1.id+".jsonl"), []byte("{}"), 0o600)
 	team, _ := e.teamMembers(ctx)
 	prompt := promptPayload{instructions: []instructionSnapshot{{Path: "AGENTS.md", Content: "RULE"}}}
 	teamSHA, rulesSHA := contextHashes(prompt, team)
@@ -174,7 +174,7 @@ func TestRunStatsExcludeEarlierTurns(t *testing.T) {
 	}
 }
 
-func TestMemberSessionContinuesAcrossLeaderTurnsAndIsolatesConcurrentWork(t *testing.T) {
+func TestMemberSessionReusesOnlySameLeaderTurnAndIsolatesConcurrentWork(t *testing.T) {
 	ctx := context.Background()
 	s, err := store.Open(filepath.Join(t.TempDir(), "member.db"))
 	if err != nil {
@@ -201,9 +201,9 @@ func TestMemberSessionContinuesAcrossLeaderTurnsAndIsolatesConcurrentWork(t *tes
 		t.Fatal("first member session was not claimed")
 	}
 	os.MkdirAll(first.dir, 0700)
-	os.WriteFile(filepath.Join(first.dir, "history.jsonl"), []byte("{}"), 0600)
+	os.WriteFile(filepath.Join(first.dir, "history_"+first.id+".jsonl"), []byte("{}"), 0600)
 	first.writeMarker(sessionMarker{TaskID: child.ID})
-	next := &core.Task{ID: "member-two", ProjectID: parent.ProjectID, ParentID: nextParent.ID, AssignedEmployeeID: emp.ID, Mode: core.ModeDirect, Title: "Continue existing page"}
+	next := &core.Task{ID: "member-two", ProjectID: parent.ProjectID, ParentID: parent.ID, AssignedEmployeeID: emp.ID, Mode: core.ModeDirect, Title: "Continue existing page"}
 	if err := s.CreateTask(ctx, next); err != nil {
 		t.Fatal(err)
 	}
@@ -218,19 +218,25 @@ func TestMemberSessionContinuesAcrossLeaderTurnsAndIsolatesConcurrentWork(t *tes
 	continued := e.planSession(ctx, next, emp)
 	defer continued.release()
 	if continued.kind != sessionNewTurn || continued.dir != first.dir || continued.id != first.id {
-		t.Fatal("same Bot's next project round did not reuse its session")
+		t.Fatal("same Bot's rework within one Leader round did not reuse its session")
 	}
-	for _, change := range []string{"project", "conversation", "member", "model"} {
+	for _, change := range []string{"project", "conversation", "turn", "member", "provider", "model", "system"} {
 		other, member := *next, *emp
 		switch change {
 		case "project":
 			other.ProjectID = "another-project"
 		case "conversation":
 			other.ConversationID = "another-conversation"
+		case "turn":
+			other.ParentID = nextParent.ID
 		case "member":
 			member.ID = "another-bot"
+		case "provider":
+			member.ProviderID = "another-provider"
 		case "model":
 			member.ModelID = "another-model"
+		case "system":
+			member.Instructions += "\nChanged fixed role instructions."
 		}
 		isolated := e.planSession(ctx, &other, &member)
 		if isolated.dir == first.dir {
@@ -243,7 +249,7 @@ func TestMemberSessionContinuesAcrossLeaderTurnsAndIsolatesConcurrentWork(t *tes
 	assignment := &assignmentContext{Assessment: &WorkAssessment{Class: "routine", Reason: "Continue the same specified page"}, Level: "senior"}
 	prompt := promptPayload{assignment: assignment, dependencies: []dependencyOutcome{{TaskID: "new-dependency", Summary: "Current upstream contract"}}}
 	text := newTurnPrompt(next, prompt, nil, "", &core.TaskControl{TaskID: next.ID}, continued.marker)
-	for _, field := range []string{"New delegated assignment", nextParent.ID, next.ID, "Current upstream contract", `"work_class":"routine"`} {
+	for _, field := range []string{"New delegated assignment", parent.ID, next.ID, "Current upstream contract", `"work_class":"routine"`} {
 		if !strings.Contains(text, field) {
 			t.Fatal("continued worker is missing current identity/assignment/dependencies", field, text)
 		}

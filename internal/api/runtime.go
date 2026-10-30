@@ -127,6 +127,8 @@ func (s *Server) serveRuntime(w http.ResponseWriter, r *http.Request, run permis
 	stop := context.AfterFunc(run.Context, cancel)
 	defer stop()
 	switch r.URL.Path {
+	case "/api/runtime/file":
+		s.serveRuntimeFile(ctx, w, r, run)
 	case "/api/runtime/service-tier":
 		s.serveServiceTier(w, r.WithContext(ctx), run)
 	case "/api/runtime/browser":

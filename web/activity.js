@@ -2,10 +2,13 @@
 (function () {
   "use strict";
   const parse = value => { try { const data=JSON.parse(value);return data && typeof data==="object" && !Array.isArray(data)?data:{}; } catch { return {}; } };
-  const clip = (value, max = 2000) => typeof value === "string" ? value.slice(0, max) : "";
+  const clip = (value, max = 2048) => typeof value === "string" ? value.length > max ? value.slice(0, max - 10) + "\n[bounded]" : value : "";
+  const integer = value => Number.isSafeInteger(value) && value >= 0;
+  const changes = value => value && integer(value.added) && integer(value.removed) ? {added:value.added,removed:value.removed} : null;
+  const shell = name => ["bash","powershell"].includes(name);
   function redact(value) {
     return (typeof value === "string" ? value : "").replace(/(\b(?:Bearer|Basic)\s+)[\w.+/=-]+/gi, "$1[redacted]")
-      .replace(/((?:api[_-]?key|access[_-]?token|password|secret|authorization)\s*[=:]\s*)(?:"[^"]*"|'[^']*'|[^\s;&]+)/gi, "$1[redacted]")
+      .replace(/((?:api[_-]?key|access[_-]?token|password|secret|authorization)["']?\s*[=:]\s*)(?:"[^"]*"|'[^']*'|[^\s;&]+)/gi, "$1[redacted]")
       .replace(/((?:--api-key|--token|--password|--secret)\s+)(?:"[^"]*"|'[^']*'|[^\s;&]+)/gi, "$1[redacted]")
       .replace(/\bsk-[a-z\d_-]{12,}/gi, "[redacted]");
   }
@@ -13,13 +16,20 @@
     const data = parse(event.payload);
     const ended = event.type === "tool_execution_end";
     if (previous?.ended && !ended) return previous;
+    const metadata=data.result?.structuredContent, code=data.exitCode ?? metadata?.exit_code ?? data.result?.details?.exitCode;
+    const exitCode=ended && shell(data.toolName || previous?.name) && Number.isInteger(code) && code >= -2147483648 && code <= 2147483647 ? code : null;
+    const error=!!(data.isError || data.result?.isError) || exitCode !== null && exitCode !== 0;
+    const raw=data.summary || data.result?.content?.filter(item => item.type === "text").map(item => item.text).join("\n") || "";
+    const summary=clip(redact(raw));
     return {kind:"tool", id:previous?.id || `${event.run_id || event.task_id}:${data.toolCallId || event.id}`, taskID:event.task_id, runID:event.run_id,
-      name:clip(data.toolName || previous?.name, 128), args:{...(previous?.args || {}), ...(data.args || {})}, ended,
-      error:!!data.isError, summary:clip(data.summary || data.result?.content?.filter(item => item.type === "text").map(item => item.text).join("\n")), version:(previous?.version || 0)+1};
+      name:clip(data.toolName || previous?.name, 128), args:{...(previous?.args || {}), ...(data.args || {})}, ended, error, exitCode,
+      changes:ended && !error ? changes(data.changes || data.result?.details?.changes) : null,
+      commandTruncated:!!(data.commandTruncated || previous?.commandTruncated), outputTruncated:!!(data.outputTruncated || metadata?.truncated || data.result?.details?.truncation?.truncated || raw.length>2048 || raw.includes("[bounded]")),
+      summary, version:(previous?.version || 0)+1};
   }
   const handoff = call => Object.assign(call,{handedOff:true,ended:true,error:false,summary:"",version:(call.version||0)+1});
   const labels = {
-    read:["读取文件","Read file"], write:["写入文件","Write file"], edit:["修改文件","Edit file"], bash:["运行命令","Run command"],
+    read:["读取文件","Read file"], write:["写入文件","Write file"], edit:["修改文件","Edit file"], bash:["运行命令","Run command"], powershell:["运行命令","Run command"],
     delegate_task:["委派子任务","Delegate task"], delegate_tasks:["安排团队分工","Plan team tasks"], team_list:["查看团队成员","List team members"],
     get_task_result:["查看子任务结果","Check task result"], task_status:["查看任务状态","Check task status"], preview_file:["请求页面预览","Request preview"],
     task_result:["查看子任务结果","Check task result"],task_history:["查找任务记录","Search task history"],skill_list:["查找技能","Find skills"],plugin_list:["查看可用插件","List plugins"],plugin_call:["执行插件工具","Run plugin tool"],context_compact:["压缩上下文","Compact context"],find:["查找文件","Find files"],grep:["搜索文件内容","Search file contents"],ls:["列出目录","List directory"],
@@ -27,37 +37,55 @@
     todo_write:["更新清单","Update checklist"], computer_screenshot:["截取屏幕","Take screenshot"], computer_action:["操作桌面","Desktop action"], skill_search:["检索技能","Search skills"], skill_read:["读取技能","Read skill"], skill_save:["保存技能","Save skill"], plugin_execute:["执行插件","Run plugin"]
   };
   function describe(call, english = false, status = "running") {
-    const text = (zh, en) => english ? en : zh, args = call.args || {}, file = ["read","write","edit"].includes(call.name);
+    const text = (zh, en) => english ? en : zh, args = call.args || {}, file = ["read","write","edit"].includes(call.name), isShell=shell(call.name), changed=["write","edit"].includes(call.name);
     const title = (labels[call.name] || ["调用工具","Run tool"])[english ? 1 : 0];
-    let detail = redact(args.path || args.command || args.title || args.query || args.plugin_id || args.task_id || [args.action, args.keys || args.app].filter(Boolean).join(" · ") || "");
+    let detail = clip(redact(args.path || args.command || args.title || args.query || args.plugin_id || args.task_id || [args.action, args.keys || args.app].filter(Boolean).join(" · ") || ""), 1024);
     if (call.name === "read" && args.offset) detail += text(` · 从第 ${args.offset} 行`, ` · from line ${args.offset}`);
     if (call.name === "read" && args.limit) detail += text(` · 最多 ${args.limit} 行`, ` · up to ${args.limit} lines`);
     let outcome = call.ended ? (call.error ? text("失败","Failed") : text("已完成","Completed")) : ["running","pending"].includes(status) ? text("进行中","Running") : text("已停止 · 结果未确认","Stopped · outcome unconfirmed");
     if(call.handedOff)outcome=text("已交接 · 等待子任务","Handed off · waiting for child tasks");
+    const exitCode=Number.isInteger(call.exitCode)?call.exitCode:null;
+    if(isShell && call.ended)outcome=(call.error?text("失败","Failed"):text("成功","Succeeded")) + (exitCode===null?text(" · 退出码未知"," · exit unknown"):` · exit ${exitCode}`);
     let output = "";
     // Never reproduce file bodies or diffs, even when replaying older raw events.
     if (!file && call.summary) {
-      const raw = call.summary.trim();
-      if (/^[\[{]/.test(raw)) {
+      const raw = clip(redact(call.summary)).trim();
+      if (!isShell && /^[\[{]/.test(raw)) {
         const result = parse(raw); output = redact(result.message || result.error || "");
       } else output = redact(raw);
     }
     if (file && call.error) outcome = text("失败 · 请检查路径、权限或运行状态","Failed · check path, permissions or run status");
-    return {title, detail, outcome, output, path:args.path || "", error:call.error, active:!call.ended && ["running","pending"].includes(status)};
+    const subject=changed?(detail||text("文件未知","Unknown file")):isShell?(detail||text("命令未知","Unknown command")):"";
+    const counts=changed && call.ended && !call.error ? changes(call.changes) : null;
+    return {title, subject, detail, outcome, output, counts, changed, isShell, commandTruncated:isShell && (call.commandTruncated || /\[bounded\]/.test(detail)),
+      outputLabel:isShell?text("输出/错误预览","Output/error preview")+(call.outputTruncated || call.summary?.length>2048 || call.summary?.includes("[bounded]")?text(" · 已截断（非完整日志）"," · truncated (not a complete log)"):text("（非完整日志）"," (not a complete log)")):"",
+      path:args.path || "", error:call.error, active:!call.ended && ["running","pending"].includes(status)};
   }
   const node = (tag, cls, value) => { const el=document.createElement(tag); el.className=cls; if(value !== undefined)el.textContent=value; return el; };
-  // One compact line per tool call. Command, path and output stay collapsed until
-  // the user opens that row; the open state survives live re-renders of the row.
+  // One compact line per tool call; actual changed path/command and counts stay
+  // visible while output is collapsed. Never expose file bodies or patches.
   function renderTool(container, call, options = {}) {
     container._call=call;container._options=options;
-    const view=describe(call, options.english, options.status), open=!!container._open, expandable=!!(view.detail||view.output);
+    const view=describe(call, options.english, options.status), open=!!container._open, expandable=!!(view.detail||view.output||view.isShell);
     const header=node(expandable?"button":"div","activity-heading"), mark=node("span","activity-mark",call.handedOff?"↳":view.active?"◌":call.ended?(view.error?"✕":"✓"):"–");
-    header.append(mark,node("strong","",view.title),node("span","activity-outcome",view.outcome));
+    header.append(mark,node("strong","",view.title));
+    if(view.subject){
+      const compact=view.changed?(view.subject.split(/[\\/]/).filter(Boolean).at(-1)||view.subject):view.subject;
+      const subject=node("code","activity-subject"+(view.changed?" activity-path":""),compact);subject.title=view.subject;header.append(subject);
+    }
+    if(view.changed){
+      const counts=node("span","activity-changes");
+      if(view.counts)counts.append(node("span","activity-added",`+${view.counts.added}`),node("span","activity-removed",`-${view.counts.removed}`));
+      else {counts.textContent="+? -?";counts.title=options.english?"Line counts unknown":"变更行数未知";}
+      header.append(counts);
+    }
+    if(view.commandTruncated)header.append(node("span","activity-preview-note",options.english?"Command truncated":"命令已截断"));
+    header.append(node("span","activity-outcome",view.outcome));
     if(expandable){
       header.type="button";header.setAttribute("aria-expanded",String(open));
       header.title=options.english?(open?"Hide details":"Show details"):(open?"收起详情":"查看详情");
       header.append(node("span","activity-chevron",open?"▾":"▸"));
-      header.addEventListener("click",()=>{container._open=!container._open;renderTool(container,container._call,container._options);});
+      header.addEventListener("click",()=>{container._open=!container._open;options.onToggle?.(container._open);renderTool(container,container._call,container._options);});
     }
     container.replaceChildren(header);
     container.classList.toggle("is-error",view.error); container.classList.toggle("is-active",view.active); container.classList.toggle("is-open",open);
@@ -67,7 +95,8 @@
     if(path && options.open){const link=node("button","message-file-link",view.detail);link.type="button";link.dataset.artifactPath=path;link.addEventListener("click",()=>options.open(path));body.appendChild(link);}
     else body.textContent=view.detail;
     if(view.detail)container.appendChild(body);
-    if(view.output)container.appendChild(node("pre","activity-output",view.output));
+    if(view.outputLabel)container.appendChild(node("div","activity-preview-note activity-output-label",view.outputLabel));
+    if(view.output || view.isShell)container.appendChild(node("pre","activity-output",view.output || (options.english?"No output captured.":"未捕获到输出。")));
   }
   // Reasoning stays one collapsed line: a short preview of its latest heading/line,
   // animated while the model is still thinking; open it to read the full text.
@@ -103,7 +132,9 @@
   }
   class Projection {
     constructor(){this.clear();}
-    clear(){this.tasks=new Map();}
+    // Event replay clears data, not the user's tool disclosure choices. Task/Run
+    // identity scopes these booleans; fresh projections still start collapsed.
+    clear(){this.tasks=new Map();this.expanded ||= new Map();}
     ingest(event){
       let task=this.tasks.get(event.task_id);if(!task){task={lastID:0,runs:new Map()};this.tasks.set(event.task_id,task);}
       if(event.id && event.id<=task.lastID)return false;task.lastID=event.id||task.lastID;
@@ -134,13 +165,16 @@
       const indicator=()=>{let row=rows.get("live");if(!row){row=node("div","activity-live");row.setAttribute("role","status");const dots=node("span","response-dots");dots.setAttribute("aria-hidden","true");for(let i=0;i<3;i++)dots.appendChild(node("i",""));row._label=node("span","activity-live-label");row.append(dots,row._label);rows.set("live",row);}row._label.textContent=`${live}…`;return row;};
       if(!run?.entries.length){rows.clear();container.replaceChildren(live?indicator():node("p","activity-empty",options.english?"No execution activity observed yet.":"尚未观察到执行活动。"));return;}
       for(const [index,entry] of run.entries.entries()){
-        const key=entry.kind==="tool"?entry.id:`${entry.kind}:${index}`;
+        const key=entry.kind==="tool"?JSON.stringify([taskID,entry.id]):`${entry.kind}:${index}`;
         let row=rows.get(key);
         if(!row){row=node("div",entry.kind==="text"?"activity-assistant":entry.kind==="thinking"?"activity-row activity-thinking":"activity-row");rows.set(key,row);}
         if(entry.kind==="thinking"){const streaming=!!options.live&&status==="running"&&!run.status&&options.phase!=="waiting_children"&&index===run.entries.length-1;const version=`${entry.version}:${streaming}:${options.english}`;if(row._version!==version){renderThinking(row,entry,{...options,streaming});row._version=version;}}
         else if(entry.kind==="text"){const text=redact(entry.text);if(row.textContent!==text)row.textContent=text;}
         else if(entry.kind==="notice")row.textContent=options.english?"Session checkpoint could not be saved. History reuse is not reliable for this turn.":"会话 checkpoint 未能保存，本轮历史续用不保证可靠。";
-        else if(row._version!==`${entry.version}:${status}:${options.english}`){renderTool(row,entry,{...options,status});row._version=`${entry.version}:${status}:${options.english}`;}
+        else if(row._version!==`${entry.version}:${status}:${options.english}`){
+          const stateKey=JSON.stringify([taskID,runID||"legacy",entry.id]);row._open=this.expanded.get(stateKey)||false;
+          renderTool(row,entry,{...options,status,onToggle:open=>this.expanded.set(stateKey,open)});row._version=`${entry.version}:${status}:${options.english}`;
+        }
         desired.push(row);
       }
       if(live)desired.push(indicator());

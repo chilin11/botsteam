@@ -16,17 +16,11 @@ import (
 	"botsteam/internal/store"
 )
 
-// Token economy (modelled on PI-Desktop: one long-lived Pi session per chat).
-//
-// Before this, every user message and every Leader resume started a brand-new
-// ephemeral Pi session: the model re-read the project and its prompt-cache prefix
-// was cold. Root work now continues ONE private persisted Pi session per chat:
-//   - project conversation: conversation + member + model
-//   - direct Bot chat:      project + member + model
-//   - Leader turn without a conversation: the task itself (removed when done)
-// Each later turn only appends the new request, so earlier history stays a cached
-// prefix. Members use a separate project/conversation/member/model session; a
-// concurrent assignment to the same member falls back to a private task session.
+// Root chats keep one private persisted Pi session per conversation/direct Bot.
+// Delegated members only share history within one Leader task, Bot and model;
+// rework can reuse that prefix while it is recent. A new Leader task, changed
+// system prompt or hour of inactivity starts fresh instead of cold-writing a
+// previous round's full tool history. Concurrent assignments stay task-private.
 
 type sessionKind int
 
@@ -50,6 +44,7 @@ type sessionPlan struct {
 // skip unchanged context (team directory, project rules).
 type sessionMarker struct {
 	TaskID    string `json:"task_id"`
+	SessionID string `json:"session_id,omitempty"`
 	TeamSHA   string `json:"team_sha,omitempty"`
 	RulesSHA  string `json:"rules_sha,omitempty"`
 	UpdatedAt string `json:"updated_at"`
@@ -59,6 +54,9 @@ const markerFile = "botsteam-turn.json"
 
 // sessionRetention bounds how long an idle chat session is kept on disk.
 var sessionRetention = 7 * 24 * time.Hour
+
+// This is a local reuse ceiling, not a guarantee of a provider cache hit.
+const memberSessionIdleLimit = time.Hour
 
 func shortHash(parts ...string) string {
 	h := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
@@ -89,11 +87,8 @@ func (e *Engine) planSession(ctx context.Context, t *core.Task, emp *core.Employ
 		if !safeSessionName(t.ID) {
 			return sessionPlan{}
 		}
-		scope := t.ConversationID
-		if scope == "" {
-			scope = t.ParentID // legacy unthreaded work must not share a project-wide history
-		}
-		key = "w-" + shortHash(t.ProjectID, scope, emp.ID, emp.ProviderID, emp.ModelID)
+		leading := leaderTurn && core.AllowsToolCapability(emp.ToolCapabilities, "planning")
+		key = "w-" + shortHash(t.ProjectID, t.ConversationID, t.ParentID, emp.ID, emp.ProviderID, emp.ModelID, systemPrompt(emp, leading))
 		dir := filepath.Join(e.opts.SessionDir, key)
 		// Claim BEFORE loadPlan: a second worker must never remove/read a half-
 		// initialized shared session or append to the same JSONL concurrently.
@@ -123,6 +118,11 @@ func (e *Engine) planSession(ctx context.Context, t *core.Task, emp *core.Employ
 			plan = e.loadPlan("t-"+t.ID, true, t)
 		}
 	}
+	if t.ParentID != "" && plan.marker.TaskID != "" && plan.memberExpired(time.Now()) {
+		// Keep previous JSONL files for inspection. A different ID also starts a
+		// new history on remote hosts, without deleting or rewriting their files.
+		plan.id, plan.file, plan.kind, plan.marker = core.NewID("bt"), "", sessionFresh, sessionMarker{}
+	}
 	plan.release = release
 	return plan
 }
@@ -133,21 +133,34 @@ func (e *Engine) loadPlan(key string, taskScope bool, t *core.Task) sessionPlan 
 	if err != nil {
 		return plan
 	}
-	sessionFile := ""
-	for _, entry := range entries {
-		if entry.Type().IsRegular() && strings.HasSuffix(entry.Name(), ".jsonl") {
-			sessionFile = filepath.Join(plan.dir, entry.Name())
-		}
-	}
-	if sessionFile == "" {
-		return plan
-	}
 	if raw, err := os.ReadFile(filepath.Join(plan.dir, markerFile)); err == nil {
 		_ = json.Unmarshal(raw, &plan.marker)
 	}
+	if plan.marker.SessionID != "" {
+		if !safeSessionName(plan.marker.SessionID) {
+			plan.id, plan.marker = core.NewID("bt"), sessionMarker{}
+			return plan
+		}
+		plan.id = plan.marker.SessionID
+	}
+	sessionFile := ""
+	for _, entry := range entries {
+		if !entry.Type().IsRegular() || !strings.HasSuffix(entry.Name(), ".jsonl") {
+			continue
+		}
+		if plan.marker.SessionID != "" && !strings.HasSuffix(entry.Name(), "_"+plan.id+".jsonl") {
+			continue // rolled-over histories must never be selected again
+		}
+		sessionFile = filepath.Join(plan.dir, entry.Name())
+	}
+	if sessionFile == "" {
+		// Remote sessions only have a local checkpoint, but still need their ID
+		// and activity time to select/expire the remote history correctly.
+		return plan
+	}
 	if plan.marker.TaskID == "" {
-		// A session that never received a full first turn cannot be continued.
-		_ = os.RemoveAll(plan.dir)
+		// An uncheckpointed history may be incomplete; preserve it, start anew.
+		plan.id = core.NewID("bt")
 		return plan
 	}
 	plan.file = sessionFile
@@ -158,13 +171,34 @@ func (e *Engine) loadPlan(key string, taskScope bool, t *core.Task) sessionPlan 
 	return plan
 }
 
+func (p sessionPlan) memberExpired(now time.Time) bool {
+	lastUsed, err := time.Parse(time.RFC3339Nano, p.marker.UpdatedAt)
+	if err != nil {
+		return true // unknown age is not evidence of a warm cache
+	}
+	if p.file != "" {
+		info, err := os.Stat(p.file)
+		if err != nil {
+			return true
+		}
+		if info.ModTime().After(lastUsed) {
+			lastUsed = info.ModTime()
+		}
+	}
+	return lastUsed.After(now) || now.Sub(lastUsed) >= memberSessionIdleLimit
+}
+
 func (p sessionPlan) writeMarker(m sessionMarker) error {
 	if p.dir == "" {
 		return nil
 	}
+	m.SessionID = p.id
 	m.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	raw, err := json.Marshal(m)
 	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(p.dir, 0o700); err != nil {
 		return err
 	}
 	file, err := os.CreateTemp(p.dir, ".turn-*") // private 0600, replace atomically

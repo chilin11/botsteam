@@ -79,7 +79,10 @@ test('Run projection never promotes mixed/fallback/unknown calls into an all-Fas
 test('real extension changes only service_tier and existing cache key; HTTP success alone stays unknown',async()=>{
  const ts=require('typescript'),hooks=new Map(),posts=[];
  const source=ts.transpileModule(fs.readFileSync(path.join(root,'resources/extensions/control.ts'),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
- const context={exports:{},process:{env:{BOTSTEAM_BRIDGE_URL:'http://127.0.0.1/runtime',BOTSTEAM_RUN_TOKEN:'fixture',BOTSTEAM_SERVICE_TIER:'fast',BOTSTEAM_SERVICE_TIER_PROVIDER:'p',BOTSTEAM_SERVICE_TIER_MODEL:'gpt-5.4',BOTSTEAM_CACHE_KEY:'stable-cache'}},AbortSignal,fetch:async(url,req)=>{posts.push({url,data:JSON.parse(req.body)});return {ok:true,status:200};}};vm.createContext(context);vm.runInContext(source,context);
+ // File execution is covered by bundled Pi integration; this VM isolates provider hooks.
+ const nativeFileTool=()=>({label:'file fixture',description:'file fixture',parameters:{},execute(){throw new Error('file execution is outside this provider-hook fixture');}});
+ const requireNative=name=>{assert.equal(name,'@earendil-works/pi-coding-agent');return {createWriteTool:nativeFileTool,createEditTool:nativeFileTool};};
+ const context={exports:{},require:requireNative,process:{cwd:()=>root,env:{BOTSTEAM_BRIDGE_URL:'http://127.0.0.1/runtime',BOTSTEAM_RUN_TOKEN:'fixture',BOTSTEAM_SERVICE_TIER:'fast',BOTSTEAM_SERVICE_TIER_PROVIDER:'p',BOTSTEAM_SERVICE_TIER_MODEL:'gpt-5.4',BOTSTEAM_CACHE_KEY:'stable-cache'}},AbortSignal,fetch:async(url,req)=>{posts.push({url,data:JSON.parse(req.body)});return {ok:true,status:200};}};vm.createContext(context);vm.runInContext(source,context);
  const pi={on(name,fn){const list=hooks.get(name)||[];list.push(fn);hooks.set(name,list);},registerTool(){}};await context.exports.default(pi);
  const original={model:'gpt-5.4',prompt_cache_key:'old-run-key',reasoning:{effort:'high'},messages:[{role:'system',content:'system fixture'},{role:'user',content:'history fixture'}],tools:[{function:{name:'tool_fixture'}}]};let payload=original;
  for(const hook of hooks.get('before_provider_request'))payload=(await hook({payload},{model:{provider:'p',id:'gpt-5.4',api:'openai-responses'}}))||payload;

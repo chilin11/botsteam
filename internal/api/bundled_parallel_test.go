@@ -114,6 +114,10 @@ func TestBundledPiParallelMembersWithFileOwnership(t *testing.T) {
 			case 2:
 				call("fe-write", "write", map[string]any{"path": "shared.txt", "content": "frontend"})
 			case 3:
+				call("fe-edit", "edit", map[string]any{"path": "shared.txt", "edits": []any{map[string]any{"oldText": "frontend", "newText": "frontend\nchecked\n"}}})
+			case 4:
+				call("fe-shell", "bash", map[string]any{"command": "printf 'stdout-preview\\n'; printf 'stderr-preview\\n' >&2; exit 3"})
+			case 5:
 				wroteOnce.Do(func() { close(frontendWrote) })
 				wait(backendTried) // stay live while the teammate attempts the same file
 				final("Wrote shared.txt")
@@ -175,7 +179,7 @@ func TestBundledPiParallelMembersWithFileOwnership(t *testing.T) {
 		}
 	}
 	broker := permissions.New(time.Second, nil)
-	if err = broker.SetPolicy(permissions.Policy{ProjectID: p.ID, Root: root, Capabilities: []string{"file_write"}}); err != nil {
+	if err = broker.SetPolicy(permissions.Policy{ProjectID: p.ID, Root: root, Capabilities: []string{"file_write", "shell"}}); err != nil {
 		t.Fatal(err)
 	}
 	bridgeURL := ""
@@ -212,12 +216,71 @@ func TestBundledPiParallelMembersWithFileOwnership(t *testing.T) {
 	}
 	shared, _ := os.ReadFile(filepath.Join(root, "shared.txt"))
 	own, _ := os.ReadFile(filepath.Join(root, "api.txt"))
-	if string(shared) != "frontend" || string(own) != "backend" || !sawConflict.Load() {
+	if string(shared) != "frontend\nchecked\n" || string(own) != "backend" || !sawConflict.Load() {
 		t.Fatalf("file ownership not enforced: shared=%q api=%q conflictSeen=%t", shared, own, sawConflict.Load())
 	}
 	contested, _ := os.ReadFile(filepath.Join(root, "contested.txt"))
 	if string(contested) != "backend" || !contestedWritten.Load() {
 		t.Fatalf("a failed edit kept the file locked for the teammate: contested=%q", contested)
+	}
+	observedWrite, observedEdit, observedShell, observedCommand := false, false, false, false
+	for _, child := range children {
+		events, err := db.ListEvents(ctx, child.ID, 0, 1000)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, event := range events {
+			if event.Type != "tool_execution_end" && event.Type != "tool_execution_start" {
+				continue
+			}
+			var activity struct {
+				ToolName string `json:"toolName"`
+				CallID   string `json:"toolCallId"`
+				IsError  bool   `json:"isError"`
+				ExitCode *int   `json:"exitCode"`
+				Summary  string `json:"summary"`
+				Args     struct {
+					Command string `json:"command"`
+				} `json:"args"`
+				Changes *struct {
+					Added   int `json:"added"`
+					Removed int `json:"removed"`
+				} `json:"changes"`
+			}
+			if json.Unmarshal([]byte(event.Payload), &activity) != nil {
+				t.Fatal("invalid activity JSON")
+			}
+			// Native end events omit args; the UI merges them from the matching start.
+			if event.Type == "tool_execution_start" {
+				if activity.CallID == "fe-shell" {
+					observedCommand = strings.Contains(activity.Args.Command, "exit 3")
+				}
+				continue
+			}
+			if activity.CallID == "fe-shell" {
+				observedShell = activity.ToolName == "bash" && activity.IsError && activity.ExitCode != nil && *activity.ExitCode == 3 && strings.Contains(activity.Summary, "stdout-preview") && strings.Contains(activity.Summary, "stderr-preview")
+			}
+			if activity.ToolName != "write" && activity.ToolName != "edit" {
+				continue
+			}
+			for _, forbidden := range []string{`"content"`, `"oldText"`, `"newText"`, `"diff"`, `"patch"`} {
+				if strings.Contains(event.Payload, forbidden) {
+					t.Fatalf("file body/diff persisted: %s", event.Payload)
+				}
+			}
+			if activity.CallID == "fe-write" {
+				observedWrite = activity.Changes != nil && activity.Changes.Added == 1 && activity.Changes.Removed == 0 && !activity.IsError
+			}
+			if activity.CallID == "fe-edit" {
+				observedEdit = activity.Changes != nil && activity.Changes.Added == 2 && activity.Changes.Removed == 1 && !activity.IsError
+			}
+			if activity.IsError && activity.Changes != nil {
+				t.Fatal("failed tool advertised changes", event.Payload)
+			}
+		}
+	}
+	if !observedWrite || !observedEdit || !observedShell || !observedCommand {
+		t.Fatalf("real tool metadata missing from SQLite events: write=%t edit=%t shell=%t command=%t", observedWrite, observedEdit, observedShell, observedCommand)
 	}
 	t.Logf("bundled Pi: %d members ran concurrently; teammate write to an owned file was rejected; a failed edit released its claim; %d localhost requests, zero paid inference", len(children), requests.Load())
 }

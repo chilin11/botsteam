@@ -88,8 +88,40 @@ export default async function (pi: any) {
     if (!response.ok) throw new Error(result.error || `Botsteam request denied (${response.status})`);
     return result;
   }
+  // Keep the pinned native schemas; Go performs writes and observes real changes.
+  // Native edit details contain full diff/patch; native write has no details.
+  const { createWriteTool, createEditTool } = await import("@earendil-works/pi-coding-agent");
+  const fileTools = { write: createWriteTool, edit: createEditTool };
+  for (const [name, factory] of Object.entries(fileTools)) {
+    if (!enabled("files")) continue;
+    const definition = factory(process.cwd());
+    pi.registerTool({ name, label: definition.label, description: definition.description, parameters: definition.parameters,
+      async execute(callID: string, args: any, signal?: AbortSignal) {
+        let version: string | undefined, changes: any;
+        const operations = {
+          // Go alone creates directories and opens files after confinement checks.
+          mkdir: async () => {}, access: async () => {},
+          readFile: async (_path: string) => {
+            // Preserve the requested namespace (macOS cwd may canonicalize /var
+            // to /private/var). Go resolves/checks it against the Run's root.
+            const snapshot = await call("file", { name: "read", call_id: callID, args: { path: args.path } }, signal);
+            version = snapshot.version;
+            return Buffer.from(snapshot.content, "utf8");
+          },
+          writeFile: async (_path: string, content: string) => {
+            const data = await call("file", { name, call_id: callID, args: { path: args.path, content, expected_version: version } }, signal);
+            changes = data.changes;
+          },
+        };
+        // Keep native exact-match/overlap/normalization semantics, but drop its
+        // full diff/patch details before the result enters the durable event stream.
+        const result = await factory(process.cwd(), { operations }).execute(callID, args, signal);
+        return { ...result, details: !result.isError && changes ? { changes } : undefined };
+      },
+    });
+  }
   pi.on("tool_call", async (event: any, ctx: any) => {
-    if (event.toolName in tools || event.toolName === "plugin_list") return;
+    if (event.toolName in fileTools || event.toolName in tools || event.toolName === "plugin_list") return;
     try {
       await call("authorize", { call_id: event.toolCallId, tool: event.toolName, input: event.input }, ctx.signal);
     } catch (error) {
@@ -97,7 +129,7 @@ export default async function (pi: any) {
     }
   });
   pi.on("tool_result", async (event: any) => {
-    if (event.toolName in tools || event.toolName === "plugin_list") return;
+    if (event.toolName in fileTools || event.toolName in tools || event.toolName === "plugin_list") return;
     // Failed release must fail closed: Go retains the lease until run teardown.
     // A failed write/edit drops the file claim it created; successful ones keep it.
     await call("release", { call_id: event.toolCallId, failed: event.isError === true });
