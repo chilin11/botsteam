@@ -707,3 +707,22 @@ test('failed or invalid task snapshot stays visible and reports a safe recoverab
   }
   f.setFetch(async()=>({ok:true,json:async()=>[{...task('completed')}]}));await f.loadTasks();assert.equal(f.refs().task.sumTextNode.textContent,'final answer');
 });
+
+test('the pipeline is part of the Leader message that created it, below its words, not pinned to the turn top', () => {
+  const f = fixture(); f.setEmployees([{id:'bot',name:'Lead',role:'leader'},{id:'bot_frontend',name:'Frontend Fixture'}]);
+  const plan = {summary:'Build', tasks:[{key:'page',task_id:'child-page',assigned_employee_id:'bot_frontend',title:'Real page',acceptance:'Read actual file'}]};
+  const at = n => `2026-01-01T00:00:0${n}Z`, root = {...task('running'), mode:'leader', channel:'project', created_at:at(0)};
+  f.handleStreamEvent({id:1,task_id:'task',run_id:'run1',type:'run_starting',payload:'{}',created_at:at(1)});
+  f.handleStreamEvent({id:2,task_id:'task',run_id:'run1',type:'text_delta',payload:'I will split the work.',created_at:at(2)});
+  f.handleStreamEvent({id:3,task_id:'task',type:'team_plan',payload:JSON.stringify(plan),created_at:at(3)});
+  f.renderTimeline([root, {...task('running'), id:'child-page', parent_id:'task', channel:'project', assigned_employee_id:'bot_frontend', created_at:at(4)}]);
+  const timeline = f.document.getElementById('chat-timeline'), boards = descendants(timeline).filter(node => node.className==='team-plan');
+  assert.equal(boards.length, 1);
+  const turn = timeline.children.find(node => node.className==='conversation-turn');
+  assert.equal(turn.children.includes(boards[0]), false, 'not a top-level turn item');
+  let card = boards[0]; while (card && !String(card.className).startsWith('chat-card ')) card = card.parentElement;
+  assert.ok(card, 'hosted inside a chat card'); assert.equal(card.dataset.taskId, 'task');
+  const slot = card.children.find(node => node.className==='chat-card-pipelines'), body = card.children.find(node => node.className==='chat-summary-box');
+  assert.ok(card.children.indexOf(slot) > card.children.indexOf(body), 'pipeline follows the Leader words');
+  assert.ok(turn.children.indexOf(card) < turn.children.findIndex(node => node.dataset?.taskId==='child-page'), 'member replies follow the Leader message');
+});

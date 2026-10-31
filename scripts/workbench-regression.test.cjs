@@ -22,7 +22,7 @@ function fixture() {
   const elements=new Map(), requests=[], notices=[];let project={id:'A',root_path:'/work/A'}, language='en',confirm=true,api=async()=>response({capabilities:[],url:'/preview/A/token/index.html'});
   const document={createElement:tag=>new Element(tag),getElementById:id=>{if(!elements.has(id)) elements.set(id,new Element());return elements.get(id);}};
   const context={window:{},document,confirm:()=>confirm,setTimeout,clearTimeout};vm.createContext(context);
-  for(const file of ['remote.js','activity.js','workbench.js','permissions.js']) vm.runInContext(fs.readFileSync(path.join(__dirname,'../web',file),'utf8'),context);
+  for(const file of ['vendor/marked.umd.js','remote.js','activity.js','workbench.js','permissions.js']) vm.runInContext(fs.readFileSync(path.join(__dirname,'../web',file),'utf8'),context);
   const options={project:()=>project,language:()=>language,api:(url,options)=>{requests.push({url,options});return api(url,options);},notice:(...args)=>notices.push(args),openFile:async p=>notices.push(['source',p]),refreshFiles:()=>{}};
   return {document,context,options,requests,notices,el:id=>document.getElementById(id),setProject:p=>{project=p;},setLanguage:l=>{language=l;},setAPI:fn=>{api=fn;},setConfirm:v=>{confirm=v;},workbench:()=>new context.window.BotsTeamWorkbench(options),permissions:()=>{const p=new context.window.BotsTeamPermissions(options);p.init();return p;}};
 }
@@ -387,4 +387,23 @@ test('member execution refreshes durable question audit in place without a compe
   emit(1,'question_answered',{...q,task_id:'other',question:'PRIVATE OTHER TASK',status:'answered',answer:{text:'OTHER TASK ANSWER'}});assert.equal(timers.length,0);assert.doesNotMatch(container.textContent,/PRIVATE OTHER|OTHER TASK ANSWER/);
   assert.equal(descendants(row).some(el=>['input','textarea'].includes(el.tagName)),false,'transcript is read-only; only disclosure buttons are interactive');
   projection.clear();f.setProject({id:'B',root_path:'/work/B'});w.reset(f.options.project());assert.doesNotMatch(container.textContent,/Original layout question|Server-selected layout/,'project reset discards the previous inspector transcript');
+});
+
+test('GFM tables, nested/ordered lists, quotes and rules render as DOM; raw HTML stays literal text',()=>{
+  const f=fixture(),out=new Element();
+  const text=['**Measured**','| | Before | After |','|---|:-:|---:|','| fps | `107.4` | **115** |','','- Parent','  - Child with [file](./a.ts)','3. third','4. fourth','','> quoted *em* ~~old~~','','---','- [x] done','line one','line two <img src=x onerror=alert(1)>','见 http://localhost:8080，然后继续'].join('\n');
+  f.context.window.BotsTeamMessages.render(out,text,{root:'/work/A',files:new Set(['a.ts']),english:true});
+  const all=descendants(out),tags=all.map(el=>el.tagName);
+  assert.equal(tags.some(t=>['img','script','a','input'].includes(t)),false);
+  const table=all.find(el=>el.tagName==='table');assert.ok(table);
+  assert.deepEqual(descendants(table).filter(el=>el.tagName==='th').map(el=>el.textContent),['','Before','After']);
+  const cells=descendants(table).filter(el=>el.tagName==='td');assert.equal(cells[1].dataset.align,'center');assert.equal(cells[2].dataset.align,'right');
+  assert.equal(descendants(cells[1]).some(el=>el.tagName==='code'),true);assert.equal(descendants(cells[2]).some(el=>el.tagName==='strong'),true);
+  const nested=all.find(el=>el.tagName==='li'&&el.children.some(c=>c.tagName==='ul'));assert.ok(nested,'child list nests inside its parent item');
+  assert.equal(descendants(nested).find(el=>el.tagName==='button').dataset.artifactPath,'a.ts');
+  const ol=all.find(el=>el.tagName==='ol');assert.equal(ol.attributes.start,'3');
+  const quote=all.find(el=>el.tagName==='blockquote');assert.ok(descendants(quote).some(el=>el.tagName==='em'));assert.ok(descendants(quote).some(el=>el.tagName==='del'));
+  assert.ok(tags.includes('hr'));assert.ok(all.some(el=>el.className==='message-task-box is-checked'));
+  assert.match(out.textContent,/<img src=x onerror=alert\(1\)>/);assert.ok(tags.includes('br'));assert.doesNotMatch(out.textContent,/\*\*|~~|\|---/);
+  const web=all.find(el=>el.dataset.webUrl);assert.equal(web.dataset.webUrl,'http://localhost:8080');assert.match(out.textContent,/，然后继续/);
 });

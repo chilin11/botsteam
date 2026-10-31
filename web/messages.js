@@ -57,20 +57,29 @@
         if (task.title === "[Pivot] User requested task stop.") continue;
         const state=this.state(task.id);
         if (!task.parent_id) entries.push({id:`user:${task.id}`,kind:"user",task,time:task.created_at,eventID:0});
-        for (const plan of state.plans.values()) entries.push({...plan,task});
-        let runs=[...state.runs.values()];
+        // A plan belongs to the Leader Run that created it: delegate_tasks persists
+        // team_plan inside that Run, so the owner is the last Run whose first event
+        // precedes the plan. The pipeline renders as part of that message; plans
+        // without a known Run (legacy) stay standalone after the user's message.
+        const real=[...state.runs.values()],owned=new Map();
+        for (const plan of state.plans.values()) {
+          const owner=real.filter(run=>(run.eventID||0)<plan.eventID).at(-1);
+          if(owner){if(!owned.has(owner))owned.set(owner,[]);owned.get(owner).push({...plan,task});}
+          else entries.push({...plan,task});
+        }
+        let runs=real;
         if (!runs.length) runs=[{id:`reply:${task.id}:legacy`,kind:"reply",text:"",time:task.created_at,eventID:task.parent_id?Number.MAX_SAFE_INTEGER:0}];
         const last=runs.at(-1);
         for (const run of runs) {
-          const latest=run===last;
-          if (!latest && !run.text && !run.summary && !run.finalText && !run.thinking) continue;
+          const latest=run===last,plans=owned.get(run)||[];
+          if (!latest && !plans.length && !run.text && !run.summary && !run.finalText && !run.thinking) continue;
           const status=latest ? (run.terminal&&!terminal(task.status)?run.status:task.status) : (run.terminal ? run.status : "settled");
           const text=run.finalText ?? (latest && terminal(status) ? (task.result_summary || run.summary || run.text) : (run.summary || run.text));
           const activity=this.response(task,run,latest);
           // A working Leader (e.g. waiting for its members) stays visible as a
           // status line next to the Pipeline; only idle empty entries collapse.
-          if (!text && !run.thinking && state.plans.size && (!latest || (task.status==="pending" && !activity))) continue;
-          entries.push({...run,kind:"reply",task,latest,status,text,activity,runID:run.runID || (latest?task.run_id:"") || ""});
+          if (!plans.length && !text && !run.thinking && state.plans.size && (!latest || (task.status==="pending" && !activity))) continue;
+          entries.push({...run,kind:"reply",task,latest,status,text,activity,plans,runID:run.runID || (latest?task.run_id:"") || ""});
         }
       }
       const time=e=>Date.parse(e.time)||0;
@@ -122,8 +131,8 @@
       return groups.map(group=>{
         let turn=this.turns.get(group.id);if(!turn){turn=node("section","conversation-turn");turn.dataset.conversationId=group.id;this.turns.set(group.id,turn);}
         const children=new Set(group.children.map(task=>task.id));
-        // Pipeline is the first team surface after the user's message, not buried
-        // under a long Leader preamble. Speech stays chronological below it.
+        // Pipelines normally live inside the Leader message that created them;
+        // only legacy plans without a known Run sit right after the user message.
         const ordered=[...group.entries.filter(e=>e.kind==="user"),...group.entries.filter(e=>e.kind==="plan"),...group.entries.filter(e=>e.kind!=="user"&&e.kind!=="plan")];
         const items=ordered.map(entry=>{const child=rendered.get(entry.id);if(child&&children.has(entry.task.id))child.classList.add("team-member-call");return child;}).filter(Boolean);
         const footer=this.footer?.(group,group.id===latestTeam,english);if(footer)items.push(...(Array.isArray(footer)?footer:[footer]));

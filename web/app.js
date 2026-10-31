@@ -72,7 +72,7 @@
       heroFeat1: "设计一个界面", heroFeat2: "梳理项目结构", heroFeat3: "排查一个问题", heroFeat4: "审查代码",
       drawerTitle: "工作区文件", editorSource: "代码", editorDiff: "改动对比", save: "保存", saved: "已保存", codePlaceholder: "// 编辑文件…", assignBot: "交给", pivotBtn: "停止并重排", soloBtn: "独立执行", teamBtn: "团队执行", inputPlaceholder: "描述你的想法，或交给团队一个任务…",
       approvalTitle: "需要你的授权", approvalTip: "此操作使用你的系统账号执行，并非沙箱。", allowOnce: "仅允许这一次", deny: "拒绝",
-      contextLabel: "上下文", compactBtn: "压缩上下文", compacting: "压缩中…", compacted: "已压缩", compactFail: "压缩失败", expandDetails: "展开详情", collapseDetails: "收起详情",
+      contextLabel: "上下文", compactBtn: "压缩上下文", compacting: "压缩中…", compacted: "已压缩", compactFail: "压缩失败", expandDetails: "展开详情", collapseDetails: "收起详情", replyExpand: "展开全文", replyCollapse: "收起",
       cfgTitle: "设置", cfgSwitchBot: "选择角色", addBot: "添加角色", cfgAvatar: "角色形象", cfgName: "名称", cfgRole: "职责", cfgProvider: "服务商", cfgModel: "模型", syncLeaderModel: "与 Leader 一致", cfgThinking: "思考深度", cfgAutoCompact: "自动压缩上下文", cfgAutoCompactTip: "达到阈值后使用 Pi 原生压缩，保留任务所需信息。", cfgCompactThreshold: "压缩阈值", cfgInstructions: "角色指令", done: "完成", saveApply: "保存角色",
       pluginsTitle: "插件", pluginsTip: "从 .botsteam/plugins/ 发现本地插件。启用后，敏感操作仍需单次授权。", pluginName: "名称", pluginDesc: "说明", pluginDigest: "指纹", pluginStatus: "状态", pluginReload: "重新扫描", pluginClose: "关闭", pluginEnable: "启用", pluginDisable: "停用",
       knowledgeTitle: "记忆与技能", skillsLabel: "项目技能", skillsEmpty: "暂无项目技能。", memoriesLabel: "项目记忆", memoriesEmpty: "暂无项目记忆。", botWorking: "运行中", statusRunning: "进行中", status_running: "进行中", status_completed: "已完成", status_failed: "失败", status_aborted: "已中止", status_cancelled: "已取消", status_interrupted: "已打断", status_pending: "等待中"
@@ -85,7 +85,7 @@
       heroFeat1: "Design an interface", heroFeat2: "Explore a codebase", heroFeat3: "Investigate a bug", heroFeat4: "Review code",
       drawerTitle: "Workspace files", editorSource: "Source", editorDiff: "Diff", save: "Save", saved: "Saved", codePlaceholder: "// Edit file…", assignBot: "Assign to", pivotBtn: "Stop & replan", soloBtn: "Solo run", teamBtn: "Team run", inputPlaceholder: "Share an idea, or give your team a task…",
       approvalTitle: "Your approval is needed", approvalTip: "This runs with your system account, not inside a sandbox.", allowOnce: "Allow once", deny: "Deny",
-      contextLabel: "Context", compactBtn: "Compact context", compacting: "Compacting…", compacted: "Compacted", compactFail: "Compaction failed", expandDetails: "Expand for details", collapseDetails: "Collapse details",
+      contextLabel: "Context", compactBtn: "Compact context", compacting: "Compacting…", compacted: "Compacted", compactFail: "Compaction failed", expandDetails: "Expand for details", collapseDetails: "Collapse details", replyExpand: "Show full reply", replyCollapse: "Show less",
       cfgTitle: "Settings", cfgSwitchBot: "Select a role", addBot: "Add role", cfgAvatar: "Persona", cfgName: "Name", cfgRole: "Role", cfgProvider: "Provider", cfgModel: "Model", syncLeaderModel: "Match Leader", cfgThinking: "Thinking depth", cfgAutoCompact: "Auto-compact context", cfgAutoCompactTip: "Use Pi native compaction at the threshold, retaining essential task context.", cfgCompactThreshold: "Compaction threshold", cfgInstructions: "Role instructions", done: "Done", saveApply: "Save role",
       pluginsTitle: "Plugins", pluginsTip: "Local plugins are discovered in .botsteam/plugins/. Sensitive operations still require single-use approval.", pluginName: "Name", pluginDesc: "Description", pluginDigest: "Fingerprint", pluginStatus: "Status", pluginReload: "Rescan", pluginClose: "Close", pluginEnable: "Enable", pluginDisable: "Disable",
       knowledgeTitle: "Memory & skills", skillsLabel: "Project skills", skillsEmpty: "No project skills yet.", memoriesLabel: "Project memories", memoriesEmpty: "No project memories yet.", botWorking: "Working", statusRunning: "In progress", status_running: "In progress", status_completed: "Completed", status_failed: "Failed", status_aborted: "Aborted", status_cancelled: "Cancelled", status_interrupted: "Interrupted", status_pending: "Pending"
@@ -2022,10 +2022,29 @@
           if (ref.thinkingRow._version !== version) { window.BotsTeamActivity.renderThinking(ref.thinkingRow, {text: leaderThought}, {english: currentLang === "en", streaming}); ref.thinkingRow._version = version; }
         }
         if (ref.thinkingRow) ref.thinkingRow.hidden = !leaderThought;
+        // The Leader's plan is part of the message that created it: its pipeline
+        // sits right under that Run's words, not pinned to the top of the turn.
+        const plans = Array.isArray(entry.plans) ? entry.plans : [];
+        if (plans.length || ref.planSlot) {
+          if (!ref.planSlot) { ref.planSlot = document.createElement("div"); ref.planSlot.className = "chat-card-pipelines"; }
+          if (ref.planSlot.parentElement !== ref.card) { const at = Array.from(ref.card.children).indexOf(ref.sumContent?.parentElement); ref.card.insertBefore(ref.planSlot, ref.card.children[at >= 0 ? at + 1 : 1] || null); }
+          const pipeline = teamPipeline(), boards = plans.map(plan => {
+            let board = messageNodes.get(plan.id);
+            if (!board) { board = pipeline ? pipeline.create() : document.createElement("section"); messageNodes.set(plan.id, board); }
+            pipeline?.update(board, plan.plan, tasksByID, currentLang === "en");
+            return board;
+          });
+          if (boards.length !== ref.planSlot.children.length || boards.some((board, index) => ref.planSlot.children[index] !== board)) ref.planSlot.replaceChildren(...boards);
+          ref.planSlot.hidden = !boards.length;
+        }
+        // Long member replies stay in the conversation but read as a preview;
+        // the Leader's words and Bot chats are never clamped.
+        setReplyClamp(ref, speechOnly && !!task.parent_id);
         const statusOnly = speechOnly && !entry.text && !!entry.activity;
         ref.card.classList.toggle("status-only", statusOnly);
         ref.card.classList.toggle("thought-only", speechOnly && !entry.text && !entry.activity && !!leaderThought);
-        ref.card.hidden = speechOnly && !entry.text && !entry.activity && !leaderThought;
+        ref.card.classList.toggle("plan-only", speechOnly && !entry.text && !!plans.length);
+        ref.card.hidden = speechOnly && !entry.text && !entry.activity && !leaderThought && !plans.length;
         if(!speechOnly){
           if(ref.details.dataset.userToggled!=="true")ref.details.hidden=false;
           ref.detailsHeader.setAttribute("aria-expanded",String(!ref.details.hidden));
@@ -2049,6 +2068,43 @@
     updateSendStopButton();
     workbench?.syncBrowserContext?.();
     if(workbench?.inspectedTaskID)workbench.refreshMember?.(workbench.inspectedTaskID);
+  }
+
+  // Clamp only real overflow: natural height above CLAMP+SLACK, so a reply is
+  // never hidden for a line or two. ResizeObserver follows streaming and width.
+  const REPLY_CLAMP_PX = 360, REPLY_CLAMP_SLACK = 96;
+  function setReplyClamp(ref, on) {
+    if (!on && !ref.clamp) return;
+    if (!ref.clamp) {
+      const toggle = document.createElement("button"), box = ref.sumContent.parentElement;
+      toggle.type = "button"; toggle.className = "reply-clamp-toggle"; toggle.hidden = true;
+      toggle.setAttribute("aria-controls", ref.sumContent.id || "");
+      toggle.addEventListener("click", () => { ref.clamp.expanded = !ref.clamp.expanded; syncReplyClamp(ref, true); });
+      const at = box ? Array.from(box.children).indexOf(ref.sumContent) : -1;
+      box?.insertBefore(toggle, at >= 0 ? box.children[at + 1] || null : null);
+      ref.clamp = {on: false, expanded: false, overflow: false, toggle};
+      if (typeof ResizeObserver !== "undefined") { ref.clamp.observer = new ResizeObserver(() => measureReplyClamp(ref)); ref.clamp.observer.observe(ref.sumTextNode); }
+    }
+    if (ref.clamp.on !== on) { ref.clamp.on = on; measureReplyClamp(ref); } else syncReplyClamp(ref);
+  }
+  function measureReplyClamp(ref) {
+    const clamp = ref.clamp; if (!clamp) return;
+    clamp.overflow = clamp.on && (ref.sumTextNode.offsetHeight || 0) > REPLY_CLAMP_PX + REPLY_CLAMP_SLACK;
+    syncReplyClamp(ref);
+  }
+  function syncReplyClamp(ref, user = false) {
+    const clamp = ref.clamp, clamped = clamp.overflow && !clamp.expanded;
+    ref.card.classList.toggle("reply-clamped", clamped);
+    ref.card.classList.toggle("reply-expanded", clamp.overflow && clamp.expanded);
+    clamp.toggle.hidden = !clamp.overflow;
+    const label = t(clamp.expanded ? "replyCollapse" : "replyExpand");
+    if (clamp.toggle.textContent !== label) clamp.toggle.textContent = label;
+    clamp.toggle.setAttribute("aria-expanded", String(!!clamp.expanded));
+    // Collapsing a long reply must not strand the reader far below its card.
+    if (user && !clamp.expanded) {
+      const card = ref.card.getBoundingClientRect?.(), view = document.getElementById("chat-timeline")?.getBoundingClientRect?.();
+      if (card && view && card.top < view.top) ref.card.scrollIntoView?.({block: "start"});
+    }
   }
 
   function renderBadgeContent(badge, status) {

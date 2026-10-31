@@ -32,47 +32,117 @@
     const v = value.trim();
     return /^https?:\/\/[^\s<>'\"]+$/i.test(v);
   }
+  // Markdown → DOM. The vendored marked lexer (web/vendor/marked.umd.js) only
+  // tokenizes; every node is built with createElement/textContent, raw HTML stays
+  // literal text and links become in-app buttons. Never innerHTML model output.
+  // Raw HTML rules are disabled at the lexer, so "<tag>" stays inline text and
+  // cannot swallow the following lines as a CommonMark HTML block.
+  let markedLexer = () => {
+    const lib = (typeof window !== "undefined" && window.marked) || globalThis.marked;
+    if (typeof lib?.Lexer !== "function" || typeof lib?.Tokenizer !== "function") return null;
+    class NoHTML extends lib.Tokenizer { html() { return undefined; } tag() { return undefined; } }
+    const lex = text => new lib.Lexer({gfm: true, breaks: true, tokenizer: new NoHTML()}).lex(text);
+    markedLexer = () => lex; return lex;
+  };
+  const ENTITIES = {amp:"&",lt:"<",gt:">",quot:"\"","#39":"'","#x27":"'",nbsp:"\u00a0"};
+  const decode = value => String(value || "").replace(/&(amp|lt|gt|quot|#39|#x27|nbsp);/g, (_, name) => ENTITIES[name]);
+  function linkButton(parent, label, href, options) {
+    const path = localPath(href, options.root);
+    if (path) {
+      const exists = !options.files || options.files.has(path);
+      const button = node("button", "message-file-link" + (exists ? "" : " is-missing"), label);
+      button.type = "button"; button.dataset.artifactPath = path;
+      button.title = exists ? path : (options.english ? `File not found: ${path}` : `文件未找到：${path}`);
+      button.addEventListener("click", () => options.open?.(path)); parent.appendChild(button); return;
+    }
+    if (isWebUrl(href)) {
+      const url = href.trim(), button = node("button", "message-file-link message-web-link", label);
+      button.type = "button"; button.dataset.webUrl = url; button.title = label === url ? url : `${label} · ${url}`;
+      button.addEventListener("click", () => { if (options.openUrl) options.openUrl(url); else if (options.open) options.open(url); });
+      parent.appendChild(button); return;
+    }
+    parent.appendChild(node("span", "", label === href ? label : `${label} (${href})`));
+  }
+  function renderInline(parent, tokens, options) {
+    for (const token of tokens || []) {
+      switch (token.type) {
+        case "strong": case "em": case "del": { const el = node(token.type === "del" ? "del" : token.type === "em" ? "em" : "strong"); renderInline(el, token.tokens, options); parent.appendChild(el); break; }
+        case "codespan": parent.appendChild(node("code", "", decode(token.text))); break;
+        case "br": parent.appendChild(node("br")); break;
+        case "link": {
+          const label = decode(token.text), href = String(token.href || "");
+          // Autolinked bare URLs stop at the first non-ASCII character, so a URL
+          // followed by Chinese punctuation/text does not swallow it.
+          const bare = label === href && /[^\x00-\x7f]/.test(href) ? href.search(/[^\x00-\x7f]/) : -1;
+          if (bare > 0) { linkButton(parent, href.slice(0, bare), href.slice(0, bare), options); parent.appendChild(node("span", "", href.slice(bare))); }
+          else linkButton(parent, label || href, href, options);
+          break;
+        }
+        case "image": { const alt = decode(token.text) || String(token.href || ""); linkButton(parent, alt, String(token.href || ""), options); break; }
+        case "checkbox": parent.appendChild(node("span", "message-task-box" + (token.checked ? " is-checked" : ""), token.checked ? "☑" : "☐")); break;
+        case "text": if (token.tokens?.length) renderInline(parent, token.tokens, options); else parent.appendChild(node("span", "", decode(token.text))); break;
+        case "escape": parent.appendChild(node("span", "", decode(token.text))); break;
+        default: parent.appendChild(node("span", "", decode(token.raw ?? token.text ?? ""))); // html and unknown: literal text
+      }
+    }
+  }
+  function renderBlocks(parent, tokens, options) {
+    for (const token of tokens || []) {
+      switch (token.type) {
+        case "space": case "def": break;
+        case "paragraph": { const p = node("p"); renderInline(p, token.tokens, options); parent.appendChild(p); break; }
+        case "heading": { const h = node(token.depth <= 1 ? "h3" : token.depth === 2 ? "h4" : "h5"); renderInline(h, token.tokens, options); parent.appendChild(h); break; }
+        case "code": { const pre = node("pre", "message-code"), code = node("code", "", String(token.text || "")); if (token.lang) pre.dataset.lang = String(token.lang).split(/\s/)[0]; pre.appendChild(code); parent.appendChild(pre); break; }
+        case "blockquote": { const quote = node("blockquote"); renderBlocks(quote, token.tokens, options); parent.appendChild(quote); break; }
+        case "hr": parent.appendChild(node("hr")); break;
+        case "list": {
+          const list = node(token.ordered ? "ol" : "ul");
+          if (token.ordered && Number(token.start) > 1) list.setAttribute("start", String(token.start));
+          if (token.items?.some(item => item.task)) list.className = "message-task-list";
+          for (const item of token.items || []) {
+            const li = node("li");
+            // Tight items hold inline text tokens; loose items hold paragraphs/blocks.
+            for (const child of item.tokens || []) {
+              if (child.type === "text" || child.type === "checkbox") renderInline(li, [child], options);
+              else renderBlocks(li, [child], options);
+            }
+            list.appendChild(li);
+          }
+          parent.appendChild(list); break;
+        }
+        case "table": {
+          const wrap = node("div", "message-table-wrap"), table = node("table"), head = node("thead"), body = node("tbody"), headRow = node("tr");
+          const cell = (tag, value, index) => { const el = node(tag); const align = token.align?.[index]; if (align) el.dataset.align = align; renderInline(el, value.tokens, options); return el; };
+          (token.header || []).forEach((value, index) => headRow.appendChild(cell("th", value, index)));
+          head.appendChild(headRow);
+          for (const row of token.rows || []) { const tr = node("tr"); row.forEach((value, index) => tr.appendChild(cell("td", value, index))); body.appendChild(tr); }
+          table.append(head, body); wrap.appendChild(table); parent.appendChild(wrap); break;
+        }
+        case "text": { const p = node("p"); if (token.tokens?.length) renderInline(p, token.tokens, options); else p.textContent = decode(token.text); parent.appendChild(p); break; }
+        default: if (String(token.raw || "").trim()) parent.appendChild(node("p", "", String(token.raw).trim())); // html blocks: literal text
+      }
+    }
+  }
   function renderMessage(container, text, options = {}) {
     container.replaceChildren();
+    const lex = markedLexer();
+    if (lex) {
+      let tokens = null;
+      try { tokens = lex(String(text || "")); } catch { tokens = null; }
+      if (tokens) { renderBlocks(container, tokens, options); return; }
+    }
+    renderLines(container, text, options);
+  }
+  // Fallback when the vendored lexer is unavailable: the previous line renderer.
+  function renderLines(container, text, options = {}) {
     const inline = (parent, value) => {
       const pattern = /\[([^\]\n]+)\]\(([^)\n]+)\)|(https?:\/\/[^\s<>()"']+)|`([^`\n]+)`|\*\*([^*\n]+)\*\*/g;
       let match, offset = 0;
       while ((match = pattern.exec(value))) {
         if (match.index > offset) parent.appendChild(node("span", "", value.slice(offset, match.index)));
-        if (match[1]) {
-          const path = localPath(match[2], options.root);
-          if (path) {
-            const exists = !options.files || options.files.has(path);
-            const button = node("button", "message-file-link" + (exists ? "" : " is-missing"), match[1]);
-            button.type = "button"; button.dataset.artifactPath = path;
-            button.title = exists ? path : (options.english ? `File not found: ${path}` : `文件未找到：${path}`);
-            button.addEventListener("click", () => options.open?.(path)); parent.appendChild(button);
-          } else if (isWebUrl(match[2])) {
-            const url = match[2].trim();
-            const button = node("button", "message-file-link message-web-link", match[1]);
-            button.type = "button"; button.dataset.webUrl = url;
-            button.title = `${match[1]} · ${url}`;
-            button.addEventListener("click", () => {
-              if (options.openUrl) options.openUrl(url);
-              else if (options.open) options.open(url);
-            });
-            parent.appendChild(button);
-          } else {
-            parent.appendChild(node("span", "", `${match[1]} (${match[2]})`));
-          }
-        } else if (match[3]) {
-          const url = match[3].trim();
-          const button = node("button", "message-file-link message-web-link", url);
-          button.type = "button"; button.dataset.webUrl = url;
-          button.title = url;
-          button.addEventListener("click", () => {
-            if (options.openUrl) options.openUrl(url);
-            else if (options.open) options.open(url);
-          });
-          parent.appendChild(button);
-        } else {
-          parent.appendChild(node(match[4] ? "code" : "strong", "", match[4] || match[5]));
-        }
+        if (match[1]) linkButton(parent, match[1], match[2], options);
+        else if (match[3]) linkButton(parent, match[3].trim(), match[3].trim(), options);
+        else parent.appendChild(node(match[4] ? "code" : "strong", "", match[4] || match[5]));
         offset = pattern.lastIndex;
       }
       if (offset < value.length) parent.appendChild(node("span", "", value.slice(offset)));
