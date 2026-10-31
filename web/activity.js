@@ -28,6 +28,24 @@
       summary, version:(previous?.version || 0)+1};
   }
   const handoff = call => Object.assign(call,{handedOff:true,ended:true,error:false,summary:"",version:(call.version||0)+1});
+  // Durable question events, not Inbox drafts or tool-result summaries, own the
+  // audit. Keep it in the same task/Run entries as tools; an answer updates one row.
+  function mergeQuestion(previous,event) {
+    const q=parse(event.payload),status={question_pending:"pending",question_answered:"answered",question_cancelled:"cancelled"}[event.type];
+    if(![q.id,q.project_id,q.task_id,q.run_id,q.question].every(value=>typeof value==="string"&&value.length)||q.task_id!==event.task_id||q.run_id!==event.run_id||q.status!==status)return null;
+    if(previous?.projectID&&previous.projectID!==q.project_id)return null;
+    if(previous&&previous.answerKind!=="pending")return previous; // settlement is immutable, including replay
+    let answerKind=status==="cancelled"?"closed":"pending",answer="";
+    if(status==="answered"){
+      const a=q.answer;
+      if(!a||typeof a!=="object"||Array.isArray(a))return null;
+      if(a.cancelled===true&&a.choice_index==null&&!a.text&&!a.label)answerKind="cancelled";
+      else if(integer(a.choice_index)&&typeof a.label==="string"&&a.label.trim()&&!a.text&&!a.cancelled){answerKind="choice";answer=a.label;}
+      else if(a.choice_index==null&&typeof a.text==="string"&&a.text.trim()&&!a.label&&!a.cancelled){answerKind="custom";answer=a.text;}
+      else return null;
+    }
+    return {kind:"question",id:q.id,projectID:q.project_id,question:previous?.question||clip(redact(q.question),4096),answerKind,answer:clip(redact(answer),4096),version:(previous?.version||0)+1};
+  }
   const labels = {
     read:["读取文件","Read file"], write:["写入文件","Write file"], edit:["修改文件","Edit file"], bash:["运行命令","Run command"], powershell:["运行命令","Run command"],
     delegate_task:["委派子任务","Delegate task"], delegate_tasks:["安排团队分工","Plan team tasks"], team_list:["查看团队成员","List team members"],
@@ -36,6 +54,7 @@
     memory_search:["检索记忆","Search memory"], memory_save:["保存记忆","Save memory"], memory_update:["更新记忆","Update memory"], memory_forget:["移除记忆","Forget memory"],
     todo_write:["更新清单","Update checklist"], computer_screenshot:["截取屏幕","Take screenshot"], computer_action:["操作桌面","Desktop action"], skill_search:["检索技能","Search skills"], skill_read:["读取技能","Read skill"], skill_save:["保存技能","Save skill"], plugin_execute:["执行插件","Run plugin"]
   };
+  labels.ask_user=["询问用户","Ask user"];
   function describe(call, english = false, status = "running") {
     const text = (zh, en) => english ? en : zh, args = call.args || {}, file = ["read","write","edit"].includes(call.name), isShell=shell(call.name), changed=["write","edit"].includes(call.name);
     const title = (labels[call.name] || ["调用工具","Run tool"])[english ? 1 : 0];
@@ -98,6 +117,21 @@
     if(view.outputLabel)container.appendChild(node("div","activity-preview-note activity-output-label",view.outputLabel));
     if(view.output || view.isShell)container.appendChild(node("pre","activity-output",view.output || (options.english?"No output captured.":"未捕获到输出。")));
   }
+  function renderQuestion(container,entry,options={}) {
+    container._entry=entry;container._options=options;
+    const en=options.english,open=!!container._open;
+    const outcome=({pending:["等待你的选择","Waiting for your choice"],choice:["已回答 · 选项","Answered · option"],custom:["已回答 · 自定义","Answered · custom"],cancelled:["你已取消本项","Cancelled by you"],closed:["提问已取消","Question cancelled"]}[entry.answerKind])[en?1:0];
+    const header=node("button","activity-heading");header.type="button";header.setAttribute("aria-expanded",String(open));
+    header.title=en?(open?"Hide question and answer":"Show question and answer"):(open?"收起提问与回答":"查看提问与回答");
+    header.append(node("span","activity-mark",entry.answerKind==="pending"?"?":entry.answerKind==="choice"||entry.answerKind==="custom"?"✓":"–"),node("strong","",en?"Ask user":"询问用户"),node("span","activity-outcome",outcome),node("span","activity-chevron",open?"▾":"▸"));
+    header.addEventListener("click",()=>{container._open=!container._open;options.onToggle?.(container._open);renderQuestion(container,container._entry,container._options);});
+    container.replaceChildren(header);container.classList.toggle("is-open",open);
+    if(!open)return;
+    container.append(node("div","activity-preview-note activity-output-label",en?"Question":"提问"),node("div","activity-detail",entry.question));
+    const label=entry.answerKind==="choice"?(en?"Selected option":"所选选项"):entry.answerKind==="custom"?(en?"Custom answer":"自定义回答"):outcome;
+    container.appendChild(node("div","activity-preview-note activity-output-label",label));
+    if(entry.answer)container.appendChild(node("pre","activity-output",entry.answer));
+  }
   // Reasoning stays one collapsed line: a short preview of its latest heading/line,
   // animated while the model is still thinking; open it to read the full text.
   function renderThinking(container, entry, options = {}) {
@@ -120,6 +154,7 @@
   }
   // Live state shown after the newest Run's entries so a quiet model never looks stuck.
   const WAITING={queued:["排队等待中","Queued"],conversation_queue:["等待前一条回复","Waiting for the previous response"],workspace_queue:["等待工作区","Waiting for workspace"],run_slot_queue:["等待空闲执行位","Waiting for a run slot"],waiting_dependency:["等待前置交付","Waiting for dependency"],waiting_approval:["等待你的授权","Waiting for your approval"]};
+  WAITING.waiting_input=["等待你的选择","Waiting for your choice"];
   function liveState(run,options,status){
     if(!options.live||!["running","pending"].includes(status)||run?.status)return null;
     const phase=options.phase||"";
@@ -148,6 +183,11 @@
         const data=parse(event.payload),id=`${key}:${data.toolCallId||event.id}`,previous=run.calls.get(id),call=merge(previous,event);
         if(previous){const index=run.entries.indexOf(previous);if(index>=0)run.entries[index]=call;}else run.entries.push(call);
         run.calls.set(id,call);run.version++;
+      }else if(["question_pending","question_answered","question_cancelled"].includes(event.type)){
+        const id=parse(event.payload).id,previous=run.entries.find(entry=>entry.kind==="question"&&entry.id===id),entry=mergeQuestion(previous,event);
+        if(!entry)return false;if(entry===previous)return true;
+        if(previous)run.entries[run.entries.indexOf(previous)]=entry;else run.entries.push(entry);
+        run.version++;
       }else if(event.type==="session_warning" && parse(event.payload).code==="session_checkpoint_unavailable") {run.entries.push({kind:"notice"});run.version++;}
       else if(event.type.startsWith("task_")&&["task_completed","task_failed","task_cancelled","task_interrupted"].includes(event.type)) {run.status=event.type.slice(5);run.version++;}
       if(event.type==="task_phase" && parse(event.payload).phase==="waiting_children"){
@@ -165,15 +205,15 @@
       const indicator=()=>{let row=rows.get("live");if(!row){row=node("div","activity-live");row.setAttribute("role","status");const dots=node("span","response-dots");dots.setAttribute("aria-hidden","true");for(let i=0;i<3;i++)dots.appendChild(node("i",""));row._label=node("span","activity-live-label");row.append(dots,row._label);rows.set("live",row);}row._label.textContent=`${live}…`;return row;};
       if(!run?.entries.length){rows.clear();container.replaceChildren(live?indicator():node("p","activity-empty",options.english?"No execution activity observed yet.":"尚未观察到执行活动。"));return;}
       for(const [index,entry] of run.entries.entries()){
-        const key=entry.kind==="tool"?JSON.stringify([taskID,entry.id]):`${entry.kind}:${index}`;
+        const key=["tool","question"].includes(entry.kind)?JSON.stringify([taskID,runID||"legacy",entry.kind,entry.id]):`${entry.kind}:${index}`;
         let row=rows.get(key);
-        if(!row){row=node("div",entry.kind==="text"?"activity-assistant":entry.kind==="thinking"?"activity-row activity-thinking":"activity-row");rows.set(key,row);}
+        if(!row){row=node("div",entry.kind==="text"?"activity-assistant":entry.kind==="thinking"?"activity-row activity-thinking":entry.kind==="question"?"activity-row activity-question":"activity-row");rows.set(key,row);}
         if(entry.kind==="thinking"){const streaming=!!options.live&&status==="running"&&!run.status&&options.phase!=="waiting_children"&&index===run.entries.length-1;const version=`${entry.version}:${streaming}:${options.english}`;if(row._version!==version){renderThinking(row,entry,{...options,streaming});row._version=version;}}
         else if(entry.kind==="text"){const text=redact(entry.text);if(row.textContent!==text)row.textContent=text;}
         else if(entry.kind==="notice")row.textContent=options.english?"Session checkpoint could not be saved. History reuse is not reliable for this turn.":"会话 checkpoint 未能保存，本轮历史续用不保证可靠。";
         else if(row._version!==`${entry.version}:${status}:${options.english}`){
-          const stateKey=JSON.stringify([taskID,runID||"legacy",entry.id]);row._open=this.expanded.get(stateKey)||false;
-          renderTool(row,entry,{...options,status,onToggle:open=>this.expanded.set(stateKey,open)});row._version=`${entry.version}:${status}:${options.english}`;
+          const stateKey=entry.kind==="question"?JSON.stringify([taskID,runID||"legacy","question",entry.id]):JSON.stringify([taskID,runID||"legacy",entry.id]);row._open=this.expanded.get(stateKey)||false;
+          const render=entry.kind==="question"?renderQuestion:renderTool;render(row,entry,{...options,status,onToggle:open=>this.expanded.set(stateKey,open)});row._version=`${entry.version}:${status}:${options.english}`;
         }
         desired.push(row);
       }

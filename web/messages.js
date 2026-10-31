@@ -15,11 +15,11 @@
       if (event.type === "team_plan") {
         if (Array.isArray(data.tasks) && data.tasks.length <= 9 && data.tasks.every(work => work && typeof work.title === "string" && (!work.depends_on || Array.isArray(work.depends_on)))) state.plans.set(event.id, {id:`plan:${event.id}`,kind:"plan",plan:data,time:event.created_at,eventID:event.id});
       }
-      if (!["run_starting","run_ready","text_delta","thinking_delta","task_phase","tool_execution_start","tool_execution_end","task_completed","task_failed","task_cancelled","task_interrupted"].includes(event.type)&&!event.type.startsWith("permission_")) return true;
+      if (!["run_starting","run_ready","text_delta","thinking_delta","task_phase","tool_execution_start","tool_execution_end","task_completed","task_failed","task_cancelled","task_interrupted"].includes(event.type)&&!event.type.startsWith("permission_")&&!event.type.startsWith("question_")) return true;
       const key = event.run_id || "legacy";
       let run = state.runs.get(key);
       if(!run&&event.type==="tool_execution_end")return true;
-      if (!run) { run = {id:`reply:${event.task_id}:${key}`,kind:"reply",runID:event.run_id || "",time:event.created_at,eventID:event.id,text:"",status:"running",tools:new Map(),approvals:new Set()}; state.runs.set(key,run); }
+      if (!run) { run = {id:`reply:${event.task_id}:${key}`,kind:"reply",runID:event.run_id || "",time:event.created_at,eventID:event.id,text:"",status:"running",tools:new Map(),approvals:new Set(),questions:new Set()}; state.runs.set(key,run); }
       if(event.type==="run_starting")run.phase="starting";
       if(event.type==="run_ready")run.phase="responding";
       if (event.type === "text_delta") {run.text += event.payload;run.phase="typing";run.textAt=Date.parse(event.created_at)||0;run.lastStream="text";}
@@ -34,14 +34,17 @@
       }
       if(["permission_requested","permission_pending"].includes(event.type))run.approvals.add(data.id||event.id);
       else if(event.type.startsWith("permission_"))run.approvals.delete(data.id||event.id);
+      if(event.type==="question_pending")run.questions.add(data.id||event.id);
+      else if(event.type==="question_answered"||event.type==="question_cancelled")run.questions.delete(data.id||event.id);
       if(event.type==="task_phase"&&data.phase==="waiting_children")run.tools.clear();
-      if (["task_completed","task_failed","task_cancelled","task_interrupted"].includes(event.type)) { run.status=event.type.slice(5); run.summary=data.summary || ""; run.finalText=typeof data.reply==="string"?data.reply:undefined; run.terminal=true;run.tools.clear();run.approvals.clear(); }
+      if (["task_completed","task_failed","task_cancelled","task_interrupted"].includes(event.type)) { run.status=event.type.slice(5); run.summary=data.summary || ""; run.finalText=typeof data.reply==="string"?data.reply:undefined; run.terminal=true;run.tools.clear();run.approvals.clear();run.questions.clear(); }
       return true;
     }
     response(task,run,latest=true,now=Date.now()) {
       if(!latest||run?.terminal||terminal(task.status))return null;
       if(task.control?.dispatch_paused)return {kind:"dispatch_paused"};
       if(run?.approvals?.size||task.phase==="waiting_approval")return {kind:"waiting_approval"};
+      if(run?.questions?.size||task.phase==="waiting_input")return {kind:"waiting_input"};
       if(["waiting_children","waiting_dependency","conversation_queue","workspace_queue","run_slot_queue","queued"].includes(run?.phase||task.phase))return {kind:run?.phase||task.phase};
       if(run?.tools?.size)return {kind:"tool",tool:[...run.tools.values()].at(-1)};
       if(run?.phase==="typing"&&now-(run.textAt||0)>=0&&now-run.textAt<1600)return {kind:"typing"};
@@ -107,6 +110,7 @@
       if(!state)return;
       const labels={typing:["正在回复","Replying"],responding:["等待响应","Waiting for response"],starting:["正在启动","Starting"],queued:["已收到 · 等待执行","Received · queued"],waiting_children:["等待本轮成员交付","Waiting for this turn’s members"],waiting_dependency:["等待前置交付","Waiting for dependency"],workspace_queue:["等待工作区","Waiting for workspace"],run_slot_queue:["等待空闲执行位","Waiting for a run slot"],waiting_approval:["等待你的授权","Waiting for your approval"],dispatch_paused:["自动派工已暂停","Auto-dispatch paused"]};
       labels.conversation_queue = ["等待前一条回复", "Waiting for the previous response"];
+      labels.waiting_input=["等待你的选择","Waiting for your choice"];
       const label=speechOnly && ["tool", "responding"].includes(state.kind) ? (english ? "Working" : "执行中") : state.kind==="tool"?(window.BotsTeamActivity?.describe({name:state.tool,args:{}},english).title||(english?"Using tool":"正在使用工具")):(labels[state.kind]||labels.responding)[english?1:0];
       if(ref.presenceLabel.textContent!==label)ref.presenceLabel.textContent=label;ref.presence.dataset.state=state.kind;
       if(speechOnly)ref.presenceTime.hidden=true;

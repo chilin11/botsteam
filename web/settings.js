@@ -33,8 +33,8 @@
     const state = declared?.verification === "user-tested" ? "user-tested" : "available";
     return { eligible: true, supported: true, wire, state };
   };
-  const tierWarning = english => english ? "Fast may cost extra. Provider may fall back; missing tier evidence means unknown, not Fast. Only this Bot's subsequent Runs; no model/reasoning change or inheritance to teammates." : "Fast 可能额外收费；服务商可能回退，缺少实际档位证据即未知，不代表 Fast。仅此 Bot 的后续 Run 生效，不换模型、不降推理、不传给队友。";
-  const tierStateLabel=(cap,en)=>({unsupported:en?"Unsupported model/protocol":"非 GPT 家族或协议不支持",unverified:en?"Provider protocol not confirmed":"Provider 协议尚未确认","standard-only":en?"Standard only (Fast explicitly disabled)":"仅标准档（已显式禁用 Fast）",available:en?"Fast request available · provider support unverified":"可请求 Fast · 服务商支持未验证","user-tested":en?"User-declared tested gateway":"用户声明已测试的网关能力"})[cap.state]||(en?"Unconfirmed":"未确认");
+  const tierWarning = english => english ? "Fast requests may cost extra; the provider may ignore or fall back. Only this Bot's subsequent Runs; model and reasoning stay unchanged." : "Fast 请求可能额外收费，是否加速由服务商决定，也可能回退。仅此 Bot 的后续 Run 生效，不换模型、不改推理、不传给队友。";
+  const tierStateLabel=(cap,en)=>({unsupported:en?"Fast unavailable for this model/protocol":"当前模型或协议不支持 Fast",unverified:en?"Fast unavailable until the protocol is configured":"配置协议后才能请求 Fast","standard-only":en?"Fast disabled for this model":"此模型已禁用 Fast",available:en?"Fast can be requested; provider decides the actual tier":"可请求 Fast，实际档位由服务商决定","user-tested":en?"Gateway marked tested by you":"此网关已由用户标记为测试过"})[cap.state]||(en?"Fast unavailable":"Fast 不可用");
   const renderBotTier=(model,api,english,value,busy=false)=>{
     let select=document.getElementById("cfg-service-tier");
     if(!select){
@@ -42,13 +42,13 @@
       select=node("select","grok-select");select.id="cfg-service-tier";label.htmlFor=select.id;hint.id="cfg-service-tier-hint";select.setAttribute("aria-describedby",hint.id);group.append(label,select,hint);
       document.getElementById("cfg-model-context-tip").parentElement.appendChild(group);
     }
-    const previous=value===undefined?(select.value||"auto"):value,cap=serviceTierCapability(model,api);select.replaceChildren();
-    for(const [key,zh,en]of[["auto","跟随服务商（兼容旧配置）","Auto · provider inheritance"],["default","关闭 Fast · 明确标准档","Fast off · explicit standard"],["fast","开启 Fast（可能额外收费）","Fast on · may cost extra"]]){const option=node("option","",english?en:zh);option.value=key;option.disabled=key==="fast"&&!cap.supported || key==="default"&&!cap.eligible;select.appendChild(option);}
-    select.value=previous||"auto";select.disabled=busy;
+    const previous=value===undefined?select.value:value,cap=serviceTierCapability(model,api);select.replaceChildren();
+    for(const [key,zh,en]of[["default","关闭 · 普通","Off · Standard"],["fast","开启 · Fast 请求","On · request Fast"]]){const option=node("option","",english?en:zh);option.value=key;option.disabled=key==="fast"&&!cap.supported;select.appendChild(option);}
+    select.value=previous==="fast"&&cap.supported?"fast":"default";select.disabled=busy;
     document.getElementById("cfg-service-tier-hint").textContent=`${tierStateLabel(cap,english)}${english?". ":"。"}${tierWarning(english)}`;
     return select;
   };
-  // Bounded Run-scoped projection; never infer actual tier from HTTP status or a Bot preference.
+  // Retain bounded legacy observations, but display only the Run's frozen request mode.
   const ingestTier=(runs,event)=>{
     if(!event.run_id)return;runs ||= {};
     let data;try{data=JSON.parse(event.payload);}catch{return runs;}
@@ -58,12 +58,13 @@
     return runs;
   };
   const tierRunLabel=(run,english)=>{
-    if(!run?.config || !isGPTFamily(run.config.model_id))return "";
-    const config=run.config,calls=Object.values(run.calls),fast=calls.filter(call=>call.phase==="confirmed"&&["fast","priority"].includes(call.actual)).length;
-    const fallback=calls.filter(call=>call.phase==="fallback").length,standard=calls.filter(call=>call.phase==="confirmed"&&call.actual==="default").length;
-    const unknown=calls.filter(call=>["unknown","requested"].includes(call.phase)).length;
-    const requested=config.wire||config.preference||"auto";
-    return english?`GPT tier · requested ${requested} · Fast ${fast} / standard ${standard} / fallback ${fallback} / unknown ${unknown||(!calls.length?1:0)}`:`GPT 档位 · 请求 ${requested} · Fast ${fast} / 标准 ${standard} / 回退 ${fallback} / 未知 ${unknown||(!calls.length?1:0)}`;
+    if(!run?.config)return "";
+    // Old Auto omitted the override and could inherit Fast. Only an explicit
+    // frozen wire or legacy explicit preference can name a historical request.
+    const config=run.config,requested=config.wire||(["fast","default"].includes(config.preference)?config.preference:"");
+    if(!requested)return "";
+    const fast=isGPTFamily(config.model_id)&&["fast","priority"].includes(requested)&&config.capability?.eligible!==false;
+    return fast?(english?"Fast requested":"Fast 请求"):(english?"Standard":"普通");
   };
   window.BotsTeamServiceTier=Object.freeze({isGPTFamily,capability:serviceTierCapability,warning:tierWarning,stateLabel:tierStateLabel,renderBot:renderBotTier,ingest:ingestTier,runLabel:tierRunLabel});
   class Settings {
@@ -369,7 +370,7 @@
       for(const[value,zh,en]of[["","默认 · 允许请求 Fast (service_tier=fast)","Default · allow Fast requests (service_tier=fast)"],["standard","仅标准档 · 禁用 Fast","Standard only · Fast disabled"],["priority","网关需要 service_tier=priority","Custom gateway: service_tier=priority"],["fast","显式指定 service_tier=fast","Explicit service_tier=fast"]]){const option=node("option","",this.text(zh,en));option.value=value;tierSelect.appendChild(option);}
       tierSelect.value=model.botsteam?.serviceTier?.mode||"";
       tierSelect.addEventListener("change",()=>{const current=this.catalog.find(item=>item.id===model.id),app={...current.botsteam};if(tierSelect.value)app.serviceTier={mode:tierSelect.value,...(current.botsteam?.serviceTier?.mode===tierSelect.value&&current.botsteam.serviceTier.verification==="user-tested"?{verification:"user-tested"}:{})};else delete app.serviceTier;this.updateModel(model.id,{botsteam:app});});
-      tierGroup.append(tierLabel,node("p","field-hint",this.text("gpt-* 或带 Provider 前缀的 …/gpt-*，使用 Responses/Chat 协议即可请求；不自动开启 Bot 的 Fast。名称匹配不是实际加速证明，响应未返回档位记为未知。保存不会发送模型请求。", "gpt-* and provider-prefixed …/gpt-* with Responses/Chat may request Fast; Bots are not auto-enabled. Name eligibility is not acceleration evidence; missing response tier stays unknown. Saving sends no model request.")));parent.appendChild(tierGroup);
+      tierGroup.append(tierLabel,node("p","field-hint",this.text("gpt-* 或带 Provider 前缀的 …/gpt-*，使用 Responses/Chat 协议即可请求；不自动开启 Bot 的 Fast。Fast 仅代表请求，不保证实际加速。保存不会发送模型请求。", "gpt-* and provider-prefixed …/gpt-* with Responses/Chat may request Fast; Bots are not auto-enabled. A Fast request does not guarantee acceleration. Saving sends no model request.")));parent.appendChild(tierGroup);
       if(reasoningEnabled(model)){
         const group=node("fieldset","model-thinking-levels");group.appendChild(node("legend","",this.text("支持的推理等级","Supported reasoning levels")));
         for(const level of thinkingLevels){

@@ -146,6 +146,16 @@ func (e *Engine) DelegatePlan(ctx context.Context, parentID string, plan Delegat
 	if project == nil || leader == nil || leader.Role != "leader" || parent.Mode != core.ModeLeader || project.LeaderEmployeeID != leader.ID {
 		return nil, errors.New("only the configured project Leader in team mode may plan delegation")
 	}
+	assessments := make([]*WorkAssessment, 0, len(ordered)+1)
+	for _, work := range ordered {
+		assessments = append(assessments, work.Assessment)
+	}
+	if plan.Review {
+		assessments = append(assessments, nil)
+	}
+	if err := e.dispatchAllowed(ctx, parentID, assessments...); err != nil {
+		return nil, err
+	}
 	existing, err := e.store.TaskPlan(ctx, parentID, plan.ID)
 	if err != nil {
 		return nil, err
@@ -159,9 +169,6 @@ func (e *Engine) DelegatePlan(ctx context.Context, parentID string, plan Delegat
 			return nil, errors.New("plan_id already exists with different work; choose a new ID for a revised plan")
 		}
 		return &receipt, nil
-	}
-	if err := e.dispatchAllowed(ctx, parentID); err != nil {
-		return nil, err
 	}
 	children, err := e.store.ListSubtasks(ctx, parentID)
 	if err != nil {

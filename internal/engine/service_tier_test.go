@@ -37,17 +37,25 @@ func TestServiceTierSnapshotEnvAndCacheAreIndependentPerBot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if first.Wire != "fast" || second.Wire != "default" || third.Wire != "" {
+	if first.Wire != "fast" || second.Wire != "default" || third.Wire != "default" {
 		t.Fatalf("snapshot mutated or inherited: %+v %+v %+v", first, second, third)
 	}
 	env := map[string]string{"BOTSTEAM_CACHE_KEY": "stable", "BOTSTEAM_SERVICE_TIER": "inherited-fast"}
 	serviceTierEnv(env, third, "p", "gpt-5.4")
-	if env["BOTSTEAM_SERVICE_TIER"] != "" || env["BOTSTEAM_CACHE_KEY"] != "stable" {
-		t.Fatal("auto inherited process-wide Fast or changed cache")
+	if env["BOTSTEAM_SERVICE_TIER"] != "default" || env["BOTSTEAM_CACHE_KEY"] != "stable" {
+		t.Fatal("legacy auto inherited process/provider Fast or changed cache")
 	}
 	serviceTierEnv(env, first, "p", "gpt-5.4")
 	if env["BOTSTEAM_SERVICE_TIER"] != "fast" {
 		t.Fatal("frozen Run lost wire tier")
+	}
+	unsupported, err := piruntime.ResolveServiceTier(dir, "p", "claude-sonnet", "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	serviceTierEnv(env, unsupported, "p", "claude-sonnet")
+	if env["BOTSTEAM_SERVICE_TIER"] != "" || env["BOTSTEAM_CACHE_KEY"] != "stable" {
+		t.Fatal("off injected a tier into a non-GPT model or changed cache")
 	}
 	db, err := store.Open(filepath.Join(t.TempDir(), "tiers.db"))
 	if err != nil {

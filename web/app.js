@@ -27,7 +27,7 @@
   let eventSource = null;
   let streamState = "connecting", statusActiveRuns = 0, statusReachable = true;
   let workspaceLayout = null, deliveryUI = null, turnChangesUI = null, turnUsageUI = null;
-  let conversationsUI = null, currentConversationId = "", conversationRail = null, todoDock = null;
+  let conversationsUI = null, currentConversationId = "", conversationRail = null, todoDock = null, questionInbox = null;
   let sessionRenewal = null;
 
   // Active View State (PI-Desktop & Codex style dual workspace)
@@ -148,6 +148,8 @@
   Object.assign(i18n.en, {cfgLevel:"Level",levelPrincipal:"Principal",levelSenior:"Senior",levelMid:"Mid",levelJunior:"Junior",roleFullstack:"Full-stack engineer",roleQA:"QA engineer",delegationHint:"The Leader assigns work by role, level and the first paragraph of these instructions, so state the specialty there. With a Code reviewer on the team, the Leader queues a review after implementation for non-trivial or risky changes (not for small edits); it is skipped at no token cost when nothing changed."});
   Object.assign(i18n.zh, {stopTeam:"停止团队",newMessages:"有新消息 ↓",interruptTask:"停止",interrupting:"停止中…",continueNew:"继续（新请求）",adjustRetry:"调整 / 改派",retryNote:"新请求将检查当前文件和未验证的 WIP，不会撤销已写入的文件。",retryInstructions:"补充要求",stoppedUnverified:"已停止 · 未完成 / 未验证",blockedUpstream:"未执行：上游被用户打断",dispatchPaused:"自动派工已暂停 · 等待你明确继续",phase_waiting_dependency:"等待依赖",phase_workspace_queue:"工作区排队",phase_run_slot_queue:"等待执行位",phase_waiting_children:"等待成员",phase_running:"执行中",phase_starting:"启动中",phase_queued:"排队中",phase_waiting_approval:"等待授权"});
   Object.assign(i18n.en, {stopTeam:"Stop team",newMessages:"New messages ↓",interruptTask:"Stop",interrupting:"Stopping…",continueNew:"Continue (new request)",adjustRetry:"Adjust / reassign",retryNote:"A new request checks current files and unverified WIP. It does not undo existing writes.",retryInstructions:"Additional instructions",stoppedUnverified:"Stopped · incomplete / unverified",blockedUpstream:"Not executed: upstream interrupted by user",dispatchPaused:"Auto-dispatch paused · explicit continuation required",phase_waiting_dependency:"Waiting for dependency",phase_workspace_queue:"Workspace queue",phase_run_slot_queue:"Waiting for a run slot",phase_waiting_children:"Waiting for members",phase_running:"Working",phase_starting:"Starting",phase_queued:"Queued",phase_waiting_approval:"Awaiting approval"});
+  Object.assign(i18n.zh,{phase_waiting_input:"等待选择",status_waiting_input:"等待选择"});
+  Object.assign(i18n.en,{phase_waiting_input:"Waiting for your choice",status_waiting_input:"Waiting for your choice"});
   Object.assign(i18n.zh, {phase_conversation_queue:"等待前一条回复"});
   Object.assign(i18n.en, {phase_conversation_queue:"Waiting for the previous response"});
   function t(key) {
@@ -214,6 +216,7 @@
       }
     });
     pollStatus();
+    questionInbox?.render();
     document.documentElement && (document.documentElement.lang = currentLang === "en" ? "en" : "zh-CN");
     renderSidebarProjects();
     renderSidebarBots();
@@ -350,6 +353,7 @@
 
   function updateWorkspaceUI() {
     const hasProject = !!currentProject;
+    questionInbox?.render();
     const hasWorkspace = hasProject && !isDirectoryless();
     const input = document.getElementById("chat-input-text");
     input.disabled = !hasProject || workspaceAttachBusy;
@@ -461,6 +465,7 @@
     loadProviders();
     setInterval(pollStatus, 3000);
     setInterval(pollPermissions, 1500);
+    setInterval(()=>questionInbox?.refresh(),1500);
   }
 
   // --- Projects, Sidebar & Status ---
@@ -830,6 +835,7 @@
     if (document.getElementById("knowledge-modal").classList.contains("active")) loadKnowledgeList();
     taskStreams = {};
     activityProjection?.clear(); approvalCards.clear(); permissionPollSequence++;
+    questionInbox?.reset();
     clearTimeout(taskRefreshTimer); taskRefreshTimer = null;
     clearTimeout(workspaceRefreshTimer); workspaceRefreshTimer = null;
     workbench?.reset(next);
@@ -1762,6 +1768,7 @@
     activeTaskIDs = new Set(filtered.filter(task => ["pending", "running"].includes(task.status)).map(task => task.id));
     renderTimeline(filtered);
     renderTodoDock(filtered);
+    questionInbox?.render();
   }
 
   function renderTodoDock(filtered) {
@@ -2313,6 +2320,7 @@
       if (!current()) return;
       replay = false; streamState = "connected"; statusReachable = true; renderConnectionStatus();
       loadTasks(); pollPermissions();
+      questionInbox?.refresh();
     });
     source.onmessage = e => {
       if (!current()) return;
@@ -2328,6 +2336,7 @@
     activityProjection?.ingest(ev);
     if(ev.type.startsWith("service_tier_"))stream.tiers=window.BotsTeamServiceTier?.ingest(stream.tiers,ev);
     if(ev.type.startsWith("permission_"))pollPermissions();
+    questionInbox?.event(ev,replay);
     if (ev.type === "team_plan") {
       try {
         const plan = JSON.parse(ev.payload);
@@ -2376,11 +2385,11 @@
     const employee = employees.find(member => member.id === taskRefs?.empId);
     workbench?.event(ev, employee ? employeeDisplayName(employee) : "", replay);
     const terminal=["task_completed","task_failed","task_cancelled","task_interrupted"].includes(ev.type);
-    if(!record || ["team_plan","task_created","run_starting","task_phase","task_interrupt_requested","dispatch_paused","task_retry_requested"].includes(ev.type) || terminal)scheduleTaskRefresh();
+    if(!record || ev.type.startsWith("question_") || ["team_plan","task_created","run_starting","task_phase","task_interrupt_requested","dispatch_paused","task_retry_requested"].includes(ev.type) || terminal)scheduleTaskRefresh();
     let mutatesFiles=false;
     if(ev.type==="tool_execution_end"){try{mutatesFiles=["write","edit","bash"].includes(JSON.parse(ev.payload).toolName);}catch{}}
     if(terminal||mutatesFiles)scheduleWorkspaceRefresh();
-    if(["run_starting","run_ready","text_delta","team_plan","todo_update","tool_execution_start","tool_execution_end","task_phase"].includes(ev.type)||ev.type.startsWith("permission_")||ev.type.startsWith("service_tier_")||terminal)scheduleTimelineRender();
+    if(["run_starting","run_ready","text_delta","team_plan","todo_update","tool_execution_start","tool_execution_end","task_phase"].includes(ev.type)||ev.type.startsWith("permission_")||ev.type.startsWith("question_")||ev.type.startsWith("service_tier_")||terminal)scheduleTimelineRender();
   }
 
   // --- Workspace Files & Editor (Retained IDE Experience) ---
@@ -2729,6 +2738,7 @@
     workspaceLayout = new window.BotsTeamLayout(); workspaceLayout.init();
     deliveryUI = new window.BotsTeamDelivery({api:apiFetch,project:()=>currentProject,language:()=>currentLang,open:path=>workbench?.openArtifact(path)});
     if (window.BotsTeamTodos) todoDock = new window.BotsTeamTodos.TodoDock(document.getElementById("todo-dock"), {language:()=>currentLang,name:id=>{const member=employees.find(e=>e.id===id);return member?employeeDisplayName(member):"";}});
+    if(window.BotsTeamQuestions)questionInbox=new window.BotsTeamQuestions.Inbox(document.getElementById("question-stack"),{language:()=>currentLang,project:()=>currentProject?.id||"",fetch:apiFetch,visible:q=>taskInCurrentView({channel:q.channel,assigned_employee_id:q.employee_id,conversation_id:q.conversation_id}),name:id=>{const member=employees.find(e=>e.id===id);return member?employeeDisplayName(member):"";},notice:showNotice});
     if (window.BotsTeamConversations) conversationsUI = new window.BotsTeamConversations({api:apiFetch,project:()=>isDirectoryless()?null:currentProject,language:()=>currentLang,icon:mountIcon,onSelect:selectConversation,notice:showNotice,rerender:renderConversationRail});
     if (window.BotsTeamTurnChanges) turnChangesUI = new window.BotsTeamTurnChanges({api:apiFetch,project:()=>currentProject,language:()=>currentLang,open:(path,mode)=>mode==="diff"?openFile(path,"diff"):workbench?.openArtifact(path),name:id=>{const member=employees.find(e=>e.id===id);return member?employeeDisplayName(member):"";}});
     if (window.BotsTeamTurnUsage) turnUsageUI = new window.BotsTeamTurnUsage({api:apiFetch,project:()=>currentProject,scope:()=>draftKey(),language:()=>currentLang,name:id=>{const member=employees.find(e=>e.id===id);return member?employeeDisplayName(member):"";}});

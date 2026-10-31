@@ -59,6 +59,7 @@ type job struct {
 	yield             chan struct{}
 	err               error
 	runID, phase      string
+	questionsClosed   bool // guarded by Engine.mu; closed before attempt teardown
 }
 type Engine struct {
 	store              *store.Store
@@ -80,7 +81,8 @@ type Engine struct {
 	baselines          sync.Map // runID -> piruntime.TokenCounts of a continued session at run start
 	usageUncertain     sync.Map // continued runs whose usage baseline could not be read
 
-	workerSessions sync.Map // shared member-session directory -> exclusive task ID
+	workerSessions sync.Map                    // shared member-session directory -> exclusive task ID
+	questions      map[string]*pendingQuestion // live Run-bound user decisions; guarded by mu
 }
 
 func NewEngine(s *store.Store, opts Options) *Engine {
@@ -255,7 +257,7 @@ func (e *Engine) delegateSubtask(ctx context.Context, parentTaskID, assignedBotI
 	if parent == nil {
 		return nil, fmt.Errorf("parent task %s not found", parentTaskID)
 	}
-	if err := e.dispatchAllowed(ctx, parent.ID); err != nil {
+	if err := e.dispatchAllowed(ctx, parent.ID, assessment); err != nil {
 		return nil, err
 	}
 	if e.fencedLocked(parent.ProjectID, parent.ConversationID) {

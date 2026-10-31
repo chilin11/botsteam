@@ -219,6 +219,18 @@ func (e *Engine) waitChildren(ctx context.Context, parentID string) error {
 			}
 		}
 		if ready {
+			// Terminal persistence can precede final job removal. Takeover must
+			// wait for Pi teardown, event draining and all file leases to settle.
+			e.mu.Lock()
+			for _, child := range children {
+				if e.jobs[child.ID] != nil {
+					ready = false
+					break
+				}
+			}
+			e.mu.Unlock()
+		}
+		if ready {
 			return nil
 		}
 		select {
@@ -310,11 +322,13 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 	if err == nil {
 		j.runID = runID
 		j.phase = "starting"
+		j.questionsClosed = false
 	}
 	e.mu.Unlock()
 	if err != nil {
 		return err
 	}
+	defer e.cancelRunQuestions(t.ID, runID)
 	endServiceTier, err := e.beginServiceTierRun(j.ctx, t.ID, runID, serviceTier)
 	if err != nil {
 		return err
@@ -334,6 +348,8 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 	}
 	// All terminal writes use a timeout created HERE, after the attempt has ended.
 	defer func() {
+		// Fence decisions before process teardown or terminal persistence begins.
+		e.cancelRunQuestions(t.ID, runID)
 		if stopRefresh != nil {
 			stopRefresh()
 		}
@@ -531,7 +547,13 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 	if err = e.emit(j.ctx, t.ID, runID, "run_starting", emp.ID); err != nil {
 		return err
 	}
-	if err = client.ConfigureServiceTierRetry(j.ctx, serviceTier); err != nil {
+	if t.ParentID != "" {
+		// A failed member returns its scope to the Leader rather than making
+		// repeated quota/model requests. Root chats retain their retry policy.
+		if _, err = client.Call(j.ctx, "set_auto_retry", map[string]any{"enabled": false}); err != nil {
+			return fmt.Errorf("disable member automatic retry: %w", err)
+		}
+	} else if err = client.ConfigureServiceTierRetry(j.ctx, serviceTier); err != nil {
 		return fmt.Errorf("disable Fast automatic retry: %w", err)
 	}
 	effective, err := client.ConfirmStartup(j.ctx)

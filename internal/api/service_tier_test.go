@@ -67,11 +67,7 @@ func TestServiceTierEmployeeAPIIsPerBotAndPartial(t *testing.T) {
 		}
 		emp, _ = db.GetEmployee(context.Background(), emp.ID)
 		snapshot, err = piruntime.ResolveServiceTier(filepath.Join(dir, "agent"), "p", "gpt-5.4", emp.ServiceTier)
-		want := ""
-		if tier == "default" {
-			want = "default"
-		}
-		if err != nil || snapshot.Wire != want {
+		if err != nil || snapshot.Wire != "default" {
 			t.Fatalf("explicit off/auto: %+v %v", snapshot, err)
 		}
 	}
@@ -94,7 +90,7 @@ func TestServiceTierEmployeeAPIIsPerBotAndPartial(t *testing.T) {
 	}
 }
 
-func TestServiceTierPrefixedGPTWithoutDeclarationSavesThreeStates(t *testing.T) {
+func TestServiceTierPrefixedGPTKeepsLegacyAutoButResolvesItToStandard(t *testing.T) {
 	srv, db, request := setupTestServer(t)
 	defer db.Close()
 	dir := t.TempDir()
@@ -120,7 +116,7 @@ func TestServiceTierPrefixedGPTWithoutDeclarationSavesThreeStates(t *testing.T) 
 		snapshot, err := piruntime.ResolveServiceTier(filepath.Join(dir, "agent"), emp.ProviderID, emp.ModelID, emp.ServiceTier)
 		want := preference
 		if preference == "auto" {
-			want = ""
+			want = "default"
 		}
 		if err != nil || snapshot.Wire != want {
 			t.Fatalf("%s: %+v %v", preference, snapshot, err)

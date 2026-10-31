@@ -250,6 +250,10 @@ func (s *Server) serveRuntime(w http.ResponseWriter, r *http.Request, run permis
 			s.serveTodoWrite(ctx, w, run, req.Args)
 			return
 		}
+		if req.Name == "ask_user" {
+			s.serveAskUser(ctx, w, run, req.CallID, req.Args)
+			return
+		}
 		if req.Name == "computer_screenshot" || req.Name == "computer_action" {
 			s.serveComputerUse(ctx, w, run, req.Name, req.Args)
 			return

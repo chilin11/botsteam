@@ -111,7 +111,7 @@ func validateRun(req StartRequest) error {
 }
 func remoteToolAllowed(t, goos string) bool {
 	switch t {
-	case "read", "write", "edit", "ls", "todo_write", "memory_search", "memory_save", "memory_forget", "task_history", "skill_save", "skill_list", "skill_read", "team_list", "delegate_tasks", "delegate_task", "task_result", "Browser", "preview_file":
+	case "read", "write", "edit", "ls", "todo_write", "ask_user", "memory_search", "memory_save", "memory_forget", "task_history", "skill_save", "skill_list", "skill_read", "team_list", "delegate_tasks", "delegate_task", "task_result", "Browser", "preview_file":
 		return true
 	case "bash":
 		return goos != "windows"

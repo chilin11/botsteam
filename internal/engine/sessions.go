@@ -321,12 +321,18 @@ func (e *Engine) resumePrompt(ctx context.Context, task *core.Task) (string, err
 	if err != nil {
 		return "", err
 	}
+	takeovers, omittedTakeovers, err := e.takeoverPacket(ctx, rows, control)
+	if err != nil {
+		return "", err
+	}
 	data, err := json.Marshal(struct {
 		Children          []childState      `json:"delegated_task_statuses"`
 		Deliveries        []childDelivery   `json:"ready_child_deliveries,omitempty"`
 		OmittedDeliveries []string          `json:"omitted_delivery_task_ids,omitempty"`
+		Takeovers         []leaderTakeover  `json:"leader_takeover_tasks,omitempty"`
+		OmittedTakeovers  []string          `json:"omitted_takeover_task_ids,omitempty"`
 		Control           *core.TaskControl `json:"task_control,omitempty"`
-	}{children, deliveries, omitted, control})
+	}{children, deliveries, omitted, takeovers, omittedTakeovers, control})
 	if err != nil {
 		return "", err
 	}

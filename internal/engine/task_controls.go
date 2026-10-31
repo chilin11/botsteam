@@ -62,13 +62,42 @@ func (e *Engine) InterruptTask(ctx context.Context, id string, req InterruptRequ
 	}
 	return e.store.GetTask(ctx, id)
 }
-func (e *Engine) dispatchAllowed(ctx context.Context, parentID string) error {
+func (e *Engine) dispatchAllowed(ctx context.Context, parentID string, assessments ...*WorkAssessment) error {
 	c, err := e.store.TaskControl(ctx, parentID)
 	if err != nil {
 		return err
 	}
 	if c.DispatchPaused {
 		return errors.New("dispatch paused by user interruption; summarize existing outcomes only; user must explicitly continue as a new request")
+	}
+	parent, err := e.store.GetTask(ctx, parentID)
+	if err != nil {
+		return err
+	}
+	if parent != nil && parent.Mode == core.ModeLeader && parent.ParentID == "" {
+		children, err := e.store.ListSubtasks(ctx, parentID)
+		if err != nil {
+			return err
+		}
+		if len(leaderTakeoverCandidates(children, c)) > 0 {
+			if len(assessments) == 0 {
+				return errLeaderTakeoverRequired
+			}
+			for _, assessment := range assessments {
+				if assessment == nil || assessment.Escalates == "" {
+					return errLeaderTakeoverRequired
+				}
+				source, err := e.store.GetTask(ctx, assessment.Escalates)
+				if err != nil {
+					return err
+				}
+				if source == nil || source.ParentID != parentID || source.ProjectID != parent.ProjectID || source.Status != core.TaskFailed || !needsCapabilityEscalation(source, source.ResultSummary) || takeoverStopped(source.Control) || e.jobs[source.ID] != nil {
+					return errLeaderTakeoverRequired
+				}
+			}
+			// The existing assessmentHandoff guard still checks target level,
+			// one-continuation budget and handoff before any task is created.
+		}
 	}
 	return nil
 }

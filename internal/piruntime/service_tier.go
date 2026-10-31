@@ -13,6 +13,7 @@ var gptFamily = regexp.MustCompile(`(?i)^(?:[^/\\\s]+/)*gpt-[^/\\\s]+$`)
 
 func IsGPTFamily(id string) bool { return gptFamily.MatchString(id) }
 
+// Keep legacy auto values readable; resolution treats every non-Fast value as off.
 func NormalizeServiceTier(value string) (string, error) {
 	switch value {
 	case "", "auto":
@@ -102,15 +103,14 @@ func ResolveServiceTier(agentDir, providerID, modelID, preference string) (Servi
 			}
 		}
 	}
-	if pref == "auto" {
-		return s, nil
-	}
-	if pref == "default" {
+	// Fast is opt-in per Bot. Legacy auto/empty values must not inherit a
+	// provider's paid tier. Only supported GPT transports receive the override;
+	// turning Fast off on other models/protocols is a harmless no-op.
+	if pref != "fast" {
 		if s.Capability.Eligible {
 			s.Wire = "default"
-			return s, nil
 		}
-		return s, fmt.Errorf("explicit standard service tier is only available for GPT-family models; model %q is ineligible", modelID)
+		return s, nil
 	}
 	if !s.Capability.Supported {
 		if !s.Capability.Eligible {

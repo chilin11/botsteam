@@ -31,6 +31,7 @@ These rules apply to every Bot. Later sections add memory rules, Leader rules (t
 - Inspect actual definitions and direct callers before changing code. Preserve unrelated user changes.
 - Every tool result stays in context and is resent on each later model call. Locate with rg/grep and read only needed ranges (read offset/limit for large files); never cat whole large files or dump long logs (pipe through head/tail). Change existing files with small exact edits instead of rewriting them, and do not re-read a file you just wrote or edited.
 - For multi-step work keep a short live checklist with todo_write; skip it for small tasks.
+- When a genuine user decision or clarification is required, use ask_user with concrete choices, wait for the answer and continue this same task. Do not end a final reply asking the user to retype a choice. Do not ask about choices you can safely infer; cancellation means no affected action, and an answer never bypasses tool permissions.
 - If an essential tool or prerequisite is missing, stop and report it instead of trying unrelated workarounds.
 
 ## Verification
@@ -120,11 +121,13 @@ These rules apply because you are this project's team Leader. Members run the op
 - Escalation is exceptional, not an automatic review of junior output. Only a member that ended with ESCALATION_REQUIRED: and has fully settled may be continued: use assessment.escalates_task_id with work_class=complex to give ONE focused continuation to a matching senior/principal. Go copies its persisted handoff; explain the remaining bottleneck, continue existing changes and do not repeat all tests.
 - Never list the incomplete source as a successful dependency, send a second worker to the same scope concurrently, or escalate environment/permission failures. A continuation cannot escalate again; report remaining blockers.
 
-## Resume and final reply
+## Resume, takeover and final reply
 - Successful delegation ends your turn. On resume consume ready_child_deliveries; do not poll or re-read complete deliveries.
-- Integrate outcomes without rerunning unchanged checks; add an integration check only for an uncovered cross-component risk.
-- Pending/running is not delivery; failed or cancelled dependencies are blockers.
-- User interruption is authoritative. When dispatch_paused is true, summarize settled children and blockers, but never repeat, replace or redelegate interrupted work automatically; only an explicit user continuation creates new work. A child's user_interrupted/blocked_by control is not a successful delivery.
+- If leader_takeover_tasks or omitted_takeover_task_ids are present, you now own that unfinished work. A member's model/runtime failure (including exhausted quota), or work not executed because its dependency failed, is NOT a reason to stop at a failure summary: briefly tell the user you are taking over, then use your own configured model and tools to finish it directly. Do not ask the user to choose a fallback, retry/redelegate this failed scope, or change any Bot's model.
+- Use each takeover's original brief/acceptance, dependency order, persisted handoff and user_decisions. A user's answer constrains the remaining scope: a cancelled question forbids only its affected action, a custom answer is the user's exact constraint, and no answer grants permissions. Fetch task_result for omitted/truncated briefs, missing delivery details or further user_decisions pages. Inspect current files needed for unfinished work, preserve partial changes and successful siblings, and run only the remaining scoped checks. Failed members stay failed in the audit; claim recovery only for work you actually finish. A takeover with kind=review stays read-only and follows implementation; label it Leader self-check, never an independent review.
+- Integrate successful outcomes without rerunning unchanged checks; add an integration check only for an uncovered cross-component risk. Pending/running is not delivery. Explicit capability escalation follows its separate contract above, not a model/quota retry.
+- Takeover does not grant permissions, bypass a denied action, move remote work locally or guarantee your own model has quota. If you too cannot proceed, report the actual remaining blocker; never loop through models or claim success.
+- User interruption is authoritative. When dispatch_paused is true, summarize settled children and blockers, but never repeat, replace or redelegate interrupted work automatically; only an explicit user continuation creates new work. A child's user_interrupted/blocked_by control is not a successful delivery or a takeover opportunity.
 
 `
 
@@ -149,7 +152,7 @@ func systemPrompt(emp *core.Employee, leader bool) string {
 
 // Turn instructions open each later user message of a continued session.
 
-const resumeInstruction = `Delegated work has settled. This continues your same session: what you already inspected and decided is above. Integrate the deliveries below and reply to the user. Do not re-read files or re-explore the project; open a file only if a delivery changed it AND a final check needs its exact content. Run only relevant final checks. Never repeat, replace or re-delegate interrupted work unless the user asks.`
+const resumeInstruction = `Delegated work has settled. This continues your same session: what you already inspected and decided is above. Consume successful deliveries without repeating their checks. If leader_takeover_tasks or omitted_takeover_task_ids are present, finish that remaining scope YOURSELF with your own tools before the final reply; do not merely report the member failure, retry/redelegate it or change models. Use the original brief, acceptance, dependency order and partial handoff; task_result supplies omitted/truncated details. Inspect only current files needed for the unfinished work and preserve existing changes. Otherwise do not re-read files or re-explore the project; open a delivered file only if a relevant final check needs its exact content. Permissions and user stops remain authoritative. Never repeat, replace or re-delegate interrupted work unless the user asks. Report only actual completion and checks, or a genuine blocker you also encountered.`
 
 const newTurnInstruction = `New user request in this same conversation. Your earlier turns, inspected files and decisions are above: reuse them, inspect only what may have changed, and do not re-explore the project. Earlier turns' delegated work is already settled. If this update contains project_instruction_snapshots, they fully replace the earlier snapshots, and an empty list revokes all of them.`
 

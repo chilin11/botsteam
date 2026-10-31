@@ -51,6 +51,7 @@
     if (terminal(status)) return { state: "stopped", label: pick(english, "已停止", "Stopped") };
     if (task.control?.user_interrupted) return { state: "stopping", label: pick(english, "停止中", "Stopping") };
     if (phase === "waiting_approval") return { state: "approval", label: pick(english, "等待你的授权", "Awaiting approval") };
+    if (phase === "waiting_input") return { state: "approval", label: pick(english, "等待你的选择", "Waiting for your choice") };
     if (status === "running") return phase === "starting" ? { state: "running", label: pick(english, "启动中", "Starting") } : { state: "running", label: pick(english, "执行中", "Working") };
     const waiting = (work.depends_on || []).map(key => plan.tasks.find(item => item.key === key)).filter(dep => dep && tasksByID.get(dep.task_id)?.status !== "completed");
     if (waiting.length) return { state: "waiting", label: pick(english, "等待 ", "Waiting for ") + waiting.map(dep => nameOf(dep.assigned_employee_id)).join(" · ") };

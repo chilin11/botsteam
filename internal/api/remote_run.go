@@ -30,7 +30,7 @@ var ErrProviderDisclosure = errors.New("Provider disclosure to this SSH host is 
 // compaction and BrowserPreview are never offered remotely.
 func remoteToolNames(t *core.Task, emp *core.Employee, remoteOS string) []string {
 	caps := emp.ToolCapabilities
-	tools := []string{"todo_write", "memory_search", "memory_save", "memory_forget", "task_history", "skill_save", "skill_list", "skill_read"}
+	tools := []string{"todo_write", "ask_user", "memory_search", "memory_save", "memory_forget", "task_history", "skill_save", "skill_list", "skill_read"}
 	if core.AllowsToolCapability(caps, "files") {
 		tools = append(tools, "read", "write", "edit", "ls")
 	}

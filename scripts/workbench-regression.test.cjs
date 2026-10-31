@@ -367,3 +367,24 @@ test('tool expansion survives end updates, replay, language changes and inspecto
   p.clear();p.ingest(first);p.ingest(end);const replayed=new Element();p.render(replayed,'worker','r1',{english:true});assert.equal(replayed.children[0].children[0].attributes['aria-expanded'],'true','rebuilding the event projection retains the same task/Run disclosure choice');assert.match(replayed.textContent,/real output/);
   const replay=new A.Projection();replay.ingest(first);replay.ingest(end);const fresh=new Element();replay.render(fresh,'worker','r1',{english:true});assert.equal(fresh.children[0].children[0].attributes['aria-expanded'],'false');assert.match(fresh.textContent,/node check.js.*Succeeded · exit 0/);assert.doesNotMatch(fresh.textContent,/real output/);
 });
+
+test('member execution refreshes durable question audit in place without a competing projection or answer form',async()=>{
+  const f=fixture(),projection=new f.context.window.BotsTeamActivity.Projection(),timers=[];
+  f.context.setTimeout=fn=>{timers.push(fn);return timers.length;};f.context.clearTimeout=()=>{};
+  const task={id:'worker',project_id:'A',assigned_employee_id:'frontend',title:'Choose layout',status:'running',phase:'waiting_input'};
+  Object.assign(f.options,{activity:()=>projection,task:id=>id===task.id?task:null,employee:()=>({id:'frontend',name:'Frontend Bot',role:'frontend'})});
+  const w=f.workbench();w.init();w.reset(f.options.project());await w.inspectMember(task.id);
+  const container=f.el('workbench-member-container'),rows=()=>descendants(container).filter(el=>el.className.split(' ').includes('activity-question'));
+  const q={id:'q',task_id:task.id,run_id:'r',project_id:'A',question:'Original layout question',status:'pending'};
+  const emit=(id,type,data)=>{const ev={id,type,task_id:data.task_id,run_id:data.run_id,payload:JSON.stringify(data)};projection.ingest(ev);w.event(ev,'Frontend Bot');};
+  const flush=async()=>{for(const fn of timers.splice(0))fn();await new Promise(resolve=>setImmediate(resolve));};
+  emit(1,'question_pending',q);assert.equal(timers.length,1,'question SSE schedules the currently open inspector');await flush();
+  assert.equal(rows().length,1);assert.equal(w.activity,null);assert.equal(projection.tasks.get(task.id).runs.get('r').version,1,'shared projection is ingested only once');
+  const row=rows()[0];assert.equal(row.children[0].attributes['aria-expanded'],'false');row.children[0].listeners.click();assert.match(row.textContent,/Original layout question.*Waiting for your choice/);
+  emit(2,'question_answered',{...q,status:'answered',answer:{choice_index:0,label:'Server-selected layout'}});await flush();
+  assert.equal(rows().length,1);assert.equal(rows()[0],row);assert.equal(row.children[0].attributes['aria-expanded'],'true');assert.match(row.textContent,/Selected option.*Server-selected layout/);
+  emit(3,'question_cancelled',{...q,id:'cancelled-question',question:'Later question',status:'cancelled'});await flush();assert.equal(rows().length,2);assert.match(rows()[1].textContent,/Question cancelled/);
+  emit(1,'question_answered',{...q,task_id:'other',question:'PRIVATE OTHER TASK',status:'answered',answer:{text:'OTHER TASK ANSWER'}});assert.equal(timers.length,0);assert.doesNotMatch(container.textContent,/PRIVATE OTHER|OTHER TASK ANSWER/);
+  assert.equal(descendants(row).some(el=>['input','textarea'].includes(el.tagName)),false,'transcript is read-only; only disclosure buttons are interactive');
+  projection.clear();f.setProject({id:'B',root_path:'/work/B'});w.reset(f.options.project());assert.doesNotMatch(container.textContent,/Original layout question|Server-selected layout/,'project reset discards the previous inspector transcript');
+});

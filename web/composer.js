@@ -32,8 +32,8 @@
     }
     refreshFast(employee,model,workspaceBusy=false) {
       const tier=window.BotsTeamServiceTier,cap=tier.capability(model||{id:employee?.model_id},this.options.providers().find(p=>p.id===employee?.provider_id)?.api),button=this.el("btn-composer-fast");
-      const preference=employee?.service_tier||"auto",available=cap.eligible&&cap.supported,state=!available?"unavailable":preference;
-      const label=state==="unavailable"?this.text("不支持","Unavailable"):state==="fast"?this.text("已开启","On"):state==="default"?this.text("已关闭 · 标准档","Off · standard"):"Auto";
+      const available=cap.eligible&&cap.supported,state=!available?"unavailable":employee?.service_tier==="fast"?"fast":"default";
+      const label=state==="fast"?this.text("开启 · Fast 请求","On · request Fast"):state==="unavailable"?this.text("普通 · Fast 不可用","Standard · Fast unavailable"):this.text("关闭 · 普通","Off · Standard");
       button.dataset.state=state;button.setAttribute("aria-pressed",String(state==="fast"));button.setAttribute("aria-label",`GPT Fast · ${label}`);
       button.disabled=!employee||this.busy||workspaceBusy;button.title=`GPT Fast · ${label} — ${tier.stateLabel(cap,this.options.language()==="en")}${this.options.language()==="en"?". ":"。"}${tier.warning(this.options.language()==="en")}`;
     }
@@ -171,10 +171,10 @@
       const model=this.options.model(employee) || {id:employee.model_id},api=this.options.providers().find(p=>p.id===employee.provider_id)?.api;
       const cap=tier.capability(model,api);
       body.appendChild(node("p","field-hint",tier.stateLabel(cap,this.options.language()==="en")));
-      if(!cap.eligible) body.appendChild(node("p","composer-popover-note",this.text(`当前模型「${model.id||"未选模型"}」或协议不能请求 Fast；仍可选择 Auto 清除旧设置。`,`Current model "${model.id||"No model"}" or protocol cannot request Fast. Auto can clear a stale preference.`)));
-      for(const[value,zh,en]of[["fast","开启 Fast（可能额外收费）","Fast on (may cost extra)"],["default","关闭 Fast · 明确标准档","Fast off · explicit standard"],["auto","跟随服务商（兼容旧配置）","Auto · inherit provider"]]){
-        const button=this.row(this.text(zh,en),value==="fast"?`service_tier=${cap.wire||"fast"}`:value==="default"?"service_tier=default":"No override",(employee.service_tier||"auto")===value,()=>this.saveTier(employee,value));
-        button.disabled=this.busy||(value==="fast"&&!cap.supported)||(value==="default"&&!cap.eligible);button.dataset.serviceTier=value;body.appendChild(button);
+      if(!cap.eligible) body.appendChild(node("p","composer-popover-note",this.text(`当前模型「${model.id||"未选模型"}」或协议不能请求 Fast，关闭即可使用普通请求。`,`Current model "${model.id||"No model"}" or protocol cannot request Fast. Turn it off to use standard requests.`)));
+      for(const[value,zh,en]of[["default","关闭 · 普通","Off · Standard"],["fast","开启 · Fast 请求","On · request Fast"]]){
+        const button=this.row(this.text(zh,en),value==="fast"?this.text("请求加速，可能额外收费","Request Fast; may cost extra"):this.text("普通请求","Standard requests"),value===(employee.service_tier==="fast"&&cap.supported?"fast":"default"),()=>this.saveTier(employee,value));
+        button.disabled=this.busy||(value==="fast"&&!cap.supported);button.dataset.serviceTier=value;body.appendChild(button);
       }
       if(cap.state==="standard-only") {
         const settings=node("button","text-btn",this.text("修改服务商的 Fast 限制…","Change Provider Fast override…"));settings.type="button";

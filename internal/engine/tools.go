@@ -183,7 +183,8 @@ func (e *Engine) RuntimeTool(ctx context.Context, taskID, name string, args json
 
 	case "task_result":
 		var req struct {
-			TaskID string `json:"task_id"`
+			TaskID               string `json:"task_id"`
+			QuestionAfterEventID int64  `json:"question_after_event_id,omitempty"`
 		}
 		if err := decodeArgs(args, &req); err != nil {
 			return nil, err
@@ -198,13 +199,27 @@ func (e *Engine) RuntimeTool(ctx context.Context, taskID, name string, args json
 		if child.ProjectID != t.ProjectID {
 			return nil, errors.New("cannot inspect task from another project")
 		}
-		return map[string]any{
+		result := map[string]any{
 			"task_id":        child.ID,
 			"status":         child.Status,
 			"result_summary": child.ResultSummary,
 			"handoff":        child.Handoff,
 			"control":        child.Control,
-		}, nil
+		}
+		if child.ParentID == t.ID {
+			page, err := e.questionDecisions(ctx, child.ID, req.QuestionAfterEventID)
+			if err != nil {
+				return nil, err
+			}
+			result["user_decisions"] = page.Decisions
+			result["next_question_event_id"] = page.Next
+			result["question_decisions_complete"] = page.Next == 0
+			result["title"] = child.Title
+			result["description"] = child.Description
+			result["dependency_task_ids"] = child.DependencyTaskIDs
+			result["input_handoff"] = child.InputHandoff
+		}
+		return result, nil
 
 	case "context_compact":
 		var req struct {

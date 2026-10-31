@@ -91,11 +91,13 @@ func (e *Engine) assemble(ctx context.Context, task *core.Task, project *core.Pr
 	dependencies = boundDependencies(dependencies, dependencyBudget)
 	children := []childState{}
 	deliveries, omittedDeliveries := []childDelivery{}, []string{}
+	var childRows []core.Task
 	if emp.Role == "leader" {
 		rows, err := e.childrenWithDeliveries(ctx, task.ID)
 		if err != nil {
 			return promptPayload{}, nil, nil, err
 		}
+		childRows = rows
 		deliveries, omittedDeliveries = readyDeliveries(rows)
 		for _, child := range rows {
 			children = append(children, childState{child.ID, child.AssignedEmployeeID, child.Status, child.Title, child.Control})
@@ -110,6 +112,14 @@ func (e *Engine) assemble(ctx context.Context, task *core.Task, project *core.Pr
 	}
 	if control == nil {
 		control = &core.TaskControl{TaskID: task.ID}
+	}
+	var takeovers []leaderTakeover
+	var omittedTakeovers []string
+	if leading {
+		takeovers, omittedTakeovers, err = e.takeoverPacket(ctx, childRows, control)
+		if err != nil {
+			return promptPayload{}, nil, nil, err
+		}
 	}
 	recap, err := e.conversationRecap(ctx, task, control.RetryOf)
 	if err != nil {
@@ -141,9 +151,11 @@ func (e *Engine) assemble(ctx context.Context, task *core.Task, project *core.Pr
 		Children          []childState          `json:"delegated_task_statuses"`
 		Deliveries        []childDelivery       `json:"ready_child_deliveries,omitempty"`
 		OmittedDeliveries []string              `json:"omitted_delivery_task_ids,omitempty"`
+		Takeovers         []leaderTakeover      `json:"leader_takeover_tasks,omitempty"`
+		OmittedTakeovers  []string              `json:"omitted_takeover_task_ids,omitempty"`
 		Dependencies      []dependencyOutcome   `json:"dependency_deliveries,omitempty"`
 		Control           *core.TaskControl     `json:"task_control"`
-	}{team, reviewGate, project.ID, project.Name, workspace, workspaceNote, instructions, recap, task.ID, task.ParentID, task.InputVersion, assignment, task.InputHandoff, children, deliveries, omittedDeliveries, dependencies, control})
+	}{team, reviewGate, project.ID, project.Name, workspace, workspaceNote, instructions, recap, task.ID, task.ParentID, task.InputVersion, assignment, task.InputHandoff, children, deliveries, omittedDeliveries, takeovers, omittedTakeovers, dependencies, control})
 	if err != nil {
 		return promptPayload{}, nil, nil, err
 	}

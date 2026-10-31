@@ -436,7 +436,7 @@
       // The App ingests its shared projection once. Only standalone Workbenches
       // own a fallback projection; never keep a competing tools/status map here.
       this.activity?.ingest(event);
-      if (["text_delta","thinking_delta","run_ready","run_starting","task_phase","session_warning","tool_execution_start","tool_execution_end","task_completed","task_cancelled","task_failed","task_interrupted"].includes(event.type)) this.refreshMember(event.task_id);
+      if (["text_delta","thinking_delta","run_ready","run_starting","task_phase","session_warning","tool_execution_start","tool_execution_end","task_completed","task_cancelled","task_failed","task_interrupted"].includes(event.type)||event.type.startsWith("question_")) this.refreshMember(event.task_id);
       if (replay || this.nativeBrowser) return;
       if (event.type === "workspace_preview") {
         try { this.previewFile(JSON.parse(event.payload).path); } catch { /* malformed old event */ }

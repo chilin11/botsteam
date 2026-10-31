@@ -53,21 +53,57 @@ func TestServiceTierManualIDsRequireConfiguredTransport(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, provider := range []string{"p", "a", "missing"} {
-		for _, preference := range []string{"fast", "default", "auto"} {
+		for _, preference := range []string{"fast", "default", "auto", ""} {
 			s, err := piruntime.ResolveServiceTier(dir, provider, "cpa/gpt-custom", preference)
-			wantErr := provider != "p" && preference != "auto"
+			wantErr := provider != "p" && preference == "fast"
 			if (err != nil) != wantErr {
 				t.Fatalf("%s %s: %+v %v", provider, preference, s, err)
 			}
-			if err == nil && provider == "p" {
-				want := preference
-				if preference == "auto" {
-					want = ""
-				}
-				if s.Wire != want {
-					t.Fatalf("%s: wire=%q want %q", preference, s.Wire, want)
+			want := ""
+			if provider == "p" {
+				want = "default"
+				if preference == "fast" {
+					want = "fast"
 				}
 			}
+			if err == nil && s.Wire != want {
+				t.Fatalf("%s %s: wire=%q want %q", provider, preference, s.Wire, want)
+			}
+		}
+	}
+}
+
+func TestServiceTierOffNeverInheritsGatewayFast(t *testing.T) {
+	dir := t.TempDir()
+	models := `{"providers":{"p":{"api":"openai-responses","models":[{"id":"gpt-fast","botsteam":{"serviceTier":{"mode":"fast"}}},{"id":"gpt-priority","botsteam":{"serviceTier":{"mode":"priority","verification":"user-tested"}}},{"id":"gpt-standard","botsteam":{"serviceTier":{"mode":"standard"}}},{"id":"gpt-unsupported","api":"anthropic-messages"},{"id":"claude-sonnet"}]},"c":{"api":"openai-completions"},"a":{"api":"anthropic-messages"}}}`
+	if err := os.WriteFile(filepath.Join(dir, "models.json"), []byte(models), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ provider, model, wire string }{
+		{"p", "gpt-fast", "default"},
+		{"p", "gpt-priority", "default"},
+		{"p", "gpt-standard", "default"},
+		{"p", "gpt-unsupported", ""},
+		{"p", "claude-sonnet", ""},
+		{"c", "gateway/gpt-custom", "default"},
+		{"a", "gpt-custom", ""},
+		{"missing", "gpt-custom", ""},
+	} {
+		for _, preference := range []string{"", "auto", "default"} {
+			s, err := piruntime.ResolveServiceTier(dir, tc.provider, tc.model, preference)
+			if err != nil || s.Wire != tc.wire {
+				t.Fatalf("%+v preference=%q: %+v %v", tc, preference, s, err)
+			}
+			wantPreference := preference
+			if wantPreference == "" {
+				wantPreference = "auto"
+			}
+			if s.Preference != wantPreference {
+				t.Fatalf("legacy preference was rewritten: %+v", s)
+			}
+		}
+		if _, err := piruntime.ResolveServiceTier(dir, tc.provider, tc.model, "fast"); (err != nil) != (tc.wire == "" || tc.model == "gpt-standard") {
+			t.Fatalf("invalid Fast eligibility: %+v %v", tc, err)
 		}
 	}
 }
@@ -80,15 +116,16 @@ func TestServiceTierBundledPiLoopback(t *testing.T) {
 	if _, err := os.Stat(pi); err != nil {
 		t.Skip("bundled Pi unavailable")
 	}
-	for _, tc := range []struct{ api, wire, actual, phase string }{
-		{"openai-completions", "fast", "fast", "confirmed"},
-		{"openai-completions", "priority", "default", "fallback"},
-		{"openai-completions", "default", "", "unknown"},
-		{"openai-completions", "", "", ""},
-		{"openai-responses", "fast", "priority", "confirmed"},
-		{"openai-completions", "fast", "http-error", "unknown"},
+	for _, tc := range []struct{ api, preference, wire, actual, phase string }{
+		{"openai-completions", "fast", "fast", "fast", "confirmed"},
+		{"openai-completions", "fast", "priority", "default", "fallback"},
+		{"openai-completions", "auto", "default", "", "unknown"},
+		{"openai-completions", "default", "default", "default", "confirmed"},
+		{"openai-responses", "", "default", "default", "confirmed"},
+		{"openai-responses", "fast", "fast", "priority", "confirmed"},
+		{"openai-completions", "fast", "fast", "http-error", "unknown"},
 	} {
-		t.Run(tc.api+"/"+tc.wire+"/"+tc.phase, func(t *testing.T) {
+		t.Run(tc.api+"/"+tc.preference+"/"+tc.wire+"/"+tc.phase, func(t *testing.T) {
 			requests := make(chan map[string]any, 16)
 			observed := make(chan piruntime.ServiceTierObservation, 4)
 			bridge := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -146,11 +183,19 @@ func TestServiceTierBundledPiLoopback(t *testing.T) {
 			dir := t.TempDir()
 			agent := filepath.Join(dir, "agent")
 			os.MkdirAll(agent, 0700)
-			b, _ := json.Marshal(map[string]any{"providers": map[string]any{"p": map[string]any{"api": tc.api, "baseUrl": model.URL + "/v1", "apiKey": "local-fixture", "models": []any{map[string]any{"id": "gpt-5.4", "reasoning": false, "input": []string{"text"}, "contextWindow": 32768, "maxTokens": 1024}}}}})
+			mode := "fast"
+			if tc.wire == "priority" {
+				mode = "priority"
+			}
+			b, _ := json.Marshal(map[string]any{"providers": map[string]any{"p": map[string]any{"api": tc.api, "baseUrl": model.URL + "/v1", "apiKey": "local-fixture", "models": []any{map[string]any{"id": "gpt-5.4", "reasoning": false, "input": []string{"text"}, "contextWindow": 32768, "maxTokens": 1024, "botsteam": map[string]any{"serviceTier": map[string]string{"mode": mode}}}}}}})
 			if err := os.WriteFile(filepath.Join(agent, "models.json"), b, 0600); err != nil {
 				t.Fatal(err)
 			}
-			env := map[string]string{"HOME": dir, "PI_OFFLINE": "1", "PI_TELEMETRY": "0", "BOTSTEAM_BRIDGE_URL": bridge.URL, "BOTSTEAM_RUN_TOKEN": "local-fixture", "BOTSTEAM_SERVICE_TIER": tc.wire, "BOTSTEAM_SERVICE_TIER_PROVIDER": "p", "BOTSTEAM_SERVICE_TIER_MODEL": "gpt-5.4", "BOTSTEAM_CACHE_KEY": "stable-fixture-cache", "BOTSTEAM_TOOL_CAPABILITIES": "[]"}
+			snapshot, err := piruntime.ResolveServiceTier(agent, "p", "gpt-5.4", tc.preference)
+			if err != nil || snapshot.Wire != tc.wire {
+				t.Fatalf("frozen snapshot: %+v %v, want wire %s", snapshot, err, tc.wire)
+			}
+			env := map[string]string{"HOME": dir, "PI_OFFLINE": "1", "PI_TELEMETRY": "0", "BOTSTEAM_BRIDGE_URL": bridge.URL, "BOTSTEAM_RUN_TOKEN": "local-fixture", "BOTSTEAM_SERVICE_TIER": snapshot.Wire, "BOTSTEAM_SERVICE_TIER_PROVIDER": "p", "BOTSTEAM_SERVICE_TIER_MODEL": "gpt-5.4", "BOTSTEAM_CACHE_KEY": "stable-fixture-cache", "BOTSTEAM_TOOL_CAPABILITIES": "[]"}
 			client, err := piruntime.NewClient(piruntime.Config{PiPath: pi, WorkDir: dir, AgentDir: agent, ExtensionPath: extension, SystemPrompt: "fixed local system", ProviderID: "p", ModelID: "gpt-5.4", ThinkingLevel: "off", Env: env})
 			if err != nil {
 				t.Fatal(err)
@@ -161,10 +206,8 @@ func TestServiceTierBundledPiLoopback(t *testing.T) {
 			if err = client.Start(ctx); err != nil {
 				t.Fatal(err)
 			}
-			if tc.wire == "fast" || tc.wire == "priority" {
-				if err = client.ConfigureServiceTierRetry(ctx, piruntime.ServiceTierSnapshot{Preference: "fast"}); err != nil {
-					t.Fatal(err)
-				}
+			if err = client.ConfigureServiceTierRetry(ctx, snapshot); err != nil {
+				t.Fatal(err)
 			}
 			if _, err = client.Prompt(ctx, "Return local fixture without tools."); err != nil {
 				t.Fatal(err)
@@ -174,13 +217,8 @@ func TestServiceTierBundledPiLoopback(t *testing.T) {
 			}
 			select {
 			case body := <-requests:
-				tier, present := body["service_tier"]
-				if tc.wire == "" {
-					if present {
-						t.Fatalf("auto injected tier: %v", tier)
-					}
-				} else if tier != tc.wire {
-					t.Fatalf("request tier=%v, want %s", tier, tc.wire)
+				if body["service_tier"] != tc.wire {
+					t.Fatalf("request tier=%v, want %s", body["service_tier"], tc.wire)
 				}
 				if tc.api == "openai-responses" && body["prompt_cache_key"] != "stable-fixture-cache" {
 					t.Fatalf("cache key lost: %v", body["prompt_cache_key"])
@@ -194,19 +232,15 @@ func TestServiceTierBundledPiLoopback(t *testing.T) {
 			if len(requests) != 0 {
 				t.Fatal("automatic paid retry observed")
 			}
-			if tc.wire != "" {
-				for _, phase := range []string{"requested", tc.phase} {
-					select {
-					case o := <-observed:
-						if o.Phase != phase || o.Requested != tc.wire || o.Call != 1 {
-							t.Fatalf("observation=%+v, want %s", o, phase)
-						}
-					case <-ctx.Done():
-						t.Fatal("missing actual bundled stream observation: " + phase)
+			for _, phase := range []string{"requested", tc.phase} {
+				select {
+				case o := <-observed:
+					if o.Phase != phase || o.Requested != tc.wire || o.Call != 1 {
+						t.Fatalf("observation=%+v, want %s", o, phase)
 					}
+				case <-ctx.Done():
+					t.Fatal("missing actual bundled stream observation: " + phase)
 				}
-			} else if len(observed) != 0 {
-				t.Fatal("legacy auto emitted paid routing observations")
 			}
 		})
 	}
