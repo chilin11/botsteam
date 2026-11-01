@@ -268,7 +268,7 @@ func TestServer_RESTEndpoints(t *testing.T) {
 		t.Errorf("expected 200 for memories, got %d (%s)", w.Code, w.Body.String())
 	}
 
-	// 13. Test task session stats & compact endpoints (inactive task returns expected error)
+	// 13. Missing stats are unavailable; this queued task is busy for compaction.
 	req = newReq("GET", "/api/tasks/"+createdTask.ID+"/stats", nil)
 	w = httptest.NewRecorder()
 	srv.ServeHTTP(w, req)
@@ -280,8 +280,8 @@ func TestServer_RESTEndpoints(t *testing.T) {
 	req = newReq("POST", "/api/tasks/"+createdTask.ID+"/compact", bytes.NewReader(cb))
 	w = httptest.NewRecorder()
 	srv.ServeHTTP(w, req)
-	if w.Code != http.StatusInternalServerError {
-		t.Errorf("expected 500 for inactive task compact, got %d (%s)", w.Code, w.Body.String())
+	if w.Code != http.StatusConflict {
+		t.Errorf("expected 409 for queued task compact, got %d (%s)", w.Code, w.Body.String())
 	}
 
 	// 14. Test employee delete: leader protected, custom deletable

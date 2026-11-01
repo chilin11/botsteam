@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -111,6 +112,9 @@ func TestServiceTierOffNeverInheritsGatewayFast(t *testing.T) {
 // Runs only against loopback fixtures with a disposable HOME/agent directory.
 // Verifies the ACTUAL bundled executable's request/stream hooks, not candidate source.
 func TestServiceTierBundledPiLoopback(t *testing.T) {
+	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" {
+		t.Skip("bundled Pi loopback fixture is macOS arm64; protocol matching unit tests still run on every platform")
+	}
 	pi, _ := filepath.Abs("../../resources/pi-engine/pi")
 	extension, _ := filepath.Abs("../../resources/extensions/control.ts")
 	if _, err := os.Stat(pi); err != nil {
