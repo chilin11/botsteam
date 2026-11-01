@@ -78,9 +78,9 @@
 
 ## 本机认证与数据
 
-默认只监听 `127.0.0.1:8099`。原生本机访问 `/api/session` 可直接建立会话；浏览器写操作继续要求会话 Cookie 与 CSRF。保留 CSP，模型/记忆/技能等不可信文本使用安全 DOM 文本渲染。
+默认监听 `0.0.0.0:8099`，同端口接受本机与私有局域网连接；可显式用 `-addr 127.0.0.1:8099`（桌面 `BOTSTEAM_ADDR=127.0.0.1:8099`）限制为本机。本机免登录仅适用于真实 loopback 来源、loopback Host 且无反代标记的请求；局域网不能靠伪造 Host 获得本机权限。浏览器写操作继续要求会话 Cookie 与 CSRF。保留 CSP，模型/记忆/技能等不可信文本使用安全 DOM 文本渲染。
 
-**Android / 远程访问（同端口）**：本地「设置 → 远程访问」可开启、显示/复制/重置独立 Token。cloudflared 仍反代同一个 `127.0.0.1:8099`，必须保留公网 Host；本机免登录不变，公网必须认证。Android WebView 复用同一套网页和 API，输入 HTTPS 地址与 Token 连接。部署与安全边界见 [Android 与远程访问](docs/ANDROID.md)，APK 构建见 [Android 客户端](android/README.md)。
+**Android / 远程访问（同端口）**：本地「设置 → 远程访问」可开启、显示/复制/重置独立 Token；桌面复制走受限原生接口，不依赖网页剪贴板权限。cloudflared 在本机时反代 `127.0.0.1:8099`，在其他局域网设备时反代 `电脑局域网IP:8099`，必须保留外部 Host 和 HTTPS 转发协议。本机免登录不变，局域网/公网必须开启远程访问并用 Token 认证，外部登录仍要求 HTTPS。Android WebView 复用同一套网页和 API，输入 HTTPS 地址与 Token 连接。部署与安全边界见 [Android 与远程访问](docs/ANDROID.md)，APK 构建见 [Android 客户端](android/README.md)。
 
 App 首次发现自身旁已有 `botsteam.db` 时原地使用并记住目录，避免丢失原有项目和记忆；新安装使用 `~/Library/Application Support/BotsTeam/`。数据目录固定后不随启动工作目录变化，也不自动搬移旧库。命令行后端仍可显式指定 `-db/-data-dir/-workspace`。
 

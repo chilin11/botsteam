@@ -299,3 +299,70 @@ func TestRemoteAccessCrossSiteNavigationOnlyAdmitsLogin(t *testing.T) {
 		t.Fatal("local cross-site boundary changed")
 	}
 }
+
+func TestRemoteAccessLANUsesRemoteAuthentication(t *testing.T) {
+	srv, m, local := remoteFixture(t)
+	for _, peer := range []string{"192.168.1.10:12345", "10.0.0.10:12345", "172.16.1.10:12345", "[fd00::10]:12345"} {
+		r := remoteRequest("GET", "/api/status", "")
+		r.RemoteAddr = peer
+		if w := serve(srv, r); w.Code != 403 {
+			t.Fatalf("disabled LAN access admitted: %s %d", peer, w.Code)
+		}
+	}
+	view := enableRemote(t, m)
+	for _, peer := range []string{"192.168.1.10:12345", "10.0.0.10:12345", "172.16.1.10:12345", "[fd00::10]:12345"} {
+		r := remoteRequest("GET", "/api/session", "")
+		r.RemoteAddr = peer
+		if w := serve(srv, r); w.Code != 401 {
+			t.Fatalf("LAN bootstrapped without Token: %s %d", peer, w.Code)
+		}
+		raw, _ := json.Marshal(map[string]string{"token": view.Token})
+		r = remoteRequest("POST", "/api/remote-access/login", string(raw))
+		r.RemoteAddr = peer
+		w := serve(srv, r)
+		if w.Code != 200 || len(w.Result().Cookies()) != 1 || !w.Result().Cookies()[0].Secure {
+			t.Fatalf("LAN proxy Token login: %s %d %s", peer, w.Code, w.Body.String())
+		}
+		r = remoteRequest("GET", "/api/status", "")
+		r.RemoteAddr = peer
+		r.AddCookie(w.Result().Cookies()[0])
+		if w := serve(srv, r); w.Code != 200 {
+			t.Fatalf("LAN authenticated status: %s %d", peer, w.Code)
+		}
+		for _, endpoint := range []string{"/api/session", "/api/remote-access", "/api/runtime/questions", "/api/browser-host/poll"} {
+			// Forged loopback Host, valid local credentials and no proxy evidence
+			// still cannot turn a LAN transport into a local desktop identity.
+			r = local("GET", endpoint, nil)
+			r.RemoteAddr = peer
+			if w := serve(srv, r); w.Code != 403 || strings.Contains(w.Body.String(), view.Token) {
+				t.Fatalf("LAN forged local Host admitted: %s %s %d", peer, endpoint, w.Code)
+			}
+			r = remoteRequest("GET", endpoint, "")
+			r.RemoteAddr = peer
+			r.Header.Set("Authorization", "Bearer "+view.Token)
+			want := 403
+			if endpoint == "/api/session" {
+				want = 200
+			}
+			if w := serve(srv, r); w.Code != want {
+				t.Fatalf("LAN internal identity boundary: %s %s %d", peer, endpoint, w.Code)
+			}
+		}
+	}
+}
+
+func TestRemoteAccessLANRejectsCleartextLogin(t *testing.T) {
+	srv, m, _ := remoteFixture(t)
+	view := enableRemote(t, m)
+	raw, _ := json.Marshal(map[string]string{"token": view.Token})
+	for _, origin := range []string{"", "http://bots.example.com"} {
+		r := remoteRequest("POST", "/api/remote-access/login", string(raw))
+		r.RemoteAddr = "192.168.1.10:12345"
+		r.Header.Del("X-Forwarded-Proto")
+		r.Header.Set("Origin", origin)
+		w := serve(srv, r)
+		if w.Code != 403 || len(w.Result().Cookies()) != 0 {
+			t.Fatalf("cleartext LAN login admitted: %d", w.Code)
+		}
+	}
+}

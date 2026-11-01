@@ -89,7 +89,9 @@ func (s *Server) serveRemote(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 403, "remote requests require a public Host; do not rewrite the tunnel Host to localhost")
 		return
 	}
-	if proto := r.Header.Get("X-Forwarded-Proto"); proto != "" && proto != "https" {
+	// A LAN reverse proxy may terminate TLS, but direct cleartext clients must
+	// not send the Token or establish an insecure remote Cookie.
+	if proto := r.Header.Get("X-Forwarded-Proto"); (proto != "" && proto != "https") || (r.TLS == nil && proto != "https") {
 		writeError(w, 403, "remote access requires HTTPS")
 		return
 	}

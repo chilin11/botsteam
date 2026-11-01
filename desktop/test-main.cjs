@@ -15,6 +15,7 @@ app.setPath('userData', process.env.BOTSTEAM_DATA_HOME);
 app.setPath('sessionData', process.env.BOTSTEAM_DATA_HOME);
 const { BrowserHost, guestURLAllowed, trustedAppSender } = require('./browser-host.cjs');
 const { HostBridge } = require('./bridge.cjs');
+const { copyRemoteAccessToken } = require('./remote-access.cjs');
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const listen = server => new Promise(resolve => server.listen(0, '127.0.0.1', () => resolve(`http://127.0.0.1:${server.address().port}`)));
 let host, bridge, win, attacker, api, fixture;
@@ -57,6 +58,8 @@ app.whenReady().then(async () => {
     preload: path.join(__dirname, 'preload.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false,
     partition: 'test-app-ui',
   } });
+  win.webContents.session.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
+  win.webContents.session.setPermissionCheckHandler(() => false);
   host = new BrowserHost({ window: win, baseURL, isolated: true, onState: state => {
     bridge?.state(state);
     if (!win.isDestroyed()) win.webContents.mainFrame.send('botsteam:browser-state', state);
@@ -69,14 +72,28 @@ app.whenReady().then(async () => {
   const foreignBridge = new HostBridge({ baseURL, token: 'wrong-token', host });
   const deniedReady = await foreignBridge.request('/api/browser-host/poll?ready=1', undefined, 1500);
   assert.equal(deniedReady.status, 401); await deniedReady.body?.cancel();
-  for (const channel of ['botsteam:choose-directory', 'botsteam:set-language', 'botsteam:browser-panel']) {
+  const copiedTokens = [];
+  for (const channel of ['botsteam:choose-directory', 'botsteam:set-language', 'botsteam:browser-panel', 'botsteam:copy-remote-token']) {
     ipcMain.handle(channel, (event, input) => {
       if (!trustedAppSender(event, win, baseURL)) throw new Error('IPC denied');
       if (channel === 'botsteam:browser-panel') return host.panel(input);
+      if (channel === 'botsteam:copy-remote-token') return copyRemoteAccessToken(input, { writeText: text => copiedTokens.push(text) });
       nativeCalls++; return { ok: true };
     });
   }
   await win.loadURL(baseURL);
+  // Exercise the real settings controller/preload/IPC despite denied browser
+  // clipboard permissions. The native sink is fake: no system clipboard I/O.
+  await win.webContents.executeJavaScript(fs.readFileSync(path.join(__dirname, '../web/remote-access.js'), 'utf8'));
+  const tokenCopied = await win.webContents.executeJavaScript(`(async () => {
+    const root = document.createElement('div'); root.id = 'remote-access-settings'; document.body.append(root);
+    const controller = new window.BotsTeamRemoteAccess({ language: () => 'en', api: async () => ({ ok: true,
+      json: async () => ({ enabled: false, token: 'bt_' + 'a'.repeat(64), revision: 1 }) }) });
+    await controller.load(); await controller.copyToken();
+    return { message: controller.status.textContent, masked: controller.token.type === 'password' };
+  })()`);
+  assert.equal(tokenCopied.masked, true); assert.match(tokenCopied.message, /Token copied/);
+  assert.deepEqual(copiedTokens, ['bt_' + 'a'.repeat(64)]);
   // Actual Electron main-process SQLite + Chromium localStorage migration. All
   // source/target files are synthetic and under the launcher's disposable home.
   const migrationHome = path.join(process.env.BOTSTEAM_DATA_HOME, 'migration');
@@ -182,11 +199,12 @@ app.whenReady().then(async () => {
     preload: path.join(__dirname, 'preload.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false,
   } });
   await attacker.loadURL(fixtureURL + '/attacker');
-  for (const name of ['chooseProjectDirectory', 'browserPanel']) {
+  for (const name of ['chooseProjectDirectory', 'browserPanel', 'copyRemoteAccessToken']) {
     const denied = await attacker.webContents.executeJavaScript(`window.webkit.messageHandlers.${name}.postMessage({op:'state',scope:'${A}'}).then(()=>false,()=>true)`);
     assert.equal(denied, true);
   }
   assert.equal(nativeCalls, 0);
+  assert.equal(copiedTokens.length, 1);
   assert.equal(trustedAppSender({ sender: win.webContents, senderFrame: { url: baseURL } }, win, baseURL), false);
   assert.equal(await win.webContents.executeJavaScript(`window.webkit.messageHandlers.browserPanel.postMessage({op:'state',scope:'${A}'}).then(s=>s.scope)`), A);
   await evalPage(B, `document.title = ${JSON.stringify('</script> " dangerous \\ title')}`);
@@ -222,7 +240,7 @@ app.whenReady().then(async () => {
   assert.equal(host.visibleScope, A); assert.equal(BrowserWindow.getFocusedWindow(), beforeFocus);
   console.log(JSON.stringify({ ok: true, electron: process.versions.electron, chromium: process.versions.chrome,
     tests: ['navigation/load-error', 'real AX snapshot/UID click/fill', 'stale snapshots', 'bounded JPEG', 'evaluate/console limits',
-      'background A/B and focus', 'detach retains page', 'App API/redirect network denial', 'guest sandbox', 'cross-origin IPC denial',
+      'background A/B and focus', 'detach retains page', 'App API/redirect network denial', 'guest sandbox', 'cross-origin IPC denial', 'native Token copy with browser permissions denied (fake clipboard)',
       'safe state events', 'CDP allowlist', 'Bearer poll/result/state + dedup', '8-page LRU', 'WK UTF16 migration / Electron SQLite readOnly'] }, null, 2));
 }).then(() => finish(0)).catch(error => { console.error(error.stack); finish(1); });
 async function finish(code) {

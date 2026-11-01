@@ -18,13 +18,44 @@ function fixture(remote=false) {
   const context={window:{},document:{documentElement:{dataset:{remote:String(remote)}},createElement:()=>new Element(),getElementById:()=>root},navigator:{clipboard:{writeText:async text=>copied.push(text)}},confirm:()=>confirm,setTimeout:fn=>{const id=timers.size+1;timers.set(id,fn);return id;},clearTimeout:id=>timers.delete(id)};
   vm.createContext(context);vm.runInContext(fs.readFileSync(path.join(__dirname,'../web/remote-access.js'),'utf8'),context);
   const controller=new context.window.BotsTeamRemoteAccess({language:()=> 'en',api:async(url,options)=>{requests.push({url,options});const data=await handler(url,options);return {ok:!data.error,json:async()=>data};}});
-  return {controller,root,requests,copied,timers,setHandler:fn=>handler=fn,setConfirm:value=>confirm=value};
+  return {controller,context,root,requests,copied,timers,setHandler:fn=>handler=fn,setConfirm:value=>confirm=value};
 }
 test('local Token is masked, revealable and copyable without browser storage',async()=>{
   const f=fixture();await f.controller.load();assert.equal(f.controller.token.type,'password');assert.equal(f.controller.token.value.length,67);
   f.controller.show.listeners.click();assert.equal(f.controller.token.type,'text');assert.equal(f.timers.size,1);
   await f.controller.copyToken();assert.deepEqual(f.copied,['bt_'+'a'.repeat(64)]);
   f.controller.hide();assert.equal(f.controller.token.type,'password');assert.equal(f.timers.size,0);
+});
+test('desktop native copy bypasses denied browser clipboard without revealing the Token',async()=>{
+  const f=fixture(), native=[];
+  f.context.navigator.clipboard.writeText=async()=>{throw new Error('Permission denied');};
+  f.context.window.webkit={messageHandlers:{copyRemoteAccessToken:{postMessage:async value=>{native.push(value.token);return {ok:true};}}}};
+  await f.controller.load();await f.controller.copyToken();
+  assert.deepEqual(native,['bt_'+'a'.repeat(64)]);assert.equal(f.copied.length,0);
+  assert.equal(f.controller.token.type,'password');assert.match(f.controller.status.textContent,/Token copied/);assert.equal(f.timers.size,0);
+});
+test('failed native copy still selects the Token and masks it after the timeout',async()=>{
+  const f=fixture();
+  f.context.window.webkit={messageHandlers:{copyRemoteAccessToken:{postMessage:async()=>({ok:false})}}};
+  await f.controller.load();await f.controller.copyToken();
+  assert.equal(f.controller.token.type,'text');assert.match(f.controller.status.textContent,/copy it manually/);assert.equal(f.copied.length,0);
+  [...f.timers.values()][0]();assert.equal(f.controller.token.type,'password');
+});
+test('desktop listen address stays separate from its private loopback origin',()=>{
+  const {desktopAddresses}=require('../desktop/remote-access.cjs');
+  assert.deepEqual(desktopAddresses(),{address:'0.0.0.0:8099',baseURL:'http://127.0.0.1:8099'});
+  for(const address of ['0.0.0.0:18099','127.0.0.1:18099']) assert.equal(desktopAddresses(address).baseURL,'http://127.0.0.1:18099');
+  for(const address of ['0.0.0.0:0','0.0.0.0:65536','192.168.1.2:8099','example.com:8099']) assert.throws(()=>desktopAddresses(address),/BOTSTEAM_ADDR/);
+});
+test('native Token copy only writes a valid Token and exposes no clipboard reads',()=>{
+  const {copyRemoteAccessToken}=require('../desktop/remote-access.cjs'), copied=[];
+  const clipboard={writeText:text=>copied.push(text)};
+  for(const value of [null,{}, {token:1},{token:'arbitrary text'},{token:'bt_'+'a'.repeat(65)}]) assert.throws(()=>copyRemoteAccessToken(value,clipboard),/Invalid/);
+  assert.equal(copied.length,0);assert.deepEqual(copyRemoteAccessToken({token:'bt_'+'c'.repeat(64)},clipboard),{ok:true});
+  assert.deepEqual(copied,['bt_'+'c'.repeat(64)]);
+  const main=fs.readFileSync(path.join(__dirname,'../desktop/main.cjs'),'utf8');
+  assert.match(main,/ipc\('botsteam:copy-remote-token', value => copyRemoteAccessToken\(value, clipboard\)\)/);
+  assert.match(main,/trustedAppSender\(event, win, baseURL\)/);
 });
 test('remote shared settings cannot fetch or show the local Token',async()=>{
   const f=fixture(true);await f.controller.load();assert.equal(f.requests.length,0);assert.equal(f.controller.config,null);assert.match(f.root.textContent,/only in the computer/);

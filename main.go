@@ -51,7 +51,7 @@ func main() {
 }
 func run() error {
 	browser := browserhost.NewFromEnv() // consume private host secret before any child can inherit it
-	addrFlag := flag.String("addr", getEnvOrDefault("PORT", "127.0.0.1:8099"), "Loopback HTTP address")
+	addrFlag := flag.String("addr", getEnvOrDefault("PORT", "0.0.0.0:8099"), "HTTP listen address (loopback or all interfaces)")
 	dbFlag := flag.String("db", getEnvOrDefault("BOTSTEAM_DB", "botsteam.db"), "SQLite path (existing state is preserved)")
 	piFlag := flag.String("pi", getEnvOrDefault("BOTSTEAM_PI_PATH", ""), "Standalone Pi executable")
 	dataFlag := flag.String("data-dir", ".botsteam", "Private application data directory")
@@ -62,7 +62,7 @@ func run() error {
 	concurrency := flag.Int("concurrency", 4, "Maximum concurrent Pi runs")
 	openFlag := flag.Bool("open", false, "Open authenticated workbench in browser")
 	flag.Parse()
-	addr, err := loopbackAddress(*addrFlag)
+	addr, err := listenAddress(*addrFlag)
 	if err != nil {
 		return err
 	}
@@ -132,7 +132,7 @@ func run() error {
 		return fmt.Errorf("listen %s: %w", addr, err)
 	}
 	defer listener.Close()
-	baseURL := "http://" + listener.Addr().String()
+	baseURL := localBackendURL(listener.Addr().(*net.TCPAddr))
 	var eventEngine atomic.Pointer[engine.Engine]
 	broker := permissions.New(2*time.Minute, func(request permissions.Request) {
 		raw, _ := json.Marshal(request)
@@ -300,12 +300,12 @@ func newRemoteService(dataDir, assets string) (*api.RemoteService, error) {
 	return api.NewRemoteService(remotessh.Options{TrustFile: filepath.Join(dir, "known_hosts"), AssetsDir: assets, PiArchivesDir: filepath.Join(dir, "pi-archives"), SupportedTargets: supported, ValidatedTargets: targets})
 }
 
-func loopbackAddress(addr string) (string, error) {
+func listenAddress(addr string) (string, error) {
 	if !strings.Contains(addr, ":") {
-		addr = "127.0.0.1:" + addr
+		addr = "0.0.0.0:" + addr
 	}
 	if strings.HasPrefix(addr, ":") {
-		addr = "127.0.0.1" + addr
+		addr = "0.0.0.0" + addr
 	}
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
@@ -315,10 +315,24 @@ func loopbackAddress(addr string) (string, error) {
 		host = "127.0.0.1"
 	}
 	ip := net.ParseIP(host)
-	if ip == nil || !ip.IsLoopback() {
-		return "", errors.New("only loopback listen addresses are supported")
+	if ip == nil || (!ip.IsLoopback() && !ip.IsUnspecified()) {
+		return "", errors.New("listen address must be loopback or all interfaces (0.0.0.0 or ::)")
 	}
 	return net.JoinHostPort(host, port), nil
+}
+
+// Model runtime callbacks and browser startup always use loopback, never the
+// wildcard/LAN address or the remotely authenticated public entry point.
+func localBackendURL(address *net.TCPAddr) string {
+	ip := address.IP
+	if ip.IsUnspecified() {
+		if ip.To4() != nil {
+			ip = net.IPv4(127, 0, 0, 1)
+		} else {
+			ip = net.IPv6loopback
+		}
+	}
+	return "http://" + net.JoinHostPort(ip.String(), fmt.Sprint(address.Port))
 }
 func getEnvOrDefault(key, fallback string) string {
 	if value := os.Getenv(key); value != "" {

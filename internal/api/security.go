@@ -79,11 +79,14 @@ func (s *Server) serveSecure(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-src 'self' http: https:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 	w.Header().Set("Cache-Control", "no-store")
 	remote, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil || net.ParseIP(remote) == nil || !net.ParseIP(remote).IsLoopback() {
-		writeError(w, 403, "loopback access only")
+	peer := net.ParseIP(remote)
+	if err != nil || peer == nil || (!peer.IsLoopback() && !peer.IsPrivate()) {
+		writeError(w, 403, "loopback or private LAN access only")
 		return
 	}
-	local := localHost(r.Host) && !proxiedRequest(r)
+	// Host and proxy headers alone must never let a LAN peer bootstrap a local
+	// session or reach the private runtime/desktop-host identities.
+	local := peer.IsLoopback() && localHost(r.Host) && !proxiedRequest(r)
 	if local && r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/preview/") {
 		s.handlePreviewAsset(w, r)
 		return

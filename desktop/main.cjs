@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, Menu, dialog, ipcMain, screen } = require('electron');
+const { app, BrowserWindow, Menu, dialog, ipcMain, screen, clipboard } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawn, execFileSync } = require('node:child_process');
@@ -9,6 +9,7 @@ const { HostBridge } = require('./bridge.cjs');
 const { exportLegacyUI, pendingUIState, importUIState, safeWindowBounds, legacyWindowBounds } = require('./legacy-ui.cjs');
 const { gracefulQuit } = require('./lifecycle.cjs');
 const { userShellEnv } = require('./shell-path.cjs');
+const { desktopAddresses, copyRemoteAccessToken } = require('./remote-access.cjs');
 
 app.setName('BotsTeam');
 const isolated = !!process.env.BOTSTEAM_DATA_HOME;
@@ -29,9 +30,7 @@ const desktopHome = path.join(dataHome, 'Desktop');
 fs.mkdirSync(desktopHome, { recursive: true, mode: 0o700 });
 app.setPath('userData', desktopHome);
 app.setPath('sessionData', desktopHome);
-const address = process.env.BOTSTEAM_ADDR || '127.0.0.1:8099';
-if (!/^127\.0\.0\.1:[1-9][0-9]{0,4}$/.test(address) || Number(address.split(':')[1]) > 65535) throw new Error('BOTSTEAM_ADDR must be 127.0.0.1:PORT');
-const baseURL = `http://${address}`;
+const { address, baseURL } = desktopAddresses(process.env.BOTSTEAM_ADDR);
 // Ignore caller-supplied tokens: this launch owns its backend capability.
 delete process.env.BOTSTEAM_BROWSER_HOST_TOKEN;
 const hostToken = randomBytes(32).toString('hex');
@@ -155,6 +154,7 @@ async function createWindow() {
   bridge = new HostBridge({ baseURL, token: hostToken, host });
   ipc('botsteam:browser-panel', value => host.panel(value));
   ipc('botsteam:set-language', value => { menu(value?.language); savePreferences(); return { ok: true }; });
+  ipc('botsteam:copy-remote-token', value => copyRemoteAccessToken(value, clipboard));
   ipc('botsteam:choose-directory', async value => {
     if (choosingDirectory) throw new Error('A folder selection is already open');
     choosingDirectory = true;

@@ -29,7 +29,7 @@
       this.refresh = node("button", "grok-btn grok-btn-subtle", this.text("刷新", "Refresh"));
       for (const button of [this.copy, this.rotate, this.refresh]) button.type = "button";
       actions.append(this.copy, this.rotate, this.refresh);
-      const note = node("p", "remote-access-note", this.text("将 cloudflared 指向当前服务端口（默认 127.0.0.1:8099），保留公网 Host，不要改写为 localhost。APK 填写 HTTPS 地址和这里的 Token。持有 Token 的人可以操作工作台；请勿分享。Mac 需保持运行。", "Point cloudflared at the existing service (127.0.0.1:8099 by default). Preserve the public Host; never rewrite it to localhost. Enter the HTTPS URL and this Token in the APK. The Token grants workbench access; keep it private. The Mac must remain running."));
+      const note = node("p", "remote-access-note", this.text("服务默认监听 0.0.0.0:8099（本机与局域网）。cloudflared 在本机时指向 127.0.0.1:8099，在其他局域网设备上则指向本机的局域网 IP；保留外部 Host，不要改写为 localhost。APK 仍填写 HTTPS 地址和这里的 Token。持有 Token 的人可以操作工作台；请勿分享。Mac 需保持运行。", "The service listens on 0.0.0.0:8099 by default (local and LAN). Point local cloudflared at 127.0.0.1:8099, or use this computer's LAN IP from another LAN device. Preserve the external Host; never rewrite it to localhost. The APK still requires an HTTPS URL and this Token. The Token grants workbench access; keep it private. The Mac must remain running."));
       this.status = node("p", "remote-access-feedback"); this.status.setAttribute("role", "status"); this.status.setAttribute("aria-live", "polite");
       card.append(row, tokenLabel, tokenRow, actions, note, this.status); root.append(card);
       this.toggle.addEventListener("change", () => this.mutate(false));
@@ -68,8 +68,14 @@
     async copyToken() {
       if (this.busy || !this.config) return;
       try {
-        if (!navigator.clipboard?.writeText) throw new Error("Clipboard unavailable");
-        await navigator.clipboard.writeText(this.config.token);
+        const nativeCopy = window.webkit?.messageHandlers?.copyRemoteAccessToken;
+        if (nativeCopy?.postMessage) {
+          const result = await nativeCopy.postMessage({token: this.config.token});
+          if (!result?.ok) throw new Error("Native copy failed");
+        } else {
+          if (!navigator.clipboard?.writeText) throw new Error("Clipboard unavailable");
+          await navigator.clipboard.writeText(this.config.token);
+        }
         this.feedback(this.text("Token 已复制，请勿分享。", "Token copied; keep it private."));
       } catch { this.token.type = "text"; this.token.focus(); this.token.select(); this.show.textContent = this.text("隐藏", "Hide"); this.show.setAttribute("aria-pressed", "true"); clearTimeout(this.hideTimer); this.hideTimer = setTimeout(() => this.hide(), 60000); this.feedback(this.text("无法自动复制，已选中 Token，请手动复制。", "Could not access the clipboard. Token selected; copy it manually."), true); }
     }
