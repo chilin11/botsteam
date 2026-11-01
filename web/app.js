@@ -93,6 +93,7 @@
   };
   Object.assign(i18n.zh, {
     taskInputLabel: "消息或任务目标", composerNote: "重要操作会先请求授权。请检查 AI 的输出。",
+    settingsRemoteAccess: "远程访问", remoteAccessDescription: "本地无需登录；手机使用 HTTPS 地址与 Token 连接同一个工作台。",
     settingsProviders: "服务商", settingsBots: "模型与角色", settingsSkills: "Skills", settingsAppearance: "外观",
     providersDescription: "连接模型服务，再为团队分配可用模型。", providersSaved: "已保存", providerPreset: "服务预设", providerCustom: "自定义", providerID: "服务商标识", providerProtocol: "API 协议",
     providerKeyHint: "密钥仅存于本机配置。编辑已有连接时，留空保留原密钥。", providerModels: "可用模型", providerFetchModels: "获取模型", providerAddModel: "添加", delete: "删除",
@@ -103,6 +104,7 @@
   });
   Object.assign(i18n.en, {
     taskInputLabel: "Message or task goal", composerNote: "Important operations require approval. Check AI-generated output.",
+    settingsRemoteAccess: "Remote access", remoteAccessDescription: "Local access stays password-free; connect your phone with an HTTPS URL and Token.",
     settingsProviders: "Providers", settingsBots: "Models & roles", settingsSkills: "Skills", settingsAppearance: "Appearance",
     providersDescription: "Connect a model service, then assign models to your team.", providersSaved: "Saved", providerPreset: "Service preset", providerCustom: "Custom", providerID: "Provider ID", providerProtocol: "API protocol",
     providerKeyHint: "Keys stay in local configuration. Leave blank to keep an existing key.", providerModels: "Available models", providerFetchModels: "Fetch models", providerAddModel: "Add", delete: "Delete",
@@ -312,8 +314,8 @@
 
   function renewSession() {
     if (!sessionRenewal) sessionRenewal = fetch("/api/session", {method:"POST"}).then(async result => {
-      if (!result.ok) throw new Error("Local session unavailable");
-      csrfToken = (await result.json()).csrf;
+      if (!result.ok) { sessionFailure(result); throw new Error("Session unavailable"); }
+      const session = await result.json(); csrfToken = session.csrf; if (document.documentElement) document.documentElement.dataset.remote = String(session.remote === true);
       if (currentProject) startSSE();
     }).finally(() => { sessionRenewal = null; });
     return sessionRenewal;
@@ -339,6 +341,12 @@
       try { await renewSession(); } catch { /* preserve the original write failure */ }
     }
     return response;
+  }
+  function sessionFailure(response) {
+    if (![401, 403].includes(response.status)) return;
+    showNotice(currentLang === "en" ? "Connection authentication failed. Drafts are kept; reconnect with your Token." : "连接认证失效，草稿已保留；请使用 Token 重新连接。", true);
+    const link = document.createElement("a"); link.href = "/remote-login.html"; link.textContent = currentLang === "en" ? " Reconnect" : " 重新连接";
+    document.getElementById("workspace-notice-text").appendChild(link);
   }
 
   function showNotice(message, error = false) {
@@ -439,9 +447,11 @@
       if (res.ok) {
         const data = await res.json();
         csrfToken = data.csrf;
+        if (document.documentElement) document.documentElement.dataset.remote = String(data.remote === true);
         startApp();
         return;
       }
+      sessionFailure(res);
     } catch (e) {}
 
     setTimeout(async () => {
@@ -450,6 +460,7 @@
         if (res.ok) {
           const data = await res.json();
           csrfToken = data.csrf;
+          if (document.documentElement) document.documentElement.dataset.remote = String(data.remote === true);
           startApp();
         }
       } catch (err) {}
@@ -2698,6 +2709,7 @@
     if (id === "bot-config-modal") {
       if (!canDiscardRole() || (settingsManager && !settingsManager.canDiscard())) return;
       roleBaseline = ""; roleNewDraft = false;
+      settingsManager?.remoteAccess?.hide();
       if (settingsManager?.dirty) settingsManager.edit(settingsManager.providers.find(provider => provider.id === settingsManager.selected) || null, true);
     }
     if(id==="retry-task-modal"&&retryBusy)return;

@@ -55,7 +55,15 @@
         // Errors stay non-numeric and may be retried by the user.
       } finally { if (entry.loading === stamp) entry.loading = ""; if (current()) this.render(entry); }
     }
-    number(value) { return Number.isSafeInteger(value) && value >= 0 ? value.toLocaleString(this.o.language() === "en" ? "en-US" : "zh-CN") : "—"; }
+    exact(value) { return Number.isSafeInteger(value) && value >= 0 ? value.toLocaleString(this.o.language() === "en" ? "en-US" : "zh-CN") : "—"; }
+    number(value) {
+      if (!Number.isSafeInteger(value) || value < 0) return "—";
+      if (value < 1000) return String(value);
+      let unit = value >= 1e9 ? 3 : value >= 1e6 ? 2 : 1;
+      let scaled = Number((value / 1000 ** unit).toFixed(2));
+      if (scaled >= 1000 && unit < 3) { unit++; scaled = Number((value / 1000 ** unit).toFixed(2)); }
+      return `${scaled}${["", "K", "M", "B"][unit]}`;
+    }
     render(entry) {
       const data = entry.data;
       entry.el.hidden = !data && !entry.error;
@@ -71,6 +79,7 @@
       }
       const count = data.bots.length, total = data.tokens ? `${this.number(data.tokens.total)} Tokens` : this.text("用量未知", "Usage unknown");
       entry.meta.textContent = `${total} · ${count} Bot${count === 1 ? "" : "s"}${data.complete ? "" : this.text(" · 不完整", " · incomplete")}`;
+      entry.meta.title = data.tokens ? `${this.exact(data.tokens.total)} Tokens` : "";
       entry.el.dataset.complete = String(data.complete);
       const table = node("table", "turn-usage-table"), head = node("thead", ""), headings = node("tr", ""), body = node("tbody", "");
       const columns = [["input", "输入", "Input"], ["output", "输出", "Output"], ["cache_read", "缓存读", "Cache read"], ["cache_write", "缓存写", "Cache write"], ["total", "合计", "Total"]];
@@ -78,7 +87,7 @@
         const cell = node("th", "", label); cell.scope = "col"; headings.appendChild(cell);
       }
       head.appendChild(headings); table.append(head, body);
-      const appendCounts = (row, tokens) => { for (const [key] of columns) row.appendChild(node("td", "turn-usage-number", this.number(tokens?.[key]))); };
+      const appendCounts = (row, tokens) => { for (const [key] of columns) { const cell = node("td", "turn-usage-number", this.number(tokens?.[key])); cell.title = this.exact(tokens?.[key]); row.appendChild(cell); } };
       for (const bot of data.bots) {
         const row = node("tr", "turn-usage-bot"), identity = node("th", "turn-usage-identity"); identity.scope = "row";
         const known = bot.known_runs > 0 || bot.runs === 0, uncertain = bot.missing_runs || bot.partial_runs;
@@ -97,7 +106,7 @@
       }
       const scroller = node("div", "turn-usage-table-scroll"); scroller.tabIndex = 0; scroller.appendChild(table);
       const note = node("p", "turn-usage-note", this.text("Tokens · 非上下文占用或账单", "Tokens · not context occupancy or billing"));
-      note.title = this.text("每个 Run 只取最后用量；续聊扣除前轮基线，缓存读写单列。小计不含未知 Run，过程采样并非最终值。", "Last usage per Run; continuations exclude earlier baselines, cache reads/writes separate. Subtotals exclude unknown runs; partial samples are not final.");
+      note.title = this.text("K=1,000 · M=1,000,000 · B=1,000,000,000；悬停数字查看原值。每个 Run 只取最后用量；续聊扣除前轮基线，缓存读写单列。小计不含未知 Run，过程采样并非最终值。", "K=1,000 · M=1,000,000 · B=1,000,000,000; hover counts for exact values. Last usage per Run; continuations exclude earlier baselines, cache reads/writes separate. Subtotals exclude unknown runs; partial samples are not final.");
       entry.body.replaceChildren(scroller, note);
     }
     // Preserve the single-chat DOM structure; append exactly once after its real root.

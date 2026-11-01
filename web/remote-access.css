@@ -1,0 +1,41 @@
+.remote-access-card { max-width: 680px; padding: 20px; border: 1px solid var(--border-subtle); border-radius: 14px; background: var(--bg-surface); }
+.remote-access-card .setting-row { padding-top: 0; }
+.remote-token-row { display: flex; align-items: center; gap: 8px; }
+.remote-token-row input { min-width: 0; flex: 1; font-family: var(--font-mono); }
+.remote-token-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+.remote-access-note { margin: 18px 0 0; color: var(--text-muted); font-size: 12px; line-height: 1.7; }
+.remote-access-note code { overflow-wrap: anywhere; }
+.remote-access-feedback { min-height: 1.5em; margin-top: 12px; color: var(--text-muted); }
+.remote-access-feedback.is-error { color: var(--danger, #dc6060); }
+.remote-login-page { margin: 0; min-height: 100vh; min-height: 100dvh; display: grid; place-items: center; box-sizing: border-box; padding: 24px; background: #141619; color: #e9ebee; font: 14px/1.65 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color-scheme: dark; }
+.remote-login-card { width: 100%; max-width: 440px; box-sizing: border-box; padding: 32px; background: #1b1e23; border: 1px solid #343940; border-radius: 20px; }
+.remote-login-mark { width: 46px; height: 46px; display: grid; place-items: center; border-radius: 14px; background: #d8c39d; color: #25221d; font-size: 25px; font-weight: 750; }
+.remote-login-eyebrow { color: #c9b38d; font-size: 11px; letter-spacing: .14em; margin: 20px 0 8px; }
+.remote-login-card h1 { font-size: 25px; line-height: 1.3; margin: 0 0 12px; }
+.remote-login-card p { color: #b5bbc4; }
+.remote-login-origin { font: 12px/1.6 monospace; overflow-wrap: anywhere; background: #141619; padding: 10px 12px; border-radius: 8px; }
+.remote-login-card label { display: block; margin: 24px 0 8px; font-size: 13px; }
+.remote-login-input-row { display: flex; gap: 8px; }
+.remote-login-card input, .remote-login-card button { box-sizing: border-box; min-height: 44px; border-radius: 9px; font: inherit; }
+.remote-login-card input { width: 100%; min-width: 0; padding: 10px 12px; background: #141619; color: #eef0f4; border: 1px solid #444b55; font-family: monospace; }
+.remote-login-card button { cursor: pointer; border: 1px solid #444b55; background: #282d34; color: #eef0f4; padding: 8px 14px; white-space: nowrap; }
+.remote-login-card input:focus-visible, .remote-login-card button:focus-visible { outline: 2px solid #d8c39d; outline-offset: 2px; }
+.remote-login-card button:disabled { opacity: .55; cursor: wait; }
+#remote-login-submit { width: 100%; margin-top: 16px; background: #d8c39d; border-color: #d8c39d; color: #25221d; font-weight: 650; }
+#remote-login-feedback { min-height: 1.65em; color: #edbfae; font-size: 13px; }
+.remote-login-card small { color: #8f97a2; display: block; font-size: 11px; }
+@media (max-width: 460px) { .remote-login-page { padding: 16px; } .remote-login-card { padding: 24px; } .remote-access-card { padding: 14px; } .remote-token-row { flex-wrap: wrap; } .remote-token-row input { flex-basis: 100%; } }
+
+/* The same workbench becomes a full-width drawer on a phone, not a second UI. */
+@media (max-width: 640px) {
+  .files-drawer { position: absolute; inset: 0; z-index: 45; width: 100%; max-width: 100%; flex-basis: auto; }
+  .workbench-resizer { display: none; }
+  .dispatcher-left-controls { min-width: 0; flex-wrap: wrap; gap: 4px; }
+  .dispatcher-bottom-bar { align-items: flex-end; }
+  .workspace-context-bar { padding-inline: 10px; }
+  .context-bar-right { gap: 6px; }
+  .chat-scroll-container { padding-inline: 12px; }
+  .dispatcher-island-wrapper { padding-inline: 8px; }
+  .settings-modal-dialog { max-height: calc(100dvh - 16px); }
+}
+.workspace-notice a { color: inherit; text-decoration: underline; white-space: nowrap; }

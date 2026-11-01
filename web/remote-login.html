@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="dark light">
+  <title>BotsTeam · 远程连接</title>
+  <link rel="stylesheet" href="/remote-access.css">
+</head>
+<body class="remote-login-page">
+  <main class="remote-login-card">
+    <div class="remote-login-mark" aria-hidden="true">B</div>
+    <p class="remote-login-eyebrow">BOTSTEAM · REMOTE</p>
+    <h1>连接你的工作台</h1>
+    <p>在电脑端打开「设置 → 远程访问」，复制访问 Token。手机与桌面共用同一套项目、会话和工具。</p>
+    <p class="remote-login-origin" id="remote-origin"></p>
+    <form id="remote-login-form">
+      <label for="remote-login-token">访问 Token / Access Token</label>
+      <div class="remote-login-input-row"><input id="remote-login-token" type="password" autocomplete="off" spellcheck="false" autocapitalize="none" maxlength="128" required placeholder="bt_…"><button type="button" id="remote-login-show" aria-pressed="false">显示</button></div>
+      <button type="submit" id="remote-login-submit">连接工作台</button>
+      <p id="remote-login-feedback" role="status" aria-live="polite"></p>
+    </form>
+    <small>Token 拥有工作台操作权限，请勿分享。电脑必须保持运行。<br>Local access stays password-free.</small>
+  </main>
+  <script src="/remote-login.js"></script>
+</body>
+</html>

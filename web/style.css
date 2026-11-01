@@ -592,16 +592,24 @@ input[type="range"] { width: 100%; margin: 8px 0; accent-color: var(--text-muted
 .context-ring.danger { color: var(--accent-rose); }
 .context-meter-percent { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; font-size: 8px; color: var(--text-muted); background: var(--bg-canvas); }
 .context-meter-wrapper { position: relative; }
-.main-context { position: relative; display: flex; align-items: center; gap: 10px; min-width: 0; margin-top: 4px; padding-top: 8px; border-top: 1px solid var(--border-subtle); }
-.main-context-meter { display: flex; align-items: center; gap: 8px; min-width: 0; flex-shrink: 0; }
-.main-context .context-ring { flex-shrink: 0; color: var(--text-dim); }
+.main-context { position: relative; display: flex; justify-content: flex-end; align-items: center; min-width: 0; margin-top: 4px; }
+.main-context-meter { position: relative; display: inline-flex; align-items: center; flex-shrink: 0; }
+.main-context .context-ring { flex-shrink: 0; color: var(--text-dim); cursor: help; }
 .main-context .context-ring.warning { color: var(--accent-amber); }
 .main-context .context-ring.danger { color: var(--accent-rose); }
 .main-context .context-meter-percent { background: var(--bg-surface); font-variant-numeric: tabular-nums; }
-.main-context-caption { display: flex; flex-direction: column; gap: 1px; color: var(--text-dim); font-size: 10px; line-height: 1.4; }
+.main-context-popover { position: absolute; right: 0; bottom: calc(100% + 8px); z-index: 20; width: min(280px, calc(100vw - 48px)); padding: 14px; border: 1px solid var(--border-medium); border-radius: 10px; background: var(--bg-surface); box-shadow: 0 8px 28px #0003; visibility: hidden; opacity: 0; pointer-events: none; transition: opacity 120ms ease, visibility 120ms ease; }
+.main-context-popover::after { content: ""; position: absolute; left: 0; right: 0; top: 100%; height: 10px; }
+.main-context-meter:hover .main-context-popover, .main-context-meter:focus-within .main-context-popover { visibility: visible; opacity: 1; pointer-events: auto; }
+.main-context-caption { display: flex; flex-direction: column; gap: 5px; color: var(--text-dim); font-size: 11px; line-height: 1.5; }
+.main-context-caption strong { color: var(--text-main); font-size: 12px; font-weight: 550; }
 #main-context-tokens { color: var(--text-muted); font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
-.main-context-feedback { min-width: 0; margin-left: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; color: var(--text-muted); }
-.main-context-compact { flex-shrink: 0; font-family: var(--font-mono); }
+.main-context-detail { margin: 8px 0 0; color: var(--text-dim); font-size: 10px; line-height: 1.6; }
+.main-context-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 10px; }
+.main-context-feedback { min-width: 0; overflow-wrap: anywhere; font-size: 10px; color: var(--text-muted); }
+.main-context-feedback:empty { display: none; }
+.main-context-compact { flex-shrink: 0; margin-left: auto; }
+.main-context .context-ring:focus-visible { outline: 2px solid var(--text-muted); outline-offset: 3px; }
 .slash-commands { position: absolute; bottom: calc(100% + 6px); left: 0; right: 0; z-index: 16; padding: 5px; background: var(--bg-surface); border: 1px solid var(--border-medium); border-radius: 10px; box-shadow: 0 8px 28px #0003; }
 .slash-command { display: flex; align-items: center; gap: 10px; width: 100%; padding: 10px; border-radius: 6px; text-align: left; }
 .slash-command:hover, .slash-command:focus-visible { background: var(--bg-hover); }

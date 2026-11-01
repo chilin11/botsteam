@@ -18,6 +18,8 @@ import (
 	"botsteam/internal/mcpconfig"
 	"botsteam/internal/permissions"
 	"botsteam/internal/plugins"
+
+	"botsteam/internal/remoteaccess"
 )
 
 type Services struct {
@@ -30,6 +32,8 @@ type Services struct {
 	Computer      *computeruse.Service
 	Browser       *browserhost.Host
 	Remote        *RemoteService
+
+	RemoteAccess *remoteaccess.Manager
 }
 
 func (s *Server) ConfigureServices(services Services) {
@@ -75,11 +79,12 @@ func (s *Server) serveSecure(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-src 'self' http: https:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 	w.Header().Set("Cache-Control", "no-store")
 	remote, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil || net.ParseIP(remote) == nil || !net.ParseIP(remote).IsLoopback() || !localHost(r.Host) {
+	if err != nil || net.ParseIP(remote) == nil || !net.ParseIP(remote).IsLoopback() {
 		writeError(w, 403, "loopback access only")
 		return
 	}
-	if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/preview/") {
+	local := localHost(r.Host) && !proxiedRequest(r)
+	if local && r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/preview/") {
 		s.handlePreviewAsset(w, r)
 		return
 	}
@@ -90,8 +95,12 @@ func (s *Server) serveSecure(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if site := r.Header.Get("Sec-Fetch-Site"); site == "cross-site" {
+	if site := r.Header.Get("Sec-Fetch-Site"); site == "cross-site" && (local || !remoteLoginNavigation(r)) {
 		writeError(w, 403, "cross-site request denied")
+		return
+	}
+	if !local {
+		s.serveRemote(w, r)
 		return
 	}
 	// The Electron main bridge is a separate trust domain: never accept UI

@@ -57,3 +57,22 @@ test('multi-Bot partial totals stay a known subtotal with per-row uncertainty',a
   assert.equal(table.children[1].children.length,2);assert.equal(table.children[2].tagName,'tfoot');
   assert.match(table.textContent,/Known subtotal · incomplete/);assert.match(table.textContent,/Subtotal · 0 unknown \/ 1 partial/);
 });
+
+test('token counts use K/M/B with at most two decimals, preserve zero/unknown and promote rounded units',()=>{
+  const f=fixture();
+  for(const [value,display] of [[0,'0'],[999,'999'],[1000,'1K'],[1250,'1.25K'],[13203,'13.2K'],[999999,'1M'],[1000000,'1M'],[2723128,'2.72M'],[999999999,'1B'],[1234567890,'1.23B'],[1000000000000,'1000B']])assert.equal(f.ui.number(value),display);
+  for(const value of [null,undefined,NaN,Infinity,-1,1.5,Number.MAX_SAFE_INTEGER+1])assert.equal(f.ui.number(value),'—');
+  f.setLang('zh');assert.equal(f.ui.number(2723128),'2.72M');assert.equal(f.ui.exact(2723128),'2,723,128');
+});
+
+test('million-token turn normalizes the heading, each Bot and totals while retaining exact hover values',async()=>{
+  const f=fixture(),sum={input:181376,output:25528,cache_read:2516224,cache_write:0,total:2723128};
+  const samples=[[13203,3102,497792,0,514097],[33271,4410,387072,0,424753],[96604,14500,1385472,0,1496576],[38298,3516,245888,0,287702]];
+  const payload=data('root',{tokens:sum,bots:samples.map((values,index)=>({employee_id:`bot-${index}`,models:['actual-model'],runs:index===0?2:1,known_runs:1,tokens:Object.fromEntries(['input','output','cache_read','cache_write','total'].map((key,column)=>[key,values[column]]))}))}),original=JSON.stringify(payload);
+  f.setAPI(async()=>({ok:true,json:async()=>payload}));const card=f.ui.card(group());await tick();
+  assert.match(card.children[0].textContent,/2\.72M Tokens · 4 Bots/);assert.equal(card.children[0].children[1].title,'2,723,128 Tokens');
+  const table=card.children[1].children[0].children[0],rows=table.children[1].children;
+  assert.deepEqual(rows[0].children.slice(1).map(cell=>cell.textContent),['13.2K','3.1K','497.79K','0','514.1K']);
+  assert.equal(rows[0].children[1].title,'13,203');assert.equal(rows[2].children[3].textContent,'1.39M');
+  assert.equal(table.children[2].children[0].children.at(-1).textContent,'2.72M');assert.equal(JSON.stringify(payload),original);
+});

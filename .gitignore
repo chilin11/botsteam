@@ -5,7 +5,7 @@ BotsTeam.dmg
 *.dmg
 
 # Build output & binaries
-botsteam
+/botsteam
 build/
 build-*/
 *.exe
@@ -34,3 +34,12 @@ node_modules/
 
 # Generated SSH helper binaries (scripts/build-remote.sh)
 resources/remote/generated/
+
+# Android local toolchain, caches and packages
+android/.gradle/
+android/.android/
+android/local.properties
+*.apk
+*.aab
+*.jks
+*.keystore

@@ -80,6 +80,8 @@
 
 默认只监听 `127.0.0.1:8099`。原生本机访问 `/api/session` 可直接建立会话；浏览器写操作继续要求会话 Cookie 与 CSRF。保留 CSP，模型/记忆/技能等不可信文本使用安全 DOM 文本渲染。
 
+**Android / 远程访问（同端口）**：本地「设置 → 远程访问」可开启、显示/复制/重置独立 Token。cloudflared 仍反代同一个 `127.0.0.1:8099`，必须保留公网 Host；本机免登录不变，公网必须认证。Android WebView 复用同一套网页和 API，输入 HTTPS 地址与 Token 连接。部署与安全边界见 [Android 与远程访问](docs/ANDROID.md)，APK 构建见 [Android 客户端](android/README.md)。
+
 App 首次发现自身旁已有 `botsteam.db` 时原地使用并记住目录，避免丢失原有项目和记忆；新安装使用 `~/Library/Application Support/BotsTeam/`。数据目录固定后不随启动工作目录变化，也不自动搬移旧库。命令行后端仍可显式指定 `-db/-data-dir/-workspace`。
 
 Bundle ID 为 `com.chi.botsteam`，构建包含权限声明与本地 ad-hoc 签名。**这些不等于屏幕录制/辅助功能等 TCC 授权已验证**；具体系统权限须在实际插件调用中验收，未做公证分发认证。

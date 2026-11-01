@@ -2,7 +2,7 @@
 (function () {
   "use strict";
   const count = value => typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
-  const tokens = value => value === null ? "—" : value >= 1000000 ? `${(value / 1000000).toFixed(1)}M` : value >= 1000 ? `${(value / 1000).toFixed(1)}k` : String(Math.round(value));
+  const tokens = value => value === null ? "—" : value >= 1000000000 ? `${(value / 1000000000).toFixed(1)}B` : value >= 1000000 ? `${(value / 1000000).toFixed(1)}M` : value >= 1000 ? `${(value / 1000).toFixed(1)}K` : String(Math.round(value));
   function usage(stats, configuredWindow, estimate) {
     const current = stats?.contextUsage, observed = count(current?.tokens), used = observed ?? count(estimate);
     const size = count(current?.contextWindow) || count(configuredWindow) || null;
@@ -51,14 +51,15 @@
       ring.style.background = `conic-gradient(currentColor ${(current.percent ?? 0) * 3.6}deg, var(--border-subtle) 0)`;
       ring.classList.toggle("warning", current.percent !== null && current.percent >= 60 && current.percent < 80);
       ring.classList.toggle("danger", current.percent !== null && current.percent >= 80);
-      ring.title = label; ring.setAttribute("aria-label", label);
+      ring.setAttribute("aria-label", label); ring.setAttribute("aria-valuetext", current.percent === null ? this.text("上下文用量未知", "Context usage unknown") : `${prefix}${current.percent}% · ${tokens(current.used)} / ${tokens(current.size)}`);
       if (current.percent === null) ring.removeAttribute("aria-valuenow"); else ring.setAttribute("aria-valuenow", String(current.percent));
       value.textContent = current.percent === null ? "—" : `${prefix}${current.percent}%`;
       this.el("main-context-label").textContent = `${name} · Context${current.estimated ? this.text("（估算）", " (est.)") : ""}`;
       this.el("main-context-tokens").textContent = `${prefix}${tokens(current.used)} / ${tokens(current.size)}`;
       this.el("main-context-tokens").title = this.text("仅当前主会话，不含子 Bot；~ 为 Pi 原生压缩估算，等待新读数；未知显示 —。尚无会话时容量来自模型配置。", "Main chat only, excluding sub-Bots. ~ is Pi's compaction estimate until new usage arrives; unknown is —. Before a session exists, capacity uses model configuration.");
+      this.el("main-context-detail").textContent = this.el("main-context-tokens").title;
       const button = this.el("btn-context-compact"), compacting = this.busyScope === this.scope;
-      button.textContent = compacting ? this.text("压缩中…", "Compacting…") : "/compact";
+      button.textContent = compacting ? this.text("压缩中…", "Compacting…") : this.text("压缩上下文", "Compact context");
       button.disabled = !state.root || state.busy || !!this.busyScope;
       button.title = state.busy ? this.text("会话忙碌，请等待任务结束后压缩", "Chat is busy; compact after its tasks finish") : this.text("压缩主会话上下文，也可输入 /compact [保留重点]", "Compact main-chat context, or type /compact [what to retain]");
       button.setAttribute("aria-busy", String(compacting));

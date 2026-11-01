@@ -54,6 +54,7 @@ func NewServer(s *store.Store, eng *engine.Engine, webFS fs.FS, workspaceRoot ..
 	srv.workbenchRoutes()
 	srv.browserRoutes()
 	srv.questionRoutes()
+	srv.remoteAccessRoutes()
 	return srv
 }
 

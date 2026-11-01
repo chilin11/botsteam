@@ -7,7 +7,7 @@
   const thinkingLabel = (level, english) => (english ? { off: "Off", minimal: "Minimal", low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "max" } : { off: "关闭", minimal: "极低", low: "低", medium: "中", high: "高", xhigh: "超高", max: "max" })[level] || level;
   // Verified against the bundled Pi via RPC without a prompt/model request.
   // These are custom-model fallbacks, not vendor capability claims.
-  const settingsTabs=["providers","bots","skills","plugins","mcp","permissions","appearance"];
+  const settingsTabs=["providers","bots","skills","plugins","mcp","permissions","remote-access","appearance"];
   const piDefaults = Object.freeze({contextWindow:128000, maxTokens:16384, reasoning:false});
   // App preference: undeclared reasoning starts enabled; an explicit false is authoritative.
   const reasoningEnabled = model => !!model && model.reasoning !== false;
@@ -103,6 +103,7 @@
       return data;
     }
     init() {
+      if (window.BotsTeamRemoteAccess) this.remoteAccess = new window.BotsTeamRemoteAccess({api: this.options.api, language: this.options.language});
       this.renderPresets();
       this.el("prov-model-search").addEventListener("input", event => { this.modelQuery = event.target.value.toLowerCase().trim(); this.modelLimit = 60; this.renderModels(); });
       this.el("prov-preset-search").addEventListener("input", () => this.renderPresetButtons());
@@ -201,6 +202,7 @@
     }
     selectTab(tab) {
       if (this.busy || this.options.roleBusy?.()) return;
+      if (tab !== "remote-access") this.remoteAccess?.hide();
       this.tab = settingsTabs.includes(tab) ? tab : "providers";
       settingsTabs.forEach(key => {
         const active = key === this.tab;
@@ -216,6 +218,7 @@
       if(this.tab==="skills")this.loadSkills();
       if(this.tab==="plugins")this.options.onPlugins?.();
       if(this.tab==="mcp")this.options.onMCP?.();
+      if(this.tab==="remote-access")this.remoteAccess?.load();
     }
     async load() {
       const sequence = ++this.sequence;

@@ -32,6 +32,8 @@ import (
 	"botsteam/internal/piruntime"
 	"botsteam/internal/plugins"
 	"botsteam/internal/remotessh"
+
+	"botsteam/internal/remoteaccess"
 	"botsteam/internal/store"
 )
 
@@ -157,6 +159,11 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	remoteAccess, err := remoteaccess.New(filepath.Join(dataDir, "remote-access.json"))
+	if err != nil {
+		log.Printf("remote UI access disabled: %v", err)
+		remoteAccess = nil
+	}
 	// SSH fails closed on its own: an unsafe or unreadable trust store disables
 	// remote workspaces (API answers 503) without taking local projects down.
 	remote, err := newRemoteService(dataDir, *remoteAssetsFlag)
@@ -224,7 +231,7 @@ func run() error {
 		return err
 	}
 	srv := api.NewServer(db, eng, webFS, workspace)
-	srv.ConfigureServices(api.Services{Permissions: broker, Plugins: pluginManager, DataDir: dataDir, MCP: mcpManager, PiPath: piPath, ExtensionPath: extensionPath, Computer: computeruse.New(), Browser: browser, Remote: remote})
+	srv.ConfigureServices(api.Services{Permissions: broker, Plugins: pluginManager, DataDir: dataDir, MCP: mcpManager, PiPath: piPath, ExtensionPath: extensionPath, Computer: computeruse.New(), Browser: browser, Remote: remote, RemoteAccess: remoteAccess})
 	apiServer.Store(srv)
 	httpServer := &http.Server{Handler: srv, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second}
 	serverError := make(chan error, 1)

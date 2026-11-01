@@ -744,7 +744,7 @@ test('persistent main-chat context uses native contextUsage only and ignores mem
   f.contextMeter().ingest('task',{contextUsage:{tokens:25000,contextWindow:100000,percent:25}});
   assert.equal(f.document.getElementById('main-context').hidden,false);
   assert.equal(f.document.getElementById('main-context-percent').textContent,'25%');
-  assert.equal(f.document.getElementById('main-context-tokens').textContent,'25.0k / 100.0k');
+  assert.equal(f.document.getElementById('main-context-tokens').textContent,'25.0K / 100.0K');
   f.contextMeter().ingest('child',{contextUsage:{tokens:90000,contextWindow:100000}});
   assert.equal(ring.getAttribute('aria-valuenow'),'25');
   f.contextMeter().ingest('task',{contextUsage:{tokens:0,contextWindow:100000}});
@@ -815,9 +815,9 @@ test('Pi post-compaction estimates are labelled approximate until native usage b
   f.handleStreamEvent({id:100,task_id:'task',type:'context_compacted',payload:JSON.stringify({tokensBefore:50100,estimatedTokensAfter:37565})});
   f.contextMeter().ingest('task',{contextUsage:{tokens:null,contextWindow:100000,percent:null}});
   assert.equal(f.document.getElementById('main-context-percent').textContent,'~38%');
-  assert.equal(f.document.getElementById('main-context-tokens').textContent,'~37.6k / 100.0k');
+  assert.equal(f.document.getElementById('main-context-tokens').textContent,'~37.6K / 100.0K');
   assert.match(f.document.getElementById('main-context-label').textContent,/est\./);
   f.contextMeter().ingest('task',{contextUsage:{tokens:36000,contextWindow:100000}});
   assert.equal(f.document.getElementById('main-context-percent').textContent,'36%');
-  assert.equal(f.document.getElementById('main-context-tokens').textContent,'36.0k / 100.0k');
+  assert.equal(f.document.getElementById('main-context-tokens').textContent,'36.0K / 100.0K');
 });
