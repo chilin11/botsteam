@@ -18,6 +18,11 @@ func (e *Engine) AttachDirectorylessChat(ctx context.Context, employeeID, projec
 		return nil, ErrClosed
 	}
 	sourceID := core.DirectorylessProjectID(employeeID)
+	for _, c := range e.compactions {
+		if c.task.ProjectID == sourceID {
+			return nil, store.ErrDirectActive
+		}
+	}
 	for _, j := range e.jobs {
 		if j.projectID == sourceID {
 			return nil, store.ErrDirectActive

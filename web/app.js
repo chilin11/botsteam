@@ -58,7 +58,7 @@
   let retryTask = null, retryBusy = false, lastTimelineIDs = new Set();
   let permissionsManager = null;
   let mcpManager = null;
-  let composerControls = null;
+  let composerControls = null, mainContext = null;
   let workspaceRefreshTimer = null;
   // --- Bilingual Localization (i18n) ---\n
   let currentLang = localStorage.getItem("botsteam_lang") || (navigator.language.startsWith("zh") ? "zh" : "en");
@@ -1561,7 +1561,20 @@
 
   // --- Task Dispatching (Unified Send / Stop Button) ---
 
+  function mainContextUI() {
+    if (!mainContext && window.BotsTeamContext) mainContext = new window.BotsTeamContext.Context({
+      api: apiFetch, language: () => currentLang, notice: showNotice, onDraft: saveComposerDraft, onBusy: updateSendStopButton,
+      state: () => {
+        const target = document.getElementById("dispatch-target-select").value || "team";
+        const employee = currentView.type === "bot" ? employees.find(member => member.id === currentView.id) : target === "team" ? employees.find(member => member.id === currentProject?.leader_employee_id) || getLeaderEmployee() : employees.find(member => member.id === target);
+        return { scope: draftKey(), enabled: !!currentProject, tasks: lastLoadedTasks.filter(taskInCurrentView), employee, model: employee ? modelForEmployee(employee) : null, blocked: dispatchBusy || workspaceAttachBusy };
+      }
+    });
+    return mainContext;
+  }
+
   function updateSendStopButton() {
+    mainContextUI()?.refresh();
     const btn = document.getElementById("btn-send-stop");
     const icon = document.getElementById("action-btn-icon");
     const label = document.getElementById("action-btn-label");
@@ -1569,7 +1582,7 @@
 
     const single = isSingleBotChat(), isRunning = single && activeTaskIDs.size > 0;
     const hasText = !!document.getElementById("chat-input-text").value.trim(), stopOnly = isRunning && !hasText;
-    btn.disabled = !currentProject || dispatchBusy || workspaceAttachBusy || (!isRunning && !hasText);
+    btn.disabled = !currentProject || dispatchBusy || workspaceAttachBusy || mainContext?.isBusy() || (!isRunning && !hasText);
     btn.setAttribute("aria-busy", String(dispatchBusy));
     const stop = document.getElementById("btn-stop-current");
     stop.hidden = !isRunning || !hasText; stop.disabled = dispatchBusy || workspaceAttachBusy;
@@ -1632,6 +1645,16 @@
     const project = currentProject;
     const draftID = draftKey(project.id);
     composerDrafts.set(draftID, draft);
+    if (/^\/(?:[a-z-]+(?:\s|$)|$)/i.test(desc)) {
+      const success = await mainContextUI()?.submit(desc);
+      if (success) {
+        if (draftID === draftKey() && input.value === draft) { input.value = ""; window.BotsTeamChatState?.resizeInput(input); }
+        if (composerDrafts.get(draftID) === draft) composerDrafts.delete(draftID);
+      }
+      updateSendStopButton();
+      return;
+    }
+    if (mainContext?.isBusy()) return;
     const selected = document.getElementById("dispatch-target-select").value || "team";
     const target = currentView.type === "bot" ? currentView.id : selected;
     // Earlier turns of this conversation reach the Bot as a bounded server-side recap.
@@ -1690,8 +1713,9 @@
   function updateContextUI(taskId, stats) {
     const refs = taskCards[taskId];
     if (!stats) return;
+    mainContextUI()?.ingest(taskId, stats);
     const usage = stats.contextUsage;
-    const tokens = usage?.tokens ?? stats.tokens?.total ?? null;
+    const tokens = usage?.tokens ?? null;
     const windowSize = usage?.contextWindow || null;
     const pct = usage?.percent ?? (windowSize && tokens !== null ? tokens / windowSize * 100 : null);
     const clampedPct = pct === null ? null : Math.min(100, Math.max(0, Math.round(pct)));
@@ -1711,7 +1735,7 @@
         refs.ctxBar.classList.add("warning");
       }
     }
-    if (refs) { refs.lastStats = stats; refs.ctxBox.hidden = refs.status === "cancelled"; }
+    if (refs) { refs.lastStats = stats; refs.ctxBox.hidden = !refs.parentID || refs.status === "cancelled"; }
   }
 
   async function triggerCompact(taskId, btn, feed) {
@@ -1939,7 +1963,7 @@
       ref.lastSummary = summary;
       renderMessageBody(ref, stoppedText(ref, summary));
     }
-    ref.compactBtn.hidden = !running;
+    ref.compactBtn.hidden = true;
     if (status === "cancelled") { ref.ctxBox.hidden = true; renderMessageBody(ref, stoppedText(ref, summary || ref.lastSummary)); }
     if (["pending", "running"].includes(status) && taskInCurrentView(ref.currentTask || {channel:ref.channel, assigned_employee_id:ref.empId})) activeTaskIDs.add(ref.taskId);
     else activeTaskIDs.delete(ref.taskId);
@@ -2232,6 +2256,7 @@
     // Context Window Compaction & Usage Section
     const contextBox = document.createElement("div");
     contextBox.className = "chat-card-context-box";
+    contextBox.hidden = !task.parent_id;
 
     const meterWrapper = document.createElement("div");
     meterWrapper.className = "context-meter-wrapper";
@@ -2348,7 +2373,7 @@
       compactBtn: compactBtn
     };
 
-    apiFetch(`/api/tasks/${encodeURIComponent(task.id)}/stats`)
+    if (task.parent_id) apiFetch(`/api/tasks/${encodeURIComponent(task.id)}/stats`)
       .then(res => res.ok ? res.json() : null)
       .then(stats => { if (stats) updateContextUI(task.id, stats); })
       .catch(() => {});
@@ -2432,6 +2457,7 @@
     } else if (ev.type === "context_compacted") {
       try {
         const data = JSON.parse(ev.payload);
+        mainContextUI()?.compacted(ev.task_id, data);
         if (taskRefs && taskRefs.ctxFeed) {
           taskRefs.ctxFeed.textContent = `[${t("compacted")}: ${formatTokens(data.tokensBefore)} → ~${formatTokens(data.estimatedTokensAfter)}]`;
         }
@@ -2715,6 +2741,7 @@
   }
 
   function handleComposerKeydown(event) {
+    if (mainContextUI()?.keydown(event)) return;
     if (event.key === "Enter" && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
       event.preventDefault();
       if (document.getElementById("chat-input-text").value.trim()) submitCurrentTask();

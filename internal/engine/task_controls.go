@@ -157,6 +157,9 @@ func (e *Engine) RetryTask(ctx context.Context, id string, req RetryRequest) (*c
 	}
 	title := strings.TrimPrefix(source.Title, "Continue: ")
 	next := &core.Task{ID: core.NewID("task"), ProjectID: source.ProjectID, AssignedEmployeeID: member, Title: "Continue: " + store.BoundText(title, 400), Description: description, Mode: mode, Channel: source.Channel, ConversationID: source.ConversationID, Status: core.TaskPending}
+	if e.chatCompactingLocked(next) {
+		return nil, ErrContextBusy
+	}
 	if err = e.store.RetryTask(ctx, id, req.Revision, next); err != nil {
 		return nil, fmt.Errorf("continue task: %w", err)
 	}

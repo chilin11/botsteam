@@ -68,6 +68,7 @@ type Engine struct {
 	mu                 sync.Mutex
 	jobs               map[string]*job // registered before dispatch, including queued tasks
 	activeRuns         map[string]*piruntime.Client
+	compactions        map[string]*chatCompaction // chat-scoped maintenance, guarded by mu
 	stopping           map[string]bool
 	roots              map[string]*rootLease
 	remoteReservations map[string]func() // unknown executions retain slots until verified cleanup
@@ -222,6 +223,9 @@ func (e *Engine) submit(ctx context.Context, req SubmitTaskRequest, insideFence 
 		return nil, errors.New("leader mode requires project's configured leader")
 	}
 	t := &core.Task{ID: core.NewID("task"), ProjectID: p.ID, Title: req.Title, Description: req.Description, AssignedEmployeeID: id, Mode: mode, Channel: channel, ConversationID: req.ConversationID, Status: core.TaskPending}
+	if e.chatCompactingLocked(t) {
+		return nil, ErrContextBusy
+	}
 	if err = e.store.CreateTask(ctx, t); err != nil {
 		return nil, err
 	}
@@ -379,6 +383,10 @@ func (e *Engine) ExecuteTask(ctx context.Context, id string) error {
 		e.mu.Unlock()
 		return fmt.Errorf("task %s not found", id)
 	}
+	if e.chatCompactingLocked(t) {
+		e.mu.Unlock()
+		return ErrContextBusy
+	}
 	if store.Terminal(t.Status) {
 		e.mu.Unlock()
 		return errors.New("task is already terminal")
@@ -408,34 +416,6 @@ func (e *Engine) ActiveCount() int {
 }
 func (e *Engine) ConcurrencyLimit() int { return cap(e.sem) }
 func (e *Engine) AgentDir() string      { return e.opts.AgentDir }
-func (e *Engine) GetTaskSessionStats(ctx context.Context, taskID string) (*piruntime.SessionStats, error) {
-	e.mu.Lock()
-	client := e.activeRuns[taskID]
-	e.mu.Unlock()
-	if client == nil {
-		return nil, errors.New("task is not currently active")
-	}
-	return client.GetSessionStats(ctx)
-}
-func (e *Engine) CompactTask(ctx context.Context, taskID, instructions string) (*piruntime.CompactResult, error) {
-	e.mu.Lock()
-	client := e.activeRuns[taskID]
-	e.mu.Unlock()
-	if client == nil {
-		return nil, errors.New("task is not currently active")
-	}
-	res, err := client.Compact(ctx, instructions)
-	if err != nil {
-		return nil, err
-	}
-	payload, _ := json.Marshal(res)
-	_ = e.emit(ctx, taskID, "", "context_compacted", string(payload))
-	if stats, err := client.GetSessionStats(ctx); err == nil && stats != nil {
-		statsPayload, _ := json.Marshal(stats)
-		_ = e.emit(ctx, taskID, "", "context_usage", string(statsPayload))
-	}
-	return res, nil
-}
 func (e *Engine) CancelTask(ctx context.Context, id string) error {
 	_, err := e.InterruptTask(ctx, id, InterruptRequest{})
 	return err
@@ -583,8 +563,19 @@ func (e *Engine) Close(ctx context.Context) error {
 			j.cancel()
 			jobs = append(jobs, j)
 		}
+		compactions := make([]*chatCompaction, 0, len(e.compactions))
+		for _, c := range e.compactions {
+			c.cancel()
+			compactions = append(compactions, c)
+		}
 		go func() {
 			err := e.drain(context.Background(), jobs)
+			for _, c := range compactions {
+				<-c.done // includes Pi teardown and host cleanup
+				if errors.Is(c.err, piruntime.ErrCleanupUnknown) {
+					err = errors.Join(err, c.err)
+				}
+			}
 			err = errors.Join(err, e.store.Close())
 			e.mu.Lock()
 			e.closeErr = err

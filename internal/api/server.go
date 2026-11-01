@@ -355,7 +355,11 @@ func (s *Server) handleSubmitTask(w http.ResponseWriter, r *http.Request) {
 	}
 	task, err := s.engine.SubmitTask(r.Context(), req)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+		status := http.StatusBadRequest
+		if errors.Is(err, engine.ErrContextBusy) {
+			status = http.StatusConflict
+		}
+		writeError(w, status, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusCreated, task)
@@ -532,7 +536,16 @@ func (s *Server) handleCompactTask(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewDecoder(r.Body).Decode(&req)
 	res, err := s.engine.CompactTask(r.Context(), id, req.Instructions)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		status := http.StatusInternalServerError
+		switch {
+		case errors.Is(err, engine.ErrContextBusy), errors.Is(err, engine.ErrClosed), errors.Is(err, engine.ErrProjectStopping):
+			status = http.StatusConflict
+		case errors.Is(err, engine.ErrContextUnavailable):
+			status = http.StatusNotFound
+		case errors.Is(err, engine.ErrContextUnsupported):
+			status = http.StatusNotImplemented
+		}
+		writeError(w, status, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, res)

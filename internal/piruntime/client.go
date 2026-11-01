@@ -935,3 +935,22 @@ func (c *Client) Close() error {
 	}
 	return nil
 }
+
+// WaitClosed joins teardown after Close's bounded wait expires. Callers owning
+// persisted-session leases must not release them while shutdown is unfinished.
+func (c *Client) WaitClosed(ctx context.Context) error {
+	c.mu.Lock()
+	started := c.started
+	c.mu.Unlock()
+	if !started {
+		return nil
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-c.doneCh:
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return c.cleanupErr
+	}
+}

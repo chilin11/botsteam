@@ -351,3 +351,16 @@ func (s *Store) TurnChanges(ctx context.Context, parentID string) ([]TurnChange,
 	}
 	return out, rows.Err()
 }
+
+// LatestContextUsage returns the most recent task snapshot, including idle manual
+// compaction events (which deliberately have no Run). It is not turn accounting.
+func (s *Store) LatestContextUsage(ctx context.Context, taskID string) (json.RawMessage, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var payload string
+	err := s.db.QueryRowContext(ctx, `SELECT payload FROM events WHERE task_id=? AND type='context_usage' ORDER BY id DESC LIMIT 1`, taskID).Scan(&payload)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return json.RawMessage(payload), err
+}

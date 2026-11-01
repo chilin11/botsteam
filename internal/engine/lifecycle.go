@@ -241,6 +241,12 @@ func (e *Engine) waitChildren(ctx context.Context, parentID string) error {
 	}
 }
 func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employee, root string) (result error) {
+	e.mu.Lock()
+	compacting := e.chatCompactingLocked(t)
+	e.mu.Unlock()
+	if compacting {
+		return ErrContextBusy
+	}
 	attemptStarted := time.Now()
 	if err := e.store.UpdateTaskStatus(j.ctx, t.ID, core.TaskRunning); err != nil {
 		return err

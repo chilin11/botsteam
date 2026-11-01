@@ -57,11 +57,11 @@ function fixture(initialStorage = {}) {
     apiFetch, startSSE, pollStatus, focusTask, copyReply, setClipboard: fn => {navigator.clipboard={writeText:fn};}, flushDrafts: () => composerDrafts.flush?.(),
     setWorkbench: value => {workbench=value;}, connection: () => streamState,
     renderFileList, loadFiles, loadTasks, loadProjects, updateWorkspaceUI, handleComposerKeydown, handleSendOrStop, saveComposerDraft, submitCurrentTask, updateSendStopButton, stopCurrentTasks,
-    renderTargetPicker, renderSidebarBots, selectConversation, employeeDisplayName, projectDisplayName, updateModelContextTip, updateContextUI, changeBotWorkspace, openBotSettings, renderBotSwitcher, loadBotConfigIntoForm, saveBotConfiguration, loadEmployees, employees: () => employees, renderHeroTeam,
+    renderTargetPicker, renderSidebarBots, selectConversation, employeeDisplayName, projectDisplayName, updateModelContextTip, updateContextUI, changeBotWorkspace, openBotSettings, renderBotSwitcher, loadBotConfigIntoForm, saveBotConfiguration, loadEmployees, employees: () => employees, renderHeroTeam, contextMeter: mainContextUI,
     setLanguageForTest: value => { currentLang = value; }, setProviders: value => { configuredProviders = value; },
     project: () => currentProject, view: () => currentView, setCurrentProject: p => { currentProject = p; },
     setProjects: p => { projects = p; }, setEmployees: e => { employees = e; }, refs: () => taskCards, activeTasks: () => activeTaskIDs };`);
-  context.window={};vm.createContext(context);for(const file of ['remote.js','chat-state.js','messages.js','activity.js','pipeline.js','team-rail.js'])vm.runInContext(fs.readFileSync(path.join(root,'web',file),'utf8'),context);vm.runInContext(source, context);
+  context.window={};vm.createContext(context);for(const file of ['remote.js','chat-state.js','messages.js','activity.js','pipeline.js','team-rail.js','context.js'])vm.runInContext(fs.readFileSync(path.join(root,'web',file),'utf8'),context);vm.runInContext(source, context);
   context.harness.setProjects([{ id: 'A' }, { id: 'B' }]); context.harness.switchProject('A');
   return { ...context.harness, document, writes, taskWrites, cancelWrites, storage, sources, moves, setMoveResponse: fn => {moveResponse=fn;}, setFetch: fn => {fetchResponse=fn;}, setConfirm: value => { accept = value; }, setFileResponse: value => { fileResponse = value; },
     setListResponse: value => { listResponse = value; }, setSaveResponse: value => { saveResponse = value; }, setTaskResponse: value => { taskResponse = value; }, flushTimers: async delay => { for(const timer of [...timers].filter(timer=>timer.delay===delay)){timers.delete(timer);await timer.callback();} } };
@@ -725,4 +725,99 @@ test('the pipeline is part of the Leader message that created it, below its word
   const slot = card.children.find(node => node.className==='chat-card-pipelines'), body = card.children.find(node => node.className==='chat-summary-box');
   assert.ok(card.children.indexOf(slot) > card.children.indexOf(body), 'pipeline follows the Leader words');
   assert.ok(turn.children.indexOf(card) < turn.children.findIndex(node => node.dataset?.taskId==='child-page'), 'member replies follow the Leader message');
+});
+
+function mainContextFixture() {
+  const f=fixture(); f.setEmployees([{id:'bot',role:'leader',provider_id:'fixture',model_id:'model'}]);
+  f.setProjects([{id:'A',leader_employee_id:'bot'},{id:'B',leader_employee_id:'bot'}]);
+  f.setCurrentProject({id:'A',leader_employee_id:'bot'});
+  f.document.getElementById('dispatch-target-select').value='team';
+  f.renderTimeline([{...task('completed'),project_id:'A',created_at:'2026-01-01T00:00:01Z'}]); f.updateSendStopButton();
+  return f;
+}
+
+test('persistent main-chat context uses native contextUsage only and ignores members', () => {
+  const f=mainContextFixture(), ring=f.document.getElementById('main-context-ring');
+  f.contextMeter().ingest('task',{tokens:{total:999999}});
+  assert.equal(f.document.getElementById('main-context-percent').textContent,'—');
+  assert.equal(ring.getAttribute('aria-valuenow'),undefined);
+  f.contextMeter().ingest('task',{contextUsage:{tokens:25000,contextWindow:100000,percent:25}});
+  assert.equal(f.document.getElementById('main-context').hidden,false);
+  assert.equal(f.document.getElementById('main-context-percent').textContent,'25%');
+  assert.equal(f.document.getElementById('main-context-tokens').textContent,'25.0k / 100.0k');
+  f.contextMeter().ingest('child',{contextUsage:{tokens:90000,contextWindow:100000}});
+  assert.equal(ring.getAttribute('aria-valuenow'),'25');
+  f.contextMeter().ingest('task',{contextUsage:{tokens:0,contextWindow:100000}});
+  assert.equal(f.document.getElementById('main-context-percent').textContent,'0%');
+});
+
+test('/compact is a local command with optional retention instructions, never a new task', async () => {
+  const f=mainContextFixture(), calls=[];
+  f.setFetch(async(url,options)=>{calls.push({url,options});return {ok:true,json:async()=>options?.method==='POST'?{tokensBefore:20000,estimatedTokensAfter:4000}:{contextUsage:{tokens:4000,contextWindow:100000}}};});
+  const input=f.document.getElementById('chat-input-text'); input.value='/compact 保留接口和未完成任务';f.saveComposerDraft();
+  await f.submitCurrentTask();
+  const compact=calls.filter(call=>call.options?.method==='POST'); assert.equal(compact.length,1);
+  assert.equal(compact[0].url,'/api/tasks/task/compact'); assert.equal(JSON.parse(compact[0].options.body).instructions,'保留接口和未完成任务');
+  assert.equal(f.taskWrites.length,0);assert.equal(input.value,'');
+  assert.equal(f.document.getElementById('main-context-percent').textContent,'4%');
+  assert.match(f.document.getElementById('main-context-feedback').textContent,/Compacted/);
+});
+
+test('busy compaction preserves command and failed requests are not resent', async () => {
+  const f=mainContextFixture(),input=f.document.getElementById('chat-input-text');
+  f.renderTimeline([{...task('running'),project_id:'A'}]);input.value='/compact';await f.submitCurrentTask();
+  assert.equal(input.value,'/compact');assert.equal(f.taskWrites.length,0);
+  assert.match(f.document.getElementById('workspace-notice-text').textContent,/busy/);
+  f.renderTimeline([{...task('completed'),project_id:'A'}]); let posts=0;
+  f.setFetch(async(url,options)=>{if(options?.method==='POST')posts++;return {ok:false,status:409,json:async()=>({error:'Session is still settling'})};});
+  await f.submitCurrentTask();assert.equal(posts,1);assert.equal(input.value,'/compact');
+  assert.equal(f.document.getElementById('btn-context-compact').disabled,false);
+});
+
+test('slash completion respects IME and Enter executes only the completed command', () => {
+  const f=mainContextFixture(),input=f.document.getElementById('chat-input-text');input.value='/';f.saveComposerDraft();
+  assert.equal(f.document.getElementById('slash-commands').hidden,false);let prevented=0;
+  f.handleComposerKeydown({key:'Enter',isComposing:true,preventDefault:()=>prevented++});assert.equal(input.value,'/');assert.equal(prevented,0);
+  f.handleComposerKeydown({key:'Tab',preventDefault:()=>prevented++});assert.equal(input.value,'/compact ');assert.equal(prevented,1);
+  assert.equal(f.document.getElementById('slash-commands').hidden,true);assert.equal(f.taskWrites.length,0);
+});
+
+test('late context reads cannot overwrite SSE or another conversation', async () => {
+  const f=mainContextFixture();let resolve;
+  f.setFetch(()=>new Promise(done=>{resolve=done;}));const load=f.contextMeter().load('task');
+  f.contextMeter().ingest('task',{contextUsage:{tokens:4500,contextWindow:10000}});
+  resolve({ok:true,json:async()=>({contextUsage:{tokens:1000,contextWindow:10000}})});await load;
+  assert.equal(f.document.getElementById('main-context-percent').textContent,'45%');
+  const late=f.contextMeter().load('task');f.selectConversation('other');
+  resolve({ok:true,json:async()=>({contextUsage:{tokens:9000,contextWindow:10000}})});await late;
+  assert.equal(f.document.getElementById('main-context-percent').textContent,'—');
+});
+
+test('switching conversation while compacting preserves the new draft and hides old feedback', async () => {
+  const f=mainContextFixture(),input=f.document.getElementById('chat-input-text');let resolve;
+  f.setFetch((url,options)=>options?.method==='POST'?new Promise(done=>{resolve=done;}):Promise.resolve({ok:false,status:404}));
+  input.value='/compact';const send=f.submitCurrentTask();assert.equal(f.document.getElementById('btn-send-stop').disabled,true);
+  f.selectConversation('other');input.value='new conversation draft';f.saveComposerDraft();
+  resolve({ok:true,json:async()=>({tokensBefore:20000,estimatedTokensAfter:4000})});await send;
+  assert.equal(input.value,'new conversation draft');assert.equal(f.document.getElementById('main-context-feedback').textContent,'');
+});
+
+test('a project-specific Leader owns the meter and absolute paths still send as normal messages', async () => {
+  const f=mainContextFixture();f.setEmployees([{id:'other-leader',role:'leader'},{id:'bot',role:'leader',provider_id:'fixture',model_id:'model'}]);f.updateSendStopButton();
+  f.contextMeter().ingest('task',{contextUsage:{tokens:5000,contextWindow:100000}});
+  assert.equal(f.document.getElementById('main-context-percent').textContent,'5%');
+  const input=f.document.getElementById('chat-input-text');input.value='/tmp/project 查看这个路径';await f.submitCurrentTask();
+  assert.equal(f.taskWrites.length,1);assert.equal(f.taskWrites[0].description,'/tmp/project 查看这个路径');
+});
+
+test('Pi post-compaction estimates are labelled approximate until native usage becomes known', () => {
+  const f=mainContextFixture();f.contextMeter().ingest('task',{contextUsage:{tokens:50100,contextWindow:100000}});
+  f.handleStreamEvent({id:100,task_id:'task',type:'context_compacted',payload:JSON.stringify({tokensBefore:50100,estimatedTokensAfter:37565})});
+  f.contextMeter().ingest('task',{contextUsage:{tokens:null,contextWindow:100000,percent:null}});
+  assert.equal(f.document.getElementById('main-context-percent').textContent,'~38%');
+  assert.equal(f.document.getElementById('main-context-tokens').textContent,'~37.6k / 100.0k');
+  assert.match(f.document.getElementById('main-context-label').textContent,/est\./);
+  f.contextMeter().ingest('task',{contextUsage:{tokens:36000,contextWindow:100000}});
+  assert.equal(f.document.getElementById('main-context-percent').textContent,'36%');
+  assert.equal(f.document.getElementById('main-context-tokens').textContent,'36.0k / 100.0k');
 });

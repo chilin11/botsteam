@@ -1,0 +1,308 @@
+package engine
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+
+	"botsteam/internal/core"
+	"botsteam/internal/piruntime"
+	"botsteam/internal/store"
+)
+
+var (
+	ErrContextBusy        = errors.New("chat is busy; wait for queued work and cleanup before compacting")
+	ErrContextUnavailable = errors.New("persisted chat context unavailable")
+	ErrContextUnsupported = errors.New("idle context compaction is not supported")
+)
+
+type chatCompaction struct {
+	task   *core.Task
+	cancel context.CancelFunc
+	done   chan struct{}
+	err    error
+}
+
+// Project conversations share a fence even when switching Bots/models. Direct
+// chats are independent per Bot. Empty conversation is a legacy submit request:
+// conservatively fence it until the store binds its latest conversation.
+func sameContextChat(a, b *core.Task) bool {
+	if a.ProjectID != b.ProjectID || a.Channel != b.Channel {
+		return false
+	}
+	if a.Channel == core.ChannelDirect {
+		return a.AssignedEmployeeID == b.AssignedEmployeeID
+	}
+	return a.ConversationID == b.ConversationID || a.ConversationID == "" || b.ConversationID == ""
+}
+
+func (e *Engine) chatCompactingLocked(t *core.Task) bool {
+	for _, c := range e.compactions {
+		if sameContextChat(t, c.task) {
+			return true
+		}
+	}
+	return false
+}
+
+// Reading an idle meter never starts Pi and never derives context from cumulative
+// billed tokens. ContextUsage remains Pi's absolute session-window snapshot.
+func (e *Engine) GetTaskSessionStats(ctx context.Context, taskID string) (*piruntime.SessionStats, error) {
+	e.mu.Lock()
+	client := e.activeRuns[taskID]
+	e.mu.Unlock()
+	if client != nil {
+		if stats, err := client.GetSessionStats(ctx); err == nil {
+			return stats, nil
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+	}
+	raw, err := e.store.LatestContextUsage(ctx, taskID)
+	if err != nil {
+		return nil, err
+	}
+	var stats piruntime.SessionStats
+	if len(raw) == 0 || json.Unmarshal(raw, &stats) != nil {
+		return nil, ErrContextUnavailable
+	}
+	return &stats, nil
+}
+
+func (e *Engine) CompactTask(ctx context.Context, taskID, instructions string) (res *piruntime.CompactResult, result error) {
+	e.mu.Lock()
+	t, p, emp, plan, err := e.idleContextLocked(ctx, taskID)
+	if err != nil {
+		e.mu.Unlock()
+		return nil, err
+	}
+	compactCtx, cancel := context.WithCancel(ctx)
+	c := &chatCompaction{task: t, cancel: cancel, done: make(chan struct{})}
+	if e.compactions == nil {
+		e.compactions = map[string]*chatCompaction{}
+	}
+	e.compactions[t.ID] = c
+	e.mu.Unlock()
+
+	var client *piruntime.Client
+	var setup RunSetup
+	var temporaryRoot string
+	defer func() {
+		cancel()
+		var closeErr error
+		if client != nil {
+			closeErr = client.Close()
+			if errors.Is(closeErr, piruntime.ErrCleanupUnknown) {
+				// Close has a bounded wait. Do not release the chat while a local
+				// process could still append to the exact same JSONL.
+				_ = client.WaitClosed(context.Background())
+				closeErr = client.Close()
+			}
+		}
+		if setup.Cleanup != nil {
+			setup.Cleanup()
+		}
+		if temporaryRoot != "" {
+			_ = os.RemoveAll(temporaryRoot)
+		}
+		result = errors.Join(result, closeErr)
+		e.mu.Lock()
+		c.err = result
+		if !errors.Is(closeErr, piruntime.ErrCleanupUnknown) {
+			delete(e.compactions, t.ID)
+		} // unknown cleanup stays fenced, rather than risking corrupt history
+		close(c.done)
+		e.signalLocked()
+		e.mu.Unlock()
+	}()
+
+	root := p.RootPath
+	if core.IsDirectorylessProject(p) {
+		if temporaryRoot, err = os.MkdirTemp("", "botsteam-compact-"); err != nil {
+			return nil, err
+		}
+		root = temporaryRoot
+	} else {
+		root, err = filepath.Abs(root)
+		if err == nil {
+			root, err = filepath.EvalSymlinks(root)
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	if e.opts.PrepareRun != nil {
+		runtimeProject := *p
+		runtimeProject.RootPath = root
+		// Host-only setup/cleanup, NOT a Run: no persisted execution, prompt,
+		// activeRuns registration or runtime-tool authority is created.
+		setup, err = e.opts.PrepareRun(compactCtx, t, &runtimeProject, emp, "")
+		if err != nil {
+			return nil, fmt.Errorf("prepare compaction: %w", err)
+		}
+	}
+	if core.IsDirectorylessProject(p) {
+		setup.MCPSnapshot = nil
+	}
+	leading := emp.Role == "leader" && t.Mode == core.ModeLeader && core.AllowsToolCapability(emp.ToolCapabilities, "planning")
+	system := systemPrompt(emp, leading)
+	serviceTier, err := piruntime.ResolveServiceTier(e.opts.AgentDir, emp.ProviderID, emp.ModelID, emp.ServiceTier)
+	if err != nil {
+		return nil, err
+	}
+	env := map[string]string{}
+	for k, v := range setup.Env {
+		env[k] = v
+	}
+	serviceTierEnv(env, serviceTier, emp.ProviderID, emp.ModelID)
+	env["BOTSTEAM_CACHE_KEY"] = promptCacheKey(emp, system)
+	env["BOTSTEAM_SESSION_AFFINITY"] = plan.id
+	caps, err := json.Marshal(emp.ToolCapabilities)
+	if err != nil {
+		return nil, err
+	}
+	env["BOTSTEAM_TOOL_CAPABILITIES"] = string(caps)
+	if leading {
+		env["BOTSTEAM_TOOLSET"] = "leader"
+	}
+	autoCompact := false // this client exclusively performs ONE native compact
+	config := piruntime.Config{PiPath: e.opts.PiPath, WorkDir: root, AgentDir: e.opts.AgentDir, SystemPrompt: system, ExtensionPath: setup.ExtensionPath, Env: env, MCPSnapshot: setup.MCPSnapshot, ProviderID: emp.ProviderID, ModelID: emp.ModelID, ThinkingLevel: emp.ThinkingLevel, AutoCompaction: &autoCompact, SessionDir: plan.dir, SessionID: plan.id, SessionFile: plan.file}
+	config.CommandTimeout = 5 * time.Minute // summaries may take longer than an ordinary control RPC
+	if core.IsDirectorylessProject(p) {
+		if err = rebaseDirectorylessSession(plan.file, root); err != nil {
+			return nil, err
+		}
+	}
+	client, err = piruntime.NewClient(config)
+	if err != nil {
+		return nil, err
+	}
+	if err = client.Start(compactCtx); err != nil {
+		return nil, err
+	}
+	if _, err = client.ConfirmStartup(compactCtx); err != nil {
+		return nil, err
+	}
+	state, err := client.GetState(compactCtx)
+	if err != nil {
+		return nil, err
+	}
+	if state.SessionID != plan.id {
+		return nil, fmt.Errorf("%w: Pi resumed a different session", ErrContextUnavailable)
+	}
+	res, err = client.Compact(compactCtx, instructions)
+	if err != nil {
+		return nil, err
+	}
+	// The request may have been cancelled after Pi committed. Persist receipts on
+	// an engine cleanup context, without changing the completed turn's accounting.
+	audit, stop := e.cleanupContext()
+	defer stop()
+	payload, _ := json.Marshal(res)
+	result = e.emit(audit, taskID, "", "context_compacted", string(payload))
+	stats, statsErr := client.GetSessionStats(audit)
+	if statsErr == nil && stats != nil {
+		stats.SessionID = plan.id
+		payload, _ = json.Marshal(stats)
+		result = errors.Join(result, e.emit(audit, taskID, "", "context_usage", string(payload)))
+	}
+	result = errors.Join(result, statsErr, plan.writeMarker(plan.marker))
+	return res, result
+}
+
+// Caller owns mu: admission checks and installation of the maintenance fence are
+// atomic with ALL job registrations, including queued turns and terminal cleanup.
+func (e *Engine) idleContextLocked(ctx context.Context, id string) (*core.Task, *core.Project, *core.Employee, sessionPlan, error) {
+	fail := func(err error) (*core.Task, *core.Project, *core.Employee, sessionPlan, error) {
+		return nil, nil, nil, sessionPlan{}, err
+	}
+	if e.closed {
+		return fail(ErrClosed)
+	}
+	if e.initErr != nil {
+		return fail(e.initErr)
+	}
+	t, err := e.store.GetTask(ctx, id)
+	if err != nil {
+		return fail(err)
+	}
+	if t == nil {
+		return fail(ErrContextUnavailable)
+	}
+	if e.chatCompactingLocked(t) || e.activeRuns[id] != nil {
+		return fail(ErrContextBusy)
+	}
+	if e.fencedLocked(t.ProjectID, t.ConversationID) {
+		return fail(ErrContextBusy)
+	}
+	tasks, err := e.store.ListTasksByProject(ctx, t.ProjectID)
+	if err != nil {
+		return fail(err)
+	}
+	stale := false
+	for i := range tasks {
+		other := &tasks[i]
+		if !sameContextChat(t, other) {
+			continue
+		}
+		if !store.Terminal(other.Status) || e.jobs[other.ID] != nil || e.activeRuns[other.ID] != nil {
+			return fail(ErrContextBusy)
+		}
+		if other.ParentID == "" && other.Kind == "" && other.AssignedEmployeeID == t.AssignedEmployeeID && (other.CreatedAt.After(t.CreatedAt) || (other.CreatedAt.Equal(t.CreatedAt) && other.ID > t.ID)) {
+			stale = true
+		}
+	}
+	if t.ParentID != "" || t.Kind != "" || (t.Channel != core.ChannelDirect && t.ConversationID == "") || stale {
+		return fail(fmt.Errorf("%w: select the latest root chat turn", ErrContextUnavailable))
+	}
+	p, err := e.store.GetProject(ctx, t.ProjectID)
+	if err != nil {
+		return fail(err)
+	}
+	if p == nil {
+		return fail(ErrContextUnavailable)
+	}
+	if remoteProject(p) {
+		return fail(fmt.Errorf("%w for remote SSH sessions; no local fallback", ErrContextUnsupported))
+	}
+	emp, err := e.store.GetEmployee(ctx, t.AssignedEmployeeID)
+	if err != nil {
+		return fail(err)
+	}
+	if emp == nil {
+		return fail(ErrContextUnavailable)
+	}
+	emp, err = e.ResolveEmployeeModel(ctx, p, emp)
+	if err != nil {
+		return fail(fmt.Errorf("%w: %v", ErrContextUnavailable, err))
+	}
+	plan := e.planSession(ctx, t, emp)
+	if plan.taskScope || plan.file == "" || plan.marker.TaskID != t.ID {
+		return fail(fmt.Errorf("%w: no current session for this Bot/provider/model", ErrContextUnavailable))
+	}
+	file, err := os.Open(plan.file)
+	if err != nil {
+		return fail(ErrContextUnavailable)
+	}
+	reader := bufio.NewReaderSize(file, 64*1024)
+	header, readErr := reader.ReadSlice('\n')
+	var identity struct{ Type, ID, Cwd string }
+	valid := readErr == nil && json.Unmarshal(header, &identity) == nil && identity.Type == "session" && identity.ID == plan.id
+	_ = file.Close()
+	if !valid {
+		return fail(fmt.Errorf("%w: session identity mismatch", ErrContextUnavailable))
+	}
+	if !core.IsDirectorylessProject(p) {
+		root, rootErr := filepath.EvalSymlinks(p.RootPath)
+		if rootErr != nil || filepath.Clean(identity.Cwd) != filepath.Clean(root) {
+			return fail(fmt.Errorf("%w: session workspace changed", ErrContextUnavailable))
+		}
+	}
+	return t, p, emp, plan, nil
+}
