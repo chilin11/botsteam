@@ -3,6 +3,35 @@
   "use strict";
   const terminal = status => ["completed", "failed", "cancelled", "interrupted"].includes(status);
   const parse = value => {try{return JSON.parse(value)||{};}catch{return {};}};
+  // Offsets refer to the untouched delta stream, not formatted Markdown. Only
+  // actual Pi boundaries (or durable interruptions in older event logs) split it.
+  const messageBoundary = (run,event,data) => {
+    if (!["assistant_message_start","assistant_message_end"].includes(event.type) || !Number.isSafeInteger(data.index) || data.index < 1) return false;
+    if (event.type === "assistant_message_start") {
+      if (run.messageIndex !== data.index) run.speechBreak = true;
+      run.messageOpen = true;
+    } else { run.messageOpen = false; run.speechBreak = true; }
+    run.messageIndex = data.index;run.messageTime = event.created_at;return true;
+  };
+  const interrupted = type => ["tool_execution_start","tool_execution_end","question_pending","question_answered","question_cancelled","permission_requested","permission_pending","permission_granted","permission_denied","team_plan"].includes(type);
+  function speech(run,text,continued) {
+    let blocks=(run.segments||[]).map(segment=>({...segment,text:run.text.slice(segment.start,segment.end)}));
+    if(text!==run.text){
+      const last=blocks.at(-1);
+      if(text.startsWith(run.text)&&last){last.text+=text.slice(run.text.length);}
+      else if(last){
+        // An empty newer Pi message (or a legacy tool interruption) can precede
+        // a final result without streaming deltas. Do not replace the preamble.
+        if(last.messageIndex!==run.messageIndex || !run.messageIndex && run.speechBreak && text!==last.text)blocks.push({id:`${run.id}:final`,start:run.text.length,time:run.messageTime||run.endedAt,text,final:true});
+        else {last.text=text;last.final=true;}
+      } else if(text)blocks=[{id:`${run.id}:final`,start:0,time:run.endedAt||run.time,text,final:true}];
+    }
+    return blocks.filter(block=>block.text).map((block,index)=>({...block,continuation:continued||index>0}));
+  }
+  const speechRange=(blocks,from=0,to=Infinity)=>blocks.flatMap(block=>{
+    const start=Math.max(from,block.start),end=Math.min(to,block.start+block.text.length);
+    return end>start?[{...block,start,text:block.text.slice(start-block.start,end-block.start)}]:[];
+  });
   class Messages {
     constructor() { this.clear(); }
     clear() { this.states = new Map(); }
@@ -18,16 +47,22 @@
         // pipeline renders between the Leader's opening words and what follows.
         const ownerKey=[...state.runs.keys()].at(-1),owner=ownerKey===undefined?null:state.runs.get(ownerKey);
         if (Array.isArray(data.tasks) && data.tasks.length <= 9 && data.tasks.every(work => work && typeof work.title === "string" && (!work.depends_on || Array.isArray(work.depends_on)))) state.plans.set(event.id, {id:`plan:${event.id}`,kind:"plan",plan:data,time:event.created_at,eventID:event.id,ownerKey,textAt:owner?owner.text.length:0});
+        if(owner&&!owner.messageOpen)owner.speechBreak=true;
       }
-      if (!["run_starting","run_ready","text_delta","thinking_delta","task_phase","tool_execution_start","tool_execution_end","task_completed","task_failed","task_cancelled","task_interrupted"].includes(event.type)&&!event.type.startsWith("permission_")&&!event.type.startsWith("question_")) return true;
+      if (!["run_starting","run_ready","text_delta","thinking_delta","assistant_message_start","assistant_message_end","task_phase","tool_execution_start","tool_execution_end","task_completed","task_failed","task_cancelled","task_interrupted"].includes(event.type)&&!event.type.startsWith("permission_")&&!event.type.startsWith("question_")) return true;
       const key = event.run_id || "legacy";
       let run = state.runs.get(key);
       if(!run&&event.type==="tool_execution_end")return true;
-      if (!run) { run = {id:`reply:${event.task_id}:${key}`,kind:"reply",runID:event.run_id || "",time:event.created_at,eventID:event.id,text:"",status:"running",tools:new Map(),approvals:new Set(),questions:new Set()}; state.runs.set(key,run); }
+      if (!run) { run = {id:`reply:${event.task_id}:${key}`,kind:"reply",runID:event.run_id || "",time:event.created_at,eventID:event.id,text:"",segments:[],status:"running",tools:new Map(),approvals:new Set(),questions:new Set()}; state.runs.set(key,run); }
       run.lastAt=event.created_at;run.lastEventID=event.id;
       if(event.type==="run_starting")run.phase="starting";
       if(event.type==="run_ready")run.phase="responding";
-      if (event.type === "text_delta") {run.text += event.payload;run.phase="typing";run.textAt=Date.parse(event.created_at)||0;run.lastStream="text";}
+      messageBoundary(run,event,data);
+      if(!run.messageOpen&&(interrupted(event.type)||event.type.startsWith("permission_")||event.type==="task_phase"&&data.phase==="waiting_children"))run.speechBreak=true;
+      if (event.type === "text_delta") {
+        if(event.payload){let segment=run.segments.at(-1);if(!segment||run.speechBreak){segment={id:`${run.id}:speech:${event.id||run.segments.length}`,start:run.text.length,end:run.text.length,time:event.created_at,messageIndex:run.messageIndex};run.segments.push(segment);}run.text+=event.payload;segment.end=run.text.length;run.speechBreak=false;}
+        run.phase="typing";run.textAt=Date.parse(event.created_at)||0;run.lastStream="text";
+      }
       if (event.type === "thinking_delta") {run.thinking=(run.thinking||"")+event.payload;run.thinkingVersion=(run.thinkingVersion||0)+1;run.lastStream="thinking";}
       if (event.type === "tool_execution_start") run.lastStream="tool";
       if(event.type==="task_phase")run.phase=data.phase;
@@ -93,8 +128,9 @@
           // Split the Leader's words around its first plan: opening text, the
           // pipeline, then anything it said after delegating in the same Run.
           const anchor=plans.find(plan=>Number.isInteger(plan.textAt)&&state.runs.get(plan.ownerKey)===run);
-          const planAt=anchor&&anchor.textAt<text.length&&text.startsWith(String(run.text||"").slice(0,anchor.textAt))&&text.slice(anchor.textAt).trim()?anchor.textAt:undefined;
-          const entry={...run,kind:"reply",task,latest,status,text,activity,plans,planAt,runID:run.runID || (latest?task.run_id:"") || ""};
+          const blocks=speech(run,text,real.indexOf(run)>0&&real.slice(0,real.indexOf(run)).some(previous=>previous.text||previous.finalText));
+          const planAt=anchor&&blocks.some(block=>block.start+block.text.length>anchor.textAt)?anchor.textAt:undefined;
+          const entry={...run,kind:"reply",task,latest,status,text,speech:blocks,activity,plans,planAt,runID:run.runID || (latest?task.run_id:"") || ""};
           // Member replies follow processing order: delivered replies by when they
           // were delivered, unfinished ones after them in pipeline order.
           if (task.parent_id) {
@@ -163,6 +199,25 @@
     }
     sending(timeline,english=false){const receipt=node("div","chat-send-receipt",english?"Sending message…":"正在发送消息…");receipt.setAttribute("role","status");timeline.appendChild(receipt);return receipt;}
   }
+  // Presentation only: markers never enter raw text, copy or final reply data.
+  function renderSpeech(container,blocks,options={}) {
+    if(!container._speechActive){container.replaceChildren();container._speechActive=true;}
+    const rows=container._speechRows ||= new Map(),desired=[];
+    for(const block of blocks){
+      let row=rows.get(block.id);
+      if(!row){row=node("section","transcript-speech");row._marker=node("div","transcript-continuation");row._label=node("span","");row._time=node("time","");row._marker.append(row._label,row._time);row._body=node("div","transcript-speech-body message-markdown");row.append(row._marker,row._body);rows.set(block.id,row);}
+      row._marker.hidden=!block.continuation;
+      row._label.textContent=!block.continuation?"":block.final?(options.english?"Final reply":"最终回复"):(options.english?"Continued":"继续回复");
+      const at=Date.parse(block.time);row._time.hidden=!block.continuation||!Number.isFinite(at);row._time.textContent="";
+      if(block.continuation&&Number.isFinite(at)){row._time.dateTime=block.time;row._time.textContent=new Date(at).toLocaleTimeString(options.english?"en-GB":"zh-CN",{hour12:false});row._time.title=block.time;}
+      const stamp=JSON.stringify([block.text,options.english,options.root,options.version]);
+      if(row._stamp!==stamp){if(window.BotsTeamMessages?.render)window.BotsTeamMessages.render(row._body,block.text,options);else row._body.textContent=block.text;row._stamp=stamp;}
+      desired.push(row);
+    }
+    reconcile(container,desired);for(const [id,row]of rows)if(!desired.includes(row))rows.delete(id);
+  }
+  Messages.renderSpeech=renderSpeech;
+  Messages.speechRange=speechRange;
   window.BotsTeamMessageProjection = Messages;
   window.BotsTeamConversationUI = ConversationUI;
 })();

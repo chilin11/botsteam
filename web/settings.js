@@ -7,7 +7,7 @@
   const thinkingLabel = (level, english) => (english ? { off: "Off", minimal: "Minimal", low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "max" } : { off: "关闭", minimal: "极低", low: "低", medium: "中", high: "高", xhigh: "超高", max: "max" })[level] || level;
   // Verified against the bundled Pi via RPC without a prompt/model request.
   // These are custom-model fallbacks, not vendor capability claims.
-  const settingsTabs=["providers","bots","skills","plugins","mcp","permissions","remote-access","appearance"];
+  const settingsTabs=["providers","bots","skills","plugins","mcp","permissions","remote-ssh","remote-access","appearance"];
   const piDefaults = Object.freeze({contextWindow:128000, maxTokens:16384, reasoning:false});
   // App preference: undeclared reasoning starts enabled; an explicit false is authoritative.
   const reasoningEnabled = model => !!model && model.reasoning !== false;
@@ -110,6 +110,10 @@
     }
     init() {
       if (window.BotsTeamRemoteAccess) this.remoteAccess = new window.BotsTeamRemoteAccess({api: this.options.api, language: this.options.language});
+      if (window.BotsTeamRemote) this.remoteSSH = new window.BotsTeamRemote({
+        api: this.options.api, language: this.options.language, notice: this.options.notice,
+        onOpen: this.options.onRemoteProjectOpen, onReady: this.options.onRemoteReady
+      });
       this.renderPresets();
       this.el("prov-model-search").addEventListener("input", event => { this.modelQuery = event.target.value.toLowerCase().trim(); this.modelLimit = 60; this.renderModels(); });
       this.el("prov-preset-search").addEventListener("input", () => this.renderPresetButtons());
@@ -209,6 +213,7 @@
     selectTab(tab) {
       if (this.busy || this.options.roleBusy?.()) return;
       if (tab !== "remote-access") this.remoteAccess?.hide();
+      if (tab !== "remote-ssh") this.remoteSSH?.hideManager();
       this.tab = settingsTabs.includes(tab) ? tab : "providers";
       settingsTabs.forEach(key => {
         const active = key === this.tab;
@@ -225,7 +230,10 @@
       if(this.tab==="plugins")this.options.onPlugins?.();
       if(this.tab==="mcp")this.options.onMCP?.();
       if(this.tab==="remote-access")this.remoteAccess?.load();
+      if(this.tab==="remote-ssh")this.remoteSSH?.mountManager(this.el("remote-ssh-settings"));
     }
+    // Call only after the app's unsaved-settings guard permits closing.
+    hide() { this.remoteSSH?.hideManager(); this.remoteAccess?.hide(); }
     async load() {
       const sequence = ++this.sequence;
       try {

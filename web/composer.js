@@ -35,7 +35,7 @@
       const available=cap.eligible&&cap.supported,state=!available?"unavailable":employee?.service_tier==="fast"?"fast":"default";
       const label=state==="fast"?this.text("开启 · Fast 请求","On · request Fast"):state==="unavailable"?this.text("普通 · Fast 不可用","Standard · Fast unavailable"):this.text("关闭 · 普通","Off · Standard");
       button.dataset.state=state;button.setAttribute("aria-pressed",String(state==="fast"));button.setAttribute("aria-label",`GPT Fast · ${label}`);
-      button.disabled=!employee||this.busy||workspaceBusy;button.title=`GPT Fast · ${label} — ${tier.stateLabel(cap,this.options.language()==="en")}${this.options.language()==="en"?". ":"。"}${tier.warning(this.options.language()==="en")}`;
+      button.disabled=!employee||this.busy||workspaceBusy||!!this.options.serviceTierBusy?.(employee?.id);button.title=`GPT Fast · ${label} — ${tier.stateLabel(cap,this.options.language()==="en")}${this.options.language()==="en"?". ":"。"}${tier.warning(this.options.language()==="en")}`;
     }
     employee() { return this.options.employee(); }
     positionPopover() {
@@ -181,9 +181,10 @@
         settings.addEventListener("click",()=>{this.close(false);this.options.openSettings?.("providers");});body.appendChild(settings);
       }
       body.appendChild(node("p","composer-popover-note",tier.warning(this.options.language()==="en")));
+      body.appendChild(node("p","composer-popover-note",this.text("这是此 Bot 的长期设置：保存一次，后续所有会话沿用，直到你关闭。", "This is a saved Bot preference: set it once and future conversations keep it until you turn it off.")));
     }
     async saveTier(employee,value) {
-      if(this.busy)return;this.busy=true;this.refresh();
+      if(this.busy||this.options.serviceTierBusy?.(employee.id))return;this.busy=true;this.refresh();
       try { await this.options.saveServiceTier(employee,value);this.close(); }
       catch(error){this.options.notice(error.message,true);}
       finally{this.busy=false;this.refresh();if(this.kind==="fast")this.renderFast();}

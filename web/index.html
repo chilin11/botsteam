@@ -8,6 +8,8 @@
   <link rel="stylesheet" href="style.css">
   <link rel="stylesheet" href="remote.css">
   <link rel="stylesheet" href="remote-access.css">
+  <link rel="stylesheet" href="transcript.css">
+  <link rel="stylesheet" href="bot-fast.css">
 </head>
 <body class="grok-app">
   <div class="workspace-notice" id="workspace-notice" role="status" hidden><span id="workspace-notice-text"></span><button type="button" class="icon-btn" id="btn-dismiss-notice" aria-label="关闭提示 / Dismiss notification"><span data-icon="close" data-icon-size="16"></span></button></div>
@@ -76,19 +78,19 @@
               <button type="button" class="composer-chip composer-reasoning-chip" id="btn-composer-reasoning" data-composer-control aria-controls="composer-popover" aria-expanded="false" aria-label="推理强度 / Reasoning level"><span id="composer-reasoning-label">Reasoning</span></button>
               <button type="button" class="composer-chip composer-permission-chip" id="btn-composer-permission" data-composer-control aria-controls="composer-popover" aria-expanded="false" aria-label="权限模式 / Permission mode"><span data-icon="shield" data-icon-size="14"></span><span id="composer-permission-label">读取权限…</span></button>
             </div>
+            <section class="main-context" id="main-context" aria-label="主会话上下文 / Main-chat context" hidden>
+              <div class="main-context-meter">
+                <div class="context-ring" id="main-context-ring" role="meter" tabindex="0" aria-label="主会话上下文 / Main-chat context" aria-describedby="main-context-tokens main-context-detail" aria-valuemin="0" aria-valuemax="100"><span class="context-meter-percent" id="main-context-percent">—</span></div>
+                <div class="main-context-popover" role="group" aria-labelledby="main-context-label">
+                  <span class="main-context-caption"><strong id="main-context-label">主会话 · Context</strong><span id="main-context-tokens">— / —</span></span>
+                  <p class="main-context-detail" id="main-context-detail"></p>
+                  <div class="main-context-actions"><span class="main-context-feedback" id="main-context-feedback" role="status" aria-live="polite"></span><button type="button" class="btn-compact main-context-compact" id="btn-context-compact" disabled>压缩上下文</button></div>
+                </div>
+              </div>
+            </section>
             <div class="dispatcher-right-actions"><span class="dispatcher-hint-text" id="dispatcher-hint-text">Enter 发送</span><button type="button" class="grok-action-btn btn-stop" id="btn-stop-current" title="停止此会话 / Stop this chat" aria-label="停止此会话 / Stop this chat" hidden><span data-icon="square" data-icon-size="16"></span></button><button type="button" class="grok-action-btn btn-send" id="btn-send-stop" title="发送 / Send" aria-labelledby="action-btn-label" disabled><span class="action-btn-icon" id="action-btn-icon" data-icon="arrowUp" data-icon-size="20"></span><span class="sr-only action-btn-label" id="action-btn-label" data-i18n="send">发送</span></button></div>
           </div>
           <div class="composer-workspace-footer" id="bot-workspace-bar"><select id="bot-workspace-select" hidden aria-label="单聊工作区 / Direct conversation workspace"></select><button type="button" class="composer-workspace-button" id="btn-composer-workspace" data-composer-control aria-controls="composer-popover" aria-expanded="false"><span data-icon="folder" data-icon-size="14"></span><span id="composer-workspace-label">添加工作目录</span><span id="composer-workspace-path"></span></button><button type="button" class="icon-btn composer-add-folder" id="btn-bot-workspace-folder" aria-label="添加工作目录 / Add workspace" title="添加工作目录 / Add workspace"><span data-icon="plus" data-icon-size="15"></span></button></div>
-          <section class="main-context" id="main-context" aria-label="主会话上下文 / Main-chat context" hidden>
-            <div class="main-context-meter">
-              <div class="context-ring" id="main-context-ring" role="meter" tabindex="0" aria-label="主会话上下文 / Main-chat context" aria-describedby="main-context-tokens main-context-detail" aria-valuemin="0" aria-valuemax="100"><span class="context-meter-percent" id="main-context-percent">—</span></div>
-              <div class="main-context-popover" role="group" aria-labelledby="main-context-label">
-                <span class="main-context-caption"><strong id="main-context-label">主会话 · Context</strong><span id="main-context-tokens">— / —</span></span>
-                <p class="main-context-detail" id="main-context-detail"></p>
-                <div class="main-context-actions"><span class="main-context-feedback" id="main-context-feedback" role="status" aria-live="polite"></span><button type="button" class="btn-compact main-context-compact" id="btn-context-compact" disabled>压缩上下文</button></div>
-              </div>
-            </div>
-          </section>
           <section id="composer-popover" class="composer-popover" role="dialog" aria-modal="false" aria-labelledby="composer-popover-title" tabindex="-1" hidden><header><h2 id="composer-popover-title"></h2><button type="button" class="icon-btn" id="btn-close-composer-popover" aria-label="关闭 / Close"><span data-icon="close" data-icon-size="15"></span></button></header><div id="composer-popover-body"></div></section>
           <div class="quick-attach-menu" id="quick-attach-menu" style="display: none;" aria-label="工作区工具 / Workspace tools">
             <button type="button" class="quick-attach-item" id="btn-attach-files"><span data-icon="folder"></span><span data-i18n="files">工作区文件</span></button>
@@ -136,6 +138,7 @@
           <button type="button" class="settings-tab-btn" id="tab-btn-plugins" data-tab="plugins" role="tab" aria-controls="pane-plugins" aria-selected="false" title="Plugins"><span data-icon="plug"></span><span data-i18n="plugins">插件</span></button>
           <button type="button" class="settings-tab-btn" id="tab-btn-mcp" data-tab="mcp" role="tab" aria-controls="pane-mcp" aria-selected="false" title="MCP"><span data-icon="sliders"></span><span>MCP</span></button>
           <button type="button" class="settings-tab-btn" id="tab-btn-permissions" data-tab="permissions" role="tab" aria-controls="pane-permissions" aria-selected="false"><span data-icon="shield"></span><span data-i18n="settingsPermissions">权限</span></button>
+          <button type="button" class="settings-tab-btn" id="tab-btn-remote-ssh" data-tab="remote-ssh" role="tab" aria-controls="pane-remote-ssh" aria-selected="false" title="SSH 主机与连接 / SSH hosts and connections"><span data-icon="monitor"></span><span>Remote SSH</span></button>
           <button type="button" class="settings-tab-btn" id="tab-btn-remote-access" data-tab="remote-access" role="tab" aria-controls="pane-remote-access" aria-selected="false" title="远程访问 / Remote access"><span data-icon="globe"></span><span data-i18n="settingsRemoteAccess">远程访问</span></button>
           <button type="button" class="settings-tab-btn" id="tab-btn-appearance" data-tab="appearance" role="tab" aria-controls="pane-appearance" aria-selected="false" title="外观 / Appearance"><span data-icon="palette"></span><span data-i18n="settingsAppearance">外观</span></button>
         </nav>
@@ -299,6 +302,9 @@
             <p class="field-hint" data-i18n="permissionWarning">此为应用授权，不是系统沙箱。终端和插件使用你的系统账号；持续授权保存在本机，直到撤销。授权不会安装或启用尚未接入的工具。</p>
             <footer class="permission-policy-actions"><button type="button" class="grok-btn grok-btn-subtle" id="btn-revoke-permissions" data-i18n="revokePermissions">撤销全部授权</button><button type="button" class="grok-btn grok-btn-primary" id="btn-save-permission-policy" data-i18n="savePermissions">保存项目权限</button></footer><p id="permission-policy-feedback" class="settings-feedback" role="status"></p>
           </section>
+          <section class="settings-tab-pane" id="pane-remote-ssh" aria-labelledby="tab-btn-remote-ssh" style="display: none;">
+            <div id="remote-ssh-settings"></div>
+          </section>
           <section class="settings-tab-pane" id="pane-remote-access" aria-labelledby="tab-btn-remote-access" style="display: none;">
             <div class="settings-pane-heading"><h3 data-i18n="settingsRemoteAccess">远程访问</h3><p data-i18n="remoteAccessDescription">本地无需登录；手机使用 HTTPS 地址与 Token 连接同一个工作台。</p></div>
             <div id="remote-access-settings"></div>
@@ -341,6 +347,7 @@
   <script src="choices.js"></script>
   <script src="remote-access.js"></script>
   <script src="settings.js"></script>
+  <script src="bot-fast.js"></script>
   <script src="remote.js"></script>
   <script src="projects.js"></script>
   <script src="activity.js"></script>

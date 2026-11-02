@@ -121,3 +121,38 @@ test('the pipeline sits where the Leader delegated: words after the plan in the 
   row=q.project([task]).find(r=>r.kind==='reply');
   assert.equal(row.planAt,undefined,'no words after the plan: pipeline stays below the text');
 });
+
+test('transcript follows real assistant boundaries, not delta chunks, thinking, diagnostics or elapsed time',()=>{
+ const p=create(),add=(id,type,payload,time=id)=>p.ingest(ev(id,type,'r',typeof payload==='object'?JSON.stringify(payload):payload,time));
+ add(1,'assistant_message_start',{index:1});add(2,'text_delta','**Same ');add(3,'thinking_delta','private reasoning');add(4,'context_usage','{}');add(5,'text_delta','message**',50);
+ let row=p.project([task]).find(r=>r.kind==='reply');assert.equal(row.text,'**Same message**');assert.equal(row.speech.length,1);assert.equal(row.speech[0].text,row.text);
+ // Even an interruption cannot invent a new Pi message while its identity is open.
+ add(6,'tool_execution_start',{toolCallId:'c',toolName:'read'});add(7,'text_delta',' still same');
+ add(8,'assistant_message_end',{index:1});add(9,'assistant_message_start',{index:2});add(10,'text_delta','New reply');add(11,'assistant_message_end',{index:2});
+ row=p.project([task]).find(r=>r.kind==='reply');assert.deepEqual(Array.from(row.speech,b=>b.text),['**Same message** still same','New reply']);assert.equal(row.speech[1].time,ev(10,'','','').created_at);
+ assert.equal(row.speech[1].continuation,true);assert.equal(p.ingest(ev(10,'text_delta','r','DUPLICATE')),false);
+ add(12,'task_completed',{reply:'New reply',summary:'bounded'});row=p.project([{...task,status:'completed',result_summary:'bounded'}]).find(r=>r.kind==='reply');
+ assert.equal(row.text,'New reply');assert.deepEqual(Array.from(row.speech,b=>b.text),['**Same message** still same','New reply']);assert.equal(row.speech.filter(b=>b.text==='New reply').length,1);
+});
+
+test('legacy durable tool and answer interruptions split speech, but per-token deltas and thinking never do',()=>{
+ const p=create(),events=[ev(1,'text_delta','r','Before'),ev(2,'text_delta','r',' tool'),ev(3,'tool_execution_start','r','{}'),ev(4,'tool_execution_end','r','{}'),ev(5,'text_delta','r','After tool'),ev(6,'question_pending','r','{}'),ev(7,'question_answered','r','{}'),ev(8,'text_delta','r','After answer'),ev(9,'thinking_delta','r','reason'),ev(10,'text_delta','r',' continued')];
+ for(const event of events){p.ingest(event);p.ingest(event);}
+ const row=p.project([task]).find(r=>r.kind==='reply');assert.equal(row.text,'Before toolAfter toolAfter answer continued');assert.deepEqual(Array.from(row.speech,b=>b.text),['Before tool','After tool','After answer continued']);
+ const replay=create();for(const event of events)replay.ingest(event);assert.equal(JSON.stringify(replay.project([task]).find(r=>r.kind==='reply').speech),JSON.stringify(row.speech));
+});
+
+test('final without deltas retains earlier speech and raw plan offsets; Run resumption has a continuation marker',()=>{
+ const p=create(),add=(id,type,run,payload)=>p.ingest(ev(id,type,run,typeof payload==='object'?JSON.stringify(payload):payload));
+ add(1,'assistant_message_start','r1',{index:1});add(2,'text_delta','r1','Opening🙂.');add(3,'assistant_message_end','r1',{index:1});
+ add(4,'team_plan','',{tasks:[{title:'Page'}]});add(5,'assistant_message_start','r1',{index:2});add(6,'assistant_message_end','r1',{index:2});add(7,'task_completed','r1',{reply:'**Final**\n\n[result](./result.md)',summary:'bounded'});
+ const row=p.project([{...task,status:'completed'}]).find(r=>r.kind==='reply');assert.equal(row.text,'**Final**\n\n[result](./result.md)');assert.equal(row.planAt,'Opening🙂.'.length);
+ assert.deepEqual(Array.from(row.speech,b=>b.text),['Opening🙂.','**Final**\n\n[result](./result.md)']);
+ const range=p.constructor.speechRange;assert.equal(range(row.speech,0,row.planAt).map(b=>b.text).join(''),'Opening🙂.');assert.equal(range(row.speech,row.planAt).map(b=>b.text).join(''),row.text);
+ add(8,'run_starting','r2','');add(9,'text_delta','r2','Resumed');const next=p.project([task]).find(r=>r.runID==='r2');assert.equal(next.speech[0].continuation,true);assert.equal(next.speech[0].time,ev(9,'','','').created_at);
+});
+
+test('legacy handoff and permission settlement are durable speech boundaries, not timing guesses',()=>{
+ const p=create();for(const event of [ev(1,'text_delta','r','Before handoff'),ev(2,'task_phase','r',JSON.stringify({phase:'waiting_children'})),ev(3,'text_delta','r','After handoff'),ev(4,'permission_resolved','r','{}'),ev(5,'text_delta','r','After permission')])p.ingest(event);
+ assert.deepEqual(Array.from(p.project([task]).find(r=>r.kind==='reply').speech,b=>b.text),['Before handoff','After handoff','After permission']);
+});

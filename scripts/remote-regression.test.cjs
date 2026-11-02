@@ -17,7 +17,7 @@ class El {
   getAttribute(k) { return this.attrs[k] ?? null; }
   removeAttribute(k) { delete this.attrs[k]; }
   querySelector() { return null; }
-  querySelectorAll() { return []; }
+  querySelectorAll(selector) { return walk(this).slice(1).filter(el => selector === 'input[type="password"]' ? el.tagName === 'INPUT' && el.type === 'password' : selector.split(', ').some(tag => el.tagName === tag.toUpperCase())); }
   closest() { return this.parent || new El('label'); }
   focus() {}
   showModal() {}
@@ -46,6 +46,7 @@ test('passphrase is still sent after the official Pi download is confirmed', asy
     if (url === '/api/ssh/pi-archives' && !options.method) return reply(200, { version: '1.4.0', assets: [{ platform: 'linux/amd64', cached: false, url: 'https://example.invalid/pi.tgz', bytes: 1048576, sha256: 'ab' }] });
     if (url === '/api/ssh/pi-archives') return reply(200, { cached: true });
     if (url === '/api/ssh/profiles') return reply(200, { id: 'prof', revision: 1, config: options.body.config });
+    if (url === '/api/ssh/connections' && !options.method) return reply(200, []);
     if (url === '/api/ssh/connections') return reply(200, { id: 'conn', stage: 'error', reason: 'stop here' });
     return reply(404, { error: 'unexpected ' + url });
   };
@@ -60,12 +61,12 @@ test('passphrase is still sent after the official Pi download is confirmed', asy
   for (let i = 0; i < 5; i++) await tick();
   assert.equal(field('credential').value, '', 'password field is cleared immediately');
   assert.match(text(remote.body), /Download & verify/);
-  assert.ok(!calls.some(c => c.url === '/api/ssh/connections'), 'no connection before the explicit download decision');
+  assert.ok(!calls.some(c => c.url === '/api/ssh/connections' && c.method === 'POST'), 'no connection before the explicit download decision');
   walk(remote.body).find(e => e.tagName === 'BUTTON' && e.textContent.startsWith('Download & verify')).fire('click');
   for (let i = 0; i < 8; i++) await tick();
   const download = calls.find(c => c.url === '/api/ssh/pi-archives' && c.method === 'POST');
   assert.equal(JSON.stringify(download.body), JSON.stringify({ platform: 'linux/amd64', confirm_download: true }));
-  const connect = calls.find(c => c.url === '/api/ssh/connections');
+  const connect = calls.find(c => c.url === '/api/ssh/connections' && c.method === 'POST');
   assert.ok(connect, 'connects after the download');
   assert.equal(connect.body.credential, 'secret-passphrase');
   assert.ok(!JSON.stringify(calls.find(c => c.url === '/api/ssh/profiles').body).includes('secret-passphrase'), 'profile never carries the secret');
@@ -118,4 +119,59 @@ test('remote workspace picker can create a folder, then browses into it', async 
   assert.equal(calls.at(-1).body.path, '/home/me/my-app');
   assert.match(text(remote.body), /Open remote directory “my-app”/);
   remote.close(false);
+});
+
+test('live host is reused for many folders; stale and duplicate opens cannot navigate, closing never disconnects', async () => {
+  const window = load(), calls = [], opened = [], settings = [];
+  const ready = { id: 'live', profile_id: 'host', profile_label: 'Build host', stage: 'ready', epoch: 2 };
+  const profile = { id: 'host', revision: 3, config: { label: 'Build host', hostname: 'example.invalid', user: 'dev' } };
+  let release, delayOpen = false, connections = [ready];
+  const reply = data => ({ ok: true, json: async () => data });
+  const remote = new window.BotsTeamRemote({ language: () => 'en', onOpen: (project, target) => opened.push({ project, target }), api: async (url, options = {}) => {
+    calls.push({ url, ...options });
+    if (url === '/api/ssh/connections') return reply(connections);
+    if (url === '/api/ssh/profiles') return reply([profile]);
+    if (url === '/api/ssh/executions') return reply([]);
+    if (url === '/api/ssh/connections/live') return reply(ready);
+    if (url.endsWith('/directories')) return reply({ path: options.body.path || '/srv', entries: [] });
+    if (url === '/api/projects/open-remote') {
+      const result = reply({ id: options.body.path, workspace: { kind: 'ssh', canonical_root: options.body.path } });
+      return delayOpen ? new Promise(resolve => { release = () => resolve(result); }) : result;
+    }
+    throw new Error('unexpected request: ' + url);
+  } });
+  const button = label => walk(remote.body).find(el => el.tagName === 'BUTTON' && el.textContent.startsWith(label));
+  for (const path of ['/srv/first', '/srv/second']) {
+    await remote.picker({ type: 'bot', id: 'frontend' }, () => {}, tab => settings.push(tab));
+    assert.match(text(remote.body), /Build host/);
+    await remote.action(() => remote.browse(ready));
+    await remote.action(() => remote.directories(ready, path));
+    button('Open remote directory').fire('click');
+    for (let i = 0; i < 4; i++) await tick();
+    assert.equal(remote.dialog, null);
+  }
+  assert.deepEqual(opened.map(row => row.project.id), ['/srv/first', '/srv/second']);
+  assert.ok(opened.every(row => row.target.id === 'frontend'));
+  delayOpen = true;
+  await remote.picker(null, () => {}, tab => settings.push(tab));
+  await remote.action(() => remote.browse(ready));
+  const open = button('Open remote directory'); open.fire('click'); open.fire('click');
+  await tick();
+  assert.equal(calls.filter(call => call.url === '/api/projects/open-remote').length, 3);
+  remote.close();
+  await remote.picker({ type: 'bot', id: 'other' }, () => {}, tab => settings.push(tab));
+  release(); for (let i = 0; i < 4; i++) await tick();
+  assert.equal(opened.length, 2, 'late response cannot navigate into a new picker target');
+  assert.ok(remote.dialog, 'old completion cannot close the new picker');
+  remote.close(); connections = [];
+  await remote.picker(null, () => {}, tab => settings.push(tab));
+  assert.match(text(remote.body), /Not connected/);
+  button('Connect in Settings').fire('click'); await tick();
+  assert.deepEqual(settings, ['remote-ssh']);
+  assert.ok(!calls.some(call => call.url.endsWith('/disconnect') || (call.url === '/api/ssh/connections' && call.method === 'POST')));
+  const container = new El('div'); await remote.mountManager(container);
+  assert.match(text(container), /Build host/); assert.match(text(container), /Save|Connect/);
+  remote.manageProfile(profile);
+  const password = walk(remote.body).find(el => el.name === 'credential'); password.value = 'temporary';
+  remote.hideManager(); assert.equal(password.value, ''); assert.equal(remote.dialog, null); assert.equal(remote.timer, null);
 });

@@ -89,3 +89,22 @@ func TestToolEventLongPathPreservesFilename(t *testing.T) {
 		t.Fatal("long path lost its filename", payload)
 	}
 }
+
+func TestSearchToolEventPreservesBoundedIdentifyingArgs(t *testing.T) {
+	for _, name := range []string{"grep", "find"} {
+		raw, _ := json.Marshal(map[string]any{"type": "tool_execution_start", "toolName": name, "args": map[string]string{"path": "src", "pattern": "api_key=fixture-secret " + strings.Repeat("needle", 300), "glob": "**/*.go", "content": "PRIVATE BODY", "expression": "PRIVATE EXPRESSION"}})
+		payload := toolEventPayload(raw)
+		var out struct {
+			Args map[string]string `json:"args"`
+		}
+		if err := json.Unmarshal([]byte(payload), &out); err != nil {
+			t.Fatal(err)
+		}
+		if out.Args["path"] != "src" || out.Args["glob"] != "**/*.go" || len(out.Args["pattern"]) > 1024 || !strings.Contains(out.Args["pattern"], "[redacted]") || !strings.Contains(out.Args["pattern"], "[bounded]") {
+			t.Fatal("search metadata missing or unbounded", payload)
+		}
+		if strings.Contains(payload, "fixture-secret") || strings.Contains(payload, "PRIVATE") {
+			t.Fatal("private non-whitelisted data was persisted", payload)
+		}
+	}
+}

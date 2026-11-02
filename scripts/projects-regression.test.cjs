@@ -22,7 +22,7 @@ function fixture(picker) {
     api: async (url, options) => { requests.push({ url, options }); return response(options.body); }
   });
   manager.init();
-  return { manager, document, requests, opened, notices, modals, setResponse: fn => { response = fn; } };
+  return { manager, document, window, requests, opened, notices, modals, setResponse: fn => { response = fn; } };
 }
 
 test('native project picker uses the selected absolute path, not a name prompt or dot root', async () => {
@@ -94,4 +94,18 @@ test('folder picker preserves the initiating direct Bot target through native an
     await f.manager.open(target);if(!native) await f.manager.submit('/Users/test/direct-workspace');
     assert.equal(routed.view.id,'bot_frontend');assert.equal(routed.view.type,'bot');assert.equal(routed.project.root_path,'/Users/test/direct-workspace');
   }
+});
+
+test('add project uses a location picker while SSH entry stays folder-first and preserves its target', async () => {
+  const f = fixture(), calls = [], settings = [], target = { type: 'bot', id: 'frontend' };
+  f.window.BotsTeamRemote = class { picker(...args) { calls.push(args); } };
+  f.manager.options.openSettings = tab => settings.push(tab);
+  f.manager.choose(target); target.id = 'changed';
+  assert.equal(calls[0][0].id, 'frontend'); assert.equal(calls[0][3], false);
+  calls[0][2]('remote-ssh'); assert.deepEqual(settings, ['remote-ssh']);
+  await calls[0][1](); assert.equal(f.manager.target.id, 'frontend');
+  assert.equal(f.modals.at(-1)[1], 'project-folder-modal');
+  f.manager.openRemote({ type: 'bot', id: 'backend' });
+  assert.equal(calls[1][0].id, 'backend'); assert.equal(calls[1][3], true);
+  assert.equal(f.requests.length, 0, 'location selection does not create projects or authenticate');
 });

@@ -714,6 +714,8 @@ func (e *Engine) streamEvents(client *piruntime.Client, taskID, runID string, em
 		ticker := time.NewTicker(32 * time.Millisecond)
 		defer ticker.Stop()
 		first := true
+		var messageIndex int
+		messageOpen := false
 		emit := func(kind, payload string) {
 			ctx, cancel := e.cleanupContext()
 			streamErr = errors.Join(streamErr, e.emit(ctx, taskID, runID, kind, payload))
@@ -784,6 +786,25 @@ func (e *Engine) streamEvents(client *piruntime.Client, taskID, runID string, em
 					}
 				} else {
 					flush() // Preserve text/tool/settle ordering in durable replay.
+					if rec.Type == "message_start" || rec.Type == "message_end" {
+						// Pi repeats full content on message_end. Persist only a local
+						// Run-scoped ordinal, never raw messages, prompts or duplicate text.
+						var boundary struct {
+							Message struct {
+								Role string `json:"role"`
+							} `json:"message"`
+						}
+						if json.Unmarshal(rec.Raw, &boundary) == nil && boundary.Message.Role == "assistant" {
+							if rec.Type == "message_start" || !messageOpen {
+								messageIndex++
+								messageOpen = true
+							}
+							emit("assistant_"+rec.Type, fmt.Sprintf(`{"index":%d}`, messageIndex))
+							if rec.Type == "message_end" {
+								messageOpen = false
+							}
+						}
+					}
 					if rec.Type == "tool_execution_start" || rec.Type == "tool_execution_end" {
 						observed.record(rec.Type, rec.Raw)
 						emit(rec.Type, toolEventPayload(rec.Raw))

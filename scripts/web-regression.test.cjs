@@ -32,7 +32,7 @@ class Element {
   dispatchEvent(event) { this.listeners[event.type]?.(event); return true; }
 }
 
-function fixture(initialStorage = {}) {
+function fixture(initialStorage = {}, markdown = false) {
   const elements = new Map(); const writes = []; const taskWrites = []; const cancelWrites = []; const sources = []; const moves = []; let accept = true; let fileResponse, listResponse, saveResponse, taskResponse, fetchResponse, moveResponse;
   const timers = new Set();
   const storage = new Map([['botsteam_lang','en'], ...Object.entries(initialStorage)]);
@@ -61,9 +61,10 @@ function fixture(initialStorage = {}) {
     setLanguageForTest: value => { currentLang = value; }, setProviders: value => { configuredProviders = value; },
     project: () => currentProject, view: () => currentView, setCurrentProject: p => { currentProject = p; },
     setProjects: p => { projects = p; }, setEmployees: e => { employees = e; }, refs: () => taskCards, activeTasks: () => activeTaskIDs };`);
-  context.window={};vm.createContext(context);for(const file of ['remote.js','chat-state.js','messages.js','activity.js','pipeline.js','team-rail.js','context.js'])vm.runInContext(fs.readFileSync(path.join(root,'web',file),'utf8'),context);vm.runInContext(source, context);
+  context.window={};vm.createContext(context);for(const file of [...(markdown?['vendor/marked.umd.js','workbench.js']:[]),'remote.js','chat-state.js','messages.js','activity.js','pipeline.js','team-rail.js','context.js'])vm.runInContext(fs.readFileSync(path.join(root,'web',file),'utf8'),context);vm.runInContext(source, context);
   context.harness.setProjects([{ id: 'A' }, { id: 'B' }]); context.harness.switchProject('A');
   return { ...context.harness, document, writes, taskWrites, cancelWrites, storage, sources, moves, setMoveResponse: fn => {moveResponse=fn;}, setFetch: fn => {fetchResponse=fn;}, setConfirm: value => { accept = value; }, setFileResponse: value => { fileResponse = value; },
+    setURLExtractor: fn => {context.window.BotsTeamMessages={...context.window.BotsTeamMessages,extractWebUrl:fn};},
     setListResponse: value => { listResponse = value; }, setSaveResponse: value => { saveResponse = value; }, setTaskResponse: value => { taskResponse = value; }, flushTimers: async delay => { for(const timer of [...timers].filter(timer=>timer.delay===delay)){timers.delete(timer);await timer.callback();} } };
 }
 
@@ -841,4 +842,29 @@ test('Pi post-compaction estimates are labelled approximate until native usage b
   f.contextMeter().ingest('task',{contextUsage:{tokens:36000,contextWindow:100000}});
   assert.equal(f.document.getElementById('main-context-percent').textContent,'36%');
   assert.equal(f.document.getElementById('main-context-tokens').textContent,'36.0K / 100.0K');
+});
+
+test('segmented Leader transcript preserves same-message streaming, real continuation times, final and copy through replay',async()=>{
+  for(const replay of [false,true]){
+    const f=fixture({},true),root={...task('running'),mode:'leader',channel:'project',created_at:'2026-01-01T00:00:00Z'};f.setEmployees([{id:'bot',name:'Leader',role:'leader'}]);f.renderTimeline([root]);
+    const add=(id,type,payload)=>{const event={id,type,task_id:'task',run_id:'r1',payload:typeof payload==='object'?JSON.stringify(payload):payload,created_at:`2026-01-01T00:00:${String(id).padStart(2,'0')}Z`};f.handleStreamEvent(event,replay);f.handleStreamEvent(event,replay);};
+    add(1,'assistant_message_start',{index:1});add(2,'text_delta','**Opening');const first=f.refs().task.sumTextNode.children[0];add(3,'text_delta',' speech**');
+    assert.equal(f.refs().task.sumTextNode.children[0],first,'same speech section survives chunk updates');assert.equal(f.refs().task.sumTextNode.children.length,1);
+    add(4,'assistant_message_end',{index:1});add(5,'team_plan',{summary:'Build',tasks:[{title:'Page'}]});add(6,'tool_execution_start',{toolName:'ask_user',toolCallId:'q'});add(7,'question_answered',{});add(8,'tool_execution_end',{toolName:'ask_user',toolCallId:'q'});
+    add(9,'assistant_message_start',{index:2});add(10,'text_delta','## Final\n');add(11,'text_delta','**Exact** [file](./result.md)');add(12,'assistant_message_end',{index:2});
+    const final='## Final\n**Exact** [file](./result.md)';add(13,'task_completed',{summary:'bounded',reply:final});f.renderTimeline([{...root,status:'completed',result_summary:'bounded'}]);
+    const ref=f.refs().task;assert.equal(ref.sumTextNode.textContent,'Opening speech');assert.ok(ref.planTail&&!ref.planTail.hidden);assert.equal(ref.planTailBody.textContent.split('Exact').length,2,'authoritative final is visible only once');
+    const marker=descendants(ref.planTailBody).find(el=>el.className==='transcript-continuation');assert.ok(marker&&!marker.hidden);const time=descendants(marker).find(el=>el.tagName==='time');assert.equal(time.dateTime,'2026-01-01T00:00:10Z');
+    assert.ok(descendants(ref.planTailBody).some(el=>el.tagName==='strong'&&el.textContent==='Exact'));assert.ok(descendants(ref.planTailBody).some(el=>el.dataset.artifactPath==='result.md'));
+    let copied;f.setClipboard(async value=>{copied=value;});await f.copyReply(ref);assert.equal(copied,final,'copy has no injected continuation markers or old speech');
+    f.handleStreamEvent({id:14,type:'run_starting',task_id:'task',run_id:'r2',payload:'',created_at:'2026-01-01T00:00:14Z'},replay);
+    f.handleStreamEvent({id:15,type:'text_delta',task_id:'task',run_id:'r2',payload:'Resumed reply',created_at:'2026-01-01T00:00:15Z'},replay);f.renderTimeline([root]);
+    const resumed=f.refs().task.sumTextNode.children[0];assert.equal(resumed._marker.hidden,false);assert.equal(resumed._time.dateTime,'2026-01-01T00:00:15Z');
+  }
+});
+
+test('background task completions never navigate even when Markdown URL extraction is present',()=>{
+  const f=fixture({},true),navigations=[];f.setWorkbench({navigate:url=>navigations.push(url),event(){}});f.renderTimeline([task('running')]);
+  f.setURLExtractor(()=> 'https://example.com/private');
+  f.handleStreamEvent({id:1,task_id:'task',type:'task_completed',payload:JSON.stringify({summary:'[web](https://example.com/private)'})});assert.deepEqual(navigations,[]);
 });

@@ -284,3 +284,20 @@ test('Delete is offered only for saved providers and the save bar marks unsaved 
   assert.equal(f.document.getElementById('btn-prov-delete').hidden, false);
   assert.equal(bar.classList.contains('is-dirty'), false);
 });
+
+test('Remote SSH has its own managed settings tab and closes UI without closing connections', () => {
+  const f = fixture(), calls = [];
+  f.controller.remoteSSH = { mountManager: el => calls.push(['mount', el]), hideManager: () => calls.push(['hide']) };
+  f.controller.remoteAccess = { load: () => calls.push(['mobile']), hide() {} };
+  f.controller.selectTab('remote-ssh');
+  assert.equal(f.controller.tab, 'remote-ssh');
+  assert.equal(f.document.getElementById('pane-remote-ssh').style.display, 'block');
+  assert.equal(f.document.getElementById('pane-remote-access').style.display, 'none');
+  assert.equal(calls[0][1], f.document.getElementById('remote-ssh-settings'));
+  f.controller.selectTab('remote-access');
+  assert.deepEqual(calls.slice(1), [['hide'], ['mobile']]);
+  f.controller.hide(); assert.equal(calls.at(-1)[0], 'hide');
+  const html = fs.readFileSync(path.join(root, 'web/index.html'), 'utf8');
+  assert.match(html, /id="tab-btn-remote-ssh"[^>]*aria-controls="pane-remote-ssh"/);
+  assert.match(html, /id="remote-ssh-settings"/);
+});

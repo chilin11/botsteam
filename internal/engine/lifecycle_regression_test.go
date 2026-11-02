@@ -61,8 +61,16 @@ func TestPiProtocolHelper(t *testing.T) {
 		}
 		send(map[string]any{"id": req["id"], "type": "response", "command": req["type"], "success": true, "data": data})
 		if req["type"] == "prompt" {
+			if os.Getenv("BOTSTEAM_TEST_MESSAGE_BOUNDARIES") == "1" {
+				send(map[string]any{"type": "message_start", "message": map[string]any{"role": "user", "content": "PRIVATE PROMPT"}})
+				send(map[string]any{"type": "message_end", "message": map[string]any{"role": "user", "content": "PRIVATE PROMPT"}})
+				send(map[string]any{"type": "message_start", "message": map[string]any{"role": "assistant", "content": []any{}, "hidden": "PRIVATE START"}})
+			}
 			for _, delta := range []string{"preview ", "differs ", "from ", "final"} {
 				send(map[string]any{"type": "message_update", "assistantMessageEvent": map[string]any{"type": "text_delta", "delta": delta}})
+			}
+			if os.Getenv("BOTSTEAM_TEST_MESSAGE_BOUNDARIES") == "1" {
+				send(map[string]any{"type": "message_end", "message": map[string]any{"role": "assistant", "content": []any{map[string]any{"type": "text", "text": "preview differs from final"}, map[string]any{"type": "thinking", "thinking": "PRIVATE HIDDEN"}}}})
 			}
 			if os.Getenv("BOTSTEAM_TEST_STREAM_ACTIVITY") == "1" {
 				send(map[string]any{"type": "tool_execution_start", "toolName": "read", "toolCallId": "read-fixture", "args": map[string]any{"path": "fixture.txt", "offset": 2}})
@@ -73,6 +81,12 @@ func TestPiProtocolHelper(t *testing.T) {
 				finalText = "OFFLINE FINAL RESULT"
 			}
 			message := map[string]any{"role": "assistant", "stopReason": "stop", "content": []any{map[string]any{"type": "text", "text": finalText}}}
+			if os.Getenv("BOTSTEAM_TEST_MESSAGE_BOUNDARIES") == "1" {
+				send(map[string]any{"type": "message_end", "message": map[string]any{"role": "toolResult", "content": "PRIVATE TOOL BODY"}})
+				send(map[string]any{"type": "message_start", "message": map[string]any{"role": "assistant", "content": []any{}}})
+				send(map[string]any{"type": "message_update", "assistantMessageEvent": map[string]any{"type": "text_delta", "delta": finalText}})
+				send(map[string]any{"type": "message_end", "message": message})
+			}
 			send(map[string]any{"type": "agent_end", "messages": []any{message}})
 			send(map[string]any{"type": "agent_settled"})
 		}
@@ -259,5 +273,58 @@ func TestQueuedCancellationHasExactlyOneTerminalEvent(t *testing.T) {
 	}
 	if count != 1 {
 		t.Fatalf("cancelled pending task has %d terminal events", count)
+	}
+}
+
+func TestAssistantMessageBoundariesPersistOnlyOrdinalsInStreamOrder(t *testing.T) {
+	e, s := offlineEngine(t, func(context.Context, *core.Task, *core.Project, *core.Employee, string) (RunSetup, error) {
+		return RunSetup{Env: map[string]string{"BOTSTEAM_TEST_MESSAGE_BOUNDARIES": "1", "BOTSTEAM_TEST_STREAM_ACTIVITY": "1"}}, nil
+	})
+	ctx := context.Background()
+	task, err := e.SubmitTask(ctx, SubmitTaskRequest{ProjectID: "proj_botsteam", Title: "offline boundaries", Mode: core.ModeDirect})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result := awaitTask(t, s, task.ID); result.Status != core.TaskCompleted {
+		t.Fatalf("task failed: %+v", result)
+	}
+	events, err := s.ListEvents(ctx, task.ID, 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var order []string
+	var text strings.Builder
+	for _, event := range events {
+		if strings.Contains(event.Payload, "PRIVATE") {
+			t.Fatalf("raw boundary data leaked: %s", event.Type)
+		}
+		switch event.Type {
+		case "assistant_message_start", "assistant_message_end":
+			var data map[string]int
+			if err := json.Unmarshal([]byte(event.Payload), &data); err != nil || len(data) != 1 || data["index"] < 1 {
+				t.Fatalf("invalid bounded metadata: %q", event.Payload)
+			}
+			order = append(order, fmt.Sprintf("%s:%d", event.Type, data["index"]))
+			if event.Type == "assistant_message_end" {
+				wantText := "preview differs from final"
+				if data["index"] == 2 {
+					wantText += "OFFLINE FINAL RESULT"
+				}
+				if text.String() != wantText {
+					t.Fatalf("message end overtook text: %q", text.String())
+				}
+			}
+		case "text_delta":
+			text.WriteString(event.Payload)
+		case "tool_execution_start", "tool_execution_end":
+			order = append(order, event.Type)
+		}
+	}
+	want := "assistant_message_start:1,assistant_message_end:1,tool_execution_start,tool_execution_end,assistant_message_start:2,assistant_message_end:2"
+	if strings.Join(order, ",") != want {
+		t.Fatalf("stream boundary ordering: %v", order)
+	}
+	if text.String() != "preview differs from finalOFFLINE FINAL RESULT" {
+		t.Fatalf("lost or duplicated text: %q", text.String())
 	}
 }

@@ -174,6 +174,10 @@
     constructor(options) { this.options = options; this.sequence = 0; this.projectID = ""; this.files = new Set(); this.filesLoaded = false; this.previewPath = ""; this.tab = "preview"; this.inspectedTaskID = null; this.activity = options.activity ? null : (window.BotsTeamActivity ? new window.BotsTeamActivity.Projection() : null); }
     el(id) { return document.getElementById(id); }
     text(zh, en) { return this.options.language() === "en" ? en : zh; }
+    messageOptions(english=this.options.language()==="en") {
+      const projectID=this.options.project()?.id;
+      return {english,root:window.BotsTeamWorkspace.root(this.options.project()),files:this.filesLoaded?this.files:null,version:`${projectID}:${this.filesVersion||0}`,open:path=>{if(projectID===this.options.project()?.id)this.openArtifact(path);},openUrl:url=>{if(projectID===this.options.project()?.id)this.navigate(url);}};
+    }
     init() {
       if (window.BotsTeamNativeBrowser?.supported()) {
         this.nativeBrowser = new window.BotsTeamNativeBrowser({ api: this.options.api, context: () => this.options.browserContext?.() || { project_id: this.options.project()?.id || "" }, slot: () => this.el("preview-native-slot"), text: (zh,en) => this.text(zh,en), visible: () => this.el("files-drawer").classList.contains("open") && this.tab === "preview", onState: state => this.nativeState(state) });
@@ -254,21 +258,13 @@
       try { return localStorage.getItem(`botsteam_dev_url_${this.projectID}`) || ""; } catch { return ""; }
     }
     setFiles(files) {
+      this.filesVersion=(this.filesVersion||0)+1;
       this.files = new Set(files.filter(item => typeof item === "string")); this.filesLoaded = true;
       if (this.nativeBrowser) return; // Never turn background events/file refreshes into current-scope navigation.
       const isWeb = isWebUrl(this.previewPath);
       if (this.previewPath && !isWeb && !this.files.has(this.previewPath)) {
         this.sequence++; this.previewPath = ""; this.el("preview-path").textContent = "";
         this.el("preview-frame").src = "about:blank"; this.el("preview-frame").hidden = true; this.el("preview-empty").hidden = false;
-      }
-      if (!this.previewPath) {
-        const savedUrl = this.getProjectDevUrl();
-        if (savedUrl) {
-          this.navigate(savedUrl, false);
-        } else {
-          const preferred = this.files.has("index.html") ? "index.html" : [...this.files].find(path => /\.(html?|svg)$/i.test(path));
-          if (preferred) this.previewFile(preferred, false);
-        }
       }
     }
     async openArtifact(rawPath) {
@@ -390,7 +386,7 @@
       const view=this.memberView;if(!view||view.taskID!==task.id)return;
       const scroller=this.el("workbench-member-container")?.parentElement,top=scroller?.scrollTop||0;
       const follow=!view.fresh && !!scroller && scroller.scrollHeight-top-scroller.clientHeight<60;
-      (this.options.activity?.() || this.activity)?.renderTask(view.trace,task.id,{english:this.options.language()==="en",status:task.status,phase:task.phase,root:window.BotsTeamWorkspace.root(this.options.project()),open:p=>this.openArtifact(p)});
+      (this.options.activity?.() || this.activity)?.renderTask(view.trace,task.id,{...this.messageOptions(),status:task.status,phase:task.phase});
       if(scroller)scroller.scrollTop=view.fresh?0:follow?scroller.scrollHeight:top;
       view.fresh=false;
     }
@@ -406,6 +402,7 @@
         } catch { /* network error */ }
       }
       if (this.inspectedTaskID !== taskID || this.projectID !== projectID) return;
+      if(task?.project_id&&task.project_id!==this.options.project()?.id)return;
       if (!task) {
         if (empty) { empty.textContent = this.text("找不到该子任务记录。", "Task not found."); empty.hidden = false; }
         container.replaceChildren();
@@ -438,13 +435,12 @@
       // Section: Brief & Acceptance
       const briefCard = node("div", "member-inspector-card");
       briefCard.appendChild(node("h4", "member-inspector-card-title", this.text("任务目标与验收标准", "Task Brief & Acceptance")));
-      const briefBody = node("div", "member-inspector-body");
+      const briefBody = node("div", "member-inspector-body message-markdown");
       const marker="\n\nAcceptance criteria:\n",at=task.description?.lastIndexOf(marker)??-1;
       const acceptance = task.acceptance || planWork?.acceptance || (at>=0?task.description.slice(at+marker.length).trim():"");
-      const suffix=acceptance?`${marker}${acceptance}`:"";
       const brief=at>=0&&acceptance?task.description.slice(0,at):task.description;
       if (brief) {
-        renderMessage(briefBody, brief, { root: window.BotsTeamWorkspace.root(this.options.project()), files: this.files, english, open: p => this.openArtifact(p) });
+        renderMessage(briefBody, brief, this.messageOptions(english));
       } else {
         briefBody.textContent = this.text("暂无任务描述", "No brief provided");
       }
@@ -457,7 +453,8 @@
       }
       if (acceptance) {
         const acceptBox = node("div", "member-inspector-acceptance");
-        acceptBox.append(node("strong", "", this.text("验收标准：", "Acceptance: ")), node("span", "", acceptance));
+        const acceptBody=node("div","message-markdown");renderMessage(acceptBody,acceptance,this.messageOptions(english));
+        acceptBox.append(node("strong", "", this.text("验收标准：", "Acceptance: ")),acceptBody);
         briefBody.appendChild(acceptBox);
       }
       briefCard.appendChild(briefBody);
@@ -481,7 +478,7 @@
         const outputBox = node("div", "member-inspector-output");
         outputBox.appendChild(node("h5", "member-inspector-subheading", this.text("执行总结 / 成果汇报", "Summary & Report")));
         const outputBody = node("div", "member-inspector-body message-markdown");
-        renderMessage(outputBody, task.result_summary, { root: window.BotsTeamWorkspace.root(this.options.project()), files: this.files, english, open: p => this.openArtifact(p) });
+        renderMessage(outputBody, task.result_summary, this.messageOptions(english));
         outputBox.appendChild(outputBody);
         deliveryCard.appendChild(outputBox);
       }
@@ -528,15 +525,9 @@
       // The App ingests its shared projection once. Only standalone Workbenches
       // own a fallback projection; never keep a competing tools/status map here.
       this.activity?.ingest(event);
-      if (["text_delta","thinking_delta","run_ready","run_starting","task_phase","session_warning","tool_execution_start","tool_execution_end","task_completed","task_cancelled","task_failed","task_interrupted"].includes(event.type)||event.type.startsWith("question_")) this.refreshMember(event.task_id);
-      if (replay || this.nativeBrowser) return;
-      if (event.type === "workspace_preview") {
-        try { this.previewFile(JSON.parse(event.payload).path); } catch { /* malformed old event */ }
-      } else if (event.type === "task_completed") {
-        let summary = ""; try { summary = JSON.parse(event.payload).summary || ""; } catch { /* no summary */ }
-        const detectedUrl = extractWebUrl(summary);
-        if (detectedUrl) this.navigate(detectedUrl);
-      }
+      if (["text_delta","thinking_delta","assistant_message_start","assistant_message_end","run_ready","run_starting","task_phase","session_warning","tool_execution_start","tool_execution_end","task_completed","task_cancelled","task_failed","task_interrupted"].includes(event.type)||event.type.startsWith("question_")) this.refreshMember(event.task_id);
+      // Durable background/replay events update content only. Navigation belongs
+      // to an explicit user click, never a model URL or workspace_preview event.
     }
   }
   window.BotsTeamWorkbench = Workbench;

@@ -22,7 +22,7 @@ function fixture() {
   const elements=new Map(), requests=[], notices=[];let project={id:'A',root_path:'/work/A'}, language='en',confirm=true,api=async()=>response({capabilities:[],url:'/preview/A/token/index.html'});
   const document={createElement:tag=>new Element(tag),getElementById:id=>{if(!elements.has(id)) elements.set(id,new Element());return elements.get(id);}};
   const context={window:{},document,confirm:()=>confirm,setTimeout,clearTimeout};vm.createContext(context);
-  for(const file of ['vendor/marked.umd.js','remote.js','activity.js','workbench.js','permissions.js']) vm.runInContext(fs.readFileSync(path.join(__dirname,'../web',file),'utf8'),context);
+  for(const file of ['vendor/marked.umd.js','remote.js','activity.js','workbench.js','messages.js','permissions.js']) vm.runInContext(fs.readFileSync(path.join(__dirname,'../web',file),'utf8'),context);
   const options={project:()=>project,language:()=>language,api:(url,options)=>{requests.push({url,options});return api(url,options);},notice:(...args)=>notices.push(args),openFile:async p=>notices.push(['source',p]),refreshFiles:()=>{}};
   return {document,context,options,requests,notices,el:id=>document.getElementById(id),setProject:p=>{project=p;},setLanguage:l=>{language=l;},setAPI:fn=>{api=fn;},setConfirm:v=>{confirm=v;},workbench:()=>new context.window.BotsTeamWorkbench(options),permissions:()=>{const p=new context.window.BotsTeamPermissions(options);p.init();return p;}};
 }
@@ -91,9 +91,9 @@ test('readable execution excludes file bodies, merges replay and isolates Leader
   p.ingest(event(3,'tool_execution_end','initial',{toolName:'read',toolCallId:'one',summary:'PRIVATE FILE BODY'}));
   p.ingest(event(4,'text_delta','final','Consolidated results.'));p.ingest(event(5,'thinking_delta','final','**Checking scope**\nFull reasoning body'));
   p.render(container,'leader','initial',{english:true,status:'settled'});
-  assert.match(container.textContent,/Read file/);assert.match(container.textContent,/Completed/);assert.doesNotMatch(container.textContent,/src\/app.js|PRIVATE|tool_execution|Consolidated|reasoning/,'tool details are collapsed by default');
+  assert.match(container.textContent,/Read.*src\/app.js/);assert.match(container.textContent,/Completed/);assert.doesNotMatch(container.textContent,/PRIVATE|tool_execution|Consolidated|reasoning/,'targets stay visible; private file bodies and unrelated runs do not');
   const heading=descendants(container).find(el=>el.className==='activity-heading');assert.equal(heading.attributes['aria-expanded'],'false');heading.listeners.click();
-  assert.equal(container.textContent.split('src/app.js').length,2,'opening shows the path once');assert.doesNotMatch(container.textContent,/PRIVATE FILE BODY/,'file bodies are never shown');
+  assert.equal(container.textContent.split('src/app.js').length,3,'opening adds the full identifying path in the details');assert.doesNotMatch(container.textContent,/PRIVATE FILE BODY/,'file bodies are never shown');
   p.render(container,'leader','final',{english:true,status:'completed'});assert.match(container.textContent,/Consolidated.*Thought.*Full reasoning body/s);assert.doesNotMatch(container.textContent,/src\/app.js|Checking scope/);
 });
 test('unfinished tools never look successful; commands redact obvious credentials',()=>{
@@ -114,9 +114,9 @@ test('confirmed scheduler handoff is not a failed delegation or a completed chil
   const tool=[...w.activity.tasks.get('leader').runs.get('initial').calls.values()][0];assert.equal(tool.error,false);assert.match(A.describe(tool,true,'settled').outcome,/Handed off/);
 });
 
-test('history does not reopen a preview; live preview still opens the artifact',()=>{
+test('neither replay nor live preview events navigate without an explicit user action',()=>{
   const f=fixture(),w=f.workbench(),paths=[];w.previewFile=p=>paths.push(p);
-  const event={type:'workspace_preview',payload:JSON.stringify({path:'index.html'})};w.event(event,'Frontend',true);assert.deepEqual(paths,[]);w.event(event,'Frontend',false);assert.deepEqual(paths,['index.html']);
+  const event={type:'workspace_preview',payload:JSON.stringify({path:'index.html'})};w.event(event,'Frontend',true);w.event(event,'Frontend',false);assert.deepEqual(paths,[]);
 });
 
 test('member inspector tab displays subtask brief, acceptance, tool activities and deliverables', async () => {
@@ -156,8 +156,8 @@ test('member inspector tab displays subtask brief, acceptance, tool activities a
   assert.match(container.textContent, /Navbar implemented successfully/);
   assert.match(container.textContent, /Execution stream/);
   assert.equal(descendants(container).filter(el=>el.tagName==='details'||el.tagName==='summary').length,0,'the IDE stream is never folded');
-  assert.match(container.textContent, /Read file/);
-  assert.doesNotMatch(container.textContent, /src\/file\.js/, 'tool details stay collapsed until opened');
+  assert.match(container.textContent, /Read/);
+  assert.match(container.textContent, /src\/file\.js/, 'the real target stays visible while tool details are collapsed');
   descendants(container).find(el=>el.className==='activity-heading').listeners.click();
   assert.match(container.textContent, /src\/file\.js/);
   assert.deepEqual(deliveryCalled, ['sub-1']);
@@ -235,7 +235,7 @@ test('clicking web service markdown link in message opens workbench browser to t
   assert.equal(f.el('preview-frame').src, 'http://localhost:8080');
 });
 
-test('task completion with service URL auto-navigates workbench browser and preserves dev URL across setFiles', async () => {
+test('task completion and file metadata never auto-navigate the fallback Browser either', async () => {
   const f = fixture();
   const w = f.workbench();
   w.init();
@@ -252,13 +252,9 @@ test('task completion with service URL auto-navigates workbench browser and pres
   };
   w.event(ev, 'Fullstack');
 
-  assert.equal(w.previewPath, 'http://127.0.0.1:3000');
-  assert.equal(f.el('browser-url-input').value, 'http://127.0.0.1:3000');
-  assert.equal(f.el('preview-frame').src, 'http://127.0.0.1:3000');
-
-  w.setFiles(['index.html', 'package.json', 'src/App.jsx']);
-  assert.equal(w.previewPath, 'http://127.0.0.1:3000', 'must stay on running web dev service, not regress to static index.html');
-  assert.equal(f.el('browser-url-input').value, 'http://127.0.0.1:3000');
+  assert.equal(w.previewPath,'index.html');assert.equal(f.el('preview-frame').src.startsWith('/preview/'),true);
+  const before=f.requests.length;w.setFiles(['index.html','package.json']);assert.equal(f.requests.length,before);assert.equal(w.previewPath,'index.html');
+  await w.navigate('http://127.0.0.1:3000');w.setFiles(['index.html']);assert.equal(w.previewPath,'http://127.0.0.1:3000','explicit user-selected pages are preserved');
 });
 
 test('native scoped Browser never auto-navigates from background completion, preview or file events',()=>{
@@ -280,11 +276,11 @@ test('member transcript keeps speech/tool order, collapses tool details and keep
   add(4,'text_delta','r1','Done.');add(5,'text_delta','r2','One follow-up fix.');
   projection.renderTask(container,'worker',{english:true,status:'completed'});
   assert.doesNotMatch(container.textContent,/No execution activity/);
-  assert.match(container.textContent,/Implementing.*Run command.*Done.*One follow-up/s);
+  assert.match(container.textContent,/Implementing.*Bash.*Done.*One follow-up/s);
   assert.match(container.textContent,/node --check src\/app.js/,'collapsed command identifies the real operation');assert.doesNotMatch(container.textContent,/syntax ok/,'output stays collapsed by default');
   assert.equal(descendants(container).filter(el=>['summary','details'].includes(el.tagName)).length,0);
   const first=container.children[0],row=first.children[1];
-  row.children[0].listeners.click();assert.match(container.textContent,/Run command.*node --check src\/app.js.*syntax ok/s);
+  row.children[0].listeners.click();assert.match(container.textContent,/Bash.*node --check src\/app.js.*syntax ok/s);
   add(6,'text_delta','r2',' Still streaming.');projection.renderTask(container,'worker',{english:true,status:'running'});
   assert.equal(container.children[0],first);assert.equal(first.children[1],row);
   assert.equal(container.textContent.split('node --check').length,3,'an opened row retains its command header and expanded details after live updates');
@@ -328,7 +324,7 @@ test('collapsed writes identify actual paths and only observed numeric changes, 
   const path='src/'+ 'deep-directory/'.repeat(8)+'recognizable-file.ts';
   add(1,'tool_execution_start',{toolName:'edit',toolCallId:'edit',args:{path,oldText:'PRIVATE BEFORE',newText:'PRIVATE AFTER',changes:{added:999,removed:999}}});
   p.render(out,'worker','r',{english:true});assert.match(out.textContent,/recognizable-file.ts.*\+\? -\?.*Running/);assert.doesNotMatch(out.textContent,/PRIVATE|999|\+0/);
-  const subject=descendants(out).find(el=>el.tagName==='code');assert.equal(subject.textContent,'recognizable-file.ts','filename remains identifiable in a narrow folded row');assert.equal(subject.title,path,'full path remains available on hover');
+  const subject=descendants(out).find(el=>el.tagName==='code');assert.equal(subject.textContent,path,'the supplied path is not replaced by a generic file label');assert.equal(subject.title,path,'full path remains available on hover');
   const row=out.children[0];assert.equal(row.children[0].attributes['aria-expanded'],'false');row.children[0].listeners.click();
   add(2,'tool_execution_end',{toolName:'edit',toolCallId:'edit',changes:{added:7,removed:2},summary:'PRIVATE BODY',result:{details:{diff:'PRIVATE DIFF',patch:'PRIVATE PATCH'}}});
   p.render(out,'worker','r',{english:true});assert.match(row.children[0].textContent,/recognizable-file.ts.*\+7-2.*Completed/);assert.equal(row.children[0].attributes['aria-expanded'],'true');
@@ -337,7 +333,7 @@ test('collapsed writes identify actual paths and only observed numeric changes, 
     const legacy=A.merge(null,{type:'tool_execution_end',payload:JSON.stringify({toolName:'write',changes:value,result:{details:{diff:'+PRIVATE'}}})});
     const el=new Element();A.renderTool(el,legacy,{english:true});assert.match(el.textContent,/\+\? -\?/);assert.doesNotMatch(el.textContent,/\+0|PRIVATE/);
   }
-  const el=new Element();A.renderTool(el,A.merge(null,{type:'tool_execution_end',payload:JSON.stringify({toolName:'write',args:{path:'empty.txt'},changes:{added:0,removed:0}})}),{english:false});assert.match(el.textContent,/写入文件.*empty.txt.*\+0-0.*已完成/);
+  const el=new Element();A.renderTool(el,A.merge(null,{type:'tool_execution_end',payload:JSON.stringify({toolName:'write',args:{path:'empty.txt'},changes:{added:0,removed:0}})}),{english:false});assert.match(el.textContent,/写入.*empty.txt.*\+0-0.*已完成/);
 });
 
 test('Shell headers show sanitized real commands and state; expanded previews retain JSON and explicit truncation',()=>{
@@ -431,4 +427,60 @@ test('remote SSH project maps localhost through the Go forward and never falls b
   native.length=0;f.requests.length=0;f.setProject({id:'L',root_path:'/work/L'});
   await w.navigate('http://localhost:3000');
   assert.equal(f.requests.some(r=>r.url==='/api/browser/forward'),false,'local projects keep the Mac localhost');assert.deepEqual(native,[['navigate','http://localhost:3000']]);
+});
+
+test('Read shows its real target while folded, preserves requested zero offsets and never shows file bodies',()=>{
+  const f=fixture(),A=f.context.window.BotsTeamActivity,out=new Element();
+  const event={task_id:'worker',run_id:'r',type:'tool_execution_end',payload:JSON.stringify({toolName:'read',toolCallId:'read',args:{path:'src/app.js',offset:0,limit:10},summary:'PRIVATE BODY',result:{content:[{type:'text',text:'PRIVATE BODY'}]}})};
+  const call=A.merge(null,event);A.renderTool(out,call,{english:true});
+  assert.match(out.children[0].textContent,/Read.*src\/app.js/);assert.doesNotMatch(out.textContent,/Read file|PRIVATE|\+\?/);
+  assert.ok(descendants(out).some(el=>el.className.includes('activity-outcome-quiet')),'success is accessible without a repeated visible Completed badge');
+  out.children[0].listeners.click();assert.match(out.textContent,/from line 0.*up to 10 lines/);assert.doesNotMatch(out.textContent,/PRIVATE/);
+  const missing=A.merge(null,{...event,payload:JSON.stringify({toolName:'read',summary:'invented-path.ts'})});A.renderTool(out,missing,{english:true});assert.match(out.textContent,/Unknown file/);assert.doesNotMatch(out.textContent,/invented-path/);
+  const longPath='long-directory/'.repeat(40)+'recognizable-file.ts',long=new Element();A.renderTool(long,A.merge(null,{...event,payload:JSON.stringify({toolName:'read',args:{path:longPath}})}),{english:true});
+  const subject=descendants(long).find(el=>el.tagName==='code');assert.ok(subject.textContent.length<=220);assert.match(subject.textContent,/recognizable-file\.ts$/);assert.equal(subject.title,longPath);
+});
+
+test('search, directory and generic tool rows show observed arguments instead of anonymous labels',()=>{
+  const f=fixture(),A=f.context.window.BotsTeamActivity;
+  for(const [name,args,want]of [['grep',{pattern:'needle',path:'src',glob:'*.ts'},'needle'],['find',{pattern:'*.go',path:'internal'},'*.go'],['ls',{path:'src/components'},'src/components'],['mcp.inspect',{title:'selected target'},'selected target']]){
+    const out=new Element(),call=A.merge(null,{type:'tool_execution_end',payload:JSON.stringify({toolName:name,args})});A.renderTool(out,call,{english:true});
+    assert.ok(out.children[0].textContent.includes(want));assert.doesNotMatch(out.textContent,/Run tool/);
+    if(name==='grep'){out.children[0].listeners.click();assert.match(out.textContent,/needle.*src.*\*\.ts/);}
+  }
+  const call=A.merge(null,{type:'tool_execution_start',payload:JSON.stringify({toolName:'grep',args:{pattern:'api_key=private-pattern needle'}})}),out=new Element();A.renderTool(out,call,{english:true});assert.doesNotMatch(out.textContent,/private-pattern/);assert.match(out.textContent,/\[redacted\]/);
+  assert.equal(A.describe(call,true,'cancelled').quietOutcome,false,'stopped/unconfirmed is never hidden as success');
+  assert.equal(A.describe({...call,ended:true,error:true},true).quietOutcome,false,'errors remain visible');
+});
+
+test('right pane prose uses safe Markdown with guarded project links; raw shell logs remain literal',async()=>{
+  const f=fixture(),task={id:'worker',project_id:'A',title:'Task',assigned_employee_id:'bot',status:'completed',description:'## Brief\n**Goal** and [file](./src/app.js)',acceptance:'- **Verified**\n- [web](https://example.com/accept)',result_summary:'> **Delivered**\n\n[result](./result.md)'};
+  f.options.task=()=>task;const w=f.workbench();w.init();w.reset(f.options.project());w.setFiles(['src/app.js','result.md']);
+  const add=(id,type,payload)=>w.event({id,type,task_id:task.id,run_id:'r',payload:typeof payload==='object'?JSON.stringify(payload):payload,created_at:`2026-01-01T00:00:0${id}Z`});
+  add(1,'assistant_message_start',{index:1});add(2,'text_delta','## Actual speech\n**Ready** [file](./src/app.js) [web](https://example.com/report)\n<img src=x onerror=bad>');add(3,'assistant_message_end',{index:1});
+  add(4,'tool_execution_end',{toolName:'bash',toolCallId:'shell',args:{command:'echo raw'},summary:'**RAW SHELL** <img onerror=bad>',exitCode:0});
+  add(5,'assistant_message_start',{index:2});add(6,'text_delta','**Next**');add(7,'assistant_message_end',{index:2});await w.inspectMember(task.id);
+  const out=f.el('workbench-member-container'),all=descendants(out),trace=all.find(el=>el.className==='member-transcript');
+  assert.ok(descendants(trace).some(el=>el.tagName==='h4'&&el.textContent==='Actual speech'));assert.ok(descendants(trace).some(el=>el.tagName==='strong'&&el.textContent==='Ready'));
+  assert.ok(all.some(el=>el.tagName==='strong'&&el.textContent==='Verified'));assert.ok(all.some(el=>el.tagName==='blockquote'&&el.textContent==='Delivered'));
+  assert.equal(all.some(el=>['img','script','a'].includes(el.tagName)),false);
+  const actions=[];w.openArtifact=path=>actions.push(['file',path]);w.navigate=url=>actions.push(['web',url]);
+  const links=descendants(trace).filter(el=>el.tagName==='button'&&(el.dataset.artifactPath||el.dataset.webUrl));links[0].listeners.click();links[1].listeners.click();assert.deepEqual(actions,[['file','src/app.js'],['web','https://example.com/report']]);
+  f.setProject({id:'B',root_path:'/work/B'});links[0].listeners.click();links[1].listeners.click();assert.equal(actions.length,2,'detached links cannot act on another project');
+  const shell=descendants(trace).find(el=>el.className==='activity-row');shell.children[0].listeners.click();const pre=descendants(shell).find(el=>el.tagName==='pre');assert.equal(pre.textContent,'**RAW SHELL** <img onerror=bad>');assert.equal(descendants(pre).length,0);
+});
+
+test('activity preserves actual message identity across diagnostics and tool settlement; distinct messages do not glue',()=>{
+  const f=fixture(),p=new f.context.window.BotsTeamActivity.Projection(),out=new Element();let id=0;
+  const add=(type,payload)=>p.ingest({id:++id,type,run_id:'r',task_id:'worker',payload:typeof payload==='object'?JSON.stringify(payload):payload});
+  add('assistant_message_start',{index:1});add('text_delta','**One');add('tool_execution_end',{toolName:'read',toolCallId:'read',args:{path:'real.ts'},summary:'PRIVATE FILE BODY'});add('text_delta',' message**');add('assistant_message_end',{index:1});add('assistant_message_start',{index:2});add('text_delta','Next message');add('assistant_message_end',{index:2});
+  const speech=p.tasks.get('worker').runs.get('r').entries.filter(e=>e.kind==='text');assert.deepEqual(Array.from(speech,e=>e.text),['**One message**','Next message']);
+  p.render(out,'worker','r',{english:true});assert.ok(descendants(out).some(el=>el.tagName==='strong'&&el.textContent==='One message'));assert.doesNotMatch(out.textContent,/PRIVATE/);
+});
+
+test('legacy activity thinking and diagnostic events do not split continuous speech',()=>{
+ const f=fixture(),p=new f.context.window.BotsTeamActivity.Projection(),out=new Element();
+ for(const [id,type,payload] of [[1,'text_delta','**Same'],[2,'thinking_delta','reason'],[3,'context_usage','{}'],[4,'text_delta',' speech**']])p.ingest({id,type,run_id:'r',task_id:'worker',payload});
+ assert.deepEqual(Array.from(p.tasks.get('worker').runs.get('r').entries.filter(e=>e.kind==='text'),e=>e.text),['**Same speech**']);
+ p.render(out,'worker','r',{english:true,status:'running',live:true});assert.match(out.textContent,/Waiting for the model/);assert.doesNotMatch(out.textContent,/Thinking/);
 });

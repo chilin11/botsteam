@@ -1,0 +1,27 @@
+/* Read-only speech boundaries; raw reply/copy content remains untouched. */
+.transcript-speech { min-width: 0; }
+.transcript-speech + .transcript-speech { margin-top: 1.15rem; }
+.transcript-continuation {
+  display: flex;
+  align-items: center;
+  gap: .6em;
+  margin: 0 0 .55rem;
+  padding-top: .65rem;
+  border-top: 1px solid var(--border, rgba(128, 128, 128, .18));
+  color: var(--text-muted, #888);
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 1.5;
+  user-select: none;
+}
+.transcript-continuation[hidden], .transcript-continuation time[hidden] { display: none; }
+.transcript-continuation time { font-variant-numeric: tabular-nums; opacity: .8; }
+.transcript-speech-body { white-space: normal; overflow-wrap: anywhere; }
+.transcript-speech-body > :first-child { margin-top: 0; }
+.transcript-speech-body > :last-child { margin-bottom: 0; }
+.member-transcript .activity-assistant { white-space: normal; }
+.member-transcript .activity-assistant + .activity-assistant { margin-top: 1rem; }
+.member-inspector-acceptance > .message-markdown { margin-top: .4rem; white-space: normal; }
+.member-inspector-body.message-markdown { white-space: normal; }
+.member-transcript .message-code { white-space: pre; max-width: 100%; overflow-x: auto; }
+.member-transcript .activity-output { white-space: pre-wrap; }

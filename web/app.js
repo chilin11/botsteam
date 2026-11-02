@@ -58,7 +58,7 @@
   let retryTask = null, retryBusy = false, lastTimelineIDs = new Set();
   let permissionsManager = null;
   let mcpManager = null;
-  let composerControls = null, mainContext = null;
+  let composerControls = null, mainContext = null, botFastManager = null;
   let workspaceRefreshTimer = null;
   // --- Bilingual Localization (i18n) ---\n
   let currentLang = localStorage.getItem("botsteam_lang") || (navigator.language.startsWith("zh") ? "zh" : "en");
@@ -186,8 +186,8 @@
 
     document.getElementById("sidebar-search-input").placeholder = t("searchPlaceholder");
     const openProjectButton = document.getElementById("btn-new-project");
-    openProjectButton.title = t("openLocalFolder");
-    openProjectButton.setAttribute("aria-label", t("openLocalFolder"));
+    openProjectButton.title = t("openProject");
+    openProjectButton.setAttribute("aria-label", t("openProject"));
     updateWorkspaceUI();
     const teamStop = document.getElementById("btn-stop-team");
     teamStop.title = t("stopTeam");
@@ -637,8 +637,9 @@
         switchView({ type: "bot", id: emp.id }).then(changed => { if (changed) focusComposer(); });
       });
 
-      list.appendChild(item);
+      list.appendChild(botFastManager?.wrap(item, emp) || item);
     });
+    botFastManager?.refresh();
   }
 
   function isEmployeeRunning(empId) {
@@ -1230,16 +1231,38 @@
     window.BotsTeamChoices?.refresh("cfg-thinking");
   }
 
+  async function openProjectFromPicker(project, target) {
+    const index = projects.findIndex(item => item.id === project.id);
+    if (index === -1) projects.unshift(project); else projects[index] = project;
+    sidebarSearchQuery = "";
+    document.getElementById("sidebar-search-input").value = "";
+    renderSidebarProjects();
+    if (target?.type === "bot") {
+      if (currentView.type !== "bot" || currentView.id !== target.id) return false;
+      return await changeBotWorkspace(project.id);
+    }
+    return switchProject(project.id);
+  }
+
   function getSettings() {
     if (!settingsManager) {
       settingsManager = new window.BotsTeamSettings({
         api: apiFetch, language: () => currentLang, project:()=>currentProject, employees:()=>employees,
         roleBusy: () => roleSaving,
+        notice: showNotice,
+        onRemoteProjectOpen: async (project, target) => {
+          if (roleSaving || settingsManager?.busy || permissionsManager?.busy || !canDiscardRole() || !settingsManager.canDiscard()) return false;
+          const opened = await openProjectFromPicker(project, target);
+          if (opened !== false) hideModal("bot-config-modal", true);
+          return opened;
+        },
+        onRemoteReady: () => { if (window.BotsTeamWorkspace?.isRemote(currentProject)) loadFiles(); },
         onProviders: providers => {
           configuredProviders = providers;
           renderProviderSelect();
           updateModelSuggestions();
           loadAvailableModels();
+          renderSidebarBots(); composerControls?.refresh();
         },
         onLanguage: setLanguage,
         onPermissions: () => permissionsManager?.load(),
@@ -1848,12 +1871,26 @@
     }, 150);
   }
 
-  function renderMessageBody(ref, text) { renderMarkdownInto(ref, "renderedMessage", ref.sumTextNode, text); }
+  function markdownOptions() {
+    const projectID=currentProject?.id;
+    return {root:window.BotsTeamWorkspace.root(currentProject)||"",files:workbench?.filesLoaded?workbench.files:null,english:currentLang==="en",version:`${projectID}:${fileRenderVersion}`,open:path=>{if(projectID===currentProject?.id)workbench?.openArtifact(path);},openUrl:url=>{if(projectID===currentProject?.id)workbench?.navigate(url);}};
+  }
+  function renderSpeechInto(target,blocks) {
+    if(window.BotsTeamMessageProjection?.renderSpeech)window.BotsTeamMessageProjection.renderSpeech(target,blocks,markdownOptions());
+    else target.textContent=blocks.map(block=>block.text).join("\n\n");
+  }
+  function renderMessageBody(ref, text) {
+    if(!ref.speech||ref.control?.blocked_by){renderMarkdownInto(ref,"renderedMessage",ref.sumTextNode,text);return;}
+    let blocks=ref.speech;
+    if(ref.status==="cancelled")blocks=[{id:`${ref.taskId}:unverified`,start:0,text:t("stoppedUnverified")},...blocks.map(block=>({...block,text:block.text.replace(/^\[WIP[^\n]*\]\s*\n?/,"")}))];
+    renderSpeechInto(ref.sumTextNode,blocks);
+  }
   function renderMarkdownInto(ref, stampKey, target, text) {
     const stamp=`${currentLang}:${currentProject?.id}:${fileRenderVersion}:${text}`;
-    if(ref[stampKey]===stamp)return;ref[stampKey]=stamp;
+    if(ref[stampKey]===stamp&&!target._speechActive)return;ref[stampKey]=stamp;
+    target._speechActive=false;
     if (typeof window !== "undefined" && window.BotsTeamMessages) {
-      window.BotsTeamMessages.render(target, text, { root: window.BotsTeamWorkspace.root(currentProject) || "", files: workbench?.filesLoaded ? workbench.files : null, english: currentLang === "en", open: path => workbench?.openArtifact(path), openUrl: url => workbench?.navigate(url) });
+      window.BotsTeamMessages.render(target, text, markdownOptions());
     } else target.textContent = text;
   }
 
@@ -2044,9 +2081,13 @@
         const plans = Array.isArray(entry.plans) ? entry.plans : [];
         // In the team view the pipeline sits inside the Leader's words, at the
         // point where it delegated: opening text, pipeline, then what followed.
-        const split = speechOnly && plans.length && Number.isInteger(entry.planAt) ? {head: entry.text.slice(0, entry.planAt).trimEnd(), tail: entry.text.slice(entry.planAt).trimStart()} : null;
-        applyTaskState(ref,entry.status,split?split.head:entry.text);
-        if(split){ref.lastSummary=entry.text;if(!split.head)renderMessageBody(ref,"");if(ref.copyBtn)ref.copyBtn.hidden=!["completed","failed","cancelled","interrupted"].includes(entry.status);}
+        const words=entry.speech||[{id:entry.id,start:0,text:entry.text,time:entry.time}],range=window.BotsTeamMessageProjection?.speechRange;
+        const split=speechOnly&&plans.length&&Number.isInteger(entry.planAt)&&range?{headSpeech:range(words,0,entry.planAt),tailSpeech:range(words,entry.planAt)}:null;
+        if(split){split.head=split.headSpeech.map(block=>block.text).join("");split.tail=split.tailSpeech.map(block=>block.text).join("");}
+        ref.speech=split?split.headSpeech:words;
+        ref.lastSummary=entry.text;
+        applyTaskState(ref,entry.status,entry.text);
+        if(!entry.text)renderMessageBody(ref,stoppedText(ref,entry.text));
         if(ref.serviceTierStatus){const label=window.BotsTeamServiceTier?.runLabel(taskStreams[task.id]?.tiers?.[ref.runID],currentLang==="en")||"";ref.serviceTierStatus.textContent=label;ref.serviceTierStatus.hidden=!label;ref.serviceTierStatus.title=`Run ${ref.runID}`;}
         if(!entry.text&&["pending","running"].includes(entry.status))renderMessageBody(ref, "");
         // Member replies carry their pipeline stage so processing order reads at a glance.
@@ -2089,7 +2130,7 @@
         if (split?.tail || ref.planTail) {
           if (!ref.planTail) { ref.planTail = document.createElement("div"); ref.planTail.className = "chat-summary-box chat-plan-tail"; const body = document.createElement("div"); body.className = "message-markdown"; ref.planTail.appendChild(body); ref.planTailBody = body; }
           const slotAt = Array.from(ref.card.children).indexOf(ref.planSlot); if (slotAt >= 0 && ref.card.children[slotAt + 1] !== ref.planTail) ref.card.insertBefore(ref.planTail, ref.card.children[slotAt + 1] || null);
-          renderMarkdownInto(ref, "renderedTail", ref.planTailBody, split?.tail || "");
+          renderSpeechInto(ref.planTailBody,split?.tailSpeech||[]);
           ref.planTail.hidden = !split?.tail;
           if (split?.tail) ref.typingCursor.style.display = "none";
         }
@@ -2468,18 +2509,10 @@
     if(record && ev.type==="task_phase"){try{record.phase=JSON.parse(ev.payload).phase;}catch{}}
     if(record && ["task_completed","task_failed","task_cancelled","task_interrupted"].includes(ev.type) && !["completed","failed","cancelled","interrupted"].includes(record.status)){
       record.status=ev.type.slice(5);try{record.result_summary=JSON.parse(ev.payload).summary||"";}catch{}
-      if (ev.type === "task_completed" && !replay) {
-        const serviceUrl = window.BotsTeamMessages?.extractWebUrl?.(record.result_summary);
-        if (serviceUrl) workbench?.navigate(serviceUrl);
-      }
     }
     if(taskRefs&&["task_completed","task_failed","task_cancelled","task_interrupted"].includes(ev.type)){
-      let summary="";try{summary=JSON.parse(ev.payload).summary||"";}catch{}
+      let summary="";try{const data=JSON.parse(ev.payload);summary=typeof data.reply==="string"?data.reply:data.summary||"";}catch{}
       applyTaskState(taskRefs,ev.type.slice(5),summary);
-      if (ev.type === "task_completed" && !replay) {
-        const serviceUrl = window.BotsTeamMessages?.extractWebUrl?.(summary);
-        if (serviceUrl) workbench?.navigate(serviceUrl);
-      }
     }
 
     if (ev.type === "context_usage") {
@@ -2504,7 +2537,7 @@
     let mutatesFiles=false;
     if(ev.type==="tool_execution_end"){try{mutatesFiles=["write","edit","bash"].includes(JSON.parse(ev.payload).toolName);}catch{}}
     if(terminal||mutatesFiles)scheduleWorkspaceRefresh();
-    if(["run_starting","run_ready","text_delta","team_plan","todo_update","tool_execution_start","tool_execution_end","task_phase"].includes(ev.type)||ev.type.startsWith("permission_")||ev.type.startsWith("question_")||ev.type.startsWith("service_tier_")||terminal)scheduleTimelineRender();
+    if(["run_starting","run_ready","text_delta","assistant_message_start","assistant_message_end","team_plan","todo_update","tool_execution_start","tool_execution_end","task_phase"].includes(ev.type)||ev.type.startsWith("permission_")||ev.type.startsWith("question_")||ev.type.startsWith("service_tier_")||terminal)scheduleTimelineRender();
   }
 
   // --- Workspace Files & Editor (Retained IDE Experience) ---
@@ -2726,12 +2759,12 @@
     modal.querySelector?.('[role="dialog"]')?.focus();
   }
 
-  function hideModal(id) {
-    if ((id === "bot-config-modal" && (roleSaving || settingsManager?.busy || permissionsManager?.busy)) || (id === "project-folder-modal" && projectManager?.busy)) return;
+  function hideModal(id, discardConfirmed = false) {
+    if ((id === "bot-config-modal" && (roleSaving || settingsManager?.busy || (!discardConfirmed && permissionsManager?.busy))) || (id === "project-folder-modal" && projectManager?.busy)) return;
     if (id === "bot-config-modal") {
-      if (!canDiscardRole() || (settingsManager && !settingsManager.canDiscard())) return;
+      if (!discardConfirmed && (!canDiscardRole() || (settingsManager && !settingsManager.canDiscard()))) return;
       roleBaseline = ""; roleNewDraft = false;
-      settingsManager?.remoteAccess?.hide();
+      settingsManager?.hide();
       if (settingsManager?.dirty) settingsManager.edit(settingsManager.providers.find(provider => provider.id === settingsManager.selected) || null, true);
     }
     if(id==="retry-task-modal"&&retryBusy)return;
@@ -2757,6 +2790,8 @@
   }
 
   function handleWorkspaceKeydown(event) {
+    // Native SSH dialogs own their focus trap and cancel action above Settings.
+    if (document.querySelector?.("dialog[open]")) return;
     const modal = activeModals().at(-1);
     if (modal) {
       if (event.key === "Escape") { event.preventDefault(); hideModal(modal.id); }
@@ -2852,6 +2887,15 @@
   // --- Event Listeners Attachment ---
 
   function setupEventListeners() {
+    if (window.BotsTeamBotFast) botFastManager = new window.BotsTeamBotFast({
+      api: apiFetch, employees: () => employees, providers: () => configuredProviders, model: modelForEmployee,
+      language: () => currentLang, name: employeeDisplayName, notice: showNotice,
+      onBusy: () => composerControls?.refresh(),
+      onSaved: saved => {
+        employees = employees.map(employee => employee.id === saved.id ? { ...employee, service_tier: saved.service_tier } : employee);
+        renderSidebarBots(); composerControls?.refresh();
+      }
+    });
     workspaceLayout = new window.BotsTeamLayout(); workspaceLayout.init();
     deliveryUI = new window.BotsTeamDelivery({api:apiFetch,project:()=>currentProject,language:()=>currentLang,open:path=>workbench?.openArtifact(path)});
     if (window.BotsTeamTodos) todoDock = new window.BotsTeamTodos.TodoDock(document.getElementById("todo-dock"), {language:()=>currentLang,name:id=>{const member=employees.find(e=>e.id===id);return member?employeeDisplayName(member):"";}});
@@ -2897,10 +2941,8 @@
       workspaceBusy: () => workspaceAttachBusy,
       addWorkspace: () => projectManager?.open(currentView.type === "bot" ? {...currentView} : undefined), openSettings: openBotSettings, notice: showNotice,
       addRemoteWorkspace: () => projectManager?.openRemote(currentView.type === "bot" ? {...currentView} : undefined),
-      saveServiceTier: async (employee,value) => {
-        const response=await apiFetch(`/api/employees/${encodeURIComponent(employee.id)}`,{method:"POST",body:{service_tier:value}}),data=await response.json();
-        if(!response.ok)throw new Error(data.error||`HTTP ${response.status}`);await loadEmployees();
-      },
+      serviceTierBusy: id => !!botFastManager?.isBusy(id),
+      saveServiceTier: (employee, value) => botFastManager.save(employee, value),
       saveModel: async (employee,provider,model,thinking) => {
         const supported=declaredThinkingLevels(model),same=employee.provider_id===provider&&employee.model_id===model.id;
         const preferred=thinking || (same&&supported.includes(employee.thinking_level)?employee.thinking_level:window.BotsTeamModelCapabilities.defaultThinking(model));
@@ -2936,16 +2978,8 @@
 
     // Sidebar Actions
     projectManager = new window.BotsTeamProjects({
-      api: apiFetch, language: () => currentLang, showModal, hideModal, notice: showNotice,
-      onOpen: async (project, target) => {
-        const index = projects.findIndex(item => item.id === project.id);
-        if (index === -1) projects.unshift(project); else projects[index] = project;
-        sidebarSearchQuery = "";
-        document.getElementById("sidebar-search-input").value = "";
-        renderSidebarProjects();
-        if (target?.type === "bot") { if (currentView.type === "bot" && currentView.id === target.id) await changeBotWorkspace(project.id); }
-        else switchProject(project.id);
-      },
+      api: apiFetch, language: () => currentLang, showModal, hideModal, notice: showNotice, openSettings: openBotSettings,
+      onOpen: openProjectFromPicker,
       // A remote host became ready again: refresh the current remote project's files.
       onReady: () => { if (window.BotsTeamWorkspace?.isRemote(currentProject)) loadFiles(); }
     });

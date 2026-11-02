@@ -29,20 +29,19 @@
       this.el("btn-open-project-folder").setAttribute("aria-busy", String(busy));
       this.el("btn-new-project").setAttribute("aria-busy", String(busy));
     }
-    choose(target = null) {
+    remotePicker(target, onlySSH = false) {
+      if (this.busy) return;
       if (!window.BotsTeamRemote) return this.open(target);
       const remote = this.remote || (this.remote = new window.BotsTeamRemote(this.options));
-      remote.makeDialog(this.text("添加工作目录", "Add workspace"));
-      remote.dialog.classList.add("ssh-location-menu");
-      remote.body.append(remote.button(this.text("添加本地文件夹…", "Add local folder…"), () => { remote.close(); return this.open(target); }), remote.button(this.text("连接 SSH…", "Connect SSH…"), () => remote.open(target)));
+      const captured = target ? { ...target } : null;
+      return remote.picker(captured, () => this.open(captured), this.options.openSettings, onlySSH);
     }
-    openRemote(target = null) {
-      if (!window.BotsTeamRemote) return;
-      return (this.remote || (this.remote = new window.BotsTeamRemote(this.options))).open(target);
-    }
+    choose(target = null) { return this.remotePicker(target); }
+    openRemote(target = null) { return this.remotePicker(target, true); }
     async open(target = null) {
       if (this.busy) return;
-      this.target = target;
+      this.target = target ? { ...target } : null;
+      target = this.target;
       const bridge = window.webkit?.messageHandlers?.chooseProjectDirectory;
       if (!bridge) {
         this.el("project-folder-error").textContent = "";
