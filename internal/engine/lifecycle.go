@@ -258,8 +258,8 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 	}
 	// Root chat work continues one persisted Pi session (PI-Desktop style): later
 	// turns send only what is new, so earlier history stays a cached prefix.
-	plan := e.planSession(j.ctx, t, emp)
 	remote := remoteProject(p)
+	plan := e.planSessionForWorkspace(j.ctx, t, emp, remote)
 	retainSession := false // an unknown remote process may still append to its history
 	if plan.release != nil {
 		defer func() {
@@ -267,11 +267,6 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 				plan.release() // after Pi close/event drain/terminal persistence below
 			}
 		}()
-	}
-	if remote {
-		// Remote history lives on the host; never let a LOCAL marker omit team or
-		// rules context from a new turn because history might be unavailable.
-		plan.marker = sessionMarker{}
 	}
 	leaderTurn := emp.Role == "leader" && t.Mode == core.ModeLeader
 	var team []teamMember
@@ -288,7 +283,7 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 	}
 	switch plan.kind {
 	case sessionDelegated:
-		if prompt.full, err = e.resumePrompt(j.ctx, t); err != nil {
+		if prompt.full, prompt.deliveryCursor, err = e.resumePromptSince(j.ctx, t, plan.marker.Deliveries); err != nil {
 			return err
 		}
 	case sessionNewTurn:
@@ -296,7 +291,11 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 		if controlErr != nil {
 			return controlErr
 		}
-		prompt.full = newTurnPrompt(t, prompt, team, reviewGate, control, plan.marker)
+		prompt.full, prompt.deliveryCursor = newTurnPrompt(t, prompt, team, reviewGate, control, plan.marker), nil
+	}
+	nextMarker := sessionMarker{TaskID: t.ID, TeamSHA: teamSHA, RulesSHA: rulesSHA, ConfigKey: promptCacheKey(emp, prompt.system)}
+	if plan.kind != sessionFresh && plan.marker.TaskID == t.ID {
+		nextMarker.Deliveries = plan.marker.Deliveries
 	}
 	serviceTier, err := piruntime.ResolveServiceTier(e.opts.AgentDir, emp.ProviderID, emp.ModelID, emp.ServiceTier)
 	if err != nil {
@@ -308,16 +307,20 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 		instructionRefs[i].Content = ""
 	}
 	input, _ := json.Marshal(struct {
-		Version      int                           `json:"version"`
-		TaskID       string                        `json:"task_id"`
-		InputVersion int                           `json:"input_version"`
-		References   []core.InputReference         `json:"references"`
-		ContextBytes int                           `json:"context_bytes"`
-		SystemSHA256 string                        `json:"system_sha256"`
-		TaskSHA256   string                        `json:"task_sha256"`
-		Instructions []instructionSnapshot         `json:"instruction_snapshots"`
-		ServiceTier  piruntime.ServiceTierSnapshot `json:"service_tier"`
-	}{2, t.ID, t.InputVersion, refs, len(prompt.context), fmt.Sprintf("%x", systemHash[:]), fmt.Sprintf("%x", taskHash[:]), instructionRefs, serviceTier})
+		Version       int                           `json:"version"`
+		TaskID        string                        `json:"task_id"`
+		InputVersion  int                           `json:"input_version"`
+		References    []core.InputReference         `json:"references"`
+		ContextBytes  int                           `json:"context_bytes"`
+		SystemSHA256  string                        `json:"system_sha256"`
+		TaskSHA256    string                        `json:"task_sha256"`
+		Instructions  []instructionSnapshot         `json:"instruction_snapshots"`
+		ServiceTier   piruntime.ServiceTierSnapshot `json:"service_tier"`
+		SessionMode   string                        `json:"session_mode"`
+		SessionReason string                        `json:"session_reason"`
+		WorkItemID    string                        `json:"work_item_id"`
+		PromptBytes   int                           `json:"prompt_bytes"`
+	}{2, t.ID, t.InputVersion, refs, len(prompt.context), fmt.Sprintf("%x", systemHash[:]), fmt.Sprintf("%x", taskHash[:]), instructionRefs, serviceTier, plan.mode(), plan.reason, plan.workItemID, len(prompt.full)})
 	run := &core.Run{ID: runID, TaskID: t.ID, EmployeeID: emp.ID, ModelID: emp.ModelID, ThinkingLevel: emp.ThinkingLevel, Status: core.RunStarting, InputPrompt: string(input)}
 	e.mu.Lock()
 	if j.ctx.Err() != nil {
@@ -405,6 +408,14 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 			var streamErr error
 			wip, streamErr = finishEvents()
 			cleanupErr = errors.Join(cleanupErr, streamErr)
+		}
+		// Acceptance is not consumption. Commit only after a settled turn and
+		// confirmed process/event cleanup; cancellation never moves the cursor.
+		if prompted && usageSettled && cleanupErr == nil && !remoteUnknown && j.ctx.Err() == nil && (result == nil || yielded) {
+			nextMarker.Deliveries = prompt.deliveryCursor
+			if markerErr := plan.writeMarker(nextMarker); markerErr != nil {
+				_ = e.emit(cleanup, t.ID, runID, "session_warning", `{"code":"session_checkpoint_unavailable"}`)
+			}
 		}
 		if setup.Cleanup != nil {
 			setup.Cleanup()
@@ -520,7 +531,7 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 		}
 		session := RemoteSession{}
 		if plan.dir != "" && plan.id != "" {
-			session = RemoteSession{Key: filepath.Base(plan.dir), ID: plan.id, MustExist: plan.kind == sessionDelegated}
+			session = RemoteSession{Key: filepath.Base(plan.dir), ID: plan.id, MustExist: plan.kind == sessionNewTurn || plan.kind == sessionDelegated}
 		}
 		if client, err = setup.ClientFactory(config, session); err != nil {
 			return err
@@ -577,13 +588,17 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 		return err
 	}
 	e.setPhase(j, "running")
+	baseline := "not_needed"
 	if plan.kind == sessionNewTurn || plan.kind == sessionDelegated {
+		baseline = "unknown"
 		// Usage of this run excludes earlier turns already in the continued session.
 		if base, statsErr := client.GetSessionStats(j.ctx); statsErr == nil && base != nil {
 			e.baselines.Store(runID, base.Tokens)
 			e.usageUncertain.Delete(runID)
+			baseline = "known"
 		}
 	}
+	e.emitSessionContext(j.ctx, t.ID, runID, plan, baseline, len(prompt.full))
 	finishEvents, stopRefresh = e.streamEvents(client, t.ID, runID, emp, observed)
 	prompted = true // a failed prompt acknowledgement may still have started work
 	disposition, err := client.Prompt(j.ctx, prompt.full)
@@ -594,7 +609,7 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 		return fmt.Errorf("unexpected prompt disposition %q", disposition)
 	}
 	// Only a session that received a full turn may be continued later.
-	if markerErr := plan.writeMarker(sessionMarker{TaskID: t.ID, TeamSHA: teamSHA, RulesSHA: rulesSHA}); markerErr != nil {
+	if markerErr := plan.writeMarker(nextMarker); markerErr != nil {
 		// Do not silently promise reliable history reuse or abort otherwise valid
 		// model work. Persist a non-secret, Run-scoped warning in the execution flow.
 		if err := e.emit(j.ctx, t.ID, runID, "session_warning", `{"code":"session_checkpoint_unavailable"}`); err != nil {

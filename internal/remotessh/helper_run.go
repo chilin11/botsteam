@@ -187,30 +187,14 @@ func (s *helperServer) start(ctx context.Context, req StartRequest) (run *helper
 	go r.http.Serve(listener)
 	args := piArgs(req.SystemPrompt, extension)
 	if req.SessionKey != "" {
-		sessions := filepath.Join(s.private, "sessions")
-		if e = os.Mkdir(sessions, 0700); e != nil && !os.IsExist(e) {
+		sessionArgs, sessionErr := privateSessionArgs(s.private, req, w.ref.CanonicalRoot)
+		if sessionErr != nil {
 			r.closeUnstarted()
-			return nil, e
-		}
-		history := filepath.Join(sessions, req.SessionKey)
-		if e = os.Mkdir(history, 0700); e != nil && !os.IsExist(e) {
-			r.closeUnstarted()
-			return nil, e
-		}
-		if e = errors.Join(checkPrivate(sessions, true), checkPrivate(history, true)); e != nil {
-			r.closeUnstarted()
-			return nil, e
-		}
-		if req.SessionMustExist {
-			entries, readErr := os.ReadDir(history)
-			if readErr != nil || len(entries) == 0 {
-				r.closeUnstarted()
-				return nil, errors.New("remote session history unavailable; the Run was not resumed on an empty history")
-			}
+			return nil, sessionErr
 		}
 		for i := range args {
 			if args[i] == "--no-session" {
-				args = append(append(append([]string{}, args[:i]...), "--session-dir", history, "--session-id", req.SessionID), args[i+1:]...)
+				args = append(append(append([]string{}, args[:i]...), sessionArgs...), args[i+1:]...)
 				break
 			}
 		}

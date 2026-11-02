@@ -156,7 +156,7 @@ func (s *Server) remoteCallback(ctx context.Context, run permissions.Run, ref re
 			return s.remotePreviewRequest(ctx, run, req.Args)
 		}
 		return s.dispatchRuntime(ctx, run, "tool", body)
-	case "release", "browser", "service-tier":
+	case "release", "browser", "service-tier", "model-observation":
 		return s.dispatchRuntime(ctx, run, kind, body)
 	default:
 		return nil, errors.New("remote callback kind forbidden")

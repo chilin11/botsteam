@@ -52,6 +52,8 @@ func (r *helperRun) serveHTTP(w http.ResponseWriter, q *http.Request) {
 		kind = "browser"
 	case "/service-tier":
 		kind = "service-tier"
+	case "/model-observation":
+		kind = "model-observation"
 	case "/FileGrant":
 		kind = "remote-file"
 	case "/FileRead", "/FileApply", "/FileList":
@@ -63,6 +65,8 @@ func (r *helperRun) serveHTTP(w http.ResponseWriter, q *http.Request) {
 	limit := int64(128 * 1024)
 	if kind == "file-execute" {
 		limit = maxFrameBytes
+	} else if kind == "model-observation" {
+		limit = 8 * 1024
 	}
 	raw, e := io.ReadAll(http.MaxBytesReader(w, q.Body, limit))
 	if e != nil || !json.Valid(raw) {

@@ -46,6 +46,52 @@
     }
     return {kind:"question",id:q.id,projectID:q.project_id,question:previous?.question||clip(redact(q.question),4096),answerKind,answer:clip(redact(answer),4096),version:(previous?.version||0)+1};
   }
+  const PROTOCOLS=["anthropic-messages","openai-responses","openai-completions","unknown"];
+  const CACHE_POLICIES={provider_default:["Provider 默认","Provider default"],ephemeral_5m:["临时 5 分钟","Ephemeral 5m"],ephemeral_1h:["临时 1 小时","Ephemeral 1h"],mixed:["混合","Mixed"],unknown:["未知","Unknown"]};
+  const SESSION_MODES={fresh:["新会话","Fresh"],resume:["续聊","Resume"],delegation:["委派","Delegation"],none:["无会话","None"]};
+  const SESSION_REASONS={first_turn:["首次执行","First turn"],checkpoint_missing:["缺少 checkpoint","Checkpoint missing"],history_missing:["缺少历史","History missing"],uncheckpointed:["未保存 checkpoint","Uncheckpointed"],member_idle:["成员空闲","Member idle"],concurrent_assignment:["并发任务","Concurrent assignment"],previous_turn_active:["上一轮仍在执行","Previous turn active"],explicit_continuation:["明确续聊","Explicit continuation"],same_task:["同一任务","Same task"],same_conversation:["同一对话","Same conversation"],task_isolated:["任务隔离","Task isolated"]};
+  SESSION_REASONS.configuration_changed=["运行配置变化","Run configuration changed"];
+  const own=(object,key)=>Object.prototype.hasOwnProperty.call(object,key);
+  const bounded=(value,max)=>value===null||integer(value)&&value<=max;
+  function observation(data) {
+    const required=["call","protocol","system_sha256","tools_sha256","system_bytes","tools_bytes","gap_ms","requested_cache_policy","breakpoint_count","tokens","settled","stop_reason"],allowed=[...required,"first_stream_event_ms","cache_key_present"];
+    if(!required.every(key=>own(data,key))||Object.keys(data).some(key=>!allowed.includes(key))||!integer(data.call)||data.call<1||data.call>128||!PROTOCOLS.includes(data.protocol)||typeof data.requested_cache_policy!=="string"||!own(CACHE_POLICIES,data.requested_cache_policy)||typeof data.settled!=="boolean"||!["stop","length","toolUse","error","aborted","unknown"].includes(data.stop_reason)||data.settled!==["stop","length","toolUse"].includes(data.stop_reason))return null;
+    if(!bounded(data.gap_ms,604800000)||data.call===1&&data.gap_ms!==null||!bounded(data.breakpoint_count,1024)||own(data,"first_stream_event_ms")&&!bounded(data.first_stream_event_ms,604800000)||own(data,"cache_key_present")&&typeof data.cache_key_present!=="boolean")return null;
+    for(const prefix of ["system","tools"]){const hash=data[prefix+"_sha256"],bytes=data[prefix+"_bytes"];if(typeof hash!=="string"||hash!==""&&!/^[a-f0-9]{64}$/.test(hash)||!bounded(bytes,33554432)||(hash==="")!==(bytes===null))return null;}
+    const tokens=data.tokens;if(!tokens||typeof tokens!=="object"||Array.isArray(tokens)||Object.keys(tokens).some(key=>!["input","output","cacheRead","cacheWrite"].includes(key)||!bounded(tokens[key],1000000000)||!data.settled&&tokens[key]!==null))return null;
+    return {...data,tokens:{...tokens}};
+  }
+  function sessionContext(data) {
+    const keys=["mode","reason","work_item_id","baseline","remote","prompt_bytes"];
+    if(!keys.every(key=>own(data,key))||Object.keys(data).some(key=>!keys.includes(key))||typeof data.mode!=="string"||typeof data.reason!=="string"||!own(SESSION_MODES,data.mode)||!own(SESSION_REASONS,data.reason)||!["known","unknown","not_needed"].includes(data.baseline)||typeof data.remote!=="boolean"||!integer(data.prompt_bytes)||data.prompt_bytes>33554432||typeof data.work_item_id!=="string"||data.work_item_id.length>128)return null;
+    // IDs and arbitrary payload text never become diagnostic labels.
+    return {mode:data.mode,reason:data.reason,baseline:data.baseline,remote:data.remote,promptBytes:data.prompt_bytes};
+  }
+  function diagnosticLines(entry,english=false) {
+    const en=english?1:0,text=(zh,en)=>english?en:zh,calls=[...entry.observations.values()].sort((a,b)=>a.call-b.call),latest=calls.at(-1),lines=[];
+    if(entry.session){const s=entry.session;lines.push(text("会话：","Session: ")+SESSION_MODES[s.mode][en]+" · "+SESSION_REASONS[s.reason][en]+" · "+text("基线：","Baseline: ")+({known:["已知","Known"],unknown:["未知","Unknown"],not_needed:["不需要","Not needed"]}[s.baseline])[en]+(s.remote?text(" · 远端"," · Remote"):text(" · 本地"," · Local")));}
+    const number=value=>integer(value)?String(value):"—";
+    lines.push(text("已观测请求：","Observed requests: ")+calls.length+text("（最多 128）"," (up to 128)"));
+    if(latest){
+      lines.push(text("最近请求 #","Latest request #")+latest.call+" · "+latest.protocol+text(" · gap："," · gap: ")+(integer(latest.gap_ms)?latest.gap_ms+" ms":"—"));
+      lines.push(text("请求缓存策略：","Requested cache policy: ")+CACHE_POLICIES[latest.requested_cache_policy][en]+text(" · 断点："," · Breakpoints: ")+number(latest.breakpoint_count));
+      lines.push(text("最近缓存读取 / 写入 / 非缓存输入：","Latest cache read / write / uncached input: ")+[latest.tokens.cacheRead,latest.tokens.cacheWrite,latest.tokens.input].map(number).join(" / "));
+      if(own(latest,"cache_key_present"))lines.push(text("请求已有 cache key：","Existing request cache key: ")+(latest.cache_key_present?text("有","Present"):text("无","Absent")));
+      for(const key of ["system","tools"]){const known=calls.map(call=>call[key+"_sha256"]).filter(Boolean),changed=known.some(hash=>hash!==known[0]);lines.push(key+text(" 指纹："," fingerprint: ")+(changed?text("观察到变更","Change observed"):latest[key+"_sha256"]&&known.length>1?text("未观察到变更","No change observed"):"—"));}
+      lines.push(text("首个 Provider 流事件延迟（非真实 TTFT）：","First provider stream event latency (not real TTFT): ")+(integer(latest.first_stream_event_ms)?latest.first_stream_event_ms+" ms":"—"));
+      lines.push(latest.settled?text("请求已结束","Request settled"):text("请求未完整结算 / 出错 · 用量未知","Request incomplete / error · usage unknown"));
+    }
+    lines.push(text("仅请求诊断，不是账单或最终用量。未知显示为 —。","Request diagnostics only, not billing or final usage. Unknown is shown as —."));
+    return lines;
+  }
+  function renderDiagnostic(container,entry,options={}) {
+    container._entry=entry;container._options=options;
+    const open=!!container._open,header=node("button","activity-heading");header.type="button";header.setAttribute("aria-expanded",String(open));
+    header.append(node("span","activity-mark","ⓘ"),node("strong","",options.english?"Request observation · not billing":"请求观测·非账单"),node("span","activity-outcome",`${entry.observations.size} / 128`),node("span","activity-chevron",open?"▾":"▸"));
+    header.addEventListener("click",()=>{container._open=!container._open;options.onToggle?.(container._open);renderDiagnostic(container,container._entry,container._options);});
+    container.replaceChildren(header);container.classList.toggle("is-open",open);
+    if(open)for(const line of diagnosticLines(entry,options.english))container.appendChild(node("div","activity-detail notice",line));
+  }
   const labels = {
     read:["读取文件","Read file"], write:["写入文件","Write file"], edit:["修改文件","Edit file"], bash:["运行命令","Run command"], powershell:["运行命令","Run command"],
     delegate_task:["委派子任务","Delegate task"], delegate_tasks:["安排团队分工","Plan team tasks"], team_list:["查看团队成员","List team members"],
@@ -175,6 +221,15 @@
       if(event.id && event.id<=task.lastID)return false;task.lastID=event.id||task.lastID;
       const key=event.run_id||"legacy";let run=task.runs.get(key);
       if(!run){run={entries:[],calls:new Map(),version:0};task.runs.set(key,run);}
+      if(["model_observation","session_context"].includes(event.type)){
+        if(!event.run_id)return false;
+        const data=event.type==="model_observation"?observation(parse(event.payload)):sessionContext(parse(event.payload));if(!data)return false;
+        let entry=run.entries.find(entry=>entry.kind==="diagnostic");
+        if(!entry){entry={kind:"diagnostic",id:"diagnostic",observations:new Map(),session:null,version:0};run.entries.push(entry);}
+        if(event.type==="model_observation"){if(entry.observations.has(data.call))return true;entry.observations.set(data.call,data);}
+        else {if(entry.session)return true;entry.session=data;}
+        entry.version++;run.version++;return true;
+      }
       if(event.type==="text_delta"||event.type==="thinking_delta"){
         const kind=event.type==="text_delta"?"text":"thinking";
         let last=run.entries.at(-1);if(last?.kind!==kind){last={kind,text:"",version:0};run.entries.push(last);}
@@ -205,7 +260,7 @@
       const indicator=()=>{let row=rows.get("live");if(!row){row=node("div","activity-live");row.setAttribute("role","status");const dots=node("span","response-dots");dots.setAttribute("aria-hidden","true");for(let i=0;i<3;i++)dots.appendChild(node("i",""));row._label=node("span","activity-live-label");row.append(dots,row._label);rows.set("live",row);}row._label.textContent=`${live}…`;return row;};
       if(!run?.entries.length){rows.clear();container.replaceChildren(live?indicator():node("p","activity-empty",options.english?"No execution activity observed yet.":"尚未观察到执行活动。"));return;}
       for(const [index,entry] of run.entries.entries()){
-        const key=["tool","question"].includes(entry.kind)?JSON.stringify([taskID,runID||"legacy",entry.kind,entry.id]):`${entry.kind}:${index}`;
+        const key=["tool","question","diagnostic"].includes(entry.kind)?JSON.stringify([taskID,runID||"legacy",entry.kind,entry.id]):`${entry.kind}:${index}`;
         let row=rows.get(key);
         if(!row){row=node("div",entry.kind==="text"?"activity-assistant":entry.kind==="thinking"?"activity-row activity-thinking":entry.kind==="question"?"activity-row activity-question":"activity-row");rows.set(key,row);}
         if(entry.kind==="thinking"){const streaming=!!options.live&&status==="running"&&!run.status&&options.phase!=="waiting_children"&&index===run.entries.length-1;const version=`${entry.version}:${streaming}:${options.english}`;if(row._version!==version){renderThinking(row,entry,{...options,streaming});row._version=version;}}
@@ -213,7 +268,7 @@
         else if(entry.kind==="notice")row.textContent=options.english?"Session checkpoint could not be saved. History reuse is not reliable for this turn.":"会话 checkpoint 未能保存，本轮历史续用不保证可靠。";
         else if(row._version!==`${entry.version}:${status}:${options.english}`){
           const stateKey=entry.kind==="question"?JSON.stringify([taskID,runID||"legacy","question",entry.id]):JSON.stringify([taskID,runID||"legacy",entry.id]);row._open=this.expanded.get(stateKey)||false;
-          const render=entry.kind==="question"?renderQuestion:renderTool;render(row,entry,{...options,status,onToggle:open=>this.expanded.set(stateKey,open)});row._version=`${entry.version}:${status}:${options.english}`;
+          const render=entry.kind==="diagnostic"?renderDiagnostic:entry.kind==="question"?renderQuestion:renderTool;render(row,entry,{...options,status,onToggle:open=>this.expanded.set(stateKey,open)});row._version=`${entry.version}:${status}:${options.english}`;
         }
         desired.push(row);
       }
@@ -236,5 +291,5 @@
       for(const [id,body]of views)if(!ids.includes(id)){body.remove();views.delete(id);}
     }
   }
-  window.BotsTeamActivity=Object.freeze({Projection,merge,describe,renderTool,renderThinking,redact,handoff});
+  window.BotsTeamActivity=Object.freeze({Projection,merge,describe,renderTool,renderThinking,redact,handoff,diagnosticLines});
 })();

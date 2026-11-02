@@ -98,6 +98,42 @@ func readyDeliveries(rows []core.Task) ([]childDelivery, []string) {
 	return out, omitted
 }
 
+// Cursor values are opaque content versions, not model-written completion flags.
+// Only entries actually put into the prompt are candidates for acknowledgement.
+func readyDeliveriesSince(rows []core.Task, cursor map[string]string) ([]childDelivery, []string, map[string]string) {
+	if len(cursor) > 32 {
+		cursor = nil
+	}
+	unseen := make([]core.Task, 0, len(rows))
+	versions, next := map[string]string{}, map[string]string{}
+	for _, row := range rows {
+		if !store.Terminal(row.Status) {
+			continue
+		}
+		version := deliveryVersion(row)
+		versions[row.ID] = version
+		if cursor[row.ID] == version {
+			next[row.ID] = version
+		} else {
+			unseen = append(unseen, row)
+		}
+	}
+	deliveries, omitted := readyDeliveries(unseen)
+	for _, delivery := range deliveries {
+		next[delivery.TaskID] = versions[delivery.TaskID]
+	}
+	return deliveries, omitted, next
+}
+
+func deliveryVersion(task core.Task) string {
+	raw, _ := json.Marshal(struct {
+		Status  core.TaskStatus       `json:"status"`
+		Summary string                `json:"summary"`
+		Handoff *core.HandoffContract `json:"handoff"`
+	}{task.Status, task.ResultSummary, task.Handoff})
+	return shortHash(string(raw))
+}
+
 // priorTurn is one earlier request of the same conversation, for continuity only.
 type priorTurn struct {
 	TaskID  string          `json:"task_id"`

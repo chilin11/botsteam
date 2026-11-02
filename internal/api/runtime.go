@@ -131,6 +131,8 @@ func (s *Server) serveRuntime(w http.ResponseWriter, r *http.Request, run permis
 		s.serveRuntimeFile(ctx, w, r, run)
 	case "/api/runtime/service-tier":
 		s.serveServiceTier(w, r.WithContext(ctx), run)
+	case "/api/runtime/model-observation":
+		s.serveModelObservation(w, r.WithContext(ctx), run)
 	case "/api/runtime/browser":
 		if !run.AllowsTool("Browser") {
 			writeError(w, 403, "Browser is disabled for this role")

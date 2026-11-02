@@ -52,6 +52,7 @@ export default async function (pi: any) {
     if (payload && typeof payload === "object" && typeof payload.prompt_cache_key === "string") return { ...payload, prompt_cache_key: cacheKey };
   });
   attachServiceTier(pi, url, token);
+  attachModelObservation(pi, (body: any, signal: AbortSignal) => fetch(`${url}/model-observation`, { method: "POST", redirect: "error", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` }, body: JSON.stringify(body), signal }));
   // Like PI-Desktop: a hyphenated session header lets a gateway keep one
   // conversation on one backend (its cache) even when proxies drop session_id.
   const affinity = process.env.BOTSTEAM_SESSION_AFFINITY;
@@ -159,6 +160,92 @@ export default async function (pi: any) {
       return { content: [{ type: "text", text: JSON.stringify(result) }], details: undefined };
     },
   });
+}
+
+// Read-only metadata only. Keep this function byte-identical in both extensions.
+function attachModelObservation(pi: any, send: (body: any, signal: AbortSignal) => Promise<any>) {
+  let count = 0, previousStart: number | undefined, current: any;
+  const duration = (value: number) => Number.isSafeInteger(value) && value >= 0 && value <= 604800000 ? value : null;
+  const hash = async (value: any) => {
+    if (value === undefined) return { sha: "", bytes: null };
+    try {
+      const encoded = new TextEncoder().encode(JSON.stringify(value));
+      if (encoded.length > 32 * 1024 * 1024) return { sha: "", bytes: null };
+      const { createHash } = await import("node:crypto");
+      return { sha: createHash("sha256").update(encoded).digest("hex"), bytes: encoded.length };
+    } catch { return { sha: "", bytes: null }; }
+  };
+  const finish = async (message?: any) => {
+    const pending = current; current = undefined;
+    if (!pending) return;
+    try {
+      const stop = ["stop", "length", "toolUse", "error", "aborted"].includes(message?.stopReason) ? message.stopReason : "unknown";
+      const settled = ["stop", "length", "toolUse"].includes(stop), tokens: any = {};
+      // Pi's native normalized per-message usage, not cumulative session stats.
+      // Error/aborted messages may contain synthetic zero usage: keep it unknown.
+      if (settled) for (const key of ["input", "output", "cacheRead", "cacheWrite"]) {
+        const value = message?.usage?.[key];
+        if (Number.isSafeInteger(value) && value >= 0 && value <= 1000000000) tokens[key] = value;
+      }
+      const body = { ...pending.observation, tokens, settled, stop_reason: stop };
+      const signal = AbortSignal.timeout(1500);
+      // Race as well as abort: even an uncooperative bridge cannot block a turn.
+      let timer: any;
+      try {
+        await Promise.race([Promise.resolve(send(body, signal)).then((response: any) => response?.body?.cancel?.()), new Promise<void>(resolve => { timer = setTimeout(resolve, 1500); })]);
+      } finally { clearTimeout(timer); }
+    } catch { /* Best effort only; never fail/retry a model call for diagnostics. */ }
+  };
+  pi.on("before_provider_request", async (event: any, ctx: any) => {
+    try {
+      const started = Date.now(), gap = previousStart === undefined ? null : duration(started - previousStart);
+      previousStart = started;
+      await finish(); // overwritten unfinished request gets unknown, never zero
+      if (++count > 128) return;
+      const payload = event?.payload, api = ctx?.model?.api;
+      const protocol = ["anthropic-messages", "openai-responses", "openai-completions"].includes(api) ? api : "unknown";
+      let system: any, tools: any, policy = "unknown", breakpoints: number | null = null, cacheKey: boolean | undefined;
+      if (payload && typeof payload === "object" && !Array.isArray(payload) && protocol !== "unknown") {
+        tools = payload.tools;
+        if (protocol === "anthropic-messages") {
+          system = payload.system;
+          const policies = new Set<string>(); let points = 0;
+          const inspect = (block: any) => {
+            if (!block || typeof block !== "object" || !Object.prototype.hasOwnProperty.call(block, "cache_control")) return;
+            points++;
+            const control = block.cache_control;
+            policies.add(control?.type === "ephemeral" ? control.ttl === "1h" ? "ephemeral_1h" : control.ttl === undefined || control.ttl === "5m" ? "ephemeral_5m" : "unknown" : "unknown");
+          };
+          inspect(payload);
+          if (Array.isArray(system)) system.forEach(inspect); else inspect(system);
+          if (Array.isArray(tools)) tools.forEach(inspect);
+          if (Array.isArray(payload.messages)) for (const message of payload.messages) {
+            inspect(message);
+            if (Array.isArray(message?.content)) message.content.forEach(inspect);
+          }
+          breakpoints = points <= 1024 ? points : null;
+          policy = policies.has("unknown") || points > 1024 ? "unknown" : policies.size > 1 ? "mixed" : [...policies][0] || "provider_default";
+        } else {
+          system = protocol === "openai-responses" ? payload.instructions : Array.isArray(payload.messages) ? payload.messages.filter((message: any) => ["system", "developer"].includes(message?.role)) : undefined;
+          policy = "provider_default"; breakpoints = 0;
+          cacheKey = typeof payload.prompt_cache_key === "string";
+        }
+      }
+      const [s, t] = await Promise.all([hash(system), hash(tools)]);
+      current = { started, provider: ctx?.model?.provider, model: ctx?.model?.id, observation: { call: count, protocol, system_sha256: s.sha, tools_sha256: t.sha, system_bytes: s.bytes, tools_bytes: t.bytes, gap_ms: gap, requested_cache_policy: policy, breakpoint_count: breakpoints, ...(cacheKey === undefined ? {} : { cache_key_present: cacheKey }) } };
+    } catch { current = undefined; /* No payload mutation or provider fallback. */ }
+  });
+  pi.on("provider_stream_event", (event: any) => {
+    try {
+      if (!current || current.observation.first_stream_event_ms !== undefined || event?.provider !== current.provider || event?.model !== current.model) return;
+      const elapsed = duration(Date.now() - current.started);
+      if (elapsed !== null) current.observation.first_stream_event_ms = elapsed;
+    } catch { /* First provider event latency is not real TTFT. */ }
+  });
+  pi.on("message_end", async (event: any) => {
+    if (event?.message?.role === "assistant") await finish(event.message);
+  });
+  pi.on("agent_end", () => finish());
 }
 
 // Service-tier routing is Run-scoped, not a prompt/model/reasoning optimization.

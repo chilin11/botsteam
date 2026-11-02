@@ -121,6 +121,15 @@ func TestDirectorylessBundledExecutionStableSessionAndPrivateCWD(t *testing.T) {
 	var mu sync.Mutex
 	var messages, affinities, roots []string
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/runtime/model-observation" {
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"ok":true}`)
+			return
+		}
+		if r.URL.Path != "/v1/chat/completions" {
+			http.Error(w, "unexpected fixture route", http.StatusNotFound)
+			return
+		}
 		var body struct {
 			Messages json.RawMessage `json:"messages"`
 		}

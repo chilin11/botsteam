@@ -16,11 +16,10 @@ import (
 	"botsteam/internal/store"
 )
 
-// Root chats keep one private persisted Pi session per conversation/direct Bot.
-// Delegated members only share history within one Leader task, Bot and model;
-// rework can reuse that prefix while it is recent. A new Leader task, changed
-// system prompt or hour of inactivity starts fresh instead of cold-writing a
-// previous round's full tool history. Concurrent assignments stay task-private.
+// Root chats retain private conversation history. Members retain one history per
+// work item, Bot and model. Only an explicit, same-scope Leader continuation can
+// inherit a work item; an ordinary new request never does. Idle and concurrent
+// assignments still roll over or use task-private history.
 
 type sessionKind int
 
@@ -36,18 +35,21 @@ type sessionPlan struct {
 	kind          sessionKind
 	taskScope     bool // removed when the task ends
 	marker        sessionMarker
-
-	release func() // shared member history is exclusively owned until Pi teardown
+	reason        string
+	workItemID    string
+	remote        bool
+	release       func() // held through Pi teardown and event drain
 }
 
-// sessionMarker remembers what the session already contains so a new turn can
-// skip unchanged context (team directory, project rules).
+// Delivery cursors are committed only after a settled turn, not prompt acceptance.
 type sessionMarker struct {
-	TaskID    string `json:"task_id"`
-	SessionID string `json:"session_id,omitempty"`
-	TeamSHA   string `json:"team_sha,omitempty"`
-	RulesSHA  string `json:"rules_sha,omitempty"`
-	UpdatedAt string `json:"updated_at"`
+	TaskID     string            `json:"task_id"`
+	SessionID  string            `json:"session_id,omitempty"`
+	TeamSHA    string            `json:"team_sha,omitempty"`
+	ConfigKey  string            `json:"config_key,omitempty"`
+	RulesSHA   string            `json:"rules_sha,omitempty"`
+	Deliveries map[string]string `json:"deliveries,omitempty"`
+	UpdatedAt  string            `json:"updated_at"`
 }
 
 const markerFile = "botsteam-turn.json"
@@ -76,97 +78,134 @@ func safeSessionName(id string) bool {
 }
 
 func (e *Engine) planSession(ctx context.Context, t *core.Task, emp *core.Employee) sessionPlan {
+	return e.planSessionForWorkspace(ctx, t, emp, false)
+}
+
+func (e *Engine) planSessionForWorkspace(ctx context.Context, t *core.Task, emp *core.Employee, remote bool) sessionPlan {
 	if e.opts.SessionDir == "" || emp == nil || t.Kind != "" || !safeSessionName(t.ID) {
-		return sessionPlan{}
+		return sessionPlan{reason: "task_isolated", workItemID: t.ID, remote: remote}
 	}
 	leaderTurn := emp.Role == "leader" && t.Mode == core.ModeLeader
-	key, taskScope := "", false
+	key, taskScope, isolation := "", false, ""
+	workItemID := t.ID
 	var release func()
 	switch {
 	case t.ParentID != "":
-		if !safeSessionName(t.ID) {
-			return sessionPlan{}
-		}
+		workItemID = e.memberWorkItem(ctx, t)
 		leading := leaderTurn && core.AllowsToolCapability(emp.ToolCapabilities, "planning")
-		key = "w-" + shortHash(t.ProjectID, t.ConversationID, t.ParentID, emp.ID, emp.ProviderID, emp.ModelID, systemPrompt(emp, leading))
+		key = "w-" + shortHash(t.ProjectID, t.ConversationID, workItemID, emp.ID, emp.ProviderID, emp.ModelID, systemPrompt(emp, leading))
 		dir := filepath.Join(e.opts.SessionDir, key)
-		// Claim BEFORE loadPlan: a second worker must never remove/read a half-
-		// initialized shared session or append to the same JSONL concurrently.
 		if _, busy := e.workerSessions.LoadOrStore(dir, t.ID); busy {
-			key, taskScope = "t-"+t.ID, true
+			key, taskScope, isolation = "t-"+t.ID, true, "concurrent_assignment"
 		} else {
 			release = func() { e.workerSessions.CompareAndDelete(dir, t.ID) }
 		}
 	case t.Channel == core.ChannelDirect:
 		key = "d-" + shortHash(t.ProjectID, emp.ID, emp.ProviderID, emp.ModelID)
 		if p, err := e.store.GetProject(ctx, t.ProjectID); err != nil {
-			return sessionPlan{}
+			return sessionPlan{reason: "checkpoint_missing", workItemID: workItemID, remote: remote}
 		} else if core.IsDirectorylessProject(p) {
 			key = "d-" + shortHash(t.ProjectID, emp.ID, emp.ProviderID, emp.ModelID, core.DirectorylessSessionGeneration(p))
 		}
 	case t.ConversationID != "":
 		key = "c-" + shortHash(t.ConversationID, emp.ID, emp.ProviderID, emp.ModelID)
-	case leaderTurn && safeSessionName(t.ID):
+	case leaderTurn:
 		key, taskScope = "t-"+t.ID, true
 	default:
-		return sessionPlan{}
+		return sessionPlan{reason: "task_isolated", workItemID: workItemID, remote: remote}
 	}
-	plan := e.loadPlan(key, taskScope, t)
-	// A previous unfinished turn still owns its history, even across a Leader yield.
-	if plan.kind == sessionNewTurn && plan.marker.TaskID != "" {
-		if prev, err := e.store.GetTask(ctx, plan.marker.TaskID); err != nil || (prev != nil && !store.Terminal(prev.Status)) {
-			plan = e.loadPlan("t-"+t.ID, true, t)
+	plan := e.loadPlan(key, taskScope, t, remote)
+	configKey := promptCacheKey(emp, systemPrompt(emp, leaderTurn && core.AllowsToolCapability(emp.ToolCapabilities, "planning")))
+	if key != "t-"+t.ID {
+		private := e.loadPlan("t-"+t.ID, true, t, remote)
+		if private.kind == sessionDelegated && private.marker.ConfigKey == configKey && (t.ParentID == "" || !private.memberExpired(time.Now())) {
+			// A yielded private task must not switch into another turn's chat
+			// history merely because that earlier turn has just completed.
+			if release != nil {
+				release()
+			}
+			release, isolation = nil, ""
+			plan = private
 		}
 	}
-	if t.ParentID != "" && plan.marker.TaskID != "" && plan.memberExpired(time.Now()) {
-		// Keep previous JSONL files for inspection. A different ID also starts a
-		// new history on remote hosts, without deleting or rewriting their files.
-		plan.id, plan.file, plan.kind, plan.marker = core.NewID("bt"), "", sessionFresh, sessionMarker{}
+	if plan.kind == sessionNewTurn && plan.marker.TaskID != "" {
+		if prev, err := e.store.GetTask(ctx, plan.marker.TaskID); err != nil || (prev != nil && !store.Terminal(prev.Status)) {
+			plan = e.loadPlan("t-"+t.ID, true, t, remote)
+			isolation = "previous_turn_active"
+		}
 	}
-	plan.release = release
+	if plan.taskScope && plan.marker.ConfigKey != "" && plan.marker.ConfigKey != configKey {
+		plan.id, plan.file, plan.kind, plan.marker = core.NewID("bt"), "", sessionFresh, sessionMarker{}
+		plan.reason, isolation = "configuration_changed", ""
+	}
+	if t.ParentID != "" && plan.marker.TaskID != "" && plan.memberExpired(time.Now()) {
+		plan.id, plan.file, plan.kind, plan.marker = core.NewID("bt"), "", sessionFresh, sessionMarker{}
+		plan.reason = "member_idle"
+	}
+	if t.ParentID != "" && workItemID != t.ParentID && plan.kind == sessionNewTurn {
+		plan.reason = "explicit_continuation"
+	}
+	if isolation != "" {
+		plan.reason = isolation
+	}
+	// With no trusted checkpoint, never accidentally open orphaned remote history.
+	if remote && plan.kind == sessionFresh {
+		plan.id = core.NewID("bt")
+	}
+	plan.workItemID, plan.remote, plan.release = workItemID, remote, release
 	return plan
 }
 
-func (e *Engine) loadPlan(key string, taskScope bool, t *core.Task) sessionPlan {
-	plan := sessionPlan{dir: filepath.Join(e.opts.SessionDir, key), id: "bt-" + key, kind: sessionFresh, taskScope: taskScope}
+func (e *Engine) loadPlan(key string, taskScope bool, t *core.Task, remote bool) sessionPlan {
+	plan := sessionPlan{dir: filepath.Join(e.opts.SessionDir, key), id: "bt-" + key, kind: sessionFresh, taskScope: taskScope, reason: "first_turn"}
 	entries, err := os.ReadDir(plan.dir)
 	if err != nil {
 		return plan
 	}
 	if raw, err := os.ReadFile(filepath.Join(plan.dir, markerFile)); err == nil {
-		_ = json.Unmarshal(raw, &plan.marker)
+		if json.Unmarshal(raw, &plan.marker) != nil {
+			plan.marker = sessionMarker{}
+			plan.reason = "checkpoint_missing"
+		}
 	}
 	if plan.marker.SessionID != "" {
 		if !safeSessionName(plan.marker.SessionID) {
-			plan.id, plan.marker = core.NewID("bt"), sessionMarker{}
+			plan.id, plan.marker, plan.reason = core.NewID("bt"), sessionMarker{}, "checkpoint_missing"
 			return plan
 		}
 		plan.id = plan.marker.SessionID
 	}
-	sessionFile := ""
-	for _, entry := range entries {
-		if !entry.Type().IsRegular() || !strings.HasSuffix(entry.Name(), ".jsonl") {
-			continue
+	// A remote checkpoint selects a candidate; the helper must verify the exact
+	// selected JSONL before Pi starts. No local history is required or trusted.
+	if remote {
+		if plan.marker.TaskID == "" || plan.marker.SessionID == "" || !safeSessionName(plan.marker.TaskID) {
+			plan.marker, plan.reason = sessionMarker{}, "checkpoint_missing"
+			return plan
 		}
-		if plan.marker.SessionID != "" && !strings.HasSuffix(entry.Name(), "_"+plan.id+".jsonl") {
-			continue // rolled-over histories must never be selected again
+	} else {
+		for _, entry := range entries {
+			if !entry.Type().IsRegular() || !strings.HasSuffix(entry.Name(), ".jsonl") {
+				continue
+			}
+			if plan.marker.SessionID != "" && !strings.HasSuffix(entry.Name(), "_"+plan.id+".jsonl") {
+				continue
+			}
+			plan.file = filepath.Join(plan.dir, entry.Name())
 		}
-		sessionFile = filepath.Join(plan.dir, entry.Name())
+		if plan.file == "" {
+			if plan.marker.TaskID != "" {
+				plan.id, plan.marker, plan.reason = core.NewID("bt"), sessionMarker{}, "history_missing"
+			}
+			return plan
+		}
+		if plan.marker.TaskID == "" {
+			plan.id, plan.file, plan.reason = core.NewID("bt"), "", "uncheckpointed"
+			return plan
+		}
 	}
-	if sessionFile == "" {
-		// Remote sessions only have a local checkpoint, but still need their ID
-		// and activity time to select/expire the remote history correctly.
-		return plan
-	}
-	if plan.marker.TaskID == "" {
-		// An uncheckpointed history may be incomplete; preserve it, start anew.
-		plan.id = core.NewID("bt")
-		return plan
-	}
-	plan.file = sessionFile
-	plan.kind = sessionNewTurn
+	plan.kind, plan.reason = sessionNewTurn, "same_conversation"
 	if plan.marker.TaskID == t.ID {
-		plan.kind = sessionDelegated
+		plan.kind, plan.reason = sessionDelegated, "same_task"
 	}
 	return plan
 }
@@ -308,22 +347,27 @@ func contextHashes(prompt promptPayload, team []teamMember) (teamSHA, rulesSHA s
 // resumePrompt is the only new input of a resumed Leader session: child
 // statuses and bounded deliveries, without repeating the original task context.
 func (e *Engine) resumePrompt(ctx context.Context, task *core.Task) (string, error) {
+	text, _, err := e.resumePromptSince(ctx, task, nil)
+	return text, err
+}
+
+func (e *Engine) resumePromptSince(ctx context.Context, task *core.Task, cursor map[string]string) (string, map[string]string, error) {
 	rows, err := e.childrenWithDeliveries(ctx, task.ID)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
-	deliveries, omitted := readyDeliveries(rows)
+	deliveries, omitted, next := readyDeliveriesSince(rows, cursor)
 	children := []childState{}
 	for _, child := range rows {
 		children = append(children, childState{child.ID, child.AssignedEmployeeID, child.Status, child.Title, child.Control})
 	}
 	control, err := e.store.TaskControl(ctx, task.ID)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	takeovers, omittedTakeovers, err := e.takeoverPacket(ctx, rows, control)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	data, err := json.Marshal(struct {
 		Children          []childState      `json:"delegated_task_statuses"`
@@ -334,9 +378,9 @@ func (e *Engine) resumePrompt(ctx context.Context, task *core.Task) (string, err
 		Control           *core.TaskControl `json:"task_control,omitempty"`
 	}{children, deliveries, omitted, takeovers, omittedTakeovers, control})
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
-	return resumeInstruction + "\n\nDelegation update (JSON):\n" + string(data) + "\n", nil
+	return resumeInstruction + "\n\nDelegation update (JSON):\n" + string(data) + "\n", next, nil
 }
 
 // newTurnPrompt continues a chat session with only what is new: the request and

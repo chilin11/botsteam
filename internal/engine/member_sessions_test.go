@@ -134,13 +134,13 @@ func TestMemberCheckpointWithoutLocalHistoryRotatesRemoteID(t *testing.T) {
 	defer e.Close(ctx)
 	emp, _ := s.GetEmployee(ctx, "bot_frontend")
 	child := &core.Task{ID: "task_remote_child", ParentID: "task_round", ProjectID: "proj_botsteam", Mode: core.ModeDirect}
-	first := e.planSession(ctx, child, emp)
+	first := e.planSessionForWorkspace(ctx, child, emp, true)
 	if err := first.writeMarker(sessionMarker{TaskID: child.ID}); err != nil {
 		t.Fatal(err)
 	}
 	first.release()
-	warm := e.planSession(ctx, child, emp)
-	if warm.id != first.id || warm.marker.TaskID != child.ID {
+	warm := e.planSessionForWorkspace(ctx, child, emp, true)
+	if warm.id != first.id || warm.marker.TaskID != child.ID || warm.kind != sessionDelegated {
 		t.Fatal("remote checkpoint lost its stable history ID")
 	}
 	warm.release()
@@ -148,7 +148,7 @@ func TestMemberCheckpointWithoutLocalHistoryRotatesRemoteID(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(first.dir, markerFile), raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	fresh := e.planSession(ctx, child, emp)
+	fresh := e.planSessionForWorkspace(ctx, child, emp, true)
 	defer fresh.release()
 	if fresh.kind != sessionFresh || fresh.id == first.id || fresh.marker.TaskID != "" {
 		t.Fatal("remote history would still be selected after expiry")

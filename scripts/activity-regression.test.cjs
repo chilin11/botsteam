@@ -1,0 +1,59 @@
+const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),assert=require('node:assert/strict'),{test}=require('node:test');
+class Element {
+  constructor(tag='div'){this.tagName=tag;this.children=[];this.parentNode=null;this.dataset={};this.attributes={};this.listeners={};this._text='';this.classList={toggle(){}};}
+  get textContent(){return this._text+this.children.map(child=>child.textContent).join('');}
+  set textContent(value){this.replaceChildren();this._text=String(value);}
+  append(...children){children.forEach(child=>this.appendChild(child));}
+  appendChild(child){return this.insertBefore(child,null);}
+  insertBefore(child,before){if(child===before)return child;child.remove();const i=before?this.children.indexOf(before):this.children.length;this.children.splice(i,0,child);child.parentNode=this;return child;}
+  remove(){if(this.parentNode){this.parentNode.children.splice(this.parentNode.children.indexOf(this),1);this.parentNode=null;}}
+  replaceChildren(...children){for(const child of [...this.children])child.remove();this._text='';this.append(...children);}
+  setAttribute(key,value){this.attributes[key]=value;}
+  addEventListener(key,fn){this.listeners[key]=fn;}
+}
+const load=()=>{const c={window:{},document:{createElement:tag=>new Element(tag)}};vm.createContext(c);vm.runInContext(fs.readFileSync(path.join(__dirname,'../web/activity.js'),'utf8'),c);return c.window.BotsTeamActivity;};
+const obs=(call=1,extra={})=>({call,protocol:'anthropic-messages',system_sha256:'a'.repeat(64),tools_sha256:'b'.repeat(64),system_bytes:12,tools_bytes:20,gap_ms:call===1?null:50,requested_cache_policy:'ephemeral_5m',breakpoint_count:2,tokens:{input:4,cacheRead:30},settled:true,stop_reason:'stop',...extra});
+const event=(type,payload,extra={})=>({task_id:'task',run_id:'run',type,payload:JSON.stringify(payload),...extra});
+const session=(extra={})=>({mode:'resume',reason:'same_task',work_item_id:'SECRET DO NOT DISPLAY',baseline:'known',remote:false,prompt_bytes:50,...extra});
+const entry=p=>p.tasks.get('task').runs.get('run').entries.find(e=>e.kind==='diagnostic');
+
+test('one Projection diagnostic per Run deduplicates replay and late calls do not replace latest',()=>{
+  const A=load(),p=new A.Projection();
+  p.ingest(event('model_observation',obs(3),{id:1}));p.ingest(event('model_observation',obs(1),{id:2}));p.ingest(event('model_observation',obs(3,{gap_ms:999}),{id:3}));
+  assert.equal(entry(p).observations.size,2);assert.equal(entry(p).observations.get(3).gap_ms,50);assert.equal(p.tasks.get('task').runs.get('run').entries.length,1);
+  assert.equal(p.ingest(event('model_observation',obs(2),{id:2})),false);
+  p.ingest(event('model_observation',obs(1),{run_id:'other',id:4}));p.ingest(event('model_observation',obs(1),{task_id:'other-task',id:1}));
+  assert.equal(entry(p).observations.size,2);assert.equal(p.tasks.get('task').runs.get('other').entries[0].observations.size,1);
+  assert.match(A.diagnosticLines(entry(p),true).join('\n'),/Latest request #3/);
+  p.clear();for(let i=1;i<=3;i++)p.ingest(event('model_observation',obs(i),{id:i}));assert.equal(entry(p).observations.size,3);
+});
+
+test('session context and model observations share one initially collapsed row and preserve disclosure',()=>{
+  const A=load(),p=new A.Projection(),root=new Element();
+  p.ingest(event('session_context',session(),{id:1}));p.ingest(event('model_observation',obs(),{id:2}));p.render(root,'task','run',{english:true,status:'completed'});
+  assert.equal(root.children.length,1);const row=root.children[0];assert.match(row.textContent,/Request observation · not billing/);assert.equal(row.children.length,1);assert.equal(row.children[0].attributes['aria-expanded'],'false');
+  row.children[0].listeners.click();assert.match(row.textContent,/Session: Resume · Same task/);assert.match(row.textContent,/30 \/ — \/ 4/);assert.doesNotMatch(row.textContent,/SECRET|DO NOT DISPLAY|50 bytes/);
+  p.ingest(event('model_observation',obs(2,{system_sha256:'c'.repeat(64)}),{id:3}));p.render(root,'task','run',{english:false,status:'completed'});
+  assert.equal(root.children[0],row);assert.match(row.textContent,/请求观测·非账单/);assert.match(row.textContent,/会话：续聊 · 同一任务/);assert.match(row.textContent,/观察到变更/);
+  p.clear();p.ingest(event('session_context',session(),{id:1}));p.ingest(event('model_observation',obs(),{id:2}));p.render(root,'task','run',{english:false,status:'completed'});assert.equal(row.children[0].attributes['aria-expanded'],'true');
+});
+
+test('unknown values stay dashes and fixed enums never render arbitrary event text',()=>{
+  const A=load(),p=new A.Projection();
+  p.ingest(event('model_observation',obs(1,{protocol:'unknown',system_sha256:'',tools_sha256:'',system_bytes:null,tools_bytes:null,requested_cache_policy:'unknown',breakpoint_count:null,tokens:{},settled:false,stop_reason:'unknown'})));
+  const text=A.diagnosticLines(entry(p),true).join('\n');assert.match(text,/— \/ — \/ —/);assert.match(text,/Requested cache policy: Unknown/);assert.match(text,/not real TTFT/);assert.doesNotMatch(text,/0 \/ 0/);
+  for(const payload of [obs(129),obs(2,{prompt:'SECRET'}),obs(2,{tokens:{input:-1}}),obs(2,{tokens:{secret:'SECRET'}}),obs(2,{system_sha256:'SECRET'}),obs(2,{requested_cache_policy:'SECRET'}),obs(2,{protocol:'SECRET'})])assert.equal(p.ingest(event('model_observation',payload)),false);
+  for(const payload of [session({reason:'SECRET'}),session({mode:'SECRET'}),session({baseline:'SECRET'}),session({reason:'__proto__'}),session({prompt:'SECRET'})])assert.equal(p.ingest(event('session_context',payload)),false);
+  assert.equal(entry(p).observations.size,1);assert.equal(entry(p).session,null);
+});
+
+test('model diagnostics remain bounded with 128 calls and never add accounting state',()=>{
+  const A=load(),p=new A.Projection();for(let call=1;call<=256;call++)p.ingest(event('model_observation',obs(call)));
+  const run=p.tasks.get('task').runs.get('run');assert.equal(run.entries.length,1);assert.equal(entry(p).observations.size,128);assert.equal(run.tokens,undefined);assert.equal(run.usage,undefined);
+  assert.doesNotMatch(A.diagnosticLines(entry(p),true).join('\n'),/Total tokens|Final usage:|896/);
+});
+
+test('configuration rollover has a fixed label rather than arbitrary payload text',()=>{
+  const A=load(),p=new A.Projection();p.ingest(event('session_context',session({mode:'fresh',reason:'configuration_changed',baseline:'not_needed'})));
+  assert.match(A.diagnosticLines(entry(p),true).join('\n'),/Run configuration changed/);
+});

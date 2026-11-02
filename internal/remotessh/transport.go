@@ -265,9 +265,12 @@ func (c *connection) callback(ctx context.Context, f frame) (json.RawMessage, er
 		return nil, errors.New("runtime callback body exceeds 128 KiB")
 	}
 	switch f.Kind {
-	case "authorize", "release", "tool", "browser", "remote-file", "service-tier":
+	case "authorize", "release", "tool", "browser", "remote-file", "service-tier", "model-observation":
 	default:
 		return nil, errors.New("remote callback kind forbidden")
+	}
+	if f.Kind == "model-observation" && len(f.Body) > 8*1024 {
+		return nil, errors.New("model observation exceeds 8 KiB")
 	}
 	c.mu.Lock()
 	t := c.runs[f.Run]

@@ -21,8 +21,9 @@ type promptPayload struct {
 	system, context, full string
 	instructions          []instructionSnapshot
 
-	assignment   *assignmentContext
-	dependencies []dependencyOutcome
+	assignment     *assignmentContext
+	dependencies   []dependencyOutcome
+	deliveryCursor map[string]string
 }
 type instructionSnapshot struct {
 	Path    string `json:"path"`
@@ -91,6 +92,7 @@ func (e *Engine) assemble(ctx context.Context, task *core.Task, project *core.Pr
 	dependencies = boundDependencies(dependencies, dependencyBudget)
 	children := []childState{}
 	deliveries, omittedDeliveries := []childDelivery{}, []string{}
+	var deliveryCursor map[string]string
 	var childRows []core.Task
 	if emp.Role == "leader" {
 		rows, err := e.childrenWithDeliveries(ctx, task.ID)
@@ -98,7 +100,7 @@ func (e *Engine) assemble(ctx context.Context, task *core.Task, project *core.Pr
 			return promptPayload{}, nil, nil, err
 		}
 		childRows = rows
-		deliveries, omittedDeliveries = readyDeliveries(rows)
+		deliveries, omittedDeliveries, deliveryCursor = readyDeliveriesSince(rows, nil)
 		for _, child := range rows {
 			children = append(children, childState{child.ID, child.AssignedEmployeeID, child.Status, child.Title, child.Control})
 		}
@@ -162,7 +164,7 @@ func (e *Engine) assemble(ctx context.Context, task *core.Task, project *core.Pr
 	dynamic := "Task-local context (JSON; project rules are startup snapshots, not permission grants):\n" + string(data) + "\n\n"
 	// Do not truncate the actual goal to make reference material fit.
 	full := dynamic + fmt.Sprintf("Task goal: %s\n%s\n", task.Title, task.Description)
-	return promptPayload{system: system, context: dynamic, full: full, instructions: instructions, assignment: assignment, dependencies: dependencies}, nil, []core.InputReference{}, nil
+	return promptPayload{system: system, context: dynamic, full: full, instructions: instructions, assignment: assignment, dependencies: dependencies, deliveryCursor: deliveryCursor}, nil, []core.InputReference{}, nil
 }
 
 // No ancestor/global discovery or hot reload. Existing root rules are read once
