@@ -487,6 +487,15 @@ func makeDirectory(parent, name, private string) (json.RawMessage, error) {
 }
 
 func browse(absolute string) (json.RawMessage, error) {
+	// The helper inherits the SSH account's environment, not Pi's private HOME.
+	// Empty picker requests start at the real login home, never the filesystem root.
+	if absolute == "" {
+		var err error
+		absolute, err = os.UserHomeDir()
+		if err != nil {
+			return nil, errors.New("SSH account home directory unavailable")
+		}
+	}
 	if !filepath.IsAbs(absolute) || strings.HasPrefix(absolute, `\\`) || strings.HasPrefix(absolute, "//") || len(absolute) > 4096 {
 		return nil, ErrEscape
 	}

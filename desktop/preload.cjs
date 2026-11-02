@@ -10,6 +10,7 @@ if (process.isMainFrame) {
     chooseSSHIdentityFile: { postMessage: value => ipcRenderer.invoke('botsteam:choose-ssh-identity', value) },
     setAppLanguage: { postMessage: value => ipcRenderer.invoke('botsteam:set-language', value) },
     copyRemoteAccessToken: { postMessage: value => ipcRenderer.invoke('botsteam:copy-remote-token', value) },
+    copyRemoteConnection: { postMessage: value => ipcRenderer.invoke('botsteam:copy-remote-connection', value) },
     browserPanel: { postMessage: value => ipcRenderer.invoke('botsteam:browser-panel', value) },
   } });
   ipcRenderer.on('botsteam:browser-state', (_event, state) => {

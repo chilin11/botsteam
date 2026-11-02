@@ -6,6 +6,7 @@ const vm = require('node:vm');
 class Element {
   constructor() { this.children=[]; this.listeners={}; this.attrs={}; this.type=''; this.value=''; this.checked=false; this.disabled=false; this.classList={toggle(){}}; }
   append(...children){this.children.push(...children);}
+  appendChild(child){this.children.push(child);return child;}
   replaceChildren(...children){this.children=children;}
   setAttribute(key,value){this.attrs[key]=value;}
   addEventListener(key,fn){this.listeners[key]=fn;}
@@ -82,4 +83,33 @@ test('Android reconnect preserves origin-isolated drafts; only explicit clear er
   const connect=source.slice(source.indexOf('private void connect()'),source.indexOf('private void clearConnection()'));
   const clear=source.slice(source.indexOf('private void clearConnection()'),source.indexOf('private void setBusy('));
   assert.doesNotMatch(connect,/deleteAllData/);assert.match(clear,/WebStorage\.getInstance\(\)\.deleteAllData\(\)/);
+});
+
+test('phone connection details copy a saved address and Token together, never before enable/save',async()=>{
+  const f=fixture();await f.controller.load();assert.equal(f.controller.copyConnectionButton.disabled,true);
+  f.setHandler(async(_,options)=>({enabled:true,token:'bt_'+'a'.repeat(64),revision:options?2:1,public_url:'https://bots.example.com'}));
+  await f.controller.load();assert.equal(f.controller.copyConnectionButton.disabled,false);
+  await f.controller.copyConnection();assert.deepEqual(f.copied,['BOTSTEAM-CONNECT-1\nhttps://bots.example.com\nbt_'+'a'.repeat(64)]);
+  f.controller.address.value='https://other.example.com';f.controller.address.listeners.input();
+  assert.equal(f.controller.copyConnectionButton.disabled,true);assert.equal(f.controller.saveAddress.disabled,false);
+  await f.controller.savePublicURL();const write=f.requests.find(r=>r.options?.body?.public_url);
+  assert.deepEqual(JSON.parse(JSON.stringify(write.options.body)),{revision:1,public_url:'https://other.example.com'});
+  assert.equal(write.options.body.token,undefined);assert.equal(write.options.body.enabled,undefined);
+});
+
+test('native phone-details copy validates URL and Token and exposes no arbitrary clipboard write/read',()=>{
+  const {copyRemoteConnection}=require('../desktop/remote-access.cjs'),copied=[],token='bt_'+'b'.repeat(64),clipboard={writeText:text=>copied.push(text)};
+  for(const url of ['http://bots.example.com','https://user:secret@bots.example.com','https://bots.example.com/api','https://bots.example.com?token=secret','https://bots.example.com#secret','https://bots.example.com\\@evil.example'])assert.throws(()=>copyRemoteConnection({url,token},clipboard));
+  assert.throws(()=>copyRemoteConnection({url:'https://bots.example.com',token:'arbitrary'},clipboard));assert.equal(copied.length,0);
+  assert.deepEqual(copyRemoteConnection({url:'https://BOTS.example.com:443/',token},clipboard),{ok:true});
+  assert.deepEqual(copied,['BOTSTEAM-CONNECT-1\nhttps://bots.example.com\n'+token]);
+  const main=fs.readFileSync(path.join(__dirname,'../desktop/main.cjs'),'utf8');
+  assert.match(main,/ipc\('botsteam:copy-remote-connection', value => copyRemoteConnection\(value, clipboard\)\)/);
+});
+
+test('phone-details clipboard failure reveals only an explicit temporary copy area and hide clears it',async()=>{
+  const f=fixture();f.setHandler(async()=>({enabled:true,token:'bt_'+'a'.repeat(64),revision:1,public_url:'https://bots.example.com'}));await f.controller.load();
+  f.context.navigator.clipboard.writeText=async()=>{throw new Error('denied');};await f.controller.copyConnection();
+  assert.equal(f.controller.bundle.hidden,false);assert.match(f.controller.bundle.value,/^BOTSTEAM-CONNECT-1\nhttps:/);
+  f.controller.hide();assert.equal(f.controller.bundle.hidden,true);assert.equal(f.controller.bundle.value,'');
 });

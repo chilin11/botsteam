@@ -128,34 +128,12 @@ func (m *Manager) install(ctx context.Context, c *connection) error {
 	defer sf.Close()
 	stop := context.AfterFunc(ctx, func() { sf.Close() })
 	defer stop()
-	// Bootstrap never pretends SFTP chmod proves a Windows DACL. Windows is
-	// blocked before reaching here. Unix requires an existing private base.
+	// Inspect without side effects. Only a missing final component may be
+	// created, and only after the exact installation plan is approved below.
 	base := c.profile.SFTPPath
-	canonical, e := sf.RealPath(base)
+	createBase, e := inspectInstallBase(sf, base)
 	if e != nil {
 		return e
-	}
-	if canonical != base {
-		return errors.New("SFTP install path is not canonical; explicit mapping required")
-	}
-	components := strings.Split(strings.TrimPrefix(base, "/"), "/")
-	current := "/"
-	for _, component := range components {
-		current = path.Join(current, component)
-		st, e := sf.Lstat(current)
-		if e != nil {
-			return fmt.Errorf("private_install_base_required: %w", e)
-		}
-		if !st.IsDir() || st.Mode()&os.ModeSymlink != 0 {
-			return errors.New("SFTP install ancestor is link/special")
-		}
-	}
-	st, e := sf.Lstat(base)
-	if e != nil {
-		return e
-	}
-	if st.Mode().Perm()&0077 != 0 {
-		return errors.New("private_install_base_required: Unix mode must exclude group/other")
 	}
 	raw, _ := json.Marshal(struct {
 		Pi       PiAsset
@@ -173,7 +151,7 @@ func (m *Manager) install(ctx context.Context, c *connection) error {
 	}
 	remote := path.Join(base, leaf)
 	helperRemote, piRemote := path.Join(remote, helperName(c.profile.OS)), path.Join(remote, asset.Name)
-	reused := releaseReusable(ctx, sf, remote, helperRemote, piRemote, helper, asset)
+	reused := !createBase && releaseReusable(ctx, sf, remote, helperRemote, piRemote, helper, asset)
 	if !reused {
 		plan := InstallPlan{ManifestHash: hash, Platform: platform, PiURL: PiReleaseBase + asset.Name, PiSHA256: asset.SHA256, HelperSHA256: helper.SHA256, NativePath: native, SFTPPath: remote}
 		c.mu.Lock()
@@ -189,6 +167,11 @@ func (m *Manager) install(ctx context.Context, c *connection) error {
 			}
 		}
 		m.update(c, "installing", "")
+		if createBase {
+			if e = createInstallBase(sf, base); e != nil {
+				return e
+			}
+		}
 		if _, statErr := sf.Lstat(remote); statErr == nil {
 			// An incomplete or mismatched earlier attempt: never overwrite it in place.
 			return fmt.Errorf("existing release %s is incomplete or does not match the pinned manifest; remove it on the host and reconnect", remote)

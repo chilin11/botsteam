@@ -15,7 +15,7 @@ app.setPath('userData', process.env.BOTSTEAM_DATA_HOME);
 app.setPath('sessionData', process.env.BOTSTEAM_DATA_HOME);
 const { BrowserHost, guestURLAllowed, trustedAppSender } = require('./browser-host.cjs');
 const { HostBridge } = require('./bridge.cjs');
-const { copyRemoteAccessToken } = require('./remote-access.cjs');
+const { copyRemoteAccessToken, copyRemoteConnection } = require('./remote-access.cjs');
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const listen = server => new Promise(resolve => server.listen(0, '127.0.0.1', () => resolve(`http://127.0.0.1:${server.address().port}`)));
 let host, bridge, win, attacker, api, fixture;
@@ -73,11 +73,12 @@ app.whenReady().then(async () => {
   const deniedReady = await foreignBridge.request('/api/browser-host/poll?ready=1', undefined, 1500);
   assert.equal(deniedReady.status, 401); await deniedReady.body?.cancel();
   const copiedTokens = [];
-  for (const channel of ['botsteam:choose-directory', 'botsteam:set-language', 'botsteam:browser-panel', 'botsteam:copy-remote-token']) {
+  for (const channel of ['botsteam:choose-directory', 'botsteam:set-language', 'botsteam:browser-panel', 'botsteam:copy-remote-token', 'botsteam:copy-remote-connection']) {
     ipcMain.handle(channel, (event, input) => {
       if (!trustedAppSender(event, win, baseURL)) throw new Error('IPC denied');
       if (channel === 'botsteam:browser-panel') return host.panel(input);
       if (channel === 'botsteam:copy-remote-token') return copyRemoteAccessToken(input, { writeText: text => copiedTokens.push(text) });
+      if (channel === 'botsteam:copy-remote-connection') return copyRemoteConnection(input, { writeText: text => copiedTokens.push(text) });
       nativeCalls++; return { ok: true };
     });
   }
@@ -88,12 +89,14 @@ app.whenReady().then(async () => {
   const tokenCopied = await win.webContents.executeJavaScript(`(async () => {
     const root = document.createElement('div'); root.id = 'remote-access-settings'; document.body.append(root);
     const controller = new window.BotsTeamRemoteAccess({ language: () => 'en', api: async () => ({ ok: true,
-      json: async () => ({ enabled: false, token: 'bt_' + 'a'.repeat(64), revision: 1 }) }) });
-    await controller.load(); await controller.copyToken();
-    return { message: controller.status.textContent, masked: controller.token.type === 'password' };
+      json: async () => ({ enabled: true, token: 'bt_' + 'a'.repeat(64), revision: 1, public_url: 'https://bots.example.com' }) }) });
+    await controller.load(); await controller.copyToken(); const message = controller.status.textContent;
+    await controller.copyConnection();
+    return { message, phoneMessage: controller.status.textContent, masked: controller.token.type === 'password' };
   })()`);
   assert.equal(tokenCopied.masked, true); assert.match(tokenCopied.message, /Token copied/);
-  assert.deepEqual(copiedTokens, ['bt_' + 'a'.repeat(64)]);
+  assert.match(tokenCopied.phoneMessage, /Connection details copied/);
+  assert.deepEqual(copiedTokens, ['bt_' + 'a'.repeat(64), 'BOTSTEAM-CONNECT-1\nhttps://bots.example.com\nbt_' + 'a'.repeat(64)]);
   // Actual Electron main-process SQLite + Chromium localStorage migration. All
   // source/target files are synthetic and under the launcher's disposable home.
   const migrationHome = path.join(process.env.BOTSTEAM_DATA_HOME, 'migration');
@@ -199,12 +202,12 @@ app.whenReady().then(async () => {
     preload: path.join(__dirname, 'preload.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false,
   } });
   await attacker.loadURL(fixtureURL + '/attacker');
-  for (const name of ['chooseProjectDirectory', 'browserPanel', 'copyRemoteAccessToken']) {
+  for (const name of ['chooseProjectDirectory', 'browserPanel', 'copyRemoteAccessToken', 'copyRemoteConnection']) {
     const denied = await attacker.webContents.executeJavaScript(`window.webkit.messageHandlers.${name}.postMessage({op:'state',scope:'${A}'}).then(()=>false,()=>true)`);
     assert.equal(denied, true);
   }
   assert.equal(nativeCalls, 0);
-  assert.equal(copiedTokens.length, 1);
+  assert.equal(copiedTokens.length, 2);
   assert.equal(trustedAppSender({ sender: win.webContents, senderFrame: { url: baseURL } }, win, baseURL), false);
   assert.equal(await win.webContents.executeJavaScript(`window.webkit.messageHandlers.browserPanel.postMessage({op:'state',scope:'${A}'}).then(s=>s.scope)`), A);
   await evalPage(B, `document.title = ${JSON.stringify('</script> " dangerous \\ title')}`);

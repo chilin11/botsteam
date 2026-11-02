@@ -10,4 +10,13 @@ function copyRemoteAccessToken(value, clipboard) {
   clipboard.writeText(value.token);
   return { ok: true };
 }
-module.exports = { desktopAddresses, copyRemoteAccessToken };
+function copyRemoteConnection(value, clipboard) {
+  if (typeof value?.url !== 'string' || value.url.length > 2048 || /[\\\s?#]/.test(value.url)) throw new Error('Invalid HTTPS connection address');
+  let url;
+  try { url = new URL(value.url); } catch { throw new Error('Invalid HTTPS connection address'); }
+  if (url.protocol !== 'https:' || !url.hostname || url.username || url.password || !['', '/'].includes(url.pathname) || url.search || url.hash) throw new Error('Invalid HTTPS connection address');
+  if (typeof value?.token !== 'string' || !/^bt_[0-9a-f]{64}$/.test(value.token)) throw new Error('Invalid remote access Token');
+  clipboard.writeText(`BOTSTEAM-CONNECT-1\n${url.origin}\n${value.token}`);
+  return { ok: true };
+}
+module.exports = { desktopAddresses, copyRemoteAccessToken, copyRemoteConnection };

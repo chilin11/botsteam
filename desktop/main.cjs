@@ -9,7 +9,7 @@ const { HostBridge } = require('./bridge.cjs');
 const { exportLegacyUI, pendingUIState, importUIState, safeWindowBounds, legacyWindowBounds } = require('./legacy-ui.cjs');
 const { gracefulQuit } = require('./lifecycle.cjs');
 const { userShellEnv } = require('./shell-path.cjs');
-const { desktopAddresses, copyRemoteAccessToken } = require('./remote-access.cjs');
+const { desktopAddresses, copyRemoteAccessToken, copyRemoteConnection } = require('./remote-access.cjs');
 
 app.setName('BotsTeam');
 const isolated = !!process.env.BOTSTEAM_DATA_HOME;
@@ -155,6 +155,7 @@ async function createWindow() {
   ipc('botsteam:browser-panel', value => host.panel(value));
   ipc('botsteam:set-language', value => { menu(value?.language); savePreferences(); return { ok: true }; });
   ipc('botsteam:copy-remote-token', value => copyRemoteAccessToken(value, clipboard));
+  ipc('botsteam:copy-remote-connection', value => copyRemoteConnection(value, clipboard));
   ipc('botsteam:choose-directory', async value => {
     if (choosingDirectory) throw new Error('A folder selection is already open');
     choosingDirectory = true;

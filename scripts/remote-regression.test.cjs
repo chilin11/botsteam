@@ -60,9 +60,9 @@ test('passphrase is still sent after the official Pi download is confirmed', asy
   walk(remote.body).find(e => e.tagName === 'FORM').fire('submit');
   for (let i = 0; i < 5; i++) await tick();
   assert.equal(field('credential').value, '', 'password field is cleared immediately');
-  assert.match(text(remote.body), /Download & verify/);
+  assert.match(text(remote.body), /Prepare & continue/);
   assert.ok(!calls.some(c => c.url === '/api/ssh/connections' && c.method === 'POST'), 'no connection before the explicit download decision');
-  walk(remote.body).find(e => e.tagName === 'BUTTON' && e.textContent.startsWith('Download & verify')).fire('click');
+  walk(remote.body).find(e => e.tagName === 'BUTTON' && e.textContent.startsWith('Prepare & continue')).fire('click');
   for (let i = 0; i < 8; i++) await tick();
   const download = calls.find(c => c.url === '/api/ssh/pi-archives' && c.method === 'POST');
   assert.equal(JSON.stringify(download.body), JSON.stringify({ platform: 'linux/amd64', confirm_download: true }));
@@ -174,4 +174,33 @@ test('live host is reused for many folders; stale and duplicate opens cannot nav
   remote.manageProfile(profile);
   const password = walk(remote.body).find(el => el.name === 'credential'); password.value = 'temporary';
   remote.hideManager(); assert.equal(password.value, ''); assert.equal(remote.dialog, null); assert.equal(remote.timer, null);
+});
+
+test('SSH paths follow the login user, keep advanced fields closed and preserve custom mappings', () => {
+  const window = load(), remote = new window.BotsTeamRemote({ language: () => 'en' });
+  remote.makeDialog('SSH'); remote.form(null);
+  const field = name => walk(remote.body).find(el => el.name === name);
+  field('user').value = 'chi'; field('user').fire('input');
+  assert.equal(field('install_path').value, '/home/chi/.botsteam-remote');
+  assert.equal(field('sftp_path').value, '/home/chi/.botsteam-remote');
+  assert.equal(walk(remote.body).find(el => el.tagName === 'DETAILS').open, false);
+  field('user').value = 'other'; field('user').fire('input');
+  assert.equal(field('install_path').value, '/home/other/.botsteam-remote');
+  field('user').value = 'root'; field('user').fire('input');
+  assert.equal(field('install_path').value, '/root/.botsteam-remote');
+  field('install_path').value = '/srv/private'; field('install_path').fire('input');
+  field('sftp_path').value = '/mapped/private'; field('sftp_path').fire('input');
+  field('user').value = 'chi'; field('user').fire('input');
+  assert.equal(field('install_path').value, '/srv/private'); assert.equal(field('sftp_path').value, '/mapped/private');
+  remote.close(false);
+});
+
+test('Pi preparation reuses a verified local cache without any download or extra decision', async () => {
+  const window = load(), calls = []; let continued = 0;
+  const remote = new window.BotsTeamRemote({ language: () => 'en', api: async (url, options) => {
+    calls.push({ url, options }); return { ok: true, json: async () => ({ assets: [{ platform: 'linux/amd64', cached: true }] }) };
+  } });
+  remote.makeDialog('SSH'); await remote.ensurePi('linux/amd64', () => { continued++; });
+  assert.equal(continued, 1); assert.equal(calls.length, 1); assert.equal(calls[0].options, undefined);
+  remote.close(false);
 });

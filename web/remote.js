@@ -296,21 +296,33 @@
       const syncAuth = () => { const key = auth.value === "key"; identity.closest("label").hidden = !key; identity.required = key; pick.hidden = !key; credential.value = ""; };
       auth.addEventListener("change", syncAuth); syncAuth();
       const details = node("details", "ssh-disclosure"), advanced = node("div", "ssh-form");
-      details.open = !p.install_path || !p.sftp_path;
+      details.open = false;
       advanced.addEventListener("invalid", () => { details.open = true; }, true);
-      details.append(node("summary", "", this.text("系统与安装路径", "System & install paths")), advanced);
+      details.append(node("summary", "", this.text("高级：系统与安装路径", "Advanced: system & install paths")), advanced);
       const os = this.choice(advanced, this.text("远端系统（连接后核验）", "Remote OS (verified after connect)"), "os", [["linux", "Linux"], ["darwin", "macOS"], ["windows", "Windows"]], p.os || "linux");
       const arch = this.choice(advanced, this.text("远端架构", "Remote architecture"), "arch", [["amd64", "x64 / amd64"], ["arm64", "arm64"]], p.arch || "amd64");
       const shell = this.choice(advanced, this.text("服务端默认 Shell", "Server default shell"), "shell", [["posix", "POSIX"], ["powershell", "PowerShell"], ["cmd", "Windows cmd"]], p.shell || "posix");
-      os.addEventListener("change", () => { shell.value = os.value === "windows" ? "powershell" : "posix"; });
+      os.addEventListener("change", () => { shell.value = os.value === "windows" ? "powershell" : "posix"; updatePaths(); });
       const installBox = node("fieldset", "ssh-advanced");
-      installBox.appendChild(node("legend", "", this.text("远端私有安装目录（须已存在且仅本账号可访问）", "Private install directory (must exist, owner-only)")));
+      installBox.appendChild(node("legend", "", this.text("远端私有引擎目录（确认安装后自动创建）", "Private runtime directory (created after installation approval)")));
       const install = this.field(installBox, this.text("原生绝对路径", "Native absolute path"), "install_path", p.install_path);
       const sftp = this.field(installBox, this.text("同一目录的 SFTP 路径", "SFTP path of the same directory"), "sftp_path", p.sftp_path);
-      install.placeholder = "/home/me/.botsteam-remote"; sftp.placeholder = "/home/me/.botsteam-remote";
       install.required = sftp.required = true;
-      install.addEventListener("input", () => { if (!sftp.dataset.touched && os.value !== "windows") sftp.value = install.value; });
-      sftp.addEventListener("input", () => { sftp.dataset.touched = "1"; });
+      let automaticInstall = !p.install_path, automaticSFTP = !p.sftp_path;
+      const homeHint = node("p", "ssh-note");
+      const updatePaths = () => {
+        const name = user.value.trim(), safe = /^[a-zA-Z0-9_][a-zA-Z0-9_.-]*\$?$/.test(name) && name !== "." && name !== "..";
+        const home = !safe || os.value === "windows" ? "" : name === "root" ? (os.value === "darwin" ? "/var/root" : "/root") : `${os.value === "darwin" ? "/Users" : "/home"}/${name}`;
+        const value = home ? `${home}/.botsteam-remote` : "";
+        if (automaticInstall) install.value = value;
+        if (automaticSFTP) sftp.value = install.value;
+        install.placeholder = sftp.placeholder = value;
+        homeHint.textContent = home ? this.text(`默认工作目录：${home}；连接后从账号实际家目录开始选择。`, `Default workspace: ${home}; the picker starts in the account's actual home after connecting.`) : this.text("填写登录用户名后自动设置目录。", "Enter the login user to fill the default directory.");
+      };
+      user.addEventListener("input", updatePaths);
+      install.addEventListener("input", () => { automaticInstall = !install.value.trim(); if (automaticSFTP && os.value !== "windows") sftp.value = install.value; });
+      sftp.addEventListener("input", () => { automaticSFTP = !sftp.value.trim(); });
+      updatePaths(); form.appendChild(homeHint);
       advanced.append(installBox, node("p", "ssh-note", this.text("内置 Go SSH/SFTP，不依赖本机 OpenSSH、WSL 或 Node。主要支持 Linux amd64 / arm64，服务端需启用 exec、SFTP 并允许私有目录执行；Windows 远端执行暂不支持。", "Built-in Go SSH/SFTP; no local OpenSSH, WSL or Node. Linux amd64 / arm64 is the main target, requiring exec, SFTP and an executable private directory. Remote Windows execution is not yet supported.")));
       form.append(details, node("p", "ssh-note", this.text("不扫描 ~/.ssh，不读取 ssh_config 或 agent。密码仅用于本次连接；同账号或管理员仍可能读取进程内存。已连接主机的配置修改在下次重连生效。", "No ~/.ssh scanning, ssh_config or agent. Passwords are used only for this connection; same-account users or administrators may read process memory. Changes to a connected host apply on the next reconnect.")));
       const feedback = node("p", "ssh-note"); feedback.setAttribute("role", "status"); form.appendChild(feedback);
@@ -321,6 +333,7 @@
         event.preventDefault();
         if (generation !== this.seq) return;
         const shouldConnect = event.submitter?.value !== "save";
+        updatePaths();
         this.action(async () => {
           const config = { label: label.value.trim(), hostname: hostname.value.trim(), user: user.value.trim(), port: Number(port.value), os: os.value, arch: arch.value, shell: shell.value, auth_method: auth.value, identity_file: auth.value === "key" ? identity.value.trim() : "", install_path: install.value.trim(), sftp_path: sftp.value.trim() };
           let secret = credential.value; credential.value = "";
@@ -346,12 +359,15 @@
       if (!asset) throw new Error(this.text("没有此平台的官方 Pi 资产。", "No official Pi asset for this platform."));
       if (asset.cached) return next();
       this.body.replaceChildren();
-      const box = this.section(this.text(`下载官方 Pi v${archives.version}`, `Download official Pi v${archives.version}`), this.text("远端需要官方独立 Pi。只下载下列固定发布资产，大小与 SHA256 校验通过才会使用；不会从镜像或其它版本下载。", "The host needs the official standalone Pi. Only this pinned release asset is downloaded and used after size and SHA256 verification; no mirrors or other versions."));
-      box.append(node("code", "ssh-fingerprint", `${asset.url}\n${mb(asset.bytes)} · SHA256 ${asset.sha256}`));
-      box.appendChild(this.button(this.text(`下载并校验（${mb(asset.bytes)}）`, `Download & verify (${mb(asset.bytes)})`), async () => {
+      const box = this.section(this.text("首次连接：准备远端执行环境", "First connection: prepare the remote runtime"), this.text("Bot 要在这台 SSH 主机上读写文件、执行命令，因此需要安装 Pi 编码引擎（不是手机服务）。这台电脑只下载并校验一次，后续主机共用缓存；远端同版本安装也会复用。不安装 Node 或项目依赖。", "Bots need the Pi coding engine on the SSH host to work with its files and commands — this is not a phone server. This computer downloads and verifies it once for all hosts; verified remote installations are reused. No Node or project dependencies are installed."));
+      const details = node("details", "ssh-disclosure");
+      details.append(node("summary", "", this.text(`官方 Pi v${archives.version} · ${mb(asset.bytes)} · 下载与校验详情`, `Official Pi v${archives.version} · ${mb(asset.bytes)} · download & verification details`)), node("code", "ssh-fingerprint", `${asset.url}\n${mb(asset.bytes)} · SHA256 ${asset.sha256}`));
+      box.appendChild(details);
+      box.appendChild(this.button(this.text(`准备并继续（${mb(asset.bytes)}）`, `Prepare & continue (${mb(asset.bytes)})`), async () => {
         box.setAttribute("aria-busy", "true");
+        const progress = node("p", "ssh-note", this.text("正在下载并校验，完成后继续连接…", "Downloading and verifying; the connection will continue when ready…")); box.appendChild(progress);
         try { await this.api("/api/ssh/pi-archives", { method: "POST", body: { platform, confirm_download: true } }); }
-        finally { box.removeAttribute("aria-busy"); }
+        finally { box.removeAttribute("aria-busy"); progress.remove(); }
         if (generation === this.seq) await next();
       }, true));
       box.appendChild(this.button(this.text("返回", "Back"), () => this.back()));
@@ -398,8 +414,10 @@
       }
       if (status.stage === "blocked") this.body.appendChild(node("p", "ssh-note", this.text("主机指纹与已信任记录不一致或已被撤销。这里不提供绕过；请独立核实主机后在信任记录中处理。", "The host key differs from the pinned record or was revoked. No bypass is offered here; verify the host independently and manage the trust record.")));
       if (status.stage === "awaiting_install" && status.install) {
-        const plan = status.install, box = this.section(this.text("同意远端安装", "Approve remote installation"), this.text("只上传应用自带的 helper 与官方独立 Pi，并逐字节回读校验；不安装项目依赖，不发送 Provider 密钥。同一版本以后连接会复用。", "Uploads only the bundled helper and the official standalone Pi, verified by readback. No project dependencies or Provider credentials. Later connections reuse the same release."));
-        box.append(node("code", "ssh-fingerprint", `${plan.platform}\n${plan.native_path}\nPi SHA256 ${plan.pi_sha256}\nhelper SHA256 ${plan.helper_sha256}`));
+        const plan = status.install, box = this.section(this.text("安装远端执行环境", "Install the remote runtime"), this.text("确认后只在下列私有目录安装 helper 与 Pi，并回读校验。缺失的最后一级目录会自动创建；不修改已有目录权限，不安装项目依赖，也不发送 Provider 密钥。同版本以后连接直接复用。", "After approval, installs only the helper and Pi in this private directory, verified by readback. A missing final directory is created automatically; existing permissions are never repaired. No project dependencies or Provider credentials. Later connections reuse this release."));
+        box.append(node("p", "ssh-note", plan.native_path));
+        const details = node("details", "ssh-disclosure");
+        details.append(node("summary", "", this.text("平台与校验详情", "Platform & verification details")), node("code", "ssh-fingerprint", `${plan.platform}\nPi SHA256 ${plan.pi_sha256}\nhelper SHA256 ${plan.helper_sha256}`)); box.appendChild(details);
         box.appendChild(this.button(this.text("同意此安装计划", "Approve this install plan"), async () => {
           await this.api(`/api/ssh/connections/${encodeURIComponent(status.id)}/install`, { method: "POST", body: { manifest_hash: plan.manifest_hash, platform: plan.platform } });
         }, true));

@@ -461,12 +461,8 @@ func (s *Server) handleSSHDirectories(w http.ResponseWriter, r *http.Request) {
 		remoteError(w, err)
 		return
 	}
-	if input.Path == "" {
-		input.Path = "/"
-		if profile.OS == "windows" {
-			input.Path = `C:\`
-		}
-	}
+	// Empty means the SSH account's real home, resolved by the remote helper.
+	// Never substitute a local HOME or the filesystem root.
 	result, err := s.services.Remote.Manager.Browse(r.Context(), id, input.Path)
 	if err != nil {
 		remoteError(w, err)
