@@ -333,7 +333,8 @@ textarea.grok-input { resize: vertical; }
 .settings-modal-dialog { width: 1040px; height: min(780px, 100%); }
 .settings-layout { display: grid; grid-template-columns: 184px minmax(0, 1fr); flex: 1; min-height: 0; }
 .settings-modal-tabs { display: flex; flex-direction: column; align-items: stretch; gap: 4px; padding: 20px 12px; min-height: 0; overflow: auto; border-right: 1px solid var(--border-subtle); background: var(--bg-surface); }
-.settings-tab-btn { display: flex; align-items: center; gap: 10px; width: 100%; padding: 11px 12px; text-align: left; border-radius: var(--radius-sm); color: var(--text-muted); font-size: 13px; line-height: 1.5; }
+.settings-tab-btn { display: flex; align-items: center; gap: 10px; width: 100%; padding: 11px 12px; text-align: left; border-radius: var(--radius-sm); color: var(--text-muted); font-size: 13px; line-height: 1.5; white-space: nowrap; }
+.settings-tab-btn > span:not([data-icon]) { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .settings-tab-btn:hover { color: var(--text-main); background: var(--bg-hover); }
 .settings-tab-btn.active { background: var(--bg-active); color: var(--text-main); }
 .settings-content { padding: 28px; }
@@ -1127,20 +1128,21 @@ button.activity-heading:focus-visible { outline: 2px solid var(--accent-cyan); o
 .turn-usage-model { font-family: var(--font-mono); }
 .turn-usage-uncertain { display: block; color: var(--accent-amber); font-size: 10px; font-weight: 400; margin-top: 2px; }
 /* Modern Dual-Pane Roles (Subagents) Workspace */
-.roles-workspace { display: grid; grid-template-columns: 144px minmax(0, 1fr); gap: 16px; align-items: start; }
+.roles-workspace { display: grid; grid-template-columns: 216px minmax(0, 1fr); gap: 16px; align-items: start; }
 .roles-list-panel { min-width: 0; display: flex; flex-direction: column; gap: 8px; border-right: 1px solid var(--border-subtle); padding-right: 12px; }
 .roles-list-heading { display: flex; align-items: center; justify-content: space-between; font-size: 13px; font-weight: 600; color: var(--text-muted); padding-bottom: 4px; }
-.roles-cards-list { display: flex; flex-direction: column; gap: 8px; overflow-y: auto; max-height: 540px; padding-right: 4px; }
-.role-nav-card { display: flex; align-items: center; gap: 8px; padding: 8px; min-width: 0; border-radius: var(--radius-sm); border: 1px solid var(--border-subtle); background: var(--bg-surface); cursor: pointer; text-align: left; }
-.role-nav-card:hover { background: var(--bg-hover); border-color: var(--border-medium); }
+.roles-cards-list { display: flex; flex-direction: column; gap: 2px; overflow-y: auto; max-height: min(540px, calc(100vh - 300px)); padding-right: 4px; }
+/* Lists stay in view under the sticky save bar while a long form scrolls. */
+.roles-list-panel, .provider-list-panel { position: sticky; top: 84px; align-self: start; }
+/* One compact row per member (name, duty · level, model) so the team is scannable. */
+.role-nav-card { display: flex; align-items: center; gap: 10px; padding: 7px 8px; min-width: 0; border-radius: var(--radius-sm); border: 1px solid transparent; background: transparent; cursor: pointer; text-align: left; }
+.role-nav-card:hover { background: var(--bg-hover); }
 .role-nav-card.active { background: var(--bg-active); border-color: var(--border-focus); }
-.role-nav-card { flex-wrap: wrap; }
-/* Narrow settings columns: info drops below the avatar instead of one character per line. */
-.role-nav-card-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 72px; }
-.role-nav-card-tags > * { white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
-.role-nav-card-name { font-size: 13px; font-weight: 600; color: var(--text-main); overflow-wrap: anywhere; }
-.role-nav-card-tags { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; margin-top: 2px; }
-.role-badge-tag { font-size: 10.5px; padding: 1px 6px; border-radius: 4px; background: var(--bg-card); color: var(--text-muted); border: 1px solid var(--border-subtle); line-height: 1.4; }
+.role-nav-card-info { display: flex; flex-direction: column; gap: 1px; min-width: 0; flex: 1 1 auto; }
+.role-nav-card-name, .role-nav-card-sub, .role-nav-card-model { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.role-nav-card-name { font-size: 13px; font-weight: 600; color: var(--text-main); }
+.role-nav-card-sub { font-size: 11px; color: var(--text-muted); }
+.role-nav-card-model { font: 10.5px/1.5 var(--font-mono); color: var(--text-dim); }
 .role-detail-workspace { min-width: 0; display: flex; flex-direction: column; gap: 8px; }
 .role-detail-header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-bottom: 12px; border-bottom: 1px solid var(--border-subtle); }
 .role-heading-text { flex: 1; min-width: 0; }
@@ -1226,6 +1228,8 @@ button.activity-heading:focus-visible { outline: 2px solid var(--accent-cyan); o
 .settings-save-bar { position: sticky; top: -16px; z-index: 5; margin: -16px -16px 16px; padding: 8px 16px; background: var(--bg-canvas); border-bottom: 1px solid var(--border-medium); }
 .settings-save-actions { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .settings-save-actions > strong { flex: 1; min-width: 0; font-size: 13px; overflow-wrap: anywhere; }
+/* Unsaved drafts are visible where Save lives, not only on the way out. */
+.settings-save-bar.is-dirty .settings-save-actions > strong::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 8px; border-radius: 50%; background: var(--accent-amber); vertical-align: 1px; }
 .settings-save-actions > button { flex-shrink: 0; }
 .settings-save-bar .settings-feedback, .settings-save-bar .prov-feedback-box { margin: 4px 0 0; padding: 0; border: 0; font-size: 12px; max-height: 76px; overflow: auto; overflow-wrap: anywhere; }
 .settings-save-bar .settings-feedback:empty { display: none; }
@@ -1270,8 +1274,8 @@ button.activity-heading:focus-visible { outline: 2px solid var(--accent-cyan); o
 [data-desktop-platform="darwin"] .grok-modal-overlay { padding-top: 44px; }
 @media (max-width: 1100px) {
   .context-bar-right .context-pill { display: none; }
-  .settings-layout { grid-template-columns: 140px minmax(0, 1fr); }
-  .roles-workspace { grid-template-columns: 128px minmax(0, 1fr); gap: 12px; }
+  .settings-layout { grid-template-columns: 180px minmax(0, 1fr); }
+  .roles-workspace { grid-template-columns: 216px minmax(0, 1fr); gap: 12px; }
 }
 @media (max-width: 800px) {
   .settings-layout { grid-template-columns: 56px minmax(0, 1fr); }
@@ -1282,6 +1286,7 @@ button.activity-heading:focus-visible { outline: 2px solid var(--accent-cyan); o
   [data-desktop-platform="darwin"] .workspace-context-bar { padding-left: 88px; }
   .roles-workspace, .provider-workspace { grid-template-columns: minmax(0, 1fr); }
   .roles-list-panel { border-right: 0; padding-right: 0; }
+  .roles-list-panel, .provider-list-panel { position: static; }
   .roles-cards-list, .providers-cards-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); max-height: 144px; overflow: auto; }
   .provider-detail { padding-left: 0; border-left: 0; }
 }
@@ -1474,7 +1479,7 @@ button { transition: background-color var(--duration-fast) ease-out, border-colo
 .rail-avatar { width: 28px; height: 28px; padding: 3px; margin-top: 0; }
 .team-rail[data-collapsed="true"] .rail-avatar { width: 32px; height: 32px; }
 .context-avatar:has(.bot-avatar-svg) { flex-basis: 38px; width: 38px; height: 38px; }
-.role-nav-card .avatar-preview-box { flex: 0 0 40px; width: 40px; height: 40px; }
+.role-nav-card .avatar-preview-box { flex: 0 0 34px; width: 34px; height: 34px; }
 .role-detail-header .avatar-preview-box { flex-basis: 58px; width: 58px; height: 58px; }
 .member-inspector-avatar { width: 44px; height: 44px; }
 .pipeline-node-avatar { border-radius: 6px; background: color-mix(in srgb, var(--bot-tint) var(--pod-bg), transparent); }
@@ -1551,12 +1556,20 @@ button { transition: background-color var(--duration-fast) ease-out, border-colo
 .reply-clamp-toggle:hover { color: var(--text-main); border-color: var(--border-medium); }
 .reply-clamp-toggle:focus-visible { outline: 2px solid color-mix(in srgb, var(--bot-tint, var(--text-muted)) 60%, transparent); outline-offset: 2px; }
 .reply-clamp-toggle[hidden] { display: none; }
-/* The pipeline is part of the Leader message that created it, aligned with its text column. */
-.chat-card-pipelines { margin: 6px 0 2px 38px; min-width: 0; }
+/* The pipeline is part of the Leader message that created it: it continues the
+   Leader's text rail, between its opening words and anything said afterwards. */
+.chat-card-pipelines { margin: 0 0 0 14px; padding: 8px 0 6px 22px; min-width: 0; border-left: 2px solid color-mix(in srgb, var(--bot-tint, var(--border-medium)) 34%, transparent); }
+.chat-card.is-running .chat-card-pipelines { border-left-color: color-mix(in srgb, var(--bot-tint, var(--border-medium)) 70%, transparent); }
 .chat-card-pipelines[hidden] { display: none; }
 .chat-card-pipelines .team-plan { width: auto; max-width: 900px; margin: 0 0 8px; }
 .chat-card-pipelines .team-plan:last-child { margin-bottom: 0; }
-@media (max-width: 640px) { .chat-card-pipelines { margin-left: 18px; } }
+@media (max-width: 640px) { .chat-card-pipelines { margin-left: 6px; padding-left: 12px; } }
+/* Leader words resume below the pipeline when it kept talking after delegating. */
+.chat-card .chat-plan-tail { padding-top: 6px; }
+.chat-card .chat-plan-tail[hidden], .chat-card.speech-only.plan-first .chat-summary-box:not(.chat-plan-tail) { display: none; }
+/* Member reply stage ("第 1 步" / "审查") next to the Bot name. */
+.chat-step-tag { display: inline-flex; align-items: center; padding: 0 7px; border: 1px solid var(--border-subtle); border-radius: 999px; background: var(--bg-card); color: var(--text-muted); font-size: 11px; font-weight: 500; line-height: 18px; white-space: nowrap; }
+.chat-step-tag[hidden] { display: none; }
 .chat-card .chat-thinking { margin: 4px 0 6px 2px; padding: 2px 0 2px 8px; }
 .chat-card .chat-thinking .activity-thinking-body { max-width: 760px; }
 .conversation-turn > .team-member-call { align-self: flex-start; width: 100%; max-width: 820px; }

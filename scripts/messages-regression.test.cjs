@@ -99,3 +99,25 @@ test('live reply retains both ends of text longer than the former 40000 characte
  assert.equal(p.project([task]).find(row=>row.kind==='reply').text,text);
 });
 test('Leader thinking is kept per Run for the conversation, never mixed into its words',()=>{const p=create();p.ingest(ev(1,'run_starting','run1',''));p.ingest(ev(2,'thinking_delta','run1','**Plan**\nCheck build first'));let row=p.project([task]).find(r=>r.kind==='reply');assert.equal(row.thinking,'**Plan**\nCheck build first');assert.equal(row.lastStream,'thinking');assert.equal(row.text,'');p.ingest(ev(3,'text_delta','run1','I will check the build.'));row=p.project([task]).find(r=>r.kind==='reply');assert.equal(row.text,'I will check the build.');assert.equal(row.lastStream,'text');assert.doesNotMatch(row.text,/Plan/);});
+test('member replies follow processing order: delivered first by delivery time, unfinished after in pipeline order',()=>{
+  const p=create(),at=(id,task_id,type,run_id,payload,time)=>({id,task_id,type,run_id,payload,created_at:`2026-01-01T00:00:${String(time).padStart(2,'0')}Z`});
+  const root={...task,status:'running'},kid=(id,extra={})=>({id,parent_id:root.id,title:id,mode:'direct',status:'running',created_at:'2026-01-01T00:00:03Z',...extra});
+  const plan={summary:'x',tasks:[{key:'a',task_id:'A',title:'A'},{key:'b',task_id:'B',title:'B'},{key:'r',task_id:'R',title:'Review',kind:'review',depends_on:['a','b']}]};
+  p.ingest(at(1,'leader','run_starting','L1','',1));p.ingest(at(2,'leader','text_delta','L1','Splitting the work.',2));p.ingest(at(3,'leader','team_plan','',JSON.stringify(plan),3));
+  p.ingest(at(4,'B','run_starting','rb','',4));p.ingest(at(5,'A','run_starting','ra','',4));
+  let rows=p.project([root,kid('A'),kid('B'),kid('R',{status:'pending'})]);
+  assert.deepEqual(Array.from(rows,r=>r.kind==='reply'?r.task.id:r.kind),['user','leader','A','B','R'],'unfinished members keep pipeline order, not start order');
+  p.ingest(at(6,'B','task_completed','rb',JSON.stringify({summary:'B done'}),10));p.ingest(at(7,'A','task_completed','ra',JSON.stringify({summary:'A done'}),20));
+  p.ingest(at(8,'R','run_starting','rr','',21));p.ingest(at(9,'R','task_completed','rr',JSON.stringify({summary:'APPROVE'}),30));
+  p.ingest(at(10,'leader','run_starting','L2','',30));p.ingest(at(11,'leader','text_delta','L2','All done.',31));
+  rows=p.project([root,kid('A',{status:'completed'}),kid('B',{status:'completed'}),kid('R',{status:'completed'})]);
+  assert.deepEqual(Array.from(rows,r=>r.kind==='reply'?`${r.task.id}:${r.runID}`:r.kind),['user','leader:L1','B:rb','A:ra','R:rr','leader:L2'],'delivered members by delivery time, Leader summary after them');
+});
+test('the pipeline sits where the Leader delegated: words after the plan in the same Run follow it',()=>{
+  const p=create();p.ingest(ev(1,'run_starting','run1',''));p.ingest(ev(2,'text_delta','run1','Opening.'));p.ingest(ev(3,'team_plan','',JSON.stringify({summary:'s',tasks:[{title:'Page'}]})));p.ingest(ev(4,'text_delta','run1',' Then more.'));
+  let row=p.project([task]).find(r=>r.kind==='reply');
+  assert.equal(row.text,'Opening. Then more.');assert.equal(row.planAt,'Opening.'.length);assert.equal(row.plans.length,1);
+  const q=create();q.ingest(ev(1,'run_starting','run1',''));q.ingest(ev(2,'text_delta','run1','Only before.'));q.ingest(ev(3,'team_plan','',JSON.stringify({summary:'s',tasks:[{title:'Page'}]})));
+  row=q.project([task]).find(r=>r.kind==='reply');
+  assert.equal(row.planAt,undefined,'no words after the plan: pipeline stays below the text');
+});

@@ -74,3 +74,9 @@ test('a settled capability blocker is not shown as completed or an infrastructur
   const model=run([{id:'t-page',status:'failed',result_summary:'ESCALATION_REQUIRED: unresolved ordering; focused check failed'}],false);
   assert.equal(model.nodes.get('page').state,'changes');assert.equal(model.nodes.get('page').label,'能力瓶颈 · 待升级');
 });
+
+test('stage labels name where a member task sits in the pipeline', () => {
+  assert.equal(P.stageLabel(plan, 't-api', true), 'Step 1');
+  assert.equal(P.stageLabel(plan, 't-review', false), '审查');
+  assert.equal(P.stageLabel(plan, 'unknown', true), '');
+});

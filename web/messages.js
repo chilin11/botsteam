@@ -13,13 +13,18 @@
       state.lastID = event.id || state.lastID;
       const data=parse(event.payload);
       if (event.type === "team_plan") {
-        if (Array.isArray(data.tasks) && data.tasks.length <= 9 && data.tasks.every(work => work && typeof work.title === "string" && (!work.depends_on || Array.isArray(work.depends_on)))) state.plans.set(event.id, {id:`plan:${event.id}`,kind:"plan",plan:data,time:event.created_at,eventID:event.id});
+        // The owning Run is the latest one seen before this plan (same rule as
+        // project()); remember how much of its text preceded the plan so the
+        // pipeline renders between the Leader's opening words and what follows.
+        const ownerKey=[...state.runs.keys()].at(-1),owner=ownerKey===undefined?null:state.runs.get(ownerKey);
+        if (Array.isArray(data.tasks) && data.tasks.length <= 9 && data.tasks.every(work => work && typeof work.title === "string" && (!work.depends_on || Array.isArray(work.depends_on)))) state.plans.set(event.id, {id:`plan:${event.id}`,kind:"plan",plan:data,time:event.created_at,eventID:event.id,ownerKey,textAt:owner?owner.text.length:0});
       }
       if (!["run_starting","run_ready","text_delta","thinking_delta","task_phase","tool_execution_start","tool_execution_end","task_completed","task_failed","task_cancelled","task_interrupted"].includes(event.type)&&!event.type.startsWith("permission_")&&!event.type.startsWith("question_")) return true;
       const key = event.run_id || "legacy";
       let run = state.runs.get(key);
       if(!run&&event.type==="tool_execution_end")return true;
       if (!run) { run = {id:`reply:${event.task_id}:${key}`,kind:"reply",runID:event.run_id || "",time:event.created_at,eventID:event.id,text:"",status:"running",tools:new Map(),approvals:new Set(),questions:new Set()}; state.runs.set(key,run); }
+      run.lastAt=event.created_at;run.lastEventID=event.id;
       if(event.type==="run_starting")run.phase="starting";
       if(event.type==="run_ready")run.phase="responding";
       if (event.type === "text_delta") {run.text += event.payload;run.phase="typing";run.textAt=Date.parse(event.created_at)||0;run.lastStream="text";}
@@ -37,7 +42,7 @@
       if(event.type==="question_pending")run.questions.add(data.id||event.id);
       else if(event.type==="question_answered"||event.type==="question_cancelled")run.questions.delete(data.id||event.id);
       if(event.type==="task_phase"&&data.phase==="waiting_children")run.tools.clear();
-      if (["task_completed","task_failed","task_cancelled","task_interrupted"].includes(event.type)) { run.status=event.type.slice(5); run.summary=data.summary || ""; run.finalText=typeof data.reply==="string"?data.reply:undefined; run.terminal=true;run.tools.clear();run.approvals.clear();run.questions.clear(); }
+      if (["task_completed","task_failed","task_cancelled","task_interrupted"].includes(event.type)) { run.status=event.type.slice(5); run.summary=data.summary || ""; run.finalText=typeof data.reply==="string"?data.reply:undefined; run.terminal=true;run.endedAt=event.created_at;run.endEventID=event.id;run.tools.clear();run.approvals.clear();run.questions.clear(); }
       return true;
     }
     response(task,run,latest=true,now=Date.now()) {
@@ -52,7 +57,13 @@
       return {kind:run?.phase==="starting"?"starting":"responding"};
     }
     project(tasks) {
-      const entries=[];
+      const entries=[],rank=new Map();
+      // Pipeline position of every planned member task: unfinished members are
+      // listed in this order (reviews last) until they deliver.
+      for (const task of tasks) for (const plan of this.state(task.id).plans.values()) {
+        const works=(plan.plan.tasks||[]).filter(work=>work&&work.task_id),ordered=[...works.filter(work=>work.kind!=="review"),...works.filter(work=>work.kind==="review")];
+        ordered.forEach((work,index)=>{if(!rank.has(work.task_id))rank.set(work.task_id,index);});
+      }
       for (const task of tasks) {
         if (task.title === "[Pivot] User requested task stop.") continue;
         const state=this.state(task.id);
@@ -79,11 +90,22 @@
           // A working Leader (e.g. waiting for its members) stays visible as a
           // status line next to the Pipeline; only idle empty entries collapse.
           if (!plans.length && !text && !run.thinking && state.plans.size && (!latest || (task.status==="pending" && !activity))) continue;
-          entries.push({...run,kind:"reply",task,latest,status,text,activity,plans,runID:run.runID || (latest?task.run_id:"") || ""});
+          // Split the Leader's words around its first plan: opening text, the
+          // pipeline, then anything it said after delegating in the same Run.
+          const anchor=plans.find(plan=>Number.isInteger(plan.textAt)&&state.runs.get(plan.ownerKey)===run);
+          const planAt=anchor&&anchor.textAt<text.length&&text.startsWith(String(run.text||"").slice(0,anchor.textAt))&&text.slice(anchor.textAt).trim()?anchor.textAt:undefined;
+          const entry={...run,kind:"reply",task,latest,status,text,activity,plans,planAt,runID:run.runID || (latest?task.run_id:"") || ""};
+          // Member replies follow processing order: delivered replies by when they
+          // were delivered, unfinished ones after them in pipeline order.
+          if (task.parent_id) {
+            if (terminal(status) || status==="settled") {entry.orderAt=Date.parse(run.endedAt || (latest&&terminal(task.status)?task.updated_at:"") || run.lastAt || run.time)||0;entry.orderSeq=run.endEventID||run.lastEventID||run.eventID||0;}
+            else {entry.orderAt=Infinity;entry.orderRank=rank.has(task.id)?rank.get(task.id):Number.MAX_SAFE_INTEGER;}
+          }
+          entries.push(entry);
         }
       }
-      const time=e=>Date.parse(e.time)||0;
-      entries.sort((a,b)=>time(a)-time(b)||(a.eventID||0)-(b.eventID||0)||(a.kind==="user"?-1:b.kind==="user"?1:a.id.localeCompare(b.id)));
+      const time=e=>Date.parse(e.time)||0,at=e=>e.orderAt??time(e),cmp=(x,y)=>x===y?0:x<y?-1:1;
+      entries.sort((a,b)=>cmp(at(a),at(b))||cmp(a.orderRank||0,b.orderRank||0)||cmp(time(a),time(b))||cmp(a.orderSeq??(a.eventID||0),b.orderSeq??(b.eventID||0))||(a.kind==="user"?-1:b.kind==="user"?1:a.id.localeCompare(b.id)));
       return entries;
     }
     // Group by actual ancestry, never by Bot identity or proximity in time.

@@ -1068,7 +1068,9 @@
     return !roleSaving && (!roleHasChanges() || confirm(currentLang === "en" ? "Discard unsaved role changes?" : "放弃尚未保存的角色修改？"));
   }
   function roleDraftChanged() {
-    if (!roleSaving) document.getElementById("bot-save-feedback").textContent = roleHasChanges() ? (currentLang === "en" ? "Unsaved changes" : "有未保存的修改") : "";
+    const dirty = roleHasChanges();
+    document.querySelector("#pane-bots .settings-save-bar")?.classList.toggle("is-dirty", dirty);
+    if (!roleSaving) document.getElementById("bot-save-feedback").textContent = dirty ? (currentLang === "en" ? "Unsaved changes" : "有未保存的修改") : "";
   }
   function markRoleLoaded(isNew = false) {
     roleNewDraft = isNew;
@@ -1134,22 +1136,23 @@
       card.setAttribute("aria-label", employeeDisplayName(emp));
       const avatarBox = document.createElement("div");
       avatarBox.className = "avatar-preview-box";
-      mountBotAvatar(avatarBox, emp, 36);
+      mountBotAvatar(avatarBox, emp, 26);
+      // One compact row per member: name, duty · level, and the model it runs on,
+      // so the whole team's setup can be scanned without opening each role.
       const info = document.createElement("div");
       info.className = "role-nav-card-info";
       const name = document.createElement("div");
       name.className = "role-nav-card-name";
       name.textContent = employeeDisplayName(emp);
-      const tags = document.createElement("div");
-      tags.className = "role-nav-card-tags";
-      const roleBadge = document.createElement("span");
-      roleBadge.className = "role-badge-tag";
-      roleBadge.textContent = roleTitle(emp.role);
-      const levelBadge = document.createElement("span");
-      levelBadge.className = "role-badge-tag";
-      levelBadge.textContent = levelTitle(emp.task_level || "senior");
-      tags.append(roleBadge, levelBadge);
-      info.append(name, tags);
+      const sub = document.createElement("div");
+      sub.className = "role-nav-card-sub";
+      sub.textContent = `${roleTitle(emp.role)} · ${levelTitle(emp.task_level || "senior")}`;
+      const model = document.createElement("div");
+      model.className = "role-nav-card-model";
+      const thinking = emp.thinking_level && window.BotsTeamModelCapabilities ? window.BotsTeamModelCapabilities.label(emp.thinking_level, currentLang === "en") : "";
+      model.textContent = [emp.model_id || (currentLang === "en" ? "No model" : "未选模型"), thinking].filter(Boolean).join(" · ");
+      card.title = `${name.textContent}\n${sub.textContent}\n${emp.provider_id ? `${emp.provider_id} / ` : ""}${model.textContent}`;
+      info.append(name, sub, model);
       card.append(avatarBox, info);
       card.addEventListener("click", () => selectRole(emp.id));
       list.appendChild(card);
@@ -1845,12 +1848,13 @@
     }, 150);
   }
 
-  function renderMessageBody(ref, text) {
+  function renderMessageBody(ref, text) { renderMarkdownInto(ref, "renderedMessage", ref.sumTextNode, text); }
+  function renderMarkdownInto(ref, stampKey, target, text) {
     const stamp=`${currentLang}:${currentProject?.id}:${fileRenderVersion}:${text}`;
-    if(ref.renderedMessage===stamp)return;ref.renderedMessage=stamp;
+    if(ref[stampKey]===stamp)return;ref[stampKey]=stamp;
     if (typeof window !== "undefined" && window.BotsTeamMessages) {
-      window.BotsTeamMessages.render(ref.sumTextNode, text, { root: window.BotsTeamWorkspace.root(currentProject) || "", files: workbench?.filesLoaded ? workbench.files : null, english: currentLang === "en", open: path => workbench?.openArtifact(path), openUrl: url => workbench?.navigate(url) });
-    } else ref.sumTextNode.textContent = text;
+      window.BotsTeamMessages.render(target, text, { root: window.BotsTeamWorkspace.root(currentProject) || "", files: workbench?.filesLoaded ? workbench.files : null, english: currentLang === "en", open: path => workbench?.openArtifact(path), openUrl: url => workbench?.navigate(url) });
+    } else target.textContent = text;
   }
 
   function createUserMessage(task) {
@@ -2036,10 +2040,21 @@
         const member=employees.find(e=>e.id===task.assigned_employee_id);
         if(member&&ref.namedAs!==`${member.id}:${member.name}:${member.role}`){ref.namedAs=`${member.id}:${member.name}:${member.role}`;ref.nameNode.textContent=employeeDisplayName(member);mountBotAvatar(ref.avatarNode,member,24);}
         node.dataset.messageId=entry.id;node.dataset.taskId=task.id;node.dataset.side=single||task.mode==="leader"||employees.find(e=>e.id===task.assigned_employee_id)?.role==="leader"?"left":"right";
-        applyTaskState(ref,entry.status,entry.text);
+        const speechOnly = !single && currentView.type === "project";
+        const plans = Array.isArray(entry.plans) ? entry.plans : [];
+        // In the team view the pipeline sits inside the Leader's words, at the
+        // point where it delegated: opening text, pipeline, then what followed.
+        const split = speechOnly && plans.length && Number.isInteger(entry.planAt) ? {head: entry.text.slice(0, entry.planAt).trimEnd(), tail: entry.text.slice(entry.planAt).trimStart()} : null;
+        applyTaskState(ref,entry.status,split?split.head:entry.text);
+        if(split){ref.lastSummary=entry.text;if(!split.head)renderMessageBody(ref,"");if(ref.copyBtn)ref.copyBtn.hidden=!["completed","failed","cancelled","interrupted"].includes(entry.status);}
         if(ref.serviceTierStatus){const label=window.BotsTeamServiceTier?.runLabel(taskStreams[task.id]?.tiers?.[ref.runID],currentLang==="en")||"";ref.serviceTierStatus.textContent=label;ref.serviceTierStatus.hidden=!label;ref.serviceTierStatus.title=`Run ${ref.runID}`;}
         if(!entry.text&&["pending","running"].includes(entry.status))renderMessageBody(ref, "");
-        const speechOnly = !single && currentView.type === "project";
+        // Member replies carry their pipeline stage so processing order reads at a glance.
+        const stage = speechOnly && task.parent_id && window.BotsTeamPipeline?.stageLabel ? plansFor(task.parent_id).map(plan => window.BotsTeamPipeline.stageLabel(plan, task.id, currentLang === "en")).find(Boolean) || "" : "";
+        if (stage || ref.stepTag) {
+          if (!ref.stepTag) { ref.stepTag = document.createElement("span"); ref.stepTag.className = "chat-step-tag"; ref.authorInfo.insertBefore(ref.stepTag, ref.authorInfo.children[1] || null); }
+          ref.stepTag.textContent = stage; ref.stepTag.hidden = !stage;
+        }
         conversationUI?.update(ref,entry,currentLang==="en",speechOnly);
         ref.card.classList.toggle("speech-only",speechOnly);
         // No process, metadata or duplicate stop controls below a team reply.
@@ -2059,7 +2074,6 @@
         if (ref.thinkingRow) ref.thinkingRow.hidden = !leaderThought;
         // The Leader's plan is part of the message that created it: its pipeline
         // sits right under that Run's words, not pinned to the top of the turn.
-        const plans = Array.isArray(entry.plans) ? entry.plans : [];
         if (plans.length || ref.planSlot) {
           if (!ref.planSlot) { ref.planSlot = document.createElement("div"); ref.planSlot.className = "chat-card-pipelines"; }
           if (ref.planSlot.parentElement !== ref.card) { const at = Array.from(ref.card.children).indexOf(ref.sumContent?.parentElement); ref.card.insertBefore(ref.planSlot, ref.card.children[at >= 0 ? at + 1 : 1] || null); }
@@ -2072,6 +2086,13 @@
           if (boards.length !== ref.planSlot.children.length || boards.some((board, index) => ref.planSlot.children[index] !== board)) ref.planSlot.replaceChildren(...boards);
           ref.planSlot.hidden = !boards.length;
         }
+        if (split?.tail || ref.planTail) {
+          if (!ref.planTail) { ref.planTail = document.createElement("div"); ref.planTail.className = "chat-summary-box chat-plan-tail"; const body = document.createElement("div"); body.className = "message-markdown"; ref.planTail.appendChild(body); ref.planTailBody = body; }
+          const slotAt = Array.from(ref.card.children).indexOf(ref.planSlot); if (slotAt >= 0 && ref.card.children[slotAt + 1] !== ref.planTail) ref.card.insertBefore(ref.planTail, ref.card.children[slotAt + 1] || null);
+          renderMarkdownInto(ref, "renderedTail", ref.planTailBody, split?.tail || "");
+          ref.planTail.hidden = !split?.tail;
+          if (split?.tail) ref.typingCursor.style.display = "none";
+        }
         // Long member replies stay in the conversation but read as a preview;
         // the Leader's words and Bot chats are never clamped.
         setReplyClamp(ref, speechOnly && !!task.parent_id);
@@ -2079,6 +2100,7 @@
         ref.card.classList.toggle("status-only", statusOnly);
         ref.card.classList.toggle("thought-only", speechOnly && !entry.text && !entry.activity && !!leaderThought);
         ref.card.classList.toggle("plan-only", speechOnly && !entry.text && !!plans.length);
+        ref.card.classList.toggle("plan-first", !!split && !split.head);
         ref.card.hidden = speechOnly && !entry.text && !entry.activity && !leaderThought && !plans.length;
         if(!speechOnly){
           if(ref.details.dataset.userToggled!=="true")ref.details.hidden=false;

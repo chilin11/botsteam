@@ -84,6 +84,12 @@
       this.sequence = 0;
       this.tab = "providers";
     }
+    // The save bar shows an unsaved marker whenever the provider draft differs.
+    get dirty() { return !!this._dirty; }
+    set dirty(value) {
+      this._dirty = !!value;
+      if (typeof document !== "undefined") document.querySelector?.("#pane-providers .settings-save-bar")?.classList.toggle("is-dirty", this._dirty);
+    }
     el(id) { return document.getElementById(id); }
     setChoice(id, value) {
       if (window.BotsTeamChoices) window.BotsTeamChoices.setValue(id, value);
@@ -265,6 +271,7 @@
       key.placeholder = provider?.apiKey ? this.text("已保存密钥 · 留空保留", "Saved key · leave blank to keep") : this.text("输入 API Key（本地服务可留空）", "API key (optional for local services)");
       this.el("prov-preset-select").value = "custom";
       this.el("btn-prov-delete").disabled = !provider;
+      this.el("btn-prov-delete").hidden = !provider; // nothing to delete before the first save
       this.el("prov-model-add-input").value = "";
       this.dirty = false;
       this.feedback();
@@ -498,6 +505,7 @@
         this.el("prov-key-input").type = "password";
         this.el("btn-prov-toggle-key").setAttribute("aria-pressed", "false");
         this.el("provider-editing-label").textContent = draft.id;
+        this.el("btn-prov-delete").hidden = false;
         await this.load();
         this.el("prov-key-input").placeholder = this.text("留空保留已保存的密钥", "Leave blank to keep the saved key");
         this.feedback(this.text("已保存。新配置用于后续任务。", "Saved. Changes apply to subsequent tasks."));

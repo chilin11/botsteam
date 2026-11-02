@@ -727,6 +727,27 @@ test('the pipeline is part of the Leader message that created it, below its word
   assert.ok(turn.children.indexOf(card) < turn.children.findIndex(node => node.dataset?.taskId==='child-page'), 'member replies follow the Leader message');
 });
 
+test('Leader words after delegating resume below its pipeline; member replies carry their pipeline step', () => {
+  const f = fixture(); f.setEmployees([{id:'bot',name:'Lead',role:'leader'},{id:'bot_frontend',name:'Frontend Fixture'}]);
+  const plan = {summary:'Build', tasks:[{key:'page',task_id:'child-page',assigned_employee_id:'bot_frontend',title:'Real page',acceptance:'Read actual file'}]};
+  const at = n => `2026-01-01T00:00:0${n}Z`, root = {...task('running'), mode:'leader', channel:'project', created_at:at(0)};
+  f.handleStreamEvent({id:1,task_id:'task',run_id:'run1',type:'run_starting',payload:'{}',created_at:at(1)});
+  f.handleStreamEvent({id:2,task_id:'task',run_id:'run1',type:'text_delta',payload:'I will split the work.',created_at:at(2)});
+  f.handleStreamEvent({id:3,task_id:'task',type:'team_plan',payload:JSON.stringify(plan),created_at:at(3)});
+  f.handleStreamEvent({id:4,task_id:'task',run_id:'run1',type:'text_delta',payload:' Waiting for the page.',created_at:at(4)});
+  f.renderTimeline([root, {...task('running'), id:'child-page', parent_id:'task', channel:'project', assigned_employee_id:'bot_frontend', created_at:at(4)}]);
+  const timeline = f.document.getElementById('chat-timeline'), board = descendants(timeline).find(node => node.className==='team-plan');
+  let card = board; while (card && !String(card.className).startsWith('chat-card ')) card = card.parentElement;
+  const body = card.children.find(node => node.className==='chat-summary-box'), slot = card.children.find(node => node.className==='chat-card-pipelines'), tail = card.children.find(node => node.className==='chat-summary-box chat-plan-tail');
+  assert.ok(tail && !tail.hidden, 'words after the plan render in their own block');
+  assert.ok(card.children.indexOf(body) < card.children.indexOf(slot) && card.children.indexOf(slot) < card.children.indexOf(tail), 'opening words, pipeline, then the rest');
+  assert.match(body.textContent, /I will split the work\./); assert.doesNotMatch(body.textContent, /Waiting for the page/);
+  assert.match(tail.textContent, /Waiting for the page\./);
+  const member = descendants(timeline).find(node => node.dataset?.taskId==='child-page' && String(node.className).startsWith('chat-card '));
+  const step = descendants(member).find(node => node.className==='chat-step-tag');
+  assert.ok(step && !step.hidden); assert.match(step.textContent, /^(第 1 步|Step 1)$/);
+});
+
 function mainContextFixture() {
   const f=fixture(); f.setEmployees([{id:'bot',role:'leader',provider_id:'fixture',model_id:'model'}]);
   f.setProjects([{id:'A',leader_employee_id:'bot'},{id:'B',leader_employee_id:'bot'}]);

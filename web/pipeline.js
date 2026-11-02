@@ -69,6 +69,13 @@
     return { columns, labels, nodes: new Map(nodes.map(node => [node.work.key, node])), settled, total: all.length };
   }
 
+  // Stage label of one member task inside a plan ("第 1 步" / "Review"), or "".
+  function stageLabel(plan, taskID, english = false) {
+    const columns = stages(plan), index = columns.findIndex(column => column.some(work => work.task_id && work.task_id === taskID));
+    if (index < 0) return "";
+    return columns[index].every(work => work.kind === "review") ? pick(english, "审查", "Review") : pick(english, `第 ${index + 1} 步`, `Step ${index + 1}`);
+  }
+
   const el = (tag, cls, text) => { const node = document.createElement(tag); node.className = cls; if (text !== undefined) node.textContent = text; return node; };
 
   class UI {
@@ -127,5 +134,5 @@
     }
   }
 
-  window.BotsTeamPipeline = { MAX_TASKS, stages, nodeState, view, UI };
+  window.BotsTeamPipeline = { MAX_TASKS, stages, nodeState, view, stageLabel, UI };
 })();

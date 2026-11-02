@@ -271,3 +271,16 @@ test('skills panel renders rich cards with collapsible body and supports authori
   assert.equal(empSelect.children.length, 2);
   assert.equal(empSelect.children[0].value, 'bot_operator');
 });
+
+test('Delete is offered only for saved providers and the save bar marks unsaved drafts', () => {
+  const f = fixture(), bar = new Element();
+  f.document.querySelector = selector => selector === '#pane-providers .settings-save-bar' ? bar : null;
+  f.controller.edit(null, true);
+  assert.equal(f.document.getElementById('btn-prov-delete').hidden, true, 'nothing to delete before the first save');
+  assert.equal(bar.classList.contains('is-dirty'), false);
+  f.controller.dirty = true;
+  assert.equal(bar.classList.contains('is-dirty'), true);
+  f.controller.providers = [provider]; f.controller.edit(provider, true);
+  assert.equal(f.document.getElementById('btn-prov-delete').hidden, false);
+  assert.equal(bar.classList.contains('is-dirty'), false);
+});
