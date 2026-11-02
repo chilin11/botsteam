@@ -32,6 +32,13 @@
     const v = value.trim();
     return /^https?:\/\/[^\s<>'\"]+$/i.test(v);
   }
+  // In a remote SSH project localhost means the SSH host, not this Mac.
+  function isLoopbackUrl(value) {
+    try {
+      const url = new URL(value);
+      return (url.protocol === "http:" || url.protocol === "https:") && (url.hostname === "localhost" || /^127\./.test(url.hostname) || url.hostname === "[::1]");
+    } catch { return false; }
+  }
   // Markdown → DOM. The vendored marked lexer (web/vendor/marked.umd.js) only
   // tokenizes; every node is built with createElement/textContent, raw HTML stays
   // literal text and links become in-app buttons. Never innerHTML model output.
@@ -313,6 +320,14 @@
       if (preferred) this.previewFile(preferred);
       else if (this.options.project()) this.navigate("http://localhost:3000");
     }
+    async forwardRemote(target) {
+      const context = this.options.browserContext?.() || { project_id: this.options.project()?.id || "" };
+      const response = await this.options.api("/api/browser/forward", { method: "POST", body: { ...context, url: target } });
+      let data = null;
+      try { data = await response.json(); } catch { data = null; }
+      if (!response.ok || typeof data?.url !== "string" || !isLoopbackUrl(data.url)) throw new Error(this.text("远端端口转发失败：", "Remote port forward failed: ") + (data?.error || `HTTP ${response.status}`));
+      return data.url;
+    }
     async navigate(rawUrl, reveal = true) {
       if (!rawUrl || typeof rawUrl !== "string") return;
       const val = rawUrl.trim();
@@ -331,7 +346,14 @@
         if (this.el("browser-url-input")) this.el("browser-url-input").value = target;
         if (this.nativeBrowser) {
           const sequence = this.sequence;
-          try { await this.nativeBrowser.action("navigate", { url: target }); }
+          try {
+            // Fail closed: a remote project's localhost is never served by this machine.
+            if (window.BotsTeamWorkspace?.isRemote(this.options.project()) && isLoopbackUrl(target)) {
+              target = await this.forwardRemote(target);
+              if (sequence !== this.sequence) return;
+            }
+            await this.nativeBrowser.action("navigate", { url: target });
+          }
           catch (error) { if (sequence === this.sequence) this.options.notice(error.message, true); }
           return;
         }

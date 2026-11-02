@@ -11,7 +11,7 @@
 - **本轮修复**：官方 Linux arm64 `pi/pi` 为107260048字节，超过原100MiB单文件解包上限，已调至128MiB并保留总量300MiB/计数/路径/链接防护及回归；Unix-only flags 移入 `internal/safefile` 平台适配，Windows 全树交叉编译通过；Windows 本机信任库新增受保护 DACL 创建/owner-ACE-reparse 检查与 write-through 原子替换，不把 `chmod` 当 ACL。
 - **原生 CI 入口**：Ubuntu/Windows job 构建后端并运行本机 trust/ACL/safefile/Fast 测试，推送后由 GitHub Actions 执行，运行结果单独核对。本机没有 Windows 原生运行环境，不以交叉编译冒称通过。Windows/Linux 整个桌面 App 的打包/安装/Computer Use 不随 SSH 核心改动宣称完成。
 - **范围与前提**：Linux amd64/arm64 VPS 须提供 SSH exec、SFTP、POSIX shell、可执行私有目录及官方 Pi 兼容的系统 libc；本轮原生 Linux 基线为 Debian12/glibc2.36，musl/32-bit 不承诺。Git/项目工具缺失明确报错，不自动安装。网络、防火墙、账号及服务端策略仍会影响连通，不能保证任意主机都可连接。
-- **仍未完成**：远端 Windows 文件/原生 Shell/Git 安全验收、端口转发 API/UI、二进制 BrowserPreview、远端 sessions 定期清理、Leader→成员完整远端派工专门验收、真实 Provider Fast 速度与费用。主机信任、Provider 投放、Run 身份与 unknown 隔离合同均未放宽。
+- **仍未完成**：远端 Windows 文件/原生 Shell/Git 安全验收、真实 Debian 主机上的端口转发端到端验收、按 Browser scope 的 Electron 端口隔离、二进制 BrowserPreview、远端 sessions 定期清理、Leader→成员完整远端派工专门验收、真实 Provider Fast 速度与费用。主机信任、Provider 投放、Run 身份与 unknown 隔离合同均未放宽。
 
 ## 1. 推荐与非目标
 
@@ -120,7 +120,7 @@ windows-x64   0f7256ea8bdac3af20012b94fdc1252a31cc6dc0d2f9b9eb539555d22e3e321b
 2. **选 Host**：紧凑弹层显示别名、user@host:port、认证方式、远端 OS/arch 提示与上次状态；可添加 Host/用户/端口，不接受整段 ssh 命令。展示“内置 Go SSH · 密钥文件/内存解锁 · agent 可选”；平台是探测提示而非既定事实，不静默读取系统配置。
 3. **身份确认**：结构化 host-key challenge 独立确认卡：实际目标、跳板、算法、完整 SHA256、“请通过可信渠道核对”；默认焦点取消。确认绑定 attempt/key，不把认证失败当首次指纹；密钥文件由本地原生选择器交给 Go 有界读取，口令一次性内存输入，不显示“保存密码”。
 4. **准备环境**：验证主机 → 认证 → SFTP/平台与执行条件 → 用户确认安装计划 → SFTP 上传/读回 SHA256 → helper hello/Pi 协议检查。按实际阶段显示，不捏造百分比。显示本地/远端位置、安装路径、来源版本和兼容待验；失败停在对应阶段，不自动改走系统 SSH。
-5. **选择远程目录**：从该账号远端 HOME 浏览、面包屑/绝对路径/只列目录；超时/空态/无权限明确。helper canonicalize 后确认，例如 Linux `/srv/work/atlas`、macOS `/Users/dev/Projects/atlas`、Windows `C:\Users\dev\Projects\atlas`；MVP 不 clone/mkdir。特殊字符作为数据，不拼 shell。
+5. **选择远程目录**：从该账号远端 HOME 浏览、面包屑/绝对路径/只列目录；超时/空态/无权限明确。helper canonicalize 后确认，例如 Linux `/srv/work/atlas`、macOS `/Users/dev/Projects/atlas`、Windows `C:\Users\dev\Projects\atlas`；可“新建文件夹”（一级，见第10节），不 clone。特殊字符作为数据，不拼 shell。
 6. **打开项目**：侧栏小 `SSH` 来源标；底栏 `SSH · dev-box /srv/work/atlas` 与连接点。首次为“每次询问”；“连接就绪”**不等于**“信任项目”。Bot 栏、Pipeline、工作台保持原位，不塞额外顶部工具栏。
 7. **凭据披露**：首次运行前独立确认实际 Provider/端点及“仅将本 Run 必需密钥送到此主机”；可取消。只选目录不下发模型凭据。主机身份/Provider 变化重新确认；团队需列出各成员本轮会使用的 Provider，不能只确认 Leader。
 8. **异常位置**：底栏提示连接，聊天中的一条状态卡提示受影响 Run；离线时可读历史/保留草稿，文件显示缓存与时间而非冒充最新。重连不清空聊天、不抢 Browser、不自动提交草稿。
@@ -209,12 +209,27 @@ Terminal 仍使用 settled/failed/aborted；Task 仍使用现有终态语义。
 | SSH 私钥/agent/known_hosts | 私钥原文件由用户保管，Go 仅内存读取/解锁；口令不落盘，agent 可选且不转发；应用私有信任记录不改系统文件，profile 无 secret |
 | Provider 配置 | 本地唯一配置来源；只投放当前 Run 所选 Provider 的最小 endpoint/model/auth/settings 与批准 env allowlist，不整体复制 agentDir/auth.json/所有环境。远端不可达的 localhost Provider 报错，不反向开放本机 Provider/API |
 | 临时配置与秘密 | 非秘密配置/扩展可在逐 Run 私有目录落盘（Unix 0700/0600；Windows 限制性 DACL），secret/cap 经 SSH 帧进入 helper 内存，再用官方 Pi 已验环境变量/受控内存通道交付；不把密码/API key 写临时 auth.json/脚本/argv/事件。要求文件型秘密且无安全通道的 Provider 暂不支持；不因此改成第二模型路由。子进程环境/会话可能被同账号/root 读取，无法保证聊天工具输出不留秘密；清理目录不承诺安全擦除，建议短期可撤销 key，OAuth/刷新 token 暂不支持 |
-| Pi/Shell/Git | 远端 OS 账号；官方完整原生 Pi 包，不走 PATH/npm。Unix Shell 与 Windows PowerShell 按冻结能力显式选择，不能把 bash 文本直接当 PowerShell；cmd 仅经独立已验适配开放。Git/项目编译器缺失报告对应能力不可用。禁远端隐式全局/项目扩展/MCP/skills/环境秘密，隔离 flags 与旧 `.pi/commands` 风险仍须阻断 |
+| Pi/Shell/Git | 远端 OS 账号；官方完整原生 Pi 包，不走 PATH/npm。Unix Shell 与 Windows PowerShell 按冻结能力显式选择，不能把 bash 文本直接当 PowerShell；cmd 仅经独立已验适配开放。Git/项目编译器缺失报告对应能力不可用。Shell 继承 SSH 用户 HOME/登录 PATH/工具链变量（见第10节“权限与运行环境”）；禁远端隐式全局/项目扩展/MCP/skills/环境秘密，隔离 flags 与旧 `.pi/commands` 风险仍须阻断 |
 | 记忆/skills/todo/派工 | 通过受限通道回本地现有服务，依真实 Run 绑定；skill 可以读取文字，但工具不支持时明确不可执行 |
 | Browser / BrowserPreview | 仍为本地 Chromium。只有启用 Browser 能力且授权后才允许；页面/截图返回远端 Pi，首次披露此数据位置。不把本地桌面授权一并授予 |
 | Computer Use / 插件 / MCP | **远程项目 MVP 全部不注册、后端拒绝**，包括现有本机 Computer Use 与本机插件/MCP；本地项目不受影响。后续须逐项声明 local/remote、独立授权、远端包兼容与进程清理，不能自动复制本机可执行路径 |
 
 ## 10. Browser 与端口转发
+
+**权限与运行环境（2026-11）**：
+- 新文件权限为 `0666 &^ umask`（Debian 默认 0644，与本地应用一致），不再固定 0600；已有文件保留原权限位与属组（`fchown` 尽力保持）。**他人拥有但 SSH 用户可写的共享文件改为原地写**，属主/属组/inode/硬链接不变，避免原子替换把属主改成 SSH 用户；仍校验同一 inode 与内容版本。新目录 `0755 &^ umask`。
+- OS 拒绝（EACCES/EPERM/EROFS）统一报 `permission denied for the SSH user`（API 403），不再误报“路径越界”；链接与特殊文件仍是越界。
+- Pi Run 环境按本地 `desktop/shell-path.cjs` 做法：真实 `HOME`、`USER/LOGNAME/SHELL`，登录 shell（`$SHELL -ilc`，有界 5s/64KiB，超时杀进程组）探测的 `PATH` 与工具链白名单（`JAVA_HOME/ANDROID_HOME/ANDROID_SDK_ROOT/ANDROID_NDK_HOME/GOPATH/GOROOT/NVM_DIR/…/GRADLE_USER_HOME`，仅绝对路径），合并系统 PATH，丢弃相对项。`PI_CODING_AGENT_DIR`、`TMPDIR` 仍为逐 Run 私有目录，Pi 仍禁用扩展/MCP/skills/上下文发现；Git 基线 plumbing 仍用隔离环境。效果：`~/.gitconfig`、`~/.ssh`、Gradle/npm 缓存、`/usr/local/go/bin`、nvm 与 Android SDK 与 SSH 登录时一致。不导入秘密类环境变量。
+- Git 基线 plumbing 对所选根追加 `-c safe.directory=<root>`：他人拥有的共享仓库不再因 dubious ownership 失去 Diff 基线（只跑 rev-parse/cat-file，hooks/fsmonitor 已禁用）。
+- 已在 Debian 13 容器以非 root（uid1000，umask 022/002）跑 remotessh 全包，并实测 uid2000 拥有的仓库基线与组可写共享文件编辑后属主/组/权限/inode 不变；非真实 VPS。
+
+**文件夹（2026-11）**：远端目录选择器提供“新建文件夹”（`POST /api/ssh/connections/{id}/directories/create`，只在当前目录下建一级，拒绝路径分隔符、已存在项与 helper 私有目录），对应本地系统选择器的“新建文件夹”。Agent `write` 新文件（`expected_version=missing`）时与本地 write 一样自动创建缺失的父目录：逐级 `mkdirat` 后再以 `O_NOFOLLOW` 打开，链接/文件冒充目录仍拒绝，版本冲突不建任何目录。
+
+**已实现（2026-11）**：没有单独的“端口”面板，入口就是工作台地址栏和 Agent 的 `Browser` 工具。
+- 远程项目里 `http(s)://localhost|127.x|[::1]:PORT` 一律表示 **SSH 主机**的 `127.0.0.1:PORT`。工作台导航前调 `POST /api/browser/forward`（UI 认证 + CSRF，仅远程项目、仅 loopback URL）；Agent 的 `Browser navigate` 在 Browser 授权**通过之后**由 Go 自动建立转发并改写 URL。其他 URL 不变，本地项目不受影响。
+- 本地端优先使用**同一端口号**，让绝对重定向、CORS Origin、HMR 地址保持一致；若本机 `127.0.0.1`/`::1` 上该端口已有服务则改用随机端口，**绝不遮蔽本机服务**。转发失败（未连接、端口满、远端 8099）直接报错，不回退到本机 localhost。
+- 转发按 连接/项目/远端端口 复用，生命周期跟随 SSH 连接（不随单次请求结束）；断线或新 epoch 即释放，重连后再次导航自动重建。每连接最多 16 个，单 TCP 连接仍有 30 分钟/256MiB 上限（HMR WebSocket 会自动重连）。
+- 与下文原设计的差异：`browser_scope` 只作元数据，**未实现**“其他 scope guest 禁止访问 forward URL”；loopback listener 对本机其他进程本就不形成认证隔离。Agent 启动的 Dev 服务随 Run 进程组清理，需要在同一 Run 内检查；长期预览请在远端用 tmux/systemd 自行启动。
 
 - 工作台轻量“端口”入口，不加全局 SSH 顶栏。用户输入远端 1–65535，目标仅 `127.0.0.1`；本地随机 loopback listener，禁 0.0.0.0、SOCKS、任意 LAN、反向转发及把本地 8099 当入口。不自动扫描或转发日志中端口。
 - Go 创建 `{forward_id,authority_id,project_id,browser_scope,connection_epoch,remote_port,local_port}`；scope 从真实 conversation/direct generation/根任务推导。本地 `net.Listen("tcp", "127.0.0.1:0")` 接受连接后，用已验证 `ssh.Client` 的 `DialContext(ctx, "tcp", target)`（target 固定为 `127.0.0.1:<remote_port>`）建 **direct-tcpip channel**，限并发/字节/时间、取消双向复制；服务端拒绝转发即失败，不依赖 `ssh -L` 或 ControlMaster。监听成功与远端服务健康分别标识，不能仅见任意 listener 就称成功。

@@ -218,7 +218,7 @@ func (p *peer) call(ctx context.Context, run, kind string, body any, out any) er
 	}
 }
 func remoteError(s string) error {
-	for _, e := range []error{ErrConflict, ErrVersionRequired, ErrEscape, ErrCleanupUnknown, ErrUnsupported, ErrNotStarted, ErrOffline, ErrNotFound} {
+	for _, e := range []error{ErrConflict, ErrVersionRequired, ErrEscape, ErrCleanupUnknown, ErrUnsupported, ErrNotStarted, ErrOffline, ErrNotFound, ErrPermission} {
 		if s == e.Error() {
 			return e
 		}

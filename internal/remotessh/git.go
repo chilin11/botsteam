@@ -42,10 +42,12 @@ func gitHead(ctx context.Context, root, rel, private string) (GitBaseline, error
 	if binary == "" {
 		return out, nil // Git is an explicit project tool; absence means no baseline
 	}
+	// safe.directory is limited to this chosen root: a shared repository owned by
+	// another account still yields a baseline. Only rev-parse/cat-file run here.
 	run := func(limit int64, args ...string) ([]byte, error) {
 		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
-		cmd := exec.CommandContext(ctx, binary, append([]string{"-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "--no-pager", "-C", root}, args...)...)
+		cmd := exec.CommandContext(ctx, binary, append([]string{"-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "safe.directory=" + root, "--no-pager", "-C", root}, args...)...)
 		cmd.Env = isolatedEnv(private, map[string]string{"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0"})
 		cmd.Stdin, cmd.Stderr = nil, io.Discard
 		cmd.WaitDelay = time.Second

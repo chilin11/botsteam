@@ -171,6 +171,15 @@ func (s *helperServer) handle(ctx context.Context, f frame) (json.RawMessage, er
 			return nil, e
 		}
 		return browse(req.Path)
+	case "mkdir":
+		var req struct {
+			Path string `json:"path"`
+			Name string `json:"name"`
+		}
+		if e := decode(f.Body, &req); e != nil {
+			return nil, e
+		}
+		return makeDirectory(req.Path, req.Name, s.private)
 	case "resolve":
 		var req struct {
 			Path string `json:"path"`
@@ -443,6 +452,40 @@ func probeRPC(ctx context.Context, pi, dir string) error {
 	return nil
 }
 
+// makeDirectory creates ONE new folder in an existing directory for the
+// workspace picker (the local system picker's "New Folder"), then browses it.
+// The name is a single component; never an existing entry, link or the
+// helper's private directory.
+func makeDirectory(parent, name, private string) (json.RawMessage, error) {
+	if name == "" || name == "." || name == ".." || len(name) > 255 || strings.ContainsAny(name, "/\\\x00\r\n") {
+		return nil, errors.New("folder name must be one path component")
+	}
+	if !filepath.IsAbs(parent) || strings.HasPrefix(parent, `\\`) || strings.HasPrefix(parent, "//") || len(parent) > 4096 {
+		return nil, ErrEscape
+	}
+	canonical, e := filepath.EvalSymlinks(parent)
+	if e != nil {
+		return nil, notFound(e)
+	}
+	if st, e := os.Lstat(canonical); e != nil || !st.IsDir() {
+		return nil, errors.New("directory required")
+	}
+	target := filepath.Join(canonical, name)
+	if private != "" && overlaps(target, private) {
+		return nil, ErrEscape
+	}
+	if e = os.Mkdir(target, 0o755); e != nil {
+		if os.IsExist(e) {
+			return nil, errors.New("a file or folder with that name already exists")
+		}
+		if os.IsPermission(e) {
+			return nil, fmt.Errorf("%w: cannot create a folder in %s", ErrPermission, canonical)
+		}
+		return nil, e
+	}
+	return browse(target)
+}
+
 func browse(absolute string) (json.RawMessage, error) {
 	if !filepath.IsAbs(absolute) || strings.HasPrefix(absolute, `\\`) || strings.HasPrefix(absolute, "//") || len(absolute) > 4096 {
 		return nil, ErrEscape
@@ -456,6 +499,9 @@ func browse(absolute string) (json.RawMessage, error) {
 		return nil, errors.New("directory required")
 	}
 	entries, e := os.ReadDir(canonical)
+	if os.IsPermission(e) {
+		return nil, fmt.Errorf("%w: cannot list %s", ErrPermission, canonical)
+	}
 	if e != nil {
 		return nil, e
 	}

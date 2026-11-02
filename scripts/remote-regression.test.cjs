@@ -84,3 +84,38 @@ test('workspace helpers use the remote canonical root and never a local root_pat
   assert.equal(ws.label(local), 'web');
   assert.equal(ws.has({ name: 'x' }), false);
 });
+
+test('remote workspace picker can create a folder, then browses into it', async () => {
+  const window = load();
+  const calls = [];
+  const reply = (status, body) => ({ ok: status < 400, status, json: async () => body });
+  const listing = p => ({ path: p, parent: p === '/home/me' ? '/home' : '/home/me', entries: p === '/home/me' ? [{ name: 'old', directory: true, path: '/home/me/old' }] : [] });
+  const api = async (url, options = {}) => {
+    calls.push({ url, method: options.method || 'GET', body: options.body });
+    if (url === '/api/ssh/connections/conn/directories') return reply(200, listing(options.body.path || '/home/me'));
+    if (url === '/api/ssh/connections/conn/directories/create') return options.body.name === 'taken' ? reply(502, { error: 'a file or folder with that name already exists' }) : reply(200, listing(options.body.path + '/' + options.body.name));
+    return reply(404, { error: 'unexpected ' + url });
+  };
+  const remote = new window.BotsTeamRemote({ api, language: () => 'en', notice() {}, onOpen() {} });
+  remote.makeDialog('SSH');
+  await remote.directories({ id: 'conn', stage: 'ready' }, '/home/me');
+  const mkdirForm = () => walk(remote.body).find(e => e.tagName === 'FORM' && e.className.includes('ssh-mkdir-form'));
+  const folder = () => walk(mkdirForm()).find(e => e.tagName === 'INPUT' && e.name === 'folder');
+  folder().value = '   ';
+  mkdirForm().fire('submit');
+  for (let i = 0; i < 4; i++) await tick();
+  assert.ok(!calls.some(c => c.url.endsWith('/create')), 'blank names are not sent');
+  folder().value = 'taken';
+  mkdirForm().fire('submit');
+  for (let i = 0; i < 6; i++) await tick();
+  assert.match(remote.error.textContent, /already exists/);
+  folder().value = ' my-app ';
+  mkdirForm().fire('submit');
+  for (let i = 0; i < 8; i++) await tick();
+  const create = calls.filter(c => c.url.endsWith('/create')).at(-1);
+  assert.equal(JSON.stringify(create.body), JSON.stringify({ path: '/home/me', name: 'my-app' }));
+  assert.equal(calls.at(-1).url, '/api/ssh/connections/conn/directories');
+  assert.equal(calls.at(-1).body.path, '/home/me/my-app');
+  assert.match(text(remote.body), /Open remote directory “my-app”/);
+  remote.close(false);
+});

@@ -407,3 +407,28 @@ test('GFM tables, nested/ordered lists, quotes and rules render as DOM; raw HTML
   assert.match(out.textContent,/<img src=x onerror=alert\(1\)>/);assert.ok(tags.includes('br'));assert.doesNotMatch(out.textContent,/\*\*|~~|\|---/);
   const web=all.find(el=>el.dataset.webUrl);assert.equal(web.dataset.webUrl,'http://localhost:8080');assert.match(out.textContent,/，然后继续/);
 });
+
+test('remote SSH project maps localhost through the Go forward and never falls back to this machine', async () => {
+  const f=fixture(),w=f.workbench(),native=[];w.nativeBrowser={action:async(op,fields)=>{native.push([op,fields.url]);return null;}};
+  f.context.URL=URL; // browsers provide URL; the VM fixture does not by default
+  f.setProject({id:'R',name:'Remote',workspace:{kind:'ssh',authority_id:'auth',canonical_root:'/srv/app'}});
+  f.setAPI(async(url,options)=>url==='/api/browser/forward'?response({url:options.body.url.replace(':3000',':43127'),remote_port:3000,local_port:43127}):response({}));
+  await w.navigate('http://localhost:3000/app?x=1');
+  const forward=f.requests.find(r=>r.url==='/api/browser/forward');
+  assert.equal(forward.options.method,'POST');assert.deepEqual(JSON.parse(JSON.stringify(forward.options.body)),{project_id:'R',url:'http://localhost:3000/app?x=1'});
+  assert.deepEqual(native,[['navigate','http://localhost:43127/app?x=1']]);
+
+  native.length=0;f.requests.length=0;
+  f.setAPI(async()=>response({error:'SSH host for this project is not connected'},false));
+  await w.navigate('localhost:5173');
+  assert.deepEqual(native,[],'a failed forward must not navigate the Mac localhost');
+  assert.match(f.notices.at(-1)[0],/Remote port forward failed: SSH host/);
+
+  native.length=0;f.requests.length=0;
+  await w.navigate('https://example.com/docs');
+  assert.equal(f.requests.some(r=>r.url==='/api/browser/forward'),false);assert.deepEqual(native,[['navigate','https://example.com/docs']]);
+
+  native.length=0;f.requests.length=0;f.setProject({id:'L',root_path:'/work/L'});
+  await w.navigate('http://localhost:3000');
+  assert.equal(f.requests.some(r=>r.url==='/api/browser/forward'),false,'local projects keep the Mac localhost');assert.deepEqual(native,[['navigate','http://localhost:3000']]);
+});

@@ -18,6 +18,7 @@ import (
 
 func (s *Server) browserRoutes() {
 	s.mux.HandleFunc("GET /api/browser/context", s.handleBrowserContext)
+	s.mux.HandleFunc("POST /api/browser/forward", s.handleBrowserForward)
 	s.mux.HandleFunc("GET /api/browser-host/poll", s.handleBrowserPoll)
 	s.mux.HandleFunc("POST /api/browser-host/result", s.handleBrowserResult)
 	s.mux.HandleFunc("POST /api/browser-host/state", s.handleBrowserState)
@@ -229,6 +230,22 @@ func (s *Server) serveBrowser(ctx context.Context, w http.ResponseWriter, r *htt
 	if err = s.services.Permissions.Ask(ctx, run, input.Capability(), "Browser "+input.Action, "Operates this chat's isolated background browser. Page data may be sent to this Bot's model; control can change remote pages. Not an OS sandbox."); err != nil {
 		writeError(w, 403, err.Error())
 		return
+	}
+	// In a remote SSH project localhost is the SSH host: reach the same remote
+	// loopback port through a forward (only after approval) instead of this Mac.
+	if input.Action == "navigate" && remoteProject(p) {
+		rewritten, _, _, ok, err := s.forwardRemoteURL(p, scope, input.URL)
+		if ok && err != nil {
+			writeError(w, 503, "remote port forward unavailable: "+err.Error())
+			return
+		}
+		if ok {
+			if appBrowserURL(rewritten, r.Host) {
+				writeError(w, 403, "Browser cannot navigate to the BotsTeam app origin")
+				return
+			}
+			input.URL = rewritten
+		}
 	}
 	result, err := s.services.Browser.Execute(ctx, scope, input)
 	if err != nil {

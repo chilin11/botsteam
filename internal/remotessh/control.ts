@@ -24,7 +24,7 @@ const tools: Record<string, { description: string; parameters: any }> = {
 };
 const files: Record<string, { description: string; parameters: any }> = {
   read: { description: "Read UTF-8 remote workspace text through root-confined no-follow handles (512 KiB max). Returns content and its SHA256 version; write/edit use that version.", parameters: object({ path: text }, ["path"]) },
-  write: { description: "Write UTF-8 remote workspace text with compare-and-swap. Read first (or pass expected_version; a new file uses 'missing'). Conflicts are never overwritten or retried. Rule files (AGENTS.md, SYSTEM.md...) are immutable.", parameters: object({ path: text, content: text, expected_version: text }, ["path", "content"]) },
+  write: { description: "Write UTF-8 remote workspace text with compare-and-swap. Read first (or pass expected_version; a new file uses 'missing'; missing parent folders are created, links are refused). Conflicts are never overwritten or retried. Rule files (AGENTS.md, SYSTEM.md...) are immutable.", parameters: object({ path: text, content: text, expected_version: text }, ["path", "content"]) },
   edit: { description: "Replace one exact, unique text occurrence in a remote workspace file, using the version from a prior read. Ambiguous or missing text fails; no blind edits or retries.", parameters: object({ path: text, oldText: text, newText: text, expected_version: text }, ["path", "oldText", "newText"]) },
   ls: { description: "List regular files and directories in a remote workspace directory; links and special files are excluded.", parameters: object({ path: text }) },
 };

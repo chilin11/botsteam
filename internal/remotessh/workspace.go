@@ -92,6 +92,21 @@ type BrowseResult struct {
 	Entries []string `json:"entries"`
 }
 
+// MakeDirectory creates one folder inside an existing remote directory for the
+// workspace picker and returns a listing of the new folder.
+func (m *Manager) MakeDirectory(ctx context.Context, id, parent, name string) (BrowseResult, error) {
+	c, e := m.ready(id)
+	if e != nil {
+		return BrowseResult{}, e
+	}
+	var out BrowseResult
+	e = c.peer.call(ctx, "", "mkdir", struct {
+		Path string `json:"path"`
+		Name string `json:"name"`
+	}{parent, name}, &out)
+	return out, e
+}
+
 func (m *Manager) Browse(ctx context.Context, id, absolute string) (BrowseResult, error) {
 	c, e := m.ready(id)
 	if e != nil {

@@ -238,7 +238,8 @@ func (s *helperServer) start(ctx context.Context, req StartRequest) (run *helper
 	for k, v := range req.Hooks {
 		env[hookEnv[k]] = v
 	}
-	cmd.Env = isolatedEnv(dir, env)
+	// The Run behaves like the SSH user's login shell (see loginenv.go).
+	cmd.Env = runEnv(dir, env)
 	cmd.Stderr = io.Discard
 	input, e := cmd.StdinPipe()
 	if e != nil {

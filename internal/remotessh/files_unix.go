@@ -8,10 +8,34 @@ import (
 	"golang.org/x/sys/unix"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 )
 
 type nativeRoot struct{ fd int }
+
+// denied reports an OS permission refusal for the SSH user (not an escape).
+func denied(e error) bool {
+	return errors.Is(e, unix.EACCES) || errors.Is(e, unix.EPERM) || errors.Is(e, unix.EROFS)
+}
+
+// currentUID is replaceable in tests; production compares file owners to it.
+var currentUID = os.Geteuid
+
+// newFileMode matches ordinary tools (and the local app's 0644 default): new
+// text files get 0666 minus the helper's umask, never fewer owner bits.
+func newFileMode() uint32 {
+	if raw, e := os.ReadFile("/proc/self/status"); e == nil {
+		for _, line := range strings.Split(string(raw), "\n") {
+			if value, ok := strings.CutPrefix(line, "Umask:"); ok {
+				if mask, e := strconv.ParseUint(strings.TrimSpace(value), 8, 32); e == nil {
+					return (0o666 &^ uint32(mask)) | 0o600
+				}
+			}
+		}
+	}
+	return 0o644
+}
 
 func openNativeRoot(path string) (nativeRoot, string, error) {
 	fd, e := unix.Open(path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
@@ -36,19 +60,47 @@ func (n *nativeRoot) close() error {
 
 // parent returns an independently pinned directory; every component is opened
 // O_NOFOLLOW. Intermediate rename/symlink replacement cannot redirect an fd.
+// A plainly missing component is reported as not-exist (so a new file's
+// version is "missing"); links and non-directories remain ErrEscape.
 func (n *nativeRoot) parent(p string) (int, string, error) {
+	return n.walk(p, false)
+}
+
+// parentCreate is parent with mkdir -p semantics for a NEW file, matching the
+// local write tool: each missing component is created with mkdirat in the
+// pinned parent and reopened O_NOFOLLOW, so a racing symlink still fails.
+func (n *nativeRoot) parentCreate(p string) (int, string, error) {
+	return n.walk(p, true)
+}
+
+func (n *nativeRoot) walk(p string, create bool) (int, string, error) {
 	if n.fd < 0 {
 		return -1, "", os.ErrClosed
 	}
 	parts := strings.Split(p, "/")
+	if len(parts) > 64 {
+		return -1, "", ErrEscape
+	}
 	fd, e := unix.Dup(n.fd)
 	if e != nil {
 		return -1, "", e
 	}
 	unix.CloseOnExec(fd)
 	for _, c := range parts[:len(parts)-1] {
-		next, e := unix.Openat(fd, c, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		const flags = unix.O_RDONLY | unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_CLOEXEC
+		next, e := unix.Openat(fd, c, flags, 0)
+		if errors.Is(e, unix.ENOENT) && create {
+			if e = unix.Mkdirat(fd, c, 0o755); e == nil || errors.Is(e, unix.EEXIST) {
+				next, e = unix.Openat(fd, c, flags, 0)
+			}
+		}
 		unix.Close(fd)
+		if errors.Is(e, unix.ENOENT) {
+			return -1, "", os.ErrNotExist
+		}
+		if denied(e) {
+			return -1, "", fmt.Errorf("%w: cannot open or create folder %q", ErrPermission, c)
+		}
 		if e != nil {
 			return -1, "", ErrEscape
 		}
@@ -65,6 +117,9 @@ func (n *nativeRoot) read(p string) (*os.File, error) {
 	child, e := unix.Openat(fd, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if errors.Is(e, unix.ELOOP) {
 		return nil, ErrEscape
+	}
+	if denied(e) {
+		return nil, fmt.Errorf("%w: cannot read %q", ErrPermission, name)
 	}
 	if e != nil {
 		return nil, e
@@ -87,6 +142,12 @@ func (n *nativeRoot) list(p string) ([]FileEntry, error) {
 	}
 	defer unix.Close(fd)
 	child, e := unix.Openat(fd, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if denied(e) {
+		return nil, fmt.Errorf("%w: cannot list folder %q", ErrPermission, name)
+	}
+	if errors.Is(e, unix.ENOENT) {
+		return nil, os.ErrNotExist
+	}
 	if e != nil {
 		return nil, ErrEscape
 	}
@@ -119,22 +180,25 @@ func (n *nativeRoot) list(p string) ([]FileEntry, error) {
 	return out, nil
 }
 func (n *nativeRoot) replace(p string, data []byte, expected string) error {
-	fd, name, e := n.parent(p)
+	walk := n.parent
+	if expected == "missing" {
+		walk = n.parentCreate
+	}
+	fd, name, e := walk(p)
 	if e != nil {
 		return e
 	}
 	defer unix.Close(fd)
 	// Verify AGAIN using the same pinned parent used for the atomic replacement.
-	mode := uint32(0600)
+	mode, gid := newFileMode(), -1
 	current, e := unix.Openat(fd, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if e == nil {
 		f := os.NewFile(uintptr(current), name)
-		st, err := f.Stat()
-		if err != nil || !st.Mode().IsRegular() {
+		var st unix.Stat_t
+		if err := unix.Fstat(current, &st); err != nil || st.Mode&unix.S_IFMT != unix.S_IFREG {
 			f.Close()
 			return ErrEscape
 		}
-		mode = uint32(st.Mode().Perm())
 		b, err := io.ReadAll(io.LimitReader(f, MaxTextBytes+1))
 		f.Close()
 		if err != nil {
@@ -143,21 +207,35 @@ func (n *nativeRoot) replace(p string, data []byte, expected string) error {
 		if len(b) > MaxTextBytes || digest(b) != expected {
 			return ErrConflict
 		}
+		if int(st.Uid) != currentUID() {
+			// A shared file owned by someone else: renaming a new file over it
+			// would silently make the SSH user its owner. Edit in place instead.
+			return writeInPlace(fd, name, &st, data)
+		}
+		mode, gid = uint32(st.Mode&0o777), int(st.Gid)
 	} else if errors.Is(e, unix.ENOENT) {
 		if expected != "missing" {
 			return ErrConflict
 		}
+	} else if denied(e) {
+		return fmt.Errorf("%w: cannot read %q", ErrPermission, name)
 	} else {
 		return ErrEscape
 	}
 	temp := ".botsteam-cas-" + randomID()
 	tmp, e := unix.Openat(fd, temp, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0600)
+	if denied(e) {
+		return fmt.Errorf("%w: folder for %q is not writable", ErrPermission, name)
+	}
 	if e != nil {
 		return e
 	}
 	defer unix.Unlinkat(fd, temp, 0)
 	f := os.NewFile(uintptr(tmp), temp)
 	_, e = f.Write(data)
+	if e == nil && gid >= 0 {
+		_ = unix.Fchown(tmp, -1, gid) // keep the file's group when allowed; before chmod (chown can clear setgid)
+	}
 	if e == nil {
 		e = f.Chmod(os.FileMode(mode))
 	}
@@ -169,7 +247,35 @@ func (n *nativeRoot) replace(p string, data []byte, expected string) error {
 		return e
 	}
 	if e = unix.Renameat(fd, temp, fd, name); e != nil {
+		if denied(e) {
+			return fmt.Errorf("%w: cannot replace %q", ErrPermission, name)
+		}
 		return e
 	}
 	return unix.Fsync(fd)
+}
+
+// writeInPlace keeps owner, group, mode and hard links of a file the SSH user
+// may write but does not own. It must still be the same inode that was checked.
+func writeInPlace(fd int, name string, checked *unix.Stat_t, data []byte) error {
+	w, e := unix.Openat(fd, name, unix.O_WRONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if denied(e) {
+		return fmt.Errorf("%w: %q belongs to another user and is not writable", ErrPermission, name)
+	}
+	if e != nil {
+		return ErrEscape
+	}
+	f := os.NewFile(uintptr(w), name)
+	defer f.Close()
+	var now unix.Stat_t
+	if unix.Fstat(w, &now) != nil || now.Dev != checked.Dev || now.Ino != checked.Ino || now.Mode&unix.S_IFMT != unix.S_IFREG {
+		return ErrConflict
+	}
+	if e = f.Truncate(0); e == nil {
+		_, e = f.WriteAt(data, 0)
+	}
+	if e == nil {
+		e = f.Sync()
+	}
+	return e
 }

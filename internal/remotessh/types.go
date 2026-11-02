@@ -21,6 +21,8 @@ var (
 	ErrEscape          = errors.New("path outside workspace or symlink/special file")
 	ErrOffline         = errors.New("remote connection offline")
 	ErrNotFound        = errors.New("remote file not found")
+	// ErrPermission is the SSH user's OS permission, never a workspace escape.
+	ErrPermission = errors.New("permission denied for the SSH user")
 	// ErrNotStarted is definitive: no remote process exists for this Run.
 	ErrNotStarted = errors.New("remote Run not started")
 )

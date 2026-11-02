@@ -310,12 +310,26 @@
       const form = node("form", "ssh-directory-form"), input = this.field(form, this.text("远端原生绝对路径", "Native absolute remote path"), "path", data.path || path);
       const go = node("button", "text-btn", this.text("前往", "Go")); go.type = "submit"; form.appendChild(go);
       form.addEventListener("submit", event => { event.preventDefault(); this.action(() => this.directories(status, input.value.trim())); });
-      this.body.append(form, node("p", "ssh-note", this.text("目录在远端解析为规范路径；不创建、不复制文件。链接目录、UNC/网络路径与 helper 私有目录不能作为工作区。", "Resolved remotely to a canonical path; nothing is created or copied. Linked directories, UNC/network paths and the helper's private directory cannot be workspaces.")));
+      this.body.append(form, node("p", "ssh-note", this.text("目录在远端解析为规范路径；只有“新建文件夹”会创建目录，不复制文件。链接目录、UNC/网络路径与 helper 私有目录不能作为工作区。", "Resolved remotely to a canonical path; only “New folder” creates anything and nothing is copied. Linked directories, UNC/network paths and the helper's private directory cannot be workspaces.")));
       const list = node("div", "ssh-directory-list");
       if (data.parent) list.appendChild(this.button(this.text("↑ 上级目录", "↑ Parent directory"), () => this.directories(status, data.parent)));
       for (const entry of data.entries || []) list.appendChild(this.button(`📁 ${entry.name}`, () => this.directories(status, entry.path)));
       if (!(data.entries || []).length) list.appendChild(node("p", "ssh-note", this.text("没有子目录。", "No subdirectories.")));
       this.body.appendChild(list);
+      // Like the local system picker's "New Folder": one child of the current directory.
+      const create = node("form", "ssh-directory-form ssh-mkdir-form"), folder = this.field(create, this.text("新建文件夹", "New folder"), "folder", "");
+      folder.placeholder = this.text("文件夹名称", "Folder name");
+      const make = node("button", "text-btn", this.text("创建", "Create")); make.type = "submit"; create.appendChild(make);
+      create.addEventListener("submit", event => {
+        event.preventDefault();
+        const name = folder.value.trim();
+        if (!name) return;
+        this.action(async () => {
+          const made = await this.api(`/api/ssh/connections/${encodeURIComponent(status.id)}/directories/create`, { method: "POST", body: { path: data.path, name } });
+          if (generation === this.seq) await this.directories(status, made.path);
+        });
+      });
+      this.body.appendChild(create);
       const leaf = (data.path || "").split(/[\\/]/).filter(Boolean).at(-1) || data.path || "";
       this.body.appendChild(this.button(this.text(`打开远端目录「${leaf}」`, `Open remote directory “${leaf}”`), async () => {
         const project = await this.api("/api/projects/open-remote", { method: "POST", body: { connection_id: status.id, path: data.path } });

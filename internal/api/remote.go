@@ -32,6 +32,8 @@ type RemoteService struct {
 	authorities map[string]string            // stable authority -> current connection ID
 	profiles    map[string]remotessh.Profile // connection ID -> frozen profile
 	consents    map[string]bool              // connection/epoch/provider/endpoint -> explicit disclosure
+	forwardMu   sync.Mutex
+	forwards    map[remoteForwardKey]*remotessh.Forward // Browser loopback forwards; see remote_forward.go
 }
 
 func NewRemoteService(opts remotessh.Options) (*RemoteService, error) {
@@ -188,6 +190,7 @@ func (s *Server) remoteRoutes() {
 	s.mux.HandleFunc("POST /api/ssh/connections/{id}/trust", s.handleSSHTrust)
 	s.mux.HandleFunc("POST /api/ssh/connections/{id}/install", s.handleSSHInstall)
 	s.mux.HandleFunc("POST /api/ssh/connections/{id}/directories", s.handleSSHDirectories)
+	s.mux.HandleFunc("POST /api/ssh/connections/{id}/directories/create", s.handleSSHCreateDirectory)
 	s.mux.HandleFunc("GET /api/ssh/connections/{id}/activity", s.handleSSHActivity)
 	s.mux.HandleFunc("GET /api/ssh/connections/{id}/providers", s.handleSSHProviders)
 	s.mux.HandleFunc("POST /api/ssh/connections/{id}/provider-consent", s.handleSSHProviderConsent)
@@ -469,15 +472,47 @@ func (s *Server) handleSSHDirectories(w http.ResponseWriter, r *http.Request) {
 		remoteError(w, err)
 		return
 	}
+	writeJSON(w, 200, directoryView(result, profile.OS))
+}
+
+func directoryView(result remotessh.BrowseResult, remoteOS string) map[string]any {
 	separator := "/"
-	if profile.OS == "windows" {
+	if remoteOS == "windows" {
 		separator = `\`
 	}
 	list := []map[string]any{}
 	for _, name := range result.Entries {
 		list = append(list, map[string]any{"name": name, "directory": true, "path": strings.TrimRight(result.Path, `/\`) + separator + name})
 	}
-	writeJSON(w, 200, map[string]any{"path": result.Path, "parent": result.Parent, "entries": list})
+	return map[string]any{"path": result.Path, "parent": result.Parent, "entries": list}
+}
+
+// POST /api/ssh/connections/{id}/directories/create {path, name}: the remote
+// picker's "New Folder". Creates exactly one folder; returns its listing.
+func (s *Server) handleSSHCreateDirectory(w http.ResponseWriter, r *http.Request) {
+	if !s.sshAvailable(w) {
+		return
+	}
+	var input struct {
+		Path string `json:"path"`
+		Name string `json:"name"`
+	}
+	if decode(r, &input) != nil || input.Path == "" || strings.TrimSpace(input.Name) == "" {
+		writeError(w, 400, "parent directory and folder name required")
+		return
+	}
+	id := r.PathValue("id")
+	_, _, profile, err := s.services.Remote.authorityOf(id)
+	if err != nil {
+		remoteError(w, err)
+		return
+	}
+	result, err := s.services.Remote.Manager.MakeDirectory(r.Context(), id, input.Path, strings.TrimSpace(input.Name))
+	if err != nil {
+		remoteError(w, err)
+		return
+	}
+	writeJSON(w, 200, directoryView(result, profile.OS))
 }
 func (s *Server) handleOpenRemote(w http.ResponseWriter, r *http.Request) {
 	if !s.sshAvailable(w) {
@@ -762,7 +797,7 @@ func remoteError(w http.ResponseWriter, err error) {
 		status = 409
 	case errors.Is(err, remotessh.ErrVersionRequired):
 		status = 428
-	case errors.Is(err, remotessh.ErrEscape):
+	case errors.Is(err, remotessh.ErrEscape), errors.Is(err, remotessh.ErrPermission):
 		status = 403
 	case errors.Is(err, remotessh.ErrNotFound):
 		status = 404

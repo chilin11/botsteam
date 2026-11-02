@@ -21,17 +21,49 @@ type Forward struct {
 	listener     net.Listener
 	cancel       context.CancelFunc
 	once         sync.Once
+	done         chan struct{}
 }
 
 func (f *Forward) Close() error {
 	var e error
-	f.once.Do(func() { f.cancel(); e = f.listener.Close() })
+	f.once.Do(func() { f.cancel(); e = f.listener.Close(); close(f.done) })
 	return e
 }
 
+// Done is closed once the local listener is released (explicit close, parent
+// context, connection loss or disconnect). A closed forward is never reused.
+func (f *Forward) Done() <-chan struct{} { return f.done }
+
+// localPortAnswers reports whether something on THIS machine already accepts
+// the port on either loopback family. Go listeners set SO_REUSEADDR, so a
+// specific 127.0.0.1 bind could otherwise shadow a local wildcard service.
+func localPortAnswers(port int) bool {
+	for _, host := range []string{"127.0.0.1", "::1"} {
+		conn, e := net.DialTimeout("tcp", net.JoinHostPort(host, strconv.Itoa(port)), 200*time.Millisecond)
+		if e == nil {
+			conn.Close()
+			return true
+		}
+	}
+	return false
+}
+
+// listenLoopback prefers the remote port number locally so absolute redirects,
+// CORS origins and HMR URLs keep working; it never takes over a local service
+// and falls back to a random loopback port.
+func listenLoopback(port int) (net.Listener, error) {
+	if !localPortAnswers(port) {
+		if listener, e := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port))); e == nil {
+			return listener, nil
+		}
+	}
+	return net.Listen("tcp", "127.0.0.1:0")
+}
+
 // ForwardPort opens only local 127.0.0.1 -> SSH direct-tcpip remote 127.0.0.1.
-// The parent must derive browserScope/projectID from trusted local identity and
-// enforce navigation scope. A listener is NOT a remote service health result.
+// The parent must derive browserScope/projectID from trusted local identity.
+// ctx must outlive the request that asked for it; the forward also closes with
+// the connection. A listener is NOT a remote service health result.
 func (m *Manager) ForwardPort(ctx context.Context, id, projectID, browserScope string, port int) (*Forward, error) {
 	if port < 1 || port > 65535 || port == 8099 || projectID == "" || browserScope == "" {
 		return nil, errors.New("invalid or reserved loopback forward")
@@ -40,18 +72,25 @@ func (m *Manager) ForwardPort(ctx context.Context, id, projectID, browserScope s
 	if e != nil {
 		return nil, e
 	}
-	listener, e := net.Listen("tcp", "127.0.0.1:0")
+	c.mu.Lock()
+	full := len(c.forwards) >= 16
+	c.mu.Unlock()
+	if full {
+		return nil, errors.New("port forward bound exceeded")
+	}
+	listener, e := listenLoopback(port)
 	if e != nil {
 		return nil, e
 	}
 	life, cancel := context.WithCancel(ctx)
-	f := &Forward{ID: randomID(), AuthorityID: id, ProjectID: projectID, BrowserScope: browserScope, Epoch: c.status.Epoch, RemotePort: port, LocalPort: listener.Addr().(*net.TCPAddr).Port, listener: listener, cancel: cancel}
+	f := &Forward{ID: randomID(), AuthorityID: id, ProjectID: projectID, BrowserScope: browserScope, RemotePort: port, LocalPort: listener.Addr().(*net.TCPAddr).Port, listener: listener, cancel: cancel, done: make(chan struct{})}
 	c.mu.Lock()
-	if len(c.forwards) >= 16 {
+	if len(c.forwards) >= 16 || c.status.Stage != "ready" || c.ctx.Err() != nil {
 		c.mu.Unlock()
 		f.Close()
-		return nil, errors.New("port forward bound exceeded")
+		return nil, errors.New("port forward unavailable: connection not ready or bound exceeded")
 	}
+	f.Epoch = c.status.Epoch
 	c.forwards[f.ID] = f
 	c.mu.Unlock()
 	go func() {
