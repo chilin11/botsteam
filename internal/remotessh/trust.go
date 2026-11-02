@@ -31,6 +31,16 @@ func randomID() string {
 	return hex.EncodeToString(b[:])
 }
 
+func createPrivateTemp(dir string) (*os.File, error) {
+	for attempts := 0; attempts < 100; attempts++ {
+		f, err := createPrivateFile(filepath.Join(dir, ".trust-"+randomID()))
+		if !os.IsExist(err) {
+			return f, err
+		}
+	}
+	return nil, fmt.Errorf("create private temporary file: %w", os.ErrExist)
+}
+
 // OpenTrustStore only uses the application's explicit path. Missing files are
 // initialized exclusively; unreadable/malformed/unsafe files are fatal.
 func OpenTrustStore(path string) (*TrustStore, error) {
@@ -41,7 +51,7 @@ func OpenTrustStore(path string) (*TrustStore, error) {
 		return nil, err
 	}
 	s := &TrustStore{path: path}
-	f, e := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	f, e := createPrivateFile(path)
 	switch {
 	case e == nil:
 		if e = f.Close(); e != nil {
@@ -117,7 +127,7 @@ func atomicPrivateWrite(path string, data []byte) error {
 	if e := checkPrivate(filepath.Dir(path), true); e != nil {
 		return e
 	}
-	f, e := os.CreateTemp(filepath.Dir(path), ".trust-*")
+	f, e := createPrivateTemp(filepath.Dir(path))
 	if e != nil {
 		return e
 	}

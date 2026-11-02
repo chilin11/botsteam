@@ -17,6 +17,10 @@ func EnsurePrivateDirectory(path string) error {
 	return checkPrivate(path, true)
 }
 
+func createPrivateFile(path string) (*os.File, error) {
+	return os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+}
+
 func checkPrivate(path string, dir bool) error {
 	st, e := os.Lstat(path)
 	if e != nil {

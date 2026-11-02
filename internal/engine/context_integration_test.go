@@ -63,6 +63,8 @@ func TestBundledPiSameBotCrossProjectFreshStableContext(t *testing.T) {
 	mustWrite(filepath.Join(template, "SYSTEM.md"), "MUST_NOT_DISCOVER_TEMPLATE_SYSTEM")
 	var mu sync.Mutex
 	captures := map[string][]capturedContextRequest{}
+	savedProjects := map[string]bool{}
+	savesReady := make(chan struct{})
 	firstArrivals := make(chan string, 2)
 	release := make(chan struct{})
 	var releaseOnce sync.Once
@@ -84,6 +86,13 @@ func TestBundledPiSameBotCrossProjectFreshStableContext(t *testing.T) {
 		mu.Lock()
 		captures[key] = append(captures[key], raw)
 		step := len(captures[key])
+		if key != "fresh" && step == 2 {
+			// This request follows completed memory_save/skill_save tool calls.
+			savedProjects[key] = true
+			if len(savedProjects) == 2 {
+				close(savesReady)
+			}
+		}
 		mu.Unlock()
 		if key != "fresh" && step == 1 {
 			firstArrivals <- key
@@ -112,6 +121,15 @@ func TestBundledPiSameBotCrossProjectFreshStableContext(t *testing.T) {
 			}}, nil)
 			emit(map[string]any{}, "tool_calls")
 		} else if step == 2 {
+			// Concurrent runs need not save at the same speed. Neither search
+			// may assume the other project's memory exists until both saved.
+			select {
+			case <-savesReady:
+			case <-r.Context().Done():
+				return
+			case <-ctx.Done():
+				return
+			}
 			emit(map[string]any{"role": "assistant", "tool_calls": []any{
 				call(0, "memory_search", map[string]any{"query": "context-fixture"}),
 				call(1, "skill_list", map[string]any{"query": "context-fixture"}),

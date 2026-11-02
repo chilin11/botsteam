@@ -11,6 +11,22 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+// Both directories and files must name the current user explicitly: an elevated
+// Windows token can otherwise default new file ownership to Administrators.
+func privateSecurityDescriptor() (*windows.SECURITY_DESCRIPTOR, error) {
+	token, err := windows.OpenCurrentProcessToken()
+	if err != nil {
+		return nil, err
+	}
+	defer token.Close()
+	user, err := token.GetTokenUser()
+	if err != nil {
+		return nil, err
+	}
+	sid := user.User.Sid.String()
+	return windows.SecurityDescriptorFromString("O:" + sid + "D:P(A;OICI;FA;;;" + sid + ")(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")
+}
+
 // EnsurePrivateDirectory creates application storage with a protected DACL.
 // Existing directories are checked, never silently repaired or trusted.
 func EnsurePrivateDirectory(path string) error {
@@ -18,17 +34,7 @@ func EnsurePrivateDirectory(path string) error {
 	if err != nil {
 		return err
 	}
-	token, err := windows.OpenCurrentProcessToken()
-	if err != nil {
-		return err
-	}
-	defer token.Close()
-	user, err := token.GetTokenUser()
-	if err != nil {
-		return err
-	}
-	sid := user.User.Sid.String()
-	sd, err := windows.SecurityDescriptorFromString("O:" + sid + "D:P(A;OICI;FA;;;" + sid + ")(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")
+	sd, err := privateSecurityDescriptor()
 	if err != nil {
 		return err
 	}
@@ -39,6 +45,26 @@ func EnsurePrivateDirectory(path string) error {
 		return err
 	}
 	return checkPrivate(path, true)
+}
+
+// Create the owner and protected DACL atomically with the new file. Never open,
+// truncate or silently repair an existing path (including a reparse point).
+func createPrivateFile(path string) (*os.File, error) {
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return nil, err
+	}
+	sd, err := privateSecurityDescriptor()
+	if err != nil {
+		return nil, err
+	}
+	attrs := windows.SecurityAttributes{Length: uint32(unsafe.Sizeof(windows.SecurityAttributes{})), SecurityDescriptor: sd}
+	handle, err := windows.CreateFile(name, windows.GENERIC_WRITE, 0, &attrs, windows.CREATE_NEW, windows.FILE_ATTRIBUTE_NORMAL|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	runtime.KeepAlive(sd)
+	if err != nil {
+		return nil, &os.PathError{Op: "open", Path: path, Err: err}
+	}
+	return os.NewFile(uintptr(handle), path), nil
 }
 
 // Check actual DACLs for the local SSH trust store. SYSTEM/Administrators are

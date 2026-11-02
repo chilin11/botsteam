@@ -49,7 +49,7 @@ func TestWindowsPrivateACLAndTrustReplacement(t *testing.T) {
 		t.Fatal(err)
 	}
 	file := filepath.Join(dir, "known_hosts")
-	if err := os.WriteFile(file, []byte("first"), 0600); err != nil {
+	if err := atomicPrivateWrite(file, []byte("first")); err != nil {
 		t.Fatal(err)
 	}
 	if err := checkPrivate(file, false); err != nil {
@@ -94,5 +94,44 @@ func TestWindowsCreatesProtectedTrustDirectory(t *testing.T) {
 	testSetPrivateACL(t, dir, true)
 	if err := EnsurePrivateDirectory(dir); err == nil {
 		t.Fatal("silently trusted an existing public directory")
+	}
+}
+
+func TestWindowsPrivateFileCreationIsProtectedAndExclusive(t *testing.T) {
+	dir := t.TempDir()
+	preparePrivateTestDir(t, dir)
+	path := filepath.Join(dir, "private-file")
+	f, err := createPrivateFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err = f.WriteString("unchanged"); err != nil {
+		t.Fatal(err)
+	}
+	if err = f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err = checkPrivate(path, false); err != nil {
+		t.Fatal(err)
+	}
+	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		t.Fatal(err)
+	}
+	control, _, err := sd.Control()
+	if err != nil || control&windows.SE_DACL_PROTECTED == 0 {
+		t.Fatalf("new private file must have a protected DACL: control=%v err=%v", control, err)
+	}
+	other, err := createPrivateFile(path)
+	if other != nil {
+		other.Close()
+	}
+	if !os.IsExist(err) {
+		t.Fatalf("existing file was not rejected: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || string(data) != "unchanged" {
+		t.Fatalf("exclusive create modified existing content: %q %v", data, err)
 	}
 }
