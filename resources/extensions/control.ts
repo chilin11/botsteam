@@ -52,6 +52,7 @@ export default async function (pi: any) {
     if (payload && typeof payload === "object" && typeof payload.prompt_cache_key === "string") return { ...payload, prompt_cache_key: cacheKey };
   });
   attachServiceTier(pi, url, token);
+  installProviderRetryCompatibility(pi);
   attachModelObservation(pi, (body: any, signal: AbortSignal) => fetch(`${url}/model-observation`, { method: "POST", redirect: "error", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` }, body: JSON.stringify(body), signal }));
   // Like PI-Desktop: a hyphenated session header lets a gateway keep one
   // conversation on one backend (its cache) even when proxies drop session_id.
@@ -269,6 +270,18 @@ function attachModelObservation(pi: any, send: (body: any, signal: AbortSignal) 
     if (event?.message?.role === "assistant") await finish(event.message);
   });
   pi.on("agent_end", () => finish());
+}
+
+// This bundled Pi recognizes "connection error" but not CPA's raw TCP reset
+// wording. Normalize only that transient cause; native Pi still owns the bounded
+// retry, backoff, cancellation and omission of incomplete responses.
+function installProviderRetryCompatibility(pi: any) {
+  pi.on("message_end", (event: any) => {
+    const message = event?.message;
+    if (message?.role !== "assistant" || message.stopReason !== "error" || typeof message.errorMessage !== "string") return;
+    if (/authentication_error|permission_error|invalid_request_error|\b40[0-4]\b/i.test(message.errorMessage)) return;
+    if (/\bECONNRESET\b|connection reset by peer/i.test(message.errorMessage)) message.errorMessage = `Connection error: ${message.errorMessage}`;
+  });
 }
 
 // Service-tier routing is Run-scoped, not a prompt/model/reasoning optimization.

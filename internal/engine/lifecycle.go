@@ -542,6 +542,7 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 		}
 	}
 	config := piruntime.Config{PiPath: e.opts.PiPath, WorkDir: root, AgentDir: e.opts.AgentDir, SystemPrompt: prompt.system, ExtensionPath: setup.ExtensionPath, Env: env, MCPSnapshot: setup.MCPSnapshot, ProviderID: emp.ProviderID, ModelID: emp.ModelID, ThinkingLevel: thinking, AutoCompaction: &emp.AutoCompact, SessionDir: plan.dir, SessionID: plan.id, SessionFile: sessionFile}
+	config.TransientRetry = serviceTier.Preference != "fast"
 	if setup.WorkDir != "" {
 		config.WorkDir = setup.WorkDir
 		config.SessionFile = plan.file
@@ -585,13 +586,9 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 	if err = e.emit(j.ctx, t.ID, runID, "run_starting", emp.ID); err != nil {
 		return err
 	}
-	if t.ParentID != "" {
-		// A failed member returns its scope to the Leader rather than making
-		// repeated quota/model requests. Root chats retain their retry policy.
-		if _, err = client.Call(j.ctx, "set_auto_retry", map[string]any{"enabled": false}); err != nil {
-			return fmt.Errorf("disable member automatic retry: %w", err)
-		}
-	} else if err = client.ConfigureServiceTierRetry(j.ctx, serviceTier); err != nil {
+	// Native Pi retries transient model failures within this Run. It does not
+	// restart the task or replay completed tools. Fast keeps its no-retry policy.
+	if err = client.ConfigureServiceTierRetry(j.ctx, serviceTier); err != nil {
 		return fmt.Errorf("disable Fast automatic retry: %w", err)
 	}
 	effective, err := client.ConfirmStartup(j.ctx)
