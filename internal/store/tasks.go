@@ -31,6 +31,18 @@ func scanTask(row scanner) (*core.Task, error) {
 	}
 	return &t, nil
 }
+func loopAt(ctx context.Context, db *sql.DB, id string) (*core.LoopConfig, error) {
+	var loop core.LoopConfig
+	err := db.QueryRowContext(ctx, `SELECT criteria,max_rounds FROM task_loops WHERE task_id=?`, id).Scan(&loop.Criteria, &loop.MaxRounds)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &loop, nil
+}
+
 func (s *Store) GetTask(ctx context.Context, id string) (*core.Task, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -39,6 +51,9 @@ func (s *Store) GetTask(ctx context.Context, id string) (*core.Task, error) {
 		return nil, nil
 	}
 	if err != nil {
+		return nil, err
+	}
+	if t.Loop, err = loopAt(ctx, s.db, t.ID); err != nil {
 		return nil, err
 	}
 	if t.Control, err = controlAt(ctx, s.db, t.ID); err != nil {
@@ -80,6 +95,9 @@ func (s *Store) listTasks(ctx context.Context, where string, args ...any) ([]cor
 	}
 	rows.Close()
 	for i := range list {
+		if list[i].Loop, err = loopAt(ctx, s.db, list[i].ID); err != nil {
+			return nil, err
+		}
 		if list[i].Control, err = controlAt(ctx, s.db, list[i].ID); err != nil {
 			return nil, err
 		}

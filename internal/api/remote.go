@@ -3,7 +3,6 @@ package api
 import (
 	"botsteam/internal/core"
 	"botsteam/internal/permissions"
-	"botsteam/internal/piruntime"
 	"botsteam/internal/remotessh"
 	"botsteam/internal/store"
 	"context"
@@ -34,10 +33,11 @@ type RemoteService struct {
 	consents    map[string]bool              // connection/epoch/provider/endpoint -> explicit disclosure
 	forwardMu   sync.Mutex
 	forwards    map[remoteForwardKey]*remotessh.Forward // Browser loopback forwards; see remote_forward.go
+	localTools  map[string]*remotessh.ToolRun           // real local Run -> remote tools only
 }
 
 func NewRemoteService(opts remotessh.Options) (*RemoteService, error) {
-	r := &RemoteService{authorities: map[string]string{}, profiles: map[string]remotessh.Profile{}, consents: map[string]bool{}}
+	r := &RemoteService{authorities: map[string]string{}, profiles: map[string]remotessh.Profile{}, consents: map[string]bool{}, localTools: map[string]*remotessh.ToolRun{}}
 	opts.OnStatus = r.onStatus
 	manager, err := remotessh.NewManager(opts)
 	if err != nil {
@@ -105,6 +105,15 @@ type stableWorkspace struct {
 }
 
 func (w stableWorkspace) Ref() remotessh.WorkspaceRef { return w.ref }
+
+// ReadChunk forwards the optional raw-range reader of the wrapped workspace.
+func (w stableWorkspace) ReadChunk(ctx context.Context, p string, offset int64, length int) (remotessh.FileChunk, error) {
+	reader, ok := w.WorkspaceIO.(remotessh.ChunkReader)
+	if !ok {
+		return remotessh.FileChunk{}, remotessh.ErrHelperOutdated
+	}
+	return reader.ReadChunk(ctx, p, offset, length)
+}
 
 func (r *RemoteService) wrap(io remotessh.WorkspaceIO, authority string) remotessh.WorkspaceIO {
 	ref := io.Ref()
@@ -254,6 +263,10 @@ func (s *Server) handleSSHProfiles(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "choose an explicit absolute private key file; ~/.ssh is never scanned")
 		return
 	}
+	if err := remotessh.ValidateRuntimeDirectory(config.Profile); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
 	if err := s.store.SaveSSHProfile(r.Context(), &record); err != nil {
 		status := 400
 		if errors.Is(err, store.ErrRemoteRevision) {
@@ -281,7 +294,7 @@ func (s *Server) connectionView(status remotessh.ConnectionStatus) sshConnection
 	svc.mu.RLock()
 	profile := svc.profiles[status.ID]
 	svc.mu.RUnlock()
-	view := sshConnectionView{ConnectionStatus: status, PiArchiveCached: remotessh.PiArchiveAvailable(svc.opts.PiArchivesDir, profile.OS+"/"+profile.Arch), ValidationTarget: remotessh.ValidationKey(profile)}
+	view := sshConnectionView{ConnectionStatus: status, ValidationTarget: remotessh.ValidationKey(profile)}
 	if profile.Hostname != "" {
 		view.ProfileLabel = fmt.Sprintf("%s@%s:%d", profile.User, profile.Hostname, profile.Port)
 	}
@@ -561,79 +574,13 @@ func (s *Server) handleOpenRemote(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 201, project)
 }
 
-// handleSSHProviders lists what a remote Run would disclose, per Provider.
+// Compatibility routes for older frontends. Provider export is no longer an
+// SSH operation: the agent uses the App's local configuration directly.
 func (s *Server) handleSSHProviders(w http.ResponseWriter, r *http.Request) {
-	if !s.sshAvailable(w) {
-		return
-	}
-	id := r.PathValue("id")
-	_, status, _, err := s.services.Remote.authorityOf(id)
-	if err != nil {
-		remoteError(w, err)
-		return
-	}
-	mf, err := piruntime.ReadModelsFile(s.agentDir())
-	if err != nil {
-		writeJSON(w, 200, []any{})
-		return
-	}
-	names := make([]string, 0, len(mf.Providers))
-	for name := range mf.Providers {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	list := []map[string]any{}
-	for _, name := range names {
-		item := map[string]any{"provider_id": name}
-		models := mf.Providers[name].Models
-		if len(models) == 0 {
-			item["exportable"], item["reason"] = false, "no listed models"
-		} else if snapshot, e := piruntime.ExportRemoteProvider(s.agentDir(), name, models[0].ID); e != nil {
-			item["exportable"], item["reason"] = false, e.Error()
-		} else {
-			item["exportable"], item["base_url"], item["api"], item["has_secret"] = true, snapshot.BaseURL, snapshot.API, snapshot.HasSecret
-			item["approved"] = s.services.Remote.providerApproved(id, status.Epoch, name, snapshot.BaseURL)
-			clear(snapshot.Env)
-		}
-		list = append(list, item)
-	}
-	writeJSON(w, 200, list)
+	writeJSON(w, 200, []any{})
 }
 func (s *Server) handleSSHProviderConsent(w http.ResponseWriter, r *http.Request) {
-	if !s.sshAvailable(w) {
-		return
-	}
-	var input struct {
-		ProviderID string `json:"provider_id"`
-		BaseURL    string `json:"base_url"`
-		Accept     *bool  `json:"accept"`
-		Epoch      uint64 `json:"expected_epoch"`
-	}
-	if decode(r, &input) != nil || input.Accept == nil || input.ProviderID == "" || input.BaseURL == "" {
-		writeError(w, 400, "explicit Provider, endpoint and decision required")
-		return
-	}
-	id := r.PathValue("id")
-	_, status, _, err := s.services.Remote.authorityOf(id)
-	if err != nil {
-		remoteError(w, err)
-		return
-	}
-	if status.Epoch != input.Epoch {
-		writeError(w, 409, "connection epoch changed; review the disclosure again")
-		return
-	}
-	key := consentKey(id, status.Epoch, input.ProviderID, input.BaseURL)
-	s.services.Remote.mu.Lock()
-	if *input.Accept {
-		s.services.Remote.consents[key] = true
-	} else {
-		delete(s.services.Remote.consents, key)
-	}
-	s.services.Remote.mu.Unlock()
-	audit, _ := json.Marshal(map[string]any{"connection_id": id, "epoch": status.Epoch, "provider_id": input.ProviderID, "base_url": input.BaseURL, "accept": *input.Accept})
-	_, _ = s.store.RecordEvent(r.Context(), "", "", "ssh_provider_disclosure", string(audit))
-	writeJSON(w, 200, map[string]bool{"approved": *input.Accept})
+	writeError(w, 410, "Provider disclosure is disabled: model requests and keys stay in the local App")
 }
 func (s *Server) sshActivity(ctx context.Context, id string) ([]core.Task, int, error) {
 	service := s.services.Remote
@@ -797,7 +744,7 @@ func remoteError(w http.ResponseWriter, err error) {
 		status = 403
 	case errors.Is(err, remotessh.ErrNotFound):
 		status = 404
-	case errors.Is(err, store.ErrRemoteQuarantined):
+	case errors.Is(err, store.ErrRemoteQuarantined), errors.Is(err, remotessh.ErrHelperOutdated):
 		status = 409
 	}
 	writeError(w, status, fmt.Sprint(err))

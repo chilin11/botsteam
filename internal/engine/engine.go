@@ -17,12 +17,13 @@ import (
 // RunSetup binds a task-scoped extension/environment. Cleanup runs after the process exits.
 type RunSetup struct {
 	ExtensionPath string
+	WorkDir       string // private local CWD when project tools execute over SSH
 	Env           map[string]string
 	MCPSnapshot   json.RawMessage
 	Cleanup       func()
-	// Remote targets only: the host supplies a transport into the SAME Client and
-	// event pump (never another model loop). RemoteEpoch fences the execution
-	// record; CleanupProof returns the supervisor-confirmed receipt or an error.
+	// SSH targets use the SAME local Client and model configuration. The factory
+	// binds remote tools without exporting Provider credentials. RemoteEpoch and
+	// CleanupProof fence and confirm the remote Shell session.
 	ClientFactory func(piruntime.Config, RemoteSession) (*piruntime.Client, error)
 	RemoteEpoch   string
 	CleanupProof  func(context.Context) (json.RawMessage, error)
@@ -137,6 +138,7 @@ type SubmitTaskRequest struct {
 	AssignedEmployeeID string             `json:"assigned_employee_id,omitempty"`
 	ParentTaskID       string             `json:"parent_task_id,omitempty"`
 	ConversationID     string             `json:"conversation_id,omitempty"` // project chat thread; empty uses the latest
+	Loop               *core.LoopConfig   `json:"loop,omitempty"`
 }
 
 // stopKey scopes a team-stop fence: a whole project, or one conversation in it.
@@ -222,7 +224,10 @@ func (e *Engine) submit(ctx context.Context, req SubmitTaskRequest, insideFence 
 	if mode == core.ModeLeader && (emp.Role != "leader" || emp.ID != p.LeaderEmployeeID) {
 		return nil, errors.New("leader mode requires project's configured leader")
 	}
-	t := &core.Task{ID: core.NewID("task"), ProjectID: p.ID, Title: req.Title, Description: req.Description, AssignedEmployeeID: id, Mode: mode, Channel: channel, ConversationID: req.ConversationID, Status: core.TaskPending}
+	if req.Loop != nil && (mode != core.ModeDirect || strings.TrimSpace(req.Description) == "" || strings.TrimSpace(req.Loop.Criteria) == "" || len(req.Loop.Criteria) > 4096 || req.Loop.MaxRounds < 1 || req.Loop.MaxRounds > 3) {
+		return nil, errors.New("loop requires a direct Bot, goal, criteria and 1–3 rounds")
+	}
+	t := &core.Task{ID: core.NewID("task"), ProjectID: p.ID, Title: req.Title, Description: req.Description, AssignedEmployeeID: id, Mode: mode, Channel: channel, ConversationID: req.ConversationID, Status: core.TaskPending, Loop: req.Loop}
 	if e.chatCompactingLocked(t) {
 		return nil, ErrContextBusy
 	}

@@ -66,6 +66,8 @@ export default async function (pi: any) {
   const leaderOnly = new Set(["team_list", "delegate_tasks", "delegate_task", "task_result"]);
   const isLeader = process.env.BOTSTEAM_TOOLSET === "leader";
   const groups = new Set(["files", "shell", "browser", "computer", "review", "planning"]);
+	const sshTools: string[] | null = process.env.BOTSTEAM_SSH_TOOLS ? JSON.parse(process.env.BOTSTEAM_SSH_TOOLS) : null;
+	if (sshTools && (!Array.isArray(sshTools) || sshTools.some(name => typeof name !== "string"))) throw new Error("Invalid SSH tool allowlist");
   const configured = JSON.parse(process.env.BOTSTEAM_TOOL_CAPABILITIES || "null");
   if (configured !== null && (!Array.isArray(configured) || configured.length > groups.size || new Set(configured).size !== configured.length || configured.some((key: any) => !groups.has(key)))) throw new Error("Invalid role tool capabilities");
   const enabled = (group: string) => configured === null || configured.includes(group);
@@ -79,18 +81,37 @@ export default async function (pi: any) {
   };
   // Freeze once per process. Role settings never hot-rewrite a running toolset.
   pi.on("session_start", () => {
+		if (sshTools) { pi.setActiveTools(sshTools); return; }
     if (configured === null) return;
     pi.setActiveTools(pi.getActiveTools().filter((name: string) => !toolGroup(name) || enabled(toolGroup(name))));
   });
   installQuestionBarrier(pi);
   // Remove only our private identity from extension diagnostics; never print it.
   async function call(path: string, data: unknown, signal?: AbortSignal) {
-    const timeout = AbortSignal.timeout(150_000);
+	const duration = path === "ssh-tool" && (data as any)?.name === "bash" ? (Math.max(120, (data as any)?.args?.timeout || 120) + 160) * 1000 : 150_000;
+	const timeout = AbortSignal.timeout(duration);
     const response = await fetch(`${url}/${path}`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` }, body: JSON.stringify(data), signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
     const result = await response.json();
     if (!response.ok) throw Object.assign(new Error(result.error || `Botsteam request denied (${response.status})`), { status: response.status });
     return result;
   }
+	if (sshTools) {
+		const definitions: Record<string, any> = {
+			read: { description: "Read UTF-8 text on the SSH host through root-confined no-follow handles (512 KiB max). Paths are relative to the remote project. Use offset/limit for bounded line windows.", parameters: object({ path: text, offset: {type:"integer",minimum:1}, limit: {type:"integer",minimum:1,maximum:2000} }, ["path"]) },
+			ls: { description: "List regular files and directories in the SSH project, excluding links and special files.", parameters: object({path:text}) },
+			bash: { description: "Run a command on the SSH host in this project, including builds and deployment. Uses the remote account and toolchain, never the local App environment or Provider keys. Explicit project Shell permission applies; not an OS sandbox. No automatic retry or background detachment.", parameters: object({command:text, timeout:{type:"integer",minimum:1,maximum:21600}},["command"]) },
+		};
+		for (const [name, definition] of Object.entries(definitions)) if (sshTools.includes(name)) pi.registerTool({name,label:name,...definition,
+			async execute(callID: string,args: any,signal?: AbortSignal) {
+				const data = await call("ssh-tool",{name,call_id:callID,args: name === "read" ? {path:args.path} : args},signal);
+				if (name === "read") {
+					const lines = data.content.split("\n"), start = Math.max(0,(args.offset || 1)-1), limit = args.limit || 2000;
+					return {content:[{type:"text",text:JSON.stringify({path:data.path,version:data.version,total_lines:lines.length,offset:start+1,content:lines.slice(start,start+limit).map((line: string,index: number)=>`${start+index+1}: ${line}`).join("\n"),truncated:start+limit<lines.length})}],details:undefined};
+				}
+				return {content:[{type:"text",text:JSON.stringify(data)}],details:undefined,...(name === "bash" && data.exit_code !== 0 ? {isError:true} : {})};
+			}
+		});
+	}
   // Keep the pinned native schemas; Go performs writes and observes real changes.
   // Native edit details contain full diff/patch; native write has no details.
   const { createWriteTool, createEditTool } = await import("@earendil-works/pi-coding-agent");
@@ -124,6 +145,7 @@ export default async function (pi: any) {
     });
   }
   pi.on("tool_call", async (event: any, ctx: any) => {
+	if (sshTools) return sshTools.includes(event.toolName) ? undefined : {block:true,reason:"Tool unavailable for SSH; local execution is forbidden"};
     if (event.toolName in fileTools || event.toolName in tools || event.toolName === "plugin_list") return;
     try {
       await call("authorize", { call_id: event.toolCallId, tool: event.toolName, input: event.input }, ctx.signal);
@@ -133,6 +155,7 @@ export default async function (pi: any) {
   });
   pi.on("tool_result", async (event: any) => {
     if (event.toolName in fileTools || event.toolName in tools || event.toolName === "plugin_list") return;
+	if (sshTools) return;
     // Failed release must fail closed: Go retains the lease until run teardown.
     // A failed write/edit drops the file claim it created; successful ones keep it.
     await call("release", { call_id: event.toolCallId, failed: event.isError === true });

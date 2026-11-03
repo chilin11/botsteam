@@ -27,8 +27,10 @@ type helperServer struct {
 	peer              *peer
 	ready             bool
 	installing        bool
+	toolsOnly         bool
 	workspaces        map[string]*FileWorkspace
 	runs              map[string]*helperRun
+	toolRuns          map[string]*helperToolRun
 	heartbeat         time.Time
 }
 
@@ -51,6 +53,11 @@ func ServeHelper(ctx context.Context, opts HelperOptions) error {
 	private := filepath.Dir(canonical)
 	if e = checkPrivate(private, true); e != nil {
 		return e
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		if err = validateRuntimeHome(private, home); err != nil {
+			return err
+		}
 	}
 	if e = exchangeMagic(opts.Stdin, opts.Stdout, false); e != nil {
 		return e
@@ -76,7 +83,9 @@ func ServeHelper(ctx context.Context, opts HelperOptions) error {
 	life, cancel := context.WithCancel(ctx)
 	defer cancel()
 	s := &helperServer{path: canonical, private: private, instance: randomID(), epoch: first.Epoch, workspaces: map[string]*FileWorkspace{}, runs: map[string]*helperRun{}, heartbeat: time.Now()}
-	s.peer = newPeer(life, opts.Stdin, opts.Stdout, first.Epoch, cancel, s.handle, nil)
+	peerReady := make(chan struct{})
+	s.peer = newPeer(life, opts.Stdin, opts.Stdout, first.Epoch, cancel, func(ctx context.Context, f frame) (json.RawMessage, error) { <-peerReady; return s.handle(ctx, f) }, nil)
+	close(peerReady) // publish s.peer before any handler can use its lifetime
 	// Missing heartbeats stop admission and all supervised processes; a receipt
 	// is persisted only AFTER actual wait/event drain and private cleanup.
 	ticker := time.NewTicker(time.Second)
@@ -104,8 +113,20 @@ cleanup:
 		runs = append(runs, r)
 	}
 	s.mu.Unlock()
+	s.mu.Lock()
+	tools := make([]*helperToolRun, 0, len(s.toolRuns))
+	for _, r := range s.toolRuns {
+		tools = append(tools, r)
+	}
+	s.mu.Unlock()
 	var result error
 	for _, r := range runs {
+		stop, done := context.WithTimeout(context.Background(), 4*time.Second)
+		_, e := r.stop(stop)
+		done()
+		result = errors.Join(result, e)
+	}
+	for _, r := range tools {
 		stop, done := context.WithTimeout(context.Background(), 4*time.Second)
 		_, e := r.stop(stop)
 		done()
@@ -158,11 +179,58 @@ func (s *helperServer) handle(ctx context.Context, f frame) (json.RawMessage, er
 	}
 	s.mu.Lock()
 	ready := s.ready
+	toolsOnly := s.toolsOnly
 	s.mu.Unlock()
 	if !ready {
 		return nil, errors.New("helper/Pi installation not ready")
 	}
 	switch f.Kind {
+	case "tools_begin":
+		var req ToolRunRequest
+		if err := decodeToolRequest(f.Body, &req); err != nil {
+			return nil, err
+		}
+		if req.RunHandle != f.Run {
+			return nil, ErrNotStarted
+		}
+		r, err := s.beginTools(req)
+		if err != nil {
+			return nil, err
+		}
+		return marshal(r.ack)
+	case "shell_start", "shell_poll", "tools_stop":
+		var req ShellRequest
+		if err := decodeToolRequest(f.Body, &req); err != nil {
+			return nil, err
+		}
+		s.mu.Lock()
+		r := s.toolRuns[f.Run]
+		s.mu.Unlock()
+		if r == nil && f.Kind == "tools_stop" {
+			out, err := s.readReceipt(f.Run, req.Nonce, s.epoch)
+			if err != nil || out.Cleanup != "confirmed" {
+				return nil, ErrCleanupUnknown
+			}
+			return marshal(out)
+		}
+		if r == nil || req.Nonce != r.request.RunNonce {
+			return nil, ErrCleanupUnknown
+		}
+		if f.Kind == "shell_start" {
+			return nil, r.startShell(req)
+		}
+		if f.Kind == "shell_poll" {
+			out, err := r.shellResult(req.CallID)
+			if err != nil {
+				return nil, err
+			}
+			return marshal(out)
+		}
+		out, err := r.stop(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return marshal(out)
 	case "browse":
 		var req struct {
 			Path string `json:"path"`
@@ -205,10 +273,24 @@ func (s *helperServer) handle(ctx context.Context, f frame) (json.RawMessage, er
 		}
 		s.mu.Unlock()
 		return marshal(w.Ref())
-	case "list", "read", "apply", "diff", "rules", "git_head":
+	case "list", "read", "read_chunk", "apply", "diff", "rules", "git_head":
 		var req fileRequest
 		if e := decode(f.Body, &req); e != nil {
 			return nil, e
+		}
+		if f.Run != "" {
+			s.mu.Lock()
+			run := s.toolRuns[f.Run]
+			s.mu.Unlock()
+			if run == nil {
+				return nil, ErrOffline
+			}
+			run.mu.Lock()
+			defer run.mu.Unlock()
+			if run.closed || run.ctx.Err() != nil || run.request.Workspace.RootIdentity != req.Workspace.RootIdentity || run.request.Workspace.CanonicalRoot != req.Workspace.CanonicalRoot {
+				return nil, ErrOffline
+			}
+			// Stop waits for all admitted file operations before writing its proof.
 		}
 		w, e := s.workspace(req.Workspace)
 		if e != nil {
@@ -220,6 +302,8 @@ func (s *helperServer) handle(ctx context.Context, f frame) (json.RawMessage, er
 			result, e = w.List(ctx, req.Path)
 		case "read":
 			result, e = w.Read(ctx, req.Path)
+		case "read_chunk":
+			result, e = w.ReadChunk(ctx, req.Path, req.Offset, req.Length)
 		case "apply":
 			result, e = w.Apply(ctx, req.Path, req.Expected, req.Content)
 		case "diff":
@@ -234,6 +318,9 @@ func (s *helperServer) handle(ctx context.Context, f frame) (json.RawMessage, er
 		}
 		return marshal(result)
 	case "start":
+		if toolsOnly {
+			return nil, errors.New("remote Pi execution disabled; Provider credentials must stay local")
+		}
 		var req StartRequest
 		if e := decode(f.Body, &req); e != nil {
 			return nil, e
@@ -277,6 +364,19 @@ func (s *helperServer) handle(ctx context.Context, f frame) (json.RawMessage, er
 	}
 }
 func (s *helperServer) install(ctx context.Context, req installRequest) error {
+	if req.ToolsOnly {
+		if len(req.ManifestHash) != 64 {
+			return errors.New("invalid tool helper manifest")
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.ready || s.installing {
+			return errors.New("helper install already attempted")
+		}
+		s.ready = true
+		s.toolsOnly = true
+		return nil
+	}
 	want, e := piAsset(runtime.GOOS + "/" + runtime.GOARCH)
 	if e != nil {
 		return e

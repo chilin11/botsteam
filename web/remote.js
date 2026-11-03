@@ -6,8 +6,22 @@
   const node = (tag, cls, text) => { const el = document.createElement(tag); el.className = cls || ""; if (text !== undefined) el.textContent = text; return el; };
   const remote = p => p?.workspace?.kind === "ssh";
   const root = p => remote(p) ? p.workspace.canonical_root : (p?.root_path || "");
-  const mb = bytes => `${(bytes / 1048576).toFixed(1)} MB`;
   const TERMINAL = ["error", "blocked", "disconnected", "lost"];
+  const homeFor = (user, os) => !/^[a-zA-Z0-9_][a-zA-Z0-9_.-]*\$?$/.test(user) || os === "windows" ? "" : user === "root" ? (os === "darwin" ? "/var/root" : "/root") : `${os === "darwin" ? "/Users" : "/home"}/${user}`;
+  const cleanPath = path => (path || "").replace(/[\\/]+$/, "");
+  const knownHome = path => /^(?:\/home\/[^/]+|\/Users\/[^/]+|\/root|\/var\/root)$/.test(cleanPath(path)) ? cleanPath(path) : "";
+  const ipv6 = host => {
+    const parts = host.split("%");
+    if (parts.length > 2 || (parts.length === 2 && !/^[a-zA-Z0-9_.~-]+$/.test(parts[1]))) return false;
+    let value = parts[0];
+    if (value.includes(".")) {
+      const tail = value.slice(value.lastIndexOf(":") + 1);
+      if (!/^(?:\d{1,3}\.){3}\d{1,3}$/.test(tail) || tail.split(".").some(n => Number(n) > 255)) return false;
+      value = value.slice(0, -tail.length) + "0:0";
+    }
+    const halves = value.split("::"), groups = halves.flatMap(part => part ? part.split(":") : []);
+    return halves.length <= 2 && groups.every(part => /^[a-fA-F0-9]{1,4}$/.test(part)) && (halves.length === 2 ? groups.length < 8 : groups.length === 8);
+  };
 
   class Remote {
     constructor(options) { this.options = options; this.seq = 0; this.connection = null; this.timer = null; this.busy = false; this.managerSeq = 0; }
@@ -39,7 +53,8 @@
       return generation;
     }
     close(restore = true) {
-      clearTimeout(this.timer); this.timer = null; this.seq++; this.actionToken = null;
+      clearTimeout(this.timer); this.timer = null; this.seq++; this.actionToken = null; this.pendingBrowse = null;
+      this.clearSecret?.(); this.clearSecret = null;
       if (this.dialog) {
         for (const input of this.dialog.querySelectorAll('input[type="password"]')) input.value = "";
         this.body?.replaceChildren();
@@ -63,8 +78,8 @@
       for (const control of controls) control.disabled = true;
       if (errorBox) errorBox.textContent = "";
       try { await fn(); }
-      catch (error) { if (this.actionToken === token) { const box = this.error || this.managerError; if (box) box.textContent = error.message; else this.options.notice?.(error.message, true); } }
-      finally { if (this.actionToken === token) { this.busy = false; this.dialog?.removeAttribute("aria-busy"); for (const control of controls) control.disabled = false; } }
+      catch (error) { if (this.actionToken === token) { this.clearSecret?.(); this.clearSecret = null; const box = this.error || this.managerError; if (box) box.textContent = error.message; else this.options.notice?.(error.message, true); } }
+      finally { if (this.actionToken === token) { this.busy = false; this.dialog?.removeAttribute("aria-busy"); for (const control of controls) control.disabled = false; this.openPendingFolder(); } }
     }
     section(title, note) {
       const box = node("section", "ssh-section");
@@ -86,7 +101,7 @@
 
     // Settings owns this surface, not a project. Closing it never disconnects Go.
     mountManager(container) {
-      this.hideManager(); this.managerRoot = container;
+      this.hideManager(); this.managerRoot = container; this.target = null;
       container.replaceChildren();
       const heading = node("div", "ssh-manager-heading"), title = node("div");
       title.append(node("h3", "", "Remote SSH"), node("p", "ssh-note", this.text("一次连接，打开多个项目。关闭窗口不会断开 SSH。", "Connect once, open many projects. Closing this window keeps SSH connected.")));
@@ -96,7 +111,7 @@
       const toolbar = node("div", "ssh-manager-toolbar");
       this.managerState = node("p", "ssh-note"); this.managerState.setAttribute("role", "status");
       toolbar.append(this.managerState, this.button(this.text("刷新状态", "Refresh status"), () => this.refreshManager()));
-      container.append(heading, toolbar, this.managerError, this.managerList, node("p", "ssh-note", this.text("仅保存主机配置与路径，不保存密码、口令或私钥内容。主机信任、安装与 Provider 投放均需单独同意。", "Only host settings and paths are saved, never passwords, passphrases or key contents. Host trust, installation and Provider disclosure each require approval.")));
+      container.append(heading, toolbar, this.managerError, this.managerList, node("p", "ssh-note", this.text("仅保存主机配置与路径，不保存密码、口令或私钥内容。主机信任与安装需单独同意。模型调用留在当前 App，Provider 密钥不发送到 SSH 主机；仅项目文件操作与命令在远端执行。", "Only host settings and paths are saved, never passwords, passphrases or key contents. Host trust and installation require approval. Model calls stay in this App; Provider keys are not sent to the SSH host. Only project file operations and commands run remotely.")));
       return this.refreshManager();
     }
     hideManager() {
@@ -113,7 +128,14 @@
       row.append(mark, info, node("span", `ssh-stage-badge ssh-stage-${stage}`, stage === "saved" ? this.text("未连接", "Not connected") : this.stageLabel(stage)));
       return row;
     }
-    address(record) { const p = record?.config; return p ? `${p.user}@${p.hostname}:${p.port || 22}` : ""; }
+    address(record) { const p = record?.config; return p ? `${p.user || ""}@${p.hostname?.includes(":") ? `[${p.hostname}]` : p.hostname || ""}:${p.port || 22}` : ""; }
+    parseAddress(value) {
+      const match = /^([a-zA-Z0-9_][a-zA-Z0-9_.-]*\$?)@(\[[^\]]+\]|[a-zA-Z0-9][a-zA-Z0-9.-]*)(?::([0-9]+))?$/.exec(value.trim());
+      const host = match?.[2], port = match?.[3] === undefined ? 22 : Number(match[3]);
+      const validHost = host?.startsWith("[") ? ipv6(host.slice(1, -1)) : host && host.length <= 253 && host.split(".").every(part => /^[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?$/.test(part) && part.length <= 63) && (!/^[0-9.]+$/.test(host) || /^(?:\d{1,3}\.){3}\d{1,3}$/.test(host) && host.split(".").every(n => Number(n) <= 255));
+      if (!match || !validHost || !Number.isInteger(port) || port < 1 || port > 65535) throw new Error(this.text("请输入 user@host:port（端口默认 22；IPv6 使用 user@[地址]:port）。", "Enter user@host:port (default port 22; use user@[address]:port for IPv6)."));
+      return { user: match[1], hostname: host.startsWith("[") ? host.slice(1, -1) : host, port };
+    }
     async refreshManager() {
       const generation = ++this.managerSeq;
       if (!this.managerRoot) return;
@@ -150,7 +172,7 @@
         if (c?.stage === "ready") {
           actions.appendChild(this.button(this.text("选择目录 →", "Choose folder →"), () => this.browse(c), true));
           if (!picker) actions.appendChild(this.button(this.text("连接详情", "Connection details"), () => this.manageConnection(c)));
-        } else actions.appendChild(this.button(picker ? this.text("前往设置连接 ↗", "Connect in Settings ↗") : active.includes(c) ? this.text("继续连接", "Continue setup") : this.text("连接…", "Connect…"), () => picker ? this.manageFromPicker() : active.includes(c) ? this.manageConnection(c) : this.manageProfile(record)));
+        } else actions.appendChild(this.button(picker ? this.text("前往设置连接 ↗", "Connect in Settings ↗") : active.includes(c) ? this.text("继续连接", "Continue setup") : this.text("连接…", "Connect…"), () => picker ? this.manageFromPicker() : active.includes(c) ? this.manageConnection(c) : record ? this.reconnect(record) : this.manageProfile(null)));
         if (!picker && record) actions.appendChild(this.button(this.text("编辑", "Edit"), () => this.manageProfile(record)));
         if (!picker && c && !active.includes(c)) actions.appendChild(this.button(this.text("连接详情", "Connection details"), () => this.manageConnection(c)));
         if (!picker && c && !["disconnected", "error", "blocked"].includes(c.stage)) actions.appendChild(this.button(this.text("断开…", "Disconnect…"), () => { this.manageConnection(c, false); return this.disconnect(c); }));
@@ -159,9 +181,60 @@
       }
     }
     manageProfile(record) {
-      this.returnFocus = document.activeElement; this.target = null;
+      this.returnFocus = document.activeElement;
       this.makeDialog(this.text(record ? "编辑 SSH 主机" : "添加 SSH 主机", record ? "Edit SSH host" : "Add SSH host"));
       this.form(record);
+    }
+    reconnect(record) {
+      this.returnFocus = document.activeElement;
+      this.makeDialog(this.text("连接 SSH 主机", "Connect to SSH host"));
+      const generation = ++this.seq, p = record.config;
+      this.profile = record;
+      const form = node("form", "ssh-form");
+      form.appendChild(node("code", "ssh-fingerprint ssh-wide", this.address(record)));
+      if (p.auth_method !== "password") form.appendChild(node("p", "ssh-note", this.text(`使用已保存的本机私钥：${p.identity_file}`, `Saved local identity file: ${p.identity_file}`)));
+      const credential = this.field(form, p.auth_method === "password" ? this.text("登录密码（不保存）", "Password (not saved)") : this.text("私钥口令（可选，不保存）", "Key passphrase (optional, not saved)"), "credential", "", "password");
+      credential.required = p.auth_method === "password";
+      credential.closest("label").classList.add("ssh-wide");
+      const home = knownHome(p.install_path);
+      if (home) this.runtimeWarning(form, home, () => this.form(record, true));
+      form.appendChild(node("p", "ssh-note", this.text("本次只认证，不重新保存主机配置。需要修改主机、私钥或运行目录时请选择编辑。", "Authenticate only; this does not re-save the host profile. Use Edit to change the host, identity file or runtime directory.")));
+      const actions = node("div", "ssh-actions"), submit = node("button", "ssh-primary", this.text("连接", "Connect")); submit.type = "submit"; submit.disabled = !!home;
+      actions.append(submit, this.button(this.text("编辑主机设置", "Edit host settings"), () => this.form(record)), this.button(this.text("返回", "Back"), () => this.back())); form.appendChild(actions);
+      form.addEventListener("submit", event => {
+        event.preventDefault();
+        if (generation !== this.seq || home) return;
+        this.action(async () => {
+          let secret = credential.value; credential.value = "";
+          this.clearSecret = () => { secret = ""; };
+          await this.connect(record, secret);
+        });
+      });
+      this.body.appendChild(form); credential.focus();
+    }
+    runtimeHome(status, record) {
+      const native = cleanPath(status.install?.native_path);
+      return native ? knownHome(native.slice(0, native.lastIndexOf("/"))) : knownHome(record?.config.install_path);
+    }
+    async findProfile(status) {
+      const profiles = await this.api("/api/ssh/profiles");
+      return (profiles || []).find(p => p.id === status.profile_id) || null;
+    }
+    runtimeWarning(container, home, edit) {
+      const box = node("div", "ssh-warning ssh-wide"); box.setAttribute("role", "status");
+      box.appendChild(node("p", "ssh-note", this.text(`运行目录设为整个家目录 ${home}，会使 HOME 全部成为私有区域，无法选择项目。请改用 ${home}/.botsteam-remote。不会自动保存、移动或删除文件，也不会断开或重连当前连接。`, `Using the entire account home ${home} as the runtime directory makes all of HOME private, blocking project selection. Use ${home}/.botsteam-remote instead. Nothing is saved, moved or deleted automatically; the current connection is not disconnected or reconnected.`)));
+      if (edit) box.appendChild(this.button(this.text("编辑运行目录", "Edit runtime directory"), edit));
+      container.appendChild(box); return box;
+    }
+    showRuntimeWarning(status, record, home) {
+      this.body.replaceChildren(); this.error.textContent = "";
+      this.runtimeWarning(this.body, home, async () => {
+        const generation = this.seq, current = record || await this.findProfile(status);
+        if (generation !== this.seq) return;
+        if (!current) throw new Error(this.text("无法读取原主机配置，请在设置中刷新后编辑。", "The original host profile is unavailable. Refresh in Settings to edit it."));
+        this.form(current, true);
+      });
+      this.body.appendChild(this.button(this.text("返回主机列表", "Back to hosts"), () => this.locationConfig ? this.locations() : this.back()));
     }
     async manageConnection(status, load = true) {
       this.returnFocus = document.activeElement;
@@ -274,14 +347,20 @@
       row.append(node("span", "", label), select); form.appendChild(row);
       return select;
     }
-    form(record) {
-      clearTimeout(this.timer); const generation = ++this.seq;
+    form(record, editRuntime = false) {
+      clearTimeout(this.timer); const generation = ++this.seq; this.pendingBrowse = null;
+      this.clearSecret?.(); this.clearSecret = null;
+      for (const input of this.body.querySelectorAll('input[type="password"]')) input.value = "";
       const p = record?.config || {}; let currentRecord = record;
       this.body.replaceChildren(); this.error.textContent = "";
-      const form = node("form", "ssh-form");
-      const label = this.field(form, this.text("名称", "Label"), "label", p.label), hostname = this.field(form, this.text("主机", "Host"), "hostname", p.hostname);
-      hostname.placeholder = "host.example.com";
-      const user = this.field(form, this.text("用户", "User"), "user", p.user), port = this.field(form, this.text("端口", "Port"), "port", String(p.port || 22), "number");
+      const form = node("form", "ssh-form"), address = this.field(form, this.text("SSH 地址", "SSH address"), "address", record ? this.address(record) : "");
+      address.closest("label").classList.add("ssh-wide"); address.placeholder = "user@host.example.com:22"; address.required = true;
+      const details = node("details", "ssh-disclosure"), advanced = node("div", "ssh-form");
+      details.open = !!editRuntime;
+      advanced.addEventListener("invalid", () => { details.open = true; }, true);
+      details.append(node("summary", "", this.text("高级：名称、地址、系统与运行目录", "Advanced: label, address, system & runtime paths")), advanced);
+      const label = this.field(advanced, this.text("名称（可选）", "Label (optional)"), "label", p.label), hostname = this.field(advanced, this.text("主机", "Host"), "hostname", p.hostname);
+      const user = this.field(advanced, this.text("用户", "User"), "user", p.user), port = this.field(advanced, this.text("端口", "Port"), "port", String(p.port || 22), "number");
       port.min = "1"; port.max = "65535"; port.required = hostname.required = user.required = true;
       const auth = this.choice(form, this.text("认证方式", "Authentication"), "auth_method", [["key", this.text("私钥文件", "Private key file")], ["password", this.text("密码（仅本次内存）", "Password (memory only)")]], p.auth_method || "key");
       const credential = this.field(form, this.text("私钥口令 / 登录密码（不保存）", "Key passphrase / password (not saved)"), "credential", "", "password");
@@ -293,12 +372,14 @@
         if (generation === this.seq && !result?.cancelled && result?.path) identity.value = result.path;
       });
       pick.classList.add("ssh-pick"); form.appendChild(pick);
-      const syncAuth = () => { const key = auth.value === "key"; identity.closest("label").hidden = !key; identity.required = key; pick.hidden = !key; credential.value = ""; };
+      const syncAuth = () => { const key = auth.value === "key"; identity.closest("label").hidden = !key; identity.required = key; pick.hidden = !key; credential.required = !key; credential.value = ""; };
       auth.addEventListener("change", syncAuth); syncAuth();
-      const details = node("details", "ssh-disclosure"), advanced = node("div", "ssh-form");
-      details.open = false;
-      advanced.addEventListener("invalid", () => { details.open = true; }, true);
-      details.append(node("summary", "", this.text("高级：系统与安装路径", "Advanced: system & install paths")), advanced);
+      let compactEdited = false;
+      address.addEventListener("input", () => {
+        compactEdited = true;
+        try { const parsed = this.parseAddress(address.value); user.value = parsed.user; hostname.value = parsed.hostname; port.value = String(parsed.port); updatePaths(); } catch { /* Validate the complete address on submit. */ }
+      });
+      for (const input of [user, hostname, port]) input.addEventListener("input", () => { address.value = this.address({ config: { user: user.value.trim(), hostname: hostname.value.trim(), port: port.value } }); compactEdited = false; });
       const os = this.choice(advanced, this.text("远端系统（连接后核验）", "Remote OS (verified after connect)"), "os", [["linux", "Linux"], ["darwin", "macOS"], ["windows", "Windows"]], p.os || "linux");
       const arch = this.choice(advanced, this.text("远端架构", "Remote architecture"), "arch", [["amd64", "x64 / amd64"], ["arm64", "arm64"]], p.arch || "amd64");
       const shell = this.choice(advanced, this.text("服务端默认 Shell", "Server default shell"), "shell", [["posix", "POSIX"], ["powershell", "PowerShell"], ["cmd", "Windows cmd"]], p.shell || "posix");
@@ -311,18 +392,30 @@
       let automaticInstall = !p.install_path, automaticSFTP = !p.sftp_path;
       const homeHint = node("p", "ssh-note");
       const updatePaths = () => {
-        const name = user.value.trim(), safe = /^[a-zA-Z0-9_][a-zA-Z0-9_.-]*\$?$/.test(name) && name !== "." && name !== "..";
-        const home = !safe || os.value === "windows" ? "" : name === "root" ? (os.value === "darwin" ? "/var/root" : "/root") : `${os.value === "darwin" ? "/Users" : "/home"}/${name}`;
+        const home = homeFor(user.value.trim(), os.value);
         const value = home ? `${home}/.botsteam-remote` : "";
         if (automaticInstall) install.value = value;
         if (automaticSFTP) sftp.value = install.value;
         install.placeholder = sftp.placeholder = value;
         homeHint.textContent = home ? this.text(`默认工作目录：${home}；连接后从账号实际家目录开始选择。`, `Default workspace: ${home}; the picker starts in the account's actual home after connecting.`) : this.text("填写登录用户名后自动设置目录。", "Enter the login user to fill the default directory.");
+        updateHomeWarning();
+      };
+      const warning = node("div", "ssh-wide");
+      const updateHomeWarning = () => {
+        warning.replaceChildren();
+        const home = knownHome(install.value);
+        if (!home) return;
+        const box = this.runtimeWarning(warning, home);
+        box.appendChild(this.button(this.text(`仅将表单改为 ${home}/.botsteam-remote`, `Update form only to ${home}/.botsteam-remote`), () => {
+          install.value = `${home}/.botsteam-remote`;
+          sftp.value = `${cleanPath(sftp.value) || home}/.botsteam-remote`;
+          automaticInstall = automaticSFTP = false; updateHomeWarning();
+        }, true));
       };
       user.addEventListener("input", updatePaths);
-      install.addEventListener("input", () => { automaticInstall = !install.value.trim(); if (automaticSFTP && os.value !== "windows") sftp.value = install.value; });
+      install.addEventListener("input", () => { automaticInstall = !install.value.trim(); if (automaticSFTP && os.value !== "windows") sftp.value = install.value; updateHomeWarning(); });
       sftp.addEventListener("input", () => { automaticSFTP = !sftp.value.trim(); });
-      updatePaths(); form.appendChild(homeHint);
+      updatePaths(); form.append(homeHint, warning);
       advanced.append(installBox, node("p", "ssh-note", this.text("内置 Go SSH/SFTP，不依赖本机 OpenSSH、WSL 或 Node。主要支持 Linux amd64 / arm64，服务端需启用 exec、SFTP 并允许私有目录执行；Windows 远端执行暂不支持。", "Built-in Go SSH/SFTP; no local OpenSSH, WSL or Node. Linux amd64 / arm64 is the main target, requiring exec, SFTP and an executable private directory. Remote Windows execution is not yet supported.")));
       form.append(details, node("p", "ssh-note", this.text("不扫描 ~/.ssh，不读取 ssh_config 或 agent。密码仅用于本次连接；同账号或管理员仍可能读取进程内存。已连接主机的配置修改在下次重连生效。", "No ~/.ssh scanning, ssh_config or agent. Passwords are used only for this connection; same-account users or administrators may read process memory. Changes to a connected host apply on the next reconnect.")));
       const feedback = node("p", "ssh-note"); feedback.setAttribute("role", "status"); form.appendChild(feedback);
@@ -333,55 +426,57 @@
         event.preventDefault();
         if (generation !== this.seq) return;
         const shouldConnect = event.submitter?.value !== "save";
-        updatePaths();
+        let parsed;
+        try { parsed = this.parseAddress(compactEdited || address.value.trim() ? address.value : this.address({ config: { user: user.value.trim(), hostname: hostname.value.trim(), port: port.value } })); }
+        catch (error) { this.error.textContent = error.message; return; }
+        user.value = parsed.user; hostname.value = parsed.hostname; port.value = String(parsed.port); updatePaths();
+        if (knownHome(install.value)) { details.open = true; this.error.textContent = this.text("请先将运行目录改为 HOME 下的 .botsteam-remote 子目录。", "First change the runtime directory to the .botsteam-remote subdirectory of HOME."); return; }
         this.action(async () => {
-          const config = { label: label.value.trim(), hostname: hostname.value.trim(), user: user.value.trim(), port: Number(port.value), os: os.value, arch: arch.value, shell: shell.value, auth_method: auth.value, identity_file: auth.value === "key" ? identity.value.trim() : "", install_path: install.value.trim(), sftp_path: sftp.value.trim() };
+          const config = { label: label.value.trim() || this.address({ config: parsed }), hostname: hostname.value.trim(), user: user.value.trim(), port: Number(port.value), os: os.value, arch: arch.value, shell: shell.value, auth_method: auth.value, identity_file: auth.value === "key" ? identity.value.trim() : "", install_path: install.value.trim(), sftp_path: sftp.value.trim() };
           let secret = credential.value; credential.value = "";
+          this.clearSecret = () => { secret = ""; };
           const saved = await this.api("/api/ssh/profiles", { method: "POST", body: { id: currentRecord?.id || "", revision: currentRecord?.revision || 0, config } });
           if (generation !== this.seq) return;
           currentRecord = saved; this.profile = saved;
           feedback.textContent = this.text("主机配置已保存。", "Host settings saved.");
-          if (!shouldConnect) { secret = ""; return; }
+          if (!shouldConnect) { this.clearSecret?.(); this.clearSecret = null; return; }
           const connections = await this.api("/api/ssh/connections");
           if (generation !== this.seq) return;
           const active = (connections || []).find(c => c.profile_id === saved.id && ![...TERMINAL, "lost"].includes(c.stage));
-          if (active) { secret = ""; this.watch(active); return; }
-          await this.ensurePi(`${config.os}/${config.arch}`, () => this.connect(saved, secret));
+          if (active) { this.clearSecret?.(); this.clearSecret = null; this.watch(active); return; }
+          await this.connect(saved, secret);
         });
       });
-      this.body.appendChild(form); hostname.focus();
-    }
-    // The official archive is downloaded only after an explicit decision.
-    async ensurePi(platform, next) {
-      const generation = this.seq;
-      const archives = await this.api("/api/ssh/pi-archives"), asset = archives.assets.find(a => a.platform === platform);
-      if (generation !== this.seq) return;
-      if (!asset) throw new Error(this.text("没有此平台的官方 Pi 资产。", "No official Pi asset for this platform."));
-      if (asset.cached) return next();
-      this.body.replaceChildren();
-      const box = this.section(this.text("首次连接：准备远端执行环境", "First connection: prepare the remote runtime"), this.text("Bot 要在这台 SSH 主机上读写文件、执行命令，因此需要安装 Pi 编码引擎（不是手机服务）。这台电脑只下载并校验一次，后续主机共用缓存；远端同版本安装也会复用。不安装 Node 或项目依赖。", "Bots need the Pi coding engine on the SSH host to work with its files and commands — this is not a phone server. This computer downloads and verifies it once for all hosts; verified remote installations are reused. No Node or project dependencies are installed."));
-      const details = node("details", "ssh-disclosure");
-      details.append(node("summary", "", this.text(`官方 Pi v${archives.version} · ${mb(asset.bytes)} · 下载与校验详情`, `Official Pi v${archives.version} · ${mb(asset.bytes)} · download & verification details`)), node("code", "ssh-fingerprint", `${asset.url}\n${mb(asset.bytes)} · SHA256 ${asset.sha256}`));
-      box.appendChild(details);
-      box.appendChild(this.button(this.text(`准备并继续（${mb(asset.bytes)}）`, `Prepare & continue (${mb(asset.bytes)})`), async () => {
-        box.setAttribute("aria-busy", "true");
-        const progress = node("p", "ssh-note", this.text("正在下载并校验，完成后继续连接…", "Downloading and verifying; the connection will continue when ready…")); box.appendChild(progress);
-        try { await this.api("/api/ssh/pi-archives", { method: "POST", body: { platform, confirm_download: true } }); }
-        finally { box.removeAttribute("aria-busy"); progress.remove(); }
-        if (generation === this.seq) await next();
-      }, true));
-      box.appendChild(this.button(this.text("返回", "Back"), () => this.back()));
+      this.body.appendChild(form); address.focus();
     }
     async connect(saved, secret) {
       const generation = this.seq;
-      const status = await this.api("/api/ssh/connections", { method: "POST", body: { profile_id: saved.id, profile_revision: saved.revision, credential: secret } });
+      const request = this.api("/api/ssh/connections", { method: "POST", body: { profile_id: saved.id, profile_revision: saved.revision, credential: secret } });
+      secret = ""; this.clearSecret?.(); this.clearSecret = null;
+      const status = await request;
       if (generation !== this.seq) return;
-      this.profile = saved;
+      this.profile = saved; this.pendingBrowse = { id: status.id, dialog: this.dialog };
       this.watch(status);
     }
     watch(status) {
-      this.connection = status; this.renderStatus(status);
+      clearTimeout(this.timer); this.connection = status; this.renderStatus(status);
       if (!TERMINAL.includes(status.stage) && status.stage !== "ready") this.poll(this.seq, status.id);
+      if (status.stage === "ready" && this.pendingBrowse?.id === status.id) { this.pendingBrowse.generation = this.seq; this.openPendingFolder(); }
+    }
+    openPendingFolder() {
+      const pending = this.pendingBrowse;
+      if (this.busy || !pending || pending.dialog !== this.dialog || pending.generation !== this.seq || this.connection?.id !== pending.id || this.connection.stage !== "ready") return;
+      this.pendingBrowse = null;
+      return this.action(() => this.directories(this.connection, ""));
+    }
+    async approve(status, route, body) {
+      clearTimeout(this.timer); const generation = ++this.seq;
+      try {
+        await this.api(`/api/ssh/connections/${encodeURIComponent(status.id)}/${route}`, { method: "POST", body });
+        if (generation !== this.seq) return;
+        const current = await this.api(`/api/ssh/connections/${encodeURIComponent(status.id)}`);
+        if (generation === this.seq) this.watch(current);
+      } catch (error) { if (generation === this.seq) this.poll(generation, status.id); throw error; }
     }
     poll(generation, id) {
       clearTimeout(this.timer);
@@ -391,7 +486,7 @@
           if (generation !== this.seq) return;
           const changed = JSON.stringify({ ...status, install: status.install?.manifest_hash }) !== JSON.stringify({ ...this.connection, install: this.connection?.install?.manifest_hash });
           this.connection = status;
-          if (changed) this.renderStatus(status);
+          if (changed) { this.watch(status); return; }
           if (!TERMINAL.includes(status.stage) && status.stage !== "ready") this.poll(this.seq, id);
         } catch (error) { if (generation === this.seq) { this.error.textContent = error.message; this.poll(generation, id); } }
       }, 700);
@@ -408,34 +503,36 @@
       if (status.challenge && status.stage === "awaiting_host_key") {
         const c = status.challenge, box = this.section(this.text("核对主机指纹", "Verify the host key"), this.text("请通过可信渠道（例如主机管理员或控制台）核对完整指纹。SSH 登录成功不等于信任项目。", "Compare the full fingerprint through a trusted channel (host admin or console). SSH login is not project trust."));
         box.append(node("p", "ssh-note", `${c.target} · ${c.algorithm}`), node("code", "ssh-fingerprint", c.fingerprint));
-        this.confirmButton(box, this.text("我已通过可信渠道核对完整指纹", "I verified the full fingerprint through a trusted channel"), this.text("信任此指纹并继续", "Trust this key & continue"), async () => {
-          await this.api(`/api/ssh/connections/${encodeURIComponent(status.id)}/trust`, { method: "POST", body: { attempt_id: c.attempt_id, challenge_id: c.challenge_id, fingerprint: c.fingerprint, accept: true } });
-        });
+        box.appendChild(this.button(this.text("我已通过可信渠道核对完整指纹，信任并继续", "I verified the full fingerprint through a trusted channel — trust & continue"), () => this.approve(status, "trust", { attempt_id: c.attempt_id, challenge_id: c.challenge_id, fingerprint: c.fingerprint, accept: true }), true));
       }
       if (status.stage === "blocked") this.body.appendChild(node("p", "ssh-note", this.text("主机指纹与已信任记录不一致或已被撤销。这里不提供绕过；请独立核实主机后在信任记录中处理。", "The host key differs from the pinned record or was revoked. No bypass is offered here; verify the host independently and manage the trust record.")));
       if (status.stage === "awaiting_install" && status.install) {
-        const plan = status.install, box = this.section(this.text("安装远端执行环境", "Install the remote runtime"), this.text("确认后只在下列私有目录安装 helper 与 Pi，并回读校验。缺失的最后一级目录会自动创建；不修改已有目录权限，不安装项目依赖，也不发送 Provider 密钥。同版本以后连接直接复用。", "After approval, installs only the helper and Pi in this private directory, verified by readback. A missing final directory is created automatically; existing permissions are never repaired. No project dependencies or Provider credentials. Later connections reuse this release."));
+        const plan = status.install, box = this.section(this.text("安装远端工具 helper", "Install remote tool helper"), this.text("确认后只在下列私有目录安装并回读校验小型 helper。Pi、模型调用与 Provider 密钥留在当前 App，不下载或安装远端 Pi。缺失的最后一级目录会自动创建；不修改已有权限、不安装项目依赖。同版本以后连接直接复用。", "Installs and verifies only the small helper in this private directory. Pi, model calls and Provider keys stay in this App; no remote Pi download or installation. A missing final directory is created automatically; existing permissions and project dependencies are unchanged. Later connections reuse this release."));
         box.append(node("p", "ssh-note", plan.native_path));
         const details = node("details", "ssh-disclosure");
-        details.append(node("summary", "", this.text("平台与校验详情", "Platform & verification details")), node("code", "ssh-fingerprint", `${plan.platform}\nPi SHA256 ${plan.pi_sha256}\nhelper SHA256 ${plan.helper_sha256}`)); box.appendChild(details);
-        box.appendChild(this.button(this.text("同意此安装计划", "Approve this install plan"), async () => {
-          await this.api(`/api/ssh/connections/${encodeURIComponent(status.id)}/install`, { method: "POST", body: { manifest_hash: plan.manifest_hash, platform: plan.platform } });
-        }, true));
+        details.append(node("summary", "", this.text("平台与校验详情", "Platform & verification details")), node("code", "ssh-fingerprint", `${plan.platform}\nhelper SHA256 ${plan.helper_sha256}`)); box.appendChild(details);
+        box.appendChild(this.button(this.text("同意此安装计划", "Approve this install plan"), () => this.approve(status, "install", { manifest_hash: plan.manifest_hash, platform: plan.platform }), true));
       }
       if (status.stage === "ready") this.renderReady(status);
       if (["lost", "error", "blocked"].includes(status.stage)) {
         this.body.appendChild(node("p", "ssh-note", this.text("聊天、草稿与历史仍保留。重连不会重放旧任务；清理未确认的 Run 继续隔离。", "Chats, drafts and history remain. Reconnecting never replays work; Runs without confirmed cleanup stay quarantined.")));
-        if (/official_pi_archive_unavailable/.test(status.reason || "") && this.profile) this.body.appendChild(this.button(this.text("下载官方 Pi 后重连…", "Download official Pi & reconnect…"), () => this.form(this.profile), true));
+        if (/private_install_base_is_account_home/.test(status.reason || "")) this.body.appendChild(this.button(this.text("编辑运行目录", "Edit runtime directory"), async () => {
+          const generation = this.seq, record = await this.findProfile(status);
+          if (generation !== this.seq) return;
+          if (!record) throw new Error(this.text("无法读取原主机配置，请在设置中刷新后编辑。", "The original host profile is unavailable. Refresh in Settings to edit it."));
+          this.form(record, true);
+        }));
         this.body.appendChild(this.button(this.text("返回连接列表", "Back to connections"), () => this.back()));
       }
       if (status.stage === "disconnected") this.body.appendChild(this.button(this.text("返回连接列表", "Back to connections"), () => this.back()));
       if (!["disconnected", "error", "blocked"].includes(status.stage)) this.body.appendChild(this.button(this.text("断开连接…", "Disconnect…"), () => this.disconnect(status)));
       if (status.stage === "ready") this.body.appendChild(this.button(this.text("返回连接列表", "Back to connections"), () => this.back()));
     }
-    async renderReady(status) {
+    renderReady(status) {
       const generation = this.seq;
       try { this.options.onReady?.(status); } catch { /* view refresh only */ }
       this.body.appendChild(node("p", "ssh-note", this.text("SSH 就绪不等于信任项目：远端文件与 Shell 仍按项目权限逐项授权；这不是操作系统沙箱。", "SSH ready is not project trust: remote file and shell actions still follow project permissions. This is not an OS sandbox.")));
+      this.body.appendChild(node("p", "ssh-note", this.text("模型调用留在当前 App，Provider 密钥不发送到 SSH 主机；仅项目文件操作与命令在远端执行。", "Model calls stay in this App; Provider keys are not sent to the SSH host. Only project file operations and commands run remotely.")));
       this.body.appendChild(this.button(this.text("选择远端工作目录…", "Choose remote workspace…"), () => this.browse(status), true));
       // A reconnect is when a quarantined Run's cleanup receipt becomes readable.
       const slot = node("div", "ssh-slot"); this.body.appendChild(slot);
@@ -445,27 +542,6 @@
         const body = this.body; this.body = slot;
         try { this.renderUnknown(unknown, [status]); } finally { this.body = body; }
       }, error => { if (generation === this.seq) this.error.textContent = error.message; });
-      const box = this.section(this.text("Provider 投放（逐项单独同意）", "Provider disclosure (separate approval)"), this.text("远端 Run 需要把所选 Provider 的 endpoint、模型与 API key 发到这台主机。只发送该 Bot 当前使用的那一个，不写文件、不进命令行，Shell 子进程也拿不到；但远端同账号或管理员仍可能读取 Pi 进程内存。同意只对本次连接有效。", "Remote Runs send the selected Provider's endpoint, model and API key to this host — only the one the Bot uses, never to files or argv, and not inherited by shell subprocesses. Same-account users or administrators can still read Pi process memory. Approval lasts for this connection only."));
-      try {
-        const providers = await this.api(`/api/ssh/connections/${encodeURIComponent(status.id)}/providers`);
-        if (generation !== this.seq) return;
-        if (!providers.length) box.appendChild(node("p", "ssh-note", this.text("尚未配置 Provider。", "No Providers configured.")));
-        for (const provider of providers) {
-          const row = node("div", "ssh-row");
-          row.appendChild(node("strong", "", provider.provider_id));
-          if (!provider.exportable) { row.appendChild(node("p", "ssh-note", provider.reason || this.text("不可投放", "Not exportable"))); box.appendChild(row); continue; }
-          row.appendChild(node("code", "ssh-fingerprint", `${provider.base_url} · ${provider.api}${provider.has_secret ? " · API key" : ""}`));
-          const set = accept => async () => {
-            await this.api(`/api/ssh/connections/${encodeURIComponent(status.id)}/provider-consent`, { method: "POST", body: { provider_id: provider.provider_id, base_url: provider.base_url, accept, expected_epoch: status.epoch } });
-            if (generation === this.seq) this.renderStatus(status);
-          };
-          if (provider.approved) {
-            row.appendChild(node("span", "ssh-stage-badge ssh-stage-ready", this.text("已同意（本次连接）", "Approved (this connection)")));
-            row.appendChild(this.button(this.text("撤销", "Revoke"), set(false)));
-          } else this.confirmButton(row, this.text(`允许向 ${status.platform} 主机发送 ${provider.provider_id} 的配置${provider.has_secret ? "与 API key" : ""}`, `Allow sending ${provider.provider_id} configuration${provider.has_secret ? " and API key" : ""} to this host`), this.text("同意投放", "Approve disclosure"), set(true), false);
-          box.appendChild(row);
-        }
-      } catch (error) { if (generation === this.seq) box.appendChild(node("p", "ssh-error", error.message)); }
     }
     async directories(status, path) {
       clearTimeout(this.timer); const generation = ++this.seq;
@@ -473,6 +549,11 @@
       const back = () => this.locationConfig ? this.locations() : this.back();
       this.body.replaceChildren(node("p", "ssh-note", this.text("正在读取远端目录…", "Loading remote folders…")));
       this.error.textContent = "";
+      let record = null;
+      try { record = await this.findProfile(status); } catch { /* Status may still identify an invalid runtime when profiles are unavailable. */ }
+      if (generation !== this.seq) return;
+      const home = this.runtimeHome(status, record);
+      if (home) { this.showRuntimeWarning(status, record, home); return; }
       let data;
       try { data = await this.api(`/api/ssh/connections/${encodeURIComponent(status.id)}/directories`, { method: "POST", body: { path } }); }
       catch (error) {
@@ -529,7 +610,7 @@
       input.focus();
     }
     async disconnect(status) {
-      clearTimeout(this.timer); const generation = ++this.seq;
+      clearTimeout(this.timer); const generation = ++this.seq; this.pendingBrowse = null;
       const active = status.stage === "ready" ? await this.api(`/api/ssh/connections/${encodeURIComponent(status.id)}/activity`) : { active_count: 0, unknown_count: 0 };
       if (generation !== this.seq) return;
       this.body.replaceChildren(); this.error.textContent = "";

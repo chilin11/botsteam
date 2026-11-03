@@ -28,6 +28,7 @@ type connection struct {
 	ssh      *ssh.Client
 	peer     *peer
 	runs     map[string]*remoteTransport
+	toolRuns map[string]*ToolRun
 	forwards map[string]*Forward
 }
 type Manager struct {
@@ -410,6 +411,10 @@ func (m *Manager) Disconnect(ctx context.Context, id string, expectedEpoch uint6
 	for _, run := range c.runs {
 		runs = append(runs, run)
 	}
+	tools := make([]*ToolRun, 0, len(c.toolRuns))
+	for _, run := range c.toolRuns {
+		tools = append(tools, run)
+	}
 	client := c.ssh
 	c.mu.Unlock()
 	var cleanup error
@@ -420,6 +425,15 @@ func (m *Manager) Disconnect(ctx context.Context, id string, expectedEpoch uint6
 			}
 		} else if e = run.Stop(ctx); e != nil {
 			cleanup = errors.Join(cleanup, e)
+		}
+	}
+	for _, run := range tools {
+		if force {
+			if !run.confirmed() {
+				cleanup = ErrCleanupUnknown
+			}
+		} else if _, err := run.Stop(ctx); err != nil {
+			cleanup = errors.Join(cleanup, err)
 		}
 	}
 	if cleanup != nil && !force {

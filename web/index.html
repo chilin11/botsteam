@@ -69,6 +69,7 @@
           <label class="sr-only" for="chat-input-text" data-i18n="taskInputLabel">消息或任务目标</label>
           <section class="slash-commands" id="slash-commands" aria-label="斜杠命令 / Slash commands" hidden><button type="button" id="btn-slash-compact" class="slash-command"><code>/compact</code><span id="slash-compact-description">压缩主会话上下文 · 可附保留重点</span><kbd>Tab ↹</kbd></button></section>
           <textarea id="chat-input-text" class="grok-textarea composer-input" rows="2" placeholder="先打开本地文件夹" aria-controls="slash-commands" aria-expanded="false" disabled></textarea>
+          <div class="loop-options"><label><input type="checkbox" id="loop-enabled"> Loop · 最多 3 轮 / up to 3 rounds</label><div id="loop-criteria-wrap" hidden><label for="loop-criteria">完成条件 / Acceptance criteria</label><textarea id="loop-criteria" rows="2" maxlength="4096" placeholder="写明如何检查完成 / How to check completion"></textarea><small>单个 Bot 执行；检查结果由模型报告，并非独立验证。 / One Bot; checks are model-reported, not independently verified.</small></div></div>
           <div class="dispatcher-bottom-bar">
             <div class="dispatcher-left-controls">
               <button type="button" class="grok-action-btn btn-attach" id="btn-quick-attach" title="工作区工具 / Workspace tools" aria-label="工作区工具 / Workspace tools" aria-controls="quick-attach-menu" aria-expanded="false"><span data-icon="plus" data-icon-size="20"></span></button>

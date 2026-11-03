@@ -28,6 +28,7 @@ type hello struct {
 type installRequest struct {
 	Asset        PiAsset `json:"asset"`
 	ManifestHash string  `json:"manifest_hash"`
+	ToolsOnly    bool    `json:"tools_only,omitempty"`
 }
 
 func verifyLocal(file, sha string, size int64) error {
@@ -105,19 +106,12 @@ func uploadVerified(ctx context.Context, sf *sftp.Client, local, remote, sha str
 }
 func (m *Manager) install(ctx context.Context, c *connection) error {
 	platform := c.profile.OS + "/" + c.profile.Arch
-	asset, e := piAsset(platform)
-	if e != nil {
-		return e
-	}
+	var asset PiAsset // model runtime stays local; only the helper is installed
 	helper, e := loadHelperAsset(m.opts.AssetsDir, platform)
 	if e != nil {
 		return e
 	}
-	piLocal := filepath.Join(m.opts.PiArchivesDir, asset.Name)
 	helperLocal := filepath.Join(m.opts.AssetsDir, helper.File)
-	if e = verifyLocal(piLocal, asset.SHA256, asset.Bytes); e != nil {
-		return fmt.Errorf("official_pi_archive_unavailable_or_unverified: %w", e)
-	}
 	if e = verifyLocal(helperLocal, helper.SHA256, helper.Bytes); e != nil {
 		return e
 	}
@@ -131,19 +125,23 @@ func (m *Manager) install(ctx context.Context, c *connection) error {
 	// Inspect without side effects. Only a missing final component may be
 	// created, and only after the exact installation plan is approved below.
 	base := c.profile.SFTPPath
+	if home, err := sf.Getwd(); err == nil {
+		if err = validateRuntimeHome(base, home); err != nil {
+			return err
+		}
+	}
 	createBase, e := inspectInstallBase(sf, base)
 	if e != nil {
 		return e
 	}
 	raw, _ := json.Marshal(struct {
-		Pi       PiAsset
+		Mode     string
 		Helper   HelperAsset
 		Protocol int
-	}{asset, helper, ProtocolMajor})
+	}{"local-agent-remote-tools-v1", helper, ProtocolMajor})
 	hash := digest(raw)
-	// One deterministic release per pinned manifest. A previously consented,
-	// complete release is reused after verifying the helper by SFTP readback;
-	// the helper itself re-verifies the official archive before extracting.
+	// A deterministic helper-only release is reused after full SFTP readback.
+	// Existing remote Pi releases are left untouched and are never started here.
 	leaf := "release-" + hash[:32]
 	native := strings.TrimSuffix(c.profile.InstallPath, "/") + "/" + leaf
 	if c.profile.OS == "windows" {
@@ -153,7 +151,7 @@ func (m *Manager) install(ctx context.Context, c *connection) error {
 	helperRemote, piRemote := path.Join(remote, helperName(c.profile.OS)), path.Join(remote, asset.Name)
 	reused := !createBase && releaseReusable(ctx, sf, remote, helperRemote, piRemote, helper, asset)
 	if !reused {
-		plan := InstallPlan{ManifestHash: hash, Platform: platform, PiURL: PiReleaseBase + asset.Name, PiSHA256: asset.SHA256, HelperSHA256: helper.SHA256, NativePath: native, SFTPPath: remote}
+		plan := InstallPlan{ManifestHash: hash, Platform: platform, HelperSHA256: helper.SHA256, NativePath: native, SFTPPath: remote}
 		c.mu.Lock()
 		c.status.Install = &plan
 		c.mu.Unlock()
@@ -185,9 +183,6 @@ func (m *Manager) install(ctx context.Context, c *connection) error {
 		// Only nonsecret artifacts are uploaded. Failures retain this private staging
 		// for inspection, never recurse into a project or delete another release.
 		if e = uploadVerified(ctx, sf, helperLocal, helperRemote, helper.SHA256, helper.Bytes, true); e != nil {
-			return e
-		}
-		if e = uploadVerified(ctx, sf, piLocal, piRemote, asset.SHA256, asset.Bytes, false); e != nil {
 			return e
 		}
 	} else {
@@ -241,7 +236,7 @@ func (m *Manager) install(ctx context.Context, c *connection) error {
 		closeWire()
 		return e
 	}
-	if first.Kind != "hello" || !first.Reply || first.Epoch != c.status.Epoch || observed.Nonce != nonce || observed.Protocol != ProtocolMajor || observed.OS != asset.OS || observed.Arch != asset.Arch || observed.NativePath != native {
+	if first.Kind != "hello" || !first.Reply || first.Epoch != c.status.Epoch || observed.Nonce != nonce || observed.Protocol != ProtocolMajor || observed.OS != c.profile.OS || observed.Arch != c.profile.Arch || observed.NativePath != native {
 		closeWire()
 		return errors.New("native helper hello/nonce/platform/path mapping mismatch")
 	}
@@ -249,7 +244,7 @@ func (m *Manager) install(ctx context.Context, c *connection) error {
 	c.mu.Lock()
 	c.peer = p
 	c.mu.Unlock()
-	if e = p.call(ctx, "", "install", installRequest{Asset: asset, ManifestHash: hash}, nil); e != nil {
+	if e = p.call(ctx, "", "install", installRequest{ManifestHash: hash, ToolsOnly: true}, nil); e != nil {
 		p.fail(e)
 		return e
 	}
@@ -294,9 +289,11 @@ func releaseReusable(ctx context.Context, sf *sftp.Client, dir, helperPath, piPa
 	if e != nil || !st.IsDir() || st.Mode()&os.ModeSymlink != 0 || st.Mode().Perm()&0077 != 0 {
 		return false
 	}
-	pi, e := sf.Lstat(piPath)
-	if e != nil || !pi.Mode().IsRegular() || pi.Size() != asset.Bytes {
-		return false
+	if asset.Name != "" {
+		pi, e := sf.Lstat(piPath)
+		if e != nil || !pi.Mode().IsRegular() || pi.Size() != asset.Bytes {
+			return false
+		}
 	}
 	h, e := sf.Lstat(helperPath)
 	if e != nil || !h.Mode().IsRegular() || h.Size() != helper.Bytes {

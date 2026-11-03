@@ -868,3 +868,15 @@ test('background task completions never navigate even when Markdown URL extracti
   f.setURLExtractor(()=> 'https://example.com/private');
   f.handleStreamEvent({id:1,task_id:'task',type:'task_completed',payload:JSON.stringify({summary:'[web](https://example.com/private)'})});assert.deepEqual(navigations,[]);
 });
+
+test('Loop is opt-in, requires criteria and sends only to a selected Bot',async()=>{
+ const f=fixture(),input=f.document.getElementById('chat-input-text'),toggle=f.document.getElementById('loop-enabled'),criteria=f.document.getElementById('loop-criteria');
+ input.value='Goal';toggle.checked=true;criteria.value='';await f.submitCurrentTask();assert.equal(f.taskWrites.length,0);assert.equal(input.value,'Goal');
+ criteria.value='Tests pass';f.document.getElementById('dispatch-target-select').value='team';await f.submitCurrentTask();assert.equal(f.taskWrites.length,0);
+ await f.switchView({type:'bot',id:'frontend'});input.value='Goal';toggle.checked=true;criteria.value='Tests pass';await f.submitCurrentTask();assert.equal(f.taskWrites.length,1);assert.deepEqual(f.taskWrites[0].loop,{criteria:'Tests pass',max_rounds:3});assert.equal(f.taskWrites[0].mode,'direct');assert.equal(toggle.checked,false);
+ input.value='Ordinary';await f.submitCurrentTask();assert.equal('loop' in f.taskWrites[1],false);
+});
+
+test('Loop drafts stay scoped when changing projects',()=>{
+ const f=fixture(),toggle=f.document.getElementById('loop-enabled'),criteria=f.document.getElementById('loop-criteria');toggle.checked=true;criteria.value='Project A checks';f.switchProject('B');assert.equal(toggle.checked,false);assert.equal(criteria.value,'');toggle.checked=true;criteria.value='Project B checks';f.switchProject('A');assert.equal(toggle.checked,true);assert.equal(criteria.value,'Project A checks');f.switchProject('B');assert.equal(criteria.value,'Project B checks');
+});

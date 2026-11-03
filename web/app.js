@@ -42,6 +42,7 @@
   let dispatchBusy = false;
   let fileSaveBusy = false;
   const composerDrafts = window.BotsTeamChatState ? new window.BotsTeamChatState.Drafts(localStorage) : new Map();
+  const loopDrafts = new Map();
   const restoredView = window.BotsTeamChatState?.readView(localStorage);
   let viewSwitchSequence = 0, workspaceAttachBusy = false;
   const conversationTargets = new Map();
@@ -70,7 +71,7 @@
       projectMode: "团队协作", botDirectChat: "直接对话", botSub: "此项目中的任务与对话", newProject: "新建项目", newProjectPrompt: "项目名称：",
       heroTitle: "想一起做点什么？", heroSubtitle: "从一个想法开始，与你的 AI 团队一起完成。", heroDesc: "选择一位 Bot 直接开始，或交给 Leader 协调团队。",
       heroFeat1: "设计一个界面", heroFeat2: "梳理项目结构", heroFeat3: "排查一个问题", heroFeat4: "审查代码",
-      drawerTitle: "工作区文件", editorSource: "代码", editorDiff: "改动对比", save: "保存", saved: "已保存", codePlaceholder: "// 编辑文件…", assignBot: "交给", pivotBtn: "停止并重排", soloBtn: "独立执行", teamBtn: "团队执行", inputPlaceholder: "描述你的想法，或交给团队一个任务…",
+      drawerTitle: "工作区文件", editorSource: "代码", editorDiff: "改动对比", save: "保存", download: "下载", saved: "已保存", codePlaceholder: "// 编辑文件…", assignBot: "交给", pivotBtn: "停止并重排", soloBtn: "独立执行", teamBtn: "团队执行", inputPlaceholder: "描述你的想法，或交给团队一个任务…",
       approvalTitle: "需要你的授权", approvalTip: "此操作使用你的系统账号执行，并非沙箱。", allowOnce: "仅允许这一次", deny: "拒绝",
       contextLabel: "上下文", compactBtn: "压缩上下文", compacting: "压缩中…", compacted: "已压缩", compactFail: "压缩失败", expandDetails: "展开详情", collapseDetails: "收起详情", replyExpand: "展开全文", replyCollapse: "收起",
       cfgTitle: "设置", cfgSwitchBot: "选择角色", addBot: "添加角色", cfgAvatar: "角色形象", cfgName: "名称", cfgRole: "职责", cfgProvider: "服务商", cfgModel: "模型", syncLeaderModel: "与 Leader 一致", cfgThinking: "思考深度", cfgAutoCompact: "自动压缩上下文", cfgAutoCompactTip: "达到阈值后使用 Pi 原生压缩，保留任务所需信息。", cfgCompactThreshold: "压缩阈值", cfgInstructions: "角色指令", done: "完成", saveApply: "保存角色",
@@ -83,7 +84,7 @@
       projectMode: "Team workspace", botDirectChat: "Direct conversation", botSub: "Tasks and conversations in this project", newProject: "New project", newProjectPrompt: "Project name:",
       heroTitle: "What shall we build?", heroSubtitle: "Start with an idea. Make it happen with your AI team.", heroDesc: "Talk directly to a bot, or let Leader coordinate your team.",
       heroFeat1: "Design an interface", heroFeat2: "Explore a codebase", heroFeat3: "Investigate a bug", heroFeat4: "Review code",
-      drawerTitle: "Workspace files", editorSource: "Source", editorDiff: "Diff", save: "Save", saved: "Saved", codePlaceholder: "// Edit file…", assignBot: "Assign to", pivotBtn: "Stop & replan", soloBtn: "Solo run", teamBtn: "Team run", inputPlaceholder: "Share an idea, or give your team a task…",
+      drawerTitle: "Workspace files", editorSource: "Source", editorDiff: "Diff", save: "Save", download: "Download", saved: "Saved", codePlaceholder: "// Edit file…", assignBot: "Assign to", pivotBtn: "Stop & replan", soloBtn: "Solo run", teamBtn: "Team run", inputPlaceholder: "Share an idea, or give your team a task…",
       approvalTitle: "Your approval is needed", approvalTip: "This runs with your system account, not inside a sandbox.", allowOnce: "Allow once", deny: "Deny",
       contextLabel: "Context", compactBtn: "Compact context", compacting: "Compacting…", compacted: "Compacted", compactFail: "Compaction failed", expandDetails: "Expand for details", collapseDetails: "Collapse details", replyExpand: "Show full reply", replyCollapse: "Show less",
       cfgTitle: "Settings", cfgSwitchBot: "Select a role", addBot: "Add role", cfgAvatar: "Persona", cfgName: "Name", cfgRole: "Role", cfgProvider: "Provider", cfgModel: "Model", syncLeaderModel: "Match Leader", cfgThinking: "Thinking depth", cfgAutoCompact: "Auto-compact context", cfgAutoCompactTip: "Use Pi native compaction at the threshold, retaining essential task context.", cfgCompactThreshold: "Compaction threshold", cfgInstructions: "Role instructions", done: "Done", saveApply: "Save role",
@@ -650,6 +651,8 @@
   }
 
   function draftKey(projectID = currentProject?.id, view = currentView, conversation = currentConversationId) { return `${projectID || ""}:${view.type === "bot" ? `bot:${view.id}` : `project:${conversation || ""}`}`; }
+  function saveLoopDraft() { if (!currentProject) return; const toggle=document.getElementById("loop-enabled"), criteria=document.getElementById("loop-criteria"); if(toggle && criteria)loopDrafts.set(draftKey(),{enabled:toggle.checked,criteria:criteria.value}); }
+  function restoreLoopDraft() { const toggle=document.getElementById("loop-enabled"), criteria=document.getElementById("loop-criteria"), wrap=document.getElementById("loop-criteria-wrap"), draft=loopDrafts.get(draftKey()); if(toggle && criteria){toggle.checked=!!draft?.enabled;criteria.value=draft?.criteria||"";if(wrap)wrap.hidden=!toggle.checked;} }
   function browserContext() {
     return { project_id: currentProject?.id || "", conversation_id: currentView.type === "project" ? currentConversationId : undefined, employee_id: currentView.type === "bot" ? currentView.id : undefined, task_id: currentView.type === "project" && !currentConversationId ? lastLoadedTasks.filter(task => !task.parent_id && taskInCurrentView(task)).at(-1)?.id : undefined };
   }
@@ -658,8 +661,10 @@
   function selectConversation(id) {
     const composer = document.getElementById("chat-input-text");
     if (currentProject && currentView.type === "project") composerDrafts.set(draftKey(), composer.value);
+    saveLoopDraft();
     currentConversationId = id || "";
     if (currentView.type === "project") composer.value = composerDrafts.get(draftKey()) || "";
+    restoreLoopDraft();
     renderConversationRail(); updateContextBarUI(); syncTargetPickerWithView(); filterAndRenderTimeline(lastLoadedTasks); updateSendStopButton();
     window.BotsTeamChatState?.resizeInput(composer);
     focusComposer();
@@ -706,9 +711,11 @@
   function setView(view) {
     const composer = document.getElementById("chat-input-text");
     if (currentProject) composerDrafts.set(draftKey(), composer.value);
+    saveLoopDraft();
     currentView = view;
     window.BotsTeamChatState?.rememberView(localStorage, view);
     composer.value = composerDrafts.get(draftKey()) || "";
+    restoreLoopDraft();
     renderSidebarProjects(); renderSidebarBots(); updateWorkspaceUI(); syncTargetPickerWithView(); filterAndRenderTimeline(lastLoadedTasks);
   }
 
@@ -820,12 +827,14 @@
     if (!canLeaveProject()) return false;
     const composer = document.getElementById("chat-input-text");
     if (currentProject) composerDrafts.set(draftKey(), composer.value);
+    saveLoopDraft();
     composer.value = composerDrafts.get(draftKey(next.id, view, "")) || "";
     currentProject = next;
     currentConversationId = "";
     conversationsUI?.reset();
     if (!isDirectoryless(next)) conversationsUI?.load();
     currentView = view;
+    restoreLoopDraft();
     window.BotsTeamChatState?.rememberView(localStorage, view);
     if (view.type === "project") localStorage.setItem?.("botsteam_project", next.id);
 
@@ -1694,6 +1703,10 @@
     if (mainContext?.isBusy()) return;
     const selected = document.getElementById("dispatch-target-select").value || "team";
     const target = currentView.type === "bot" ? currentView.id : selected;
+    const loopEnabled = !!document.getElementById("loop-enabled")?.checked;
+    const loopCriteria = document.getElementById("loop-criteria")?.value.trim() || "";
+    if (loopEnabled && (target === "team" || !loopCriteria)) { showNotice(currentLang === "en" ? "Loop requires one Bot and acceptance criteria." : "Loop 需要选择单个 Bot 并填写完成条件。", true); return; }
+    if (loopEnabled) saveLoopDraft();
     // Earlier turns of this conversation reach the Bot as a bounded server-side recap.
     const taskDesc = desc;
     const conversationID = currentView.type === "bot" ? "" : currentConversationId;
@@ -1705,7 +1718,7 @@
         method: "POST", body: {
           project_id: project.id,
           assigned_employee_id: target === "team" ? (project.leader_employee_id || "bot_leader") : target,
-          channel: currentView.type === "bot" ? "direct" : "project", conversation_id: conversationID || undefined, title: desc.slice(0, 60), description: taskDesc, mode: target === "team" ? "leader" : "direct"
+          channel: currentView.type === "bot" ? "direct" : "project", conversation_id: conversationID || undefined, title: desc.slice(0, 60), description: taskDesc, mode: target === "team" ? "leader" : "direct", loop: loopEnabled ? {criteria:loopCriteria,max_rounds:3} : undefined
         }
       });
       if (!response.ok) {
@@ -1717,6 +1730,7 @@
       if (created?.id && created.project_id === currentProject?.id && !lastLoadedTasks.some(task=>task.id===created.id)) { lastLoadedTasks.push(created); filterAndRenderTimeline(); }
       if (project.id === currentProject?.id && draftID === draftKey() && input.value === draft) { input.value = ""; window.BotsTeamChatState?.resizeInput(input); }
       if (composerDrafts.get(draftID) === draft) composerDrafts.delete(draftID);
+      if (loopEnabled && loopDrafts.get(draftID)?.enabled && loopDrafts.get(draftID)?.criteria.trim()===loopCriteria) { loopDrafts.delete(draftID); if(project.id===currentProject?.id && draftID===draftKey()){const toggle=document.getElementById("loop-enabled"), criteria=document.getElementById("loop-criteria"), wrap=document.getElementById("loop-criteria-wrap"); if(toggle && criteria && criteria.value.trim()===loopCriteria){toggle.checked=false;criteria.value="";if(wrap)wrap.hidden=true;}} }
       if (project.id === currentProject?.id) loadTasks();
       pollStatus();
     } catch (error) { showNotice(t("sendError") + error.message, true); }
@@ -2537,7 +2551,7 @@
     let mutatesFiles=false;
     if(ev.type==="tool_execution_end"){try{mutatesFiles=["write","edit","bash"].includes(JSON.parse(ev.payload).toolName);}catch{}}
     if(terminal||mutatesFiles)scheduleWorkspaceRefresh();
-    if(["run_starting","run_ready","text_delta","assistant_message_start","assistant_message_end","team_plan","todo_update","tool_execution_start","tool_execution_end","task_phase"].includes(ev.type)||ev.type.startsWith("permission_")||ev.type.startsWith("question_")||ev.type.startsWith("service_tier_")||terminal)scheduleTimelineRender();
+    if(["run_starting","run_ready","text_delta","assistant_message_start","assistant_message_end","team_plan","todo_update","tool_execution_start","tool_execution_end","task_phase","loop_round"].includes(ev.type)||ev.type.startsWith("permission_")||ev.type.startsWith("question_")||ev.type.startsWith("service_tier_")||terminal)scheduleTimelineRender();
   }
 
   // --- Workspace Files & Editor (Retained IDE Experience) ---
@@ -3159,6 +3173,8 @@
 
     // Unified Send / Stop Action Button
     document.getElementById("btn-send-stop").addEventListener("click", handleSendOrStop);
+    document.getElementById("loop-enabled")?.addEventListener("change", event => { const wrap=document.getElementById("loop-criteria-wrap"); if(wrap)wrap.hidden=!event.target.checked; saveLoopDraft(); });
+    document.getElementById("loop-criteria")?.addEventListener("input", saveLoopDraft);
     document.getElementById("chat-input-text").addEventListener("input", saveComposerDraft);
     document.getElementById("btn-stop-current").addEventListener("click", stopCurrentTasks);
     window.addEventListener("pagehide", () => { if (currentProject) composerDrafts.set(draftKey(), document.getElementById("chat-input-text").value); composerDrafts.flush?.(); });

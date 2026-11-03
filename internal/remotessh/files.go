@@ -135,6 +135,57 @@ func (w *FileWorkspace) Read(ctx context.Context, p string) (FileSnapshot, error
 	return w.read(p)
 }
 
+// ReadChunk returns raw bytes of one root-confined regular file for a user
+// download. It follows the same no-symlink walk as Read, bounds each range and
+// fails with ErrConflict if the file changes while the range is read.
+func (w *FileWorkspace) ReadChunk(ctx context.Context, p string, offset int64, length int) (FileChunk, error) {
+	if e := ctx.Err(); e != nil {
+		return FileChunk{}, e
+	}
+	if e := relative(p, false); e != nil {
+		return FileChunk{}, e
+	}
+	if offset < 0 || length <= 0 {
+		return FileChunk{}, errors.New("invalid byte range")
+	}
+	if length > MaxChunkBytes {
+		length = MaxChunkBytes
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	f, e := w.native.read(p)
+	if e != nil {
+		return FileChunk{}, e
+	}
+	defer f.Close()
+	before, e := f.Stat()
+	if e != nil {
+		return FileChunk{}, e
+	}
+	if !before.Mode().IsRegular() {
+		return FileChunk{}, ErrEscape
+	}
+	if offset > before.Size() {
+		return FileChunk{}, errors.New("byte range beyond end of file")
+	}
+	if remaining := before.Size() - offset; int64(length) > remaining {
+		length = int(remaining)
+	}
+	data := make([]byte, length)
+	n, e := f.ReadAt(data, offset)
+	if e != nil && !(errors.Is(e, io.EOF) && n == length) {
+		return FileChunk{}, e
+	}
+	after, e := f.Stat()
+	if e != nil {
+		return FileChunk{}, e
+	}
+	if fileIdentity(after) != fileIdentity(before) {
+		return FileChunk{}, ErrConflict
+	}
+	return FileChunk{Path: p, Size: before.Size(), Identity: fileIdentity(before), Mode: uint32(before.Mode().Perm()), Modified: before.ModTime().UTC(), Offset: offset, Data: data[:n]}, nil
+}
+
 // Apply serializes helper CAS and atomically publishes in the pinned parent
 // directory. External non-cooperating shell edits are not a filesystem transaction.
 func (w *FileWorkspace) Apply(ctx context.Context, p, expected, content string) (FileSnapshot, error) {

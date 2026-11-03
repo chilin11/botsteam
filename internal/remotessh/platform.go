@@ -49,6 +49,30 @@ func validateProfile(p Profile) error {
 	if p.SFTPPath == "" || !strings.HasPrefix(p.SFTPPath, "/") || strings.ContainsAny(p.SFTPPath, "\x00\r\n\\") || path.Clean(p.SFTPPath) != p.SFTPPath {
 		return errors.New("explicit canonical SFTP path mapping required")
 	}
+	return ValidateRuntimeDirectory(p)
+}
+
+// ValidateRuntimeDirectory can reject the known HOME mistake before saving a
+// profile, without SSH, probing secrets or modifying any remote directory.
+func ValidateRuntimeDirectory(p Profile) error {
+	if p.OS == "linux" || p.OS == "darwin" {
+		home := "/home/" + p.User
+		if p.OS == "darwin" {
+			home = "/Users/" + p.User
+		}
+		if p.User == "root" {
+			home = "/root"
+			if p.OS == "darwin" {
+				home = "/var/root"
+			}
+		}
+		if err := validateRuntimeHome(p.InstallPath, home); err != nil {
+			return err
+		}
+		if err := validateRuntimeHome(p.SFTPPath, home); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 func nativePath(shell, p string) error {

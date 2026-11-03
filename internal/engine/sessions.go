@@ -81,7 +81,18 @@ func (e *Engine) planSession(ctx context.Context, t *core.Task, emp *core.Employ
 	return e.planSessionForWorkspace(ctx, t, emp, false)
 }
 
+// SSH agent history now lives locally. A distinct namespace prevents reusing a
+// checkpoint whose JSONL lived on the remote host. Old history is never deleted.
+func (e *Engine) planLocalSSHSession(ctx context.Context, t *core.Task, emp *core.Employee) sessionPlan {
+	return e.planSessionNamespace(ctx, t, emp, false, "ssh-")
+}
+
 func (e *Engine) planSessionForWorkspace(ctx context.Context, t *core.Task, emp *core.Employee, remote bool) sessionPlan {
+	return e.planSessionNamespace(ctx, t, emp, remote, "")
+}
+
+func (e *Engine) planSessionNamespace(ctx context.Context, t *core.Task, emp *core.Employee, remote bool, namespace string) sessionPlan {
+	load := func(key string, scope bool) sessionPlan { return e.loadPlan(namespace+key, scope, t, remote) }
 	if e.opts.SessionDir == "" || emp == nil || t.Kind != "" || !safeSessionName(t.ID) {
 		return sessionPlan{reason: "task_isolated", workItemID: t.ID, remote: remote}
 	}
@@ -94,7 +105,7 @@ func (e *Engine) planSessionForWorkspace(ctx context.Context, t *core.Task, emp 
 		workItemID = e.memberWorkItem(ctx, t)
 		leading := leaderTurn && core.AllowsToolCapability(emp.ToolCapabilities, "planning")
 		key = "w-" + shortHash(t.ProjectID, t.ConversationID, workItemID, emp.ID, emp.ProviderID, emp.ModelID, systemPrompt(emp, leading))
-		dir := filepath.Join(e.opts.SessionDir, key)
+		dir := filepath.Join(e.opts.SessionDir, namespace+key)
 		if _, busy := e.workerSessions.LoadOrStore(dir, t.ID); busy {
 			key, taskScope, isolation = "t-"+t.ID, true, "concurrent_assignment"
 		} else {
@@ -114,10 +125,10 @@ func (e *Engine) planSessionForWorkspace(ctx context.Context, t *core.Task, emp 
 	default:
 		return sessionPlan{reason: "task_isolated", workItemID: workItemID, remote: remote}
 	}
-	plan := e.loadPlan(key, taskScope, t, remote)
+	plan := load(key, taskScope)
 	configKey := promptCacheKey(emp, systemPrompt(emp, leaderTurn && core.AllowsToolCapability(emp.ToolCapabilities, "planning")))
 	if key != "t-"+t.ID {
-		private := e.loadPlan("t-"+t.ID, true, t, remote)
+		private := load("t-"+t.ID, true)
 		if private.kind == sessionDelegated && private.marker.ConfigKey == configKey && (t.ParentID == "" || !private.memberExpired(time.Now())) {
 			// A yielded private task must not switch into another turn's chat
 			// history merely because that earlier turn has just completed.
@@ -130,7 +141,7 @@ func (e *Engine) planSessionForWorkspace(ctx context.Context, t *core.Task, emp 
 	}
 	if plan.kind == sessionNewTurn && plan.marker.TaskID != "" {
 		if prev, err := e.store.GetTask(ctx, plan.marker.TaskID); err != nil || (prev != nil && !store.Terminal(prev.Status)) {
-			plan = e.loadPlan("t-"+t.ID, true, t, remote)
+			plan = load("t-"+t.ID, true)
 			isolation = "previous_turn_active"
 		}
 	}

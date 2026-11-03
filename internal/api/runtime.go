@@ -127,7 +127,13 @@ func (s *Server) serveRuntime(w http.ResponseWriter, r *http.Request, run permis
 	stop := context.AfterFunc(run.Context, cancel)
 	defer stop()
 	switch r.URL.Path {
+	case "/api/runtime/ssh-tool":
+		s.serveSSHTool(ctx, w, r, run)
 	case "/api/runtime/file":
+		if s.runtimeIsSSH(ctx, run) {
+			s.serveSSHFile(ctx, w, r, run)
+			return
+		}
 		s.serveRuntimeFile(ctx, w, r, run)
 	case "/api/runtime/service-tier":
 		s.serveServiceTier(w, r.WithContext(ctx), run)
@@ -140,6 +146,10 @@ func (s *Server) serveRuntime(w http.ResponseWriter, r *http.Request, run permis
 		}
 		s.serveBrowser(ctx, w, r, run)
 	case "/api/runtime/catalog":
+		if s.runtimeIsSSH(ctx, run) {
+			writeError(w, 403, "plugin catalog unavailable for SSH workspaces")
+			return
+		}
 		if s.services.Plugins == nil {
 			writeJSON(w, 200, []any{})
 			return
@@ -161,6 +171,10 @@ func (s *Server) serveRuntime(w http.ResponseWriter, r *http.Request, run permis
 		}
 		writeJSON(w, 200, map[string]bool{"ok": true})
 	case "/api/runtime/authorize":
+		if s.runtimeIsSSH(ctx, run) {
+			writeError(w, 403, "SSH tools must use the remote executor; no local fallback")
+			return
+		}
 		var req struct {
 			CallID string          `json:"call_id"`
 			Tool   string          `json:"tool"`
@@ -212,6 +226,21 @@ func (s *Server) serveRuntime(w http.ResponseWriter, r *http.Request, run permis
 			return
 		}
 		var result any
+		if s.runtimeIsSSH(ctx, run) {
+			switch req.Name {
+			case "plugin_call", "computer_screenshot", "computer_action", "BrowserPreview", "context_compact":
+				writeError(w, 403, "tool unavailable for SSH workspaces")
+				return
+			case "preview_file":
+				out, err := s.remotePreviewRequest(ctx, run, req.Args)
+				if err != nil {
+					remoteError(w, err)
+				} else {
+					writeJSON(w, 200, out)
+				}
+				return
+			}
+		}
 		var err error
 		if req.Name == "BrowserPreview" {
 			s.serveBrowserPreview(ctx, w, r, run, req.Args)

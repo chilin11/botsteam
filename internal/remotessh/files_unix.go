@@ -37,6 +37,15 @@ func newFileMode() uint32 {
 	return 0o644
 }
 
+// fileIdentity names one inode version; a change means the file was replaced
+// or rewritten while it was being downloaded.
+func fileIdentity(st os.FileInfo) string {
+	if s, ok := st.Sys().(*unix.Stat_t); ok {
+		return fmt.Sprintf("%d:%d:%d:%d", s.Dev, s.Ino, st.Size(), st.ModTime().UnixNano())
+	}
+	return fmt.Sprintf("%d:%d", st.Size(), st.ModTime().UnixNano())
+}
+
 func openNativeRoot(path string) (nativeRoot, string, error) {
 	fd, e := unix.Open(path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
 	if e != nil {

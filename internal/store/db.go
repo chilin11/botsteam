@@ -116,6 +116,11 @@ func (s *Store) migrate() error {
 	);
 	CREATE INDEX IF NOT EXISTS ix_tasks_project ON tasks(project_id, created_at);
 	CREATE INDEX IF NOT EXISTS ix_tasks_parent ON tasks(parent_id);
+	CREATE TABLE IF NOT EXISTS task_loops (
+		task_id TEXT PRIMARY KEY REFERENCES tasks(id),
+		criteria TEXT NOT NULL,
+		max_rounds INTEGER NOT NULL
+	);
 
 	CREATE TABLE IF NOT EXISTS handoffs (
 		task_id TEXT PRIMARY KEY,

@@ -129,6 +129,12 @@ const ChannelDirect = "direct"
 // TaskKindReview marks a review gate appended by the engine after implementation work.
 const TaskKindReview = "review"
 
+// LoopConfig is immutable, user-supplied acceptance criteria for a bounded task.
+type LoopConfig struct {
+	Criteria  string `json:"criteria"`
+	MaxRounds int    `json:"max_rounds"`
+}
+
 // Task represents a durable unit of engineering work.
 type Task struct {
 	ID                 string           `json:"id"`
@@ -141,6 +147,7 @@ type Task struct {
 	Channel            string           `json:"channel"`                   // project chat or a direct Bot conversation
 	ConversationID     string           `json:"conversation_id,omitempty"` // project-chat thread; children inherit it, direct tasks have none
 	Kind               string           `json:"kind,omitempty"`            // "" for normal work; TaskKindReview for an engine-appended review gate
+	Loop               *LoopConfig      `json:"loop,omitempty"`
 	Status             TaskStatus       `json:"status"`
 	ResultSummary      string           `json:"result_summary,omitempty"`
 	ResultCommitSHA    string           `json:"result_commit_sha,omitempty"`

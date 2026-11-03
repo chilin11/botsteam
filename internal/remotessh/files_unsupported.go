@@ -16,3 +16,6 @@ func (*nativeRoot) close() error                         { return nil }
 func (*nativeRoot) read(string) (*os.File, error)        { return nil, ErrUnsupported }
 func (*nativeRoot) list(string) ([]FileEntry, error)     { return nil, ErrUnsupported }
 func (*nativeRoot) replace(string, []byte, string) error { return ErrUnsupported }
+func fileIdentity(st os.FileInfo) string {
+	return fmt.Sprintf("%d:%d", st.Size(), st.ModTime().UnixNano())
+}
