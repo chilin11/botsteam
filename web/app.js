@@ -724,8 +724,9 @@
 
   function renderConversationRail() {
     if (!conversationRail || !conversationsUI) return;
-    const live = new Set(lastLoadedTasks.filter(task => ["pending", "running"].includes(task.status) && task.conversation_id).map(task => task.conversation_id));
-    conversationsUI.render(conversationRail, live);
+    const live = new Set(lastLoadedTasks.filter(task => ["pending", "running"].includes(task.status) && !cleanupPendingTask(task) && task.conversation_id).map(task => task.conversation_id));
+    const cleanup = new Set(lastLoadedTasks.filter(task => cleanupPendingTask(task) && task.conversation_id).map(task => task.conversation_id));
+    conversationsUI.render(conversationRail, live, cleanup);
     updateContextBarUI();
   }
 

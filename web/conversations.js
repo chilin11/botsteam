@@ -85,12 +85,12 @@
     }
     deleteButton(item,live=false) {
       const button=node("button","conversation-action icon is-destructive");button.type="button";
-      button.title=live||item.active_count>0?this.text("运行中，先结束任务再删除","Running; wait for tasks to settle before deleting"):this.text("删除对话","Delete conversation");
+      button.title=live||item.active_count>0?this.text("任务未结算或清理待核验，暂不能删除","Tasks unsettled or cleanup unconfirmed; cannot delete yet"):this.text("删除对话","Delete conversation");
       button.setAttribute("aria-label",button.title);button.disabled=live||item.active_count>0||this.busy;this.o.icon(button,"trash",13);
       button.addEventListener("click",()=>this.remove(item.id));return button;
     }
-    // live: Set of conversation IDs with pending/running work, derived from loaded tasks.
-    render(container, live = new Set()) {
+    // Unsettled cleanup keeps action guards, but is not a running animation.
+    render(container, live = new Set(), cleanup = new Set()) {
       container.replaceChildren();
       container.className = "sidebar-conversations";
       const head = node("div", "conversation-head"), label = node("span", "conversation-head-title", this.text("对话", "Conversations"));
@@ -100,13 +100,13 @@
       add.addEventListener("click", event => { event.stopPropagation(); this.create(); });
       head.append(label, add); container.appendChild(head);
       const list = node("div", "conversation-list"); list.setAttribute("role", "list");
-      for (const item of this.list) list.appendChild(this.row(item, live.has(item.id)));
+      for (const item of this.list) list.appendChild(this.row(item, live.has(item.id), cleanup.has(item.id)));
       if (!this.list.length) list.appendChild(node("p", "conversation-empty", this.text("发送第一条消息即开始对话", "Send a message to start a conversation")));
       container.appendChild(list);
       if (this.archived.length) {
         const toggle = node("button", "conversation-archived-toggle", `${this.showArchived ? "▾" : "▸"} ${this.text("已归档", "Archived")} ${this.archived.length}`); toggle.type = "button";
         toggle.setAttribute("aria-expanded", String(this.showArchived));
-        toggle.addEventListener("click", () => { this.showArchived = !this.showArchived; this.render(container, live); });
+        toggle.addEventListener("click", () => { this.showArchived = !this.showArchived; this.render(container, live, cleanup); });
         container.appendChild(toggle);
         if (this.showArchived) {
           const archivedList = node("div", "conversation-list is-archived");
@@ -114,14 +114,15 @@
             const row = node("div", "conversation-row is-archived"), name = node("span", "conversation-title", this.title(item));
             const restore = node("button", "conversation-action", this.text("恢复", "Restore")); restore.type = "button";
             restore.addEventListener("click", () => this.archive(item.id, false));
-            restore.disabled=this.busy;row.append(name, restore, this.deleteButton(item,live.has(item.id))); archivedList.appendChild(row);
+            restore.disabled=this.busy;row.append(name, restore, this.deleteButton(item,live.has(item.id)||cleanup.has(item.id))); archivedList.appendChild(row);
           }
           container.appendChild(archivedList);
         }
       }
     }
-    row(item, live) {
-      const row = node("div", "conversation-row" + (item.id === this.selected ? " is-active" : "") + (live ? " is-running" : "")); row.setAttribute("role", "listitem"); row.dataset.conversationId = item.id;
+    row(item, live, cleanup = false) {
+      const cleanupOnly = cleanup && !live, blocked = live || cleanup || item.active_count > 0;
+      const row = node("div", "conversation-row" + (item.id === this.selected ? " is-active" : "") + (live ? " is-running" : cleanupOnly ? " is-cleanup" : "")); row.setAttribute("role", "listitem"); row.dataset.conversationId = item.id;
       if (this.editing === item.id) {
         const input = node("input", "conversation-rename"); input.type = "text"; input.value = this.editDrafts.get(item.id) ?? item.title ?? ""; input.maxLength = 120; input.disabled = this.busy;
         input.setAttribute("aria-label", this.text("对话名称", "Conversation name"));
@@ -144,15 +145,15 @@
       const main = node("button", "conversation-main"); main.type = "button";
       main.setAttribute("aria-current", item.id === this.selected ? "true" : "false");
       const dot = node("span", "conversation-dot"); dot.setAttribute("aria-hidden", "true");
-      const name = node("span", "conversation-title", this.title(item)); main.title = this.title(item);
+      const name = node("span", "conversation-title", this.title(item)); main.title = this.title(item) + (cleanupOnly ? this.text(" · 清理待核验", " · Cleanup unconfirmed") : "");
       main.append(dot, name); main.addEventListener("click", () => this.select(item.id));
       main.addEventListener("dblclick", () => { this.editing = item.id; this.o.rerender(); });
       const rename = node("button", "conversation-action icon"); rename.type = "button"; rename.title = this.text("重命名", "Rename"); rename.setAttribute("aria-label", rename.title); this.o.icon(rename, "pencil", 13);
       rename.addEventListener("click", () => { this.editing = item.id; this.o.rerender(); });
       rename.disabled=this.busy;
-      const archive = node("button", "conversation-action icon"); archive.type = "button"; archive.title = live ? this.text("运行中，先停止再归档", "Running; stop before archiving") : this.text("归档", "Archive"); archive.setAttribute("aria-label", archive.title); archive.disabled = live || this.busy; this.o.icon(archive, "archive", 13);
+      const archive = node("button", "conversation-action icon"); archive.type = "button"; archive.title = cleanupOnly ? this.text("清理待核验，暂不能归档", "Cleanup unconfirmed; cannot archive yet") : blocked ? this.text("任务未结算，暂不能归档", "Tasks unsettled; cannot archive yet") : this.text("归档", "Archive"); archive.setAttribute("aria-label", archive.title); archive.disabled = blocked || this.busy; this.o.icon(archive, "archive", 13);
       archive.addEventListener("click", () => this.archive(item.id, true));
-      row.append(main, rename, archive, this.deleteButton(item,live));
+      row.append(main, rename, archive, this.deleteButton(item,blocked));
       return row;
     }
   }

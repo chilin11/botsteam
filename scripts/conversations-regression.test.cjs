@@ -53,3 +53,14 @@ test('confirmed delete switches immediately even if the follow-up list read fail
   f.setHandler(async(u,o)=>o?{ok:true,json:async()=>({ok:true,id:'a',project_id:'A'})}:{ok:false,json:async()=>({error:'refresh failed'})});
   assert.equal(await f.c.remove('a'),true);assert.equal(f.c.selected,'b');assert.deepEqual(f.selections,['b']);assert.deepEqual(f.c.list.map(item=>item.id),['b']);assert.match(f.notices.at(-1),/refresh failed/);
 });
+
+test('unconfirmed cleanup has no running indicator and keeps archive/delete guards',()=>{
+  const f=fixture(),item=f.c.list[0];item.active_count=1;
+  const row=f.c.row(item,false,true);
+  assert.match(row.className,/is-cleanup/);assert.doesNotMatch(row.className,/is-running/);
+  assert.match(row.children[0].title,/Cleanup unconfirmed/);
+  assert.equal(row.children[2].disabled,true);assert.match(row.children[2].title,/Cleanup unconfirmed/);
+  assert.equal(row.children[3].disabled,true);assert.doesNotMatch(row.children[3].title,/Running/);
+  assert.equal(f.calls.length,0);
+  const running=f.c.row(item,true,true);assert.match(running.className,/is-running/);assert.doesNotMatch(running.className,/is-cleanup/);
+});
