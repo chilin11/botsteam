@@ -362,18 +362,23 @@
 
   function isDirectoryless(project = currentProject) { return !!project?.id?.startsWith("direct_") && !window.BotsTeamWorkspace.root(project); }
 
+  function historyMutationBusy() {
+    return !!projectManager?.deleting.has(currentProject?.id) || (conversationsUI?.removing?.projectID === currentProject?.id && conversationsUI?.removing?.id === currentConversationId);
+  }
+
   function updateWorkspaceUI() {
     const hasProject = !!currentProject;
     questionInbox?.render();
     const hasWorkspace = hasProject && !isDirectoryless();
     const input = document.getElementById("chat-input-text");
-    input.disabled = !hasProject || workspaceAttachBusy;
+    input.disabled = !hasProject || workspaceAttachBusy || historyMutationBusy();
+    document.getElementById("code-content").readOnly = !!projectManager?.deleting.has(currentProject?.id);
     input.placeholder = t(hasProject ? (isSingleBotChat() ? "directPlaceholder" : "inputPlaceholder") : "chooseFolderFirst");
     ["btn-context-files", "btn-attach-files", "btn-sidebar-knowledge"].forEach(id => {
       document.getElementById(id).disabled = !hasWorkspace;
     });
     document.getElementById("dispatch-target-select").disabled = !hasProject || currentView.type === "bot";
-    const loopButton = document.getElementById("btn-new-loop"); if (loopButton) loopButton.disabled = !hasWorkspace || currentView.type !== "project" || workspaceAttachBusy;
+    const loopButton = document.getElementById("btn-new-loop"); if (loopButton) loopButton.disabled = !hasWorkspace || currentView.type !== "project" || workspaceAttachBusy || historyMutationBusy();
     document.getElementById("composer-note").textContent = isSingleBotChat() && !isDirectoryless() ? (currentLang === "en" ? "Direct chat · this Bot only · workspace permissions apply" : "独立单聊 · 仅此 Bot 执行 · 使用当前工作目录权限") : t(currentView.type === "bot" ? "directComposerNote" : "composerNote");
     renderBotWorkspaces();
     document.getElementById("btn-welcome-project").hidden = hasProject;
@@ -492,7 +497,7 @@
       const res = await apiFetch("/api/projects");
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
-      projects = Array.isArray(data) ? data : [];
+      projects = Array.isArray(data) ? data.filter(project => !projectManager?.removed.has(project.id)) : [];
       const legacySelect = document.getElementById("project-select");
       if (legacySelect) {
         legacySelect.replaceChildren();
@@ -505,17 +510,43 @@
       }
       renderSidebarProjects();
       if (!currentProject && navigation === viewSwitchSequence) {
-        if (restoredView?.type === "bot") {
+        if (restoredView?.type === "bot" && navigation === 0) {
           const restoreSequence = viewSwitchSequence + 1;
           if (await switchView(restoredView)) return;
           if (viewSwitchSequence !== restoreSequence) return;
         }
         if (currentProject) return;
-        const saved = restoredView?.type === "project" ? restoredView.id : localStorage.getItem("botsteam_project");
+        const saved = restoredView?.type === "project" && navigation === 0 ? restoredView.id : localStorage.getItem("botsteam_project");
         if (projects.length) switchProject((projects.find(project => project.id === saved) || projects[0]).id);
         else updateWorkspaceUI();
       } else updateWorkspaceUI();
     } catch (error) { showNotice(t("projectLoadError") + error.message, true); }
+  }
+
+  function canDeleteProject(project) {
+    if (project.id !== currentProject?.id) return true;
+    if (dispatchBusy || retryBusy || workspaceAttachBusy || loopSubmitting || conversationsUI?.busy || mcpManager?.dirty || mcpManager?.busy || (currentFile && document.getElementById("code-content").value !== currentFileContent)) {
+      showNotice(currentLang === "en" ? "Save pending file/settings edits and finish current changes before deleting this project." : "请先保存文件／设置修改，并完成当前操作后再删除项目。", true); return false;
+    }
+    return true;
+  }
+
+  async function projectRemoved(project) {
+    projects = projects.filter(item => item.id !== project.id);
+    if (currentProject?.id === project.id) {
+      viewSwitchSequence++;
+      eventSource?.close(); eventSource = null;
+      document.getElementById("chat-input-text").value = "";
+      const next = projects[0] || null;
+      activateProject(next, {type:"project",id:next?.id || ""}, true);
+      if (!next) localStorage.removeItem?.("botsteam_last_view");
+    }
+    for (const key of [...composerDrafts.keys()]) if (key.startsWith(`${project.id}:`)) composerDrafts.delete(key);
+    composerDrafts.flush?.();
+    localStorage.removeItem?.(`botsteam_conversation:${project.id}`);
+    localStorage.removeItem?.(`botsteam_dev_url_${project.id}`);
+    if (localStorage.getItem("botsteam_project") === project.id) localStorage.removeItem?.("botsteam_project");
+    renderSidebarProjects(); updateWorkspaceUI(); await loadProjects();
   }
 
   function renderSidebarProjects() {
@@ -566,7 +597,12 @@
       item.appendChild(avatar);
       item.appendChild(info);
       item.addEventListener("click", () => { if (switchProject(p.id)) focusComposer(); });
-      list.appendChild(item);
+      const row = document.createElement("div"); row.className = "sidebar-project-row";
+      const remove = document.createElement("button"); remove.type = "button"; remove.className = "sidebar-project-delete";
+      remove.title = currentLang === "en" ? "Delete project (keep files)" : "删除项目（保留工程文件）"; remove.setAttribute("aria-label", remove.title); mountIcon(remove, "trash", 14);
+      remove.disabled = !!projectManager?.deleting.has(p.id); remove.setAttribute("aria-busy", String(remove.disabled));
+      remove.addEventListener("click", event => { event.stopPropagation(); projectManager?.remove(p); });
+      row.append(item, remove); list.appendChild(row);
       if (isSelected && conversationsUI) {
         conversationRail = document.createElement("div");
         list.appendChild(conversationRail);
@@ -615,6 +651,7 @@
       const name = document.createElement("span");
       name.className = "sidebar-item-name sidebar-bot-name";
       name.textContent = employeeDisplayName(emp);
+      name.title = name.textContent;
 
       const time = document.createElement("span");
       time.className = "sidebar-bot-time";
@@ -657,6 +694,17 @@
   function draftKey(projectID = currentProject?.id, view = currentView, conversation = currentConversationId) { return `${projectID || ""}:${view.type === "bot" ? `bot:${view.id}` : `project:${conversation || ""}`}`; }
   function browserContext() {
     return { project_id: currentProject?.id || "", conversation_id: currentView.type === "project" ? currentConversationId : undefined, employee_id: currentView.type === "bot" ? currentView.id : undefined, task_id: currentView.type === "project" && !currentConversationId ? lastLoadedTasks.filter(task => !task.parent_id && taskInCurrentView(task)).at(-1)?.id : undefined };
+  }
+
+  function conversationRemoved(id, projectID) {
+    composerDrafts.delete(draftKey(projectID, {type:"project"}, id)); composerDrafts.flush?.();
+    conversationTargets.delete(id);
+    try { localStorage.setItem("botsteam_conversation_targets", JSON.stringify(Object.fromEntries(conversationTargets))); } catch { /* local preference only */ }
+    if (currentProject?.id !== projectID) return;
+    taskLoadSequence++;
+    lastLoadedTasks = lastLoadedTasks.filter(task => task.conversation_id !== id);
+    if (currentView.type === "project" && currentConversationId === id) { document.getElementById("chat-input-text").value = ""; currentConversationId = ""; }
+    filterAndRenderTimeline(lastLoadedTasks);
   }
 
   // Selecting a conversation keeps each thread's unsent draft separate.
@@ -814,28 +862,28 @@
     return activateProject(next, view);
   }
 
-  function activateProject(next, view) {
-    if (next.id === currentProject?.id) {
+  function activateProject(next, view, deleted = false) {
+    if (next && next.id === currentProject?.id) {
       currentProject = next;
       // Bot clicks never inherit or remember a project directory.
       if (view.type === "project") localStorage.setItem?.("botsteam_project", next.id);
       setView(view);
       return true;
     }
-    if (!canLeaveProject()) return false;
+    if (!deleted && !canLeaveProject()) return false;
     const composer = document.getElementById("chat-input-text");
-    if (currentProject) composerDrafts.set(draftKey(), composer.value);
-    composer.value = composerDrafts.get(draftKey(next.id, view, "")) || "";
+    if (currentProject && !deleted) composerDrafts.set(draftKey(), composer.value);
+    composer.value = next ? composerDrafts.get(draftKey(next.id, view, "")) || "" : "";
     currentProject = next;
     currentConversationId = "";
     conversationsUI?.reset();
-    if (!isDirectoryless(next)) conversationsUI?.load();
+    if (next && !isDirectoryless(next)) conversationsUI?.load();
     currentView = view;
     window.BotsTeamChatState?.rememberView(localStorage, view);
-    if (view.type === "project") localStorage.setItem?.("botsteam_project", next.id);
+    if (view.type === "project") { if (next) localStorage.setItem?.("botsteam_project", next.id); else localStorage.removeItem?.("botsteam_project"); }
 
     const legacySelect = document.getElementById("project-select");
-    if (legacySelect) legacySelect.value = next.id;
+    if (legacySelect) legacySelect.value = next?.id || "";
 
     fileOpenSequence++;
     currentFile = currentFileVersion = currentFileProject = currentFileContent = "";
@@ -1624,7 +1672,7 @@
 
     const single = isSingleBotChat(), isRunning = single && activeTaskIDs.size > 0;
     const hasText = !!document.getElementById("chat-input-text").value.trim(), stopOnly = isRunning && !hasText;
-    btn.disabled = !currentProject || dispatchBusy || workspaceAttachBusy || mainContext?.isBusy() || (!isRunning && !hasText);
+    btn.disabled = !currentProject || dispatchBusy || workspaceAttachBusy || historyMutationBusy() || mainContext?.isBusy() || (!isRunning && !hasText);
     btn.setAttribute("aria-busy", String(dispatchBusy));
     const stop = document.getElementById("btn-stop-current");
     stop.hidden = !isRunning || !hasText; stop.disabled = dispatchBusy || workspaceAttachBusy;
@@ -1683,7 +1731,7 @@
     const input = document.getElementById("chat-input-text");
     const draft = input.value;
     const desc = draft.trim();
-    if (!desc || !currentProject || dispatchBusy || workspaceAttachBusy) return;
+    if (!desc || !currentProject || dispatchBusy || workspaceAttachBusy || historyMutationBusy()) return;
     const project = currentProject;
     const draftID = draftKey(project.id);
     composerDrafts.set(draftID, draft);
@@ -2748,6 +2796,7 @@
   // --- Modals & Drawer Management ---
   let loopSubmitting = false, loopScope = "", loopConversation = "", loopUncertain = false;
   function openLoopTask() {
+    if (historyMutationBusy()) return;
     if (!currentProject || isDirectoryless() || currentView.type !== "project") { showNotice(currentLang === "en" ? "Open a project first to start a Loop." : "请先打开项目，再创建 Loop 任务。", true); return; }
     const project = currentProject, select = document.getElementById("loop-task-bot");
     loopScope = project.id; loopConversation = ""; loopUncertain = false;
@@ -2762,7 +2811,7 @@
     showModal("loop-task-modal");
   }
   async function submitLoopTask() {
-    if (loopSubmitting || loopUncertain || !currentProject || currentProject.id !== loopScope || currentView.type !== "project") return;
+    if (loopSubmitting || loopUncertain || historyMutationBusy() || !currentProject || currentProject.id !== loopScope || currentView.type !== "project") return;
     const bot = document.getElementById("loop-task-bot").value, goal = document.getElementById("loop-task-goal").value.trim(), criteria = document.getElementById("loop-task-criteria").value.trim(), rounds = Number(document.getElementById("loop-task-rounds").value), error = document.getElementById("loop-task-error"), button = document.getElementById("btn-start-loop");
     if (!employees.some(employee => employee.id === bot) || !goal || !criteria || new TextEncoder().encode(criteria).length > 4096 || !Number.isInteger(rounds) || rounds < 1 || rounds > 3) { error.textContent = currentLang === "en" ? "Choose a Bot, enter a goal and criteria, and set 1–3 rounds." : "请选择 Bot、填写目标和完成条件（最多 4096 字节），并设置 1–3 轮。"; return; }
     loopSubmitting = true; button.disabled = true; error.textContent = "";
@@ -2951,7 +3000,7 @@
     if (window.BotsTeamTodos) todoDock = new window.BotsTeamTodos.TodoDock(document.getElementById("todo-dock"), {language:()=>currentLang,name:id=>{const member=employees.find(e=>e.id===id);return member?employeeDisplayName(member):"";}});
     if(window.BotsTeamQuestions)questionInbox=new window.BotsTeamQuestions.Inbox(document.getElementById("question-stack"),{language:()=>currentLang,project:()=>currentProject?.id||"",fetch:apiFetch,visible:q=>taskInCurrentView({channel:q.channel,assigned_employee_id:q.employee_id,conversation_id:q.conversation_id}),name:id=>{const member=employees.find(e=>e.id===id);return member?employeeDisplayName(member):"";},notice:showNotice});
     if(window.BotsTeamCredentials)credentialInbox=new window.BotsTeamCredentials({api:apiFetch,language:()=>currentLang,notice:showNotice});
-    if (window.BotsTeamConversations) conversationsUI = new window.BotsTeamConversations({api:apiFetch,project:()=>isDirectoryless()?null:currentProject,language:()=>currentLang,icon:mountIcon,onSelect:selectConversation,notice:showNotice,rerender:renderConversationRail});
+    if (window.BotsTeamConversations) conversationsUI = new window.BotsTeamConversations({api:apiFetch,project:()=>isDirectoryless()?null:currentProject,language:()=>currentLang,icon:mountIcon,onSelect:selectConversation,onRemoved:conversationRemoved,onDeleteState:updateWorkspaceUI,notice:showNotice,rerender:renderConversationRail});
     if (window.BotsTeamTurnChanges) turnChangesUI = new window.BotsTeamTurnChanges({api:apiFetch,project:()=>currentProject,language:()=>currentLang,open:(path,mode)=>mode==="diff"?openFile(path,"diff"):workbench?.openArtifact(path),name:id=>{const member=employees.find(e=>e.id===id);return member?employeeDisplayName(member):"";}});
     if (window.BotsTeamTurnUsage) turnUsageUI = new window.BotsTeamTurnUsage({api:apiFetch,project:()=>currentProject,scope:()=>draftKey(),language:()=>currentLang,name:id=>{const member=employees.find(e=>e.id===id);return member?employeeDisplayName(member):"";}});
     if (conversationUI) conversationUI.footer = (group,latest) => [turnChangesUI?.card(group,latest),turnUsageUI?.card(group)].filter(Boolean);
@@ -3035,6 +3084,8 @@
     projectManager = new window.BotsTeamProjects({
       api: apiFetch, language: () => currentLang, showModal, hideModal, notice: showNotice, openSettings: openBotSettings,
       onOpen: openProjectFromPicker,
+      beforeRemove: canDeleteProject, onRemoved: projectRemoved,
+      onDeleteState: () => { renderSidebarProjects(); updateWorkspaceUI(); },
       // A remote host became ready again: refresh the current remote project's files.
       onReady: () => { if (window.BotsTeamWorkspace?.isRemote(currentProject)) loadFiles(); }
     });

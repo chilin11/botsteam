@@ -55,7 +55,7 @@ function fixture(initialStorage = {}, markdown = false) {
   const marker = '  initSession();'; assert.equal(source.split(marker).length, 2, 'test entry point must be uniquely anchored');
   source = source.replace(marker, `  globalThis.harness = { switchProject, switchView, filterAndRenderTimeline: (tasks) => { if(tasks)lastLoadedTasks=tasks; filterAndRenderTimeline(tasks); }, openFile, saveCurrentFile, renderTimeline: tasks => { lastLoadedTasks=tasks; renderTimeline(tasks); }, handleStreamEvent,
     apiFetch, startSSE, pollStatus, focusTask, copyReply, setClipboard: fn => {navigator.clipboard={writeText:fn};}, flushDrafts: () => composerDrafts.flush?.(),
-    setWorkbench: value => {workbench=value;}, connection: () => streamState,
+    setWorkbench: value => {workbench=value;}, connection: () => streamState, simulateStartup: () => {viewSwitchSequence=0;},
     renderFileList, loadFiles, loadTasks, loadProjects, updateWorkspaceUI, handleComposerKeydown, handleSendOrStop, saveComposerDraft, submitCurrentTask, updateSendStopButton, stopCurrentTasks, openLoopTask, submitLoopTask,
     renderTargetPicker, renderSidebarBots, selectConversation, employeeDisplayName, projectDisplayName, updateModelContextTip, updateContextUI, changeBotWorkspace, openBotSettings, renderBotSwitcher, loadBotConfigIntoForm, saveBotConfiguration, loadEmployees, employees: () => employees, renderHeroTeam, contextMeter: mainContextUI,
     setLanguageForTest: value => { currentLang = value; }, setProviders: value => { configuredProviders = value; },
@@ -248,7 +248,10 @@ test('settings modal contains providers, bots, and skills tabs with all controls
 test('cancelled sidebar project click does not change selected project or view', async () => {
   const f = fixture(); await f.openFile('README.md'); f.document.getElementById('code-content').value = 'unsaved A';
   f.setConfirm(false);
-  const button = f.document.getElementById('sidebar-project-list').children.find(item => item.dataset.projectId === 'B');
+  const row = f.document.getElementById('sidebar-project-list').children.find(item => item.children.some(child => child.dataset.projectId === 'B'));
+  const button = row.children.find(item => item.dataset.projectId === 'B');
+  assert.equal(row.children[1].tagName, 'button', 'delete is a sibling action, never a nested button');
+  assert.equal(button.children.some(child => child.tagName === 'button'), false);
   button.listeners.click(); assert.equal(f.project().id, 'A'); assert.equal(f.view().id, 'A');
 });
 
@@ -451,6 +454,8 @@ test('sidebar shows escaped model names as small secondary text instead of repea
   const f=fixture();f.setEmployees([{id:'bot',name:'Custom Bot',role:'frontend',provider_id:'provider',model_id:'<img src=x onerror=alert(1)>'}]);f.renderSidebarBots();
   const list=f.document.getElementById('sidebar-bot-list'),sub=descendants(list).find(node=>node.className==='sidebar-bot-sub');
   assert.equal(sub.textContent,'<img src=x onerror=alert(1)>');assert.equal(sub.children.length,0);assert.match(sub.title,/provider/);
+  const name=descendants(list).find(node=>node.className==='sidebar-item-name sidebar-bot-name');
+  assert.equal(name.title,'Custom Bot','a truncated sidebar name retains its full text on hover');
 });
 
 test('late Bot scope response cannot replace a subsequently selected project', async () => {
@@ -616,7 +621,7 @@ test('copy reply uses the original Markdown, only after completion, and reports 
 });
 
 test('startup restore never steals a newer pending Bot navigation', async () => {
-  const f=fixture({botsteam_last_view:JSON.stringify({type:'bot',id:'frontend'})});f.setCurrentProject(null);let restore,manual;
+  const f=fixture({botsteam_last_view:JSON.stringify({type:'bot',id:'frontend'})});f.setCurrentProject(null);f.simulateStartup();let restore,manual;
   f.setFetch((url,options)=>url==='/api/projects'?Promise.resolve({ok:true,json:async()=>[{id:'A'},{id:'B'}]}):url==='/api/direct'?new Promise(resolve=>{if(JSON.parse(options.body).employee_id==='frontend')restore=resolve;else manual=resolve;}):new Promise(()=>{}));
   const loading=f.loadProjects();await new Promise(resolve=>setImmediate(resolve));assert.equal(typeof restore,'function');const changing=f.switchView({type:'bot',id:'backend'});
   restore({ok:true,json:async()=>({id:'direct_frontend',root_path:''})});await loading;assert.equal(f.project(),null);
@@ -881,4 +886,13 @@ test('uncertain Loop submit is not repeated automatically or by another click',a
 
 test('member rail starts compact unless the user explicitly expanded it',()=>{
  for(const [saved,want] of [[{},'true'],[{botsteam_rail_collapsed:'0'},'false'],[{botsteam_rail_collapsed:'1'},'true']]){const f=fixture(saved);f.renderTimeline([task('running')]);assert.equal(f.document.getElementById('team-rail').dataset.collapsed,want);}
+});
+
+test('empty project refresh after navigation never restores a stale startup Bot view', async () => {
+  const f = fixture({botsteam_last_view:JSON.stringify({type:'bot',id:'bot'})}), calls=[];
+  f.setCurrentProject(null);
+  f.setFetch(async (url, options={}) => { calls.push({url,method:options.method}); return {ok:true,json:async()=>url==='/api/direct'?{id:'direct_bot',root_path:''}:[]}; });
+  await f.loadProjects();
+  assert.equal(f.project(), null);
+  assert.equal(calls.some(call => call.url==='/api/direct'), false, 'deleting the last project must keep its empty state');
 });

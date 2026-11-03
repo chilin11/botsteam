@@ -96,7 +96,7 @@ test('folder picker preserves the initiating direct Bot target through native an
   }
 });
 
-test('add project uses a location picker while SSH entry stays folder-first and preserves its target', async () => {
+test('project entries choose folders separately from SSH host management and preserve their target', async () => {
   const f = fixture(), calls = [], settings = [], target = { type: 'bot', id: 'frontend' };
   f.window.BotsTeamRemote = class { picker(...args) { calls.push(args); } };
   f.manager.options.openSettings = tab => settings.push(tab);
@@ -108,4 +108,29 @@ test('add project uses a location picker while SSH entry stays folder-first and 
   f.manager.openRemote({ type: 'bot', id: 'backend' });
   assert.equal(calls[1][0].id, 'backend'); assert.equal(calls[1][3], true);
   assert.equal(f.requests.length, 0, 'location selection does not create projects or authenticate');
+  const composer = fs.readFileSync(path.join(root, 'web/composer.js'), 'utf8');
+  assert.match(composer, /打开远程工程/);
+  assert.match(composer, /Open remote project/);
+  assert.doesNotMatch(composer, /SSH 连接与授权|Connect SSH workspace/);
+});
+
+test('project deletion explicitly keeps files and never writes after cancellation or a dirty-state veto',async()=>{
+  const f=fixture(),project={id:'local',name:'My project'};let question='';f.manager.options.confirm=message=>{question=message;return false;};
+  assert.equal(await f.manager.remove(project),false);assert.equal(f.requests.length,0);assert.match(question,/不会删除.*工程文件/);
+  f.manager.options.beforeRemove=()=>false;f.manager.options.confirm=()=>assert.fail('dirty state must veto before the dialog');assert.equal(await f.manager.remove(project),false);assert.equal(f.requests.length,0);
+});
+
+test('project delete is one-shot and removes UI records only after the matching server acknowledgement',async()=>{
+  const f=fixture(),removed=[],project={id:'local',name:'My project'};let release;f.manager.options.confirm=()=>true;f.manager.options.onRemoved=p=>removed.push(p.id);
+  f.setResponse(()=>new Promise(resolve=>{release=resolve;}));const pending=f.manager.remove(project);assert.equal(await f.manager.remove(project),false);assert.deepEqual(removed,[]);assert.equal(f.requests.length,1);assert.equal(f.requests[0].options.method,'DELETE');
+  release({ok:true,json:async()=>({ok:true,id:'local'})});assert.equal(await pending,true);assert.deepEqual(removed,['local']);assert.equal(f.manager.removed.has('local'),true);assert.equal(f.manager.deleting.size,0);
+});
+
+test('project delete failures and lost responses retain the item without automatic replay',async()=>{
+  for(const unknown of [false,true]){
+    const f=fixture(),removed=[];f.manager.options.confirm=()=>true;f.manager.options.onRemoved=p=>removed.push(p.id);
+    if(unknown)f.setResponse(async()=>({ok:true,json:async()=>{throw new Error('lost response');}}));
+    else f.setResponse(async()=>({ok:false,status:409,json:async()=>({error:'cleanup unconfirmed'})}));
+    assert.equal(await f.manager.remove({id:'local'}),false);assert.equal(f.requests.length,1);assert.deepEqual(removed,[]);assert.equal(f.manager.removed.size,0);assert.equal(f.manager.deleting.size,0);assert.equal(f.notices.length,1);
+  }
 });

@@ -44,3 +44,20 @@ func TestMemberSelectionUsesJudgmentNotStakes(t *testing.T) {
 		}
 	}
 }
+
+func TestUserResolvablePrerequisitesWaitForDecision(t *testing.T) {
+	for _, leader := range []bool{false, true} {
+		prompt := systemPrompt(&core.Employee{Role: "engineer"}, leader)
+		for _, rule := range []string{"external user action", "use ask_user", "wait for the answer and continue this same task", "A missing prerequisite is not by itself a reason to finish", "authentication outside chat", "Do not blindly retry denied, failed or uncertain actions"} {
+			if !strings.Contains(prompt, rule) {
+				t.Fatal("missing user-resolvable blocker rule:", rule)
+			}
+		}
+		if strings.Contains(prompt, "stop and report it instead") {
+			t.Fatal("prerequisite rule must not override the interactive decision path")
+		}
+	}
+	if !strings.Contains(resumeInstruction, "use ask_user and wait in this same task") {
+		t.Fatal("Leader continuation must keep user-resolvable blockers interactive")
+	}
+}

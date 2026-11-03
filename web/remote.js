@@ -53,7 +53,7 @@
       return generation;
     }
     close(restore = true) {
-      clearTimeout(this.timer); this.timer = null; this.seq++; this.actionToken = null; this.pendingBrowse = null;
+      clearTimeout(this.timer); this.timer = null; this.seq++; this.actionToken = null;
       this.clearSecret?.(); this.clearSecret = null;
       if (this.dialog) {
         for (const input of this.dialog.querySelectorAll('input[type="password"]')) input.value = "";
@@ -79,7 +79,7 @@
       if (errorBox) errorBox.textContent = "";
       try { await fn(); }
       catch (error) { if (this.actionToken === token) { this.clearSecret?.(); this.clearSecret = null; const box = this.error || this.managerError; if (box) box.textContent = error.message; else this.options.notice?.(error.message, true); } }
-      finally { if (this.actionToken === token) { this.busy = false; this.dialog?.removeAttribute("aria-busy"); for (const control of controls) control.disabled = false; this.openPendingFolder(); } }
+      finally { if (this.actionToken === token) { this.busy = false; this.dialog?.removeAttribute("aria-busy"); for (const control of controls) control.disabled = false; } }
     }
     section(title, note) {
       const box = node("section", "ssh-section");
@@ -104,7 +104,7 @@
       this.hideManager(); this.managerRoot = container; this.target = null;
       container.replaceChildren();
       const heading = node("div", "ssh-manager-heading"), title = node("div");
-      title.append(node("h3", "", "Remote SSH"), node("p", "ssh-note", this.text("一次连接，打开多个项目。关闭窗口不会断开 SSH。", "Connect once, open many projects. Closing this window keeps SSH connected.")));
+      title.append(node("h3", "", "Remote SSH"), node("p", "ssh-note", this.text("连接主机无需选择文件夹。新建或打开工程时再选择目录；关闭窗口不会断开 SSH。", "Connect without choosing a folder. Choose one later when creating or opening a project; closing this window keeps SSH connected.")));
       heading.append(title, this.button(this.text("＋ 添加主机", "＋ Add host"), () => this.manageProfile(null), true));
       this.managerError = node("p", "ssh-error"); this.managerError.setAttribute("role", "alert");
       this.managerList = node("div", "ssh-hosts");
@@ -163,15 +163,15 @@
       const rows = [...active.map(c => ({ c, record: profiles.find(p => p.id === c.profile_id) })), ...profiles.filter(p => !active.some(c => c.profile_id === p.id)).map(record => ({ record, c: connections.find(c => c.profile_id === record.id) })), ...connections.filter(c => !active.includes(c) && !profiles.some(p => p.id === c.profile_id)).map(c => ({ c }))];
       if (!rows.length) {
         const empty = node("div", "ssh-empty");
-        empty.append(node("strong", "", this.text("还没有 SSH 主机", "No SSH hosts yet")), node("p", "ssh-note", this.text("在设置中保存主机并连接，然后回到这里选目录。", "Save a host and connect in Settings, then choose a folder here.")));
+        empty.append(node("strong", "", this.text("还没有 SSH 主机", "No SSH hosts yet")), node("p", "ssh-note", picker ? this.text("在设置中保存主机并连接，然后回到这里为工程选择目录。", "Save a host and connect in Settings, then return here to choose a project folder.") : this.text("添加主机即可连接，无需现在选择工程目录。", "Add a host to connect; no project folder is needed now.")));
         container.appendChild(empty);
       }
       for (const { c, record } of rows) {
         const address = active.includes(c) ? c.profile_label || c.validation_target || c.platform || c.id : this.address(record) || c?.profile_label || "";
         const row = this.hostRow(record?.config.label || c?.profile_label || record?.id || c?.profile_id, address, c?.stage || "saved"), actions = node("div", "ssh-host-actions");
         if (c?.stage === "ready") {
-          actions.appendChild(this.button(this.text("选择目录 →", "Choose folder →"), () => this.browse(c), true));
-          if (!picker) actions.appendChild(this.button(this.text("连接详情", "Connection details"), () => this.manageConnection(c)));
+          if (picker) actions.appendChild(this.button(this.text("选择目录 →", "Choose folder →"), () => this.browse(c), true));
+          else actions.appendChild(this.button(this.text("连接详情", "Connection details"), () => this.manageConnection(c)));
         } else actions.appendChild(this.button(picker ? this.text("前往设置连接 ↗", "Connect in Settings ↗") : active.includes(c) ? this.text("继续连接", "Continue setup") : this.text("连接…", "Connect…"), () => picker ? this.manageFromPicker() : active.includes(c) ? this.manageConnection(c) : record ? this.reconnect(record) : this.manageProfile(null)));
         if (!picker && record) actions.appendChild(this.button(this.text("编辑", "Edit"), () => this.manageProfile(record)));
         if (!picker && record) actions.appendChild(this.button(this.text("删除密码…", "Forget passwords…"), async () => {
@@ -304,7 +304,7 @@
         const data = await this.snapshot();
         if (generation !== this.seq) return;
         this.body.replaceChildren();
-        this.body.appendChild(node("p", "ssh-note", this.text("一次连接可打开多个项目。密码与口令认证成功后自动安全保存，私钥内容不保存。", "One connection opens many projects. Passwords and passphrases are saved securely after authentication; private key contents are not saved.")));
+        this.body.appendChild(node("p", "ssh-note", this.text("连接主机无需选择文件夹，新建或打开工程时再选择目录。密码与口令认证成功后自动安全保存，私钥内容不保存。", "Connect without choosing a folder; choose one later when creating or opening a project. Passwords and passphrases are saved securely after authentication; private key contents are not saved.")));
         const unknown = data.executions.filter(x => x.state === "unknown");
         if (unknown.length) this.renderUnknown(unknown, data.connections);
         const list = node("div", "ssh-hosts"); this.renderHosts(list, data, false); this.body.appendChild(list);
@@ -353,7 +353,7 @@
       return select;
     }
     form(record, editRuntime = false) {
-      clearTimeout(this.timer); const generation = ++this.seq; this.pendingBrowse = null;
+      clearTimeout(this.timer); const generation = ++this.seq;
       this.clearSecret?.(); this.clearSecret = null;
       for (const input of this.body.querySelectorAll('input[type="password"]')) input.value = "";
       const p = record?.config || {}; let currentRecord = record;
@@ -390,7 +390,7 @@
       const shell = this.choice(advanced, this.text("服务端默认 Shell", "Server default shell"), "shell", [["posix", "POSIX"], ["powershell", "PowerShell"], ["cmd", "Windows cmd"]], p.shell || "posix");
       os.addEventListener("change", () => { shell.value = os.value === "windows" ? "powershell" : "posix"; updatePaths(); });
       const installBox = node("fieldset", "ssh-advanced");
-      installBox.appendChild(node("legend", "", this.text("远端私有引擎目录（确认安装后自动创建）", "Private runtime directory (created after installation approval)")));
+      installBox.appendChild(node("legend", "", this.text("远端工具安装目录（非工程目录，批准后自动创建）", "Remote tool installation directory (not a project folder; created after approval)")));
       const install = this.field(installBox, this.text("原生绝对路径", "Native absolute path"), "install_path", p.install_path);
       const sftp = this.field(installBox, this.text("同一目录的 SFTP 路径", "SFTP path of the same directory"), "sftp_path", p.sftp_path);
       install.required = sftp.required = true;
@@ -402,7 +402,7 @@
         if (automaticInstall) install.value = value;
         if (automaticSFTP) sftp.value = install.value;
         install.placeholder = sftp.placeholder = value;
-        homeHint.textContent = home ? this.text(`默认工作目录：${home}；连接后从账号实际家目录开始选择。`, `Default workspace: ${home}; the picker starts in the account's actual home after connecting.`) : this.text("填写登录用户名后自动设置目录。", "Enter the login user to fill the default directory.");
+        homeHint.textContent = home ? this.text("连接主机无需选择工程目录。高级设置中的路径仅用于安装远端工具；新建或打开工程时再选择文件夹。", "No project folder is needed to connect. Paths in Advanced are only for installing remote tools; choose a folder later when creating or opening a project.") : this.text("填写登录用户名后自动设置工具安装目录，无需选择工程目录。", "Enter the login user to fill the tool installation directory; no project folder is needed.");
         updateHomeWarning();
       };
       const warning = node("div", "ssh-wide");
@@ -460,19 +460,12 @@
       secret = ""; this.clearSecret?.(); this.clearSecret = null;
       const status = await request;
       if (generation !== this.seq) return;
-      this.profile = saved; this.pendingBrowse = { id: status.id, dialog: this.dialog };
+      this.profile = saved;
       this.watch(status);
     }
     watch(status) {
       clearTimeout(this.timer); this.connection = status; this.renderStatus(status);
       if (!TERMINAL.includes(status.stage) && status.stage !== "ready") this.poll(this.seq, status.id);
-      if (status.stage === "ready" && this.pendingBrowse?.id === status.id) { this.pendingBrowse.generation = this.seq; this.openPendingFolder(); }
-    }
-    openPendingFolder() {
-      const pending = this.pendingBrowse;
-      if (this.busy || !pending || pending.dialog !== this.dialog || pending.generation !== this.seq || this.connection?.id !== pending.id || this.connection.stage !== "ready") return;
-      this.pendingBrowse = null;
-      return this.action(() => this.directories(this.connection, ""));
     }
     async approve(status, route, body) {
       clearTimeout(this.timer); const generation = ++this.seq;
@@ -532,14 +525,14 @@
       }
       if (status.stage === "disconnected") this.body.appendChild(this.button(this.text("返回连接列表", "Back to connections"), () => this.back()));
       if (!["disconnected", "error", "blocked"].includes(status.stage)) this.body.appendChild(this.button(this.text("断开连接…", "Disconnect…"), () => this.disconnect(status)));
-      if (status.stage === "ready") this.body.appendChild(this.button(this.text("返回连接列表", "Back to connections"), () => this.back()));
+      if (status.stage === "ready") this.body.append(this.button(this.text("完成", "Done"), () => this.close(), true), this.button(this.text("返回连接列表", "Back to connections"), () => this.back()));
     }
     renderReady(status) {
       const generation = this.seq;
       try { this.options.onReady?.(status); } catch { /* view refresh only */ }
+      this.body.appendChild(node("p", "ssh-note", this.text("SSH 已连接，无需现在选择文件夹。新建或打开工程时再选择远端目录；关闭窗口不会断开连接。", "SSH connected. No folder is needed now. Choose a remote folder later when creating or opening a project; closing this window keeps the connection alive.")));
       this.body.appendChild(node("p", "ssh-note", this.text("SSH 就绪不等于信任项目：远端文件与 Shell 仍按项目权限逐项授权；这不是操作系统沙箱。", "SSH ready is not project trust: remote file and shell actions still follow project permissions. This is not an OS sandbox.")));
       this.body.appendChild(node("p", "ssh-note", this.text("模型调用留在当前 App，Provider 密钥不发送到 SSH 主机；仅项目文件操作与命令在远端执行。", "Model calls stay in this App; Provider keys are not sent to the SSH host. Only project file operations and commands run remotely.")));
-      this.body.appendChild(this.button(this.text("选择远端工作目录…", "Choose remote workspace…"), () => this.browse(status), true));
       this.body.appendChild(this.button(this.text("删除此主机已保存的密码…", "Forget saved passwords for this host…"), async () => {
         if (!window.confirm(this.text("删除登录密码、sudo 密码和当前私钥口令？不会断开现有 SSH 连接。", "Forget the login password, sudo password and current key passphrase? The live SSH connection will remain."))) return;
         await this.api(`/api/ssh/connections/${encodeURIComponent(status.id)}/forget-credentials`, { method: "POST", body: {} });
@@ -621,7 +614,7 @@
       input.focus();
     }
     async disconnect(status) {
-      clearTimeout(this.timer); const generation = ++this.seq; this.pendingBrowse = null;
+      clearTimeout(this.timer); const generation = ++this.seq;
       const active = status.stage === "ready" ? await this.api(`/api/ssh/connections/${encodeURIComponent(status.id)}/activity`) : { active_count: 0, unknown_count: 0 };
       if (generation !== this.seq) return;
       this.body.replaceChildren(); this.error.textContent = "";

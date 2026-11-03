@@ -12,6 +12,8 @@ if (process.isMainFrame) {
     copyRemoteAccessToken: { postMessage: value => ipcRenderer.invoke('botsteam:copy-remote-token', value) },
     copyRemoteConnection: { postMessage: value => ipcRenderer.invoke('botsteam:copy-remote-connection', value) },
     browserPanel: { postMessage: value => ipcRenderer.invoke('botsteam:browser-panel', value) },
+    webLinkMenu: { postMessage: value => ipcRenderer.invoke('botsteam:web-link-menu', value) },
+    openWebExternal: { postMessage: value => ipcRenderer.invoke('botsteam:open-web-external', value) },
   } });
   ipcRenderer.on('botsteam:browser-state', (_event, state) => {
     // Structured arguments, not interpolated JavaScript or HTML.

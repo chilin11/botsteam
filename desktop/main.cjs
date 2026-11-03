@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, Menu, dialog, ipcMain, screen, clipboard, safeStorage } = require('electron');
+const { app, BrowserWindow, Menu, dialog, ipcMain, screen, shell, clipboard, safeStorage } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawn, execFileSync } = require('node:child_process');
@@ -8,6 +8,7 @@ const { BrowserHost, trustedAppSender } = require('./browser-host.cjs');
 const { HostBridge } = require('./bridge.cjs');
 const { SSHVault } = require('./ssh-vault.cjs');
 const { CredentialBridge } = require('./credential-bridge.cjs');
+const { webLinkMenu, openWebExternal } = require('./external-links.cjs');
 const { exportLegacyUI, pendingUIState, importUIState, safeWindowBounds, legacyWindowBounds } = require('./legacy-ui.cjs');
 const { gracefulQuit } = require('./lifecycle.cjs');
 const { userShellEnv } = require('./shell-path.cjs');
@@ -177,6 +178,8 @@ async function createWindow() {
       return result.canceled || !result.filePaths[0] ? { cancelled: true } : { path: fs.realpathSync(result.filePaths[0]) };
     } finally { choosingDirectory = false; }
   });
+  ipc('botsteam:web-link-menu', value => webLinkMenu({ Menu, window: win, url: value?.url, language: value?.language }));
+  ipc('botsteam:open-web-external', value => openWebExternal(shell, value?.url));
   menu(prefs.language);
   win.on('close', event => {
     savePreferences();

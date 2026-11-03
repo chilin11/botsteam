@@ -64,16 +64,14 @@ test('Bot settings offer only off/on; legacy auto and unsupported models stay st
  assert.doesNotMatch(select.textContent,/auto|inherit|unknown/i);
  assert.equal(f.tier.renderBot(tested,'openai-responses',false,'auto',true).disabled,true);
 });
-test('composer Fast saves only the selected Bot preference; off is default, not auto/model/thinking change',async()=>{
- const f=fixture();f.add('composer-popover-body');
- const employee={id:'bot_a',provider_id:'p',model_id:'gpt-5.4',thinking_level:'high',service_tier:'fast',instructions:'unchanged'};const saved=[];
- const controller=new f.context.window.BotsTeamComposer({language:()=> 'en',employee:()=>employee,model:()=>tested,providers:()=>[{id:'p',api:'openai-responses'}],saveServiceTier:async(e,value)=>{saved.push({id:e.id,service_tier:value});},notice:message=>assert.fail(message)});
- controller.refresh=()=>{};controller.close=()=>{};controller.renderFast();
- const body=f.document.getElementById('composer-popover-body'),off=body.children.find(e=>e.dataset.serviceTier==='default');await off.listeners.click();
- assert.deepEqual(saved,[{id:'bot_a',service_tier:'default'}]);assert.equal(employee.thinking_level,'high');assert.equal(employee.model_id,'gpt-5.4');assert.equal(employee.instructions,'unchanged');
- assert.match(body.textContent,/cost extra.*provider may ignore or fall back.*subsequent Runs/);
- assert.deepEqual(Array.from(body.children.filter(e=>e.dataset.serviceTier),e=>e.dataset.serviceTier),['default','fast']);
- assert.doesNotMatch(body.textContent,/auto|inherit|unknown|service_tier/i);
+test('composer lightning directly saves off/on for the selected Bot without a popup or changing model/thinking',async()=>{
+ const f=fixture(),employee={id:'bot_a',provider_id:'p',model_id:'gpt-5.4',thinking_level:'high',service_tier:'fast',instructions:'unchanged'},saved=[];
+ const controller=new f.context.window.BotsTeamComposer({language:()=> 'en',employee:()=>employee,model:()=>tested,providers:()=>[{id:'p',api:'openai-responses'}],saveServiceTier:async(e,value)=>{saved.push({id:e.id,service_tier:value});e.service_tier=value;},notice:message=>assert.fail(message)});
+ const button=controller.createFastButton();controller.refresh=()=>controller.refreshFast(employee,tested);controller.close=()=>{};controller.toggle=()=>assert.fail('Fast must not open the popover');controller.refresh();
+ assert.equal(button.attrs['aria-pressed'],'true');assert.equal(button.attrs['aria-controls'],undefined);assert.equal(controller.renderFast,undefined);
+ await button.listeners.click();assert.equal(button.attrs['aria-pressed'],'false');await button.listeners.click();assert.equal(button.attrs['aria-pressed'],'true');
+ assert.deepEqual(saved,[{id:'bot_a',service_tier:'default'},{id:'bot_a',service_tier:'fast'}]);assert.equal(employee.thinking_level,'high');assert.equal(employee.model_id,'gpt-5.4');assert.equal(employee.instructions,'unchanged');
+ assert.match(button.title,/click to turn off.*may cost extra.*provider/);assert.equal(button.textContent,'');
 });
 test('Run mode is Standard when off and Fast requested when on, with no tier counters or acceleration claim',()=>{
  const {tier}=fixture();let runs;
@@ -133,36 +131,33 @@ test('real extension overrides inherited tiers without changing model/reasoning;
  });
 });
 
-test('unlisted prefixed GPT has off/on only; unsupported models can turn stale Fast off',async()=>{
- const f=fixture(),body=f.add('composer-popover-body');
- const employee={id:'bot_a',provider_id:'p',model_id:'cpa/gpt-custom',service_tier:'auto',thinking_level:'xhigh'};
- const saved=[],notices=[];
+test('unlisted prefixed GPT toggles directly; unsupported models can only clear a stale Fast preference',async()=>{
+ const f=fixture(),employee={id:'bot_a',provider_id:'p',model_id:'cpa/gpt-custom',service_tier:'auto',thinking_level:'xhigh'},saved=[],notices=[];
  const controller=new f.context.window.BotsTeamComposer({language:()=> 'en',employee:()=>employee,model:()=>undefined,providers:()=>[{id:'p',api:'openai-responses'}],saveServiceTier:async(emp,value)=>{saved.push([emp.id,value]);emp.service_tier=value;},notice:m=>notices.push(m)});
- controller.refresh=()=>{};controller.close=()=>{};controller.renderFast();
- assert.equal(body.children.find(e=>e.dataset.serviceTier==='default').attrs['aria-pressed'],'true');
- assert.equal(body.children.some(e=>e.dataset.serviceTier==='auto'),false);
- for(const value of ['fast','default']){
-   controller.renderFast();const choice=body.children.find(e=>e.dataset.serviceTier===value);
-   assert.equal(choice.disabled,false);await choice.listeners.click();assert.equal(employee.service_tier,value);
- }
- assert.deepEqual(saved,[['bot_a','fast'],['bot_a','default']]);assert.equal(employee.thinking_level,'xhigh');
- assert.match(body.textContent,/provider decides the actual tier/);assert.deepEqual(notices,[]);
- employee.model_id='claude-sonnet';employee.service_tier='fast';controller.renderFast();
- assert.equal(body.children.find(e=>e.dataset.serviceTier==='fast').disabled,true);
- const reset=body.children.find(e=>e.dataset.serviceTier==='default');assert.equal(reset.disabled,false);
- await reset.listeners.click();assert.equal(employee.service_tier,'default');
+ const button=controller.createFastButton();controller.refresh=()=>controller.refreshFast(employee);controller.close=()=>{};controller.refresh();
+ assert.equal(button.attrs['aria-pressed'],'false');
+ for(const value of ['fast','default']){assert.equal(button.disabled,false);await button.listeners.click();assert.equal(employee.service_tier,value);}
+ assert.deepEqual(saved,[['bot_a','fast'],['bot_a','default']]);assert.equal(employee.thinking_level,'xhigh');assert.deepEqual(notices,[]);
+ employee.model_id='claude-sonnet';employee.service_tier='fast';controller.refresh();
+ assert.equal(button.disabled,false);assert.equal(button.dataset.state,'unavailable');assert.match(button.title,/turn off the saved Fast/);
+ await button.listeners.click();assert.equal(employee.service_tier,'default');assert.equal(button.disabled,true);
+ await button.listeners.click();assert.equal(saved.length,3,'disabled unsupported models cannot enable Fast');
 });
 
-test('Fast save failures keep the preference, clear busy and allow retry',async()=>{
- const f=fixture(),body=f.add('composer-popover-body');
- const employee={id:'a',provider_id:'p',model_id:'gpt-4o',service_tier:'default'},notices=[];
- let fail=true;
- const c=new f.context.window.BotsTeamComposer({language:()=> 'en',employee:()=>employee,model:()=>({id:employee.model_id}),providers:()=>[{id:'p',api:'openai-responses'}],saveServiceTier:async(emp,v)=>{if(fail)throw new Error('save failed');emp.service_tier=v;},notice:m=>notices.push(m)});
- c.refresh=()=>{};c.close=()=>{};c.kind='fast';c.renderFast();
- await body.children.find(e=>e.dataset.serviceTier==='fast').listeners.click();
- assert.equal(c.busy,false);assert.equal(employee.service_tier,'default');assert.deepEqual(notices,['save failed']);
- fail=false;await body.children.find(e=>e.dataset.serviceTier==='fast').listeners.click();
- assert.equal(employee.service_tier,'fast');
+test('Fast save failures keep the preference, clear busy and allow an explicit retry',async()=>{
+ const f=fixture(),employee={id:'a',provider_id:'p',model_id:'gpt-4o',service_tier:'default'},notices=[];let fail=true;
+ const c=new f.context.window.BotsTeamComposer({language:()=> 'en',employee:()=>employee,providers:()=>[{id:'p',api:'openai-responses'}],saveServiceTier:async(emp,v)=>{if(fail)throw new Error('save failed');emp.service_tier=v;},notice:m=>notices.push(m)});
+ const button=c.createFastButton();c.refresh=()=>c.refreshFast(employee);c.close=()=>{};c.refresh();
+ await button.listeners.click();assert.equal(c.busy,false);assert.equal(employee.service_tier,'default');assert.equal(button.attrs['aria-pressed'],'false');assert.equal(button.disabled,false);assert.deepEqual(notices,['save failed']);
+ fail=false;await button.listeners.click();assert.equal(employee.service_tier,'fast');assert.equal(button.attrs['aria-pressed'],'true');
+});
+
+test('composer coalesces rapid clicks and lights only after the saved state is confirmed',async()=>{
+ const f=fixture(),employee={id:'a',provider_id:'p',model_id:'gpt-4o',service_tier:'default'};let release,writes=0;
+ const c=new f.context.window.BotsTeamComposer({language:()=> 'en',employee:()=>employee,providers:()=>[{id:'p',api:'openai-responses'}],saveServiceTier:async(emp,value)=>{writes++;await new Promise(resolve=>{release=resolve;});emp.service_tier=value;},notice:m=>assert.fail(m)});
+ const button=c.createFastButton();c.refresh=()=>c.refreshFast(employee);c.close=()=>{};c.refresh();
+ const pending=button.listeners.click();await button.listeners.click();assert.equal(writes,1);assert.equal(button.disabled,true);assert.equal(button.attrs['aria-pressed'],'false');
+ release();await pending;assert.equal(button.disabled,false);assert.equal(button.attrs['aria-pressed'],'true');
 });
 
 test('Fast control is icon-only, accessible and binary even for old auto/empty preferences',()=>{
@@ -174,11 +169,12 @@ test('Fast control is icon-only, accessible and binary even for old auto/empty p
  for(const preference of ['fast','default','auto','',undefined]){
   employee.service_tier=preference;c.refreshFast(employee,{id:employee.model_id});
   assert.equal(button.dataset.state,preference==='fast'?'fast':'default');assert.equal(button.attrs['aria-pressed'],String(preference==='fast'));
-  assert.match(button.attrs['aria-label'],preference==='fast'?/On · request Fast/:/Off · Standard/);
-  assert.match(button.title,/provider decides the actual tier/);assert.doesNotMatch(button.title,/auto|inherit|unknown/i);assert.equal(button.disabled,false);assert.equal(button.textContent,'');
+  assert.match(button.attrs['aria-label'],preference==='fast'?/Fast mode: On/:/Fast mode: Off/);
+  assert.match(button.title,/Actual acceleration depends on the provider/);assert.doesNotMatch(button.title,/auto|inherit|unknown/i);assert.equal(button.disabled,false);assert.equal(button.textContent,'');
  }
  c.busy=true;c.refreshFast(employee,{id:employee.model_id});assert.equal(button.disabled,true);
  c.busy=false;c.refreshFast(employee,{id:employee.model_id},true);assert.equal(button.disabled,true);
- c.refreshFast(employee,{id:'claude-sonnet'});assert.equal(button.dataset.state,'unavailable');assert.equal(button.disabled,false,'keep the explanation and off reset accessible');
- assert.equal(button.attrs['aria-pressed'],'false');assert.match(button.attrs['aria-label'],/Standard · Fast unavailable/);
+ c.refreshFast(employee,{id:'claude-sonnet'});assert.equal(button.dataset.state,'unavailable');assert.equal(button.disabled,true,'unsupported off state cannot be switched on');
+ assert.equal(button.attrs['aria-pressed'],'false');assert.match(button.title,/unavailable/);
+ employee.service_tier='fast';c.refreshFast(employee,{id:'claude-sonnet'});assert.equal(button.disabled,false,'a stale preference can still be turned off');assert.equal(button.attrs['aria-pressed'],'true');
 });

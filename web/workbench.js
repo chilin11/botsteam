@@ -41,7 +41,7 @@
   }
   // Markdown → DOM. The vendored marked lexer (web/vendor/marked.umd.js) only
   // tokenizes; every node is built with createElement/textContent, raw HTML stays
-  // literal text and links become in-app buttons. Never innerHTML model output.
+  // literal text. Web links keep native link semantics; left-click stays in-app.
   // Raw HTML rules are disabled at the lexer, so "<tag>" stays inline text and
   // cannot swallow the following lines as a CommonMark HTML block.
   let markedLexer = () => {
@@ -63,9 +63,18 @@
       button.addEventListener("click", () => options.open?.(path)); parent.appendChild(button); return;
     }
     if (isWebUrl(href)) {
-      const url = href.trim(), button = node("button", "message-file-link message-web-link", label);
-      button.type = "button"; button.dataset.webUrl = url; button.title = label === url ? url : `${label} · ${url}`;
-      button.addEventListener("click", () => { if (options.openUrl) options.openUrl(url); else if (options.open) options.open(url); });
+      const url = href.trim(), button = node("a", "message-file-link message-web-link", label);
+      button.href = url; button.rel = "noopener noreferrer"; button.dataset.webUrl = url; button.title = label === url ? url : `${label} · ${url}`;
+      const owner=window.workbench, ownerProject=owner?.options?.project?.()?.id, ownerScope=JSON.stringify(owner?.options?.browserContext?.()||{});
+      button.addEventListener("click", event => { event?.preventDefault?.(); if (options.openUrl) options.openUrl(url); else if (options.open) options.open(url); });
+      button.addEventListener("contextmenu", event => {
+        const openMenu = options.openUrlMenu || (window.webkit?.messageHandlers?.webLinkMenu && owner?.openLinkMenu ? value => owner.openLinkMenu(value) : null);
+        if (openMenu) {
+          event.preventDefault();
+          if (button.isConnected === false || (owner && (ownerProject !== owner.options.project()?.id || ownerScope !== JSON.stringify(owner.options.browserContext?.()||{})))) return;
+          openMenu(url);
+        }
+      });
       parent.appendChild(button); return;
     }
     parent.appendChild(node("span", "", label === href ? label : `${label} (${href})`));
@@ -277,6 +286,18 @@
       this.open();
       if (/\.(html?|svg|png|jpe?g|gif|webp)$/i.test(path)) await this.previewFile(path);
       else { this.select("files"); await this.options.openFile(path); }
+    }
+    async openLinkMenu(url) {
+      const bridge = window.webkit?.messageHandlers;
+      if (!bridge?.webLinkMenu || !bridge?.openWebExternal || !isWebUrl(url)) return;
+      const sequence = this.sequence, project = this.options.project(), context = JSON.stringify(this.options.browserContext?.() || {});
+      const current = () => sequence === this.sequence && project?.id === this.options.project()?.id && context === JSON.stringify(this.options.browserContext?.() || {});
+      try {
+        const choice = await bridge.webLinkMenu.postMessage({ url, language: this.options.language() });
+        if (choice?.action !== "open" || !current()) return;
+        const target = window.BotsTeamWorkspace.isRemote(project) && isLoopbackUrl(url) ? await this.forwardRemote(url) : url;
+        if (current()) await bridge.openWebExternal.postMessage({ url: target });
+      } catch (error) { if (current()) this.options.notice(error.message, true); }
     }
     async previewFile(path, select = true) {
       const project = this.options.project(); if (!project || !localPath(path)) return;

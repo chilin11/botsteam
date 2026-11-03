@@ -2,7 +2,7 @@
 (function () {
   "use strict";
   class Projects {
-    constructor(options) { this.options = options; this.busy = false; }
+    constructor(options) { this.options = options; this.busy = false; this.deleting = new Set(); this.removed = new Set(); }
     el(id) { return document.getElementById(id); }
     text(zh, en) { return this.options.language() === "en" ? en : zh; }
     init() {
@@ -78,6 +78,22 @@
         this.el("project-folder-error").textContent = this.text("无法打开文件夹：", "Could not open folder: ") + error.message;
         this.el("project-folder-path").setAttribute("aria-invalid", "true");
       } finally { this.setBusy(false); }
+    }
+    async remove(project) {
+      if (!project?.id || this.deleting.has(project.id)) return false;
+      if (this.options.beforeRemove && !this.options.beforeRemove(project)) return false;
+      const message=this.text(`删除项目「${project.name || project.id}」及其应用内会话历史、项目专属知识？此操作不可撤销，但不会删除本地或远端工程文件，不会断开 SSH；Bot 跨项目经验和凭据保留。`, `Delete project “${project.name || project.id}”, its in-app conversations and project-specific knowledge? This cannot be undone. Local/remote project files, SSH connections, Bot cross-project experience and credentials are kept.`);
+      if (!(this.options.confirm ? this.options.confirm(message) : window.confirm(message))) return false;
+      this.deleting.add(project.id); this.options.onDeleteState?.();
+      let confirmed=false;
+      try {
+        const response=await this.options.api(`/api/projects/${encodeURIComponent(project.id)}`,{method:"DELETE"});
+        let data;try{data=await response.json();}catch{throw new Error(this.text("删除结果未确认，请刷新核对；不会自动重发。","Deletion outcome unconfirmed. Refresh to verify; the request will not be retried."));}
+        if(!response.ok)throw new Error(data?.error||`HTTP ${response.status}`);
+        if(data?.ok!==true||data.id!==project.id)throw new Error(this.text("删除结果不匹配，请刷新核对。","Deletion result mismatch. Refresh to verify."));
+        confirmed=true;this.removed.add(project.id);await this.options.onRemoved?.(project);return true;
+      }catch(error){this.options.notice((confirmed?this.text("项目已删除，界面刷新失败：","Project deleted, but the view could not refresh: "):"")+error.message,true);return false;}
+      finally{this.deleting.delete(project.id);this.options.onDeleteState?.();}
     }
     async add(path, target = null) {
       const response = await this.options.api("/api/projects", { method: "POST", body: { root_path: path } });

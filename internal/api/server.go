@@ -77,6 +77,7 @@ func (s *Server) routes() {
 	// Projects
 	s.mux.HandleFunc("GET /api/projects", s.handleListProjects)
 	s.mux.HandleFunc("POST /api/projects", s.handleUpsertProject)
+	s.mux.HandleFunc("DELETE /api/projects/{id}", s.handleDeleteProject)
 	s.mux.HandleFunc("POST /api/direct", s.handleResolveDirect)
 	s.mux.HandleFunc("POST /api/direct/attach", s.handleAttachDirect)
 
@@ -102,6 +103,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/conversations", s.handleListConversations)
 	s.mux.HandleFunc("POST /api/conversations", s.handleCreateConversation)
 	s.mux.HandleFunc("POST /api/conversations/{id}", s.handleUpdateConversation)
+	s.mux.HandleFunc("DELETE /api/conversations/{id}", s.handleDeleteConversation)
 	s.mux.HandleFunc("POST /api/tasks/{id}/cancel", s.handleCancelTask)
 	s.mux.HandleFunc("POST /api/tasks/{id}/retry", s.handleRetryTask)
 	s.mux.HandleFunc("POST /api/tasks/{id}/delegate", s.handleDelegateSubtask)

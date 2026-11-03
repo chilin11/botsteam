@@ -162,13 +162,32 @@
     container.replaceChildren(header);
     container.classList.toggle("is-error",view.error); container.classList.toggle("is-active",view.active); container.classList.toggle("is-open",open);
     if(!open)return;
-    const body=node("div","activity-detail");
-    const path=view.path && window.BotsTeamMessages?.localPath(view.path,options.root);
-    if(path && options.open){const link=node("button","message-file-link",view.detail);link.type="button";link.dataset.artifactPath=path;link.addEventListener("click",()=>options.open(path));body.appendChild(link);}
-    else body.textContent=view.detail;
-    if(view.detail)container.appendChild(body);
-    if(view.outputLabel)container.appendChild(node("div","activity-preview-note activity-output-label",view.outputLabel));
-    if(view.output || view.isShell)container.appendChild(node("pre","activity-output",view.output || (options.english?"No output captured.":"未捕获到输出。")));
+    const en=options.english, args=call.args||{}, parameters=node("dl","activity-parameters");
+    const field=(zh,label,value,linkPath="")=>{
+      if(value===undefined||value===null||value==="")return;
+      const name=node("dt","",en?label:zh), body=node("dd","activity-parameter-value");
+      const path=linkPath&&window.BotsTeamMessages?.localPath(linkPath,options.root);
+      if(path&&options.open){const link=node("button","message-file-link",value);link.type="button";link.dataset.artifactPath=path;link.addEventListener("click",()=>options.open(path));body.appendChild(link);}
+      else body.appendChild(node("code","",value));
+      parameters.append(name,body);
+    };
+    if(["grep","find"].includes(call.name)){
+      field("搜索条件","Pattern",clip(redact(args.query||args.pattern||args.glob||""),1024));
+      field("目录","Folder",view.path);
+      if(args.glob&&args.glob!==(args.query||args.pattern))field("文件匹配","Glob",clip(redact(args.glob),256));
+    }else field(view.isShell?"命令":view.path?"路径":"参数",view.isShell?"Command":view.path?"Path":"Parameters",view.path||view.detail,view.path);
+    if(call.name==="read"){
+      const range=["offset","limit"].filter(key=>args[key]!==undefined&&/^(0|[1-9]\d*)$/.test(String(args[key]))).map(key=>`${key} ${args[key]}`).join(" · ");
+      field("请求范围","Requested range",range);
+    }
+    if(parameters.children.length)container.appendChild(parameters);
+    const result=node("section","activity-result");
+    result.appendChild(node("div","activity-result-status",view.outcome));
+    if(view.output||view.isShell){
+      result.appendChild(node("div","activity-preview-note activity-output-label",view.outputLabel||(en?"Result preview":"结果预览")));
+      result.appendChild(node("pre","activity-output",view.output||(en?"No output captured.":"未捕获到输出。")));
+    }
+    container.appendChild(result);
   }
   function renderQuestion(container,entry,options={}) {
     container._entry=entry;container._options=options;

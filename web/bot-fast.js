@@ -31,16 +31,13 @@
     }
     render(button, employee) {
       const cap = this.capability(employee), on = employee.service_tier === "fast", saving = this.pending.has(employee.id);
-      const name = this.o.name(employee), mode = on && !cap.supported ? this.text("已保存 · 当前不可用", "Saved · unavailable") : on ? this.text("开启", "On") : this.text("关闭", "Off");
+      const name = this.o.name(employee), mode = on ? this.text("开启", "On") : this.text("关闭", "Off");
       button.hidden = !window.BotsTeamServiceTier.isGPTFamily(employee.model_id);
       button.dataset.state = on ? "fast" : "default"; button.dataset.available = String(cap.supported); button.dataset.saving = String(saving);
       button.setAttribute("aria-pressed", String(on)); button.setAttribute("aria-busy", String(saving));
       button.disabled = saving || (!cap.supported && !on);
-      const saved = this.text(`已为 ${name} 保存，后续所有会话与任务沿用，直到关闭。`, `Saved for ${name}; all future conversations and tasks keep this preference until changed.`);
-      const action = on ? (cap.supported ? saved : this.text("Fast 偏好已保存，但当前模型配置不可用；点击可关闭。", "Fast is saved but unavailable for this model configuration; click to turn it off.")) : this.text(`点击为 ${name} 开启并保存 Fast，之后无需每个会话重复设置。`, `Click to enable and save Fast for ${name}; no per-conversation setup is needed.`);
-      const unavailable = cap.supported ? "" : ` ${window.BotsTeamServiceTier.stateLabel(cap, this.o.language() === "en")}.`;
-      button.title = saving ? this.text(`正在保存 ${name} 的 Fast…`, `Saving Fast for ${name}…`) : `GPT Fast · ${mode} — ${action}${unavailable} ${window.BotsTeamServiceTier.warning(this.o.language() === "en")}`;
-      button.setAttribute("aria-label", this.text(`${name} 的 Fast：${mode}（Bot 长期设置）`, `${name}: Fast ${mode} (saved Bot preference)`));
+      button.title = saving ? this.text("正在保存快速模式…", "Saving Fast mode…") : cap.supported ? this.text(`${name} · 快速模式：${mode}，点击${on ? "关闭" : "开启"}。仅此 Bot 的后续任务生效，可能额外收费；实际加速由服务商决定。`, `${name} · Fast mode: ${mode} — click to turn ${on ? "off" : "on"}. Subsequent tasks for this Bot only; may cost extra. Actual acceleration depends on the provider.`) : `${window.BotsTeamServiceTier.stateLabel(cap, this.o.language() === "en")}${on ? this.text("；点击关闭已保存的 Fast 设置。", "; click to turn off the saved Fast preference.") : ""}`;
+      button.setAttribute("aria-label", this.text(`${name} 的快速模式：${mode}`, `${name}: Fast mode ${mode}`));
     }
     refresh() {
       for (const [id, buttons] of this.buttons) {
@@ -74,11 +71,10 @@
       const value = employee.service_tier === "fast" ? "default" : "fast";
       const restoreFocus = !!origin && document.activeElement === origin;
       try {
-        const saved = await this.save(employee, value), name = this.o.name(this.employee(id) || saved);
+        await this.save(employee, value);
         if (restoreFocus && (document.activeElement === origin || document.activeElement === document.body)) {
           for (const button of this.buttons.get(id) || []) if (button.isConnected !== false) { button.focus(); break; }
         }
-        this.o.notice(value === "fast" ? this.text(`${name}：Fast 已开启并保存，后续会话自动沿用。`, `${name}: Fast enabled and saved for future conversations.`) : this.text(`${name}：Fast 已关闭并保存。`, `${name}: Fast disabled and saved.`));
       } catch (error) { this.o.notice(error.message, true); }
     }
   }

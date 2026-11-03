@@ -224,9 +224,13 @@ test('ready details keep model credentials local, never query Provider disclosur
   const manager = new El('div'); await remote.mountManager(manager);
   assert.match(text(manager), /Model calls stay in this App/);
   assert.doesNotMatch(text(manager), /Provider disclosure/);
+  assert.doesNotMatch(text(manager), /Choose folder/);
   await remote.manageConnection(ready); await flush();
   assert.match(text(remote.body), /Provider keys are not sent to the SSH host/);
   assert.match(text(remote.body), /Only project file operations and commands run remotely/);
+  assert.match(text(remote.body), /SSH connected\. No folder is needed now/);
+  assert.ok(button(remote, 'Done'));
+  assert.doesNotMatch(text(remote.body), /Choose remote workspace/);
   assert.ok(!calls.some(c => /providers|provider-consent|directories/.test(c.url)), 'details never auto-navigate or query Provider APIs');
   const acknowledge = button(remote, 'Acknowledge manual cleanup');
   assert.ok(acknowledge.disabled); acknowledge.fire('click'); await tick();
@@ -237,15 +241,16 @@ test('ready details keep model credentials local, never query Provider disclosur
   remote.close(false);
 });
 
-test('saved host Connect is credentials-only, reuses the exact revision, auto-opens folders once and preserves the Bot target', async () => {
+test('saved host connects without a folder; a later project picker reuses it and preserves the Bot target', async () => {
   const window = load(), calls = [], opened = [], profile = savedHost();
   const ready = { id: 'live', profile_id: profile.id, stage: 'ready', authority_id: 'authority', epoch: 2 };
+  let connected = false;
   const remote = new window.BotsTeamRemote({ language: () => 'en', onOpen: (project, target) => opened.push({ project, target }), api: async (url, options = {}) => {
     calls.push({ url, ...options });
     if (url === '/api/ssh/profiles') { assert.ok(!options.method, 'reconnect must not re-save'); return response([profile]); }
-    if (url === '/api/ssh/connections') return response(options.method ? ready : []);
+    if (url === '/api/ssh/connections') { if (options.method) { connected = true; return response(ready); } return response(connected ? [ready] : []); }
+    if (url === '/api/ssh/connections/live') return response(ready);
     if (url === '/api/ssh/executions') return response([]);
-    if (url === '/api/ssh/pi-archives') return response({ assets: [{ platform: 'linux/arm64', cached: true }] });
     if (url.endsWith('/directories')) return response({ path: '/home/builder', entries: [] });
     if (url === '/api/projects/open-remote') return response({ id: 'project', workspace: { kind: 'ssh', canonical_root: options.body.path } });
     throw new Error('unexpected ' + url);
@@ -261,10 +266,18 @@ test('saved host Connect is credentials-only, reuses the exact revision, auto-op
   const connects = calls.filter(c => c.url === '/api/ssh/connections' && c.method === 'POST');
   assert.equal(connects.length, 1);
   assert.equal(JSON.stringify(connects[0].body), JSON.stringify({ profile_id: 'host', profile_revision: 7, credential: 'optional-passphrase' }));
-  assert.equal(calls.filter(c => c.url.endsWith('/directories')).length, 1);
-  assert.equal(remote.pendingBrowse, null);
+  assert.equal(calls.filter(c => /directories|open-remote/.test(c.url)).length, 0, 'connecting never browses or opens a folder');
+  assert.match(text(remote.body), /SSH connected\. No folder is needed now/);
+  assert.doesNotMatch(text(remote.body), /Choose remote workspace|Open remote directory/);
+  button(remote, 'Done').fire('click'); await flush();
+  assert.equal(remote.dialog, null); assert.equal(opened.length, 0);
+  assert.ok(!calls.some(c => c.url.endsWith('/disconnect')), 'finishing connection setup keeps SSH alive');
+  await remote.picker({ type: 'bot', id: 'worker' }, () => {}, () => {});
+  assert.equal(calls.filter(c => c.url.endsWith('/directories')).length, 0, 'the project picker waits for an explicit folder decision');
+  button(remote, 'Choose folder →').fire('click'); await flush();
   assert.match(text(remote.body), /Open remote directory “builder”/);
   button(remote, 'Open remote directory').fire('click'); await flush();
+  assert.equal(calls.filter(c => c.url === '/api/ssh/connections' && c.method === 'POST').length, 1, 'creating a project reuses the live connection');
   assert.equal(opened.length, 1); assert.equal(opened[0].target.id, 'worker'); assert.equal(remote.dialog, null);
   assert.equal(profile.config.install_path, '/srv/private'); assert.equal(profile.config.sftp_path, '/mapped/private');
   assert.ok(!calls.some(c => /disconnect|provider-consent|\/providers/.test(c.url)));
@@ -381,7 +394,7 @@ test('live HOME warnings remain actionable when profile reads fail and stale pro
   remote.close(false);
 });
 
-test('trust and installation each re-fetch and keep polling through asynchronous approval races before auto-opening folders', async () => {
+test('trust and installation each re-fetch and keep polling until ready without opening folders', async () => {
   const timers = clock(), window = load(timers), calls = [], profile = savedHost();
   const challenge = { attempt_id: 'attempt', challenge_id: 'challenge', fingerprint: 'SHA256:exact-key', algorithm: 'ssh-ed25519', target: 'build.example:2222' };
   const plan = { manifest_hash: 'manifest', platform: 'linux/arm64', native_path: '/srv/private/release-abc' };
@@ -413,8 +426,8 @@ test('trust and installation each re-fetch and keep polling through asynchronous
   assert.equal(JSON.stringify(calls.find(c => c.url.endsWith('/install')).body), JSON.stringify({ manifest_hash: 'manifest', platform: 'linux/arm64' }));
   assert.equal(calls.at(-1).url, '/api/ssh/connections/live'); assert.equal(timers.tasks.size, 1);
   status = afterPoll; await timers.run(); await flush();
-  assert.match(text(remote.body), /Open remote directory “builder”/);
-  assert.equal(calls.filter(c => c.url.endsWith('/directories')).length, 1); assert.equal(timers.tasks.size, 0);
+  assert.match(text(remote.body), /SSH connected\. No folder is needed now/); assert.ok(button(remote, 'Done'));
+  assert.equal(calls.filter(c => /directories|open-remote/.test(c.url)).length, 0); assert.equal(timers.tasks.size, 0);
   trust.fire('click'); install.fire('click'); await tick();
   assert.equal(calls.filter(c => c.url.endsWith('/trust') || c.url.endsWith('/install')).length, 2, 'detached approvals cannot be replayed');
   remote.close(false);
@@ -438,7 +451,7 @@ test('an in-flight poll cannot undo approval progress, and closing pending appro
   releasePoll(); await pendingPoll; assert.equal(remote.connection.stage, 'installing'); assert.equal(timers.tasks.size, 1);
   delayedTrust = true; remote.watch(trust);
   button(remote, 'I verified the full fingerprint').fire('click'); await tick();
-  remote.close(false); assert.equal(timers.tasks.size, 0); assert.equal(remote.pendingBrowse, null);
+  remote.close(false); assert.equal(timers.tasks.size, 0); assert.equal(remote.clearSecret, null);
   remote.makeDialog('Replacement'); remote.body.appendChild(new El('aside'));
   releaseTrust(); await flush();
   assert.equal(remote.body.children[0].tagName, 'ASIDE'); assert.equal(reads, 2);
@@ -457,11 +470,11 @@ test('closing during SSH authentication clears credentials and prevents stale na
   assert.equal(secret.value,''); assert.equal(remote.clearSecret,null);
   remote.close(false); assert.equal(remote.timer,null);
   remote.makeDialog('Replacement'); release(); await flush();
-  assert.equal(calls.length,1); assert.equal(remote.body.children.length,0); assert.equal(remote.pendingBrowse,null);
+  assert.equal(calls.length,1); assert.equal(remote.body.children.length,0); assert.equal(remote.clearSecret,null);
   remote.close(false);
 });
 
-test('new compact host setup auto-opens only the folder picker; stale ready responses cannot navigate or replace a new target', async () => {
+test('new compact host setup finishes without a folder; stale ready responses cannot replace a new target', async () => {
   for (const stale of [false, true]) {
     const window = load(), calls = [], opened = []; let profile, release;
     const ready = { id: 'new-connection', profile_id: 'new-host', stage: 'ready', install: { native_path: '/home/runner/.botsteam-remote/release-abc' } };
@@ -486,11 +499,11 @@ test('new compact host setup auto-opens only the folder picker; stale ready resp
     if (stale) {
       remote.close(false); remote.target = { type: 'bot', id: 'replacement' }; remote.makeDialog('Replacement'); remote.body.appendChild(new El('aside'));
       release(); await flush();
-      assert.equal(remote.body.children[0].tagName, 'ASIDE'); assert.equal(remote.target.id, 'replacement'); assert.equal(remote.pendingBrowse, null);
+      assert.equal(remote.body.children[0].tagName, 'ASIDE'); assert.equal(remote.target.id, 'replacement'); assert.equal(remote.clearSecret, null);
     } else {
-      assert.match(text(remote.body), /Open remote directory “runner”/); assert.equal(remote.target.id, 'original');
+      assert.match(text(remote.body), /SSH connected\. No folder is needed now/); assert.ok(button(remote, 'Done')); assert.equal(remote.target.id, 'original');
     }
-    assert.equal(calls.filter(c => c.url.endsWith('/directories')).length, stale ? 0 : 1);
+    assert.equal(calls.filter(c => /directories|open-remote/.test(c.url)).length, 0, 'host setup never browses or opens a folder');
     assert.equal(opened.length, 0, 'ready never opens a project without a folder decision');
     remote.close(false);
   }
