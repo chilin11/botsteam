@@ -224,8 +224,8 @@ func (e *Engine) submit(ctx context.Context, req SubmitTaskRequest, insideFence 
 	if mode == core.ModeLeader && (emp.Role != "leader" || emp.ID != p.LeaderEmployeeID) {
 		return nil, errors.New("leader mode requires project's configured leader")
 	}
-	if req.Loop != nil && (mode != core.ModeDirect || strings.TrimSpace(req.Description) == "" || strings.TrimSpace(req.Loop.Criteria) == "" || len(req.Loop.Criteria) > 4096 || req.Loop.MaxRounds < 1 || req.Loop.MaxRounds > 3) {
-		return nil, errors.New("loop requires a direct Bot, goal, criteria and 1–3 rounds")
+	if req.Loop, err = e.freezeLoop(ctx, req, mode, channel, emp); err != nil {
+		return nil, err
 	}
 	t := &core.Task{ID: core.NewID("task"), ProjectID: p.ID, Title: req.Title, Description: req.Description, AssignedEmployeeID: id, Mode: mode, Channel: channel, ConversationID: req.ConversationID, Status: core.TaskPending, Loop: req.Loop}
 	if e.chatCompactingLocked(t) {
@@ -278,6 +278,9 @@ func (e *Engine) delegateSubtask(ctx context.Context, parentTaskID, assignedBotI
 	}
 	if store.Terminal(parent.Status) {
 		return nil, errors.New("cannot delegate from a terminal task")
+	}
+	if workflowLoop(parent) {
+		return nil, errWorkflowLoopOnly
 	}
 	emp, err := e.store.GetEmployee(ctx, assignedBotID)
 	if err != nil {

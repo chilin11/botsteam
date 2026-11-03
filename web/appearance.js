@@ -13,6 +13,7 @@
     book: ["M12 6C8 3 5 4 3 5v15c3-2 6-1 9 1 3-2 6-3 9-1V5c-2-1-5-2-9 1Z", "M12 6v15"],
     plug: ["M8 3v5", "M16 3v5", "M6 8h12v3a6 6 0 0 1-12 0V8Z", "M12 17v4"],
     settings: ["m9 3-1 3-3 1-2 3 2 2-1 3 2 3 3-1 3 2 3-2 3 1 2-3-1-3 2-2-2-3-3-1-1-3H9Z", "M15 11a3 3 0 1 1-6 0 3 3 0 0 1 6 0"],
+    flow: ["M3 4h6v5H3z", "M15 4h6v5h-6z", "M15 15h6v5h-6z", "M9 6.5h6", "M12 6.5v11h3"],
     sliders: ["M5 3v8m0 4v6", "M12 3v2m0 4v12", "M19 3v11m0 4v3", "M2 11h6v4H2z", "M9 5h6v4H9z", "M16 14h6v4h-6z"],
     bot: ["M5 7h14a2 2 0 0 1 2 2v10H3V9a2 2 0 0 1 2-2Z", "M12 3v4", "M8 11v2", "M16 11v2", "M9 16h6"],
     palette: ["M21 12a9 9 0 1 0-9 9h1a2 2 0 0 0 2-2c0-1-1-1-1-2s1-2 2-2h2a3 3 0 0 0 3-3Z", "M7 9h.01", "M11 6h.01", "M16 8h.01", "M6 14h.01"],
@@ -38,7 +39,8 @@
     code: ["m8 7-5 5 5 5", "m16 7 5 5-5 5", "m14 4-4 16"],
     chat: ["M4 5h16v11H9l-5 4V5Z"],
     pencil: ["m15 5 4 4", "M4 20l1-5L16 4l4 4L9 19l-5 1Z"],
-    archive: ["M3 4h18v4H3z", "M5 8v12h14V8", "M10 12h4"]
+    archive: ["M3 4h18v4H3z", "M5 8v12h14V8", "M10 12h4"],
+    download: ["M12 4v11", "m7 10 5 5 5-5", "M5 20h14"]
   };
   const aliases = { send: "arrowUp", square: "stop", "arrow-up": "arrowUp", "arrow-right": "arrowRight", "chevron-down": "chevronDown", "eye-off": "eyeOff", x: "close", knowledge: "book", plugins: "plug", providers: "plug", appearance: "palette", team: "bot", files: "folder", menu: "sidebar", delete: "trash", attach: "plus" };
   function node(tag, attrs = {}) {

@@ -95,7 +95,7 @@
   Object.assign(i18n.zh, {
     taskInputLabel: "消息或任务目标", composerNote: "重要操作会先请求授权。请检查 AI 的输出。",
     settingsRemoteAccess: "远程访问", remoteAccessDescription: "本地无需登录；手机使用 HTTPS 地址与 Token 连接同一个工作台。",
-    settingsProviders: "服务商", settingsBots: "模型与角色", settingsSkills: "Skills", settingsAppearance: "外观",
+    settingsProviders: "服务商", settingsBots: "模型与角色", settingsSkills: "Skills", settingsWorkflows: "工作流", settingsAppearance: "外观",
     providersDescription: "连接模型服务，再为团队分配可用模型。", providersSaved: "已保存", providerPreset: "服务预设", providerCustom: "自定义", providerID: "服务商标识", providerProtocol: "API 协议",
     providerKeyHint: "密钥仅存于本机配置。编辑已有连接时，留空保留原密钥。", providerModels: "可用模型", providerFetchModels: "获取模型", providerAddModel: "添加", delete: "删除",
     botsDescription: "选择成员的模型、思考深度和工作指令。", avatarAutomatic: "统一机器人形象，随角色自动匹配。",
@@ -106,7 +106,7 @@
   Object.assign(i18n.en, {
     taskInputLabel: "Message or task goal", composerNote: "Important operations require approval. Check AI-generated output.",
     settingsRemoteAccess: "Remote access", remoteAccessDescription: "Local access stays password-free; connect your phone with an HTTPS URL and Token.",
-    settingsProviders: "Providers", settingsBots: "Models & roles", settingsSkills: "Skills", settingsAppearance: "Appearance",
+    settingsProviders: "Providers", settingsBots: "Models & roles", settingsSkills: "Skills", settingsWorkflows: "Workflows", settingsAppearance: "Appearance",
     providersDescription: "Connect a model service, then assign models to your team.", providersSaved: "Saved", providerPreset: "Service preset", providerCustom: "Custom", providerID: "Provider ID", providerProtocol: "API protocol",
     providerKeyHint: "Keys stay in local configuration. Leave blank to keep an existing key.", providerModels: "Available models", providerFetchModels: "Fetch models", providerAddModel: "Add", delete: "Delete",
     botsDescription: "Choose each member's model, thinking depth and working instructions.", avatarAutomatic: "A consistent robot persona, matched automatically to the role.",
@@ -660,6 +660,7 @@
       const time = document.createElement("span");
       time.className = "sidebar-bot-time";
       time.textContent = isRunning ? (currentLang === "en" ? "Active" : "运行中") : (currentLang === "en" ? "Ready" : "就绪");
+      if (isRunning) window.BotsTeamResources?.apply(time, emp.id);
 
       topRow.appendChild(name);
       topRow.appendChild(time);
@@ -1310,7 +1311,7 @@
         roleBusy: () => roleSaving,
         notice: showNotice,
         onRemoteProjectOpen: async (project, target) => {
-          if (roleSaving || settingsManager?.busy || permissionsManager?.busy || !canDiscardRole() || !settingsManager.canDiscard()) return false;
+          if (roleSaving || settingsManager?.busy || permissionsManager?.busy || workflowsManager?.busy || !canDiscardRole() || !settingsManager.canDiscard() || (workflowsManager && !workflowsManager.canDiscard())) return false;
           const opened = await openProjectFromPicker(project, target);
           if (opened !== false) hideModal("bot-config-modal", true);
           return opened;
@@ -1326,6 +1327,7 @@
         onLanguage: setLanguage,
         onPermissions: () => permissionsManager?.load(),
         onMCP:()=>mcpManager?.load(),
+        onWorkflows: root => { const manager = getWorkflows(); if (!manager || !root) return; manager.mount(root); manager.load(); },
         openKnowledge: () => { loadKnowledgeList(); showModal("knowledge-modal"); },
         openPlugins: () => { loadPluginsList(); showModal("plugins-modal"); }
       });
@@ -2849,26 +2851,32 @@
   async function saveCurrentFile() {
     if (!currentFile || !currentFileProject || fileSaveBusy) return;
     const projectID = currentFileProject, path = currentFile, sequence = fileOpenSequence;
-    const content = document.getElementById("code-content").value, version = currentFileVersion;
+    const editor = document.getElementById("code-content"), content = editor.value, version = currentFileVersion;
     fileSaveBusy = true;
+    editor.readOnly = true; // a merged result must not overwrite typing that happened during the save
     updateEditorState();
     try {
-      const res = await apiFetch("/api/file", { method: "POST", body: { project_id: projectID, path, content, expected_version: version } });
+      // base lets the server merge an Agent's edit to other lines instead of refusing the save.
+      const res = await apiFetch("/api/file", { method: "POST", body: { project_id: projectID, path, content, expected_version: version, base: currentFileContent } });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      if (!res.ok) throw new Error(data.conflict ? (currentLang === "en" ? "the file was changed on the same lines meanwhile; copy your edits, then reopen it" : "文件在同一处已被修改，请复制你的修改后重新打开文件") : data.error || `HTTP ${res.status}`);
       if (sequence !== fileOpenSequence || path !== currentFile || projectID !== currentFileProject) return;
       currentFileVersion = data.version;
-      currentFileContent = content;
+      currentFileContent = data.merged ? data.content : content;
+      if (data.merged) { editor.value = data.content; showNotice(currentLang === "en" ? "Saved and merged with changes made meanwhile." : "已保存，并合并了期间其他人的修改。"); }
       if (workbench?.previewPath === path) workbench.previewFile(path, false);
       const btn = document.getElementById("btn-save-file");
       btn.textContent = t("saved");
       setTimeout(() => { if (sequence === fileOpenSequence) btn.textContent = t("save"); }, 2000);
     } catch (error) { showNotice(t("saveError") + error.message, true); }
-    finally { fileSaveBusy = false; updateEditorState(); }
+    finally { fileSaveBusy = false; editor.readOnly = !!projectManager?.deleting.has(currentProject?.id); updateEditorState(); }
   }
 
   // --- Modals & Drawer Management ---
-  let loopSubmitting = false, loopScope = "", loopConversation = "", loopUncertain = false;
+  let loopSubmitting = false, loopScope = "", loopConversation = "", loopUncertain = false, workflowsManager = null, loopPickerInstance = null;
+  const workflowView = {api: apiFetch, language: () => currentLang, employees: () => employees, name: employeeDisplayName, avatar: mountBotAvatar, project: () => currentProject};
+  function getWorkflows() { if (!workflowsManager && window.BotsTeamWorkflows) workflowsManager = new window.BotsTeamWorkflows.Manager({...workflowView, onChange: list => loopPicker()?.setList(list)}); return workflowsManager; }
+  function loopPicker() { if (!loopPickerInstance && window.BotsTeamWorkflows) loopPickerInstance = new window.BotsTeamWorkflows.LoopPicker(workflowView); return loopPickerInstance; }
   function openLoopTask() {
     if (historyMutationBusy()) return;
     if (!currentProject || isDirectoryless() || currentView.type !== "project") { showNotice(currentLang === "en" ? "Open a project first to start a Loop." : "请先打开项目，再创建 Loop 任务。", true); return; }
@@ -2881,15 +2889,16 @@
     document.getElementById("loop-task-goal").value = ""; document.getElementById("loop-task-criteria").value = "";
     document.getElementById("loop-task-rounds").value = "3";
     document.getElementById("loop-task-error").textContent = ""; document.getElementById("btn-start-loop").disabled = false;
-    document.getElementById("loop-task-scope").textContent = `${currentLang === "en" ? "Project" : "项目"}：${project.name || project.id} · ${currentLang === "en" ? "A separate conversation for one Bot" : "新建独立对话，由一个 Bot 执行"}`;
-    showModal("loop-task-modal");
+    loopPicker()?.open(); showModal("loop-task-modal");
   }
   async function submitLoopTask() {
     if (loopSubmitting || loopUncertain || historyMutationBusy() || !currentProject || currentProject.id !== loopScope || currentView.type !== "project") return;
-    const bot = document.getElementById("loop-task-bot").value, goal = document.getElementById("loop-task-goal").value.trim(), criteria = document.getElementById("loop-task-criteria").value.trim(), rounds = Number(document.getElementById("loop-task-rounds").value), error = document.getElementById("loop-task-error"), button = document.getElementById("btn-start-loop");
-    if (!employees.some(employee => employee.id === bot) || !goal || !criteria || new TextEncoder().encode(criteria).length > 4096 || !Number.isInteger(rounds) || rounds < 1 || rounds > 3) { error.textContent = currentLang === "en" ? "Choose a Bot, enter a goal and criteria, and set 1–3 rounds." : "请选择 Bot、填写目标和完成条件（最多 4096 字节），并设置 1–3 轮。"; return; }
+    const picker = loopPicker(), workflowMode = picker?.mode === "workflow", bot = document.getElementById("loop-task-bot").value, workflowID = document.getElementById("loop-task-workflow").value, goal = document.getElementById("loop-task-goal").value.trim(), criteria = document.getElementById("loop-task-criteria").value.trim(), rounds = Number(document.getElementById("loop-task-rounds").value), error = document.getElementById("loop-task-error"), button = document.getElementById("btn-start-loop"), en = currentLang === "en";
+    const flow = picker?.list.find(item => item.id === workflowID), leader = picker?.leader();
+    if (workflowMode ? (!flow || !leader) : !employees.some(employee => employee.id === bot)) { error.textContent = workflowMode ? (!leader ? (en ? "This project has no team Leader configured." : "当前项目没有配置团队 Leader。") : (en ? "Choose a saved workflow." : "请选择一个工作流。")) : (en ? "Choose a Bot." : "请选择 Bot。"); return; }
+    if (!goal || !criteria || new TextEncoder().encode(criteria).length > 4096 || !Number.isInteger(rounds) || rounds < 1 || rounds > 3) { error.textContent = en ? "Enter a goal and criteria, and set 1–3 rounds." : "请填写目标和完成条件（最多 4096 字节），并设置 1–3 轮。"; return; }
     loopSubmitting = true; button.disabled = true; error.textContent = "";
-    const fields = ["loop-task-bot", "loop-task-goal", "loop-task-criteria", "loop-task-rounds"].map(id => document.getElementById(id)); fields.forEach(field => { field.disabled = true; });
+    const fields = ["loop-task-bot", "loop-task-workflow", "loop-task-goal", "loop-task-criteria", "loop-task-rounds"].map(id => document.getElementById(id)).concat(Array.from(document.querySelectorAll("#loop-task-mode button"))); fields.forEach(field => { field.disabled = true; });
     let sentTask = false;
     try {
       if (!loopConversation) {
@@ -2897,18 +2906,21 @@
         if (!response.ok || !data.id || data.project_id !== loopScope) throw new Error(data.error || `HTTP ${response.status}`);
         loopConversation = data.id;
       }
-      if (currentProject?.id !== loopScope || currentView.type !== "project") throw new Error(currentLang === "en" ? "Project changed; Loop was not started." : "项目已切换，Loop 未启动。");
+      if (currentProject?.id !== loopScope || currentView.type !== "project") throw new Error(en ? "Project changed; Loop was not started." : "项目已切换，Loop 未启动。");
       sentTask = true;
-      const response = await apiFetch("/api/tasks", {method:"POST", body:{project_id:loopScope, conversation_id:loopConversation, channel:"project", assigned_employee_id:bot, mode:"direct", title:goal.slice(0,60), description:goal, loop:{criteria,max_rounds:rounds}}});
+      const body = workflowMode
+        ? {project_id:loopScope, conversation_id:loopConversation, channel:"project", mode:"leader", title:goal.slice(0,60), description:goal, loop:{criteria,max_rounds:rounds,workflow_id:flow.id}}
+        : {project_id:loopScope, conversation_id:loopConversation, channel:"project", assigned_employee_id:bot, mode:"direct", title:goal.slice(0,60), description:goal, loop:{criteria,max_rounds:rounds}};
+      const response = await apiFetch("/api/tasks", {method:"POST", body});
       if (!response.ok) { if (response.status >= 400 && response.status < 500 && ![408, 425, 429].includes(response.status)) sentTask = false; const data = await response.json(); throw new Error(data.error || `HTTP ${response.status}`); }
       const created = await response.json();
-      if (!created.id || created.project_id !== loopScope || created.conversation_id !== loopConversation) throw new Error("Invalid task receipt");
+      if (!created.id || created.project_id !== loopScope || created.conversation_id !== loopConversation || (workflowMode && created.loop?.workflow_id !== flow.id)) throw new Error("Invalid task receipt");
       sentTask = false;
-      rememberConversationTarget(loopConversation, bot);
+      rememberConversationTarget(loopConversation, workflowMode ? leader.id : bot);
       loopSubmitting = false; hideModal("loop-task-modal");
       if (currentProject?.id === loopScope && currentView.type === "project") { conversationsUI?.load(loopConversation); loadTasks(); pollStatus(); }
     } catch (err) {
-      if (sentTask) { loopUncertain = true; error.textContent = currentLang === "en" ? "Submission may have succeeded. Check the new conversation before retrying; it will not be resent automatically." : "提交结果未知，可能已启动。请先检查新对话，系统不会自动重发。"; conversationsUI?.load(loopConversation); }
+      if (sentTask) { loopUncertain = true; error.textContent = en ? "Submission may have succeeded. Check the new conversation before retrying; it will not be resent automatically." : "提交结果未知，可能已启动。请先检查新对话，系统不会自动重发。"; conversationsUI?.load(loopConversation); }
       else error.textContent = err.message;
     } finally { loopSubmitting = false; fields.forEach(field => { field.disabled = false; }); button.disabled = loopUncertain; }
   }
@@ -2932,9 +2944,9 @@
   }
 
   function hideModal(id, discardConfirmed = false) {
-    if ((id === "bot-config-modal" && (roleSaving || settingsManager?.busy || (!discardConfirmed && permissionsManager?.busy))) || (id === "project-folder-modal" && projectManager?.busy)) return;
+    if ((id === "bot-config-modal" && (roleSaving || settingsManager?.busy || workflowsManager?.busy || (!discardConfirmed && permissionsManager?.busy))) || (id === "project-folder-modal" && projectManager?.busy)) return;
     if (id === "bot-config-modal") {
-      if (!discardConfirmed && (!canDiscardRole() || (settingsManager && !settingsManager.canDiscard()))) return;
+      if (!discardConfirmed && (!canDiscardRole() || (settingsManager && !settingsManager.canDiscard()) || (workflowsManager && !workflowsManager.canDiscard()))) return; workflowsManager?.revert();
       roleBaseline = ""; roleNewDraft = false;
       settingsManager?.hide();
       if (settingsManager?.dirty) settingsManager.edit(settingsManager.providers.find(provider => provider.id === settingsManager.selected) || null, true);
@@ -3060,6 +3072,7 @@
   // --- Event Listeners Attachment ---
 
   function setupEventListeners() {
+    window.BotsTeamResources?.start(apiFetch, () => currentLang === "en");
     if (window.BotsTeamBotFast) botFastManager = new window.BotsTeamBotFast({
       api: apiFetch, employees: () => employees, providers: () => configuredProviders, model: modelForEmployee,
       language: () => currentLang, name: employeeDisplayName, notice: showNotice,
@@ -3191,7 +3204,7 @@
     document.getElementById("cfg-provider").addEventListener("change", changeRoleProvider);
     document.getElementById("role-model-search").addEventListener("input", renderRoleModelPicker);
     for (const event of ["input", "change"]) document.getElementById("pane-bots").addEventListener(event, roleDraftChanged);
-    window.addEventListener("beforeunload", event => { if (roleSaving || roleHasChanges() || settingsManager?.dirty || settingsManager?.busy) { event.preventDefault(); event.returnValue = ""; } });
+    window.addEventListener("beforeunload", event => { if (roleSaving || roleHasChanges() || settingsManager?.dirty || settingsManager?.busy || workflowsManager?.dirty || workflowsManager?.busy) { event.preventDefault(); event.returnValue = ""; } });
     document.getElementById("cfg-role").addEventListener("change", () => {
       mountBotAvatar(document.getElementById("avatar-preview"), { role: document.getElementById("cfg-role").value }, 52);
     });

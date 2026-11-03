@@ -44,3 +44,10 @@
 - 一次点击冻结本轮该 Bot 所有未结束任务及观察到的 Run，再并行调用现有 Go 停止接口，统一刷新并报告部分失败。保留逐任务 Run fencing、人工派发暂停与依赖阻塞；不创建新的调度器或放宽权限。
 - Pipeline 节点只用于查看执行现场，不放步骤停止键。右侧正在执行的成员详情也使用“停止此 Bot”；单聊停止范围不变，停止整个团队仍是独立操作。
 - 不停止同名 Bot 的其他轮次、其他 Bot 或已结束工作；已写内容不回滚。依赖被停止任务的下游仍会按真实依赖阻塞，这不等于任意停止独立成员。
+
+## 保存的工作流（固定 Bot 顺序）
+
+- 设置 › 工作流：全局模板（不绑项目），名称 + **什么时候用** + 1–8 步。每步固定一个非 Leader 成员、步骤名、可选职责说明和验收，以及对前面步骤的依赖；无依赖的步骤并行。编辑器只允许依赖更早的步骤，Go 再校验 key、环、成员存在且非 Leader；保存/删除带 revision CAS，冲突 409。
+- 团队 Leader 的任务消息带 `saved_workflows` 目录（名称、when_to_use、步骤 key/成员/职责，≤6KiB，不进 system）。续聊只在工作流或团队变化时随 team_directory 重发（全部删除时发空目录撤销），没有工作流时与旧会话哈希一致，不影响缓存。
+- 请求符合 when_to_use 或用户点名时，Leader 调 `workflow_run(workflow, goal, steps[{key, brief, acceptance?}])`：**每一步的提示词由 Leader 按本次场景编写**；Go 只保留模板的成员、步骤、依赖，保存的职责说明作为补充附在 brief 后。缺 brief 且无职责说明的步骤被拒（返回缺失 key），未知/重复 key 被拒。复用 `delegate_tasks` 的调度、交接、停止、失败接手和 Pipeline；计划回执带 `workflow{id,name,revision,round}`，Pipeline 标题显示工作流名与轮次。
+- Loop 选“工作流”：任务是项目 Leader 的团队回合，提交时冻结工作流快照（`task_loop_workflows`），之后编辑/删除模板不影响运行中的 Loop。Loop 提示列出冻结步骤；每轮 Leader 按目标和上一轮实际交付重写各步 brief 再调一次 `workflow_run`（目标固定为用户原文），Go 按已提交的工作流计划数限制轮次；交付回来后 Leader 对照完成条件输出 `LOOP_STATUS`。Loop 中 `delegate_tasks`/`delegate_task` 被拒；上一轮还有未结束步骤时拒绝开新一轮（防同一回合重复/并行调用叠轮）；某步执行失败不阻止下一轮（重跑整条流程本身就是恢复路径），用户停止仍暂停派发。目标全文传给每一步（工作流目标 ≤5000 字节，超长直接拒绝而不截断）。COMPLETE 仍是模型报告而非独立验证；未跑任何轮次、BLOCKED、到达上限或未开新一轮就停止都记 failed。

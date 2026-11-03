@@ -130,9 +130,35 @@ const ChannelDirect = "direct"
 const TaskKindReview = "review"
 
 // LoopConfig is immutable, user-supplied acceptance criteria for a bounded task.
+// WorkflowID selects a saved workflow at submission; Workflow is the frozen
+// snapshot every round uses, so later edits never change a running Loop.
 type LoopConfig struct {
-	Criteria  string `json:"criteria"`
-	MaxRounds int    `json:"max_rounds"`
+	Criteria   string    `json:"criteria"`
+	MaxRounds  int       `json:"max_rounds"`
+	WorkflowID string    `json:"workflow_id,omitempty"`
+	Workflow   *Workflow `json:"workflow,omitempty"`
+}
+
+// WorkflowStep is one fixed member assignment in a saved workflow.
+type WorkflowStep struct {
+	Key          string   `json:"key"`
+	EmployeeID   string   `json:"employee_id"`
+	Title        string   `json:"title"`
+	Instructions string   `json:"instructions"` // optional step role; the Leader writes each run's brief
+	Acceptance   string   `json:"acceptance,omitempty"`
+	DependsOn    []string `json:"depends_on,omitempty"`
+}
+
+// Workflow is a global, reusable member DAG (not bound to one project). The
+// Leader or a Loop runs it verbatim: members, steps and dependencies are fixed.
+type Workflow struct {
+	ID          string         `json:"id"`
+	Name        string         `json:"name"`
+	Description string         `json:"description"` // when to use it; shown to the Leader
+	Steps       []WorkflowStep `json:"steps"`
+	Revision    int            `json:"revision"`
+	CreatedAt   time.Time      `json:"created_at"`
+	UpdatedAt   time.Time      `json:"updated_at"`
 }
 
 // Task represents a durable unit of engineering work.

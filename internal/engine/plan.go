@@ -47,6 +47,8 @@ type PlanReceipt struct {
 	Summary string     `json:"summary"`
 	Hash    string     `json:"request_hash"`
 	Tasks   []PlanNode `json:"tasks"`
+	// Workflow is set only for plans built verbatim from a saved workflow.
+	Workflow *WorkflowRunRef `json:"workflow,omitempty"`
 }
 
 func orderPlan(plan DelegationPlan) ([]PlannedWork, error) {
@@ -103,13 +105,17 @@ func orderPlan(plan DelegationPlan) ([]PlannedWork, error) {
 	return ordered, nil
 }
 func (e *Engine) DelegatePlan(ctx context.Context, parentID string, plan DelegationPlan) (*PlanReceipt, error) {
-	ordered, err := orderPlan(plan)
-	if err != nil {
-		return nil, err
-	}
-	encoded, _ := json.Marshal(plan)
-	digest := sha256.Sum256(encoded)
-	hash := fmt.Sprintf("%x", digest[:])
+	return e.delegatePlan(ctx, parentID, func(parent *core.Task) (DelegationPlan, *WorkflowRunRef, error) {
+		if workflowLoop(parent) {
+			return DelegationPlan{}, nil, errWorkflowLoopOnly
+		}
+		return plan, nil, nil
+	})
+}
+
+// delegatePlan commits one plan for a live Leader. build runs under Engine.mu
+// after the parent is verified, so workflow round budgets cannot race.
+func (e *Engine) delegatePlan(ctx context.Context, parentID string, build func(*core.Task) (DelegationPlan, *WorkflowRunRef, error)) (*PlanReceipt, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.closed {
@@ -118,7 +124,7 @@ func (e *Engine) DelegatePlan(ctx context.Context, parentID string, plan Delegat
 	if e.initErr != nil {
 		return nil, e.initErr
 	}
-	if err = ctx.Err(); err != nil {
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	parent, err := e.store.GetTask(ctx, parentID)
@@ -146,6 +152,23 @@ func (e *Engine) DelegatePlan(ctx context.Context, parentID string, plan Delegat
 	if project == nil || leader == nil || leader.Role != "leader" || parent.Mode != core.ModeLeader || project.LeaderEmployeeID != leader.ID {
 		return nil, errors.New("only the configured project Leader in team mode may plan delegation")
 	}
+	plan, workflow, err := build(parent)
+	if err != nil {
+		return nil, err
+	}
+	ordered, err := orderPlan(plan)
+	if err != nil {
+		return nil, err
+	}
+	encoded, _ := json.Marshal(plan)
+	if workflow != nil {
+		encoded, _ = json.Marshal(struct {
+			Plan     DelegationPlan  `json:"plan"`
+			Workflow *WorkflowRunRef `json:"workflow"`
+		}{plan, workflow})
+	}
+	digest := sha256.Sum256(encoded)
+	hash := fmt.Sprintf("%x", digest[:])
 	assessments := make([]*WorkAssessment, 0, len(ordered)+1)
 	for _, work := range ordered {
 		assessments = append(assessments, work.Assessment)
@@ -177,7 +200,7 @@ func (e *Engine) DelegatePlan(ctx context.Context, parentID string, plan Delegat
 	if len(children)+len(ordered) > 32 {
 		return nil, errors.New("Leader task delegation budget exceeded (32 children)")
 	}
-	receipt := &PlanReceipt{ID: plan.ID, Summary: plan.Summary, Hash: hash, Tasks: []PlanNode{}}
+	receipt := &PlanReceipt{ID: plan.ID, Summary: plan.Summary, Hash: hash, Tasks: []PlanNode{}, Workflow: workflow}
 	ids := map[string]string{}
 	tasks := make([]*core.Task, 0, len(ordered)+1)
 	hasReviewer := false

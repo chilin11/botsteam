@@ -48,11 +48,26 @@ type sessionMarker struct {
 	TeamSHA    string            `json:"team_sha,omitempty"`
 	ConfigKey  string            `json:"config_key,omitempty"`
 	RulesSHA   string            `json:"rules_sha,omitempty"`
+	Workflows  bool              `json:"workflows,omitempty"` // a saved_workflows catalog is in this session
 	Deliveries map[string]string `json:"deliveries,omitempty"`
 	UpdatedAt  string            `json:"updated_at"`
 }
 
 const markerFile = "botsteam-turn.json"
+
+// nextSessionMarker records what this turn's prompt actually carried. A resume
+// prompt carries deliveries only, so it keeps the team/rules/workflow state the
+// session already saw and the next new turn resends any change.
+func nextSessionMarker(t *core.Task, plan sessionPlan, teamSHA, rulesSHA, configKey string, workflows bool) sessionMarker {
+	next := sessionMarker{TaskID: t.ID, TeamSHA: teamSHA, RulesSHA: rulesSHA, ConfigKey: configKey, Workflows: workflows}
+	if plan.kind != sessionFresh && plan.marker.TaskID == t.ID {
+		next.Deliveries = plan.marker.Deliveries
+	}
+	if plan.kind == sessionDelegated {
+		next.TeamSHA, next.RulesSHA, next.Workflows = plan.marker.TeamSHA, plan.marker.RulesSHA, plan.marker.Workflows
+	}
+	return next
+}
 
 // sessionRetention bounds how long an idle chat session is kept on disk.
 var sessionRetention = 7 * 24 * time.Hour
@@ -351,6 +366,10 @@ func promptCacheKey(emp *core.Employee, system string) string {
 
 func contextHashes(prompt promptPayload, team []teamMember) (teamSHA, rulesSHA string) {
 	t, _ := json.Marshal(team)
+	if prompt.workflows != nil { // absent catalogs keep existing session hashes unchanged
+		w, _ := json.Marshal(prompt.workflows)
+		t = append(t, w...)
+	}
 	r, _ := json.Marshal(prompt.instructions)
 	return shortHash(string(t)), shortHash(string(r))
 }
@@ -401,6 +420,7 @@ func newTurnPrompt(task *core.Task, prompt promptPayload, team []teamMember, rev
 	update := struct {
 		Team         []teamMember           `json:"team_directory,omitempty"`
 		ReviewGate   string                 `json:"review_gate_member_id,omitempty"`
+		Workflows    *workflowCatalog       `json:"saved_workflows,omitempty"`
 		Instructions *[]instructionSnapshot `json:"project_instruction_snapshots,omitempty"`
 		TaskID       string                 `json:"task_id"`
 		InputVersion int                    `json:"input_version"`
@@ -411,7 +431,10 @@ func newTurnPrompt(task *core.Task, prompt promptPayload, team []teamMember, rev
 		Control      *core.TaskControl      `json:"task_control,omitempty"`
 	}{TaskID: task.ID, ParentTaskID: task.ParentID, InputVersion: task.InputVersion, Assignment: prompt.assignment, Dependencies: prompt.dependencies, Handoff: task.InputHandoff, Control: control}
 	if len(team) > 0 && teamSHA != marker.TeamSHA {
-		update.Team, update.ReviewGate = team, reviewGate // membership changed since the session began
+		update.Team, update.ReviewGate, update.Workflows = team, reviewGate, prompt.workflows // membership or workflows changed
+		if prompt.workflows == nil && marker.Workflows {
+			update.Workflows = &workflowCatalog{Note: workflowCatalogNote, Workflows: []workflowCard{}} // all removed: revoke the earlier list
+		}
 	}
 	if rulesSHA != marker.RulesSHA {
 		instructions := prompt.instructions

@@ -117,7 +117,7 @@
     let outcome = call.ended ? (call.error ? text("失败","Failed") : text("已完成","Completed")) : ["running","pending"].includes(status) ? text("进行中","Running") : text("已停止 · 结果未确认","Stopped · outcome unconfirmed");
     if(call.handedOff)outcome=text("已交接 · 等待子任务","Handed off · waiting for child tasks");
     const exitCode=Number.isInteger(call.exitCode)?call.exitCode:null;
-    if(isShell && call.ended)outcome=(call.error?text("失败","Failed"):text("成功","Succeeded")) + (exitCode===null?text(" · 退出码未知"," · exit unknown"):` · exit ${exitCode}`);
+    if(isShell && call.ended)outcome=(call.error?text("失败","Failed"):text("成功","Succeeded")) + (exitCode===null?"":` · exit ${exitCode}`);
     let output = "";
     // Never reproduce file bodies or diffs, even when replaying older raw events.
     if (!file && call.summary) {

@@ -298,13 +298,12 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 		}
 		prompt.full, prompt.deliveryCursor = newTurnPrompt(t, prompt, team, reviewGate, control, plan.marker), nil
 	}
-	if t.Loop != nil {
-		prompt.full += "\n\nLoop mode: work toward the user's goal, then check the acceptance criteria using available real evidence. Correct failures when possible. Do not claim unperformed checks. At the very end of each round output exactly one separate line: LOOP_STATUS: COMPLETE, LOOP_STATUS: CONTINUE, or LOOP_STATUS: BLOCKED. COMPLETE means you report the criteria met; BLOCKED means a genuine obstacle requiring the user. Explain evidence and remaining work before the status. Your assessment is not independent verification.\nAcceptance criteria:\n" + t.Loop.Criteria
+	loopSuffix, workflowRan, err := e.loopTurn(j.ctx, t)
+	if err != nil {
+		return err
 	}
-	nextMarker := sessionMarker{TaskID: t.ID, TeamSHA: teamSHA, RulesSHA: rulesSHA, ConfigKey: promptCacheKey(emp, prompt.system)}
-	if plan.kind != sessionFresh && plan.marker.TaskID == t.ID {
-		nextMarker.Deliveries = plan.marker.Deliveries
-	}
+	prompt.full += loopSuffix
+	nextMarker := nextSessionMarker(t, plan, teamSHA, rulesSHA, promptCacheKey(emp, prompt.system), prompt.workflows != nil)
 	serviceTier, err := piruntime.ResolveServiceTier(e.opts.AgentDir, emp.ProviderID, emp.ModelID, emp.ServiceTier)
 	if err != nil {
 		return fmt.Errorf("service tier: %w", err)
@@ -620,12 +619,13 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 	var emitRound func(context.Context, int, int) error
 	finishEvents, stopRefresh, emitRound = e.streamEvents(client, t.ID, runID, emp, observed)
 	rounds := 1
-	if t.Loop != nil {
+	if t.Loop != nil && !workflowLoop(t) {
 		rounds = t.Loop.MaxRounds
 	}
 	for round := 1; round <= rounds; round++ {
 		if t.Loop != nil {
-			if err = emitRound(j.ctx, round, rounds); err != nil {
+			shown, limit := loopProgress(t, round, rounds, workflowRan)
+			if err = emitRound(j.ctx, shown, limit); err != nil {
 				return err
 			}
 		}
@@ -702,19 +702,9 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 		if t.Loop == nil {
 			break
 		}
-		status := loopStatus(finalText)
-		if status == "COMPLETE" {
-			// Completion is a model report, never independent verification.
+		if failure, done := loopOutcome(t, loopStatus(finalText), round, rounds, workflowRan); done {
+			loopFailure = failure // the authoritative Pi reply is preserved; the summary carries the outcome
 			break
-		}
-		if status == "BLOCKED" {
-			loopFailure = "Loop blocked; completion not verified."
-			// Preserve the authoritative Pi reply; the terminal summary carries the outcome.
-			break
-		}
-		if round == rounds {
-			loopFailure = "Loop reached its round limit; completion not verified."
-			// Preserve the authoritative Pi reply; the terminal summary carries the outcome.
 		}
 	}
 	return nil

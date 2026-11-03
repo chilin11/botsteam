@@ -190,15 +190,19 @@ func (s *Server) handleSaveFile(w http.ResponseWriter, r *http.Request) {
 		Content         string `json:"content"`
 		Version         string `json:"version"`
 		ExpectedVersion string `json:"expected_version"`
+		// Base is the text the editor loaded at Version; with it an outside
+		// change to other lines is merged instead of refused.
+		Base *string `json:"base"`
 	}
-	if err := decode(r, &req); err != nil || len(req.Content) > maxFileBytes || !utf8.ValidString(req.Content) || strings.ContainsRune(req.Content, '\x00') {
+	if err := decode(r, &req); err != nil || len(req.Content) > maxFileBytes || !utf8.ValidString(req.Content) || strings.ContainsRune(req.Content, '\x00') ||
+		(req.Base != nil && (len(*req.Base) > maxFileBytes || !utf8.ValidString(*req.Base))) {
 		writeError(w, 400, "valid UTF-8 file content <=512 KiB required")
 		return
 	}
 	if req.Version == "" && req.ExpectedVersion != "" {
 		req.Version = req.ExpectedVersion
 	}
-	if s.serveRemoteSave(w, r, req.ProjectID, req.Path, req.Version, req.Content) {
+	if s.serveRemoteSave(w, r, req.ProjectID, req.Path, req.Version, req.Content, req.Base) {
 		return
 	}
 	rootPath, err := s.projectRoot(r, req.ProjectID)
@@ -223,7 +227,15 @@ func (s *Server) handleSaveFile(w http.ResponseWriter, r *http.Request) {
 	}
 	defer root.Close()
 	old, err := readText(root, req.Path)
-	if (err == nil && fileVersion(old) != req.Version) || (os.IsNotExist(err) && req.Version != "new") {
+	merged := false
+	if err == nil && fileVersion(old) != req.Version {
+		content, ok := mergeSave(req.Base, req.Version, req.Content, string(old))
+		if !ok {
+			writeSaveConflict(w)
+			return
+		}
+		req.Content, merged = content, content != req.Content
+	} else if os.IsNotExist(err) && req.Version != "new" {
 		writeError(w, 409, "file changed; reload before saving")
 		return
 	}
@@ -262,7 +274,7 @@ func (s *Server) handleSaveFile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, "save failed")
 		return
 	}
-	writeJSON(w, 200, map[string]any{"ok": true, "path": req.Path, "version": fileVersion([]byte(req.Content))})
+	writeSaved(w, req.Path, fileVersion([]byte(req.Content)), req.Content, merged)
 }
 func (s *Server) handleFileDiff(w http.ResponseWriter, r *http.Request) {
 	if s.serveRemoteFile(w, r, "diff") {

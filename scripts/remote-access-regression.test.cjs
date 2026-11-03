@@ -78,11 +78,22 @@ test('login script never stores Token or sends it in a URL',()=>{
   const source=fs.readFileSync(path.join(__dirname,'../web/remote-login.js'),'utf8');
   assert.doesNotMatch(source,/localStorage|sessionStorage|URLSearchParams/);assert.match(source,/location\.protocol !== "https:"/);assert.match(source,/redirect: "error"/);assert.match(source,/JSON\.stringify\(\{token:/);
 });
-test('Android reconnect preserves origin-isolated drafts; only explicit clear erases them',()=>{
-  const source=fs.readFileSync(path.join(__dirname,'../android/app/src/main/java/com/chi/botsteam/android/MainActivity.java'),'utf8');
-  const connect=source.slice(source.indexOf('private void connect()'),source.indexOf('private void clearConnection()'));
-  const clear=source.slice(source.indexOf('private void clearConnection()'),source.indexOf('private void setBusy('));
-  assert.doesNotMatch(connect,/deleteAllData/);assert.match(clear,/WebStorage\.getInstance\(\)\.deleteAllData\(\)/);
+test('native Android reconnect preserves scoped drafts; explicit clear invalidates pending login',()=>{
+  const base=path.join(__dirname,'../android/app/src/main/java/com/chi/botsteam/android');
+  const source=fs.readFileSync(path.join(base,'MainActivity.java'),'utf8'), drafts=fs.readFileSync(path.join(base,'DraftStore.java'),'utf8');
+  const connect=source.slice(source.indexOf('private void connect()'),source.indexOf('private void connectionFailed('));
+  const screen=source.slice(source.indexOf('private void connectionScreen('),source.indexOf('private void closePendingLogin('));
+  const clear=source.slice(source.indexOf('private void clearConnection()'),source.indexOf('private EditText input('));
+  assert.doesNotMatch(source,/android\.webkit\.WebView|WebStorage/);
+  assert.doesNotMatch(connect+screen,/drafts\.clear\(/);
+  assert.match(clear,/invalidateSession\(\)/); assert.match(source,/private void invalidateSession\(\) \{ synchronized \(credentialGate\) \{ sessionEpoch\+\+; \} \}/); assert.match(clear,/closePendingLogin\(\)/);
+  assert.match(clear,/connectButton\.setEnabled\(false\)/); assert.match(clear,/drafts\.clear\(\)/);
+  assert.match(clear,/callOn\(credentialWorker/); assert.match(clear,/credentials\.clear\(\)/);
+  assert.ok(connect.indexOf('epoch != sessionEpoch') < connect.indexOf('credentials.saveIfCurrent('));
+  assert.match(connect,/credentials\.saveIfCurrent\(origin, token, credentialGate, \(\) -> !destroyed && epoch == sessionEpoch\)/);
+  assert.match(source,/DraftStore\.key\(api\.origin\(\), s\(project, "id"\), direct \? "bot:" \+ botId/);
+  assert.ok(drafts.includes('origin + "\\n" + project + "\\n" + conversation'));
+  assert.match(drafts,/MessageDigest\.getInstance\("SHA-256"\)/);
 });
 
 test('phone connection details copy a saved address and Token together, never before enable/save',async()=>{

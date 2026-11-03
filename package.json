@@ -8,6 +8,7 @@
     "desktop": "electron .",
     "desktop:vendor": "node desktop/transpile-vendor.cjs",
     "desktop:test": "node scripts/electron-browser-test.cjs",
+    "check": "node scripts/checks.cjs",
     "desktop:package": "node desktop/package.cjs"
   },
   "devDependencies": {

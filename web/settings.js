@@ -7,7 +7,7 @@
   const thinkingLabel = (level, english) => (english ? { off: "Off", minimal: "Minimal", low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "max" } : { off: "关闭", minimal: "极低", low: "低", medium: "中", high: "高", xhigh: "超高", max: "max" })[level] || level;
   // Verified against the bundled Pi via RPC without a prompt/model request.
   // These are custom-model fallbacks, not vendor capability claims.
-  const settingsTabs=["providers","bots","skills","plugins","mcp","permissions","remote-ssh","remote-access","appearance"];
+  const settingsTabs=["providers","bots","workflows","skills","plugins","mcp","permissions","remote-ssh","remote-access","appearance"];
   const piDefaults = Object.freeze({contextWindow:128000, maxTokens:16384, reasoning:false});
   // App preference: undeclared reasoning starts enabled; an explicit false is authoritative.
   const reasoningEnabled = model => !!model && model.reasoning !== false;
@@ -227,6 +227,7 @@
       this.el("pane-providers").parentElement?.scrollTo(0, 0);
       if (this.tab === "permissions") this.options.onPermissions?.();
       if(this.tab==="skills")this.loadSkills();
+      if(this.tab==="workflows")this.options.onWorkflows?.(this.el("workflows-settings-root"));
       if(this.tab==="plugins")this.options.onPlugins?.();
       if(this.tab==="mcp")this.options.onMCP?.();
       if(this.tab==="remote-access")this.remoteAccess?.load();

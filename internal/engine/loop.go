@@ -1,6 +1,14 @@
 package engine
 
-import "strings"
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	"botsteam/internal/core"
+	"botsteam/internal/store"
+)
 
 // Only an exact final line is a status. Missing or malformed markers never
 // count as success and consume the bounded round budget.
@@ -19,4 +27,130 @@ func loopStatus(text string) string {
 	default:
 		return ""
 	}
+}
+
+// freezeLoop validates a submitted Loop. A single-Bot Loop runs in direct mode;
+// a workflow Loop is a Leader team turn on a server-side snapshot taken now, so
+// later template edits never change it and a client cannot inject a workflow.
+func (e *Engine) freezeLoop(ctx context.Context, req SubmitTaskRequest, mode core.ExecutionMode, channel string, emp *core.Employee) (*core.LoopConfig, error) {
+	if req.Loop == nil {
+		return nil, nil
+	}
+	loop := *req.Loop
+	loop.Workflow = nil
+	if strings.TrimSpace(req.Description) == "" || strings.TrimSpace(loop.Criteria) == "" || len(loop.Criteria) > 4096 || loop.MaxRounds < 1 || loop.MaxRounds > 3 {
+		return nil, errors.New("loop requires a goal, criteria and 1–3 rounds")
+	}
+	if loop.WorkflowID != "" && len(req.Description) > maxWorkflowGoal {
+		return nil, fmt.Errorf("workflow loop goal must be at most %d bytes (each step receives it in full)", maxWorkflowGoal)
+	}
+	if loop.WorkflowID == "" {
+		if mode != core.ModeDirect {
+			return nil, errors.New("loop requires a direct Bot, goal, criteria and 1–3 rounds")
+		}
+		return &loop, nil
+	}
+	if mode != core.ModeLeader || channel != core.ChannelProject || !core.AllowsToolCapability(emp.ToolCapabilities, "planning") {
+		return nil, errors.New("workflow loop requires the project's Leader in team mode with planning tools enabled")
+	}
+	w, err := e.store.GetWorkflow(ctx, loop.WorkflowID)
+	if err != nil {
+		return nil, err
+	}
+	if w == nil {
+		return nil, store.ErrWorkflowNotFound
+	}
+	if err = e.store.CheckWorkflowMembers(ctx, w); err != nil {
+		return nil, fmt.Errorf("workflow %q cannot run: %w", w.Name, err)
+	}
+	loop.Workflow = w
+	return &loop, nil
+}
+
+// workflowLoopPrompt is task-message data (not system text): the Leader either
+// starts the next fixed workflow round or reports the outcome against criteria.
+func workflowLoopPrompt(t *core.Task, ran int) string {
+	w := t.Loop.Workflow
+	return fmt.Sprintf("\n\nWorkflow Loop: the user fixed saved workflow %q (id %s, %d steps) as this task's only execution path, at most %d rounds. Workflow rounds already run: %d.\n"+
+		"- If no round has run yet, call workflow_run now (workflow %q) with a brief for every step written for this goal (workflow_list shows step keys and roles); do not do the steps' work yourself, use delegate_tasks, or rewrite the workflow.\n"+
+		"- After a round's deliveries arrive, check the acceptance criteria against the real evidence in them. Met: end with LOOP_STATUS: COMPLETE. A genuine obstacle needing the user: LOOP_STATUS: BLOCKED. Not met and rounds remain: call workflow_run again with new step briefs stating exactly what each step must fix (this starts the next round and ends your turn). Not met and no rounds remain: explain the gaps and end with LOOP_STATUS: CONTINUE.\n"+
+		"- If a step failed, either finish it yourself (leader_takeover_tasks) or start the next round with briefs that address the failure. Explain the evidence before the status line; your assessment is not independent verification.\nAcceptance criteria:\n%s",
+		w.Name, w.ID, len(w.Steps), t.Loop.MaxRounds, ran, w.ID, t.Loop.Criteria) + workflowStepsText(w)
+}
+
+// workflowLoopOutcome maps a settled (non-yielding) Leader reply to the Loop
+// result. Only an exact COMPLETE after at least one real round succeeds.
+func workflowLoopOutcome(status string, ran, maxRounds int) string {
+	switch {
+	case ran == 0:
+		return "Workflow Loop ended without running its workflow; completion not verified."
+	case status == "COMPLETE":
+		return ""
+	case status == "BLOCKED":
+		return "Loop blocked; completion not verified."
+	case ran >= maxRounds:
+		return "Loop reached its round limit; completion not verified."
+	default:
+		return "Loop stopped before COMPLETE without starting the next workflow round; completion not verified."
+	}
+}
+
+const singleLoopPrompt = "\n\nLoop mode: work toward the user's goal, then check the acceptance criteria using available real evidence. Correct failures when possible. Do not claim unperformed checks. At the very end of each round output exactly one separate line: LOOP_STATUS: COMPLETE, LOOP_STATUS: CONTINUE, or LOOP_STATUS: BLOCKED. COMPLETE means you report the criteria met; BLOCKED means a genuine obstacle requiring the user. Explain evidence and remaining work before the status. Your assessment is not independent verification.\nAcceptance criteria:\n"
+
+// loopTurn returns this attempt's Loop instruction (task-message data, never
+// system text) and, for workflow Loops, the number of rounds already run.
+func (e *Engine) loopTurn(ctx context.Context, t *core.Task) (string, int, error) {
+	if t.Loop == nil {
+		return "", 0, nil
+	}
+	if !workflowLoop(t) {
+		return singleLoopPrompt + t.Loop.Criteria, 0, nil
+	}
+	ran, err := e.workflowRounds(ctx, t.ID)
+	if err != nil {
+		return "", 0, err
+	}
+	return workflowLoopPrompt(t, ran), ran, nil
+}
+
+// loopProgress is the displayed round: a workflow Loop has one Leader turn
+// per round (dispatch-and-yield or evaluate), so it shows the workflow round.
+func loopProgress(t *core.Task, round, rounds, workflowRan int) (int, int) {
+	if workflowLoop(t) {
+		return max(workflowRan, 1), t.Loop.MaxRounds
+	}
+	return round, rounds
+}
+
+// loopOutcome reports whether a settled reply ends the Loop and its failure
+// text ("" = model-reported completion). Missing markers consume the budget.
+func loopOutcome(t *core.Task, status string, round, rounds, workflowRan int) (string, bool) {
+	if workflowLoop(t) {
+		return workflowLoopOutcome(status, workflowRan, t.Loop.MaxRounds), true
+	}
+	switch {
+	case status == "COMPLETE":
+		return "", true
+	case status == "BLOCKED":
+		return "Loop blocked; completion not verified.", true
+	case round == rounds:
+		return "Loop reached its round limit; completion not verified.", true
+	}
+	return "", false
+}
+
+// workflowStepsText lists the frozen steps so the Leader can brief each key.
+func workflowStepsText(w *core.Workflow) string {
+	var b strings.Builder
+	b.WriteString("\nWorkflow steps (key · member · title · role):")
+	for _, step := range w.Steps {
+		fmt.Fprintf(&b, "\n- %s · %s · %s", step.Key, step.EmployeeID, step.Title)
+		if role := strings.TrimSpace(step.Instructions); role != "" {
+			fmt.Fprintf(&b, " · %s", strings.ReplaceAll(role, "\n", " "))
+		}
+		if len(step.DependsOn) > 0 {
+			fmt.Fprintf(&b, " (after %s)", strings.Join(step.DependsOn, ", "))
+		}
+	}
+	return b.String()
 }

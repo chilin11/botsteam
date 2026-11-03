@@ -191,7 +191,10 @@ func (s *Store) migrate() error {
 	if err := s.migrateV2(); err != nil {
 		return err
 	}
-	return s.migrateRemote()
+	if err := s.migrateRemote(); err != nil {
+		return err
+	}
+	return s.migrateWorkflows()
 }
 
 func (s *Store) seedDefaults() error {

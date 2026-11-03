@@ -33,12 +33,20 @@ func scanTask(row scanner) (*core.Task, error) {
 }
 func loopAt(ctx context.Context, db *sql.DB, id string) (*core.LoopConfig, error) {
 	var loop core.LoopConfig
-	err := db.QueryRowContext(ctx, `SELECT criteria,max_rounds FROM task_loops WHERE task_id=?`, id).Scan(&loop.Criteria, &loop.MaxRounds)
+	var snapshot string
+	err := db.QueryRowContext(ctx, `SELECT l.criteria,l.max_rounds,COALESCE(w.workflow_json,'') FROM task_loops l LEFT JOIN task_loop_workflows w ON w.task_id=l.task_id WHERE l.task_id=?`, id).Scan(&loop.Criteria, &loop.MaxRounds, &snapshot)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
+	}
+	if snapshot != "" {
+		var w core.Workflow
+		if err := json.Unmarshal([]byte(snapshot), &w); err != nil {
+			return nil, fmt.Errorf("invalid loop workflow snapshot: %w", err)
+		}
+		loop.Workflow, loop.WorkflowID = &w, w.ID
 	}
 	return &loop, nil
 }

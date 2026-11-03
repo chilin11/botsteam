@@ -99,11 +99,13 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("DELETE /api/providers/{id}", s.handleDeleteProvider)
 	s.mux.HandleFunc("POST /api/providers/test", s.handleTestProvider)
 	// Tasks
+	s.routeWorkflows()
 	s.mux.HandleFunc("GET /api/tasks", s.handleListTasks)
 	s.mux.HandleFunc("POST /api/tasks", s.handleSubmitTask)
 	s.mux.HandleFunc("GET /api/tasks/{id}", s.handleGetTask)
 	s.mux.HandleFunc("GET /api/tasks/{id}/changes", s.handleTurnChanges)
 	s.mux.HandleFunc("GET /api/tasks/{id}/usage", s.handleTurnUsage)
+	s.mux.HandleFunc("GET /api/resources", s.handleRunResources)
 	s.mux.HandleFunc("GET /api/conversations", s.handleListConversations)
 	s.mux.HandleFunc("POST /api/conversations", s.handleCreateConversation)
 	s.mux.HandleFunc("POST /api/conversations/{id}", s.handleUpdateConversation)

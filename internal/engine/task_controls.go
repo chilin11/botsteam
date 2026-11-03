@@ -74,7 +74,9 @@ func (e *Engine) dispatchAllowed(ctx context.Context, parentID string, assessmen
 	if err != nil {
 		return err
 	}
-	if parent != nil && parent.Mode == core.ModeLeader && parent.ParentID == "" {
+	// A workflow Loop's next round reruns every step, which is itself the
+	// recovery path for a failed step; user stops still pause dispatch above.
+	if parent != nil && parent.Mode == core.ModeLeader && parent.ParentID == "" && !workflowLoop(parent) {
 		children, err := e.store.ListSubtasks(ctx, parentID)
 		if err != nil {
 			return err

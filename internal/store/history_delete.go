@@ -94,6 +94,7 @@ func (s *Store) DeleteHistory(ctx context.Context, projectID, conversationID str
 		`DELETE FROM remote_executions WHERE task_id IN (SELECT id FROM history_tasks)`,
 		`DELETE FROM handoff_revisions WHERE task_id IN (SELECT id FROM history_tasks)`,
 		`DELETE FROM handoffs WHERE task_id IN (SELECT id FROM history_tasks)`,
+		`DELETE FROM task_loop_workflows WHERE task_id IN (SELECT id FROM history_tasks)`,
 		`DELETE FROM task_loops WHERE task_id IN (SELECT id FROM history_tasks)`,
 		`DELETE FROM task_controls WHERE task_id IN (SELECT id FROM history_tasks)`,
 		`DELETE FROM task_workspaces WHERE task_id IN (SELECT id FROM history_tasks)`,

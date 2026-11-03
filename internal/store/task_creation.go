@@ -147,11 +147,31 @@ func insertPendingTask(ctx context.Context, tx *sql.Tx, t *core.Task) error {
 		return err
 	}
 	if t.Loop != nil {
-		if t.ParentID != "" || t.Mode != core.ModeDirect || strings.TrimSpace(t.Loop.Criteria) == "" || len(t.Loop.Criteria) > 4096 || t.Loop.MaxRounds < 1 || t.Loop.MaxRounds > 3 {
-			return errors.New("loop requires a direct root task, criteria and 1–3 rounds")
+		// A single-Bot Loop runs in direct mode; a workflow Loop is a Leader team
+		// turn that runs its frozen workflow snapshot each round.
+		wantMode := core.ModeDirect
+		snapshot := ""
+		if t.Loop.Workflow != nil {
+			wantMode = core.ModeLeader
+			if err := ValidateWorkflow(t.Loop.Workflow); err != nil {
+				return err
+			}
+			raw, err := json.Marshal(t.Loop.Workflow)
+			if err != nil {
+				return err
+			}
+			snapshot = string(raw)
+		}
+		if t.ParentID != "" || t.Mode != wantMode || strings.TrimSpace(t.Loop.Criteria) == "" || len(t.Loop.Criteria) > 4096 || t.Loop.MaxRounds < 1 || t.Loop.MaxRounds > 3 {
+			return errors.New("loop requires a root task in the matching mode, criteria and 1–3 rounds")
 		}
 		if _, err = tx.ExecContext(ctx, `INSERT INTO task_loops(task_id,criteria,max_rounds) VALUES(?,?,?)`, t.ID, t.Loop.Criteria, t.Loop.MaxRounds); err != nil {
 			return err
+		}
+		if snapshot != "" {
+			if _, err = tx.ExecContext(ctx, `INSERT INTO task_loop_workflows(task_id,workflow_json) VALUES(?,?)`, t.ID, snapshot); err != nil {
+				return err
+			}
 		}
 	}
 	return freezeTaskWorkspaceTx(ctx, tx, t)

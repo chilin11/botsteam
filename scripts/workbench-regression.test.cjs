@@ -337,7 +337,10 @@ test('Shell headers show sanitized real commands and state; expanded previews re
   call=A.merge(call,{...start,type:'tool_execution_end',payload:JSON.stringify({toolName:'bash',exitCode:7,outputTruncated:true,summary:'{"errors":["actual failure"],"password":"private-output"}'})});
   A.renderTool(out,call,{english:true});assert.equal(out.children[0].attributes['aria-expanded'],'true');assert.match(out.textContent,/Failed · exit 7.*Output\/error preview · truncated \(not a complete log\).*actual failure/s);assert.doesNotMatch(out.textContent,/private-command|private-output/);
   const unknown=A.merge(null,{type:'tool_execution_end',payload:JSON.stringify({toolName:'powershell',args:{command:'Write-Output ok'},summary:'ok'})});
-  assert.match(A.describe(unknown,true).outcome,/Succeeded · exit unknown/);assert.doesNotMatch(A.describe(unknown,true).outcome,/exit 0/);
+  assert.equal(A.describe(unknown,true).outcome,'Succeeded');assert.equal(A.describe(unknown,false).outcome,'成功');
+  A.renderTool(out,unknown,{english:true});assert.doesNotMatch(out.textContent,/exit unknown|exit 0|退出码未知/);
+  const failedUnknown=A.merge(null,{type:'tool_execution_end',payload:JSON.stringify({toolName:'bash',isError:true,summary:'permission denied'})});
+  assert.equal(A.describe(failedUnknown,true).outcome,'Failed');assert.equal(A.describe(failedUnknown,false).outcome,'失败');assert.match(A.describe(failedUnknown,true).output,/permission denied/);
   const long=A.merge(null,{type:'tool_execution_end',payload:JSON.stringify({toolName:'bash',args:{command:'echo '+ 'x'.repeat(1500)},summary:'z'.repeat(5000)})});
   const view=A.describe(long,false);assert.equal(view.commandTruncated,true);assert.match(view.outputLabel,/已截断.*非完整日志/);assert.ok(view.output.length<=2048);assert.match(view.output,/\[bounded\]/);
 });

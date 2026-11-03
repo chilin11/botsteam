@@ -47,7 +47,7 @@ func remoteToolNames(t *core.Task, emp *core.Employee, remoteOS string) []string
 		tools = append(tools, "Browser", "preview_file")
 	}
 	if emp.Role == "leader" && t.Mode == core.ModeLeader && t.ParentID == "" && core.AllowsToolCapability(caps, "planning") {
-		tools = append(tools, "team_list", "delegate_tasks", "delegate_task", "task_result")
+		tools = append(tools, "team_list", "delegate_tasks", "delegate_task", "task_result", "workflow_list", "workflow_run")
 	}
 	return tools
 }

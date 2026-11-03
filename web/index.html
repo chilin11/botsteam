@@ -10,6 +10,7 @@
   <link rel="stylesheet" href="remote-access.css">
   <link rel="stylesheet" href="transcript.css">
   <link rel="stylesheet" href="bot-fast.css">
+  <link rel="stylesheet" href="workflows.css">
 </head>
 <body class="grok-app">
   <div class="workspace-notice" id="workspace-notice" role="status" hidden><span id="workspace-notice-text"></span><button type="button" class="icon-btn" id="btn-dismiss-notice" aria-label="关闭提示 / Dismiss notification"><span data-icon="close" data-icon-size="16"></span></button></div>
@@ -121,7 +122,9 @@
       <header class="grok-modal-header"><h2 class="grok-modal-title" id="loop-task-title">新建 Loop 任务</h2><button type="button" class="grok-modal-close" id="btn-close-loop" aria-label="关闭 / Close"><span data-icon="close"></span></button></header>
       <div class="grok-modal-body">
         <p class="grok-tip-text" id="loop-task-scope"></p>
-        <div class="grok-form-group"><label for="loop-task-bot">执行 Bot / Bot</label><select class="grok-input" id="loop-task-bot" required></select></div>
+        <div class="grok-form-group"><span class="section-label" id="loop-task-mode-label">执行方式 / Runs with</span><div class="loop-mode-choices" id="loop-task-mode" role="radiogroup" aria-labelledby="loop-task-mode-label"><button type="button" role="radio" data-mode="bot" aria-checked="true">单个 Bot / One Bot</button><button type="button" role="radio" data-mode="workflow" aria-checked="false">工作流 / Workflow</button></div></div>
+        <div class="grok-form-group" id="loop-task-bot-group"><label for="loop-task-bot">执行 Bot / Bot</label><select class="grok-input" id="loop-task-bot"></select></div>
+        <div class="grok-form-group" id="loop-task-workflow-group" hidden><label for="loop-task-workflow">工作流 / Workflow</label><select class="grok-input" id="loop-task-workflow"></select><div class="wf-graph-host loop-workflow-graph" id="loop-task-workflow-graph"></div><p class="field-hint" id="loop-task-workflow-hint">每轮由 Leader 按目标和上一轮结果给每一步写提示词、跑完整条工作流，再对照完成条件决定结束或进入下一轮。 / Each round the Leader writes every step's prompt from the goal and previous results, runs the whole workflow, then checks the criteria.</p></div>
         <div class="grok-form-group"><label for="loop-task-goal">目标 / Goal</label><textarea class="grok-input" id="loop-task-goal" rows="3" required></textarea></div>
         <div class="grok-form-group"><label for="loop-task-criteria">完成条件 / Acceptance criteria</label><textarea class="grok-input" id="loop-task-criteria" rows="3" maxlength="4096" required></textarea></div>
         <div class="grok-form-group"><label for="loop-task-rounds">轮次上限 / Max rounds (1–3)</label><input class="grok-input" id="loop-task-rounds" type="number" min="1" max="3" step="1" value="3" required></div>
@@ -151,6 +154,7 @@
         <nav class="settings-modal-tabs" role="tablist" aria-orientation="vertical" aria-label="设置分区 / Settings sections">
           <button type="button" class="settings-tab-btn active" id="tab-btn-providers" data-tab="providers" role="tab" aria-controls="pane-providers" aria-selected="true" title="服务商 / Providers"><span data-icon="plug"></span><span data-i18n="settingsProviders">服务商</span></button>
           <button type="button" class="settings-tab-btn" id="tab-btn-bots" data-tab="bots" role="tab" aria-controls="pane-bots" aria-selected="false" title="模型与角色 / Models and roles"><span data-icon="bot"></span><span data-i18n="settingsBots">模型与角色</span></button>
+          <button type="button" class="settings-tab-btn" id="tab-btn-workflows" data-tab="workflows" role="tab" aria-controls="pane-workflows" aria-selected="false" title="工作流 / Workflows"><span data-icon="flow"></span><span data-i18n="settingsWorkflows">工作流</span></button>
           <button type="button" class="settings-tab-btn" id="tab-btn-skills" data-tab="skills" role="tab" aria-controls="pane-skills" aria-selected="false" title="Skills"><span data-icon="book"></span><span data-i18n="settingsSkills">Skills</span></button>
           <button type="button" class="settings-tab-btn" id="tab-btn-plugins" data-tab="plugins" role="tab" aria-controls="pane-plugins" aria-selected="false" title="Plugins"><span data-icon="plug"></span><span data-i18n="plugins">插件</span></button>
           <button type="button" class="settings-tab-btn" id="tab-btn-mcp" data-tab="mcp" role="tab" aria-controls="pane-mcp" aria-selected="false" title="MCP"><span data-icon="sliders"></span><span>MCP</span></button>
@@ -262,6 +266,7 @@
             </div>
           </section>
 
+          <section class="settings-tab-pane" id="pane-workflows" aria-labelledby="tab-btn-workflows" style="display: none;"><div id="workflows-settings-root"></div></section>
           <section class="settings-tab-pane" id="pane-skills" aria-labelledby="tab-btn-skills" style="display: none;">
             <div class="settings-pane-heading">
               <div class="pane-heading-with-subtabs">
@@ -382,11 +387,13 @@
   <script src="permissions.js"></script>
   <script src="messages.js"></script>
   <script src="pipeline.js"></script>
+  <script src="workflows.js"></script>
   <script src="team-rail.js"></script>
   <script src="mcp.js"></script>
   <script src="composer.js"></script>
   <script src="chat-state.js"></script>
   <script src="context.js"></script>
+  <script src="resources.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
