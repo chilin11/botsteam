@@ -135,7 +135,7 @@ func (s *Server) serveRemote(w http.ResponseWriter, r *http.Request) {
 	}
 	// Internal engine/host identities and local Token management never cross the
 	// public boundary, including cleaned-path aliases that ServeMux redirects.
-	for _, prefix := range []string{"/api/runtime", "/api/browser-host", "/api/remote-access"} {
+	for _, prefix := range []string{"/api/runtime", "/api/browser-host", "/api/credential-host", "/api/remote-access"} {
 		if clean == prefix || strings.HasPrefix(clean, prefix+"/") {
 			writeError(w, 403, "local-only endpoint")
 			return

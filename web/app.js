@@ -28,6 +28,7 @@
   let streamState = "connecting", statusActiveRuns = 0, statusReachable = true;
   let workspaceLayout = null, deliveryUI = null, turnChangesUI = null, turnUsageUI = null;
   let conversationsUI = null, currentConversationId = "", conversationRail = null, todoDock = null, questionInbox = null;
+  let credentialInbox = null;
   let sessionRenewal = null;
 
   // Active View State (PI-Desktop & Codex style dual workspace)
@@ -42,7 +43,6 @@
   let dispatchBusy = false;
   let fileSaveBusy = false;
   const composerDrafts = window.BotsTeamChatState ? new window.BotsTeamChatState.Drafts(localStorage) : new Map();
-  const loopDrafts = new Map();
   const restoredView = window.BotsTeamChatState?.readView(localStorage);
   let viewSwitchSequence = 0, workspaceAttachBusy = false;
   const conversationTargets = new Map();
@@ -155,6 +155,8 @@
   Object.assign(i18n.en,{phase_waiting_input:"Waiting for your choice",status_waiting_input:"Waiting for your choice"});
   Object.assign(i18n.zh, {phase_conversation_queue:"等待前一条回复"});
   Object.assign(i18n.en, {phase_conversation_queue:"Waiting for the previous response"});
+  Object.assign(i18n.zh, {loopTasks:"Loop 任务"});
+  Object.assign(i18n.en, {loopTasks:"Loop task"});
   function t(key) {
     const dict = i18n[currentLang] || i18n.zh;
     return dict[key] || key;
@@ -371,6 +373,7 @@
       document.getElementById(id).disabled = !hasWorkspace;
     });
     document.getElementById("dispatch-target-select").disabled = !hasProject || currentView.type === "bot";
+    const loopButton = document.getElementById("btn-new-loop"); if (loopButton) loopButton.disabled = !hasWorkspace || currentView.type !== "project" || workspaceAttachBusy;
     document.getElementById("composer-note").textContent = isSingleBotChat() && !isDirectoryless() ? (currentLang === "en" ? "Direct chat · this Bot only · workspace permissions apply" : "独立单聊 · 仅此 Bot 执行 · 使用当前工作目录权限") : t(currentView.type === "bot" ? "directComposerNote" : "composerNote");
     renderBotWorkspaces();
     document.getElementById("btn-welcome-project").hidden = hasProject;
@@ -478,6 +481,7 @@
     setInterval(pollStatus, 3000);
     setInterval(pollPermissions, 1500);
     setInterval(()=>questionInbox?.refresh(),1500);
+    setInterval(()=>credentialInbox?.refresh(),1500);
   }
 
   // --- Projects, Sidebar & Status ---
@@ -651,8 +655,6 @@
   }
 
   function draftKey(projectID = currentProject?.id, view = currentView, conversation = currentConversationId) { return `${projectID || ""}:${view.type === "bot" ? `bot:${view.id}` : `project:${conversation || ""}`}`; }
-  function saveLoopDraft() { if (!currentProject) return; const toggle=document.getElementById("loop-enabled"), criteria=document.getElementById("loop-criteria"); if(toggle && criteria)loopDrafts.set(draftKey(),{enabled:toggle.checked,criteria:criteria.value}); }
-  function restoreLoopDraft() { const toggle=document.getElementById("loop-enabled"), criteria=document.getElementById("loop-criteria"), wrap=document.getElementById("loop-criteria-wrap"), draft=loopDrafts.get(draftKey()); if(toggle && criteria){toggle.checked=!!draft?.enabled;criteria.value=draft?.criteria||"";if(wrap)wrap.hidden=!toggle.checked;} }
   function browserContext() {
     return { project_id: currentProject?.id || "", conversation_id: currentView.type === "project" ? currentConversationId : undefined, employee_id: currentView.type === "bot" ? currentView.id : undefined, task_id: currentView.type === "project" && !currentConversationId ? lastLoadedTasks.filter(task => !task.parent_id && taskInCurrentView(task)).at(-1)?.id : undefined };
   }
@@ -661,10 +663,8 @@
   function selectConversation(id) {
     const composer = document.getElementById("chat-input-text");
     if (currentProject && currentView.type === "project") composerDrafts.set(draftKey(), composer.value);
-    saveLoopDraft();
     currentConversationId = id || "";
     if (currentView.type === "project") composer.value = composerDrafts.get(draftKey()) || "";
-    restoreLoopDraft();
     renderConversationRail(); updateContextBarUI(); syncTargetPickerWithView(); filterAndRenderTimeline(lastLoadedTasks); updateSendStopButton();
     window.BotsTeamChatState?.resizeInput(composer);
     focusComposer();
@@ -711,11 +711,9 @@
   function setView(view) {
     const composer = document.getElementById("chat-input-text");
     if (currentProject) composerDrafts.set(draftKey(), composer.value);
-    saveLoopDraft();
     currentView = view;
     window.BotsTeamChatState?.rememberView(localStorage, view);
     composer.value = composerDrafts.get(draftKey()) || "";
-    restoreLoopDraft();
     renderSidebarProjects(); renderSidebarBots(); updateWorkspaceUI(); syncTargetPickerWithView(); filterAndRenderTimeline(lastLoadedTasks);
   }
 
@@ -827,14 +825,12 @@
     if (!canLeaveProject()) return false;
     const composer = document.getElementById("chat-input-text");
     if (currentProject) composerDrafts.set(draftKey(), composer.value);
-    saveLoopDraft();
     composer.value = composerDrafts.get(draftKey(next.id, view, "")) || "";
     currentProject = next;
     currentConversationId = "";
     conversationsUI?.reset();
     if (!isDirectoryless(next)) conversationsUI?.load();
     currentView = view;
-    restoreLoopDraft();
     window.BotsTeamChatState?.rememberView(localStorage, view);
     if (view.type === "project") localStorage.setItem?.("botsteam_project", next.id);
 
@@ -921,7 +917,7 @@
   }
 
   function capabilityLabel(capability) {
-    const labels={file_read:["读取文件","Read files"],file_write:["写入项目文件","Write project files"],shell:["运行终端命令","Run a shell command"],plugin_execute:["执行插件","Run a plugin"],network:["访问网络","Access network"],browser_read:["读取浏览器","Observe browser"],browser_control:["操作浏览器","Control browser"],computer_observe:["观察桌面","Observe desktop"],computer_control:["操作桌面","Control desktop"]};
+    const labels={file_read:["读取文件","Read files"],file_write:["写入项目文件","Write project files"],shell:["运行终端命令","Run a shell command"],sudo:["SSH sudo 提权（root）","SSH sudo elevation (root)"],plugin_execute:["执行插件","Run a plugin"],network:["访问网络","Access network"],browser_read:["读取浏览器","Observe browser"],browser_control:["操作浏览器","Control browser"],computer_observe:["观察桌面","Observe desktop"],computer_control:["操作桌面","Control desktop"]};
     labels.mcp_execute=["连接 / 调用 MCP","Connect / call MCP"];
     labels.browser_observe=["观察浏览器","Observe browser"];
     return (labels[capability] || ["使用扩展能力","Use an extended capability"])[currentLang==="en"?1:0];
@@ -1703,10 +1699,6 @@
     if (mainContext?.isBusy()) return;
     const selected = document.getElementById("dispatch-target-select").value || "team";
     const target = currentView.type === "bot" ? currentView.id : selected;
-    const loopEnabled = !!document.getElementById("loop-enabled")?.checked;
-    const loopCriteria = document.getElementById("loop-criteria")?.value.trim() || "";
-    if (loopEnabled && (target === "team" || !loopCriteria)) { showNotice(currentLang === "en" ? "Loop requires one Bot and acceptance criteria." : "Loop 需要选择单个 Bot 并填写完成条件。", true); return; }
-    if (loopEnabled) saveLoopDraft();
     // Earlier turns of this conversation reach the Bot as a bounded server-side recap.
     const taskDesc = desc;
     const conversationID = currentView.type === "bot" ? "" : currentConversationId;
@@ -1718,7 +1710,7 @@
         method: "POST", body: {
           project_id: project.id,
           assigned_employee_id: target === "team" ? (project.leader_employee_id || "bot_leader") : target,
-          channel: currentView.type === "bot" ? "direct" : "project", conversation_id: conversationID || undefined, title: desc.slice(0, 60), description: taskDesc, mode: target === "team" ? "leader" : "direct", loop: loopEnabled ? {criteria:loopCriteria,max_rounds:3} : undefined
+          channel: currentView.type === "bot" ? "direct" : "project", conversation_id: conversationID || undefined, title: desc.slice(0, 60), description: taskDesc, mode: target === "team" ? "leader" : "direct"
         }
       });
       if (!response.ok) {
@@ -1730,7 +1722,6 @@
       if (created?.id && created.project_id === currentProject?.id && !lastLoadedTasks.some(task=>task.id===created.id)) { lastLoadedTasks.push(created); filterAndRenderTimeline(); }
       if (project.id === currentProject?.id && draftID === draftKey() && input.value === draft) { input.value = ""; window.BotsTeamChatState?.resizeInput(input); }
       if (composerDrafts.get(draftID) === draft) composerDrafts.delete(draftID);
-      if (loopEnabled && loopDrafts.get(draftID)?.enabled && loopDrafts.get(draftID)?.criteria.trim()===loopCriteria) { loopDrafts.delete(draftID); if(project.id===currentProject?.id && draftID===draftKey()){const toggle=document.getElementById("loop-enabled"), criteria=document.getElementById("loop-criteria"), wrap=document.getElementById("loop-criteria-wrap"); if(toggle && criteria && criteria.value.trim()===loopCriteria){toggle.checked=false;criteria.value="";if(wrap)wrap.hidden=true;}} }
       if (project.id === currentProject?.id) loadTasks();
       pollStatus();
     } catch (error) { showNotice(t("sendError") + error.message, true); }
@@ -2056,8 +2047,8 @@
   function updateTeamRail(tasks) {
     if (typeof window === "undefined" || !window.BotsTeamRail || !window.BotsTeamPipeline) return;
     if (!teamRail) {
-      let collapsed = false;
-      try { collapsed = localStorage.getItem("botsteam_rail_collapsed") === "1"; } catch { /* default expanded */ }
+      let collapsed = true;
+      try { collapsed = localStorage.getItem("botsteam_rail_collapsed") !== "0"; } catch { /* default compact */ }
       teamRail = new window.BotsTeamRail.Rail({ root: document.getElementById("team-rail"), collapsed,
         employee: id => employees.find(member => member.id === id), name: employeeDisplayName,
         avatar: (container, emp, size) => mountBotAvatar(container, emp, size), focus: focusTask,
@@ -2755,6 +2746,50 @@
   }
 
   // --- Modals & Drawer Management ---
+  let loopSubmitting = false, loopScope = "", loopConversation = "", loopUncertain = false;
+  function openLoopTask() {
+    if (!currentProject || isDirectoryless() || currentView.type !== "project") { showNotice(currentLang === "en" ? "Open a project first to start a Loop." : "请先打开项目，再创建 Loop 任务。", true); return; }
+    const project = currentProject, select = document.getElementById("loop-task-bot");
+    loopScope = project.id; loopConversation = ""; loopUncertain = false;
+    select.replaceChildren();
+    const placeholder = document.createElement("option"); placeholder.value = ""; placeholder.textContent = currentLang === "en" ? "Choose one Bot" : "选择一个 Bot"; select.appendChild(placeholder);
+    for (const employee of employees) { const option = document.createElement("option"); option.value = employee.id; option.textContent = employeeDisplayName(employee); select.appendChild(option); }
+    select.value = "";
+    document.getElementById("loop-task-goal").value = ""; document.getElementById("loop-task-criteria").value = "";
+    document.getElementById("loop-task-rounds").value = "3";
+    document.getElementById("loop-task-error").textContent = ""; document.getElementById("btn-start-loop").disabled = false;
+    document.getElementById("loop-task-scope").textContent = `${currentLang === "en" ? "Project" : "项目"}：${project.name || project.id} · ${currentLang === "en" ? "A separate conversation for one Bot" : "新建独立对话，由一个 Bot 执行"}`;
+    showModal("loop-task-modal");
+  }
+  async function submitLoopTask() {
+    if (loopSubmitting || loopUncertain || !currentProject || currentProject.id !== loopScope || currentView.type !== "project") return;
+    const bot = document.getElementById("loop-task-bot").value, goal = document.getElementById("loop-task-goal").value.trim(), criteria = document.getElementById("loop-task-criteria").value.trim(), rounds = Number(document.getElementById("loop-task-rounds").value), error = document.getElementById("loop-task-error"), button = document.getElementById("btn-start-loop");
+    if (!employees.some(employee => employee.id === bot) || !goal || !criteria || new TextEncoder().encode(criteria).length > 4096 || !Number.isInteger(rounds) || rounds < 1 || rounds > 3) { error.textContent = currentLang === "en" ? "Choose a Bot, enter a goal and criteria, and set 1–3 rounds." : "请选择 Bot、填写目标和完成条件（最多 4096 字节），并设置 1–3 轮。"; return; }
+    loopSubmitting = true; button.disabled = true; error.textContent = "";
+    const fields = ["loop-task-bot", "loop-task-goal", "loop-task-criteria", "loop-task-rounds"].map(id => document.getElementById(id)); fields.forEach(field => { field.disabled = true; });
+    let sentTask = false;
+    try {
+      if (!loopConversation) {
+        const response = await apiFetch("/api/conversations", {method:"POST", body:{project_id:loopScope, title:`Loop · ${goal.slice(0, 80)}`}}), data = await response.json();
+        if (!response.ok || !data.id || data.project_id !== loopScope) throw new Error(data.error || `HTTP ${response.status}`);
+        loopConversation = data.id;
+      }
+      if (currentProject?.id !== loopScope || currentView.type !== "project") throw new Error(currentLang === "en" ? "Project changed; Loop was not started." : "项目已切换，Loop 未启动。");
+      sentTask = true;
+      const response = await apiFetch("/api/tasks", {method:"POST", body:{project_id:loopScope, conversation_id:loopConversation, channel:"project", assigned_employee_id:bot, mode:"direct", title:goal.slice(0,60), description:goal, loop:{criteria,max_rounds:rounds}}});
+      if (!response.ok) { if (response.status >= 400 && response.status < 500 && ![408, 425, 429].includes(response.status)) sentTask = false; const data = await response.json(); throw new Error(data.error || `HTTP ${response.status}`); }
+      const created = await response.json();
+      if (!created.id || created.project_id !== loopScope || created.conversation_id !== loopConversation) throw new Error("Invalid task receipt");
+      sentTask = false;
+      rememberConversationTarget(loopConversation, bot);
+      loopSubmitting = false; hideModal("loop-task-modal");
+      if (currentProject?.id === loopScope && currentView.type === "project") { conversationsUI?.load(loopConversation); loadTasks(); pollStatus(); }
+    } catch (err) {
+      if (sentTask) { loopUncertain = true; error.textContent = currentLang === "en" ? "Submission may have succeeded. Check the new conversation before retrying; it will not be resent automatically." : "提交结果未知，可能已启动。请先检查新对话，系统不会自动重发。"; conversationsUI?.load(loopConversation); }
+      else error.textContent = err.message;
+    } finally { loopSubmitting = false; fields.forEach(field => { field.disabled = false; }); button.disabled = loopUncertain; }
+  }
+
 
   const modalFocus = new Map();
   function activeModals() { return Array.from(document.querySelectorAll(".grok-modal-overlay.active")); }
@@ -2781,6 +2816,7 @@
       settingsManager?.hide();
       if (settingsManager?.dirty) settingsManager.edit(settingsManager.providers.find(provider => provider.id === settingsManager.selected) || null, true);
     }
+    if(id==="loop-task-modal"&&loopSubmitting)return;
     if(id==="retry-task-modal"&&retryBusy)return;
     document.getElementById(id)?.classList.remove("active");
     syncModalState();
@@ -2914,6 +2950,7 @@
     deliveryUI = new window.BotsTeamDelivery({api:apiFetch,project:()=>currentProject,language:()=>currentLang,open:path=>workbench?.openArtifact(path)});
     if (window.BotsTeamTodos) todoDock = new window.BotsTeamTodos.TodoDock(document.getElementById("todo-dock"), {language:()=>currentLang,name:id=>{const member=employees.find(e=>e.id===id);return member?employeeDisplayName(member):"";}});
     if(window.BotsTeamQuestions)questionInbox=new window.BotsTeamQuestions.Inbox(document.getElementById("question-stack"),{language:()=>currentLang,project:()=>currentProject?.id||"",fetch:apiFetch,visible:q=>taskInCurrentView({channel:q.channel,assigned_employee_id:q.employee_id,conversation_id:q.conversation_id}),name:id=>{const member=employees.find(e=>e.id===id);return member?employeeDisplayName(member):"";},notice:showNotice});
+    if(window.BotsTeamCredentials)credentialInbox=new window.BotsTeamCredentials({api:apiFetch,language:()=>currentLang,notice:showNotice});
     if (window.BotsTeamConversations) conversationsUI = new window.BotsTeamConversations({api:apiFetch,project:()=>isDirectoryless()?null:currentProject,language:()=>currentLang,icon:mountIcon,onSelect:selectConversation,notice:showNotice,rerender:renderConversationRail});
     if (window.BotsTeamTurnChanges) turnChangesUI = new window.BotsTeamTurnChanges({api:apiFetch,project:()=>currentProject,language:()=>currentLang,open:(path,mode)=>mode==="diff"?openFile(path,"diff"):workbench?.openArtifact(path),name:id=>{const member=employees.find(e=>e.id===id);return member?employeeDisplayName(member):"";}});
     if (window.BotsTeamTurnUsage) turnUsageUI = new window.BotsTeamTurnUsage({api:apiFetch,project:()=>currentProject,scope:()=>draftKey(),language:()=>currentLang,name:id=>{const member=employees.find(e=>e.id===id);return member?employeeDisplayName(member):"";}});
@@ -2970,6 +3007,10 @@
     document.getElementById("btn-new-messages").addEventListener("click",()=>{const timeline=document.getElementById("chat-timeline");timeline.scrollTop=timeline.scrollHeight;document.getElementById("btn-new-messages").hidden=true;});
     document.getElementById("chat-timeline").addEventListener("scroll",()=>{const timeline=document.getElementById("chat-timeline");if(timeline.scrollHeight-timeline.scrollTop-timeline.clientHeight<80)document.getElementById("btn-new-messages").hidden=true;});
     document.getElementById("btn-close-retry").addEventListener("click",()=>hideModal("retry-task-modal"));
+    document.getElementById("btn-new-loop").addEventListener("click", openLoopTask);
+    document.getElementById("btn-close-loop").addEventListener("click",()=>hideModal("loop-task-modal"));
+    document.getElementById("btn-cancel-loop").addEventListener("click",()=>hideModal("loop-task-modal"));
+    document.getElementById("loop-task-form").addEventListener("submit",event=>{event.preventDefault();submitLoopTask();});
     document.getElementById("retry-task-form").addEventListener("submit",event=>{event.preventDefault();continueTask(null,true);});
     document.getElementById("bot-workspace-select").addEventListener("change", event => changeBotWorkspace(event.target.value));
     document.getElementById("btn-bot-workspace-folder").addEventListener("click", () => { composerControls?.close(false); projectManager?.open(currentView.type === "bot" ? {...currentView} : undefined); });
@@ -3173,8 +3214,6 @@
 
     // Unified Send / Stop Action Button
     document.getElementById("btn-send-stop").addEventListener("click", handleSendOrStop);
-    document.getElementById("loop-enabled")?.addEventListener("change", event => { const wrap=document.getElementById("loop-criteria-wrap"); if(wrap)wrap.hidden=!event.target.checked; saveLoopDraft(); });
-    document.getElementById("loop-criteria")?.addEventListener("input", saveLoopDraft);
     document.getElementById("chat-input-text").addEventListener("input", saveComposerDraft);
     document.getElementById("btn-stop-current").addEventListener("click", stopCurrentTasks);
     window.addEventListener("pagehide", () => { if (currentProject) composerDrafts.set(draftKey(), document.getElementById("chat-input-text").value); composerDrafts.flush?.(); });

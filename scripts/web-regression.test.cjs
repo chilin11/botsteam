@@ -39,7 +39,7 @@ function fixture(initialStorage = {}, markdown = false) {
   const document = { getElementById(id) { if (!elements.has(id)) elements.set(id, new Element()); return elements.get(id); }, createElement: tag => new Element(tag), querySelectorAll: () => [], querySelector: () => null };
   document.getElementById('chat-timeline').appendChild(new Element());
   const pending = () => new Promise(() => {});
-  const context = { console, document, navigator: { language: 'en' }, localStorage: { getItem: key => storage.get(key) || null, setItem: (key,value) => storage.set(key,value) }, setTimeout(callback,delay) {const timer={callback,delay};timers.add(timer);return timer;}, clearTimeout(timer) {timers.delete(timer);}, alert() {}, confirm: () => accept, EventSource: class { constructor(url) {this.url=url;this.listeners={};sources.push(this);} addEventListener(name,fn) {this.listeners[name]=fn;} close() {this.closed=true;} }, FormData: class {}, Event: class { constructor(type) { this.type = type; } }, fetch: async (url, options = {}) => {
+  const context = { console, document, TextEncoder, navigator: { language: 'en' }, localStorage: { getItem: key => storage.get(key) || null, setItem: (key,value) => storage.set(key,value) }, setTimeout(callback,delay) {const timer={callback,delay};timers.add(timer);return timer;}, clearTimeout(timer) {timers.delete(timer);}, alert() {}, confirm: () => accept, EventSource: class { constructor(url) {this.url=url;this.listeners={};sources.push(this);} addEventListener(name,fn) {this.listeners[name]=fn;} close() {this.closed=true;} }, FormData: class {}, Event: class { constructor(type) { this.type = type; } }, fetch: async (url, options = {}) => {
     if (fetchResponse) return fetchResponse(url, options);
     if (url === '/api/direct') { const {employee_id}=JSON.parse(options.body); return {ok:true,json:async()=>({id:'direct_'+employee_id,root_path:'',default_employee_id:employee_id})}; }
     if (url === '/api/direct/attach') { const body=JSON.parse(options.body);moves.push(body);return moveResponse?moveResponse(body):{ok:true,json:async()=>({...body,conversation_id:'moved-'+body.employee_id})}; }
@@ -56,7 +56,7 @@ function fixture(initialStorage = {}, markdown = false) {
   source = source.replace(marker, `  globalThis.harness = { switchProject, switchView, filterAndRenderTimeline: (tasks) => { if(tasks)lastLoadedTasks=tasks; filterAndRenderTimeline(tasks); }, openFile, saveCurrentFile, renderTimeline: tasks => { lastLoadedTasks=tasks; renderTimeline(tasks); }, handleStreamEvent,
     apiFetch, startSSE, pollStatus, focusTask, copyReply, setClipboard: fn => {navigator.clipboard={writeText:fn};}, flushDrafts: () => composerDrafts.flush?.(),
     setWorkbench: value => {workbench=value;}, connection: () => streamState,
-    renderFileList, loadFiles, loadTasks, loadProjects, updateWorkspaceUI, handleComposerKeydown, handleSendOrStop, saveComposerDraft, submitCurrentTask, updateSendStopButton, stopCurrentTasks,
+    renderFileList, loadFiles, loadTasks, loadProjects, updateWorkspaceUI, handleComposerKeydown, handleSendOrStop, saveComposerDraft, submitCurrentTask, updateSendStopButton, stopCurrentTasks, openLoopTask, submitLoopTask,
     renderTargetPicker, renderSidebarBots, selectConversation, employeeDisplayName, projectDisplayName, updateModelContextTip, updateContextUI, changeBotWorkspace, openBotSettings, renderBotSwitcher, loadBotConfigIntoForm, saveBotConfiguration, loadEmployees, employees: () => employees, renderHeroTeam, contextMeter: mainContextUI,
     setLanguageForTest: value => { currentLang = value; }, setProviders: value => { configuredProviders = value; },
     project: () => currentProject, view: () => currentView, setCurrentProject: p => { currentProject = p; },
@@ -869,14 +869,16 @@ test('background task completions never navigate even when Markdown URL extracti
   f.handleStreamEvent({id:1,task_id:'task',type:'task_completed',payload:JSON.stringify({summary:'[web](https://example.com/private)'})});assert.deepEqual(navigations,[]);
 });
 
-test('Loop is opt-in, requires criteria and sends only to a selected Bot',async()=>{
- const f=fixture(),input=f.document.getElementById('chat-input-text'),toggle=f.document.getElementById('loop-enabled'),criteria=f.document.getElementById('loop-criteria');
- input.value='Goal';toggle.checked=true;criteria.value='';await f.submitCurrentTask();assert.equal(f.taskWrites.length,0);assert.equal(input.value,'Goal');
- criteria.value='Tests pass';f.document.getElementById('dispatch-target-select').value='team';await f.submitCurrentTask();assert.equal(f.taskWrites.length,0);
- await f.switchView({type:'bot',id:'frontend'});input.value='Goal';toggle.checked=true;criteria.value='Tests pass';await f.submitCurrentTask();assert.equal(f.taskWrites.length,1);assert.deepEqual(f.taskWrites[0].loop,{criteria:'Tests pass',max_rounds:3});assert.equal(f.taskWrites[0].mode,'direct');assert.equal(toggle.checked,false);
- input.value='Ordinary';await f.submitCurrentTask();assert.equal('loop' in f.taskWrites[1],false);
+test('Loop starts separately in its own project conversation with exactly one Bot',async()=>{
+ const f=fixture(),calls=[];f.setEmployees([{id:'frontend',name:'Frontend'}]);f.setFetch(async(url,options)=>{calls.push({url,body:options.body&&JSON.parse(options.body)});if(url==='/api/conversations')return {ok:true,json:async()=>({id:'loop-thread',project_id:'A'})};if(url==='/api/tasks'&&options.method==='POST')return {ok:true,json:async()=>({id:'task-loop',project_id:'A',conversation_id:'loop-thread'})};return new Promise(()=>{});});
+ f.openLoopTask();const bot=f.document.getElementById('loop-task-bot'),goal=f.document.getElementById('loop-task-goal'),criteria=f.document.getElementById('loop-task-criteria');goal.value='Fix project';criteria.value='Tests pass';bot.value='team';await f.submitLoopTask();assert.equal(calls.length,0,'Team cannot execute Loop');
+ bot.value='frontend';await f.submitLoopTask();const posted=calls.find(call=>call.url==='/api/tasks').body;assert.equal(posted.mode,'direct');assert.equal(posted.assigned_employee_id,'frontend');assert.equal(posted.conversation_id,'loop-thread');assert.deepEqual(posted.loop,{criteria:'Tests pass',max_rounds:3});assert.equal(f.document.getElementById('loop-task-modal').classList.contains('active'),false);
 });
 
-test('Loop drafts stay scoped when changing projects',()=>{
- const f=fixture(),toggle=f.document.getElementById('loop-enabled'),criteria=f.document.getElementById('loop-criteria');toggle.checked=true;criteria.value='Project A checks';f.switchProject('B');assert.equal(toggle.checked,false);assert.equal(criteria.value,'');toggle.checked=true;criteria.value='Project B checks';f.switchProject('A');assert.equal(toggle.checked,true);assert.equal(criteria.value,'Project A checks');f.switchProject('B');assert.equal(criteria.value,'Project B checks');
+test('uncertain Loop submit is not repeated automatically or by another click',async()=>{
+ const f=fixture(),calls=[];f.setEmployees([{id:'frontend',name:'Frontend'}]);f.setFetch(async(url,options)=>{calls.push(url);if(url==='/api/conversations')return {ok:true,json:async()=>({id:'loop-thread',project_id:'A'})};if(url==='/api/tasks')throw Error('lost acknowledgement');return new Promise(()=>{});});f.openLoopTask();f.document.getElementById('loop-task-bot').value='frontend';f.document.getElementById('loop-task-goal').value='Fix';f.document.getElementById('loop-task-criteria').value='Checks pass';await f.submitLoopTask();await f.submitLoopTask();assert.equal(calls.filter(url=>url==='/api/tasks').length,1);assert.equal(f.document.getElementById('btn-start-loop').disabled,true);assert.match(f.document.getElementById('loop-task-error').textContent,/may have succeeded/i);
+});
+
+test('member rail starts compact unless the user explicitly expanded it',()=>{
+ for(const [saved,want] of [[{},'true'],[{botsteam_rail_collapsed:'0'},'false'],[{botsteam_rail_collapsed:'1'},'true']]){const f=fixture(saved);f.renderTimeline([task('running')]);assert.equal(f.document.getElementById('team-rail').dataset.collapsed,want);}
 });

@@ -31,6 +31,7 @@
         </section>
       </div>
       <nav class="sidebar-bottom-bar" aria-label="工作区工具 / Workspace tools">
+        <button type="button" class="sidebar-nav-item" id="btn-new-loop"><span data-icon="refresh"></span><span data-i18n="loopTasks">Loop 任务</span></button>
         <button type="button" class="sidebar-nav-item" id="btn-sidebar-knowledge"><span data-icon="book"></span><span data-i18n="knowledge">知识库</span></button>
         <button type="button" class="sidebar-nav-item" id="btn-sidebar-settings"><span data-icon="settings"></span><span data-i18n="settings">设置</span></button>
       </nav>
@@ -69,7 +70,6 @@
           <label class="sr-only" for="chat-input-text" data-i18n="taskInputLabel">消息或任务目标</label>
           <section class="slash-commands" id="slash-commands" aria-label="斜杠命令 / Slash commands" hidden><button type="button" id="btn-slash-compact" class="slash-command"><code>/compact</code><span id="slash-compact-description">压缩主会话上下文 · 可附保留重点</span><kbd>Tab ↹</kbd></button></section>
           <textarea id="chat-input-text" class="grok-textarea composer-input" rows="2" placeholder="先打开本地文件夹" aria-controls="slash-commands" aria-expanded="false" disabled></textarea>
-          <div class="loop-options"><label><input type="checkbox" id="loop-enabled"> Loop · 最多 3 轮 / up to 3 rounds</label><div id="loop-criteria-wrap" hidden><label for="loop-criteria">完成条件 / Acceptance criteria</label><textarea id="loop-criteria" rows="2" maxlength="4096" placeholder="写明如何检查完成 / How to check completion"></textarea><small>单个 Bot 执行；检查结果由模型报告，并非独立验证。 / One Bot; checks are model-reported, not independently verified.</small></div></div>
           <div class="dispatcher-bottom-bar">
             <div class="dispatcher-left-controls">
               <button type="button" class="grok-action-btn btn-attach" id="btn-quick-attach" title="工作区工具 / Workspace tools" aria-label="工作区工具 / Workspace tools" aria-controls="quick-attach-menu" aria-expanded="false"><span data-icon="plus" data-icon-size="20"></span></button>
@@ -114,6 +114,22 @@
       <section id="workbench-pane-files" class="workbench-pane drawer-content" role="tabpanel" aria-labelledby="workbench-tab-files" hidden><div class="file-list-heading"><span data-i18n="files">文件</span><button type="button" class="icon-btn" id="btn-refresh-files" title="刷新文件 / Refresh files" aria-label="刷新文件 / Refresh files"><span data-icon="refresh" data-icon-size="15"></span></button></div><div class="file-list" id="file-list"></div><div class="editor-pane" id="editor-pane" style="display: none;"><div class="editor-toolbar"><span id="editor-current-path" class="editor-file-path"></span><div class="editor-mode-toggle"><button type="button" class="text-btn active" id="btn-editor-mode-source" data-i18n="editorSource">代码</button><button type="button" class="text-btn" id="btn-editor-mode-diff" data-i18n="editorDiff">改动对比</button></div><span id="editor-save-status" class="editor-save-status" role="status"></span><button type="button" class="grok-btn grok-btn-primary" id="btn-save-file" data-i18n="save">保存</button></div><label for="code-content" class="sr-only">File content</label><textarea id="code-content" class="code-textarea" spellcheck="false" placeholder="// File content"></textarea><div id="diff-viewer" class="diff-viewer" style="display: none;"></div></div></section>
       <section id="workbench-pane-member" class="workbench-pane workbench-member" role="tabpanel" aria-labelledby="workbench-tab-member" hidden><p id="workbench-member-empty" class="workbench-empty"></p><div id="workbench-member-container" class="workbench-member-container"></div></section>
     </aside>
+  </div>
+
+  <div class="grok-modal-overlay" id="loop-task-modal">
+    <form class="grok-modal-dialog project-folder-dialog" id="loop-task-form" role="dialog" aria-modal="true" aria-labelledby="loop-task-title" tabindex="-1">
+      <header class="grok-modal-header"><h2 class="grok-modal-title" id="loop-task-title">新建 Loop 任务</h2><button type="button" class="grok-modal-close" id="btn-close-loop" aria-label="关闭 / Close"><span data-icon="close"></span></button></header>
+      <div class="grok-modal-body">
+        <p class="grok-tip-text" id="loop-task-scope"></p>
+        <div class="grok-form-group"><label for="loop-task-bot">执行 Bot / Bot</label><select class="grok-input" id="loop-task-bot" required></select></div>
+        <div class="grok-form-group"><label for="loop-task-goal">目标 / Goal</label><textarea class="grok-input" id="loop-task-goal" rows="3" required></textarea></div>
+        <div class="grok-form-group"><label for="loop-task-criteria">完成条件 / Acceptance criteria</label><textarea class="grok-input" id="loop-task-criteria" rows="3" maxlength="4096" required></textarea></div>
+        <div class="grok-form-group"><label for="loop-task-rounds">轮次上限 / Max rounds (1–3)</label><input class="grok-input" id="loop-task-rounds" type="number" min="1" max="3" step="1" value="3" required></div>
+        <p class="field-hint">最多 3 轮，沿用项目权限；完成与检查由模型报告，并非独立验证。 / Up to 3 rounds, using project permissions; results are model-reported.</p>
+        <p class="project-folder-error" id="loop-task-error" role="alert"></p>
+      </div>
+      <footer class="grok-modal-footer"><button type="button" class="grok-btn grok-btn-subtle" id="btn-cancel-loop">取消 / Cancel</button><button type="submit" class="grok-btn grok-btn-primary" id="btn-start-loop">开始 Loop / Start Loop</button></footer>
+    </form>
   </div>
 
   <div class="grok-modal-overlay" id="project-folder-modal">
@@ -362,6 +378,7 @@
   <script src="conversations.js"></script>
   <script src="todos.js"></script>
   <script src="questions.js"></script>
+  <script src="credentials.js"></script>
   <script src="permissions.js"></script>
   <script src="messages.js"></script>
   <script src="pipeline.js"></script>

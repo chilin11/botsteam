@@ -111,7 +111,7 @@
       const toolbar = node("div", "ssh-manager-toolbar");
       this.managerState = node("p", "ssh-note"); this.managerState.setAttribute("role", "status");
       toolbar.append(this.managerState, this.button(this.text("刷新状态", "Refresh status"), () => this.refreshManager()));
-      container.append(heading, toolbar, this.managerError, this.managerList, node("p", "ssh-note", this.text("仅保存主机配置与路径，不保存密码、口令或私钥内容。主机信任与安装需单独同意。模型调用留在当前 App，Provider 密钥不发送到 SSH 主机；仅项目文件操作与命令在远端执行。", "Only host settings and paths are saved, never passwords, passphrases or key contents. Host trust and installation require approval. Model calls stay in this App; Provider keys are not sent to the SSH host. Only project file operations and commands run remotely.")));
+      container.append(heading, toolbar, this.managerError, this.managerList, node("p", "ssh-note", this.text("认证成功后自动安全保存密码与口令；系统保险库不可用时仅保留当前 App 会话。私钥内容不保存。主机信任与安装需单独同意，模型调用与 Provider 密钥留在当前 App。", "Passwords and passphrases are saved securely after authentication; if secure storage is unavailable they stay in this App session only. Private key contents are not saved. Host trust and installation require approval. Model calls stay in this App; Provider keys are not sent to the SSH host.")));
       return this.refreshManager();
     }
     hideManager() {
@@ -174,6 +174,11 @@
           if (!picker) actions.appendChild(this.button(this.text("连接详情", "Connection details"), () => this.manageConnection(c)));
         } else actions.appendChild(this.button(picker ? this.text("前往设置连接 ↗", "Connect in Settings ↗") : active.includes(c) ? this.text("继续连接", "Continue setup") : this.text("连接…", "Connect…"), () => picker ? this.manageFromPicker() : active.includes(c) ? this.manageConnection(c) : record ? this.reconnect(record) : this.manageProfile(null)));
         if (!picker && record) actions.appendChild(this.button(this.text("编辑", "Edit"), () => this.manageProfile(record)));
+        if (!picker && record) actions.appendChild(this.button(this.text("删除密码…", "Forget passwords…"), async () => {
+          if (!window.confirm(this.text("删除此主机账号保存的全部密码与口令？现有连接保持。", "Forget all saved passwords and passphrases for this host account? Existing connections remain."))) return;
+          await this.api(`/api/ssh/profiles/${encodeURIComponent(record.id)}/forget-credentials`, { method: "POST", body: {} });
+          this.options.notice?.(this.text("已删除保存的凭据。", "Saved credentials deleted."));
+        }));
         if (!picker && c && !active.includes(c)) actions.appendChild(this.button(this.text("连接详情", "Connection details"), () => this.manageConnection(c)));
         if (!picker && c && !["disconnected", "error", "blocked"].includes(c.stage)) actions.appendChild(this.button(this.text("断开…", "Disconnect…"), () => { this.manageConnection(c, false); return this.disconnect(c); }));
         row.dataset.hostKey = c?.id || record?.id || "";
@@ -193,8 +198,8 @@
       const form = node("form", "ssh-form");
       form.appendChild(node("code", "ssh-fingerprint ssh-wide", this.address(record)));
       if (p.auth_method !== "password") form.appendChild(node("p", "ssh-note", this.text(`使用已保存的本机私钥：${p.identity_file}`, `Saved local identity file: ${p.identity_file}`)));
-      const credential = this.field(form, p.auth_method === "password" ? this.text("登录密码（不保存）", "Password (not saved)") : this.text("私钥口令（可选，不保存）", "Key passphrase (optional, not saved)"), "credential", "", "password");
-      credential.required = p.auth_method === "password";
+      const credential = this.field(form, p.auth_method === "password" ? this.text("登录密码（留空使用已保存密码）", "Password (leave blank to use saved)") : this.text("私钥口令（留空使用已保存口令）", "Key passphrase (leave blank to use saved)"), "credential", "", "password");
+      credential.required = false;
       credential.closest("label").classList.add("ssh-wide");
       const home = knownHome(p.install_path);
       if (home) this.runtimeWarning(form, home, () => this.form(record, true));
@@ -299,7 +304,7 @@
         const data = await this.snapshot();
         if (generation !== this.seq) return;
         this.body.replaceChildren();
-        this.body.appendChild(node("p", "ssh-note", this.text("一次连接可打开多个项目。关闭窗口不会断开 SSH；密码、口令与私钥内容从不保存。", "One connection can open many projects. Closing this window keeps SSH alive; passwords, passphrases and key contents are never saved.")));
+        this.body.appendChild(node("p", "ssh-note", this.text("一次连接可打开多个项目。密码与口令认证成功后自动安全保存，私钥内容不保存。", "One connection opens many projects. Passwords and passphrases are saved securely after authentication; private key contents are not saved.")));
         const unknown = data.executions.filter(x => x.state === "unknown");
         if (unknown.length) this.renderUnknown(unknown, data.connections);
         const list = node("div", "ssh-hosts"); this.renderHosts(list, data, false); this.body.appendChild(list);
@@ -362,8 +367,8 @@
       const label = this.field(advanced, this.text("名称（可选）", "Label (optional)"), "label", p.label), hostname = this.field(advanced, this.text("主机", "Host"), "hostname", p.hostname);
       const user = this.field(advanced, this.text("用户", "User"), "user", p.user), port = this.field(advanced, this.text("端口", "Port"), "port", String(p.port || 22), "number");
       port.min = "1"; port.max = "65535"; port.required = hostname.required = user.required = true;
-      const auth = this.choice(form, this.text("认证方式", "Authentication"), "auth_method", [["key", this.text("私钥文件", "Private key file")], ["password", this.text("密码（仅本次内存）", "Password (memory only)")]], p.auth_method || "key");
-      const credential = this.field(form, this.text("私钥口令 / 登录密码（不保存）", "Key passphrase / password (not saved)"), "credential", "", "password");
+      const auth = this.choice(form, this.text("认证方式", "Authentication"), "auth_method", [["key", this.text("私钥文件", "Private key file")], ["password", this.text("密码", "Password")]], p.auth_method || "key");
+      const credential = this.field(form, this.text("口令 / 密码（认证成功后自动安全保存；可留空使用已保存项）", "Passphrase / password (saved securely after authentication; blank uses saved)"), "credential", "", "password");
       const identity = this.field(form, this.text("本机私钥绝对路径", "Absolute local private key path"), "identity_file", p.identity_file);
       const pick = this.button(this.text("选择私钥文件…", "Choose private key…"), async () => {
         const bridge = window.webkit?.messageHandlers?.chooseSSHIdentityFile;
@@ -372,7 +377,7 @@
         if (generation === this.seq && !result?.cancelled && result?.path) identity.value = result.path;
       });
       pick.classList.add("ssh-pick"); form.appendChild(pick);
-      const syncAuth = () => { const key = auth.value === "key"; identity.closest("label").hidden = !key; identity.required = key; pick.hidden = !key; credential.required = !key; credential.value = ""; };
+      const syncAuth = () => { const key = auth.value === "key"; identity.closest("label").hidden = !key; identity.required = key; pick.hidden = !key; credential.required = false; credential.value = ""; };
       auth.addEventListener("change", syncAuth); syncAuth();
       let compactEdited = false;
       address.addEventListener("input", () => {
@@ -417,7 +422,7 @@
       sftp.addEventListener("input", () => { automaticSFTP = !sftp.value.trim(); });
       updatePaths(); form.append(homeHint, warning);
       advanced.append(installBox, node("p", "ssh-note", this.text("内置 Go SSH/SFTP，不依赖本机 OpenSSH、WSL 或 Node。主要支持 Linux amd64 / arm64，服务端需启用 exec、SFTP 并允许私有目录执行；Windows 远端执行暂不支持。", "Built-in Go SSH/SFTP; no local OpenSSH, WSL or Node. Linux amd64 / arm64 is the main target, requiring exec, SFTP and an executable private directory. Remote Windows execution is not yet supported.")));
-      form.append(details, node("p", "ssh-note", this.text("不扫描 ~/.ssh，不读取 ssh_config 或 agent。密码仅用于本次连接；同账号或管理员仍可能读取进程内存。已连接主机的配置修改在下次重连生效。", "No ~/.ssh scanning, ssh_config or agent. Passwords are used only for this connection; same-account users or administrators may read process memory. Changes to a connected host apply on the next reconnect.")));
+      form.append(details, node("p", "ssh-note", this.text("不扫描 ~/.ssh，不读取 ssh_config 或 agent。认证成功后自动保存密码；安全存储不可用时仅当前会话使用。主机指纹变化时不会发送保存的密码。", "No ~/.ssh scanning, ssh_config or agent. Successful passwords are saved automatically; unavailable secure storage falls back to this session only. Saved passwords are not sent if the host key changes.")));
       const feedback = node("p", "ssh-note"); feedback.setAttribute("role", "status"); form.appendChild(feedback);
       const actions = node("div", "ssh-actions"), submit = node("button", "ssh-primary", this.text("保存并连接", "Save & connect")), save = node("button", "text-btn", this.text("仅保存", "Save only"));
       submit.type = save.type = "submit"; submit.value = "connect"; save.value = "save";
@@ -500,6 +505,7 @@
       head.append(node("span", `ssh-stage-badge ssh-stage-${status.stage}`, this.stageLabel(status.stage)), node("span", "ssh-note", status.validation_target || status.platform || ""));
       this.body.appendChild(head);
       if (status.reason) this.body.appendChild(node("p", "ssh-error", status.reason));
+      if (status.credential_state) this.body.appendChild(node("p", "ssh-note", status.credential_state === "saved" ? this.text("凭据已安全保存。", "Credential saved securely.") : status.credential_state === "forgotten" ? this.text("凭据已删除，本次认证不会重新保存。", "Credentials were forgotten; this authentication will not save them again.") : this.text("安全存储不可用：凭据仅保留当前 App 会话。", "Secure storage unavailable: credential retained for this App session only.")));
       if (status.challenge && status.stage === "awaiting_host_key") {
         const c = status.challenge, box = this.section(this.text("核对主机指纹", "Verify the host key"), this.text("请通过可信渠道（例如主机管理员或控制台）核对完整指纹。SSH 登录成功不等于信任项目。", "Compare the full fingerprint through a trusted channel (host admin or console). SSH login is not project trust."));
         box.append(node("p", "ssh-note", `${c.target} · ${c.algorithm}`), node("code", "ssh-fingerprint", c.fingerprint));
@@ -534,6 +540,11 @@
       this.body.appendChild(node("p", "ssh-note", this.text("SSH 就绪不等于信任项目：远端文件与 Shell 仍按项目权限逐项授权；这不是操作系统沙箱。", "SSH ready is not project trust: remote file and shell actions still follow project permissions. This is not an OS sandbox.")));
       this.body.appendChild(node("p", "ssh-note", this.text("模型调用留在当前 App，Provider 密钥不发送到 SSH 主机；仅项目文件操作与命令在远端执行。", "Model calls stay in this App; Provider keys are not sent to the SSH host. Only project file operations and commands run remotely.")));
       this.body.appendChild(this.button(this.text("选择远端工作目录…", "Choose remote workspace…"), () => this.browse(status), true));
+      this.body.appendChild(this.button(this.text("删除此主机已保存的密码…", "Forget saved passwords for this host…"), async () => {
+        if (!window.confirm(this.text("删除登录密码、sudo 密码和当前私钥口令？不会断开现有 SSH 连接。", "Forget the login password, sudo password and current key passphrase? The live SSH connection will remain."))) return;
+        await this.api(`/api/ssh/connections/${encodeURIComponent(status.id)}/forget-credentials`, { method: "POST", body: {} });
+        this.options.notice?.(this.text("已删除保存的凭据。", "Saved credentials deleted."));
+      }));
       // A reconnect is when a quarantined Run's cleanup receipt becomes readable.
       const slot = node("div", "ssh-slot"); this.body.appendChild(slot);
       this.api("/api/ssh/executions").then(rows => {

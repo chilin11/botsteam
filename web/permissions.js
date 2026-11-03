@@ -4,6 +4,7 @@
   const capabilities = [
     ["file_write", "项目文件写入", "Project file writes", "受项目路径检查约束", "Confined by project path checks"],
     ["shell", "终端命令", "Shell commands", "使用系统账号，可访问项目以外的文件和网络", "Host account access, including files and network outside the project"],
+    ["sudo", "SSH sudo 提权", "SSH sudo elevation", "以 root 执行；独立于普通终端授权，保存密码不等于授权", "Run as root; separate from Shell approval. Saving a password does not grant this permission"],
     ["plugin_execute", "执行已启用插件", "Run enabled plugins", "插件仍须手动启用；还需要授予其声明的能力", "Plugins must still be enabled and their declared capabilities granted"],
     ["mcp_execute", "连接和调用已启用 MCP", "Connect and call enabled MCP", "stdio 使用系统账号，HTTP 会联网；仅限当前任务的配置快照", "Stdio uses your OS account; HTTP uses the network. Only the run's explicit configuration snapshot"],
     ["network", "插件联网", "Plugin network access", "允许声明联网能力的插件", "For plugins declaring network access"],

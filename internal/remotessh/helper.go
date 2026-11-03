@@ -32,6 +32,7 @@ type helperServer struct {
 	runs              map[string]*helperRun
 	toolRuns          map[string]*helperToolRun
 	heartbeat         time.Time
+	sudoPath          string // test fixture override; never accepted from a protocol request
 }
 
 // ServeHelper serves exactly one bounded SSH stdio connection. No daemon,
@@ -198,6 +199,20 @@ func (s *helperServer) handle(ctx context.Context, f frame) (json.RawMessage, er
 			return nil, err
 		}
 		return marshal(r.ack)
+	case "shell_secret":
+		defer clear(f.Body)
+		var req shellSecretRequest
+		if err := decodeToolRequest(f.Body, &req); err != nil {
+			return nil, errors.New("invalid sudo credential envelope")
+		}
+		s.mu.Lock()
+		r := s.toolRuns[f.Run]
+		s.mu.Unlock()
+		if r == nil {
+			clear(req.Secret)
+			return nil, ErrOffline
+		}
+		return nil, r.shellSecret(req)
 	case "shell_start", "shell_poll", "tools_stop":
 		var req ShellRequest
 		if err := decodeToolRequest(f.Body, &req); err != nil {

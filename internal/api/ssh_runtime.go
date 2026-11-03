@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"botsteam/internal/core"
+	"botsteam/internal/credentialhost"
 	"botsteam/internal/permissions"
 	"botsteam/internal/remotessh"
 )
@@ -176,6 +177,7 @@ func (s *Server) serveSSHTool(ctx context.Context, w http.ResponseWriter, r *htt
 		var args struct {
 			Command string `json:"command"`
 			Timeout int    `json:"timeout"`
+			Sudo    bool   `json:"sudo"`
 		}
 		if json.Unmarshal(req.Args, &args) != nil || args.Command == "" || len(args.Command) > 64*1024 || strings.ContainsRune(args.Command, 0) || args.Timeout < 0 || args.Timeout > 21600 {
 			writeError(w, 400, "invalid bounded Shell arguments")
@@ -185,7 +187,11 @@ func (s *Server) serveSSHTool(ctx context.Context, w http.ResponseWriter, r *htt
 			args.Timeout = 120
 		}
 		// Approval happens locally before the first command bytes cross SSH.
-		if err = s.services.Permissions.Ask(ctx, run, "shell", permissions.SafeText(args.Command, 4096), fmt.Sprintf("Execute on SSH host in %s as its OS account; may access files/network outside the project. App keys are not forwarded. Not an OS sandbox.", p.Workspace.CanonicalRoot)); err != nil {
+		capability := "shell"
+		if args.Sudo {
+			capability = "sudo"
+		}
+		if err = s.services.Permissions.Ask(ctx, run, capability, permissions.SafeText(args.Command, 4096), fmt.Sprintf("Execute on SSH host in %s. sudo:true runs the ENTIRE command as root; separate sudo approval required. App keys are not forwarded. Not an OS sandbox.", p.Workspace.CanonicalRoot)); err != nil {
 			writeError(w, 403, err.Error())
 			return
 		}
@@ -197,7 +203,48 @@ func (s *Server) serveSSHTool(ctx context.Context, w http.ResponseWriter, r *htt
 			writeError(w, 409, "SSH tool Run is no longer bound; no replay")
 			return
 		}
-		out, err := tools.Shell(ctx, req.CallID, args.Command, args.Timeout)
+		var out remotessh.ShellResult
+		if !args.Sudo {
+			out, err = tools.Shell(ctx, req.CallID, args.Command, args.Timeout)
+		} else {
+			profile, status := tools.CredentialTarget()
+			vault := svc.opts.Credentials
+			if vault == nil {
+				writeError(w, 503, "credential service unavailable")
+				return
+			}
+			scope := remotessh.CredentialScope(profile, status.HostKey, "sudo-password", "")
+			revision := vault.Revision(scope)
+			var used string
+			asked := false
+			out, err = tools.Sudo(ctx, req.CallID, args.Command, args.Timeout, func(inputCtx context.Context, rejected bool) (string, error) {
+				if !rejected {
+					used, _ = vault.Get(inputCtx, scope)
+					if used == "" {
+						login := scope
+						login.Kind = "ssh-password"
+						used, _ = vault.Get(inputCtx, login)
+					}
+					if len(used) > 1024 || strings.ContainsAny(used, "\r\n") {
+						used = ""
+					}
+					if used != "" {
+						return used, nil
+					}
+				}
+				if asked {
+					return "", errors.New("sudo password rejected; no further attempts or command replay")
+				}
+				asked = true
+				used, err = vault.Ask(inputCtx, credentialhost.Prompt{Scope: scope, RunID: run.RunID, TaskID: run.TaskID, ProjectID: run.ProjectID, Command: permissions.SafeText(args.Command, 4096), Rejected: rejected})
+				return used, err
+			})
+			if out.Authenticated && used != "" {
+				out.CredentialState = vault.PutAt(ctx, scope, used, revision)
+			}
+			used = ""
+			out.PasswordPrompt = 0
+		}
 		if err != nil {
 			remoteError(w, err)
 			return

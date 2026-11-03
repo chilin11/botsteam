@@ -1,11 +1,13 @@
 'use strict';
-const { app, BrowserWindow, Menu, dialog, ipcMain, screen, clipboard } = require('electron');
+const { app, BrowserWindow, Menu, dialog, ipcMain, screen, clipboard, safeStorage } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawn, execFileSync } = require('node:child_process');
 const { randomBytes } = require('node:crypto');
 const { BrowserHost, trustedAppSender } = require('./browser-host.cjs');
 const { HostBridge } = require('./bridge.cjs');
+const { SSHVault } = require('./ssh-vault.cjs');
+const { CredentialBridge } = require('./credential-bridge.cjs');
 const { exportLegacyUI, pendingUIState, importUIState, safeWindowBounds, legacyWindowBounds } = require('./legacy-ui.cjs');
 const { gracefulQuit } = require('./lifecycle.cjs');
 const { userShellEnv } = require('./shell-path.cjs');
@@ -41,7 +43,7 @@ if (isolated && /^[1-9][0-9]{0,4}$/.test(process.env.BOTSTEAM_REMOTE_DEBUG_PORT 
 }
 // UI zoom must stay at one CSS pixel per content DIP for the native panel slot.
 app.commandLine.appendSwitch('force-color-profile', 'srgb');
-let win, host, bridge, backend, quitting = false, choosingDirectory = false;
+let win, host, bridge, credentialBridge, backend, quitting = false, choosingDirectory = false;
 const prefsPath = path.join(desktopHome, 'window-state.json');
 let prefs = {};
 try { prefs = JSON.parse(fs.readFileSync(prefsPath, 'utf8')); } catch { /* First launch. */ }
@@ -194,6 +196,8 @@ async function createWindow() {
   await win.loadURL(baseURL);
   if (prefs.maximized) win.maximize();
   win.show();
+  credentialBridge = new CredentialBridge({ bridge, vault: new SSHVault({ directory: desktopHome, safeStorage }) });
+  credentialBridge.start().catch(() => {});
   bridge.start().catch(() => {});
 }
 if (!app.requestSingleInstanceLock()) app.quit();
@@ -207,6 +211,7 @@ const shutdown = gracefulQuit({
     quitting = true;
     savePreferences();
     if (win && !win.isDestroyed()) win.hide();
+    credentialBridge?.stop();
     bridge?.stop();
     host?.close();
   },

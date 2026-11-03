@@ -34,6 +34,9 @@ function fixture(saved) {
 const descendants=el=>el.children.flatMap(c=>[c,...descendants(c)]);
 const terminal={id:'task',status:'completed',updated_at:'now'};
 const pointer=(x,extra={})=>({button:0,pointerId:1,clientX:x,preventDefault(){},...extra});
+test('workbench starts closed without a preference and restores explicit user choices',()=>{
+  assert.equal(fixture().layout.opened,false);assert.equal(fixture({open:false}).layout.opened,false);assert.equal(fixture({open:true}).layout.opened,true);
+});
 test('layout keeps preferred width across viewport clamp and temporary empty projects',()=>{
   const f=fixture({open:true,tab:'files',width:700});f.layout.setOpen(true,false);
   assert.equal(f.el('files-drawer').width,700);f.context.window.innerWidth=900;f.el('viewport').width=900;f.layout.apply();assert.equal(f.el('files-drawer').width,900-200-88-320,'88px visible Bot controls and a 320px chat remain reserved');assert.equal(f.layout.preferred,700);

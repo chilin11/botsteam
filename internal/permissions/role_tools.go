@@ -26,7 +26,7 @@ func (r Run) AllowsPermission(capability string) bool {
 	switch capability {
 	case "file_read", "file_write":
 		group = "files"
-	case "shell":
+	case "shell", "sudo":
 		group = "shell"
 	case "browser_read", "browser_observe", "browser_control":
 		group = "browser"

@@ -2,6 +2,7 @@ package api
 
 import (
 	"botsteam/internal/core"
+	"botsteam/internal/credentialhost"
 	"botsteam/internal/permissions"
 	"botsteam/internal/remotessh"
 	"botsteam/internal/store"
@@ -37,6 +38,9 @@ type RemoteService struct {
 }
 
 func NewRemoteService(opts remotessh.Options) (*RemoteService, error) {
+	if opts.Credentials == nil {
+		opts.Credentials = credentialhost.New()
+	}
 	r := &RemoteService{authorities: map[string]string{}, profiles: map[string]remotessh.Profile{}, consents: map[string]bool{}, localTools: map[string]*remotessh.ToolRun{}}
 	opts.OnStatus = r.onStatus
 	manager, err := remotessh.NewManager(opts)

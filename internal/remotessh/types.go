@@ -10,6 +10,7 @@ import (
 	"io"
 	"time"
 
+	"botsteam/internal/credentialhost"
 	"botsteam/internal/piruntime"
 )
 
@@ -73,9 +74,10 @@ type ConnectionStatus struct {
 	Reason    string `json:"reason,omitempty"`
 	Platform  string `json:"platform"`
 	// HostKey is the SHA256 fingerprint verified against the application trust store.
-	HostKey   string          `json:"host_key,omitempty"`
-	Challenge *TrustChallenge `json:"challenge,omitempty"`
-	Install   *InstallPlan    `json:"install,omitempty"`
+	HostKey         string          `json:"host_key,omitempty"`
+	Challenge       *TrustChallenge `json:"challenge,omitempty"`
+	Install         *InstallPlan    `json:"install,omitempty"`
+	CredentialState string          `json:"credential_state,omitempty"`
 }
 type InstallPlan struct {
 	ManifestHash string `json:"manifest_hash"`
@@ -95,6 +97,7 @@ type InstallConsent struct {
 // supplies no task/project/Bot identity and cannot select local HTTP endpoints.
 type RuntimeCallback func(ctx context.Context, kind string, body json.RawMessage) (json.RawMessage, error)
 type Options struct {
+	Credentials   *credentialhost.Host
 	TrustFile     string // application-owned pins; parent directory must already be private
 	AssetsDir     string // generated helper binaries + manifest.json (build-remote script)
 	PiArchivesDir string // explicitly provisioned, fixed official archives; no auto-download

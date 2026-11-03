@@ -29,13 +29,17 @@ type ShellRequest struct {
 	CallID  string `json:"call_id"`
 	Command string `json:"command"`
 	Timeout int    `json:"timeout"`
+	Sudo    bool   `json:"sudo,omitempty"`
 }
 type ShellResult struct {
-	Done      bool   `json:"done"`
-	Output    string `json:"output"`
-	ExitCode  int    `json:"exit_code"`
-	Truncated bool   `json:"truncated"`
-	Cleanup   string `json:"cleanup"`
+	Done            bool   `json:"done"`
+	Output          string `json:"output"`
+	ExitCode        int    `json:"exit_code"`
+	Truncated       bool   `json:"truncated"`
+	Cleanup         string `json:"cleanup"`
+	PasswordPrompt  int    `json:"password_prompt,omitempty"`
+	Authenticated   bool   `json:"authenticated,omitempty"`
+	CredentialState string `json:"credential_state,omitempty"`
 }
 
 type shellOutput struct {
@@ -62,6 +66,7 @@ type shellJob struct {
 	output shellOutput
 	done   chan struct{}
 	result ShellResult
+	auth   *sudoAuth
 }
 type helperToolRun struct {
 	mu        sync.Mutex
@@ -144,14 +149,29 @@ func (r *helperToolRun) startShell(req ShellRequest) error {
 	if identity != r.workspace.ref.RootIdentity {
 		return ErrEscape
 	}
+	job := &shellJob{done: make(chan struct{})}
 	cmd := exec.Command("/bin/bash", "-c", req.Command)
+	var input *os.File
+	if req.Sudo {
+		var err error
+		cmd, job.auth, input, err = newSudoCommand(r.server.sudoPath, filepath.Join(r.server.path, "botsteam-remote"), req.Command, &job.output)
+		if err != nil {
+			return err
+		}
+		defer input.Close()
+	}
 	cmd.Dir = r.workspace.ref.CanonicalRoot
 	cmd.Env = runEnv(r.dir, nil) // SSH user's toolchain only; no local App environment
-	job := &shellJob{done: make(chan struct{})}
 	cmd.Stdout = &job.output
 	cmd.Stderr = &job.output
+	if job.auth != nil {
+		cmd.Stderr = job.auth
+	}
 	sup, err := process.Start(cmd)
 	if err != nil {
+		if job.auth != nil {
+			job.auth.close()
+		}
 		return err
 	}
 	job.sup = sup
@@ -163,6 +183,13 @@ func (r *helperToolRun) startShell(req ShellRequest) error {
 		case <-sup.Done():
 		case <-r.ctx.Done():
 		case <-timer.C:
+		}
+		if job.auth != nil {
+			job.auth.close()
+			select {
+			case <-sup.Done():
+			case <-time.After(2500 * time.Millisecond):
+			}
 		}
 		ctx, done := context.WithTimeout(context.Background(), 3*time.Second)
 		cleanup := sup.Stop(ctx)
@@ -180,11 +207,22 @@ func (r *helperToolRun) startShell(req ShellRequest) error {
 		out := string(bytes.ToValidUTF8(job.output.data, []byte("�")))
 		truncated := job.output.truncated
 		job.output.mu.Unlock()
+		if job.auth != nil {
+			job.auth.mu.Lock()
+			if job.auth.authenticated && !job.auth.cleaned {
+				cleanup = ErrCleanupUnknown
+			}
+			job.auth.mu.Unlock()
+		}
 		state := "confirmed"
 		if cleanup != nil {
 			state = "unknown"
 		}
 		job.result = ShellResult{Done: true, Output: out, ExitCode: code, Truncated: truncated, Cleanup: state}
+		if job.auth != nil {
+			job.result.PasswordPrompt, job.result.Authenticated = job.auth.state()
+			job.result.Output = job.auth.finish(job.result.Output)
+		}
 		close(job.done)
 	}()
 	return nil
@@ -200,7 +238,11 @@ func (r *helperToolRun) shellResult(id string) (ShellResult, error) {
 	case <-job.done:
 		return job.result, nil
 	default:
-		return ShellResult{}, nil
+		out := ShellResult{}
+		if job.auth != nil {
+			out.PasswordPrompt, out.Authenticated = job.auth.state()
+		}
+		return out, nil
 	}
 }
 func (r *helperToolRun) stop(ctx context.Context) (CleanupReceipt, error) {
@@ -222,7 +264,11 @@ func (r *helperToolRun) stop(ctx context.Context) (CleanupReceipt, error) {
 	r.mu.Unlock()
 	var err error
 	for _, job := range jobs {
-		err = errors.Join(err, job.sup.Stop(ctx))
+		if job.auth == nil {
+			err = errors.Join(err, job.sup.Stop(ctx))
+		} else {
+			job.auth.close()
+		}
 		select {
 		case <-job.done:
 			if job.result.Cleanup != "confirmed" {
@@ -338,6 +384,24 @@ func (r *ToolRun) Workspace(ctx context.Context) (WorkspaceIO, error) {
 }
 
 func (r *ToolRun) Shell(ctx context.Context, callID, command string, timeout int) (ShellResult, error) {
+	return r.shell(ctx, callID, command, timeout, false, nil)
+}
+func (r *ToolRun) shell(ctx context.Context, callID, command string, timeout int, sudo bool, secret func(context.Context, bool) (string, error)) (ShellResult, error) {
+	if sudo {
+		bounded, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
+		stop := context.AfterFunc(r.conn.peer.ctx, cancel)
+		defer cancel()
+		defer stop()
+		ctx = bounded
+	}
+	settled := false
+	defer func() {
+		if sudo && !settled {
+			stop, done := context.WithTimeout(context.Background(), 5*time.Second)
+			defer done()
+			_, _ = r.Stop(stop)
+		}
+	}()
 	if err := r.Begin(ctx); err != nil {
 		return ShellResult{}, err
 	}
@@ -348,21 +412,40 @@ func (r *ToolRun) Shell(ctx context.Context, callID, command string, timeout int
 			_, _ = r.Stop(stop)
 		}
 	}()
-	req := ShellRequest{Nonce: r.request.RunNonce, CallID: callID, Command: command, Timeout: timeout}
+	req := ShellRequest{Nonce: r.request.RunNonce, CallID: callID, Command: command, Timeout: timeout, Sudo: sudo}
 	if err := r.conn.peer.call(ctx, r.request.RunHandle, "shell_start", req, nil); err != nil {
 		return ShellResult{}, err
 	}
 	timer := time.NewTicker(100 * time.Millisecond)
 	defer timer.Stop()
+	sent := 0
 	for {
 		var result ShellResult
 		if err := r.conn.peer.call(ctx, r.request.RunHandle, "shell_poll", ShellRequest{Nonce: r.request.RunNonce, CallID: callID}, &result); err != nil {
 			return result, err
 		}
+		if !result.Done && sudo && !result.Authenticated && result.PasswordPrompt > sent {
+			if result.PasswordPrompt > 2 || secret == nil {
+				return ShellResult{}, errors.New("sudo authentication failed; no further automatic attempts")
+			}
+			value, err := secret(ctx, sent > 0)
+			if err != nil {
+				return ShellResult{}, err
+			}
+			input := shellSecretRequest{Nonce: r.request.RunNonce, CallID: callID, Attempt: result.PasswordPrompt, Secret: []byte(value)}
+			value = ""
+			err = r.conn.peer.call(ctx, r.request.RunHandle, "shell_secret", input, nil)
+			clear(input.Secret)
+			if err != nil {
+				return ShellResult{}, err
+			}
+			sent = result.PasswordPrompt
+		}
 		if result.Done {
 			if result.Cleanup != "confirmed" {
 				return result, ErrCleanupUnknown
 			}
+			settled = true
 			return result, nil
 		}
 		select {
@@ -427,4 +510,11 @@ func validateRuntimeHome(base, home string) error {
 		return errors.New("private_install_base_is_account_home: use a dedicated .botsteam-remote directory, not the whole account home; existing files are unchanged")
 	}
 	return nil
+}
+
+// CredentialTarget never resolves an authority to a newer connection.
+func (r *ToolRun) CredentialTarget() (Profile, ConnectionStatus) {
+	r.conn.mu.Lock()
+	defer r.conn.mu.Unlock()
+	return r.conn.profile, r.conn.status
 }

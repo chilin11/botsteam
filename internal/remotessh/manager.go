@@ -244,22 +244,60 @@ func (m *Manager) connect(c *connection, credentials Credentials) {
 		defer wipe(credentials.PrivateKey)
 	}
 	var auth []ssh.AuthMethod
-	if len(credentials.PrivateKey) > 0 {
-		var signer ssh.Signer
-		var e error
-		if len(credentials.Passphrase) > 0 {
-			signer, e = ssh.ParsePrivateKeyWithPassphrase(credentials.PrivateKey, credentials.Passphrase)
-		} else {
-			signer, e = ssh.ParsePrivateKey(credentials.PrivateKey)
+	var usedSecret, usedKind string
+	var credentialRevision uint64
+	defer func() { usedSecret = "" }()
+	credential := func(kind string, supplied []byte) (string, error) {
+		c.mu.Lock()
+		fingerprint := c.status.HostKey
+		c.mu.Unlock()
+		if fingerprint == "" {
+			return "", errors.New("SSH host identity is not verified")
 		}
-		if e != nil {
-			failure(errors.New("private key format/passphrase rejected (no agent or external SSH fallback)"))
-			return
+		if m.opts.Credentials != nil {
+			credentialRevision = m.opts.Credentials.Revision(CredentialScope(c.profile, fingerprint, kind, credentials.IdentityPath))
 		}
-		auth = append(auth, ssh.PublicKeys(signer))
+		value := string(supplied)
+		if value == "" && m.opts.Credentials != nil {
+			value, _ = m.opts.Credentials.Get(ctx, CredentialScope(c.profile, fingerprint, kind, credentials.IdentityPath))
+		}
+		usedSecret, usedKind = value, kind
+		return value, nil
 	}
-	if len(credentials.Password) > 0 {
-		auth = append(auth, ssh.Password(string(credentials.Password)))
+	if len(credentials.PrivateKey) > 0 {
+		auth = append(auth, ssh.PublicKeysCallback(func() ([]ssh.Signer, error) {
+			pass, e := credential("ssh-key-passphrase", credentials.Passphrase)
+			if e != nil {
+				return nil, e
+			}
+			var signer ssh.Signer
+			if pass != "" {
+				signer, e = ssh.ParsePrivateKeyWithPassphrase(credentials.PrivateKey, []byte(pass))
+			} else {
+				signer, e = ssh.ParsePrivateKey(credentials.PrivateKey)
+			}
+			if e != nil {
+				return nil, errors.New("private key format/passphrase rejected; enter the key passphrase again")
+			}
+			return []ssh.Signer{signer}, nil
+		}))
+	}
+	if len(credentials.Password) > 0 || len(credentials.PrivateKey) == 0 && m.opts.Credentials != nil {
+		attempted := false
+		auth = append(auth, ssh.PasswordCallback(func() (string, error) {
+			if attempted {
+				return "", errors.New("SSH password was already attempted; no automatic retry")
+			}
+			attempted = true
+			v, e := credential("ssh-password", credentials.Password)
+			if e != nil {
+				return "", e
+			}
+			if v == "" {
+				return "", errors.New("no saved SSH password; enter the login password")
+			}
+			return v, nil
+		}))
 	}
 	if len(auth) == 0 {
 		failure(errors.New("explicit in-memory password or private key required"))
@@ -333,6 +371,16 @@ func (m *Manager) connect(c *connection, credentials Credentials) {
 		raw.Close()
 		failure(fmt.Errorf("SSH handshake failed: %w", e))
 		return
+	}
+	if usedSecret != "" && m.opts.Credentials != nil {
+		c.mu.Lock()
+		fingerprint := c.status.HostKey
+		c.mu.Unlock()
+		state := m.opts.Credentials.PutAt(ctx, CredentialScope(c.profile, fingerprint, usedKind, credentials.IdentityPath), usedSecret, credentialRevision)
+		c.mu.Lock()
+		c.status.CredentialState = state
+		c.mu.Unlock()
+		usedSecret = ""
 	}
 	client := ssh.NewClient(clientConn, chans, reqs)
 	c.mu.Lock()
