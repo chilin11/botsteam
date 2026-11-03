@@ -56,7 +56,7 @@ function fixture(initialStorage = {}, markdown = false) {
   source = source.replace(marker, `  globalThis.harness = { switchProject, switchView, filterAndRenderTimeline: (tasks) => { if(tasks)lastLoadedTasks=tasks; filterAndRenderTimeline(tasks); }, openFile, saveCurrentFile, renderTimeline: tasks => { lastLoadedTasks=tasks; renderTimeline(tasks); }, handleStreamEvent,
     apiFetch, startSSE, pollStatus, focusTask, copyReply, setClipboard: fn => {navigator.clipboard={writeText:fn};}, flushDrafts: () => composerDrafts.flush?.(),
     setWorkbench: value => {workbench=value;}, connection: () => streamState, simulateStartup: () => {viewSwitchSequence=0;},
-    renderFileList, downloadRemote, loadFiles, loadTasks, loadProjects, updateWorkspaceUI, handleComposerKeydown, handleSendOrStop, saveComposerDraft, submitCurrentTask, updateSendStopButton, stopCurrentTasks, openLoopTask, submitLoopTask,
+    renderFileList, downloadRemote, loadFiles, loadTasks, loadProjects, updateWorkspaceUI, handleComposerKeydown, handleSendOrStop, saveComposerDraft, submitCurrentTask, updateSendStopButton, stopCurrentTasks, openLoopTask,
     renderTargetPicker, renderSidebarBots, selectConversation, employeeDisplayName, projectDisplayName, updateModelContextTip, updateContextUI, changeBotWorkspace, openBotSettings, renderBotSwitcher, loadBotConfigIntoForm, saveBotConfiguration, loadEmployees, employees: () => employees, renderHeroTeam, contextMeter: mainContextUI,
     setLanguageForTest: value => { currentLang = value; }, setProviders: value => { configuredProviders = value; },
     project: () => currentProject, view: () => currentView, setCurrentProject: p => { currentProject = p; },
@@ -907,14 +907,13 @@ test('background task completions never navigate even when Markdown URL extracti
   f.handleStreamEvent({id:1,task_id:'task',type:'task_completed',payload:JSON.stringify({summary:'[web](https://example.com/private)'})});assert.deepEqual(navigations,[]);
 });
 
-test('Loop starts separately in its own project conversation with exactly one Bot',async()=>{
- const f=fixture(),calls=[];f.setEmployees([{id:'frontend',name:'Frontend'}]);f.setFetch(async(url,options)=>{calls.push({url,body:options.body&&JSON.parse(options.body)});if(url==='/api/conversations')return {ok:true,json:async()=>({id:'loop-thread',project_id:'A'})};if(url==='/api/tasks'&&options.method==='POST')return {ok:true,json:async()=>({id:'task-loop',project_id:'A',conversation_id:'loop-thread'})};return new Promise(()=>{});});
- f.openLoopTask();const bot=f.document.getElementById('loop-task-bot'),goal=f.document.getElementById('loop-task-goal'),criteria=f.document.getElementById('loop-task-criteria');goal.value='Fix project';criteria.value='Tests pass';bot.value='team';await f.submitLoopTask();assert.equal(calls.length,0,'Team cannot execute Loop');
- bot.value='frontend';await f.submitLoopTask();const posted=calls.find(call=>call.url==='/api/tasks').body;assert.equal(posted.mode,'direct');assert.equal(posted.assigned_employee_id,'frontend');assert.equal(posted.conversation_id,'loop-thread');assert.deepEqual(posted.loop,{criteria:'Tests pass',max_rounds:3});assert.equal(f.document.getElementById('loop-task-modal').classList.contains('active'),false);
-});
-
-test('uncertain Loop submit is not repeated automatically or by another click',async()=>{
- const f=fixture(),calls=[];f.setEmployees([{id:'frontend',name:'Frontend'}]);f.setFetch(async(url,options)=>{calls.push(url);if(url==='/api/conversations')return {ok:true,json:async()=>({id:'loop-thread',project_id:'A'})};if(url==='/api/tasks')throw Error('lost acknowledgement');return new Promise(()=>{});});f.openLoopTask();f.document.getElementById('loop-task-bot').value='frontend';f.document.getElementById('loop-task-goal').value='Fix';f.document.getElementById('loop-task-criteria').value='Checks pass';await f.submitLoopTask();await f.submitLoopTask();assert.equal(calls.filter(url=>url==='/api/tasks').length,1);assert.equal(f.document.getElementById('btn-start-loop').disabled,true);assert.match(f.document.getElementById('loop-task-error').textContent,/may have succeeded/i);
+// Loop's single-Bot payload and uncertain-write guards moved to loops-regression.test.cjs:
+// plans now use /api/loops, not /api/conversations + /api/tasks.
+test('Loop entry is a short manager bridge, not an inline task submitter', () => {
+ const source=fs.readFileSync(path.join(root,'web/app.js'),'utf8');
+ assert.match(source,/function openLoopTask\(\) \{ getLoops\(\)\?\.open\(\); \}/);
+ assert.doesNotMatch(source,/function submitLoopTask|loopUncertain|max_rounds:rounds/);
+ assert.match(source,/isLoopConversation\(\).*return;/);
 });
 
 test('member rail starts compact unless the user explicitly expanded it',()=>{

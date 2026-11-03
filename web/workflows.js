@@ -1,7 +1,6 @@
-// Saved workflows: global, fixed Bot DAGs (bot1 → bot2 ∥ bot3 → bot4) that the
-// Leader runs verbatim on request or a Loop repeats until its criteria are met.
-// This module owns the settings editor and a read-only node graph; Go owns
-// validation (keys, cycles, members) and revision checks.
+// Saved workflows: global, fixed Bot DAGs (bot1 → bot2 ∥ bot3 → bot4).
+// A Loop freezes a snapshot and Go schedules each complete DAG run.
+// This module owns the editor and read-only graph; Go owns validation and revisions.
 (function () {
   "use strict";
   const MAX_STEPS = 8;
@@ -108,7 +107,7 @@
       heading.append(
         el("p", "", this.text("把常用的做事流程存下来：哪个 Bot 先做、哪个接着做、每步做什么。所有项目通用，每步只写一句话，具体怎么做由各 Bot 自己判断。", "Save a routine way of working: which Bot goes first, who follows, and what each step does. Usable in every project; one line per step, and each Bot works out the details.")),
         example,
-        el("p", "", this.text("怎么用：在团队对话里说「按处理 GitHub Issues 的流程走」，或者 Leader 遇到符合「什么时候用」的请求时自己选用；想反复跑到达成目标，就在 Loop 里选它。工作流不会自己定时启动，需要你发起。", "How to use: in team chat say \"follow the Handle GitHub issues workflow\", or the Leader picks it when a request matches \"When to use\". To repeat until a goal is met, choose it in a Loop. Workflows never start on their own; you start them.")));
+        el("p", "", this.text("怎么用：在团队对话里说「按处理 GitHub Issues 的流程走」，或者 Leader 遇到符合「什么时候用」的请求时自己选用；想重复运行，就在 Loop 里选它。工作流本身不定时启动，需要在 Loop 里设定时或由用户发起。", "How to use: in team chat say \"follow the Handle GitHub issues workflow\", or the Leader picks it when a request matches \"When to use\". Choose it in a Loop to repeat it. Workflows do not schedule themselves; set an interval in Loop or start them yourself.")));
       const workspace = el("div", "provider-workspace wf-workspace"), side = el("aside", "provider-list-panel"), head = el("div", "provider-list-heading");
       const add = el("button", "sidebar-icon-btn"); add.type = "button"; add.title = add.ariaLabel = this.text("新建工作流", "New workflow");
       window.BotsTeamAppearance?.mountIcon(add, "plus", 16);
@@ -287,12 +286,12 @@
     }
   }
 
-  // Loop dialog: run with one Bot (existing) or with a saved workflow that the
-  // project's Leader repeats each round. The dialog markup lives in index.html.
+  // Loop dialog: one Bot or a saved workflow. Go controls repetition; each run
+  // executes the entire frozen DAG once in the Loop's dedicated conversation.
   class LoopPicker {
     // options: api, language(), employees(), name(emp), avatar(container, emp, size), project()
     constructor(options) {
-      this.options = options; this.mode = "bot"; this.list = []; this.sequence = 0;
+      this.options = options; this.mode = "bot"; this.list = []; this.sequence = 0; this.loading = false; this.loadError = "";
       const $ = id => document.getElementById(id);
       this.ui = { modes: Array.from(document.querySelectorAll("#loop-task-mode button")), botGroup: $("loop-task-bot-group"), group: $("loop-task-workflow-group"), select: $("loop-task-workflow"), graph: $("loop-task-workflow-graph"), scope: $("loop-task-scope"), error: $("loop-task-error") };
       for (const button of this.ui.modes) {
@@ -307,28 +306,33 @@
     }
     get english() { return this.options.language() === "en"; }
     leader() { const project = this.options.project(); return this.options.employees().find(emp => emp.id === project?.leader_employee_id && emp.role === "leader"); }
-    setList(list) { this.list = Array.isArray(list) ? list : []; if (!this.ui.group.hidden) this.render(); }
+    setList(list) { this.list = Array.isArray(list) ? list : []; if (!this.ui.group.hidden) this.render(); this.options.onChange?.(); }
     open() {
-      this.setMode(this.mode);
+      this.loading = true; this.loadError = ""; this.setMode(this.mode);
       const sequence = ++this.sequence, project = this.options.project()?.id;
       this.options.api("/api/workflows").then(async response => {
         const data = await response.json();
         if (!response.ok || !Array.isArray(data)) throw new Error(data.error || `HTTP ${response.status}`);
         if (sequence === this.sequence && this.options.project()?.id === project) this.setList(data);
-      }).catch(error => { if (sequence === this.sequence && this.mode === "workflow") this.ui.error.textContent = (this.english ? "Could not load workflows: " : "工作流加载失败：") + error.message; });
+      }).catch(error => { if (sequence === this.sequence && this.options.project()?.id === project) this.loadError = error.message; })
+        .finally(() => { if (sequence === this.sequence && this.options.project()?.id === project) { this.loading = false; this.render(); this.options.onChange?.(); } });
     }
     setMode(mode) {
       this.mode = mode === "workflow" ? "workflow" : "bot";
       for (const button of this.ui.modes) { const on = button.dataset.mode === this.mode; button.setAttribute("aria-checked", String(on)); button.tabIndex = on ? 0 : -1; }
       this.ui.botGroup.hidden = this.mode !== "bot"; this.ui.group.hidden = this.mode !== "workflow";
       const project = this.options.project(), en = this.english, leader = this.leader(), who = leader ? this.options.name(leader) : "Leader";
-      this.ui.scope.textContent = `${en ? "Project" : "项目"}：${project?.name || project?.id || ""} · ${this.mode === "workflow" ? (en ? `A separate conversation; ${who} runs the workflow each round` : `新建独立对话，由 ${who} 每轮执行工作流`) : (en ? "A separate conversation for one Bot" : "新建独立对话，由一个 Bot 执行")}`;
+      this.ui.scope.textContent = `${en ? "Project" : "项目"}：${project?.name || project?.id || ""} · ${this.mode === "workflow" ? (en ? `Dedicated Loop conversation; ${who} runs the frozen DAG once per run. Go controls repetition.` : `Loop 专属会话；${who} 每次执行完整冻结 DAG 一遍，由 Go 控制重复。`) : (en ? "Dedicated Loop conversation for one Bot; Go controls repetition." : "单 Bot 的 Loop 专属会话，由 Go 控制重复。")}`;
       if (this.mode === "workflow") this.render();
+      this.options.onChange?.();
     }
     render() {
       const select = this.ui.select, previous = select.value, en = this.english;
+      const hint = document.getElementById("loop-task-workflow-hint");
+      hint.textContent = this.loading ? (en ? "Loading saved workflows…" : "正在加载已保存工作流…") : this.loadError ? (en ? "Could not load workflows: " : "工作流加载失败：") + this.loadError : (en ? "Each run executes the entire frozen DAG once. Go schedules the next run, not the model." : "每次执行完整冻结 DAG 一遍；下一次由 Go 调度，不由模型自行连开。");
+      hint.setAttribute("role", this.loadError ? "alert" : "status");
       select.replaceChildren();
-      const placeholder = el("option", "", this.list.length ? (en ? "Choose a workflow" : "选择一个工作流") : (en ? "No saved workflows — create one in Settings › Workflows" : "还没有工作流，请先在 设置 › 工作流 中创建")); placeholder.value = ""; select.appendChild(placeholder);
+      const placeholder = el("option", "", this.list.length ? (en ? "Choose a workflow" : "选择一个工作流") : (en ? "No saved workflows — create one under Workflows in the sidebar" : "还没有工作流，请先在侧栏「工作流」中创建")); placeholder.value = ""; select.appendChild(placeholder);
       for (const flow of this.list) { const option = el("option", "", `${flow.name} · ${(flow.steps || []).length}${en ? " steps" : " 步"}`); option.value = flow.id; select.appendChild(option); }
       select.value = this.list.some(flow => flow.id === previous) ? previous : (this.list.length === 1 ? this.list[0].id : "");
       this.renderGraph();

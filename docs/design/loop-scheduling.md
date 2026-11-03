@@ -1,0 +1,63 @@
+# Loop scheduling and dedicated sessions
+
+## Reference and scope
+
+This design borrows semantics, not implementation code:
+
+- [Claude Code scheduled tasks](https://code.claude.com/docs/en/scheduled-tasks): `/loop` repeats a prompt on a cadence; the process must be running, a busy session does not run overlapping turns, and missed intervals are not replayed as a backlog. Documentation inspected 2026-11-03. The current documentation also describes self-paced loops; BotsTeam implements explicit fixed intervals here, not that separate feature.
+- [Anthropic's open-source Ralph Loop](https://github.com/anthropics/claude-plugins-official/blob/a2e251d9b97b909bf728b3e84fc8d17e6aba0063/plugins/ralph-loop/README.md): continuous goal-directed iterations, optional user-chosen `--max-iterations`, and a completion signal. There is no built-in three-iteration restriction. BotsTeam retains explicit `BLOCKED` and missing-marker handling instead of repeatedly retrying an uncertain action.
+
+BotsTeam provides two explicit modes, rather than conflating periodic checks with working continuously toward completion:
+
+| Mode | First iteration | Next iteration | End |
+| --- | --- | --- | --- |
+| `count` | Immediately | After the previous task and all its children/processes settle | Criteria reported met, user-selected maximum consumed, manual stop, or an execution/cleanup problem |
+| `interval` | After the selected interval (minimum one minute) | Next future cadence slot; no overlapping or catch-up iterations | Manual stop or an execution/cleanup problem; a successful individual check does **not** end the schedule |
+
+There is no hard-coded 3/100-round cap or hidden schedule expiry. Count is a positive integer selected by the user; interval mode has no count cap. A stopped/cancelled iteration consumes its admitted count. Increasing an exhausted plan's budget means creating a new plan, not silently rewriting a frozen one.
+
+The backend must be running and the machine awake. Missed intervals while busy, asleep or offline are skipped. This is not a cloud service, OS wake timer, arbitrary cron parser or real GitHub event subscription.
+
+## Ownership and persistence
+
+- `loop_jobs` stores immutable goal, criteria, target Bot or frozen workflow/workspace and mutable scheduling state with revision CAS.
+- Creating a plan atomically creates a **new, dedicated project conversation**. It never reuses an ordinary empty chat. Repetitions keep their own session history, but never enter a Bot's independent direct-chat namespace.
+- Every fire creates a new root task in that conversation. `loop_job_runs` links task, plan and iteration, with uniqueness on task and plan/iteration. Task creation, audit, pointer, count and revision update commit in one transaction.
+- An iteration uses the existing Pi execution, permissions, approvals, questions, workspace lanes, usage accounting, handoffs and cancellation paths. Waiting for a timer holds no Pi process, run slot or workspace lane.
+- A workflow fire runs exactly one full frozen DAG. Go fixes members and dependencies; the Leader may give optional contextual notes but cannot substitute a different workflow or start overlapping rounds. Subsequent fires are owned by the scheduler, not model promises.
+- Ordinary conversation lists/default latest selection exclude Loop ownership, and the backend rejects ordinary root requests targeting a Loop conversation. Explicitly opening a Loop session is for viewing and answering pending decisions, not unrelated chat messages.
+- `POST /api/loops` accepts a UUID `request_id`, mapped to `loop-<UUID>`. The same request returns its existing plan without another conversation or execution. Changed input with the same ID conflicts. After an uncertain response the UI only queries the result; it does not blindly repeat the write.
+
+## Outcome and control
+
+A settled iteration emits a durable `loop_outcome` enum based on the exact final `LOOP_STATUS` line. Scheduling never relies on a truncated summary or a streamed preview:
+
+- `COMPLETE`: the model reports the criteria met. A count plan ends; an interval plan waits for its next fire.
+- `CONTINUE`: the pass ended but more work remains. Count continues within the user's budget; interval waits for the next fire.
+- `BLOCKED`, missing/invalid marker, execution failure or cancellation: pause for inspection. No automatic replay of tools or partially executed releases.
+
+Model completion is explicitly **not independent verification**. A local fixture release is not evidence that a real GitHub release succeeded.
+
+Stop first persists the paused state, then cancels and drains the complete conversation (Leader and workflow children). Ordinary conversation/project stop also pauses matching schedules, even while idle. Interrupting an individual workflow child pauses the plan's future fires. Stale control revisions cannot resume a changed plan. Individual task retry cannot bypass scheduling; resume the plan explicitly after cleanup.
+
+A future iteration is admitted only after the prior job, children and remote cleanup settle. Unknown remote execution retains its current pointer and blocks resume. Project workspace or configured workflow Leader changes pause the plan rather than silently retargeting it. Workflow template changes/deletion do not change an already frozen plan; missing members pause it.
+
+On backend restart, ordinary task recovery interrupts in-flight work; the Loop pauses rather than replaying it. Idle future schedules remain saved. An overdue idle interval is rebased to a future time, with no replay of missed fires. Shutdown fences the scheduler before draining tasks or closing SQLite.
+
+Active plans protect their conversation/project from deletion or archiving even while waiting. Paused/completed/exhausted plans may be removed with the existing conversation-history deletion path; project files, SSH credentials and Bot long-term memory remain outside this deletion scope.
+
+## API and verification
+
+- `GET /api/loops[?project_id=...]`
+- `POST /api/loops`: `{request_id, project_id, goal, criteria, assigned_employee_id|workflow_id, mode, max_runs|interval_seconds}`
+- `POST /api/loops/{id}`: `{revision, active}` for stop/resume.
+
+Focused checks:
+
+```sh
+go test -race -count=1 ./internal/store ./internal/engine -run 'LoopJob|LoopSchedule|ScheduledIteration'
+go test -race -count=1 ./internal/api -run TestBundledScheduled
+node --test scripts/loops-regression.test.cjs
+```
+
+The bundled-Pi fixture uses an isolated SQLite database, loopback fake model and local project only: five real iterations, count exhaustion, retained/isolated session history, periodic success without ending the plan, non-overlap, stop/resume, bad-outcome pause, and an actual issue → file fix → shell check → local release artifact workflow. It never connects to GitHub, calls a paid provider or publishes a real release.

@@ -17,12 +17,12 @@ import (
 
 var ErrConversationNotFound = errors.New("conversation not found")
 
-const conversationColumns = `c.id,c.project_id,c.title,c.title_source,c.archived,c.created_at,c.updated_at`
+const conversationColumns = `c.id,c.project_id,c.title,c.title_source,c.archived,c.created_at,c.updated_at,COALESCE((SELECT j.id FROM loop_jobs j WHERE j.conversation_id=c.id),'')`
 
 func scanConversation(row scanner) (*core.Conversation, error) {
 	var c core.Conversation
 	var archived int
-	err := row.Scan(&c.ID, &c.ProjectID, &c.Title, &c.TitleSource, &archived, &c.CreatedAt, &c.UpdatedAt, &c.TurnCount, &c.ActiveCount)
+	err := row.Scan(&c.ID, &c.ProjectID, &c.Title, &c.TitleSource, &archived, &c.CreatedAt, &c.UpdatedAt, &c.LoopID, &c.TurnCount, &c.ActiveCount)
 	c.Archived = archived != 0
 	return &c, err
 }
@@ -51,7 +51,7 @@ func newConversationTx(ctx context.Context, tx *sql.Tx, projectID, title, source
 func bindConversationTx(ctx context.Context, tx *sql.Tx, t *core.Task) error {
 	now := time.Now().UTC()
 	if t.ConversationID == "" {
-		err := tx.QueryRowContext(ctx, `SELECT id FROM conversations WHERE project_id=? AND archived=0 ORDER BY updated_at DESC,id DESC LIMIT 1`, t.ProjectID).Scan(&t.ConversationID)
+		err := tx.QueryRowContext(ctx, `SELECT c.id FROM conversations c WHERE c.project_id=? AND c.archived=0 AND NOT EXISTS (SELECT 1 FROM loop_jobs j WHERE j.conversation_id=c.id) ORDER BY c.updated_at DESC,c.id DESC LIMIT 1`, t.ProjectID).Scan(&t.ConversationID)
 		if errors.Is(err, sql.ErrNoRows) {
 			t.ConversationID, err = newConversationTx(ctx, tx, t.ProjectID, "", core.TitleSourceDefault, now)
 		}
@@ -59,14 +59,17 @@ func bindConversationTx(ctx context.Context, tx *sql.Tx, t *core.Task) error {
 			return err
 		}
 	} else {
-		var project string
+		var project, loopID string
 		var archived int
-		err := tx.QueryRowContext(ctx, `SELECT project_id,archived FROM conversations WHERE id=?`, t.ConversationID).Scan(&project, &archived)
+		err := tx.QueryRowContext(ctx, `SELECT c.project_id,c.archived,COALESCE(j.id,'') FROM conversations c LEFT JOIN loop_jobs j ON j.conversation_id=c.id WHERE c.id=?`, t.ConversationID).Scan(&project, &archived, &loopID)
 		if errors.Is(err, sql.ErrNoRows) || (err == nil && project != t.ProjectID) {
 			return ErrConversationNotFound
 		}
 		if err != nil {
 			return err
+		}
+		if loopID != "" && (t.Loop == nil || t.Loop.JobID != loopID) {
+			return errors.New("conversation belongs to a Loop; ordinary root tasks cannot write to it")
 		}
 		if archived != 0 {
 			return errors.New("conversation is archived; restore it before sending")
@@ -109,7 +112,7 @@ func (s *Store) syncDerived() error {
 	rows.Close()
 	for _, o := range orphans {
 		var id string
-		err = tx.QueryRowContext(ctx, `SELECT id FROM conversations WHERE project_id=? AND archived=0 ORDER BY updated_at DESC,id DESC LIMIT 1`, o.project).Scan(&id)
+		err = tx.QueryRowContext(ctx, `SELECT c.id FROM conversations c WHERE c.project_id=? AND c.archived=0 AND NOT EXISTS (SELECT 1 FROM loop_jobs j WHERE j.conversation_id=c.id) ORDER BY c.updated_at DESC,c.id DESC LIMIT 1`, o.project).Scan(&id)
 		if errors.Is(err, sql.ErrNoRows) {
 			var title string
 			_ = tx.QueryRowContext(ctx, `SELECT title FROM tasks WHERE project_id=? AND channel='project' AND parent_id='' AND conversation_id='' ORDER BY created_at,id LIMIT 1`, o.project).Scan(&title)
@@ -280,6 +283,11 @@ func (s *Store) UpdateConversation(ctx context.Context, id, projectID string, ti
 	}
 	if archived != nil {
 		if *archived {
+			var activeLoops int
+			if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM loop_jobs WHERE conversation_id=? AND status='active'`, id).Scan(&activeLoops); err != nil || activeLoops > 0 {
+				s.mu.Unlock()
+				return nil, errors.Join(ErrHistoryBusy, err)
+			}
 			var live int
 			if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM tasks WHERE conversation_id=? AND status IN ('pending','running')`, id).Scan(&live); err != nil || live > 0 {
 				s.mu.Unlock()

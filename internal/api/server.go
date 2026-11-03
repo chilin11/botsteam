@@ -100,6 +100,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/providers/test", s.handleTestProvider)
 	// Tasks
 	s.routeWorkflows()
+	s.routeLoopJobs()
 	s.mux.HandleFunc("GET /api/tasks", s.handleListTasks)
 	s.mux.HandleFunc("POST /api/tasks", s.handleSubmitTask)
 	s.mux.HandleFunc("GET /api/tasks/{id}", s.handleGetTask)

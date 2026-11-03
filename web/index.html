@@ -11,6 +11,7 @@
   <link rel="stylesheet" href="transcript.css">
   <link rel="stylesheet" href="bot-fast.css">
   <link rel="stylesheet" href="workflows.css">
+  <link rel="stylesheet" href="loops.css">
 </head>
 <body class="grok-app">
   <div class="workspace-notice" id="workspace-notice" role="status" hidden><span id="workspace-notice-text"></span><button type="button" class="icon-btn" id="btn-dismiss-notice" aria-label="关闭提示 / Dismiss notification"><span data-icon="close" data-icon-size="16"></span></button></div>
@@ -44,6 +45,7 @@
         <div class="context-bar-left"><button type="button" class="icon-btn" id="btn-sidebar-toggle" aria-label="切换侧栏 / Toggle sidebar" title="切换侧栏 / Toggle sidebar" aria-controls="app-sidebar" aria-expanded="true"><span data-icon="sidebar"></span></button><span class="context-avatar" id="context-view-avatar" data-icon="folder" data-icon-size="24"></span><div class="context-titles"><h1 class="context-title" id="context-view-title">工作区</h1><div class="context-subtitle" id="context-view-subtitle">选择项目，开始协作</div></div></div>
         <div class="context-bar-right"><div class="status-indicator" role="status"><span class="pulse-dot" aria-hidden="true"></span><span id="active-runs-label">就绪</span></div><span class="context-pill" id="context-mode-pill">项目群聊</span><button type="button" class="grok-btn grok-btn-subtle" id="btn-context-files" aria-controls="files-drawer" aria-expanded="false" disabled><span data-icon="sidebar" data-icon-size="16"></span><span data-i18n="workbench">工作台</span></button></div>
       </header>
+      <div class="loop-conversation-banner" id="loop-conversation-banner" hidden><span id="loop-conversation-label">Loop 专属会话 · 由计划调度，不能发送普通消息 / Loop conversation · scheduled runs only</span><div class="loop-job-actions"><button type="button" class="text-btn" id="btn-loop-manage">管理计划 / Manage plan</button><button type="button" class="text-btn" id="btn-loop-leave">返回普通对话 / Back to conversations</button></div></div>
       <div class="team-control-bar" id="team-control-bar"><span id="team-active-count" role="status"></span><button type="button" class="icon-btn stop-icon-button" id="btn-stop-team" disabled aria-label="停止团队 / Stop team" title="停止团队 / Stop team"><span data-icon="square" data-icon-size="12"></span><span class="stop-text-label" data-i18n="stopTeam">停止团队</span></button></div>
       <div class="chat-body">
       <div class="chat-column">
@@ -118,6 +120,19 @@
     </aside>
   </div>
 
+  <div class="grok-modal-overlay" id="loops-modal">
+    <section class="grok-modal-dialog loops-dialog" role="dialog" aria-modal="true" aria-labelledby="loops-title" tabindex="-1">
+      <header class="grok-modal-header"><h2 class="grok-modal-title" id="loops-title">Loop 计划</h2><button type="button" class="grok-modal-close" id="btn-close-loops" aria-label="关闭 / Close"><span data-icon="close"></span></button></header>
+      <div class="grok-modal-body">
+        <p class="grok-tip-text" id="loops-scope"></p>
+        <p class="field-hint" id="loops-runtime"></p>
+        <div class="loops-toolbar"><button type="button" class="grok-btn grok-btn-primary" id="btn-create-loop">新建计划 / New plan</button><button type="button" class="grok-btn grok-btn-subtle" id="btn-refresh-loops">刷新 / Refresh</button></div>
+        <p class="loops-feedback" id="loops-feedback" role="status" aria-live="polite"></p>
+        <div class="loops-list" id="loops-list" role="list" aria-label="已保存计划 / Saved plans"></div>
+      </div>
+    </section>
+  </div>
+
   <div class="grok-modal-overlay" id="loop-task-modal">
     <form class="grok-modal-dialog project-folder-dialog" id="loop-task-form" role="dialog" aria-modal="true" aria-labelledby="loop-task-title" tabindex="-1">
       <header class="grok-modal-header"><h2 class="grok-modal-title" id="loop-task-title">新建 Loop 任务</h2><button type="button" class="grok-modal-close" id="btn-close-loop" aria-label="关闭 / Close"><span data-icon="close"></span></button></header>
@@ -125,11 +140,14 @@
         <p class="grok-tip-text" id="loop-task-scope"></p>
         <div class="grok-form-group"><span class="section-label" id="loop-task-mode-label">执行方式 / Runs with</span><div class="loop-mode-choices" id="loop-task-mode" role="radiogroup" aria-labelledby="loop-task-mode-label"><button type="button" role="radio" data-mode="bot" aria-checked="true">单个 Bot / One Bot</button><button type="button" role="radio" data-mode="workflow" aria-checked="false">工作流 / Workflow</button></div></div>
         <div class="grok-form-group" id="loop-task-bot-group"><label for="loop-task-bot">执行 Bot / Bot</label><select class="grok-input" id="loop-task-bot"></select></div>
-        <div class="grok-form-group" id="loop-task-workflow-group" hidden><label for="loop-task-workflow">工作流 / Workflow</label><select class="grok-input" id="loop-task-workflow"></select><div class="wf-graph-host loop-workflow-graph" id="loop-task-workflow-graph"></div><p class="field-hint" id="loop-task-workflow-hint">每轮按这个流程跑一遍，Leader 看结果决定结束还是再来一轮。 / Each round runs the process once; the Leader decides whether to stop or go again.</p></div>
+        <div class="grok-form-group" id="loop-task-workflow-group" hidden><label for="loop-task-workflow">工作流 / Workflow</label><select class="grok-input" id="loop-task-workflow"></select><div class="wf-graph-host loop-workflow-graph" id="loop-task-workflow-graph"></div><p class="field-hint" id="loop-task-workflow-hint"></p><button type="button" class="text-btn" id="btn-loop-refresh-workflows">刷新工作流 / Refresh workflows</button></div>
         <div class="grok-form-group"><label for="loop-task-goal">目标 / Goal</label><textarea class="grok-input" id="loop-task-goal" rows="3" required></textarea></div>
         <div class="grok-form-group"><label for="loop-task-criteria">完成条件 / Acceptance criteria</label><textarea class="grok-input" id="loop-task-criteria" rows="3" maxlength="4096" required></textarea></div>
-        <div class="grok-form-group"><label for="loop-task-rounds">轮次上限 / Max rounds (1–3)</label><input class="grok-input" id="loop-task-rounds" type="number" min="1" max="3" step="1" value="3" required></div>
-        <p class="field-hint">最多 3 轮，沿用项目权限；完成与检查由模型报告，并非独立验证。 / Up to 3 rounds, using project permissions; results are model-reported.</p>
+        <div class="grok-form-group"><label for="loop-task-schedule">重复方式 / Repeat</label><select class="grok-input" id="loop-task-schedule"><option value="count">按次数 / By count</option><option value="interval">定时重复 / On an interval</option></select></div>
+        <div class="grok-form-group" id="loop-task-count-group"><label for="loop-task-rounds">最多运行次数 / Maximum runs</label><input class="grok-input" id="loop-task-rounds" type="number" min="1" step="1" value="3" required aria-describedby="loop-task-schedule-hint"></div>
+        <div class="grok-form-group" id="loop-task-interval-group" hidden><label for="loop-task-minutes">每隔多少分钟 / Interval in minutes</label><input class="grok-input" id="loop-task-minutes" type="number" min="1" step="1" value="5" disabled aria-describedby="loop-task-schedule-hint"></div>
+        <p class="field-hint" id="loop-task-schedule-hint"></p>
+        <p class="field-hint" id="loop-task-runtime"></p>
         <p class="project-folder-error" id="loop-task-error" role="alert"></p>
       </div>
       <footer class="grok-modal-footer"><button type="button" class="grok-btn grok-btn-subtle" id="btn-cancel-loop">取消 / Cancel</button><button type="submit" class="grok-btn grok-btn-primary" id="btn-start-loop">开始 Loop / Start Loop</button></footer>
@@ -394,6 +412,7 @@
   <script src="messages.js"></script>
   <script src="pipeline.js"></script>
   <script src="workflows.js"></script>
+  <script src="loops.js"></script>
   <script src="team-rail.js"></script>
   <script src="mcp.js"></script>
   <script src="composer.js"></script>

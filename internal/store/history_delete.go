@@ -70,6 +70,13 @@ func (s *Store) DeleteHistory(ctx context.Context, projectID, conversationID str
 			return ErrHistoryNotFound
 		}
 	}
+	var activeLoops int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM loop_jobs WHERE project_id=? AND (?='' OR conversation_id=?) AND status='active'`, projectID, conversationID, conversationID).Scan(&activeLoops); err != nil {
+		return err
+	}
+	if activeLoops != 0 {
+		return ErrHistoryBusy
+	}
 	args := historyArgs(projectID, conversationID)
 	for _, check := range []string{
 		`SELECT count(*) FROM tasks WHERE id IN (SELECT id FROM history_tasks) AND status NOT IN ('completed','failed','cancelled','interrupted')`,
@@ -82,6 +89,15 @@ func (s *Store) DeleteHistory(ctx context.Context, projectID, conversationID str
 		}
 		if live != 0 {
 			return ErrHistoryBusy
+		}
+	}
+	// The run association references both plans and tasks, so remove it first.
+	for _, statement := range []string{
+		`DELETE FROM loop_job_runs WHERE loop_id IN (SELECT id FROM loop_jobs WHERE project_id=? AND (?='' OR conversation_id=?))`,
+		`DELETE FROM loop_jobs WHERE project_id=? AND (?='' OR conversation_id=?)`,
+	} {
+		if _, err := tx.ExecContext(ctx, statement, projectID, conversationID, conversationID); err != nil {
+			return err
 		}
 	}
 	// Long-term employee/project memories are independent of chat history. Only

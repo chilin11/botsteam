@@ -34,7 +34,7 @@ func scanTask(row scanner) (*core.Task, error) {
 func loopAt(ctx context.Context, db *sql.DB, id string) (*core.LoopConfig, error) {
 	var loop core.LoopConfig
 	var snapshot string
-	err := db.QueryRowContext(ctx, `SELECT l.criteria,l.max_rounds,COALESCE(w.workflow_json,'') FROM task_loops l LEFT JOIN task_loop_workflows w ON w.task_id=l.task_id WHERE l.task_id=?`, id).Scan(&loop.Criteria, &loop.MaxRounds, &snapshot)
+	err := db.QueryRowContext(ctx, `SELECT l.criteria,l.max_rounds,COALESCE(w.workflow_json,''),COALESCE(r.loop_id,''),COALESCE(r.iteration,0) FROM task_loops l LEFT JOIN task_loop_workflows w ON w.task_id=l.task_id LEFT JOIN loop_job_runs r ON r.task_id=l.task_id WHERE l.task_id=?`, id).Scan(&loop.Criteria, &loop.MaxRounds, &snapshot, &loop.JobID, &loop.Iteration)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

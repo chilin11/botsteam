@@ -159,8 +159,8 @@
   Object.assign(i18n.en,{phase_cleanup_unknown:"Interrupted · cleanup unconfirmed",phase_waiting_cleanup:"Waiting for remote cleanup"});
   const cleanupPendingTask = task => ["cleanup_unknown","waiting_cleanup"].includes(task?.phase);
   let statusCleanupPending = 0;
-  Object.assign(i18n.zh, {loopTasks:"Loop 任务"});
-  Object.assign(i18n.en, {loopTasks:"Loop task"});
+  Object.assign(i18n.zh, {loopTasks:"Loop 计划"});
+  Object.assign(i18n.en, {loopTasks:"Loop plans"});
   function t(key) {
     const dict = i18n[currentLang] || i18n.zh;
     return dict[key] || key;
@@ -239,6 +239,7 @@
       if (settingsManager.tab === "permissions") permissionsManager?.localize();
     }
     workbench?.localize();
+    loopsManager?.localize();
     window.BotsTeamChoices?.refreshAll(); composerControls?.refresh();
     if (lastLoadedTasks.length) filterAndRenderTimeline();
   }
@@ -370,12 +371,13 @@
     return !!projectManager?.deleting.has(currentProject?.id) || (conversationsUI?.removing?.projectID === currentProject?.id && conversationsUI?.removing?.id === currentConversationId);
   }
 
+  function isLoopConversation() { return currentView.type === "project" && !!conversationsUI?.loopConversations?.has(currentConversationId); }
   function updateWorkspaceUI() {
     const hasProject = !!currentProject;
     questionInbox?.render();
     const hasWorkspace = hasProject && !isDirectoryless();
     const input = document.getElementById("chat-input-text");
-    input.disabled = !hasProject || workspaceAttachBusy || historyMutationBusy();
+    input.disabled = !hasProject || workspaceAttachBusy || historyMutationBusy() || isLoopConversation();
     document.getElementById("code-content").readOnly = !!projectManager?.deleting.has(currentProject?.id);
     input.placeholder = t(hasProject ? (isSingleBotChat() ? "directPlaceholder" : "inputPlaceholder") : "chooseFolderFirst");
     ["btn-context-files", "btn-attach-files", "btn-sidebar-knowledge"].forEach(id => {
@@ -384,6 +386,8 @@
     document.getElementById("dispatch-target-select").disabled = !hasProject || currentView.type === "bot";
     const loopButton = document.getElementById("btn-new-loop"); if (loopButton) loopButton.disabled = !hasWorkspace || currentView.type !== "project" || workspaceAttachBusy || historyMutationBusy();
     document.getElementById("composer-note").textContent = isSingleBotChat() && !isDirectoryless() ? (currentLang === "en" ? "Direct chat · this Bot only · workspace permissions apply" : "独立单聊 · 仅此 Bot 执行 · 使用当前工作目录权限") : t(currentView.type === "bot" ? "directComposerNote" : "composerNote");
+    document.getElementById("loop-conversation-banner").hidden = !isLoopConversation();
+    if (isLoopConversation()) { input.placeholder = currentLang === "en" ? "Loop conversation · scheduled runs only" : "Loop 专属会话 · 由计划调度，不能发送普通消息"; document.getElementById("composer-note").textContent = input.placeholder; }
     renderBotWorkspaces();
     document.getElementById("btn-welcome-project").hidden = hasProject;
     const heroBot = currentView.type === "bot" ? employees.find(e => e.id === currentView.id) : null;
@@ -529,7 +533,7 @@
 
   function canDeleteProject(project) {
     if (project.id !== currentProject?.id) return true;
-    if (dispatchBusy || retryBusy || workspaceAttachBusy || loopSubmitting || conversationsUI?.busy || mcpManager?.dirty || mcpManager?.busy || (currentFile && document.getElementById("code-content").value !== currentFileContent)) {
+    if (dispatchBusy || retryBusy || workspaceAttachBusy || loopsManager?.busy || conversationsUI?.busy || mcpManager?.dirty || mcpManager?.busy || (currentFile && document.getElementById("code-content").value !== currentFileContent)) {
       showNotice(currentLang === "en" ? "Save pending file/settings edits and finish current changes before deleting this project." : "请先保存文件／设置修改，并完成当前操作后再删除项目。", true); return false;
     }
     return true;
@@ -717,8 +721,8 @@
     const composer = document.getElementById("chat-input-text");
     if (currentProject && currentView.type === "project") composerDrafts.set(draftKey(), composer.value);
     currentConversationId = id || "";
-    if (currentView.type === "project") composer.value = composerDrafts.get(draftKey()) || "";
-    renderConversationRail(); updateContextBarUI(); syncTargetPickerWithView(); filterAndRenderTimeline(lastLoadedTasks); updateSendStopButton();
+    if (currentView.type === "project") composer.value = isLoopConversation() ? "" : composerDrafts.get(draftKey()) || "";
+    renderConversationRail(); syncTargetPickerWithView(); filterAndRenderTimeline(lastLoadedTasks); updateWorkspaceUI();
     window.BotsTeamChatState?.resizeInput(composer);
     focusComposer();
   }
@@ -873,6 +877,7 @@
       currentProject = next;
       // Bot clicks never inherit or remember a project directory.
       if (view.type === "project") localStorage.setItem?.("botsteam_project", next.id);
+      conversationsUI?.leaveLoop(); loopsManager?.reset();
       setView(view);
       return true;
     }
@@ -881,6 +886,7 @@
     if (currentProject && !deleted) composerDrafts.set(draftKey(), composer.value);
     composer.value = next ? composerDrafts.get(draftKey(next.id, view, "")) || "" : "";
     currentProject = next;
+    loopsManager?.reset();
     currentConversationId = "";
     conversationsUI?.reset();
     if (next && !isDirectoryless(next)) conversationsUI?.load();
@@ -1664,7 +1670,7 @@
       state: () => {
         const target = document.getElementById("dispatch-target-select").value || "team";
         const employee = currentView.type === "bot" ? employees.find(member => member.id === currentView.id) : target === "team" ? employees.find(member => member.id === currentProject?.leader_employee_id) || getLeaderEmployee() : employees.find(member => member.id === target);
-        return { scope: draftKey(), enabled: !!currentProject, tasks: lastLoadedTasks.filter(taskInCurrentView), employee, model: employee ? modelForEmployee(employee) : null, blocked: dispatchBusy || workspaceAttachBusy };
+        return { scope: draftKey(), enabled: !!currentProject && !isLoopConversation(), tasks: lastLoadedTasks.filter(taskInCurrentView), employee, model: employee ? modelForEmployee(employee) : null, blocked: dispatchBusy || workspaceAttachBusy || isLoopConversation() };
       }
     });
     return mainContext;
@@ -1676,6 +1682,7 @@
     const icon = document.getElementById("action-btn-icon");
     const label = document.getElementById("action-btn-label");
     if (!btn || !icon || !label) return;
+    if (isLoopConversation()) { btn.disabled = true; label.textContent = currentLang === "en" ? "Loop conversation" : "Loop 专属会话"; document.getElementById("btn-stop-current").hidden = true; document.getElementById("team-control-bar").hidden = true; document.getElementById("dispatcher-hint-text").textContent = currentLang === "en" ? "Manage or stop this plan in Loop plans" : "在 Loop 计划中管理或停止此计划"; return; }
 
     const single = isSingleBotChat(), isRunning = activeTaskIDs.size > 0;
     const teamBusy = !single && isRunning, waitingMembers = teamBusy && lastLoadedTasks.some(task => taskInCurrentView(task) && task.phase === "waiting_children" && ["pending","running"].includes(task.status));
@@ -1706,7 +1713,7 @@
   }
 
   async function handleSendOrStop() {
-    if (dispatchBusy) return;
+    if (dispatchBusy || isLoopConversation()) return;
     if (activeTaskIDs.size > 0 && (!isSingleBotChat() || !document.getElementById("chat-input-text").value.trim())) {
       await stopCurrentTasks();
     } else {
@@ -1715,7 +1722,7 @@
   }
 
   async function stopCurrentTasks() {
-    if (!currentProject || dispatchBusy) return;
+    if (!currentProject || dispatchBusy || isLoopConversation()) return;
     const projectID = currentProject.id;
     dispatchBusy = true;
     updateSendStopButton();
@@ -1740,7 +1747,7 @@
     const input = document.getElementById("chat-input-text");
     const draft = input.value;
     const desc = draft.trim();
-    if (!desc || !currentProject || dispatchBusy || workspaceAttachBusy || historyMutationBusy()) return;
+    if (!desc || !currentProject || dispatchBusy || workspaceAttachBusy || historyMutationBusy() || isLoopConversation()) return;
     const project = currentProject;
     const draftID = draftKey(project.id);
     composerDrafts.set(draftID, draft);
@@ -2006,14 +2013,14 @@
   function updateTaskActions(ref) {
     if (!ref.actions) return;
     const live = ["running","pending"].includes(ref.status), stopped = (ref.control?.user_interrupted || ref.status === "interrupted") && !live;
-    ref.interruptBtn.hidden = !ref.latest || !live;
+    ref.interruptBtn.hidden = !ref.latest || !live || isLoopConversation();
     ref.interruptBtn.disabled = interruptingTasks.has(ref.taskId) || !!ref.control?.user_interrupted;
     const stopLabel = ref.interruptBtn.disabled ? t("interrupting") : t("interruptTask");
     if (ref.interruptLabel) ref.interruptLabel.textContent = stopLabel;
     ref.interruptBtn.title = stopLabel;
     ref.interruptBtn.setAttribute("aria-label", stopLabel);
     ref.interruptBtn.setAttribute("aria-busy", String(interruptingTasks.has(ref.taskId)));
-    ref.continueBtn.hidden = ref.adjustBtn.hidden = !ref.latest || !stopped || !!ref.control?.replacement_task_id;
+    ref.continueBtn.hidden = ref.adjustBtn.hidden = !ref.latest || !stopped || !!ref.control?.replacement_task_id || isLoopConversation();
     ref.continueBtn.textContent=t("continueNew"); ref.adjustBtn.textContent=t("adjustRetry");
     ref.recoveryActions.hidden = ref.continueBtn.hidden && ref.adjustBtn.hidden;
     ref.phaseLabel.textContent = cleanupPendingTask(ref.currentTask) ? t(`phase_${ref.phase}`) : ref.control?.dispatch_paused ? t("dispatchPaused") : ref.control?.blocked_by ? t("blockedUpstream") : live && ref.phase ? t(`phase_${ref.phase}`) : "";
@@ -2021,6 +2028,7 @@
   }
 
   async function interruptTask(ref) {
+    if (isLoopConversation()) { openLoopTask(); return; }
     if (!ref || interruptingTasks.has(ref.taskId)) return;
     const projectID=currentProject?.id; interruptingTasks.add(ref.taskId); updateTaskActions(ref);
     try {
@@ -2032,6 +2040,7 @@
   }
 
   async function interruptBot(rootID, employeeID) {
+    if (isLoopConversation()) { openLoopTask(); return; }
     const projectID=currentProject?.id, key=`${rootID}\0${employeeID}`;
     if(!projectID||interruptingBots.has(key))return;
     const refs=Object.values(taskCards).filter(ref=>ref.latest && ref.currentTask?.project_id===projectID && ref.currentTask?.parent_id===rootID && ref.empId===employeeID && ["running","pending"].includes(ref.status));
@@ -2058,13 +2067,14 @@
   }
 
   function openRetry(ref) {
+    if (isLoopConversation()) return;
     retryTask={id:ref.taskId,projectID:currentProject.id,revision:ref.control?.revision||0};
     const select=document.getElementById("retry-task-bot");select.replaceChildren();
     for(const employee of employees){const option=document.createElement("option");option.value=employee.id;option.textContent=employeeDisplayName(employee);select.appendChild(option);}
     select.value=ref.empId;document.getElementById("retry-task-instructions").value="";document.getElementById("retry-task-error").textContent="";showModal("retry-task-modal");
   }
   async function continueTask(ref, adjusted=false) {
-    if(retryBusy)return;
+    if(retryBusy || isLoopConversation())return;
     const source=adjusted?retryTask:{id:ref.taskId,projectID:currentProject.id,revision:ref.control?.revision||0};if(!source||source.projectID!==currentProject?.id)return;
     retryBusy=true;document.getElementById("btn-confirm-retry").disabled=true;
     try {
@@ -2872,57 +2882,14 @@
   }
 
   // --- Modals & Drawer Management ---
-  let loopSubmitting = false, loopScope = "", loopConversation = "", loopUncertain = false, workflowsManager = null, loopPickerInstance = null;
+  let workflowsManager = null, loopsManager = null;
   const workflowView = {api: apiFetch, language: () => currentLang, employees: () => employees, name: employeeDisplayName, avatar: mountBotAvatar, project: () => currentProject};
-  function getWorkflows() { if (!workflowsManager && window.BotsTeamWorkflows) workflowsManager = new window.BotsTeamWorkflows.Manager({...workflowView, onChange: list => loopPicker()?.setList(list)}); return workflowsManager; }
-  function loopPicker() { if (!loopPickerInstance && window.BotsTeamWorkflows) loopPickerInstance = new window.BotsTeamWorkflows.LoopPicker(workflowView); return loopPickerInstance; }
-  function openLoopTask() {
-    if (historyMutationBusy()) return;
-    if (!currentProject || isDirectoryless() || currentView.type !== "project") { showNotice(currentLang === "en" ? "Open a project first to start a Loop." : "请先打开项目，再创建 Loop 任务。", true); return; }
-    const project = currentProject, select = document.getElementById("loop-task-bot");
-    loopScope = project.id; loopConversation = ""; loopUncertain = false;
-    select.replaceChildren();
-    const placeholder = document.createElement("option"); placeholder.value = ""; placeholder.textContent = currentLang === "en" ? "Choose one Bot" : "选择一个 Bot"; select.appendChild(placeholder);
-    for (const employee of employees) { const option = document.createElement("option"); option.value = employee.id; option.textContent = employeeDisplayName(employee); select.appendChild(option); }
-    select.value = "";
-    document.getElementById("loop-task-goal").value = ""; document.getElementById("loop-task-criteria").value = "";
-    document.getElementById("loop-task-rounds").value = "3";
-    document.getElementById("loop-task-error").textContent = ""; document.getElementById("btn-start-loop").disabled = false;
-    loopPicker()?.open(); showModal("loop-task-modal");
+  function getWorkflows() { if (!workflowsManager && window.BotsTeamWorkflows) workflowsManager = new window.BotsTeamWorkflows.Manager({...workflowView, onChange: list => loopsManager?.picker.setList(list)}); return workflowsManager; }
+  function getLoops() {
+    if (!loopsManager && window.BotsTeamLoops) loopsManager = new window.BotsTeamLoops.Manager({...workflowView, show:showModal, hide:hideModal, available:()=>!!currentProject && !isDirectoryless() && currentView.type === "project" && !historyMutationBusy(), viewConversation:job=>{ if (!conversationsUI?.selectLoop(job)) return false; loadTasks(); return true; }});
+    return loopsManager;
   }
-  async function submitLoopTask() {
-    if (loopSubmitting || loopUncertain || historyMutationBusy() || !currentProject || currentProject.id !== loopScope || currentView.type !== "project") return;
-    const picker = loopPicker(), workflowMode = picker?.mode === "workflow", bot = document.getElementById("loop-task-bot").value, workflowID = document.getElementById("loop-task-workflow").value, goal = document.getElementById("loop-task-goal").value.trim(), criteria = document.getElementById("loop-task-criteria").value.trim(), rounds = Number(document.getElementById("loop-task-rounds").value), error = document.getElementById("loop-task-error"), button = document.getElementById("btn-start-loop"), en = currentLang === "en";
-    const flow = picker?.list.find(item => item.id === workflowID), leader = picker?.leader();
-    if (workflowMode ? (!flow || !leader) : !employees.some(employee => employee.id === bot)) { error.textContent = workflowMode ? (!leader ? (en ? "This project has no team Leader configured." : "当前项目没有配置团队 Leader。") : (en ? "Choose a saved workflow." : "请选择一个工作流。")) : (en ? "Choose a Bot." : "请选择 Bot。"); return; }
-    if (!goal || !criteria || new TextEncoder().encode(criteria).length > 4096 || !Number.isInteger(rounds) || rounds < 1 || rounds > 3) { error.textContent = en ? "Enter a goal and criteria, and set 1–3 rounds." : "请填写目标和完成条件（最多 4096 字节），并设置 1–3 轮。"; return; }
-    loopSubmitting = true; button.disabled = true; error.textContent = "";
-    const fields = ["loop-task-bot", "loop-task-workflow", "loop-task-goal", "loop-task-criteria", "loop-task-rounds"].map(id => document.getElementById(id)).concat(Array.from(document.querySelectorAll("#loop-task-mode button"))); fields.forEach(field => { field.disabled = true; });
-    let sentTask = false;
-    try {
-      if (!loopConversation) {
-        const response = await apiFetch("/api/conversations", {method:"POST", body:{project_id:loopScope, title:`Loop · ${goal.slice(0, 80)}`}}), data = await response.json();
-        if (!response.ok || !data.id || data.project_id !== loopScope) throw new Error(data.error || `HTTP ${response.status}`);
-        loopConversation = data.id;
-      }
-      if (currentProject?.id !== loopScope || currentView.type !== "project") throw new Error(en ? "Project changed; Loop was not started." : "项目已切换，Loop 未启动。");
-      sentTask = true;
-      const body = workflowMode
-        ? {project_id:loopScope, conversation_id:loopConversation, channel:"project", mode:"leader", title:goal.slice(0,60), description:goal, loop:{criteria,max_rounds:rounds,workflow_id:flow.id}}
-        : {project_id:loopScope, conversation_id:loopConversation, channel:"project", assigned_employee_id:bot, mode:"direct", title:goal.slice(0,60), description:goal, loop:{criteria,max_rounds:rounds}};
-      const response = await apiFetch("/api/tasks", {method:"POST", body});
-      if (!response.ok) { if (response.status >= 400 && response.status < 500 && ![408, 425, 429].includes(response.status)) sentTask = false; const data = await response.json(); throw new Error(data.error || `HTTP ${response.status}`); }
-      const created = await response.json();
-      if (!created.id || created.project_id !== loopScope || created.conversation_id !== loopConversation || (workflowMode && created.loop?.workflow_id !== flow.id)) throw new Error("Invalid task receipt");
-      sentTask = false;
-      rememberConversationTarget(loopConversation, workflowMode ? leader.id : bot);
-      loopSubmitting = false; hideModal("loop-task-modal");
-      if (currentProject?.id === loopScope && currentView.type === "project") { conversationsUI?.load(loopConversation); loadTasks(); pollStatus(); }
-    } catch (err) {
-      if (sentTask) { loopUncertain = true; error.textContent = en ? "Submission may have succeeded. Check the new conversation before retrying; it will not be resent automatically." : "提交结果未知，可能已启动。请先检查新对话，系统不会自动重发。"; conversationsUI?.load(loopConversation); }
-      else error.textContent = err.message;
-    } finally { loopSubmitting = false; fields.forEach(field => { field.disabled = false; }); button.disabled = loopUncertain; }
-  }
+  function openLoopTask() { getLoops()?.open(); }
 
 
   const modalFocus = new Map();
@@ -2950,13 +2917,14 @@
       settingsManager?.hide();
       if (settingsManager?.dirty) settingsManager.edit(settingsManager.providers.find(provider => provider.id === settingsManager.selected) || null, true);
     }
-    if(id==="loop-task-modal"&&loopSubmitting)return;
+    if ((id === "loop-task-modal" || id === "loops-modal") && loopsManager && !loopsManager.canClose(id)) return;
     if (id === "workflows-modal") workflowsManager?.revert(); // discard already confirmed above
     if(id==="retry-task-modal"&&retryBusy)return;
     document.getElementById(id)?.classList.remove("active");
     syncModalState();
     modalFocus.get(id)?.focus?.();
     modalFocus.delete(id);
+    if (id === "loop-task-modal" || id === "loops-modal") loopsManager?.closed(id);
   }
 
   function setAttachMenu(open) {
@@ -3148,9 +3116,8 @@
     document.getElementById("btn-new-loop").addEventListener("click", openLoopTask);
     document.getElementById("btn-sidebar-workflows").addEventListener("click", () => { const manager = getWorkflows(); if (!manager) return; manager.mount(document.getElementById("workflows-settings-root")); manager.load(); showModal("workflows-modal"); });
     document.getElementById("btn-close-workflows-x").addEventListener("click", () => hideModal("workflows-modal"));
-    document.getElementById("btn-close-loop").addEventListener("click",()=>hideModal("loop-task-modal"));
-    document.getElementById("btn-cancel-loop").addEventListener("click",()=>hideModal("loop-task-modal"));
-    document.getElementById("loop-task-form").addEventListener("submit",event=>{event.preventDefault();submitLoopTask();});
+    document.getElementById("btn-loop-manage").addEventListener("click", openLoopTask);
+    document.getElementById("btn-loop-leave").addEventListener("click", () => conversationsUI?.leaveLoop());
     document.getElementById("retry-task-form").addEventListener("submit",event=>{event.preventDefault();continueTask(null,true);});
     document.getElementById("bot-workspace-select").addEventListener("change", event => changeBotWorkspace(event.target.value));
     document.getElementById("btn-bot-workspace-folder").addEventListener("click", () => { composerControls?.close(false); projectManager?.open(currentView.type === "bot" ? {...currentView} : undefined); });

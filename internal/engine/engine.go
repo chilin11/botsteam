@@ -60,7 +60,8 @@ type job struct {
 	yield             chan struct{}
 	err               error
 	runID, phase      string
-	questionsClosed   bool // guarded by Engine.mu; closed before attempt teardown
+	questionsClosed   bool           // guarded by Engine.mu; closed before attempt teardown
+	loopAdmission     *loopAdmission // interval's non-blocking first execution reservation
 }
 type Engine struct {
 	store              *store.Store
@@ -85,6 +86,8 @@ type Engine struct {
 
 	workerSessions sync.Map                    // shared member-session directory -> exclusive task ID
 	questions      map[string]*pendingQuestion // live Run-bound user decisions; guarded by mu
+	loopStop       chan struct{}
+	loopDone       chan struct{}
 }
 
 func NewEngine(s *store.Store, opts Options) *Engine {
@@ -99,6 +102,7 @@ func NewEngine(s *store.Store, opts Options) *Engine {
 	}
 	e := &Engine{store: s, opts: opts, sem: make(chan struct{}, opts.MaxConcurrentRuns), jobs: map[string]*job{}, activeRuns: map[string]*piruntime.Client{}, stopping: map[string]bool{}, roots: map[string]*rootLease{}, changed: make(chan struct{}), subscribers: map[chan core.Event]struct{}{}}
 	e.remoteReservations = map[string]func(){}
+	e.loopStop, e.loopDone = make(chan struct{}), make(chan struct{})
 	ctx, cancel := context.WithTimeout(context.Background(), opts.CleanupTimeout)
 	defer cancel()
 	e.initErr = s.RecoverInterruptedRuns(ctx)
@@ -108,6 +112,10 @@ func NewEngine(s *store.Store, opts Options) *Engine {
 	if e.initErr == nil {
 		e.pruneSessions(ctx)
 	}
+	if e.initErr == nil {
+		e.initErr = s.RebaseLoopSchedules(ctx, time.Now().UTC())
+	}
+	go e.loopScheduler()
 	return e
 }
 func (e *Engine) signalLocked() { close(e.changed); e.changed = make(chan struct{}) }
@@ -119,6 +127,7 @@ func (e *Engine) newJobLocked(parent context.Context, t *core.Task) *job {
 }
 func (e *Engine) run(j *job) {
 	err := e.execute(j)
+	e.releaseLoopAdmission(j)
 	e.mu.Lock()
 	j.err = err
 	delete(e.jobs, j.taskID)
@@ -453,6 +462,9 @@ func (e *Engine) beginStop(ctx context.Context, projectID, conversationID string
 	if p == nil {
 		return nil, nil, fmt.Errorf("project %s not found", projectID)
 	}
+	if err = e.pauseLoopJobsLocked(ctx, projectID, conversationID); err != nil {
+		return nil, nil, err
+	}
 	e.stopping[key] = true
 	active, err := e.store.ListActiveTasksByProject(ctx, projectID)
 	if err != nil {
@@ -573,6 +585,7 @@ func (e *Engine) Close(ctx context.Context) error {
 	e.mu.Lock()
 	if e.closeDone == nil {
 		e.closed = true
+		close(e.loopStop)
 		e.closeDone = make(chan struct{})
 		jobs := make([]*job, 0, len(e.jobs))
 		for _, j := range e.jobs {
@@ -585,6 +598,7 @@ func (e *Engine) Close(ctx context.Context) error {
 			compactions = append(compactions, c)
 		}
 		go func() {
+			<-e.loopDone // no scheduler may touch SQLite after it closes
 			err := e.drain(context.Background(), jobs)
 			for _, c := range compactions {
 				<-c.done // includes Pi teardown and host cleanup

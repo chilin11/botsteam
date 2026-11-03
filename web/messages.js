@@ -57,7 +57,7 @@
       run.lastAt=event.created_at;run.lastEventID=event.id;
       if(event.type==="run_starting")run.phase="starting";
       if(event.type==="run_ready")run.phase="responding";
-      if(event.type==="loop_round" && Number.isInteger(data.round) && Number.isInteger(data.max_rounds) && data.round>=1 && data.round<=data.max_rounds && data.max_rounds<=3)run.loopRound={round:data.round,max:data.max_rounds};
+      if(event.type==="loop_round" && Number.isSafeInteger(data.round) && Number.isSafeInteger(data.max_rounds) && data.round>=1 && (data.max_rounds===0 || data.round<=data.max_rounds))run.loopRound={round:data.round,max:data.max_rounds};
       messageBoundary(run,event,data);
       if(!run.messageOpen&&(interrupted(event.type)||event.type.startsWith("permission_")||event.type==="task_phase"&&data.phase==="waiting_children"))run.speechBreak=true;
       if (event.type === "text_delta") {
@@ -178,7 +178,7 @@
       ref.lastActivityLabel.textContent=observed;
       ref.presenceTime.hidden=!observed||!["responding","tool"].includes(state?.kind);
       if(observed){ref.presenceTime.textContent=`· ${new Date(last.at).toLocaleTimeString(english?"en-GB":"zh-CN",{hour12:false})}`;ref.presenceTime.dateTime=new Date(last.at).toISOString();ref.presenceTime.title=observed;}
-      if(!state && entry.loopRound) { ref.presence.hidden=false; ref.presenceTime.hidden=true; const loop=entry.loopRound, summary=entry.summary||entry.task?.result_summary||""; let outcome=english?"stopped or incomplete; not verified":"已停止或未完成，未验证"; if(entry.status==="completed")outcome=english?"model-reported, not independently verified":"模型报告完成，未独立验证"; else if(summary.includes("round limit"))outcome=english?"round limit reached; not verified":"达到轮次上限，未验证"; else if(summary.includes("Loop blocked"))outcome=english?"blocked; not verified":"遇到阻碍，未验证"; ref.presenceLabel.textContent=`Loop ${loop.round}/${loop.max} · ${outcome}`; ref.presence.dataset.state="settled"; return; }
+      if(!state && entry.loopRound) { ref.presence.hidden=false; ref.presenceTime.hidden=true; const loop=entry.loopRound, summary=entry.summary||entry.task?.result_summary||""; let outcome=english?"stopped or incomplete; not verified":"已停止或未完成，未验证"; if(entry.status==="completed")outcome=english?"model-reported, not independently verified":"模型报告结果，未独立验证"; else if(summary.includes("round limit"))outcome=english?"round limit reached; not verified":"达到轮次上限，未验证"; else if(summary.includes("Loop blocked"))outcome=english?"blocked; not verified":"遇到阻碍，未验证"; ref.presenceLabel.textContent=`Loop ${loop.round}${loop.max ? `/${loop.max}` : ""} · ${outcome}`; ref.presence.dataset.state="settled"; return; }
       if(!state)return;
       const labels={typing:["正在回复","Replying"],responding:["等待响应","Waiting for response"],starting:["正在启动","Starting"],queued:["已收到 · 等待执行","Received · queued"],waiting_children:["等待本轮成员交付","Waiting for this turn’s members"],waiting_dependency:["等待前置交付","Waiting for dependency"],workspace_queue:["等待工作区","Waiting for workspace"],run_slot_queue:["等待空闲执行位","Waiting for a run slot"],waiting_approval:["等待你的授权","Waiting for your approval"],dispatch_paused:["自动派工已暂停","Auto-dispatch paused"]};
       labels.conversation_queue = ["等待前一条回复", "Waiting for the previous response"];
@@ -186,7 +186,7 @@
       labels.cleanup_unknown=["已中断 · 清理待核验","Interrupted · cleanup unconfirmed"];
       labels.waiting_cleanup=["等待远端清理","Waiting for remote cleanup"];
       const label=speechOnly && ["tool", "responding"].includes(state.kind) ? (english ? "Working" : "执行中") : state.kind==="tool"?(window.BotsTeamActivity?.describe({name:state.tool,args:{}},english).title||(english?"Using tool":"正在使用工具")):(labels[state.kind]||labels.responding)[english?1:0];
-      const loop = entry.loopRound; const displayLabel = loop ? `Loop ${loop.round}/${loop.max} · ${label}` : label;
+      const loop = entry.loopRound; const displayLabel = loop ? `Loop ${loop.round}${loop.max ? `/${loop.max}` : ""} · ${label}` : label;
       if(ref.presenceLabel.textContent!==displayLabel)ref.presenceLabel.textContent=displayLabel;ref.presence.dataset.state=state.kind;
       if(speechOnly)ref.presenceTime.hidden=true;
     }

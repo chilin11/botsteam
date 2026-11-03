@@ -1,0 +1,38 @@
+/* Loop management extends the existing modal, form, color and motion tokens. */
+.loops-dialog { width: 760px; }
+.loops-dialog .grok-modal-body { min-height: 160px; }
+.loops-toolbar, .loop-job-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.loops-toolbar { margin: 16px 0 8px; }
+.loops-feedback { min-height: 20px; margin: 8px 0; font-size: 13px; color: var(--text-muted); overflow-wrap: anywhere; }
+.loops-feedback.is-error, .loop-job-error { color: var(--accent-rose); }
+.loops-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.loop-job { min-width: 0; padding: 16px; border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); background: var(--bg-card-subtle); }
+.loop-job.is-new { animation: surface-enter var(--duration-enter) var(--ease-enter) both; animation-delay: var(--loop-delay, 0ms); }
+.loop-job-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 16px; }
+.loop-job h3 { flex: 1 1 240px; margin: 0; font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+.loop-job-status { padding: 2px 8px; border: 1px solid var(--border-medium); border-radius: var(--radius-sm); color: var(--text-muted); font-size: 12px; }
+.loop-job-status[data-status="active"] { color: var(--text-main); background: var(--bg-active); }
+.loop-job-info { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px 16px; margin: 12px 0; font-size: 12px; }
+.loop-job-info > div { min-width: 0; overflow-wrap: anywhere; }
+.loop-job-info dt { color: var(--text-dim); }
+.loop-job-info dd { margin: 4px 0 0; color: var(--text-main); font-variant-numeric: tabular-nums; }
+.loop-job-error { margin: 8px 0; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.loop-job-actions { margin-top: 12px; }
+.loop-job-details { margin-top: 12px; font-size: 12px; color: var(--text-muted); }
+.loop-job-details summary { cursor: pointer; width: fit-content; }
+.loop-job-details p { white-space: pre-wrap; overflow-wrap: anywhere; }
+#loop-task-form .grok-form-group, #loop-task-form .grok-input { min-width: 0; max-width: 100%; }
+#loop-task-form .loop-mode-choices button { min-width: 0; }
+#loop-task-form .loop-mode-choices button:hover:not(:disabled) { background: var(--bg-hover); }
+#loops-modal button:active:not(:disabled), #loop-task-modal button:active:not(:disabled) { transform: translateY(1px); }
+#loops-modal button:focus-visible, #loop-task-modal :is(button, input, select, textarea):focus-visible { outline: 2px solid var(--border-focus); outline-offset: 3px; }
+#loops-modal button:disabled, #loop-task-modal button:disabled { opacity: .5; cursor: not-allowed; }
+.loop-conversation-banner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 12px 16px; border-bottom: 1px solid var(--border-subtle); background: var(--bg-card-subtle); color: var(--text-muted); font-size: 12px; }
+.loop-conversation-banner[hidden] { display: none; }
+@media (max-width: 520px) {
+  .loop-job { padding: 12px; }
+  .loop-job-info { grid-template-columns: minmax(0, 1fr); }
+  .loops-toolbar .grok-btn, .loop-job-actions .grok-btn { min-height: 40px; }
+  #loop-task-form .grok-modal-footer { flex-wrap: wrap; }
+}
+@media (prefers-reduced-motion: reduce) { .loop-job.is-new { animation: none; } }

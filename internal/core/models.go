@@ -111,6 +111,7 @@ type HandoffContract struct {
 type Conversation struct {
 	ID          string    `json:"id"`
 	ProjectID   string    `json:"project_id"`
+	LoopID      string    `json:"loop_id,omitempty"`
 	Title       string    `json:"title"`
 	TitleSource string    `json:"title_source"` // "default" (from the first message) or "manual"
 	Archived    bool      `json:"archived"`
@@ -135,6 +136,8 @@ const TaskKindReview = "review"
 type LoopConfig struct {
 	Criteria   string    `json:"criteria"`
 	MaxRounds  int       `json:"max_rounds"`
+	JobID      string    `json:"job_id"`
+	Iteration  int       `json:"iteration"`
 	WorkflowID string    `json:"workflow_id,omitempty"`
 	Workflow   *Workflow `json:"workflow,omitempty"`
 }

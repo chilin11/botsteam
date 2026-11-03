@@ -144,7 +144,7 @@ func (e *Engine) execute(j *job) (result error) {
 			// Opaque, conservative: remote roots cannot be compared locally.
 			lane = "remote:" + p.Workspace.AuthorityID
 		}
-		release, getErr := e.acquireLane(j.ctx, lane, group, func() { e.setPhase(j, "run_slot_queue") })
+		release, getErr := e.acquireTaskLane(j, lane, group, func() { e.setPhase(j, "run_slot_queue") })
 		if getErr != nil {
 			return getErr
 		}
@@ -456,9 +456,7 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 		status, rs := core.TaskCompleted, core.RunSettled
 		reason := ""
 		summary := store.BoundText(strings.TrimSpace(finalText), 8192)
-		if t.Loop != nil && loopFailure == "" {
-			summary = store.BoundText("Loop completion is model-reported, not independently verified.\n"+summary, 8192)
-		}
+		summary = loopSummary(t, loopFailure, summary)
 		if needsCapabilityEscalation(t, summary) {
 			status = core.TaskFailed // model turn settled, but its work is not a successful dependency
 			reason = "Capability escalation requested; see the persisted delivery"
@@ -702,8 +700,12 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 		if t.Loop == nil {
 			break
 		}
-		if failure, done := loopOutcome(t, loopStatus(finalText), round, rounds, workflowRan); done {
-			loopFailure = failure // the authoritative Pi reply is preserved; the summary carries the outcome
+		failure, done, outcomeErr := e.settledLoopOutcome(j.ctx, t, runID, finalText, round, rounds, workflowRan)
+		if outcomeErr != nil {
+			return outcomeErr
+		}
+		if done {
+			loopFailure = failure // authoritative reply remains intact
 			break
 		}
 	}

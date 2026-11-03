@@ -41,6 +41,12 @@ func (e *Engine) InterruptTask(ctx context.Context, id string, req InterruptRequ
 		e.mu.Unlock()
 		return e.store.GetTask(ctx, id)
 	}
+	if task.Channel == core.ChannelProject && task.ConversationID != "" {
+		if err = e.pauseLoopJobsLocked(ctx, task.ProjectID, task.ConversationID); err != nil {
+			e.mu.Unlock()
+			return nil, err
+		}
+	}
 	j := e.jobs[id]
 	if j != nil {
 		j.cancel()
@@ -122,6 +128,9 @@ func (e *Engine) RetryTask(ctx context.Context, id string, req RetryRequest) (*c
 	source, err := e.store.GetTask(ctx, id)
 	if err != nil || source == nil {
 		return nil, errors.New("task not found")
+	}
+	if source.Loop != nil && source.Loop.JobID != "" {
+		return nil, errors.New("resume this plan from Loop tasks; individual scheduled iterations cannot be retried")
 	}
 	if e.fencedLocked(source.ProjectID, source.ConversationID) {
 		return nil, ErrProjectStopping

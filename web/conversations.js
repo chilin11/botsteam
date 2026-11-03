@@ -6,12 +6,26 @@
   const storageKey = projectID => `botsteam_conversation:${projectID}`;
   class Conversations {
     // options: api(url, init), project(), language(), icon(el, name, size), onSelect(id), notice(message, error)
-    constructor(options) { this.o = options; this.list = []; this.archived = []; this.selected = ""; this.scope = ""; this.sequence = 0; this.showArchived = false; this.editing = ""; this.editDrafts = new Map(); this.busy = false; this.deleted = new Set(); }
+    constructor(options) { this.o = options; this.list = []; this.archived = []; this.loopConversations = new Map(); this.selected = ""; this.scope = ""; this.sequence = 0; this.navigation = 0; this.showArchived = false; this.editing = ""; this.editDrafts = new Map(); this.busy = false; this.deleted = new Set(); }
     text(zh, en) { return this.o.language() === "en" ? en : zh; }
-    reset() { this.sequence++; this.list = []; this.archived = []; this.selected = ""; this.scope = this.o.project()?.id || ""; this.showArchived = false; this.editing = ""; this.editDrafts.clear(); }
-    current() { return this.list.find(item => item.id === this.selected) || null; }
+    reset() { this.sequence++; this.navigation++; this.list = []; this.archived = []; this.loopConversations.clear(); this.selected = ""; this.scope = this.o.project()?.id || ""; this.showArchived = false; this.editing = ""; this.editDrafts.clear(); }
+    current() { return this.loopConversations.get(this.selected) || this.list.find(item => item.id === this.selected) || null; }
     title(item) { return item?.title || this.text("新对话", "New conversation"); }
-    remember() { try { if (this.scope) { if (this.selected) localStorage.setItem(storageKey(this.scope), this.selected); else localStorage.removeItem?.(storageKey(this.scope)); } } catch { /* preference only */ } }
+    remember() { if (this.loopConversations.has(this.selected)) return; try { if (this.scope) { if (this.selected) localStorage.setItem(storageKey(this.scope), this.selected); else localStorage.removeItem?.(storageKey(this.scope)); } } catch { /* preference only */ } }
+    selectLoop(job) {
+      if (!job.id || !job.conversation_id || job.project_id !== this.o.project()?.id) return false;
+      if (this.scope !== job.project_id) this.reset();
+      this.sequence++; this.navigation++; // Old ordinary loads/creates must not undo explicit navigation.
+      this.loopConversations.set(job.conversation_id, {id:job.conversation_id, project_id:job.project_id, title:job.title || job.goal, loop_id:job.id});
+      this.selected = job.conversation_id; this.o.onSelect(this.selected); return true;
+    }
+    leaveLoop() {
+      if (!this.loopConversations.has(this.selected)) return;
+      this.sequence++; this.navigation++;
+      let saved = ""; try { saved = localStorage.getItem(storageKey(this.scope)); } catch { /* preference only */ }
+      this.selected = this.list.find(item => item.id === saved)?.id || this.list[0]?.id || "";
+      this.remember(); this.o.onSelect(this.selected);
+    }
     async load(preferred = "") {
       const project = this.o.project(); if (!project) return;
       if (this.scope !== project.id) this.reset();
@@ -23,18 +37,20 @@
         return Array.isArray(data) ? data.filter(item => item.project_id === scope && !this.deleted.has(`${scope}:${item.id}`)) : [];
       };
       try {
-        const [list, archived] = await Promise.all([fetchList(false), fetchList(true)]);
+        const [all, allArchived] = await Promise.all([fetchList(false), fetchList(true)]);
         if (sequence !== this.sequence || this.o.project()?.id !== scope) return;
+        for (const item of [...all, ...allArchived]) if (item.loop_id) this.loopConversations.set(item.id, item);
+        const list = all.filter(item => !item.loop_id), archived = allArchived.filter(item => !item.loop_id);
         this.list = list; this.archived = archived;
         let saved = ""; try { saved = localStorage.getItem(storageKey(scope)) || ""; } catch { /* ignore */ }
-        const next = [preferred, this.selected, saved].find(id => id && list.some(item => item.id === id)) || list[0]?.id || "";
+        const next = preferred && list.some(item => item.id === preferred) ? preferred : this.loopConversations.has(this.selected) ? this.selected : [this.selected, saved].find(id => id && list.some(item => item.id === id)) || list[0]?.id || "";
         if (next !== this.selected) { this.selected = next; this.remember(); this.o.onSelect(next); }
         else this.o.rerender?.(); // titles/order may change without a selection change
       } catch (error) { if (sequence === this.sequence) this.o.notice(error.message, true); }
     }
-    select(id) { if (!id || id === this.selected || !this.list.some(item => item.id === id)) return; this.selected = id; this.remember(); this.o.onSelect(id); }
-    // An unseen ID (e.g. created by a send or another window) triggers one reload.
-    observe(ids) { if ([...ids].some(id => id && !this.deleted.has(`${this.scope}:${id}`) && !this.list.some(item => item.id === id) && !this.archived.some(item => item.id === id))) this.load(); }
+    select(id) { if (!id || id === this.selected || !this.list.some(item => item.id === id)) return; this.sequence++; this.navigation++; this.selected = id; this.remember(); this.o.onSelect(id); }
+    // Loop IDs are known, but never become ordinary navigation candidates.
+    observe(ids) { if ([...ids].some(id => id && !this.loopConversations.has(id) && !this.deleted.has(`${this.scope}:${id}`) && !this.list.some(item => item.id === id) && !this.archived.some(item => item.id === id))) this.load(); }
     async request(url, body) {
       const response = await this.o.api(url, { method: "POST", body }); const data = await response.json();
       if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
@@ -42,9 +58,9 @@
     }
     async create() {
       const project = this.o.project(); if (!project || this.busy) return;
-      this.busy = true;
-      try { const created = await this.request("/api/conversations", { project_id: project.id }); if (this.o.project()?.id === project.id) await this.load(created.id); }
-      catch (error) { this.o.notice(error.message, true); }
+      this.busy = true; const navigation = ++this.navigation;
+      try { const created = await this.request("/api/conversations", { project_id: project.id }); if (this.o.project()?.id === project.id && navigation === this.navigation) await this.load(created.id); }
+      catch (error) { if (this.o.project()?.id === project.id && navigation === this.navigation) this.o.notice(error.message, true); }
       finally { this.busy = false; }
     }
     async update(id, patch) {

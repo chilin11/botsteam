@@ -38,15 +38,16 @@ func (e *Engine) freezeLoop(ctx context.Context, req SubmitTaskRequest, mode cor
 	}
 	loop := *req.Loop
 	loop.Workflow = nil
-	if strings.TrimSpace(req.Description) == "" || strings.TrimSpace(loop.Criteria) == "" || len(loop.Criteria) > 4096 || loop.MaxRounds < 1 || loop.MaxRounds > 3 {
-		return nil, errors.New("loop requires a goal, criteria and 1–3 rounds")
+	loop.JobID, loop.Iteration = "", 0 // only the server's scheduler may assign ownership
+	if strings.TrimSpace(req.Description) == "" || strings.TrimSpace(loop.Criteria) == "" || len(loop.Criteria) > 4096 || loop.MaxRounds < 1 {
+		return nil, errors.New("loop requires a goal, criteria and a positive round count")
 	}
 	if loop.WorkflowID != "" && len(req.Description) > maxWorkflowGoal {
 		return nil, fmt.Errorf("workflow loop goal must be at most %d bytes (each step receives it in full)", maxWorkflowGoal)
 	}
 	if loop.WorkflowID == "" {
 		if mode != core.ModeDirect {
-			return nil, errors.New("loop requires a direct Bot, goal, criteria and 1–3 rounds")
+			return nil, errors.New("loop requires a direct Bot, goal, criteria and a positive round count")
 		}
 		return &loop, nil
 	}
@@ -71,6 +72,9 @@ func (e *Engine) freezeLoop(ctx context.Context, req SubmitTaskRequest, mode cor
 // starts the next fixed workflow round or reports the outcome against criteria.
 func workflowLoopPrompt(t *core.Task, ran int) string {
 	w := t.Loop.Workflow
+	if t.Loop.JobID != "" {
+		return fmt.Sprintf("\n\nScheduled workflow iteration %d: exactly ONE full round of %q (id %s); rounds already started in this iteration: %d. If zero, call workflow_run. If one, only assess its delivered results; never start another round. Do not do the steps yourself or use delegate_tasks. End the assessment with one separate LOOP_STATUS: COMPLETE (criteria met), LOOP_STATUS: CONTINUE (more work remains), or LOOP_STATUS: BLOCKED (needs the user). The application owns repetitions. Your judgement is not independent verification.\nCriteria:\n%s", t.Loop.Iteration, w.Name, w.ID, ran, t.Loop.Criteria) + workflowStepsText(w)
+	}
 	return fmt.Sprintf("\n\nWorkflow Loop: run the user's process %q (id %s) for this goal, at most %d rounds; rounds run so far: %d. Call workflow_run to run a round (optional per-step notes, e.g. what to fix). When a round's results arrive, judge them against the done criteria: met → end with LOOP_STATUS: COMPLETE; needs the user → LOOP_STATUS: BLOCKED; not yet and rounds remain → run another round; no rounds left → LOOP_STATUS: CONTINUE. Don't do the steps yourself or use delegate_tasks. Your judgement is not independent verification.\nDone when:\n%s",
 		w.Name, w.ID, t.Loop.MaxRounds, ran, t.Loop.Criteria) + workflowStepsText(w)
 }
@@ -101,6 +105,9 @@ func (e *Engine) loopTurn(ctx context.Context, t *core.Task) (string, int, error
 		return "", 0, nil
 	}
 	if !workflowLoop(t) {
+		if t.Loop.JobID != "" {
+			return fmt.Sprintf("\n\nScheduled Loop iteration %d. Do one pass only; the application, not you, controls future repetitions. Use prior findings without claiming old checks are new.", t.Loop.Iteration) + singleLoopPrompt + t.Loop.Criteria, 0, nil
+		}
 		return singleLoopPrompt + t.Loop.Criteria, 0, nil
 	}
 	ran, err := e.workflowRounds(ctx, t.ID)
@@ -113,6 +120,9 @@ func (e *Engine) loopTurn(ctx context.Context, t *core.Task) (string, int, error
 // loopProgress is the displayed round: a workflow Loop has one Leader turn
 // per round (dispatch-and-yield or evaluate), so it shows the workflow round.
 func loopProgress(t *core.Task, round, rounds, workflowRan int) (int, int) {
+	if t.Loop != nil && t.Loop.JobID != "" {
+		return t.Loop.Iteration, 0
+	}
 	if workflowLoop(t) {
 		return max(workflowRan, 1), t.Loop.MaxRounds
 	}
@@ -122,6 +132,19 @@ func loopProgress(t *core.Task, round, rounds, workflowRan int) (int, int) {
 // loopOutcome reports whether a settled reply ends the Loop and its failure
 // text ("" = model-reported completion). Missing markers consume the budget.
 func loopOutcome(t *core.Task, status string, round, rounds, workflowRan int) (string, bool) {
+	if t.Loop != nil && t.Loop.JobID != "" {
+		if workflowLoop(t) && workflowRan == 0 {
+			return "Workflow iteration ended without running its workflow; completion not verified.", true
+		}
+		switch status {
+		case "COMPLETE", "CONTINUE":
+			return "", true
+		case "BLOCKED":
+			return "Loop blocked; completion not verified.", true
+		default:
+			return "Loop iteration returned no valid status; paused for inspection.", true
+		}
+	}
 	if workflowLoop(t) {
 		return workflowLoopOutcome(status, workflowRan, t.Loop.MaxRounds), true
 	}
@@ -147,4 +170,29 @@ func workflowStepsText(w *core.Workflow) string {
 		}
 	}
 	return b.String()
+}
+
+func loopSummary(t *core.Task, failure, summary string) string {
+	if t.Loop == nil || failure != "" {
+		return summary
+	}
+	prefix := "Loop completion is model-reported, not independently verified.\n"
+	if t.Loop.JobID != "" {
+		prefix = "Loop iteration assessment is model-reported, not independently verified.\n"
+	}
+	return store.BoundText(prefix+summary, 8192)
+}
+
+func (e *Engine) settledLoopOutcome(ctx context.Context, t *core.Task, runID, text string, round, rounds, workflowRan int) (string, bool, error) {
+	status := loopStatus(text)
+	failure, done := loopOutcome(t, status, round, rounds, workflowRan)
+	if done && t.Loop.JobID != "" {
+		if status == "" {
+			status = "INVALID"
+		}
+		if err := e.emit(ctx, t.ID, runID, "loop_outcome", status); err != nil {
+			return "", false, err
+		}
+	}
+	return failure, done, nil
 }

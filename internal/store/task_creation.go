@@ -162,8 +162,8 @@ func insertPendingTask(ctx context.Context, tx *sql.Tx, t *core.Task) error {
 			}
 			snapshot = string(raw)
 		}
-		if t.ParentID != "" || t.Mode != wantMode || strings.TrimSpace(t.Loop.Criteria) == "" || len(t.Loop.Criteria) > 4096 || t.Loop.MaxRounds < 1 || t.Loop.MaxRounds > 3 {
-			return errors.New("loop requires a root task in the matching mode, criteria and 1–3 rounds")
+		if t.ParentID != "" || t.Mode != wantMode || strings.TrimSpace(t.Loop.Criteria) == "" || len(t.Loop.Criteria) > 4096 || t.Loop.MaxRounds < 1 {
+			return errors.New("loop requires a root task in the matching mode, criteria and positive rounds")
 		}
 		if _, err = tx.ExecContext(ctx, `INSERT INTO task_loops(task_id,criteria,max_rounds) VALUES(?,?,?)`, t.ID, t.Loop.Criteria, t.Loop.MaxRounds); err != nil {
 			return err
