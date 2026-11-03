@@ -102,7 +102,13 @@
       this.feedback = el("p", "settings-feedback"); this.feedback.setAttribute("role", "status"); this.feedback.setAttribute("aria-live", "polite");
       actions.append(this.label, this.deleteButton, this.saveButton); bar.append(actions, this.feedback); this.bar = bar;
       const heading = el("div", "settings-pane-heading");
-      heading.append(el("p", "", this.text("给团队一个固定流程：谁先做、谁后做、各做什么（如 构建 → 检查 → 发布），所有项目通用。写清什么时候用，Leader 遇到合适的请求会按这个流程派活，具体怎么做由各 Bot 自己判断。也可以在 Loop 里选它反复跑到达成目标。", "Give the team a fixed process: who goes first, who next, and what each does (e.g. build → check → publish), usable in every project. Say when to use it; the Leader follows it for fitting requests and each Bot works out the details. A Loop can also rerun it until the goal is met.")));
+      // Plain-language guide: what it is, one complete example, how it starts.
+      const example = el("p", "wf-intro-example");
+      example.append(el("strong", "", this.text("例如「处理 GitHub Issues」：", "Example \"Handle GitHub issues\": ")), document.createTextNode(this.text("初级后端 查看新 issue、挑出要修的 → 高级后端 修复 → 代码审查 检查改动 → 初级后端 发布新版本", "Junior backend reviews new issues and picks what to fix → Senior backend fixes them → Code reviewer checks the changes → Junior backend publishes a release")));
+      heading.append(
+        el("p", "", this.text("把常用的做事流程存下来：哪个 Bot 先做、哪个接着做、每步做什么。所有项目通用，每步只写一句话，具体怎么做由各 Bot 自己判断。", "Save a routine way of working: which Bot goes first, who follows, and what each step does. Usable in every project; one line per step, and each Bot works out the details.")),
+        example,
+        el("p", "", this.text("怎么用：在团队对话里说「按处理 GitHub Issues 的流程走」，或者 Leader 遇到符合「什么时候用」的请求时自己选用；想反复跑到达成目标，就在 Loop 里选它。工作流不会自己定时启动，需要你发起。", "How to use: in team chat say \"follow the Handle GitHub issues workflow\", or the Leader picks it when a request matches \"When to use\". To repeat until a goal is met, choose it in a Loop. Workflows never start on their own; you start them.")));
       const workspace = el("div", "provider-workspace wf-workspace"), side = el("aside", "provider-list-panel"), head = el("div", "provider-list-heading");
       const add = el("button", "sidebar-icon-btn"); add.type = "button"; add.title = add.ariaLabel = this.text("新建工作流", "New workflow");
       window.BotsTeamAppearance?.mountIcon(add, "plus", 16);
@@ -111,11 +117,11 @@
       side.append(head, this.listHost);
       const detail = el("div", "provider-detail wf-detail");
       const nameGroup = el("div", "grok-form-group"), nameLabel = el("label", "", this.text("名称", "Name"));
-      this.nameInput = el("input", "grok-input"); this.nameInput.id = nameLabel.htmlFor = "wf-name"; this.nameInput.maxLength = 80; this.nameInput.placeholder = this.text("例如：APK 构建发布", "e.g. APK build and release"); this.nameInput.autocomplete = "off";
+      this.nameInput = el("input", "grok-input"); this.nameInput.id = nameLabel.htmlFor = "wf-name"; this.nameInput.maxLength = 80; this.nameInput.placeholder = this.text("例如：处理 GitHub Issues", "e.g. Handle GitHub issues"); this.nameInput.autocomplete = "off";
       nameGroup.append(nameLabel, this.nameInput);
       const descGroup = el("div", "grok-form-group"), descLabel = el("label", "", this.text("什么时候用", "When to use"));
       this.descInput = el("textarea", "grok-input"); this.descInput.id = descLabel.htmlFor = "wf-description"; this.descInput.rows = 2; this.descInput.maxLength = 1024;
-      this.descInput.placeholder = this.text("例如：要发布新版 APK 时", "e.g. When releasing a new APK");
+      this.descInput.placeholder = this.text("例如：要处理仓库里新的 GitHub issue 并发版时（只是问问题时不用）", "e.g. When new GitHub issues in the repo should be fixed and released (not for plain questions)");
       descGroup.append(descLabel, this.descInput);
       this.graphHost = el("div", "wf-graph-host"); this.graphHost.setAttribute("aria-label", this.text("流程图", "Flow graph"));
       this.stepsHost = el("ol", "wf-steps");
@@ -220,7 +226,7 @@
         select.addEventListener("change", () => { step.employee_id = select.value; this.sync(); this.renderList(); });
         const avatar = el("span", "wf-step-avatar"); this.options.avatar(avatar, this.employee(step.employee_id) || { id: step.employee_id }, 22);
         select.addEventListener("change", () => this.options.avatar(avatar, this.employee(step.employee_id) || { id: step.employee_id }, 22));
-        const title = el("input", "grok-input wf-step-title"); title.maxLength = 300; title.value = step.title; title.placeholder = this.text("这一步做什么，如：打包 APK", "What this step does, e.g. Build the APK"); title.setAttribute("aria-label", this.text(`第 ${index + 1} 步做什么`, `What step ${index + 1} does`));
+        const title = el("input", "grok-input wf-step-title"); title.maxLength = 300; title.value = step.title; title.placeholder = this.text("这一步做什么，如：修复挑出的 issue", "What this step does, e.g. Fix the selected issues"); title.setAttribute("aria-label", this.text(`第 ${index + 1} 步做什么`, `What step ${index + 1} does`));
         title.addEventListener("input", () => { step.title = title.value; this.sync(); });
         const tools = el("span", "wf-step-tools");
         for (const [label, aria, action, disabled] of [["↑", this.text("上移", "Move up"), () => this.move(index, -1), index === 0], ["↓", this.text("下移", "Move down"), () => this.move(index, 1), index === this.draft.steps.length - 1], ["×", this.text("删除步骤", "Remove step"), () => this.removeStep(index), false]]) {
