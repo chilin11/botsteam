@@ -521,3 +521,37 @@ test('backend private_install_base_is_account_home failures expose an explicit r
   assert.equal(walk(remote.body).find(el => el.tagName === 'DETAILS').open, true);
   remote.close(false);
 });
+
+test('ready reconnect checks only matching cleanup receipts once; missing proof stays actionable', async () => {
+  const window = load(), calls = [], ready = {id:'live',stage:'ready',epoch:3,authority_id:'host'};
+  const rows = [{run_id:'old-good',epoch:'1:nonce',state:'unknown',authority_id:'host'}, {run_id:'old-missing',epoch:'2:nonce',state:'unknown',authority_id:'host'}, {run_id:'other-host',state:'unknown',authority_id:'other'}];
+  const remote = new window.BotsTeamRemote({language:()=> 'en',api:async(url,options={})=>{
+    calls.push({url,...options});
+    if(url==='/api/ssh/executions')return {ok:true,json:async()=>rows};
+    return url.includes('old-good')?{ok:true,json:async()=>({status:'engine_verified_receipt'})}:{ok:false,status:409,json:async()=>({error:'missing receipt'})};
+  }});
+  remote.makeDialog('SSH'); remote.renderStatus(ready);
+  for(let i=0;i<8;i++)await tick();
+  assert.equal(calls.filter(c=>c.method==='POST').length,2);
+  assert.match(text(remote.body),/1 old Run\(s\) reconciled/);
+  assert.match(text(remote.body),/old-missing/); assert.doesNotMatch(text(remote.body),/other-host/);
+  assert.ok(!calls.some(c=>/acknowledge|shell|\/connections$|\/directories/.test(c.url)));
+  remote.renderStatus(ready); for(let i=0;i<8;i++)await tick();
+  assert.equal(calls.filter(c=>c.method==='POST').length,2,'rerender never repeats automatic requests');
+  const manual=walk(remote.body).find(el=>el.tagName==='BUTTON'&&el.textContent==='Acknowledge manual cleanup');
+  assert.ok(manual.disabled,'manual clearance is never selected automatically');
+  remote.close(false);
+});
+
+test('closing reconnect view stops follow-up checks and ignores the late response', async () => {
+  const window=load(),calls=[];let finish;
+  const ready={id:'live',stage:'ready',epoch:3,authority_id:'host'};
+  const remote=new window.BotsTeamRemote({language:()=> 'en',api:async(url,options={})=>{
+    calls.push({url,...options});
+    if(url==='/api/ssh/executions')return {ok:true,json:async()=>['a','b'].map(run_id=>({run_id,state:'unknown',epoch:'old',authority_id:'host'}))};
+    return new Promise(resolve=>{finish=()=>resolve({ok:true,json:async()=>({status:'engine_verified_receipt'})});});
+  }});
+  remote.makeDialog('SSH');remote.renderStatus(ready);for(let i=0;i<4;i++)await tick();
+  remote.close(false);finish();for(let i=0;i<4;i++)await tick();
+  assert.equal(calls.filter(c=>c.method==='POST').length,1);assert.equal(remote.dialog,null);
+});

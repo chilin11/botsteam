@@ -24,7 +24,7 @@
   };
 
   class Remote {
-    constructor(options) { this.options = options; this.seq = 0; this.connection = null; this.timer = null; this.busy = false; this.managerSeq = 0; }
+    constructor(options) { this.options = options; this.seq = 0; this.connection = null; this.timer = null; this.busy = false; this.managerSeq = 0; this.receiptChecks = new Map(); }
     text(zh, en) { return this.options.language() === "en" ? en : zh; }
     async api(path, options) {
       const response = await this.options.api(path, options);
@@ -305,7 +305,7 @@
         if (generation !== this.seq) return;
         this.body.replaceChildren();
         this.body.appendChild(node("p", "ssh-note", this.text("连接主机无需选择文件夹，新建或打开工程时再选择目录。密码与口令认证成功后自动安全保存，私钥内容不保存。", "Connect without choosing a folder; choose one later when creating or opening a project. Passwords and passphrases are saved securely after authentication; private key contents are not saved.")));
-        const unknown = data.executions.filter(x => x.state === "unknown");
+        const unknown = data.executions.filter(x => x.state === "unknown" || (x.state === "cleaned" && x.local_unsettled));
         if (unknown.length) this.renderUnknown(unknown, data.connections);
         const list = node("div", "ssh-hosts"); this.renderHosts(list, data, false); this.body.appendChild(list);
         this.body.appendChild(this.button(this.text("＋ 添加主机", "＋ Add host"), () => this.form(null), true));
@@ -319,7 +319,7 @@
     }
     renderUnknown(rows, connections) {
       const generation = this.seq;
-      const box = this.section(this.text("清理未确认的远端 Run", "Remote Runs with unconfirmed cleanup"), this.text("连接中断后无法证明远端进程已停止。该主机已隔离：不能新建远端任务。重连后可读取 helper 的清理回执；只有回执确认或你在主机上亲自核实后才解除。文件与命令副作用不会回滚。", "After a lost connection, remote process exit is unproven. The host is quarantined: no new remote tasks. After reconnecting, the helper's cleanup receipt can be read; only a confirmed receipt or your own verification on the host clears it. File and command side effects are not rolled back."));
+      const box = this.section(this.text("待核验与收尾的远端 Run", "Remote Runs awaiting reconciliation"), this.text("SSH 是否连接与旧 Run 是否已清理是两件事。清理未确认时主机会保持隔离；只核验匹配的清理回执，不重放旧命令。若回执仍缺失，可稍后重试，或在远端亲自核实后明确记录人工确认。文件与命令副作用不会回滚。", "SSH connectivity and old Run cleanup are separate. Unconfirmed cleanup keeps the host quarantined. Only matching cleanup receipts are checked; old commands are never replayed. If proof is missing, retry later or explicitly record your own verification on the host. File and command side effects are not rolled back."));
       for (const row of rows) {
         const item = node("div", "ssh-row");
         item.appendChild(node("code", "ssh-fingerprint", `${row.run_id} · ${row.workspace?.canonical_root || ""}`));
@@ -328,6 +328,11 @@
         reconcile.disabled = !ready;
         reconcile.title = ready ? "" : this.text("请先重新连接同一主机", "Reconnect the same host first");
         item.appendChild(reconcile);
+        if (row.state === "cleaned") {
+          item.appendChild(node("p", "ssh-note", this.text("远端已有清理记录，本地 Run 尚未收尾；需重新核验回执。", "Remote cleanup was recorded, but the local Run is unfinished; revalidate its receipt.")));
+          box.appendChild(item);
+          continue;
+        }
         this.confirmButton(item, this.text("我已在远端主机上亲自确认该 Run 的进程已全部结束（记录为人工确认，不是引擎验证）", "I personally verified on the host that this Run's processes have exited (recorded as manual, not engine-verified)"), this.text("人工确认已清理", "Acknowledge manual cleanup"), async () => {
           await this.api(`/api/ssh/executions/${encodeURIComponent(row.run_id)}/acknowledge-cleanup`, { method: "POST", body: { epoch: row.epoch, verified_externally: true } });
           if (generation === this.seq) await this.open(this.target);
@@ -540,12 +545,41 @@
       }));
       // A reconnect is when a quarantined Run's cleanup receipt becomes readable.
       const slot = node("div", "ssh-slot"); this.body.appendChild(slot);
-      this.api("/api/ssh/executions").then(rows => {
-        const unknown = (rows || []).filter(x => x.state === "unknown" && x.authority_id && x.authority_id === status.authority_id);
-        if (generation !== this.seq || !unknown.length) return;
+      this.reconcileReady(status, generation, slot).catch(error => { if (generation === this.seq) this.error.textContent = error.message; });
+    }
+    async reconcileReady(status, generation, slot) {
+      if (!status.authority_id) return;
+      const connectionKey = JSON.stringify([status.id, status.epoch]);
+      if (this.receiptConnection !== connectionKey) { this.receiptConnection = connectionKey; this.receiptChecks.clear(); }
+      const rows = await this.api("/api/ssh/executions");
+      const pending = (rows || []).filter(x => (x.state === "unknown" || (x.state === "cleaned" && x.local_unsettled)) && x.authority_id === status.authority_id);
+      if (generation !== this.seq || !pending.length) return;
+      const liveKeys = new Set(pending.map(row => JSON.stringify([status.id, status.epoch, row.run_id, row.epoch])));
+      for (const key of this.receiptChecks.keys()) if (!liveKeys.has(key)) this.receiptChecks.delete(key);
+      slot.appendChild(node("p", "ssh-note", this.text("SSH 已连接，正在核验旧 Run 的清理回执；不会重放命令…", "SSH connected; checking old Run cleanup receipts without replaying commands…")));
+      const unresolved = []; let recovered = 0;
+      for (const row of pending) {
+        if (generation !== this.seq) return;
+        const key = JSON.stringify([status.id, status.epoch, row.run_id, row.epoch]);
+        let check = this.receiptChecks.get(key);
+        // One automatic attempt per current fenced connection/Run; discard
+        // settled rows instead of imposing a cumulative retry/usage quota.
+        if (!check) {
+          check = this.api(`/api/ssh/executions/${encodeURIComponent(row.run_id)}/reconcile`, { method: "POST", body: {} }).then(data => data?.status === "engine_verified_receipt", () => false);
+          this.receiptChecks.set(key, check);
+        }
+        if (check && await check) recovered++; else unresolved.push(row);
+      }
+      if (generation !== this.seq) return;
+      slot.replaceChildren();
+      if (recovered) {
+        slot.appendChild(node("p", "ssh-note", this.text(`已核验并收尾 ${recovered} 个旧 Run；未重放命令，也未验证原任务结果。`, `${recovered} old Run(s) reconciled; commands were not replayed and original results remain unverified.`)));
+        try { this.options.onReady?.(status); } catch { /* view refresh only */ }
+      }
+      if (unresolved.length) {
         const body = this.body; this.body = slot;
-        try { this.renderUnknown(unknown, [status]); } finally { this.body = body; }
-      }, error => { if (generation === this.seq) this.error.textContent = error.message; });
+        try { this.renderUnknown(unresolved, [status]); } finally { this.body = body; }
+      }
     }
     async directories(status, path) {
       clearTimeout(this.timer); const generation = ++this.seq;

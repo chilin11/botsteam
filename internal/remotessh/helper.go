@@ -98,10 +98,7 @@ func ServeHelper(ctx context.Context, opts HelperOptions) error {
 		case <-s.peer.done:
 			goto cleanup
 		case <-ticker.C:
-			s.mu.Lock()
-			stale := time.Since(s.heartbeat) > 20*time.Second
-			s.mu.Unlock()
-			if stale {
+			if !s.peer.responsiveWithin(20 * time.Second) {
 				s.peer.fail(errors.New("helper heartbeat timeout"))
 			}
 		}

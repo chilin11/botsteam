@@ -52,3 +52,11 @@ test('the Leader is listed first in its turn, also when it did the work itself, 
   const direct = json(R.model([task('chat', { mode: 'direct' })], () => [], id => names[id], true));
   assert.equal(direct.turns.length, 0, 'a direct chat is not a team turn');
 });
+
+test('remote cleanup quarantine is unfinished but never counted as a running Bot', () => {
+  const tasks=[task('root',{mode:'leader',phase:'waiting_cleanup'}),task('c-fe',{parent_id:'root',assigned_employee_id:'fe',status:'running',phase:'cleanup_unknown'})];
+  const view=json(R.model(tasks,()=>[plan],id=>names[id],true));
+  assert.equal(view.running,0);assert.equal(view.turns[0].settled,0);
+  assert.equal(view.turns[0].lead.label,'Waiting for remote cleanup');
+  const row=view.turns[0].groups[0].rows[0];assert.equal(row.state,'blocked');assert.match(row.label,/Interrupted · cleanup unconfirmed/);assert.equal(row.live,true);
+});

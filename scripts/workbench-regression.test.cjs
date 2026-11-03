@@ -503,8 +503,11 @@ test('expanded tool details use labelled parameters and results without exposing
   const call=A.merge(null,{type:'tool_execution_end',payload:JSON.stringify({toolName:'bash',toolCallId:'bash',args:{command:'echo ok\npwd'},summary:'ok\n/work/A',exitCode:0})});
   row._open=true;A.renderTool(row,call,{english:true,status:'completed'});
   const fields=descendants(row).filter(el=>el.tagName==='dt');assert.deepEqual(fields.map(el=>el.textContent),['Command']);assert.match(row.textContent,/echo ok\npwd/);assert.match(row.textContent,/exit 0/);assert.ok(descendants(row).some(el=>el.className==='activity-output'));
+  assert.equal(descendants(row).filter(el=>el.className==='activity-result-status').length,0,'expanded output does not repeat the header status');
+  assert.equal((row.textContent.match(/Succeeded · exit 0/g)||[]).length,1);
   const read=A.merge(null,{type:'tool_execution_end',payload:JSON.stringify({toolName:'read',toolCallId:'read',args:{path:'src/app.js',offset:0,limit:20},summary:'PRIVATE FILE BODY'})});
   A.renderTool(row,read,{english:true,status:'completed'});assert.match(row.textContent,/Requested range.*offset 0 · limit 20/);assert.doesNotMatch(row.textContent,/PRIVATE FILE BODY/);
+  assert.equal(descendants(row).some(el=>el.className==='activity-result'),false,'file tools do not add an empty result card');
 });
 
 test('a stale Markdown web link cannot open an external menu in another scope',()=>{
@@ -512,4 +515,39 @@ test('a stale Markdown web link cannot open an external menu in another scope',(
   f.context.window.BotsTeamMessages.render(out,'[report](https://example.com/report)',{openUrlMenu:url=>menus.push(url)});
   const link=descendants(out).find(el=>el.tagName==='a');link.listeners.contextmenu({preventDefault(){}});assert.equal(menus.length,1);
   f.setProject({id:'B',root_path:'/work/B'});link.listeners.contextmenu({preventDefault(){}});assert.equal(menus.length,1);
+});
+
+test('dense inspector removes only duplicate briefs and empty live delivery sections',async()=>{
+  const f=fixture(),task={id:'short',project_id:'A',assigned_employee_id:'fe',status:'running',title:'能不能build 安卓apk',description:'能不能build 安卓apk'};
+  const w=new f.context.window.BotsTeamWorkbench({...f.options,task:()=>task,employee:()=>({id:'fe',name:'Frontend',role:'frontend'})});w.init();
+  await w.inspectMember(task.id);const root=f.el('workbench-member-container');
+  assert.equal(root.textContent.split(task.title).length,2,'the exact request appears once');
+  assert.doesNotMatch(root.textContent,/Task Brief & Acceptance|Deliverables & Output/);
+  task.acceptance='The APK must exist';await w.renderMember(task.id);assert.match(root.textContent,/The APK must exist/);
+  delete task.acceptance;task.description='Use the existing Android build configuration';await w.renderMember(task.id);assert.match(root.textContent,/Use the existing Android build configuration/);
+  task.status='completed';task.result_summary='Build remains blocked';await w.renderMember(task.id);assert.match(root.textContent,/Deliverables & Output.*Build remains blocked/);
+});
+
+test('SSH build artifact paths render explicit downloads without text reads or trusting the file listing', async () => {
+  const f=fixture(),root='/home/chi/workspace/skislope',relative='app/build/outputs/apk/debug/app-debug.apk',downloads=[];
+  f.setProject({id:'R',workspace:{kind:'ssh',canonical_root:root}});f.options.download=p=>downloads.push(p);
+  const w=f.workbench();w.reset(f.options.project());w.setFiles([]);
+  const container=new Element();
+  f.context.window.BotsTeamMessages.render(container,`已生成：\n\n\`${root}/${relative}\`\n\n[APK](${root}/${relative})\n\n路径 ${root}/${relative}。`,w.messageOptions(false));
+  const buttons=descendants(container).filter(el=>el.className?.includes('message-download-link'));
+  assert.equal(buttons.length,3);assert.equal(downloads.length,0,'rendering never downloads automatically');
+  for(const b of buttons){assert.match(b.textContent,/下载/);assert.match(b.title,/SSH/);b.listeners.click();}
+  assert.deepEqual(downloads,[relative,relative,relative]);assert.equal(f.requests.length,0);
+  await w.openArtifact(root+'/'+relative);assert.equal(downloads.at(-1),relative);assert.ok(!f.notices.some(n=>n[0]==='source'),'APK never opened as text');
+  const rejected=new Element();f.context.window.BotsTeamMessages.render(rejected,'`/outside/app.apk` [escape](../app.apk) `javascript:app.apk`',w.messageOptions());
+  assert.equal(descendants(rejected).filter(el=>el.className?.includes('message-download-link')).length,0);
+  f.setProject({id:'other',root_path:'/other'});buttons[0].listeners.click();assert.equal(downloads.length,4,'stale project download is ignored');
+});
+
+test('local artifacts retain file behavior and SSH download callbacks are scoped to the current chat', () => {
+  const f=fixture(),downloads=[],container=new Element();let chat='one';f.options.download=p=>downloads.push(p);f.options.browserContext=()=>({conversation_id:chat});
+  const w=f.workbench();w.reset(f.options.project());f.context.window.BotsTeamMessages.render(container,'`/work/A/app.apk`',w.messageOptions());
+  assert.equal(descendants(container).filter(el=>el.className?.includes('message-download-link')).length,0);
+  f.setProject({id:'R',workspace:{kind:'ssh',canonical_root:'/srv/app'}});w.reset(f.options.project());f.context.window.BotsTeamMessages.render(container,'[APK](/srv/app/app.apk)',w.messageOptions());
+  const button=descendants(container).find(el=>el.className?.includes('message-download-link'));chat='two';button.listeners.click();assert.deepEqual(downloads,[]);
 });

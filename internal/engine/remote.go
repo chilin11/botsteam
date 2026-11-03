@@ -9,6 +9,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 )
 
 // Remote work uses the same scheduler, Client and event pump as local work.
@@ -125,8 +127,12 @@ func (e *Engine) ResolveRemoteCleanup(ctx context.Context, runID, epoch string, 
 	var proof struct {
 		Cleanup string `json:"cleanup"`
 		Run     string `json:"run_handle"`
+		Nonce   string `json:"run_nonce"`
+		Epoch   uint64 `json:"epoch"`
 	}
-	if json.Unmarshal(receipt, &proof) != nil || proof.Cleanup != "confirmed" || proof.Run != runID {
+	epochText, nonce, ok := strings.Cut(epoch, ":")
+	n, err := strconv.ParseUint(epochText, 10, 64)
+	if !ok || err != nil || len(nonce) < 32 || json.Unmarshal(receipt, &proof) != nil || proof.Cleanup != "confirmed" || proof.Run != runID || proof.Epoch != n || proof.Nonce != nonce {
 		return errors.New("cleanup receipt does not confirm this Run")
 	}
 	return e.clearRemoteUnknown(ctx, runID, epoch, receipt, "remote_cleanup_confirmed", "[WIP] The remote connection was lost during this Run. The remote helper later confirmed process cleanup; no verified final result was received. File and shell side effects were not rolled back.", "remote run lost; cleanup confirmed by helper receipt")
@@ -139,7 +145,7 @@ func (e *Engine) clearRemoteUnknown(ctx context.Context, runID, epoch string, re
 	}
 	var selected *store.RemoteExecution
 	for i := range rows {
-		if rows[i].RunID == runID && rows[i].Epoch == epoch && rows[i].State == "unknown" {
+		if rows[i].RunID == runID && rows[i].Epoch == epoch && (rows[i].State == "unknown" || (event == "remote_cleanup_confirmed" && rows[i].State == "cleaned" && rows[i].LocalUnsettled)) {
 			selected = &rows[i]
 			break
 		}
@@ -159,18 +165,22 @@ func (e *Engine) clearRemoteUnknown(ctx context.Context, runID, epoch string, re
 	} else if task != nil {
 		h.SourceEmployeeID = task.AssignedEmployeeID
 	}
-	// Cleanup state first: a crash between the two leaves a terminal-less task
-	// that RecoverInterruptedRuns finalizes, never a cleaned-but-quarantined pair.
-	if err = e.store.SetRemoteExecutionState(ctx, runID, epoch, "cleaned", receipt); err != nil {
-		return err
-	}
+	// Keep the durable quarantine until BOTH task and Run have settled. A crash
+	// or storage failure before clearing the fence is safely retryable, never a
+	// cleaned execution whose unfinished Run permanently blocks later messages.
 	if err = e.store.FinalizeTask(ctx, selected.TaskID, runID, core.TaskInterrupted, core.RunAborted, summary, reason, h); err != nil {
 		return err
 	}
+	if selected.State != "cleaned" {
+		if err = e.store.SetRemoteExecutionState(ctx, runID, epoch, "cleaned", receipt); err != nil {
+			return err
+		}
+	}
+	// Durable cleanup has committed. Audit failure must not leak a scheduler slot.
+	e.releaseRemoteReservation(selected.TaskID)
 	if err = e.emit(ctx, selected.TaskID, runID, event, string(receipt)); err != nil {
 		return err
 	}
-	e.releaseRemoteReservation(selected.TaskID)
 	return nil
 }
 

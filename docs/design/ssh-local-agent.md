@@ -23,6 +23,15 @@ App 必须在线负责 Agent 与模型请求；SSH 中断不会让远端继续�
 - 工具会话按 connection epoch、Run、nonce、workspace 绑定，首次工具调用才建立，之前已持久化执行 fence。文件与 Shell 都固定于原连接，不跟随 authority 的重连；helper 拒绝已关闭 Run 的文件句柄，清理须等待已接纳文件操作完成。每条实际 Shell 使用原 `process.Supervisor` 监督进程组，并有独立超时。
 - Run 结束/取消须 join 远端命令，持久化清理回执后才清除执行登记。`HostBootIdentity=tool-session` 明示回执证明的是本 helper 工具会话，不伪造未启动的 OS 进程身份；其中每条真实命令仍由原生进程监督器确认退出。
 - 断线/清理不确定仍走 SQLite unknown/quarantine；不因本地 Pi 退出就声称远端已停止。重连只读核对旧回执，不重放命令、写入或模型请求。
+- SSH 连接由主机连接管理器持有，不属于某个 Bot/模型/Run；模型切换、正常工具失败、任务取消和长时间构建不主动关闭共享连接。没有累计查询/命令次数上限，也不添加固定两天的寿命。网络/服务端关闭、helper 退出、明确断开和持续无接收数据的连接级超时仍可结束连接。
+- helper 协议 v2 按实际入队顺序分配递增请求 ID，只记录接收位置，不保留终身请求表或回包缓存；旧 ID 只拒绝、不再执行、不关闭共享连接。已取消但未写出的请求跳过，已开始写出的帧完成传输后按结果不确定处理，绝不自动重试副作用。
+- 瞬时并发/队列限制只保护内存与当前请求，不作为连接使用配额；心跳不占普通工具 worker。存活观察沿用 5 秒探测/20 秒无接收数据窗口，不把单次慢查询等同于掉线。重连后只核验同一主机的旧回执，Run/epoch/nonce 必须匹配；本地 Run 收尾在解除隔离之前完成。
+
+### 开源实现对照
+
+- [Open Remote SSH：SSHConnection.exec / close](https://github.com/jeanp413/open-remote-ssh/blob/63b406e5806058e8df8421296011ad52de8ed95a/src/ssh/sshConnection.ts)：命令 channel 关闭只结算该命令，主连接显式关闭独立管理；native client 同样以长期 ControlMaster 复用认证连接。
+- [VS Code：IPC 请求取消](https://github.com/microsoft/vscode/blob/aee59f2f5c113e35959fd9779f278dc048708c5e/src/vs/base/parts/ipc/common/ipc.ts)：取消定位单个 request，完成后移除 handler，不以终身调用数判定连接寿命。
+- [VS Code：PersistentProtocol](https://github.com/microsoft/vscode/blob/aee59f2f5c113e35959fd9779f278dc048708c5e/src/vs/base/parts/ipc/common/ipc.net.ts) / [连接恢复](https://github.com/microsoft/vscode/blob/aee59f2f5c113e35959fd9779f278dc048708c5e/src/vs/platform/remote/common/remoteAgentConnection.ts)：依据消息编号识别已处理消息，ACK 后移除发送缓存；以收包静默/断链触发恢复。这里只借鉴生命周期与接收位置，不复制其消息重发为 Shell 命令重跑。当前 BotsTeam 不因此声称已实现 VS Code 同等级的透明 socket 恢复。
 
 ## 目录与连接
 

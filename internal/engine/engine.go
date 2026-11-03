@@ -420,7 +420,15 @@ func (e *Engine) ActiveCount() int {
 	return n
 }
 func (e *Engine) ConcurrencyLimit() int { return cap(e.sem) }
-func (e *Engine) AgentDir() string      { return e.opts.AgentDir }
+
+// RuntimeActivity distinguishes live local work from reserved cleanup fences.
+// ActiveCount remains the scheduler reservation count for existing callers.
+func (e *Engine) RuntimeActivity() (runs, jobs, cleanup int) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return len(e.activeRuns), len(e.jobs) + len(e.compactions), len(e.remoteReservations)
+}
+func (e *Engine) AgentDir() string { return e.opts.AgentDir }
 func (e *Engine) CancelTask(ctx context.Context, id string) error {
 	_, err := e.InterruptTask(ctx, id, InterruptRequest{})
 	return err

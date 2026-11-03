@@ -56,7 +56,7 @@ function fixture(initialStorage = {}, markdown = false) {
   source = source.replace(marker, `  globalThis.harness = { switchProject, switchView, filterAndRenderTimeline: (tasks) => { if(tasks)lastLoadedTasks=tasks; filterAndRenderTimeline(tasks); }, openFile, saveCurrentFile, renderTimeline: tasks => { lastLoadedTasks=tasks; renderTimeline(tasks); }, handleStreamEvent,
     apiFetch, startSSE, pollStatus, focusTask, copyReply, setClipboard: fn => {navigator.clipboard={writeText:fn};}, flushDrafts: () => composerDrafts.flush?.(),
     setWorkbench: value => {workbench=value;}, connection: () => streamState, simulateStartup: () => {viewSwitchSequence=0;},
-    renderFileList, loadFiles, loadTasks, loadProjects, updateWorkspaceUI, handleComposerKeydown, handleSendOrStop, saveComposerDraft, submitCurrentTask, updateSendStopButton, stopCurrentTasks, openLoopTask, submitLoopTask,
+    renderFileList, downloadRemote, loadFiles, loadTasks, loadProjects, updateWorkspaceUI, handleComposerKeydown, handleSendOrStop, saveComposerDraft, submitCurrentTask, updateSendStopButton, stopCurrentTasks, openLoopTask, submitLoopTask,
     renderTargetPicker, renderSidebarBots, selectConversation, employeeDisplayName, projectDisplayName, updateModelContextTip, updateContextUI, changeBotWorkspace, openBotSettings, renderBotSwitcher, loadBotConfigIntoForm, saveBotConfiguration, loadEmployees, employees: () => employees, renderHeroTeam, contextMeter: mainContextUI,
     setLanguageForTest: value => { currentLang = value; }, setProviders: value => { configuredProviders = value; },
     project: () => currentProject, view: () => currentView, setCurrentProject: p => { currentProject = p; },
@@ -169,16 +169,21 @@ test('legacy candidate UI is not recalled or promoted and offers only optional r
   assert.equal(f.requests.length, 0);
 });
 
-test('project send stays available while team stop is a separate explicit control', () => {
+test('active team and waiting leader show whole-conversation stop, preserving typed drafts', async () => {
   const f = fixture();
   const btn = f.document.getElementById('btn-send-stop');
   const label = f.document.getElementById('action-btn-label');
   assert.ok(btn.classList.contains('btn-send'));
   assert.equal(label.textContent, 'Send');
 
-  f.renderTimeline([task('running')]);
-  assert.ok(btn.classList.contains('btn-send'));
+  const input = f.document.getElementById('chat-input-text'); input.value = 'keep this draft';
+  f.renderTimeline([{...task('running'),phase:'waiting_children'}]);
+  assert.ok(btn.classList.contains('btn-stop'));
+  assert.equal(label.textContent,'Stop conversation');
+  assert.match(f.document.getElementById('dispatcher-hint-text').textContent,/Leader waiting/);
   assert.equal(f.document.getElementById('btn-stop-team').disabled,false);
+  await f.submitCurrentTask(); assert.equal(f.taskWrites.length,0); assert.equal(input.value,'keep this draft');
+  await f.handleSendOrStop(); assert.equal(f.taskWrites.length,1); assert.equal(f.taskWrites[0].url,'/api/team/stop'); assert.equal(input.value,'keep this draft');
 
   f.handleStreamEvent({ id: 10, task_id: 'task', type: 'task_completed', payload: JSON.stringify({ summary: 'done' }) });
   f.renderTimeline([task('completed')]);
@@ -849,6 +854,34 @@ test('Pi post-compaction estimates are labelled approximate until native usage b
   assert.equal(f.document.getElementById('main-context-tokens').textContent,'36.0K / 100.0K');
 });
 
+test('SSH files offer download: preflight errors stay in the app, confirmed downloads use the download endpoint', async () => {
+  const f = fixture(), clicked = [];
+  Element.prototype.click = function () { clicked.push(this.href); };
+  try {
+    f.document.body = new Element('body');
+    f.setCurrentProject({id:'R', workspace:{kind:'ssh'}});
+    f.renderFileList(['build/app.apk']);
+    const row = f.document.getElementById('file-list').children[0];
+    assert.equal(row.className, 'file-row');
+    const [open, download] = row.children;
+    assert.equal(open.dataset.filePath, 'build/app.apk'); assert.match(download.className, /file-download/);
+    assert.equal(f.document.getElementById('btn-download-project').hidden, false);
+    const calls = [];
+    f.setFetch(async url => { calls.push(url); return url.includes('path=secret') ? {ok:false,status:403,json:async()=>({error:'path outside workspace'})} : {ok:true,status:200,json:async()=>({name:'app.apk',files:1,bytes:2048})}; });
+    await download.listeners.click();
+    assert.match(calls[0], /^\/api\/files\/download\?project_id=R&path=build%2Fapp\.apk&check=1$/);
+    assert.deepEqual(clicked, ['/api/files/download?project_id=R&path=build%2Fapp.apk']);
+    assert.equal(f.document.body.children.length, 0, 'temporary link removed');
+    await f.downloadRemote('secret');
+    assert.equal(clicked.length, 1, 'a refused preflight never starts a download');
+    f.setConfirm(false); await f.downloadRemote('', true);
+    assert.match(calls.at(-1), /folder=1&check=1$/); assert.equal(clicked.length, 1, 'declining keeps nothing');
+    f.setCurrentProject({id:'L'}); f.renderFileList(['a.txt']);
+    assert.equal(f.document.getElementById('file-list').children[0].className, 'file-item');
+    assert.equal(f.document.getElementById('btn-download-project').hidden, true);
+  } finally { delete Element.prototype.click; }
+});
+
 test('segmented Leader transcript preserves same-message streaming, real continuation times, final and copy through replay',async()=>{
   for(const replay of [false,true]){
     const f=fixture({},true),root={...task('running'),mode:'leader',channel:'project',created_at:'2026-01-01T00:00:00Z'};f.setEmployees([{id:'bot',name:'Leader',role:'leader'}]);f.renderTimeline([root]);
@@ -895,4 +928,16 @@ test('empty project refresh after navigation never restores a stale startup Bot 
   await f.loadProjects();
   assert.equal(f.project(), null);
   assert.equal(calls.some(call => call.url==='/api/direct'), false, 'deleting the last project must keep its empty state');
+});
+
+test('cleanup-unknown SSE clears working presentation without inventing a failed terminal task', async () => {
+  const f=fixture(),t={...task('running'),project_id:'A',run_id:'run-1'};f.renderTimeline([t]);
+  const ref=f.refs().task;assert.equal(ref.card.classList.contains('is-running'),true);
+  f.handleStreamEvent({id:901,task_id:'task',run_id:'run-1',type:'remote_execution',payload:JSON.stringify({state:'unknown',cleanup:'unconfirmed'})});
+  assert.equal(ref.card.classList.contains('is-running'),false);assert.match(ref.badge.textContent,/cleanup unconfirmed/);assert.equal(ref.status,'running','durable terminal state is not fabricated');
+  f.renderTimeline([{...t,phase:'cleanup_unknown'}]);assert.equal(f.refs().task.card,ref.card);assert.equal(ref.card.classList.contains('is-running'),false);assert.match(ref.presenceLabel.textContent,/cleanup unconfirmed/);
+  assert.doesNotMatch(ref.presenceLabel.textContent,/Replying|Working|Waiting for response/);
+  f.setFetch(async()=>({ok:true,json:async()=>({active_runs:1,live_runs:0,live_jobs:0,cleanup_pending_runs:1})}));await f.pollStatus();
+  f.sources.at(-1).listeners.stream_ready();
+  assert.equal(f.document.getElementById('active-runs-label').textContent,'1 cleanup unconfirmed');
 });

@@ -1,18 +1,23 @@
 'use strict';
-const { app, BrowserWindow, Menu, dialog, ipcMain, screen, shell, clipboard, safeStorage } = require('electron');
+const { app, BrowserWindow, Menu, Notification, dialog, ipcMain, screen, shell, clipboard, safeStorage } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawn, execFileSync } = require('node:child_process');
 const { randomBytes } = require('node:crypto');
 const { BrowserHost, trustedAppSender } = require('./browser-host.cjs');
 const { HostBridge } = require('./bridge.cjs');
-const { SSHVault } = require('./ssh-vault.cjs');
-const { CredentialBridge } = require('./credential-bridge.cjs');
-const { webLinkMenu, openWebExternal } = require('./external-links.cjs');
 const { exportLegacyUI, pendingUIState, importUIState, safeWindowBounds, legacyWindowBounds } = require('./legacy-ui.cjs');
 const { gracefulQuit } = require('./lifecycle.cjs');
 const { userShellEnv } = require('./shell-path.cjs');
 const { desktopAddresses, copyRemoteAccessToken, copyRemoteConnection } = require('./remote-access.cjs');
+const { SSHVault } = require('./ssh-vault.cjs');
+const { CredentialBridge } = require('./credential-bridge.cjs');
+const { webLinkMenu, openWebExternal } = require('./external-links.cjs');
+
+// Downloads come only from the app's own remote-workspace download endpoint.
+function downloadAllowed(url, baseURL) {
+  try { const target = new URL(url); return target.origin === new URL(baseURL).origin && target.pathname === '/api/files/download'; } catch { return false; }
+}
 
 app.setName('BotsTeam');
 const isolated = !!process.env.BOTSTEAM_DATA_HOME;
@@ -140,7 +145,20 @@ async function createWindow() {
   const uiSession = win.webContents.session;
   uiSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
   uiSession.setPermissionCheckHandler(() => false);
-  uiSession.on('will-download', event => event.preventDefault());
+  // Only explicit remote-workspace downloads are allowed. No save path is preset,
+  // so the user picks the location in the native Save dialog.
+  uiSession.on('will-download', (event, item) => {
+    if (!downloadAllowed(item.getURL(), baseURL)) { event.preventDefault(); return; }
+    item.once('done', (_event, state) => {
+      if (state === 'cancelled' || !Notification.isSupported()) return;
+      const en = prefs.language === 'en', name = path.basename(item.getSavePath() || item.getFilename());
+      const note = new Notification(state === 'completed'
+        ? { title: en ? 'Download complete' : '下载完成', body: en ? `${name} · click to show in Finder` : `${name} · 点击在 Finder 中显示` }
+        : { title: en ? 'Download failed' : '下载失败', body: en ? `${name} did not finish; the remote file may have changed or the connection dropped.` : `${name} 未完成：远端文件可能已变化或连接中断。` });
+      if (state === 'completed') note.on('click', () => shell.showItemInFolder(item.getSavePath()));
+      note.show();
+    });
+  });
   uiSession.webRequest.onBeforeRequest({ urls: ['<all_urls>'] }, (details, callback) => {
     let allowed = true;
     if (details.resourceType === 'mainFrame') {

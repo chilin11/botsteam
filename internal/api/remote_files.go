@@ -62,7 +62,7 @@ func (s *Server) serveRemoteFile(w http.ResponseWriter, r *http.Request, operati
 					if strings.Count(name, "/") < 64 && len(queue) < 5000 {
 						queue = append(queue, name)
 					}
-				} else if entry.Size <= maxFileBytes {
+				} else { // larger/binary files are listed so they can be downloaded
 					files = append(files, name)
 					if len(files) >= 5000 {
 						break

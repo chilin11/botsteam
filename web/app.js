@@ -155,6 +155,10 @@
   Object.assign(i18n.en,{phase_waiting_input:"Waiting for your choice",status_waiting_input:"Waiting for your choice"});
   Object.assign(i18n.zh, {phase_conversation_queue:"等待前一条回复"});
   Object.assign(i18n.en, {phase_conversation_queue:"Waiting for the previous response"});
+  Object.assign(i18n.zh,{phase_cleanup_unknown:"已中断 · 清理待核验",phase_waiting_cleanup:"等待远端清理"});
+  Object.assign(i18n.en,{phase_cleanup_unknown:"Interrupted · cleanup unconfirmed",phase_waiting_cleanup:"Waiting for remote cleanup"});
+  const cleanupPendingTask = task => ["cleanup_unknown","waiting_cleanup"].includes(task?.phase);
+  let statusCleanupPending = 0;
   Object.assign(i18n.zh, {loopTasks:"Loop 任务"});
   Object.assign(i18n.en, {loopTasks:"Loop task"});
   function t(key) {
@@ -936,7 +940,8 @@
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       statusReachable = true;
       if (currentProject && (!eventSource || eventSource.readyState === 2)) startSSE();
-      statusActiveRuns = data.active_runs || 0;
+      statusActiveRuns = data.live_runs ?? data.active_runs ?? 0;
+      statusCleanupPending = data.cleanup_pending_runs || 0;
       renderConnectionStatus();
       updateSendStopButton();
       renderSidebarBots();
@@ -947,7 +952,7 @@
     const state = !statusReachable ? "reconnecting" : currentProject ? streamState : "connected";
     const labels = { connecting: currentLang === "en" ? "Restoring conversation…" : "正在恢复对话…", reconnecting: currentLang === "en" ? "Reconnecting…" : "连接中断 · 正在重连…" };
     const label = document.getElementById("active-runs-label");
-    if (label) label.textContent = labels[state] || (statusActiveRuns ? `${statusActiveRuns} ${t("runsRunning")}` : t("ready"));
+    if (label) label.textContent = labels[state] || (statusActiveRuns ? `${statusActiveRuns} ${t("runsRunning")}` : statusCleanupPending ? (currentLang === "en" ? `${statusCleanupPending} cleanup unconfirmed` : `${statusCleanupPending} 项清理待核验`) : t("ready"));
     const indicator = document.querySelector(".status-indicator");
     if (indicator) { indicator.dataset.connection = state; indicator.classList.toggle("is-busy", state === "connected" && statusActiveRuns > 0); }
   }
@@ -1670,24 +1675,26 @@
     const label = document.getElementById("action-btn-label");
     if (!btn || !icon || !label) return;
 
-    const single = isSingleBotChat(), isRunning = single && activeTaskIDs.size > 0;
-    const hasText = !!document.getElementById("chat-input-text").value.trim(), stopOnly = isRunning && !hasText;
+    const single = isSingleBotChat(), isRunning = activeTaskIDs.size > 0;
+    const teamBusy = !single && isRunning, waitingMembers = teamBusy && lastLoadedTasks.some(task => taskInCurrentView(task) && task.phase === "waiting_children" && ["pending","running"].includes(task.status));
+    const waitingCleanup = teamBusy && lastLoadedTasks.some(task => taskInCurrentView(task) && cleanupPendingTask(task));
+    const hasText = !!document.getElementById("chat-input-text").value.trim(), stopOnly = isRunning && (teamBusy || !hasText);
     btn.disabled = !currentProject || dispatchBusy || workspaceAttachBusy || historyMutationBusy() || mainContext?.isBusy() || (!isRunning && !hasText);
     btn.setAttribute("aria-busy", String(dispatchBusy));
     const stop = document.getElementById("btn-stop-current");
-    stop.hidden = !isRunning || !hasText; stop.disabled = dispatchBusy || workspaceAttachBusy;
+    stop.hidden = !isRunning || stopOnly; stop.disabled = dispatchBusy || workspaceAttachBusy;
     stop.title = currentLang === "en" ? "Stop this chat, including queued follow-ups" : "停止此会话（含排队中的追问）"; stop.setAttribute("aria-label", stop.title);
     document.getElementById("team-control-bar").hidden = single || activeTaskIDs.size === 0;
     document.getElementById("btn-stop-team").disabled = !currentProject || dispatchBusy || activeTaskIDs.size === 0;
     document.getElementById("team-active-count").textContent = activeTaskIDs.size ? `${activeTaskIDs.size} ${currentLang === "en" ? "unfinished tasks" : "项任务未结束"}` : "";
-    document.getElementById("dispatcher-hint-text").textContent = isRunning ? (currentLang === "en" ? "Enter to queue · square to stop" : "Enter 排队 · 方形按钮停止") : (currentLang === "en" ? "Enter to send · Shift+Enter for newline" : "Enter 发送 · Shift+Enter 换行");
+    document.getElementById("dispatcher-hint-text").textContent = waitingCleanup ? (currentLang === "en" ? "Execution interrupted · cleanup unconfirmed; check SSH recovery" : "执行已中断 · 清理待核验；请检查 SSH 恢复") : teamBusy ? (currentLang === "en" ? `${waitingMembers ? "Leader waiting for members" : "Team working"} · square stops this conversation and its Bots` : `${waitingMembers ? "Leader 等待成员中" : "团队执行中"} · 方形按钮停止此对话及子 Bot`) : isRunning ? (currentLang === "en" ? "Enter to queue · square to stop" : "Enter 排队 · 方形按钮停止") : (currentLang === "en" ? "Enter to send · Shift+Enter for newline" : "Enter 发送 · Shift+Enter 换行");
     btn.classList.toggle("btn-stop", stopOnly);
     btn.classList.toggle("btn-send", !stopOnly);
     if (stopOnly) {
       btn.className = "grok-action-btn btn-stop";
       mountIcon(icon, "square", 16);
-      label.textContent = t("stop");
-      btn.title = t("stopTip");
+      label.textContent = teamBusy ? (currentLang === "en" ? "Stop conversation" : "停止整轮") : t("stop");
+      btn.title = teamBusy ? (currentLang === "en" ? "Stop this conversation, including all child Bots; keep the draft" : "停止此对话的整轮任务，包括全部子 Bot；保留草稿") : t("stopTip");
     } else {
       btn.className = "grok-action-btn btn-send";
       mountIcon(icon, "arrow-up", 19);
@@ -1698,7 +1705,7 @@
 
   async function handleSendOrStop() {
     if (dispatchBusy) return;
-    if (isSingleBotChat() && activeTaskIDs.size > 0 && !document.getElementById("chat-input-text").value.trim()) {
+    if (activeTaskIDs.size > 0 && (!isSingleBotChat() || !document.getElementById("chat-input-text").value.trim())) {
       await stopCurrentTasks();
     } else {
       await submitCurrentTask();
@@ -1744,6 +1751,7 @@
       updateSendStopButton();
       return;
     }
+    if (!isSingleBotChat() && activeTaskIDs.size > 0) { showNotice(currentLang === "en" ? "This conversation is still working or waiting for members. Stop it first, or wait; your draft is kept." : "此对话仍在执行或等待成员，请先停止整轮或等待完成；草稿会保留。", true); return; }
     if (mainContext?.isBusy()) return;
     const selected = document.getElementById("dispatch-target-select").value || "team";
     const target = currentView.type === "bot" ? currentView.id : selected;
@@ -1772,7 +1780,17 @@
       if (composerDrafts.get(draftID) === draft) composerDrafts.delete(draftID);
       if (project.id === currentProject?.id) loadTasks();
       pollStatus();
-    } catch (error) { showNotice(t("sendError") + error.message, true); }
+    } catch (error) {
+      if (project.id === currentProject?.id && draftID === draftKey()) {
+        showNotice(t("sendError") + error.message, true);
+        if (window.BotsTeamWorkspace?.isRemote(project) && /quarantin|remote connection offline|remote cleanup|SSH connection/i.test(error.message)) {
+          const recover = document.createElement("button"); recover.type = "button"; recover.className = "text-btn";
+          recover.textContent = currentLang === "en" ? "Check SSH & execution recovery…" : "检查 SSH 与执行恢复…";
+          recover.addEventListener("click", () => { if (project.id === currentProject?.id) openBotSettings("remote-ssh"); });
+          document.getElementById("workspace-notice-text").appendChild(recover);
+        }
+      }
+    }
     finally { sendReceipt?.remove?.(); dispatchBusy = false; updateSendStopButton(); }
   }
 
@@ -1908,7 +1926,7 @@
   }
 
   function renderActivity(ref) {
-    activityProjection?.render(ref.detailsBody,ref.taskId,ref.runID,{english:currentLang==="en",status:ref.status,root:window.BotsTeamWorkspace.root(currentProject),open:path=>workbench?.openArtifact(path)});
+    activityProjection?.render(ref.detailsBody,ref.taskId,ref.runID,{...markdownOptions(),english:currentLang==="en",status:cleanupPendingTask(ref.currentTask)?"interrupted":ref.status});
     if (ref.delivery && ref.currentTask) deliveryUI?.show(ref.delivery, ref.currentTask, ref.latest);
   }
 
@@ -1926,7 +1944,8 @@
 
   function markdownOptions() {
     const projectID=currentProject?.id;
-    return {root:window.BotsTeamWorkspace.root(currentProject)||"",files:workbench?.filesLoaded?workbench.files:null,english:currentLang==="en",version:`${projectID}:${fileRenderVersion}`,open:path=>{if(projectID===currentProject?.id)workbench?.openArtifact(path);},openUrl:url=>{if(projectID===currentProject?.id)workbench?.navigate(url);}};
+    const scope=draftKey(),current=()=>projectID===currentProject?.id&&scope===draftKey();
+    return {root:window.BotsTeamWorkspace.root(currentProject)||"",files:workbench?.filesLoaded?workbench.files:null,english:currentLang==="en",version:`${projectID}:${fileRenderVersion}`,open:path=>{if(current())workbench?.openArtifact(path);},download:window.BotsTeamWorkspace.isRemote(currentProject)?path=>{if(current())downloadRemote(path);}:null,openUrl:url=>{if(current())workbench?.navigate(url);}};
   }
   function renderSpeechInto(target,blocks) {
     if(window.BotsTeamMessageProjection?.renderSpeech)window.BotsTeamMessageProjection.renderSpeech(target,blocks,markdownOptions());
@@ -1995,7 +2014,7 @@
     ref.continueBtn.hidden = ref.adjustBtn.hidden = !ref.latest || !stopped || !!ref.control?.replacement_task_id;
     ref.continueBtn.textContent=t("continueNew"); ref.adjustBtn.textContent=t("adjustRetry");
     ref.recoveryActions.hidden = ref.continueBtn.hidden && ref.adjustBtn.hidden;
-    ref.phaseLabel.textContent = ref.control?.dispatch_paused ? t("dispatchPaused") : ref.control?.blocked_by ? t("blockedUpstream") : live && ref.phase ? t(`phase_${ref.phase}`) : "";
+    ref.phaseLabel.textContent = cleanupPendingTask(ref.currentTask) ? t(`phase_${ref.phase}`) : ref.control?.dispatch_paused ? t("dispatchPaused") : ref.control?.blocked_by ? t("blockedUpstream") : live && ref.phase ? t(`phase_${ref.phase}`) : "";
     ref.detailsHeader.textContent = t(ref.details.hidden ? "expandDetails" : "collapseDetails");
   }
 
@@ -2056,14 +2075,16 @@
 
   function applyTaskState(ref, status, summary) {
     ref.status = status;
-    const running = status === "running";
+    const cleanup = cleanupPendingTask(ref.currentTask), running = status === "running" && !cleanup;
     ref.card.classList.toggle("is-running", running);
     ref.typingCursor.style.display = "none";
     const terminal = ["completed", "failed", "cancelled", "interrupted"].includes(status);
     if (terminal) ref.sumContent.dataset.final = "true";
     else delete ref.sumContent.dataset.final;
-    if (ref.badge.dataset.status !== status) renderBadgeContent(ref.badge, status);
-    ref.badge.hidden = !terminal;
+    const badgeStatus = cleanup ? "interrupted" : status;
+    if (ref.badge.dataset.status !== badgeStatus) renderBadgeContent(ref.badge, badgeStatus);
+    if (cleanup) ref.badge.textContent = t(`phase_${ref.phase}`);
+    ref.badge.hidden = !terminal && !cleanup;
     if (summary) {
       ref.lastSummary = summary;
       renderMessageBody(ref, stoppedText(ref, summary));
@@ -2560,6 +2581,9 @@
     if(ev.type==="task_phase"&&taskRefs){try{taskRefs.phase=JSON.parse(ev.payload).phase;updateTaskActions(taskRefs);}catch{}}
     const record=lastLoadedTasks.find(task=>task.id===ev.task_id);
     if(record && ev.type==="task_phase"){try{record.phase=JSON.parse(ev.payload).phase;}catch{}}
+    if (record && ev.type === "remote_execution" && (!record.run_id || !ev.run_id || record.run_id === ev.run_id)) {
+      try { if (JSON.parse(ev.payload).state === "unknown") { record.phase="cleanup_unknown"; if(taskRefs) {taskRefs.phase=record.phase;taskRefs.currentTask=record;applyTaskState(taskRefs,record.status,"");} } } catch {}
+    }
     if(record && ["task_completed","task_failed","task_cancelled","task_interrupted"].includes(ev.type) && !["completed","failed","cancelled","interrupted"].includes(record.status)){
       record.status=ev.type.slice(5);try{record.result_summary=JSON.parse(ev.payload).summary||"";}catch{}
     }
@@ -2586,11 +2610,11 @@
     const employee = employees.find(member => member.id === taskRefs?.empId);
     workbench?.event(ev, employee ? employeeDisplayName(employee) : "", replay);
     const terminal=["task_completed","task_failed","task_cancelled","task_interrupted"].includes(ev.type);
-    if(!record || ev.type.startsWith("question_") || ["team_plan","task_created","run_starting","task_phase","task_interrupt_requested","dispatch_paused","task_retry_requested"].includes(ev.type) || terminal)scheduleTaskRefresh();
+    if(!record || ev.type.startsWith("question_") || ["team_plan","task_created","run_starting","task_phase","task_interrupt_requested","dispatch_paused","task_retry_requested","remote_execution","remote_cleanup_confirmed","remote_cleanup_external"].includes(ev.type) || terminal)scheduleTaskRefresh();
     let mutatesFiles=false;
     if(ev.type==="tool_execution_end"){try{mutatesFiles=["write","edit","bash"].includes(JSON.parse(ev.payload).toolName);}catch{}}
     if(terminal||mutatesFiles)scheduleWorkspaceRefresh();
-    if(["run_starting","run_ready","text_delta","assistant_message_start","assistant_message_end","team_plan","todo_update","tool_execution_start","tool_execution_end","task_phase","loop_round"].includes(ev.type)||ev.type.startsWith("permission_")||ev.type.startsWith("question_")||ev.type.startsWith("service_tier_")||terminal)scheduleTimelineRender();
+    if(["run_starting","run_ready","text_delta","assistant_message_start","assistant_message_end","team_plan","todo_update","tool_execution_start","tool_execution_end","task_phase","loop_round","remote_execution","remote_cleanup_confirmed","remote_cleanup_external"].includes(ev.type)||ev.type.startsWith("permission_")||ev.type.startsWith("question_")||ev.type.startsWith("service_tier_")||terminal)scheduleTimelineRender();
   }
 
   // --- Workspace Files & Editor (Retained IDE Experience) ---
@@ -2618,7 +2642,9 @@
 
   function renderFileList(files) {
     fileRenderVersion++;
-    const list = document.getElementById("file-list");
+    const list = document.getElementById("file-list"), remote = !!window.BotsTeamWorkspace?.isRemote(currentProject);
+    const projectDownload = document.getElementById("btn-download-project");
+    if (projectDownload) projectDownload.hidden = !remote;
     workbench?.setFiles(files || []);
     Object.values(taskCards).forEach(ref => { if (ref.lastSummary) renderMessageBody(ref, stoppedText(ref,ref.lastSummary)); });
     list.replaceChildren();
@@ -2645,7 +2671,17 @@
       item.appendChild(icon);
       item.appendChild(name);
       if (!f.is_dir) item.addEventListener("click", () => openFile(f.path));
-      list.appendChild(item);
+      if (remote && !f.is_dir) {
+        // SSH files can be copied to this device to test or run them locally.
+        const row = document.createElement("div"), download = document.createElement("button");
+        row.className = "file-row";
+        download.type = "button"; download.className = "icon-btn file-download";
+        download.title = `${t("download")} · ${f.path}`; download.setAttribute("aria-label", download.title);
+        mountIcon(download, "download", 14);
+        download.addEventListener("click", () => downloadRemote(f.path));
+        row.append(item, download);
+        list.appendChild(row);
+      } else list.appendChild(item);
     });
   }
 
@@ -2765,11 +2801,48 @@
       document.getElementById("code-content").value = currentFileContent;
       document.getElementById("editor-pane").style.display = "flex";
       document.getElementById("btn-save-file").textContent = t("save");
+      const fileDownload = document.getElementById("btn-download-file");
+      if (fileDownload) fileDownload.hidden = missing || !window.BotsTeamWorkspace?.isRemote(currentProject);
       document.querySelectorAll("[data-file-path]").forEach(item => item.classList.toggle("active", item.dataset.filePath === filePath));
       setEditorMode(mode || "source");
     } catch (error) {
-      if (reqSeq === fileOpenSequence && reqProject === currentProject?.id) showNotice(t("fileOpenError") + error.message, true);
+      if (reqSeq !== fileOpenSequence || reqProject !== currentProject?.id) return;
+      // Binary or large SSH files cannot be edited here; offer to download them instead.
+      if (window.BotsTeamWorkspace?.isRemote(currentProject) && /512 KiB|not UTF-8|oversized/i.test(error.message || "")) {
+        downloadRemote(filePath, false, true);
+        return;
+      }
+      showNotice(t("fileOpenError") + error.message, true);
     }
+  }
+
+  // Remote (SSH) files and folders are copied to this device on request. A
+  // preflight reports errors in the app and shows exactly what will be saved.
+  let downloadBusy = false;
+  function formatBytes(value) {
+    const n = Number(value) || 0;
+    return n >= 1 << 30 ? `${(n / (1 << 30)).toFixed(1)} GB` : n >= 1 << 20 ? `${(n / (1 << 20)).toFixed(1)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} B`;
+  }
+  async function downloadRemote(filePath, folder = false, notEditable = false) {
+    if (downloadBusy || !currentProject || !window.BotsTeamWorkspace?.isRemote(currentProject)) return;
+    const english = currentLang === "en", projectID = currentProject.id, scope = draftKey();
+    const query = `project_id=${encodeURIComponent(projectID)}&path=${encodeURIComponent(filePath || "")}${folder ? "&folder=1" : ""}`;
+    downloadBusy = true;
+    try {
+      const res = await apiFetch(`/api/files/download?${query}&check=1`), data = await res.json();
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      if (projectID !== currentProject?.id || scope !== draftKey()) return;
+      const size = formatBytes(data.bytes), what = folder ? (english ? `${data.name} (${data.files} files, ${size})` : `${data.name}（${data.files} 个文件，${size}）`) : `${data.name}（${size}）`;
+      const intro = notEditable ? (english ? "This file is binary or too large to edit here.\n\n" : "该文件是二进制或过大，无法在此编辑。\n\n") : "";
+      const note = folder ? (english ? "\n\nSecrets (.env, keys, .git) and dependency folders (node_modules, .venv, .gradle…) are not included." : "\n\n不含密钥类文件（.env、密钥、.git）与依赖目录（node_modules、.venv、.gradle 等）。") : "";
+      if (!confirm(`${intro}${english ? `Download ${what} from the SSH host to this device?` : `从 SSH 主机下载 ${what} 到本机？`}${note}`)) return;
+      const link = document.createElement("a");
+      link.href = `/api/files/download?${query}`; link.download = data.name || ""; link.rel = "noopener"; link.hidden = true;
+      document.body.appendChild(link); link.click(); link.remove();
+      showNotice(english ? `Downloading ${data.name}…` : `正在下载 ${data.name}…`);
+    } catch (error) {
+      if (projectID === currentProject?.id && scope === draftKey()) showNotice((english ? "Download unavailable: " : "无法下载：") + (error.message || String(error)), true);
+    } finally { downloadBusy = false; }
   }
 
   async function saveCurrentFile() {
@@ -3006,6 +3079,8 @@
     if (conversationUI) conversationUI.footer = (group,latest) => [turnChangesUI?.card(group,latest),turnUsageUI?.card(group)].filter(Boolean);
     workbench = new window.BotsTeamWorkbench({
       api: apiFetch, project: () => currentProject, language: () => currentLang, refreshFiles: loadFiles, openFile, notice: showNotice, layout: workspaceLayout,
+      download: path => downloadRemote(path),
+      recoverRemote: () => openBotSettings("remote-ssh"),
       browserContext, activity: () => activityProjection,
       task: (id) => lastLoadedTasks.find(t => t.id === id) || taskCards[id]?.currentTask,
       employee: (id) => employees.find(e => e.id === id),
@@ -3068,6 +3143,8 @@
     document.getElementById("btn-close-files").addEventListener("click", toggleFilesDrawer);
     document.getElementById("btn-context-files")?.addEventListener("click", toggleFilesDrawer);
     document.getElementById("btn-save-file").addEventListener("click", saveCurrentFile);
+    document.getElementById("btn-download-file")?.addEventListener("click", () => { if (currentFile) downloadRemote(currentFile); });
+    document.getElementById("btn-download-project")?.addEventListener("click", () => downloadRemote("", true));
     document.getElementById("btn-editor-mode-source")?.addEventListener("click", () => setEditorMode("source"));
     document.getElementById("btn-editor-mode-diff")?.addEventListener("click", () => setEditorMode("diff"));
     document.getElementById("code-content").addEventListener("input", updateEditorState);
@@ -3087,7 +3164,7 @@
       beforeRemove: canDeleteProject, onRemoved: projectRemoved,
       onDeleteState: () => { renderSidebarProjects(); updateWorkspaceUI(); },
       // A remote host became ready again: refresh the current remote project's files.
-      onReady: () => { if (window.BotsTeamWorkspace?.isRemote(currentProject)) loadFiles(); }
+      onReady: () => { if (window.BotsTeamWorkspace?.isRemote(currentProject)) { loadFiles(); loadTasks(); pollStatus(); } }
     });
     projectManager.init();
 

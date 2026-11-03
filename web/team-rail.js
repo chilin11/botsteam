@@ -31,7 +31,7 @@
         const settledIssue = list.find(item => ["changes", "failed", "blocked", "stopped"].includes(item.node.state));
         const current = active || settledIssue || list[list.length - 1];
         const stopping = live.length > 0 && live.every(item => item.task.control?.user_interrupted);
-        if (list.some(item => item.task.status === "running")) running++;
+        if (list.some(item => item.node.state === "running")) running++;
         return {employeeID, taskID:current.task.id, taskIDs:list.map(item => item.task.id), liveTaskIDs:live.map(item => item.task.id), name:nameOf(employeeID), live:live.length > 0,
           state:stopping ? "stopping" : current.node.state,
           title:pick(english, `本轮 ${list.length} 项任务`, `${list.length} task${list.length === 1 ? "" : "s"} this turn`),
@@ -40,10 +40,10 @@
       const settled = kids.filter(task => terminal(task.status)).length;
       // The Leader is inspectable like any Bot (thinking, replies, tools). Its stop
       // is the team stop at the top, so the row has no separate stop control.
-      const leadState = terminal(root.status) ? (root.status === "completed" ? "done" : root.status === "failed" ? "failed" : "stopped") : root.phase === "waiting_children" ? "waiting" : "running";
+      const leadState = pipeline?.cleanupPending(root) ? "cleanup" : terminal(root.status) ? (root.status === "completed" ? "done" : root.status === "failed" ? "failed" : "stopped") : root.phase === "waiting_children" ? "waiting" : "running";
       const lead = root.mode === "leader" ? {employeeID:root.assigned_employee_id, taskID:root.id, taskIDs:[root.id], liveTaskIDs:terminal(root.status)?[]:[root.id], name:nameOf(root.assigned_employee_id), live:!terminal(root.status), lead:true, state:leadState,
         title:pick(english,"主管 · 协调本轮","Lead · coordinates this turn"),
-        label:{done:pick(english,"已完成","Done"),failed:pick(english,"失败","Failed"),stopped:pick(english,"已停止","Stopped"),waiting:pick(english,"等待成员交付","Waiting for members"),running:pick(english,"执行中","Working")}[leadState]} : null;
+        label:{done:pick(english,"已完成","Done"),failed:pick(english,"失败","Failed"),stopped:pick(english,"已停止","Stopped"),waiting:pick(english,"等待成员交付","Waiting for members"),cleanup:pick(english,"等待远端清理","Waiting for remote cleanup"),running:pick(english,"执行中","Working")}[leadState]} : null;
       return {id:root.id, title:root.title, lead, groups:[{label:pick(english,"本轮 Bot","Bots this turn"),rows}], settled, total:kids.length, live:!terminal(root.status) || settled < kids.length};
     });
     return {turns, running};

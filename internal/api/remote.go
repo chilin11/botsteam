@@ -702,7 +702,7 @@ func (s *Server) handleSSHReconcile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, row := range rows {
-		if row.RunID != r.PathValue("id") || row.State != "unknown" {
+		if row.RunID != r.PathValue("id") || (row.State != "unknown" && !(row.State == "cleaned" && row.LocalUnsettled)) {
 			continue
 		}
 		id, _, err := s.services.Remote.Connection(row.AuthorityID)

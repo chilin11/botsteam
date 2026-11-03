@@ -78,11 +78,14 @@
       if(event.type==="question_pending")run.questions.add(data.id||event.id);
       else if(event.type==="question_answered"||event.type==="question_cancelled")run.questions.delete(data.id||event.id);
       if(event.type==="task_phase"&&data.phase==="waiting_children")run.tools.clear();
+      if(event.type==="remote_execution"&&data.state==="unknown"){run.phase="cleanup_unknown";run.tools.clear();run.approvals.clear();run.questions.clear();}
       if (["task_completed","task_failed","task_cancelled","task_interrupted"].includes(event.type)) { run.status=event.type.slice(5); run.summary=data.summary || ""; run.finalText=typeof data.reply==="string"?data.reply:undefined; run.terminal=true;run.endedAt=event.created_at;run.endEventID=event.id;run.tools.clear();run.approvals.clear();run.questions.clear(); }
       return true;
     }
     response(task,run,latest=true,now=Date.now()) {
       if(!latest||run?.terminal||terminal(task.status))return null;
+      if(["cleanup_unknown","waiting_cleanup"].includes(task.phase))return {kind:task.phase};
+      if(run?.phase==="cleanup_unknown")return {kind:"cleanup_unknown"};
       if(task.control?.dispatch_paused)return {kind:"dispatch_paused"};
       if(run?.approvals?.size||task.phase==="waiting_approval")return {kind:"waiting_approval"};
       if(run?.questions?.size||task.phase==="waiting_input")return {kind:"waiting_input"};
@@ -180,6 +183,8 @@
       const labels={typing:["正在回复","Replying"],responding:["等待响应","Waiting for response"],starting:["正在启动","Starting"],queued:["已收到 · 等待执行","Received · queued"],waiting_children:["等待本轮成员交付","Waiting for this turn’s members"],waiting_dependency:["等待前置交付","Waiting for dependency"],workspace_queue:["等待工作区","Waiting for workspace"],run_slot_queue:["等待空闲执行位","Waiting for a run slot"],waiting_approval:["等待你的授权","Waiting for your approval"],dispatch_paused:["自动派工已暂停","Auto-dispatch paused"]};
       labels.conversation_queue = ["等待前一条回复", "Waiting for the previous response"];
       labels.waiting_input=["等待你的选择","Waiting for your choice"];
+      labels.cleanup_unknown=["已中断 · 清理待核验","Interrupted · cleanup unconfirmed"];
+      labels.waiting_cleanup=["等待远端清理","Waiting for remote cleanup"];
       const label=speechOnly && ["tool", "responding"].includes(state.kind) ? (english ? "Working" : "执行中") : state.kind==="tool"?(window.BotsTeamActivity?.describe({name:state.tool,args:{}},english).title||(english?"Using tool":"正在使用工具")):(labels[state.kind]||labels.responding)[english?1:0];
       const loop = entry.loopRound; const displayLabel = loop ? `Loop ${loop.round}/${loop.max} · ${label}` : label;
       if(ref.presenceLabel.textContent!==displayLabel)ref.presenceLabel.textContent=displayLabel;ref.presence.dataset.state=state.kind;
@@ -209,10 +214,10 @@
     for(const block of blocks){
       let row=rows.get(block.id);
       if(!row){row=node("section","transcript-speech");row._marker=node("div","transcript-continuation");row._label=node("span","");row._time=node("time","");row._marker.append(row._label,row._time);row._body=node("div","transcript-speech-body message-markdown");row.append(row._marker,row._body);rows.set(block.id,row);}
-      row._marker.hidden=!block.continuation;
-      row._label.textContent=!block.continuation?"":block.final?(options.english?"Final reply":"最终回复"):(options.english?"Continued":"继续回复");
-      const at=Date.parse(block.time);row._time.hidden=!block.continuation||!Number.isFinite(at);row._time.textContent="";
-      if(block.continuation&&Number.isFinite(at)){row._time.dateTime=block.time;row._time.textContent=new Date(at).toLocaleTimeString(options.english?"en-GB":"zh-CN",{hour12:false});row._time.title=block.time;}
+      const at=Date.parse(block.time),timed=block.continuation&&Number.isFinite(at);
+      row._marker.hidden=!timed;row._label.hidden=true;row._label.textContent="";
+      row._time.hidden=!timed;row._time.textContent="";
+      if(timed){row._time.dateTime=block.time;row._time.textContent=new Date(at).toLocaleTimeString(options.english?"en-GB":"zh-CN",{hour12:false});row._time.title=block.time;}
       const stamp=JSON.stringify([block.text,options.english,options.root,options.version]);
       if(row._stamp!==stamp){if(window.BotsTeamMessages?.render)window.BotsTeamMessages.render(row._body,block.text,options);else row._body.textContent=block.text;row._stamp=stamp;}
       desired.push(row);

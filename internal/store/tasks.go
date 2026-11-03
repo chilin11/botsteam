@@ -221,9 +221,6 @@ func (s *Store) finalizeTask(ctx context.Context, taskID, runID string, status c
 		return err
 	}
 	n, _ := res.RowsAffected()
-	if n == 0 {
-		return nil
-	}
 	if runID != "" {
 		code := 0
 		if runStatus != core.RunSettled {
@@ -235,6 +232,11 @@ func (s *Store) finalizeTask(ctx context.Context, taskID, runID string, status c
 		if _, err = tx.ExecContext(ctx, `UPDATE runs SET status=?,error_message=?,exit_code=?,finished_at=? WHERE id=? AND task_id=? AND finished_at IS NULL`, runStatus, errMsg, code, now, runID, taskID); err != nil {
 			return err
 		}
+	}
+	if n == 0 {
+		// The task may already be cancelled, but its process can finish later.
+		// Preserve that terminal decision while closing only this unfinished Run.
+		return tx.Commit()
 	}
 	if h != nil {
 		h.SourceTaskID = taskID

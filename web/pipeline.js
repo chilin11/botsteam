@@ -6,6 +6,7 @@
   const MAX_TASKS = 9; // 8 Leader tasks + 1 engine-appended review gate
   const terminal = status => ["completed", "failed", "cancelled", "interrupted"].includes(status);
   const pick = (english, zh, en) => english ? en : zh;
+  const cleanupPending = task => ["cleanup_unknown", "waiting_cleanup"].includes(task?.phase);
 
   // Group plan tasks into columns by dependency depth (0 = can start immediately).
   function stages(plan) {
@@ -37,6 +38,8 @@
     if (!task) return { state: "queued", label: pick(english, "排队中", "Queued") };
     const status = task.status, phase = task.phase || "", text = String(task.result_summary || "").trim();
     if (task.control?.blocked_by) return { state: "blocked", label: pick(english, "未执行 · 上游被打断", "Not run · upstream stopped") };
+    if (phase === "cleanup_unknown") return {state:"blocked",label:pick(english,"已中断 · 清理待核验","Interrupted · cleanup unconfirmed")};
+    if (phase === "waiting_cleanup") return {state:"waiting",label:pick(english,"等待远端清理","Waiting for remote cleanup")};
     if (status === "completed") {
       if (work.kind === "review" || task.kind === "review") {
         if (text.startsWith("[Review skipped]")) return { state: "skipped", label: pick(english, "无改动 · 已跳过", "No changes · skipped") };
@@ -134,5 +137,5 @@
     }
   }
 
-  window.BotsTeamPipeline = { MAX_TASKS, stages, nodeState, view, stageLabel, UI };
+  window.BotsTeamPipeline = { MAX_TASKS, stages, nodeState, view, stageLabel, cleanupPending, UI };
 })();

@@ -86,8 +86,10 @@
   }
   function renderDiagnostic(container,entry,options={}) {
     container._entry=entry;container._options=options;
+    container.classList.toggle("activity-diagnostic",true);
     const open=!!container._open,header=node("button","activity-heading");header.type="button";header.setAttribute("aria-expanded",String(open));
-    header.append(node("span","activity-mark","ⓘ"),node("strong","",options.english?"Request observation · not billing":"请求观测·非账单"),node("span","activity-outcome",`${entry.observations.size} / 128`),node("span","activity-chevron",open?"▾":"▸"));
+    const label=node("strong","",options.english?"Request observation · not billing":"请求观测·非账单");label.title=label.textContent;
+    header.append(node("span","activity-mark","ⓘ"),label,node("span","activity-outcome",`${entry.observations.size} / 128`),node("span","activity-chevron",open?"▾":"▸"));
     header.addEventListener("click",()=>{container._open=!container._open;options.onToggle?.(container._open);renderDiagnostic(container,container._entry,container._options);});
     container.replaceChildren(header);container.classList.toggle("is-open",open);
     if(open)for(const line of diagnosticLines(entry,options.english))container.appendChild(node("div","activity-detail notice",line));
@@ -151,7 +153,7 @@
       else {counts.textContent="+? -?";counts.title=options.english?"Line counts unknown":"变更行数未知";}
       header.append(counts);
     }
-    if(view.commandTruncated)header.append(node("span","activity-preview-note",options.english?"Command truncated":"命令已截断"));
+    if(view.commandTruncated){const note=node("span","activity-preview-note",options.english?"Truncated":"已截断");note.title=options.english?"Command truncated; the stored preview is incomplete":"命令已截断；当前保存的预览不完整";header.append(note);}
     const outcome=node("span","activity-outcome"+(view.quietOutcome?" activity-outcome-quiet":""),view.outcome);outcome.title=view.outcome;header.append(outcome);
     if(expandable){
       header.type="button";header.setAttribute("aria-expanded",String(open));
@@ -182,12 +184,11 @@
     }
     if(parameters.children.length)container.appendChild(parameters);
     const result=node("section","activity-result");
-    result.appendChild(node("div","activity-result-status",view.outcome));
     if(view.output||view.isShell){
       result.appendChild(node("div","activity-preview-note activity-output-label",view.outputLabel||(en?"Result preview":"结果预览")));
       result.appendChild(node("pre","activity-output",view.output||(en?"No output captured.":"未捕获到输出。")));
     }
-    container.appendChild(result);
+    if(result.children.length)container.appendChild(result);
   }
   function renderQuestion(container,entry,options={}) {
     container._entry=entry;container._options=options;
@@ -290,12 +291,13 @@
     render(container,taskID,runID,options={}){
       const runs=this.tasks.get(taskID)?.runs,run=runs?.get(runID||"legacy"),status=run?.status||options.status||"running";
       const live=liveState(run,options,status);
-      const stamp=`${taskID}:${runID}:${run?.version||0}:${status}:${options.english}:${options.version}:${options.continued}:${live}`;
+      const stamp=`${taskID}:${runID}:${run?.version||0}:${status}:${options.english}:${options.version}:${options.continued}:${!!options.showDiagnostics}:${live}`;
       if(container._activityStamp===stamp)return;container._activityStamp=stamp;
       const rows=container._activityRows ||= new Map(), desired=[];
       const indicator=()=>{let row=rows.get("live");if(!row){row=node("div","activity-live");row.setAttribute("role","status");const dots=node("span","response-dots");dots.setAttribute("aria-hidden","true");for(let i=0;i<3;i++)dots.appendChild(node("i",""));row._label=node("span","activity-live-label");row.append(dots,row._label);rows.set("live",row);}row._label.textContent=`${live}…`;return row;};
-      if(!run?.entries.length){rows.clear();container.replaceChildren(live?indicator():node("p","activity-empty",options.english?"No execution activity observed yet.":"尚未观察到执行活动。"));return;}
+      if(!run?.entries.some(entry=>entry.kind!=="diagnostic"||options.showDiagnostics)){rows.clear();container.replaceChildren(live?indicator():node("p","activity-empty",options.english?"No execution activity observed yet.":"尚未观察到执行活动。"));return;}
       for(const [index,entry] of run.entries.entries()){
+        if(entry.kind==="diagnostic"&&!options.showDiagnostics)continue;
         const key=JSON.stringify([taskID,runID||"legacy",entry.kind,["tool","question","diagnostic"].includes(entry.kind)?entry.id:index]);
         let row=rows.get(key);
         if(!row){row=node("div",entry.kind==="text"?"activity-assistant":entry.kind==="thinking"?"activity-row activity-thinking":entry.kind==="question"?"activity-row activity-question":"activity-row");rows.set(key,row);}

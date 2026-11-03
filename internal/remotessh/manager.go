@@ -418,7 +418,11 @@ func (m *Manager) connect(c *connection, credentials Credentials) {
 		}
 		if stage != "disconnected" {
 			_ = e
-			m.update(c, "lost", "SSH transport lost; active runs require cleanup reconciliation")
+			code := "transport_or_helper_closed"
+			if p != nil {
+				code = p.failureCode()
+			}
+			m.update(c, "lost", "SSH transport lost ("+code+"); active runs require cleanup reconciliation")
 		}
 	}()
 	go func() {
@@ -433,6 +437,11 @@ func (m *Manager) connect(c *connection, credentials Credentials) {
 				e := c.peer.call(ping, "", "heartbeat", struct{}{}, nil)
 				stop()
 				if e != nil {
+					// A busy/slow request is not a dead transport. Match the helper's
+					// receive-inactivity watchdog before declaring the connection lost.
+					if c.peer.responsiveWithin(20 * time.Second) {
+						continue
+					}
 					c.peer.fail(e)
 					client.Close()
 					return

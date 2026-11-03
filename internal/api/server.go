@@ -69,9 +69,13 @@ func (s *Server) routes() {
 		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "time": time.Now().UTC()})
 	})
 	s.mux.HandleFunc("GET /api/status", func(w http.ResponseWriter, r *http.Request) {
+		runs, jobs, cleanup := s.engine.RuntimeActivity()
 		writeJSON(w, http.StatusOK, map[string]any{
-			"active_runs":     s.engine.ActiveCount(),
-			"max_concurrency": s.engine.ConcurrencyLimit(),
+			"active_runs":          s.engine.ActiveCount(),
+			"live_runs":            runs,
+			"live_jobs":            jobs,
+			"cleanup_pending_runs": cleanup,
+			"max_concurrency":      s.engine.ConcurrencyLimit(),
 		})
 	})
 	// Projects
@@ -121,6 +125,7 @@ func (s *Server) routes() {
 	// Workspace File Operations
 	s.mux.HandleFunc("GET /api/files", s.handleListFiles)
 	s.mux.HandleFunc("GET /api/file", s.handleReadFile)
+	s.mux.HandleFunc("GET /api/files/download", s.handleRemoteDownload)
 	s.mux.HandleFunc("POST /api/file", s.handleSaveFile)
 	s.mux.HandleFunc("GET /api/diff", s.handleFileDiff)
 
@@ -346,7 +351,10 @@ func (s *Server) handleListTasks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for i := range tasks {
-		s.taskView(&tasks[i])
+		if err := s.taskView(r.Context(), &tasks[i]); err != nil {
+			writeError(w, 500, "could not read task execution state")
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, tasks)
 }
@@ -380,7 +388,10 @@ func (s *Server) handleGetTask(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "task not found")
 		return
 	}
-	s.taskView(task)
+	if err := s.taskView(r.Context(), task); err != nil {
+		writeError(w, 500, "could not read task execution state")
+		return
+	}
 	writeJSON(w, http.StatusOK, task)
 }
 
@@ -470,7 +481,10 @@ func (s *Server) handleCancelTask(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 409, err.Error())
 		return
 	}
-	s.taskView(task)
+	if err := s.taskView(r.Context(), task); err != nil {
+		writeError(w, 500, "could not read task execution state")
+		return
+	}
 	writeJSON(w, 200, task)
 }
 func (s *Server) handleRetryTask(w http.ResponseWriter, r *http.Request) {
@@ -486,7 +500,7 @@ func (s *Server) handleRetryTask(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 201, task)
 }
-func (s *Server) taskView(task *core.Task) {
+func (s *Server) taskView(ctx context.Context, task *core.Task) error {
 	s.engine.TaskView(task)
 	if s.services.Permissions != nil {
 		for _, approval := range s.services.Permissions.List(task.ProjectID) {
@@ -496,6 +510,14 @@ func (s *Server) taskView(task *core.Task) {
 			}
 		}
 	}
+	phase, err := s.store.TaskCleanupPhase(ctx, task.ID)
+	if err != nil {
+		return err
+	}
+	if phase != "" {
+		task.Phase = phase
+	}
+	return nil
 }
 
 func (s *Server) handleDelegateSubtask(w http.ResponseWriter, r *http.Request) {
