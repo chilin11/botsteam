@@ -95,7 +95,7 @@
   Object.assign(i18n.zh, {
     taskInputLabel: "消息或任务目标", composerNote: "重要操作会先请求授权。请检查 AI 的输出。",
     settingsRemoteAccess: "远程访问", remoteAccessDescription: "本地无需登录；手机使用 HTTPS 地址与 Token 连接同一个工作台。",
-    settingsProviders: "服务商", settingsBots: "模型与角色", settingsSkills: "Skills", settingsWorkflows: "工作流", settingsAppearance: "外观",
+    settingsProviders: "服务商", settingsBots: "模型与角色", settingsSkills: "Skills", workflowsNav: "工作流", settingsAppearance: "外观",
     providersDescription: "连接模型服务，再为团队分配可用模型。", providersSaved: "已保存", providerPreset: "服务预设", providerCustom: "自定义", providerID: "服务商标识", providerProtocol: "API 协议",
     providerKeyHint: "密钥仅存于本机配置。编辑已有连接时，留空保留原密钥。", providerModels: "可用模型", providerFetchModels: "获取模型", providerAddModel: "添加", delete: "删除",
     botsDescription: "选择成员的模型、思考深度和工作指令。", avatarAutomatic: "统一机器人形象，随角色自动匹配。",
@@ -106,7 +106,7 @@
   Object.assign(i18n.en, {
     taskInputLabel: "Message or task goal", composerNote: "Important operations require approval. Check AI-generated output.",
     settingsRemoteAccess: "Remote access", remoteAccessDescription: "Local access stays password-free; connect your phone with an HTTPS URL and Token.",
-    settingsProviders: "Providers", settingsBots: "Models & roles", settingsSkills: "Skills", settingsWorkflows: "Workflows", settingsAppearance: "Appearance",
+    settingsProviders: "Providers", settingsBots: "Models & roles", settingsSkills: "Skills", workflowsNav: "Workflows", settingsAppearance: "Appearance",
     providersDescription: "Connect a model service, then assign models to your team.", providersSaved: "Saved", providerPreset: "Service preset", providerCustom: "Custom", providerID: "Provider ID", providerProtocol: "API protocol",
     providerKeyHint: "Keys stay in local configuration. Leave blank to keep an existing key.", providerModels: "Available models", providerFetchModels: "Fetch models", providerAddModel: "Add", delete: "Delete",
     botsDescription: "Choose each member's model, thinking depth and working instructions.", avatarAutomatic: "A consistent robot persona, matched automatically to the role.",
@@ -1311,7 +1311,7 @@
         roleBusy: () => roleSaving,
         notice: showNotice,
         onRemoteProjectOpen: async (project, target) => {
-          if (roleSaving || settingsManager?.busy || permissionsManager?.busy || workflowsManager?.busy || !canDiscardRole() || !settingsManager.canDiscard() || (workflowsManager && !workflowsManager.canDiscard())) return false;
+          if (roleSaving || settingsManager?.busy || permissionsManager?.busy || !canDiscardRole() || !settingsManager.canDiscard()) return false;
           const opened = await openProjectFromPicker(project, target);
           if (opened !== false) hideModal("bot-config-modal", true);
           return opened;
@@ -1327,7 +1327,6 @@
         onLanguage: setLanguage,
         onPermissions: () => permissionsManager?.load(),
         onMCP:()=>mcpManager?.load(),
-        onWorkflows: root => { const manager = getWorkflows(); if (!manager || !root) return; manager.mount(root); manager.load(); },
         openKnowledge: () => { loadKnowledgeList(); showModal("knowledge-modal"); },
         openPlugins: () => { loadPluginsList(); showModal("plugins-modal"); }
       });
@@ -2944,14 +2943,15 @@
   }
 
   function hideModal(id, discardConfirmed = false) {
-    if ((id === "bot-config-modal" && (roleSaving || settingsManager?.busy || workflowsManager?.busy || (!discardConfirmed && permissionsManager?.busy))) || (id === "project-folder-modal" && projectManager?.busy)) return;
+    if ((id === "bot-config-modal" && (roleSaving || settingsManager?.busy || (!discardConfirmed && permissionsManager?.busy))) || (id === "workflows-modal" && (workflowsManager?.busy || (!discardConfirmed && workflowsManager && !workflowsManager.canDiscard()))) || (id === "project-folder-modal" && projectManager?.busy)) return;
     if (id === "bot-config-modal") {
-      if (!discardConfirmed && (!canDiscardRole() || (settingsManager && !settingsManager.canDiscard()) || (workflowsManager && !workflowsManager.canDiscard()))) return; workflowsManager?.revert();
+      if (!discardConfirmed && (!canDiscardRole() || (settingsManager && !settingsManager.canDiscard()))) return;
       roleBaseline = ""; roleNewDraft = false;
       settingsManager?.hide();
       if (settingsManager?.dirty) settingsManager.edit(settingsManager.providers.find(provider => provider.id === settingsManager.selected) || null, true);
     }
     if(id==="loop-task-modal"&&loopSubmitting)return;
+    if (id === "workflows-modal") workflowsManager?.revert(); // discard already confirmed above
     if(id==="retry-task-modal"&&retryBusy)return;
     document.getElementById(id)?.classList.remove("active");
     syncModalState();
@@ -3146,6 +3146,8 @@
     document.getElementById("chat-timeline").addEventListener("scroll",()=>{const timeline=document.getElementById("chat-timeline");if(timeline.scrollHeight-timeline.scrollTop-timeline.clientHeight<80)document.getElementById("btn-new-messages").hidden=true;});
     document.getElementById("btn-close-retry").addEventListener("click",()=>hideModal("retry-task-modal"));
     document.getElementById("btn-new-loop").addEventListener("click", openLoopTask);
+    document.getElementById("btn-sidebar-workflows").addEventListener("click", () => { const manager = getWorkflows(); if (!manager) return; manager.mount(document.getElementById("workflows-settings-root")); manager.load(); showModal("workflows-modal"); });
+    document.getElementById("btn-close-workflows-x").addEventListener("click", () => hideModal("workflows-modal"));
     document.getElementById("btn-close-loop").addEventListener("click",()=>hideModal("loop-task-modal"));
     document.getElementById("btn-cancel-loop").addEventListener("click",()=>hideModal("loop-task-modal"));
     document.getElementById("loop-task-form").addEventListener("submit",event=>{event.preventDefault();submitLoopTask();});

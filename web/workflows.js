@@ -102,7 +102,7 @@
       this.feedback = el("p", "settings-feedback"); this.feedback.setAttribute("role", "status"); this.feedback.setAttribute("aria-live", "polite");
       actions.append(this.label, this.deleteButton, this.saveButton); bar.append(actions, this.feedback); this.bar = bar;
       const heading = el("div", "settings-pane-heading");
-      heading.append(el("h3", "", this.text("工作流", "Workflows")), el("p", "", this.text("给团队一个固定流程：谁先做、谁后做、各做什么（如 构建 → 检查 → 发布），所有项目通用。写清什么时候用，Leader 遇到合适的请求会按这个流程派活，具体怎么做由各 Bot 自己判断。也可以在 Loop 里选它反复跑到达成目标。", "Give the team a fixed process: who goes first, who next, and what each does (e.g. build → check → publish), usable in every project. Say when to use it; the Leader follows it for fitting requests and each Bot works out the details. A Loop can also rerun it until the goal is met.")));
+      heading.append(el("p", "", this.text("给团队一个固定流程：谁先做、谁后做、各做什么（如 构建 → 检查 → 发布），所有项目通用。写清什么时候用，Leader 遇到合适的请求会按这个流程派活，具体怎么做由各 Bot 自己判断。也可以在 Loop 里选它反复跑到达成目标。", "Give the team a fixed process: who goes first, who next, and what each does (e.g. build → check → publish), usable in every project. Say when to use it; the Leader follows it for fitting requests and each Bot works out the details. A Loop can also rerun it until the goal is met.")));
       const workspace = el("div", "provider-workspace wf-workspace"), side = el("aside", "provider-list-panel"), head = el("div", "provider-list-heading");
       const add = el("button", "sidebar-icon-btn"); add.type = "button"; add.title = add.ariaLabel = this.text("新建工作流", "New workflow");
       window.BotsTeamAppearance?.mountIcon(add, "plus", 16);

@@ -33,6 +33,7 @@
       </div>
       <nav class="sidebar-bottom-bar" aria-label="工作区工具 / Workspace tools">
         <button type="button" class="sidebar-nav-item" id="btn-new-loop"><span data-icon="refresh"></span><span data-i18n="loopTasks">Loop 任务</span></button>
+        <button type="button" class="sidebar-nav-item" id="btn-sidebar-workflows"><span data-icon="flow"></span><span data-i18n="workflowsNav">工作流</span></button>
         <button type="button" class="sidebar-nav-item" id="btn-sidebar-knowledge"><span data-icon="book"></span><span data-i18n="knowledge">知识库</span></button>
         <button type="button" class="sidebar-nav-item" id="btn-sidebar-settings"><span data-icon="settings"></span><span data-i18n="settings">设置</span></button>
       </nav>
@@ -154,7 +155,6 @@
         <nav class="settings-modal-tabs" role="tablist" aria-orientation="vertical" aria-label="设置分区 / Settings sections">
           <button type="button" class="settings-tab-btn active" id="tab-btn-providers" data-tab="providers" role="tab" aria-controls="pane-providers" aria-selected="true" title="服务商 / Providers"><span data-icon="plug"></span><span data-i18n="settingsProviders">服务商</span></button>
           <button type="button" class="settings-tab-btn" id="tab-btn-bots" data-tab="bots" role="tab" aria-controls="pane-bots" aria-selected="false" title="模型与角色 / Models and roles"><span data-icon="bot"></span><span data-i18n="settingsBots">模型与角色</span></button>
-          <button type="button" class="settings-tab-btn" id="tab-btn-workflows" data-tab="workflows" role="tab" aria-controls="pane-workflows" aria-selected="false" title="工作流 / Workflows"><span data-icon="flow"></span><span data-i18n="settingsWorkflows">工作流</span></button>
           <button type="button" class="settings-tab-btn" id="tab-btn-skills" data-tab="skills" role="tab" aria-controls="pane-skills" aria-selected="false" title="Skills"><span data-icon="book"></span><span data-i18n="settingsSkills">Skills</span></button>
           <button type="button" class="settings-tab-btn" id="tab-btn-plugins" data-tab="plugins" role="tab" aria-controls="pane-plugins" aria-selected="false" title="Plugins"><span data-icon="plug"></span><span data-i18n="plugins">插件</span></button>
           <button type="button" class="settings-tab-btn" id="tab-btn-mcp" data-tab="mcp" role="tab" aria-controls="pane-mcp" aria-selected="false" title="MCP"><span data-icon="sliders"></span><span>MCP</span></button>
@@ -266,7 +266,6 @@
             </div>
           </section>
 
-          <section class="settings-tab-pane" id="pane-workflows" aria-labelledby="tab-btn-workflows" style="display: none;"><div id="workflows-settings-root"></div></section>
           <section class="settings-tab-pane" id="pane-skills" aria-labelledby="tab-btn-skills" style="display: none;">
             <div class="settings-pane-heading">
               <div class="pane-heading-with-subtabs">
@@ -348,6 +347,13 @@
       <header class="grok-modal-header"><h2 class="grok-modal-title" id="plugins-modal-title" data-i18n="pluginsTitle">插件管理</h2><button type="button" class="grok-modal-close" id="btn-close-plugins-x" aria-label="关闭 / Close"><span data-icon="close"></span></button></header>
       <div class="grok-modal-body"><p class="grok-tip-text" data-i18n="pluginsTip">从 .botsteam/plugins/ 自动发现插件。插件以宿主账号运行，启用后仍需逐次授权。</p><table class="grok-table"><thead><tr><th data-i18n="pluginName">插件名称</th><th data-i18n="pluginDesc">说明</th><th data-i18n="pluginDigest">指纹</th><th data-i18n="pluginStatus">状态 / 操作</th></tr></thead><tbody id="plugins-table-body"></tbody></table></div>
       <footer class="grok-modal-footer"><button type="button" class="grok-btn grok-btn-subtle" id="btn-reload-plugins"><span data-icon="refresh" data-icon-size="16"></span><span data-i18n="pluginReload">重新扫描</span></button><button type="button" class="grok-btn grok-btn-primary" id="btn-close-plugins" data-i18n="pluginClose">关闭</button></footer>
+    </section>
+  </div>
+
+  <div class="grok-modal-overlay" id="workflows-modal">
+    <section class="grok-modal-dialog workflows-modal-dialog" role="dialog" aria-modal="true" aria-labelledby="workflows-modal-title" tabindex="-1">
+      <header class="grok-modal-header"><h2 class="grok-modal-title" id="workflows-modal-title" data-i18n="workflowsNav">工作流</h2><button type="button" class="grok-modal-close" id="btn-close-workflows-x" aria-label="关闭 / Close"><span data-icon="close"></span></button></header>
+      <div class="grok-modal-body settings-content" id="workflows-settings-root"></div>
     </section>
   </div>
 
