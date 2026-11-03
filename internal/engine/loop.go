@@ -71,11 +71,8 @@ func (e *Engine) freezeLoop(ctx context.Context, req SubmitTaskRequest, mode cor
 // starts the next fixed workflow round or reports the outcome against criteria.
 func workflowLoopPrompt(t *core.Task, ran int) string {
 	w := t.Loop.Workflow
-	return fmt.Sprintf("\n\nWorkflow Loop: the user fixed saved workflow %q (id %s, %d steps) as this task's only execution path, at most %d rounds. Workflow rounds already run: %d.\n"+
-		"- If no round has run yet, call workflow_run now (workflow %q) with a brief for every step written for this goal (workflow_list shows step keys and roles); do not do the steps' work yourself, use delegate_tasks, or rewrite the workflow.\n"+
-		"- After a round's deliveries arrive, check the acceptance criteria against the real evidence in them. Met: end with LOOP_STATUS: COMPLETE. A genuine obstacle needing the user: LOOP_STATUS: BLOCKED. Not met and rounds remain: call workflow_run again with new step briefs stating exactly what each step must fix (this starts the next round and ends your turn). Not met and no rounds remain: explain the gaps and end with LOOP_STATUS: CONTINUE.\n"+
-		"- If a step failed, either finish it yourself (leader_takeover_tasks) or start the next round with briefs that address the failure. Explain the evidence before the status line; your assessment is not independent verification.\nAcceptance criteria:\n%s",
-		w.Name, w.ID, len(w.Steps), t.Loop.MaxRounds, ran, w.ID, t.Loop.Criteria) + workflowStepsText(w)
+	return fmt.Sprintf("\n\nWorkflow Loop: run the user's process %q (id %s) for this goal, at most %d rounds; rounds run so far: %d. Call workflow_run to run a round (optional per-step notes, e.g. what to fix). When a round's results arrive, judge them against the done criteria: met → end with LOOP_STATUS: COMPLETE; needs the user → LOOP_STATUS: BLOCKED; not yet and rounds remain → run another round; no rounds left → LOOP_STATUS: CONTINUE. Don't do the steps yourself or use delegate_tasks. Your judgement is not independent verification.\nDone when:\n%s",
+		w.Name, w.ID, t.Loop.MaxRounds, ran, t.Loop.Criteria) + workflowStepsText(w)
 }
 
 // workflowLoopOutcome maps a settled (non-yielding) Leader reply to the Loop
@@ -142,12 +139,9 @@ func loopOutcome(t *core.Task, status string, round, rounds, workflowRan int) (s
 // workflowStepsText lists the frozen steps so the Leader can brief each key.
 func workflowStepsText(w *core.Workflow) string {
 	var b strings.Builder
-	b.WriteString("\nWorkflow steps (key · member · title · role):")
+	b.WriteString("\nSteps (key · Bot · does):")
 	for _, step := range w.Steps {
 		fmt.Fprintf(&b, "\n- %s · %s · %s", step.Key, step.EmployeeID, step.Title)
-		if role := strings.TrimSpace(step.Instructions); role != "" {
-			fmt.Fprintf(&b, " · %s", strings.ReplaceAll(role, "\n", " "))
-		}
 		if len(step.DependsOn) > 0 {
 			fmt.Fprintf(&b, " (after %s)", strings.Join(step.DependsOn, ", "))
 		}

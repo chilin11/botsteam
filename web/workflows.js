@@ -74,7 +74,8 @@
 
   const blank = () => ({ id: "", name: "", description: "", revision: 0, steps: [] });
   const clone = value => JSON.parse(JSON.stringify(value));
-  const comparable = flow => JSON.stringify({ name: flow.name.trim(), description: flow.description.trim(), steps: flow.steps.map(step => ({ key: step.key, employee_id: step.employee_id, title: step.title.trim(), instructions: step.instructions.trim(), acceptance: (step.acceptance || "").trim(), depends_on: step.depends_on || [] })) });
+  const stepBody = step => ({ key: step.key, employee_id: step.employee_id, title: step.title.trim(), depends_on: step.depends_on || [] });
+  const comparable = flow => JSON.stringify({ name: flow.name.trim(), description: flow.description.trim(), steps: flow.steps.map(stepBody) });
 
   class Manager {
     // options: api, language(), employees(), name(emp), avatar(container, emp, size), notice, onChange(list)
@@ -101,7 +102,7 @@
       this.feedback = el("p", "settings-feedback"); this.feedback.setAttribute("role", "status"); this.feedback.setAttribute("aria-live", "polite");
       actions.append(this.label, this.deleteButton, this.saveButton); bar.append(actions, this.feedback); this.bar = bar;
       const heading = el("div", "settings-pane-heading");
-      heading.append(el("h3", "", this.text("工作流", "Workflows")), el("p", "", this.text("固定好哪些 Bot、按什么顺序做（如 构建 → 检查 → 发布），所有项目通用。写清「什么时候用」，团队对话里 Leader 遇到匹配的请求会自己选用，也可以直接点名；每次运行时由 Leader 按当时的场景给每一步写提示词。也可在 Loop 中选择它，每轮跑完整条流程再判断完成条件。", "Fix which Bots work in which order (e.g. build → check → publish), usable in every project. Describe when to use it: the Leader picks it for matching team requests (or when you name it) and writes each step's prompt for the situation at hand. It can also drive a Loop, rerunning the whole flow each round until the criteria are met.")));
+      heading.append(el("h3", "", this.text("工作流", "Workflows")), el("p", "", this.text("给团队一个固定流程：谁先做、谁后做、各做什么（如 构建 → 检查 → 发布），所有项目通用。写清什么时候用，Leader 遇到合适的请求会按这个流程派活，具体怎么做由各 Bot 自己判断。也可以在 Loop 里选它反复跑到达成目标。", "Give the team a fixed process: who goes first, who next, and what each does (e.g. build → check → publish), usable in every project. Say when to use it; the Leader follows it for fitting requests and each Bot works out the details. A Loop can also rerun it until the goal is met.")));
       const workspace = el("div", "provider-workspace wf-workspace"), side = el("aside", "provider-list-panel"), head = el("div", "provider-list-heading");
       const add = el("button", "sidebar-icon-btn"); add.type = "button"; add.title = add.ariaLabel = this.text("新建工作流", "New workflow");
       window.BotsTeamAppearance?.mountIcon(add, "plus", 16);
@@ -114,7 +115,7 @@
       nameGroup.append(nameLabel, this.nameInput);
       const descGroup = el("div", "grok-form-group"), descLabel = el("label", "", this.text("什么时候用", "When to use"));
       this.descInput = el("textarea", "grok-input"); this.descInput.id = descLabel.htmlFor = "wf-description"; this.descInput.rows = 2; this.descInput.maxLength = 1024;
-      this.descInput.placeholder = this.text("例如：需要打包 Android APK 并发布到 GitHub Release 时；只改代码不发布时不要用", "e.g. When an Android APK must be built and published to a GitHub Release; not for code-only changes");
+      this.descInput.placeholder = this.text("例如：要发布新版 APK 时", "e.g. When releasing a new APK");
       descGroup.append(descLabel, this.descInput);
       this.graphHost = el("div", "wf-graph-host"); this.graphHost.setAttribute("aria-label", this.text("流程图", "Flow graph"));
       this.stepsHost = el("ol", "wf-steps");
@@ -143,7 +144,7 @@
     }
     select(flow, force = false) {
       if (this.busy || (!force && !this.canDiscard())) return false;
-      this.draft = flow ? clone({ id: flow.id, name: flow.name, description: flow.description || "", revision: flow.revision, steps: (flow.steps || []).map(step => ({ ...step, acceptance: step.acceptance || "", depends_on: step.depends_on || [] })) }) : blank();
+      this.draft = flow ? clone({ id: flow.id, name: flow.name, description: flow.description || "", revision: flow.revision, steps: (flow.steps || []).map(step => ({ key: step.key, employee_id: step.employee_id, title: step.title || "", depends_on: step.depends_on || [] })) }) : blank();
       if (!flow) this.add(true); // a fresh chain start; unsaved only after real edits
       this.saved = comparable(this.draft);
       this.focusStep = -1; this.show("");
@@ -155,7 +156,7 @@
       if (this.draft.steps.length >= MAX_STEPS) return;
       const previous = this.draft.steps.at(-1), worker = this.workers()[0];
       // Default to a chain: each new step waits for the previous one.
-      this.draft.steps.push({ key: this.nextKey(), employee_id: worker?.id || "", title: "", instructions: "", acceptance: "", depends_on: previous ? [previous.key] : [] });
+      this.draft.steps.push({ key: this.nextKey(), employee_id: worker?.id || "", title: "", depends_on: previous ? [previous.key] : [] });
       this.focusStep = this.draft.steps.length - 1;
       if (!silent) this.render();
     }
@@ -219,17 +220,13 @@
         select.addEventListener("change", () => { step.employee_id = select.value; this.sync(); this.renderList(); });
         const avatar = el("span", "wf-step-avatar"); this.options.avatar(avatar, this.employee(step.employee_id) || { id: step.employee_id }, 22);
         select.addEventListener("change", () => this.options.avatar(avatar, this.employee(step.employee_id) || { id: step.employee_id }, 22));
-        const title = el("input", "grok-input wf-step-title"); title.maxLength = 200; title.value = step.title; title.placeholder = this.text("步骤名称，如：构建 APK", "Step name, e.g. Build APK"); title.setAttribute("aria-label", this.text(`第 ${index + 1} 步名称`, `Step ${index + 1} name`));
+        const title = el("input", "grok-input wf-step-title"); title.maxLength = 300; title.value = step.title; title.placeholder = this.text("这一步做什么，如：打包 APK", "What this step does, e.g. Build the APK"); title.setAttribute("aria-label", this.text(`第 ${index + 1} 步做什么`, `What step ${index + 1} does`));
         title.addEventListener("input", () => { step.title = title.value; this.sync(); });
         const tools = el("span", "wf-step-tools");
         for (const [label, aria, action, disabled] of [["↑", this.text("上移", "Move up"), () => this.move(index, -1), index === 0], ["↓", this.text("下移", "Move down"), () => this.move(index, 1), index === this.draft.steps.length - 1], ["×", this.text("删除步骤", "Remove step"), () => this.removeStep(index), false]]) {
           const button = el("button", "text-btn", label); button.type = "button"; button.title = button.ariaLabel = aria; button.dataset.locked = String(disabled); button.addEventListener("click", action); tools.appendChild(button);
         }
         head.append(el("span", "wf-step-index", String(index + 1)), avatar, select, title, tools);
-        const brief = el("textarea", "grok-input wf-step-brief"); brief.rows = 2; brief.maxLength = 2000; brief.value = step.instructions; brief.placeholder = this.text("这一步负责什么（可选）。具体提示词由 Leader 每次按场景编写", "What this step is responsible for (optional). The Leader writes the actual prompt each run"); brief.setAttribute("aria-label", this.text(`第 ${index + 1} 步职责`, `Step ${index + 1} role`));
-        brief.addEventListener("input", () => { step.instructions = brief.value; this.sync(); });
-        const accept = el("input", "grok-input wf-step-accept"); accept.maxLength = 2048; accept.value = step.acceptance || ""; accept.placeholder = this.text("验收标准（可选）", "Acceptance criteria (optional)"); accept.setAttribute("aria-label", this.text(`第 ${index + 1} 步验收标准`, `Step ${index + 1} acceptance`));
-        accept.addEventListener("input", () => { step.acceptance = accept.value; this.sync(); });
         const deps = el("div", "wf-step-deps");
         deps.appendChild(el("span", "wf-step-deps-label", this.text("等待：", "Waits for:")));
         const earlier = this.draft.steps.slice(0, index);
@@ -245,7 +242,7 @@
           deps.appendChild(chip);
         });
         if (earlier.length && !(step.depends_on || []).length) deps.appendChild(el("span", "field-hint", this.text("未选 = 与前面步骤并行", "None = runs in parallel")));
-        item.append(head, brief, accept, deps);
+        item.append(head, deps);
         this.stepsHost.appendChild(item);
       });
       this.renderList(); this.sync();
@@ -254,10 +251,10 @@
       if (this.busy || !this.dirty) return;
       const flow = this.draft, english = this.english;
       const bad = flow.steps.findIndex(step => !step.employee_id || !this.employee(step.employee_id) || !step.title.trim());
-      const problem = !flow.name.trim() ? this.text("请填写名称。", "Enter a name.") : !flow.description.trim() ? this.text("请写「什么时候用」，Leader 靠它判断何时选用这个工作流。", "Describe when to use it; the Leader relies on it to pick this workflow.") : !flow.steps.length ? this.text("至少需要一个步骤。", "Add at least one step.") : bad >= 0 ? (english ? `Step ${bad + 1} needs a Bot and a name.` : `第 ${bad + 1} 步需要选择 Bot 并填写名称。`) : "";
+      const problem = !flow.name.trim() ? this.text("请填写名称。", "Enter a name.") : !flow.description.trim() ? this.text("请写什么时候用，Leader 靠它判断何时按这个流程走。", "Say when to use it; the Leader relies on it.") : !flow.steps.length ? this.text("至少需要一个步骤。", "Add at least one step.") : bad >= 0 ? (english ? `Step ${bad + 1} needs a Bot and what it does.` : `第 ${bad + 1} 步需要选 Bot 并写做什么。`) : "";
       if (problem) { this.show(problem, true); return; }
       this.sequence++; this.busy = true; this.sync(); this.show(this.text("正在保存…", "Saving…"));
-      const body = { name: flow.name, description: flow.description, revision: flow.revision, steps: flow.steps.map(step => ({ key: step.key, employee_id: step.employee_id, title: step.title, instructions: step.instructions, acceptance: step.acceptance || "", depends_on: step.depends_on || [] })) };
+      const body = { name: flow.name, description: flow.description, revision: flow.revision, steps: flow.steps.map(stepBody) };
       try {
         const saved = await this.json(flow.id ? `/api/workflows/${encodeURIComponent(flow.id)}` : "/api/workflows", { method: flow.id ? "PUT" : "POST", body });
         if (!saved.id || saved.name !== body.name.trim()) throw new Error("Invalid workflow receipt");

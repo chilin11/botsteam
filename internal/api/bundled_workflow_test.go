@@ -40,7 +40,7 @@ func runBundledWorkflow(t *testing.T, loop bool) {
 	os.MkdirAll(agent, 0700)
 	var requests, builds, checks atomic.Int32
 	var mu sync.Mutex
-	var sawRejected, sawNotes, sawDependency, sawWorkflowTools, sawCatalog, sawMissingBrief, sawRole, sawBrief bool
+	var sawRejected, sawNotes, sawDependency, sawWorkflowTools, sawCatalog, sawPlain bool
 	text := func(raw json.RawMessage) string {
 		var s string
 		if json.Unmarshal(raw, &s) == nil {
@@ -54,9 +54,6 @@ func runBundledWorkflow(t *testing.T, loop bool) {
 			s += b.Text
 		}
 		return s
-	}
-	briefs := func(build string) []any {
-		return []any{map[string]any{"key": "build", "brief": build}, map[string]any{"key": "check", "brief": "Verify the delivered build."}}
 	}
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
@@ -104,18 +101,15 @@ func runBundledWorkflow(t *testing.T, loop bool) {
 		switch {
 		case strings.Contains(system, "Selected role: Builder Fixture"):
 			n := builds.Add(1)
-			if strings.Contains(user, "Saved workflow \"Build Check\", step 1/2") && strings.Contains(user, "Leader's brief for this step (this run):\nRebuild and fix the failing check") {
+			if strings.Contains(user, "Workflow \"Build Check\", step 1/2 — your part: Build the app") && strings.Contains(user, "Leader's note:\nFix the failing check") {
 				sawNotes = true
 			}
-			if strings.Contains(user, "Leader's brief for this step (this run):\nBuild app.bin for this request") {
-				sawBrief = true
+			if strings.Contains(user, "step 1/2 — your part: ") && !strings.Contains(user, "Leader's note") {
+				sawPlain = true // no per-step detail needed: goal + one-line step
 			}
 			final(fmt.Sprintf("Build %d produced app.bin.", n))
 		case strings.Contains(system, "Selected role: Checker Fixture"):
 			n := checks.Add(1)
-			if strings.Contains(user, "Step role defined in the workflow:\nCheck the build output.") {
-				sawRole = true
-			}
 			if strings.Contains(user, `"dependency_deliveries"`) && strings.Contains(user, fmt.Sprintf("Build %d produced app.bin.", n)) {
 				sawDependency = true
 			}
@@ -132,31 +126,28 @@ func runBundledWorkflow(t *testing.T, loop bool) {
 				switch {
 				case strings.Contains(result, "runs only its saved workflow"):
 					sawRejected = true
-					call("wf-run-1", "workflow_run", map[string]any{"workflow": "Build Check", "goal": "ignored in loops", "steps": briefs("Build app.bin for this request")})
-				case strings.Contains(result, "missing: build"):
-					sawMissingBrief = true
-					call("wf-run", "workflow_run", map[string]any{"workflow": "build check", "goal": "Ship the app", "steps": briefs("Build app.bin for this request")})
+					call("wf-run-1", "workflow_run", map[string]any{"workflow": "Build Check", "goal": "ignored in loops"})
 				default:
 					final("Waiting for workflow steps.")
 				}
 				return
 			}
 			switch {
-			case strings.Contains(user, "Workflow rounds already run: 0"):
+			case strings.Contains(user, "rounds run so far: 0."):
 				call("try-delegate", "delegate_tasks", map[string]any{"plan_id": "own", "summary": "re-plan", "tasks": []any{map[string]any{"key": "a", "assigned_employee_id": "bot_frontend", "title": "x", "description": "x", "acceptance": "x", "assessment": map[string]any{"work_class": "routine", "selection_reason": "fixture"}}}})
-			case strings.Contains(user, "Workflow rounds already run: 1"):
-				call("wf-run-2", "workflow_run", map[string]any{"workflow": "Build Check", "goal": "ignored", "steps": briefs("Rebuild and fix the failing check")})
-			case strings.Contains(user, "Workflow rounds already run: 2"):
+			case strings.Contains(user, "rounds run so far: 1."):
+				call("wf-run-2", "workflow_run", map[string]any{"workflow": "Build Check", "goal": "ignored", "notes": []any{map[string]any{"key": "build", "note": "Fix the failing check"}}})
+			case strings.Contains(user, "rounds run so far: 2."):
 				final("Round 2 check PASSED per delivered evidence.\nLOOP_STATUS: COMPLETE")
 			case strings.Contains(user, "Delegation update"):
 				final("Workflow delivered: check PASSED.")
 			default:
 				// The catalog with "when to use" arrives in the task context; the
-				// first call omits the brief the build step requires.
-				if strings.Contains(user, `"saved_workflows"`) && strings.Contains(user, `"when_to_use":"When an app build must be shipped"`) {
+				// Leader only names the process and the goal.
+				if strings.Contains(user, `"saved_workflows"`) && strings.Contains(user, `"when_to_use":"When an app build must be shipped"`) && strings.Contains(user, `"does":"`) {
 					sawCatalog = true
 				}
-				call("wf-run-0", "workflow_run", map[string]any{"workflow": "Build Check", "goal": "Ship the app", "steps": []any{}})
+				call("wf-run", "workflow_run", map[string]any{"workflow": "build check", "goal": "Ship the app"})
 			}
 		}
 	}))
@@ -186,8 +177,8 @@ func runBundledWorkflow(t *testing.T, loop bool) {
 		}
 	}
 	flow := &core.Workflow{Name: "Build Check", Description: "When an app build must be shipped", Steps: []core.WorkflowStep{
-		{Key: "build", EmployeeID: "bot_frontend", Title: "Build"},
-		{Key: "check", EmployeeID: "bot_reviewer", Title: "Check", Instructions: "Check the build output.", DependsOn: []string{"build"}},
+		{Key: "build", EmployeeID: "bot_frontend", Title: "Build the app"},
+		{Key: "check", EmployeeID: "bot_reviewer", Title: "Check the build", DependsOn: []string{"build"}},
 	}}
 	if err = db.SaveWorkflow(ctx, flow, 0); err != nil {
 		t.Fatal(err)
@@ -239,7 +230,7 @@ func runBundledWorkflow(t *testing.T, loop bool) {
 		t.Fatalf("children=%d want %d", len(children), 2*rounds)
 	}
 	for _, child := range children {
-		if child.Status != core.TaskCompleted || !strings.Contains(child.Description, `Saved workflow "Build Check"`) {
+		if child.Status != core.TaskCompleted || !strings.Contains(child.Description, `Workflow "Build Check", step`) {
 			t.Fatalf("child not a completed verbatim workflow step: %+v", child)
 		}
 		if loop && child.Title == "Edited later" {
@@ -264,17 +255,17 @@ func runBundledWorkflow(t *testing.T, loop bool) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if !sawDependency || !sawWorkflowTools || !sawRole || !sawBrief {
-		t.Fatalf("dependency=%t tools=%t role=%t brief=%t", sawDependency, sawWorkflowTools, sawRole, sawBrief)
+	if !sawDependency || !sawWorkflowTools || !sawPlain {
+		t.Fatalf("dependency=%t tools=%t plain=%t", sawDependency, sawWorkflowTools, sawPlain)
 	}
-	if !loop && (!sawCatalog || !sawMissingBrief) {
-		t.Fatalf("catalog=%t missingBrief=%t", sawCatalog, sawMissingBrief)
+	if !loop && !sawCatalog {
+		t.Fatal("Leader did not receive the saved process catalog")
 	}
 	if loop {
 		if !sawRejected || !sawNotes || !strings.Contains(task.ResultSummary, "not independently verified") {
 			t.Fatalf("rejected=%t notes=%t summary=%q", sawRejected, sawNotes, task.ResultSummary)
 		}
-		if task.Loop == nil || task.Loop.Workflow == nil || task.Loop.Workflow.Steps[0].Title != "Build" {
+		if task.Loop == nil || task.Loop.Workflow == nil || task.Loop.Workflow.Steps[0].Title != "Build the app" {
 			t.Fatalf("loop snapshot lost: %+v", task.Loop)
 		}
 	}

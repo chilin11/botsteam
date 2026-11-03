@@ -64,7 +64,6 @@ func ValidateWorkflow(w *core.Workflow) error {
 	for i := range w.Steps {
 		step := &w.Steps[i]
 		step.Key, step.EmployeeID, step.Title = strings.TrimSpace(step.Key), strings.TrimSpace(step.EmployeeID), strings.TrimSpace(step.Title)
-		step.Instructions, step.Acceptance = strings.TrimSpace(step.Instructions), strings.TrimSpace(step.Acceptance)
 		label := fmt.Sprintf("step %d", i+1)
 		if !workflowKey.MatchString(step.Key) {
 			return fmt.Errorf("%s: key must be a lowercase slug (1–32: a-z 0-9 _ -)", label)
@@ -76,15 +75,8 @@ func ValidateWorkflow(w *core.Workflow) error {
 		if step.EmployeeID == "" || len(step.EmployeeID) > 128 {
 			return fmt.Errorf("%s: choose a Bot", label)
 		}
-		if step.Title == "" || len(step.Title) > 200 || strings.ContainsAny(step.Title, "\r\n") {
-			return fmt.Errorf("%s: title must be one line of 1–200 bytes", label)
-		}
-		// Optional role of the step; the Leader writes the actual per-run brief.
-		if len(step.Instructions) > 2000 || strings.ContainsRune(step.Instructions, 0) {
-			return fmt.Errorf("%s: step role must be at most 2000 bytes", label)
-		}
-		if len(step.Acceptance) > 2048 {
-			return fmt.Errorf("%s: acceptance must be at most 2048 bytes", label)
+		if step.Title == "" || len(step.Title) > 300 || strings.ContainsAny(step.Title, "\r\n") {
+			return fmt.Errorf("%s: describe what it does in one line (1–300 bytes)", label)
 		}
 		if len(step.DependsOn) > MaxWorkflowSteps {
 			return fmt.Errorf("%s: too many dependencies", label)

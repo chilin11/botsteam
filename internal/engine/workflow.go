@@ -54,8 +54,7 @@ func (e *Engine) workflowRounds(ctx context.Context, parentID string) (int, erro
 }
 
 // maxWorkflowGoal keeps every step brief within the plan's 12000-byte limit
-// (goal + Leader brief ≤4000 + saved role ≤2000 + fixed framing) without
-// silently cutting the goal.
+// (goal + note ≤2000 + framing) without silently cutting the goal.
 const maxWorkflowGoal = 5000
 
 // roundInFlight reports unfinished children (called under Engine.mu): a Loop
@@ -74,61 +73,49 @@ func (e *Engine) roundInFlight(ctx context.Context, parentID string) (bool, erro
 	return false, nil
 }
 
-const defaultWorkflowAcceptance = "Report what this step actually did, with real evidence (commands run and their results) and any remaining issues for later steps."
+// stepAcceptance is deliberately light: the model decides how to do and check
+// its step; the next step only needs to know what happened.
+const stepAcceptance = "Say what you did and anything the next step needs."
 
-// StepBrief is the Leader's per-run prompt for one fixed step.
-type StepBrief struct {
-	Key        string `json:"key"`
-	Brief      string `json:"brief"`
-	Acceptance string `json:"acceptance,omitempty"`
+// StepNote is an optional per-run note from the Leader for one step.
+type StepNote struct {
+	Key  string `json:"key"`
+	Note string `json:"note"`
 }
 
 type workflowRunArgs struct {
-	Workflow string      `json:"workflow"`
-	Goal     string      `json:"goal"`
-	Steps    []StepBrief `json:"steps"`
+	Workflow string     `json:"workflow"`
+	Goal     string     `json:"goal"`
+	Notes    []StepNote `json:"notes"`
 }
 
-// stepBriefs indexes the Leader's briefs. Every step needs a brief from the
-// Leader or, as a fallback, the step role saved in the workflow.
-func stepBriefs(w *core.Workflow, briefs []StepBrief) (map[string]StepBrief, error) {
+func stepNotes(w *core.Workflow, notes []StepNote) (map[string]string, error) {
 	known := map[string]bool{}
 	for _, step := range w.Steps {
 		known[step.Key] = true
 	}
-	out := map[string]StepBrief{}
-	for _, b := range briefs {
-		b.Key, b.Brief, b.Acceptance = strings.TrimSpace(b.Key), strings.TrimSpace(b.Brief), strings.TrimSpace(b.Acceptance)
-		if !known[b.Key] {
-			return nil, fmt.Errorf("unknown step key %q; use the workflow's exact step keys", b.Key)
+	out := map[string]string{}
+	for _, n := range notes {
+		key, note := strings.TrimSpace(n.Key), strings.TrimSpace(n.Note)
+		if !known[key] {
+			return nil, fmt.Errorf("unknown step key %q", key)
 		}
-		if _, dup := out[b.Key]; dup {
-			return nil, fmt.Errorf("duplicate brief for step %q", b.Key)
+		if _, dup := out[key]; dup || len(note) > 2000 {
+			return nil, fmt.Errorf("step %q: one note of at most 2000 bytes", key)
 		}
-		if len(b.Brief) > 4000 || len(b.Acceptance) > 2048 {
-			return nil, fmt.Errorf("step %q: brief ≤4000 and acceptance ≤2048 bytes", b.Key)
-		}
-		out[b.Key] = b
-	}
-	var missing []string
-	for _, step := range w.Steps {
-		if out[step.Key].Brief == "" && strings.TrimSpace(step.Instructions) == "" {
-			missing = append(missing, step.Key)
-		}
-	}
-	if len(missing) > 0 {
-		return nil, fmt.Errorf("write a brief for every step of this run; missing: %s", strings.Join(missing, ", "))
+		out[key] = note
 	}
 	return out, nil
 }
 
-// workflowPlan turns a saved workflow into a delegation plan without changing
-// its members, step order or dependencies; only the briefs are per run.
-func workflowPlan(w *core.Workflow, goal string, briefs map[string]StepBrief, round, maxRounds int) DelegationPlan {
-	goal = strings.TrimSpace(goal) // full text: workers must see every constraint; only the summary is bounded
+// workflowPlan turns a saved workflow into a delegation plan: the template fixes
+// members, order and dependencies; each Bot gets the goal plus its one-line step
+// (and the Leader's optional note) and works out the details itself.
+func workflowPlan(w *core.Workflow, goal string, notes map[string]string, round, maxRounds int) DelegationPlan {
+	goal = strings.TrimSpace(goal)
 	identity := []string{w.ID, strconv.Itoa(w.Revision), goal, strconv.Itoa(round)}
 	for _, step := range w.Steps {
-		identity = append(identity, briefs[step.Key].Brief, briefs[step.Key].Acceptance)
+		identity = append(identity, notes[step.Key])
 	}
 	summary := "Workflow " + w.Name + ": " + goal
 	if round > 0 {
@@ -136,24 +123,12 @@ func workflowPlan(w *core.Workflow, goal string, briefs map[string]StepBrief, ro
 	}
 	plan := DelegationPlan{ID: "wf-" + shortHash(identity...), Summary: store.BoundText(summary, 2048), Tasks: make([]PlannedWork, 0, len(w.Steps))}
 	for i, step := range w.Steps {
-		b := briefs[step.Key]
-		var brief strings.Builder
-		fmt.Fprintf(&brief, "Saved workflow %q, step %d/%d: %s\n\nOverall goal:\n%s\n", w.Name, i+1, len(w.Steps), step.Title, goal)
-		if b.Brief != "" {
-			fmt.Fprintf(&brief, "\nLeader's brief for this step (this run):\n%s\n", b.Brief)
+		brief := fmt.Sprintf("Workflow %q, step %d/%d — your part: %s\n\nGoal:\n%s\n", w.Name, i+1, len(w.Steps), step.Title, goal)
+		if note := notes[step.Key]; note != "" {
+			brief += "\nLeader's note:\n" + note + "\n"
 		}
-		if role := strings.TrimSpace(step.Instructions); role != "" {
-			fmt.Fprintf(&brief, "\nStep role defined in the workflow:\n%s\n", store.BoundText(role, 2000))
-		}
-		brief.WriteString("\nDo only this step's part; the user fixed the workflow's members and order. Earlier steps' results arrive as dependency deliveries. Report actual results, evidence and remaining issues for later steps.")
-		acceptance := b.Acceptance
-		if acceptance == "" {
-			acceptance = step.Acceptance
-		}
-		if acceptance == "" {
-			acceptance = defaultWorkflowAcceptance
-		}
-		plan.Tasks = append(plan.Tasks, PlannedWork{Key: step.Key, EmployeeID: step.EmployeeID, Title: step.Title, Description: brief.String(), Acceptance: acceptance, DependsOn: append([]string(nil), step.DependsOn...)})
+		brief += "\nEarlier steps' results arrive as dependency deliveries. Decide the details yourself."
+		plan.Tasks = append(plan.Tasks, PlannedWork{Key: step.Key, EmployeeID: step.EmployeeID, Title: step.Title, Description: brief, Acceptance: stepAcceptance, DependsOn: append([]string(nil), step.DependsOn...)})
 	}
 	return plan
 }
@@ -165,8 +140,8 @@ func (e *Engine) workflowRun(ctx context.Context, t *core.Task, raw json.RawMess
 	if err := decodeArgs(raw, &args); err != nil {
 		return nil, err
 	}
-	if len(args.Goal) > maxWorkflowGoal || len(args.Workflow) > 200 || len(args.Steps) > store.MaxWorkflowSteps {
-		return nil, fmt.Errorf("workflow (≤200 bytes), goal (≤%d) and at most one brief per step required", maxWorkflowGoal)
+	if len(args.Goal) > maxWorkflowGoal || len(args.Workflow) > 200 || len(args.Notes) > store.MaxWorkflowSteps {
+		return nil, fmt.Errorf("workflow (≤200 bytes), goal (≤%d) and at most one note per step", maxWorkflowGoal)
 	}
 	var w *core.Workflow
 	goal := strings.TrimSpace(args.Goal)
@@ -192,7 +167,7 @@ func (e *Engine) workflowRun(ctx context.Context, t *core.Task, raw json.RawMess
 	if err := e.store.CheckWorkflowMembers(ctx, w); err != nil {
 		return nil, fmt.Errorf("workflow %q cannot run: %w", w.Name, err)
 	}
-	briefs, err := stepBriefs(w, args.Steps)
+	notes, err := stepNotes(w, args.Notes)
 	if err != nil {
 		return nil, err
 	}
@@ -214,7 +189,7 @@ func (e *Engine) workflowRun(ctx context.Context, t *core.Task, raw json.RawMess
 			}
 			ref.Round, ref.MaxRounds = ran+1, parent.Loop.MaxRounds
 		}
-		return workflowPlan(w, goal, briefs, ref.Round, ref.MaxRounds), ref, nil
+		return workflowPlan(w, goal, notes, ref.Round, ref.MaxRounds), ref, nil
 	})
 }
 
@@ -222,9 +197,8 @@ type workflowStepView struct {
 	Key        string   `json:"key"`
 	EmployeeID string   `json:"member_id"`
 	Member     string   `json:"member_name,omitempty"`
-	Title      string   `json:"title"`
-	Role       string   `json:"role,omitempty"`
-	DependsOn  []string `json:"depends_on,omitempty"`
+	Title      string   `json:"does"`
+	DependsOn  []string `json:"after,omitempty"`
 }
 type workflowCard struct {
 	ID        string             `json:"id"`
@@ -238,7 +212,7 @@ type workflowCatalog struct {
 	Omitted   int            `json:"omitted,omitempty"`
 }
 
-const workflowCatalogNote = "User-saved workflows: fixed member/step DAGs. If the request matches a workflow's when_to_use, or the user names one, run it with workflow_run and write a brief for EVERY step tailored to this request (what to do, inputs, constraints); otherwise plan normally. Members, order and dependencies cannot be changed."
+const workflowCatalogNote = "The user's saved processes. When a request fits one's when_to_use (or the user names it), run it with workflow_run: give the goal, optionally a short note for a step. Its steps, Bots and order are fixed; each Bot works out the details. Otherwise plan normally."
 
 // workflowCards bounds the catalog: it lives in task-message data (never the
 // system prompt), so a cached prefix only changes when workflows change.
@@ -253,7 +227,7 @@ func (e *Engine) workflowCards(ctx context.Context, rows []core.Workflow, budget
 	for _, w := range rows {
 		card := workflowCard{ID: w.ID, Name: w.Name, WhenToUse: store.BoundText(w.Description, 400)}
 		for _, step := range w.Steps {
-			card.Steps = append(card.Steps, workflowStepView{Key: step.Key, EmployeeID: step.EmployeeID, Member: names[step.EmployeeID], Title: step.Title, Role: store.BoundText(step.Instructions, 240), DependsOn: step.DependsOn})
+			card.Steps = append(card.Steps, workflowStepView{Key: step.Key, EmployeeID: step.EmployeeID, Member: names[step.EmployeeID], Title: step.Title, DependsOn: step.DependsOn})
 		}
 		encoded, _ := json.Marshal(card)
 		if used+len(encoded) > budget {

@@ -139,14 +139,13 @@ type LoopConfig struct {
 	Workflow   *Workflow `json:"workflow,omitempty"`
 }
 
-// WorkflowStep is one fixed member assignment in a saved workflow.
+// WorkflowStep is one fixed step of a saved workflow: which Bot, one line of
+// what it does, and which earlier steps it waits for. Details are left to the model.
 type WorkflowStep struct {
-	Key          string   `json:"key"`
-	EmployeeID   string   `json:"employee_id"`
-	Title        string   `json:"title"`
-	Instructions string   `json:"instructions"` // optional step role; the Leader writes each run's brief
-	Acceptance   string   `json:"acceptance,omitempty"`
-	DependsOn    []string `json:"depends_on,omitempty"`
+	Key        string   `json:"key"`
+	EmployeeID string   `json:"employee_id"`
+	Title      string   `json:"title"`
+	DependsOn  []string `json:"depends_on,omitempty"`
 }
 
 // Workflow is a global, reusable member DAG (not bound to one project). The

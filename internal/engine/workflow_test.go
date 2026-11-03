@@ -10,35 +10,35 @@ import (
 func testWorkflow() *core.Workflow {
 	return &core.Workflow{ID: "wf_0000000000000001", Name: "Build Check", Revision: 3, Steps: []core.WorkflowStep{
 		{Key: "build", EmployeeID: "bot_frontend", Title: "Build"},
-		{Key: "check", EmployeeID: "bot_reviewer", Title: "Check", Instructions: "Read-only check", DependsOn: []string{"build"}},
+		{Key: "check", EmployeeID: "bot_reviewer", Title: "Check the build", DependsOn: []string{"build"}},
 	}}
 }
 
 func TestWorkflowPlanKeepsTemplateAndFullGoal(t *testing.T) {
 	w := testWorkflow()
-	briefs, err := stepBriefs(w, []StepBrief{{Key: "build", Brief: "Build the release APK"}})
+	notes, err := stepNotes(w, []StepNote{{Key: "build", Note: "Release variant"}})
 	if err != nil {
-		t.Fatal(err) // check may rely on its saved role
+		t.Fatal(err) // notes are optional; "check" has none
 	}
 	goal := strings.Repeat("g", 4000) + " TAIL-CONSTRAINT"
-	plan := workflowPlan(w, goal, briefs, 2, 3)
+	plan := workflowPlan(w, goal, notes, 2, 3)
 	if _, err := orderPlan(plan); err != nil {
 		t.Fatalf("plan within limits: %v", err)
 	}
 	if len(plan.Tasks) != 2 || plan.Tasks[1].EmployeeID != "bot_reviewer" || plan.Tasks[1].DependsOn[0] != "build" {
 		t.Fatalf("members/dependencies changed: %+v", plan.Tasks)
 	}
-	if !strings.Contains(plan.Tasks[0].Description, "TAIL-CONSTRAINT") || !strings.Contains(plan.Tasks[1].Description, "Step role defined in the workflow:\nRead-only check") {
-		t.Fatal("goal tail or saved role missing from step brief")
+	if !strings.Contains(plan.Tasks[0].Description, "TAIL-CONSTRAINT") || !strings.Contains(plan.Tasks[0].Description, "Leader's note:\nRelease variant") || !strings.Contains(plan.Tasks[1].Description, "your part: Check the build") || strings.Contains(plan.Tasks[1].Description, "Leader's note") {
+		t.Fatal("step brief must carry the full goal, its one-line step and only its own note")
 	}
-	if other := workflowPlan(w, strings.Repeat("g", 4000)+" OTHER", briefs, 2, 3); other.ID == plan.ID {
+	if other := workflowPlan(w, strings.Repeat("g", 4000)+" OTHER", notes, 2, 3); other.ID == plan.ID {
 		t.Fatal("different goals must not share a plan identity")
 	}
-	if _, err := stepBriefs(w, nil); err == nil || !strings.Contains(err.Error(), "missing: build") {
-		t.Fatalf("missing brief not reported: %v", err)
+	if none, err := stepNotes(w, nil); err != nil || len(none) != 0 {
+		t.Fatalf("notes must be optional: %v", err)
 	}
-	for _, bad := range [][]StepBrief{{{Key: "nope", Brief: "x"}}, {{Key: "build", Brief: "a"}, {Key: "build", Brief: "b"}}} {
-		if _, err := stepBriefs(w, bad); err == nil {
+	for _, bad := range [][]StepNote{{{Key: "nope", Note: "x"}}, {{Key: "build", Note: "a"}, {Key: "build", Note: "b"}}} {
+		if _, err := stepNotes(w, bad); err == nil {
 			t.Fatalf("accepted %+v", bad)
 		}
 	}

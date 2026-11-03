@@ -1,6 +1,6 @@
 {
   "tool-catalog-chars": {
-    "resources/extensions/control.ts": 16723,
+    "resources/extensions/control.ts": 16679,
     "internal/remotessh/control.ts": 12900
   },
   "large-files": {

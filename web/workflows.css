@@ -32,7 +32,6 @@ button.wf-graph-node:hover { background: var(--bg-hover); }
 .wf-step-tools { display: flex; flex: 0 0 auto; gap: 2px; }
 .wf-step-tools .text-btn { min-width: 26px; min-height: 26px; font-size: 14px; }
 .wf-step-tools .text-btn:disabled { opacity: .35; cursor: default; }
-.wf-step-accept { min-height: 32px; padding-top: 5px; padding-bottom: 5px; }
 .wf-step-deps { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; }
 .wf-step-deps-label { color: var(--text-dim); }
 .wf-dep-chip { padding: 3px 9px; border: 1px solid var(--border-medium); border-radius: 999px; background: transparent; color: var(--text-muted); font: inherit; font-size: 12px; cursor: pointer; max-width: 220px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

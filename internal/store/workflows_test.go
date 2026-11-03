@@ -19,7 +19,7 @@ func TestWorkflowValidationRevisionsAndLoopSnapshot(t *testing.T) {
 	}
 	defer db.Close()
 	step := func(key, bot string, deps ...string) core.WorkflowStep {
-		return core.WorkflowStep{Key: key, EmployeeID: bot, Title: "Step " + key, Instructions: "Do " + key, DependsOn: deps}
+		return core.WorkflowStep{Key: key, EmployeeID: bot, Title: "Step " + key, DependsOn: deps}
 	}
 	invalid := map[string][]core.WorkflowStep{
 		"cycle":        {step("a", "bot_frontend", "b"), step("b", "bot_reviewer", "a")},
@@ -30,7 +30,8 @@ func TestWorkflowValidationRevisionsAndLoopSnapshot(t *testing.T) {
 		"empty":        {},
 		"self":         {step("a", "bot_frontend", "a")},
 		"duplicate":    {step("a", "bot_frontend"), step("a", "bot_reviewer")},
-		"long role":    {{Key: "a", EmployeeID: "bot_frontend", Title: "x", Instructions: strings.Repeat("r", 2001)}},
+		"long step":    {{Key: "a", EmployeeID: "bot_frontend", Title: strings.Repeat("r", 301)}},
+		"no step text": {{Key: "a", EmployeeID: "bot_frontend"}},
 		"over 8 steps": {step("a", "bot_frontend"), step("b", "bot_frontend"), step("c", "bot_frontend"), step("d", "bot_frontend"), step("e", "bot_frontend"), step("f", "bot_frontend"), step("g", "bot_frontend"), step("h", "bot_frontend"), step("i", "bot_frontend")},
 	}
 	for name, steps := range invalid {
@@ -38,7 +39,7 @@ func TestWorkflowValidationRevisionsAndLoopSnapshot(t *testing.T) {
 			t.Errorf("%s: accepted invalid workflow", name)
 		}
 	}
-	flow := &core.Workflow{Name: "APK release", Steps: []core.WorkflowStep{{Key: "build", EmployeeID: "bot_frontend", Title: "Build (role optional)"}, step("check", "bot_reviewer", "build"), step("lint", "bot_frontend"), step("publish", "bot_backend_senior", "check", "lint")}}
+	flow := &core.Workflow{Name: "APK release", Steps: []core.WorkflowStep{{Key: "build", EmployeeID: "bot_frontend", Title: "Build"}, step("check", "bot_reviewer", "build"), step("lint", "bot_frontend"), step("publish", "bot_backend_senior", "check", "lint")}}
 	if err := db.SaveWorkflow(ctx, flow, 0); err != nil || flow.Revision != 1 || !strings.HasPrefix(flow.ID, "wf_") {
 		t.Fatalf("create: %v %+v", err, flow)
 	}
