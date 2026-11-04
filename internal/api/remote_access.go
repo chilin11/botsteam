@@ -53,16 +53,21 @@ func (s *Server) handleRemoteAccess(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Enabled  *bool  `json:"enabled"`
-		Revision uint64 `json:"revision"`
+		Enabled   *bool   `json:"enabled"`
+		Revision  uint64  `json:"revision"`
+		PublicURL *string `json:"public_url"`
 	}
-	if decode(r, &req) != nil || (r.Method == http.MethodPut && req.Enabled == nil) || (r.Method == http.MethodPost && req.Enabled != nil) {
-		writeError(w, 400, "expected current revision and enabled flag (PUT), or revision only (rotate)")
+	if decode(r, &req) != nil || (r.Method == http.MethodPut && req.Enabled == nil && req.PublicURL == nil) || (r.Method == http.MethodPost && (req.Enabled != nil || req.PublicURL != nil)) {
+		writeError(w, 400, "expected current revision and enabled/public_url (PUT), or revision only (rotate)")
 		return
 	}
-	view, err := m.Update(req.Revision, req.Enabled, r.Method == http.MethodPost)
+	view, err := m.Configure(req.Revision, req.Enabled, req.PublicURL, r.Method == http.MethodPost)
 	if errors.Is(err, remoteaccess.ErrConflict) {
 		writeError(w, 409, err.Error())
+		return
+	}
+	if errors.Is(err, remoteaccess.ErrInvalidPublicURL) {
+		writeError(w, 400, err.Error())
 		return
 	}
 	if err != nil {
@@ -130,7 +135,7 @@ func (s *Server) serveRemote(w http.ResponseWriter, r *http.Request) {
 	}
 	// Internal engine/host identities and local Token management never cross the
 	// public boundary, including cleaned-path aliases that ServeMux redirects.
-	for _, prefix := range []string{"/api/runtime", "/api/browser-host", "/api/remote-access"} {
+	for _, prefix := range []string{"/api/runtime", "/api/browser-host", "/api/credential-host", "/api/remote-access"} {
 		if clean == prefix || strings.HasPrefix(clean, prefix+"/") {
 			writeError(w, 403, "local-only endpoint")
 			return

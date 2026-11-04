@@ -1,0 +1,53 @@
+/* Saved workflows: editor dialog (sidebar, next to Loop), node graph and Loop mode picker. */
+.workflows-modal-dialog { width: 1040px; height: min(860px, 100%); }
+.workflows-modal-dialog > .grok-modal-body { flex: 1; }
+.wf-detail { min-width: 0; }
+.settings-pane-heading .wf-intro-example { padding: 6px 10px; border-left: 2px solid var(--border-focus); background: var(--bg-card-subtle); border-radius: 0 var(--radius-sm) var(--radius-sm) 0; color: var(--text-main); }
+.wf-intro-example strong { font-weight: 600; }
+.wf-section-label { display: block; margin: 4px 0 6px; color: var(--text-dim); font-size: 12px; }
+
+/* Graph: fixed-size nodes positioned by dependency depth; edges in one SVG layer. */
+.wf-graph-host { max-width: 100%; overflow-x: auto; overflow-y: hidden; margin-bottom: 14px; padding: 10px; border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); background: var(--bg-card-subtle); }
+.wf-graph { position: relative; flex: 0 0 auto; }
+.wf-graph-empty { margin: 0; padding: 14px 4px; color: var(--text-dim); font-size: 12px; }
+.wf-graph-edges { position: absolute; inset: 0; overflow: visible; pointer-events: none; }
+.wf-graph-edge { fill: none; stroke: var(--text-dim); stroke-width: 1.4; opacity: .75; }
+.wf-graph-arrow { fill: var(--text-dim); }
+.wf-graph-stage { position: absolute; top: 0; height: 18px; color: var(--text-dim); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wf-graph-node { position: absolute; display: flex; align-items: center; gap: 8px; box-sizing: border-box; padding: 6px 10px 6px 8px; border: 1px solid var(--border-medium); border-left: 3px solid color-mix(in srgb, var(--bot-tint, var(--text-dim)) 70%, transparent); border-radius: var(--radius-sm); background: var(--bg-card); color: var(--text-main); text-align: left; font: inherit; min-width: 0; }
+button.wf-graph-node { cursor: pointer; }
+button.wf-graph-node:hover { background: var(--bg-hover); }
+.wf-graph-node[aria-current="true"] { border-color: var(--border-focus); box-shadow: 0 0 0 1px var(--border-focus); }
+.wf-graph-node[data-missing="true"] { border-color: var(--accent-rose); }
+.wf-graph-index { position: absolute; top: -7px; left: -7px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--bg-active); border: 1px solid var(--border-medium); color: var(--text-muted); font-size: 10px; line-height: 14px; text-align: center; }
+.wf-graph-avatar, .wf-graph-avatar svg { width: 26px; height: 26px; flex: 0 0 auto; }
+.wf-graph-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.wf-graph-who { font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wf-graph-title { font-size: 11px; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* Step editor */
+.wf-steps { display: flex; flex-direction: column; gap: 10px; margin: 0 0 10px; padding: 0; list-style: none; }
+.wf-step { display: flex; flex-direction: column; gap: 6px; padding: 10px; border: 1px solid var(--border-subtle); border-left: 3px solid color-mix(in srgb, var(--bot-tint) 60%, transparent); border-radius: var(--radius-sm); background: var(--bg-card-subtle); min-width: 0; }
+.wf-step-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.wf-step-index { flex: 0 0 auto; min-width: 20px; height: 20px; border-radius: 10px; background: var(--bg-active); color: var(--text-muted); font-size: 11px; line-height: 20px; text-align: center; }
+.wf-step-avatar, .wf-step-avatar svg { width: 22px; height: 22px; flex: 0 0 auto; }
+.wf-step-head .wf-step-bot { flex: 0 1 170px; width: auto; min-height: 32px; padding-top: 5px; padding-bottom: 5px; }
+.wf-step-head .wf-step-title { flex: 1 1 160px; min-height: 32px; padding-top: 5px; padding-bottom: 5px; }
+.wf-step-tools { display: flex; flex: 0 0 auto; gap: 2px; }
+.wf-step-tools .text-btn { min-width: 26px; min-height: 26px; font-size: 14px; }
+.wf-step-tools .text-btn:disabled { opacity: .35; cursor: default; }
+.wf-step-deps { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; }
+.wf-step-deps-label { color: var(--text-dim); }
+.wf-dep-chip { padding: 3px 9px; border: 1px solid var(--border-medium); border-radius: 999px; background: transparent; color: var(--text-muted); font: inherit; font-size: 12px; cursor: pointer; max-width: 220px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wf-dep-chip[aria-pressed="true"] { border-color: var(--border-focus); background: var(--bg-active); color: var(--text-main); }
+.wf-dep-chip:disabled { opacity: .5; cursor: default; }
+.wf-add-step { align-self: flex-start; }
+
+/* Loop dialog: single Bot or saved workflow */
+.loop-mode-choices { display: flex; gap: 6px; }
+.loop-mode-choices button { flex: 1; padding: 7px 10px; border: 1px solid var(--border-medium); border-radius: var(--radius-sm); background: transparent; color: var(--text-muted); font: inherit; font-size: 13px; cursor: pointer; }
+.loop-mode-choices button[aria-checked="true"] { border-color: var(--border-focus); background: var(--bg-active); color: var(--text-main); }
+.loop-workflow-graph { margin: 8px 0 0; max-height: 260px; overflow: auto; }
+
+/* Pipeline header for a workflow plan */
+.pipeline-workflow-round { flex: 0 0 auto; padding: 1px 7px; border-radius: 999px; background: var(--bg-active); color: var(--text-muted); font-size: 11px; }

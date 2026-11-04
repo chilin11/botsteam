@@ -31,6 +31,9 @@ type RemoteExecution struct {
 	Workspace   core.WorkspaceRef `json:"workspace"`
 	Receipt     json.RawMessage   `json:"receipt,omitempty"`
 	UpdatedAt   time.Time         `json:"updated_at"`
+	// A legacy cleaned execution may still own an unfinished local Run. It is
+	// exposed for receipt-based reconciliation, never treated as fresh work.
+	LocalUnsettled bool `json:"local_unsettled,omitempty"`
 }
 
 // Additive only: the schema version is raised to 3 when the first remote project
@@ -293,7 +296,7 @@ func (s *Store) SetRemoteExecutionState(ctx context.Context, runID, epoch, state
 func (s *Store) ListRemoteExecutions(ctx context.Context, authority string) ([]RemoteExecution, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	rows, err := s.db.QueryContext(ctx, `SELECT run_id,task_id,project_id,authority_id,epoch,state,workspace_json,receipt_json,updated_at FROM remote_executions WHERE state!='cleaned' AND (?='' OR authority_id=?) ORDER BY updated_at`, authority, authority)
+	rows, err := s.db.QueryContext(ctx, `SELECT x.run_id,x.task_id,x.project_id,x.authority_id,x.epoch,x.state,x.workspace_json,x.receipt_json,x.updated_at,r.finished_at IS NULL FROM remote_executions x JOIN runs r ON r.id=x.run_id AND r.task_id=x.task_id WHERE (x.state!='cleaned' OR r.finished_at IS NULL) AND (?='' OR x.authority_id=?) ORDER BY x.updated_at`, authority, authority)
 	if err != nil {
 		return nil, err
 	}
@@ -302,7 +305,7 @@ func (s *Store) ListRemoteExecutions(ctx context.Context, authority string) ([]R
 	for rows.Next() {
 		var x RemoteExecution
 		var raw, receipt string
-		if err = rows.Scan(&x.RunID, &x.TaskID, &x.ProjectID, &x.AuthorityID, &x.Epoch, &x.State, &raw, &receipt, &x.UpdatedAt); err != nil {
+		if err = rows.Scan(&x.RunID, &x.TaskID, &x.ProjectID, &x.AuthorityID, &x.Epoch, &x.State, &raw, &receipt, &x.UpdatedAt, &x.LocalUnsettled); err != nil {
 			return nil, err
 		}
 		w, e := decodeWorkspace(raw)
@@ -321,4 +324,21 @@ func (s *Store) ListRemoteExecutions(ctx context.Context, authority string) ([]R
 func (s *Store) recoverRemoteExecutions(ctx context.Context, tx *sql.Tx) error {
 	_, err := tx.ExecContext(ctx, `UPDATE remote_executions SET state='unknown',updated_at=? WHERE state IN ('starting','running')`, time.Now().UTC())
 	return err
+}
+
+// TaskCleanupPhase is a read-only projection. An unresolved remote fence must
+// not be presented as a running model, nor converted into a terminal task.
+func (s *Store) TaskCleanupPhase(ctx context.Context, taskID string) (string, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var phase string
+	err := s.db.QueryRowContext(ctx, `WITH RECURSIVE scope(id) AS (
+ SELECT id FROM tasks WHERE id=?
+ UNION SELECT t.id FROM tasks t JOIN scope p ON t.parent_id=p.id
+ WHERE t.project_id=(SELECT project_id FROM tasks WHERE id=?)
+) SELECT CASE
+ WHEN EXISTS(SELECT 1 FROM remote_executions WHERE task_id=? AND state='unknown') THEN 'cleanup_unknown'
+ WHEN EXISTS(SELECT 1 FROM remote_executions x JOIN scope p ON p.id=x.task_id WHERE x.state='unknown') THEN 'waiting_cleanup'
+ ELSE '' END`, taskID, taskID, taskID).Scan(&phase)
+	return phase, err
 }

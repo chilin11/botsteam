@@ -116,6 +116,11 @@ func (s *Store) migrate() error {
 	);
 	CREATE INDEX IF NOT EXISTS ix_tasks_project ON tasks(project_id, created_at);
 	CREATE INDEX IF NOT EXISTS ix_tasks_parent ON tasks(parent_id);
+	CREATE TABLE IF NOT EXISTS task_loops (
+		task_id TEXT PRIMARY KEY REFERENCES tasks(id),
+		criteria TEXT NOT NULL,
+		max_rounds INTEGER NOT NULL
+	);
 
 	CREATE TABLE IF NOT EXISTS handoffs (
 		task_id TEXT PRIMARY KEY,
@@ -168,6 +173,7 @@ func (s *Store) migrate() error {
 
 	-- Preset roles the user deleted; seeding must not resurrect them.
 	CREATE TABLE IF NOT EXISTS retired_seed_employees (id TEXT PRIMARY KEY);
+	CREATE TABLE IF NOT EXISTS deleted_projects (id TEXT PRIMARY KEY);
 
 	CREATE TABLE IF NOT EXISTS events (
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -185,7 +191,13 @@ func (s *Store) migrate() error {
 	if err := s.migrateV2(); err != nil {
 		return err
 	}
-	return s.migrateRemote()
+	if err := s.migrateRemote(); err != nil {
+		return err
+	}
+	if err := s.migrateWorkflows(); err != nil {
+		return err
+	}
+	return s.migrateLoopJobs()
 }
 
 func (s *Store) seedDefaults() error {
@@ -309,10 +321,17 @@ func (s *Store) seedDefaults() error {
 	// Default project
 	_, err := s.db.Exec(`
 		INSERT OR IGNORE INTO projects (id, name, root_path, mode, default_employee_id, leader_employee_id, settings_json, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, "proj_botsteam", "botsteam (当前工作区)", ".", string(core.ModeLeader), "bot_backend_senior", "bot_leader", "{}", now, now)
+		SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM deleted_projects WHERE id=?)
+	`, "proj_botsteam", "botsteam (当前工作区)", ".", string(core.ModeLeader), "bot_backend_senior", "bot_leader", "{}", now, now, "proj_botsteam")
 	if err != nil {
 		return err
+	}
+	var retired int
+	if err := s.db.QueryRow(`SELECT count(*) FROM deleted_projects WHERE id='proj_botsteam'`).Scan(&retired); err != nil {
+		return err
+	}
+	if retired != 0 {
+		return nil // Do not resurrect project-scoped seed memories either.
 	}
 
 	defaultMemories := []core.MemoryEntry{
@@ -592,6 +611,13 @@ func (s *Store) ListProjects(ctx context.Context) ([]core.Project, error) {
 func (s *Store) UpsertProject(ctx context.Context, p *core.Project) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	var deleted int
+	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM deleted_projects WHERE id=?`, p.ID).Scan(&deleted); err != nil {
+		return err
+	}
+	if deleted != 0 {
+		return ErrHistoryNotFound
+	}
 
 	now := time.Now().UTC()
 	if p.CreatedAt.IsZero() {

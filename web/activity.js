@@ -3,6 +3,9 @@
   "use strict";
   const parse = value => { try { const data=JSON.parse(value);return data && typeof data==="object" && !Array.isArray(data)?data:{}; } catch { return {}; } };
   const clip = (value, max = 2048) => typeof value === "string" ? value.length > max ? value.slice(0, max - 10) + "\n[bounded]" : value : "";
+  // Storage markers are not UI labels. Explain incomplete records once, inside
+  // the expanded details; the collapsed command uses ordinary visual ellipsis.
+  const previewText = value => value.replace(/\n?\[bounded\]/g, "…");
   const integer = value => Number.isSafeInteger(value) && value >= 0;
   const changes = value => value && integer(value.added) && integer(value.removed) ? {added:value.added,removed:value.removed} : null;
   const shell = name => ["bash","powershell"].includes(name);
@@ -86,8 +89,10 @@
   }
   function renderDiagnostic(container,entry,options={}) {
     container._entry=entry;container._options=options;
+    container.classList.toggle("activity-diagnostic",true);
     const open=!!container._open,header=node("button","activity-heading");header.type="button";header.setAttribute("aria-expanded",String(open));
-    header.append(node("span","activity-mark","ⓘ"),node("strong","",options.english?"Request observation · not billing":"请求观测·非账单"),node("span","activity-outcome",`${entry.observations.size} / 128`),node("span","activity-chevron",open?"▾":"▸"));
+    const label=node("strong","",options.english?"Request observation · not billing":"请求观测·非账单");label.title=label.textContent;
+    header.append(node("span","activity-mark","ⓘ"),label,node("span","activity-outcome",`${entry.observations.size} / 128`),node("span","activity-chevron",open?"▾":"▸"));
     header.addEventListener("click",()=>{container._open=!container._open;options.onToggle?.(container._open);renderDiagnostic(container,container._entry,container._options);});
     container.replaceChildren(header);container.classList.toggle("is-open",open);
     if(open)for(const line of diagnosticLines(entry,options.english))container.appendChild(node("div","activity-detail notice",line));
@@ -115,7 +120,7 @@
     let outcome = call.ended ? (call.error ? text("失败","Failed") : text("已完成","Completed")) : ["running","pending"].includes(status) ? text("进行中","Running") : text("已停止 · 结果未确认","Stopped · outcome unconfirmed");
     if(call.handedOff)outcome=text("已交接 · 等待子任务","Handed off · waiting for child tasks");
     const exitCode=Number.isInteger(call.exitCode)?call.exitCode:null;
-    if(isShell && call.ended)outcome=(call.error?text("失败","Failed"):text("成功","Succeeded")) + (exitCode===null?text(" · 退出码未知"," · exit unknown"):` · exit ${exitCode}`);
+    if(isShell && call.ended)outcome=(call.error?text("失败","Failed"):text("成功","Succeeded")) + (exitCode===null?"":` · exit ${exitCode}`);
     let output = "";
     // Never reproduce file bodies or diffs, even when replaying older raw events.
     if (!file && call.summary) {
@@ -125,10 +130,14 @@
       } else output = redact(raw);
     }
     if (file && call.error) outcome = text("失败 · 请检查路径、权限或运行状态","Failed · check path, permissions or run status");
+    const commandTruncated=isShell && !!(call.commandTruncated || command.includes("[bounded]"));
+    const outputTruncated=!!(call.outputTruncated || call.summary?.length>2048 || call.summary?.includes("[bounded]"));
     const subject=file?(path||text("文件未知","Unknown file")):isShell?(command||text("命令未知","Unknown command")):search?(query||path||text("目标未知","Unknown target")):detail;
     const counts=changed && call.ended && !call.error ? changes(call.changes) : null;
-    return {title, subject, detail, outcome, output, counts, changed, isShell, isPath, quietOutcome:!isShell&&!call.handedOff&&!call.error&&(call.ended||["running","pending"].includes(status)), commandTruncated:isShell && (call.commandTruncated || /\[bounded\]/.test(detail)),
-      outputLabel:isShell?text("输出/错误预览","Output/error preview")+(call.outputTruncated || call.summary?.length>2048 || call.summary?.includes("[bounded]")?text(" · 已截断（非完整日志）"," · truncated (not a complete log)"):text("（非完整日志）"," (not a complete log)")):"",
+    const missing=commandTruncated&&outputTruncated?text("命令和输出","command and output"):commandTruncated?text("命令","command"):text("输出","output");
+    return {title, subject:isShell?previewText(subject):subject, detail:isShell?previewText(detail):detail, outcome, output:isShell?previewText(output):output, counts, changed, isShell, isPath, quietOutcome:!isShell&&!call.handedOff&&!call.error&&(call.ended||["running","pending"].includes(status)), commandTruncated, outputTruncated,
+      outputLabel:isShell?text("输出","Output"):text("结果","Result"),
+      previewNote:isShell&&(commandTruncated||outputTruncated)?text(`此记录仅保留了部分${missing}。`,`Only part of the ${missing} is available in this record.`):"",
       path, error:call.error, active:!call.ended && ["running","pending"].includes(status)};
   }
   const node = (tag, cls, value) => { const el=document.createElement(tag); el.className=cls; if(value !== undefined)el.textContent=value; return el; };
@@ -142,7 +151,7 @@
     mark.title=view.outcome;mark.setAttribute("aria-label",view.outcome);
     const title=node("strong","",view.title);title.title=view.title;header.append(mark,title);
     if(view.subject){
-      const flat=view.subject.replace(/\s+/g," ").trim(),compact=flat.length>220?(view.isPath?flat.slice(0,64)+"…"+flat.slice(-155):flat.slice(0,219)+"…"):flat;
+      const flat=view.subject.replace(/\s+/g," ").trim(), compact=!view.isShell&&flat.length>220?(view.isPath?flat.slice(0,64)+"…"+flat.slice(-155):flat.slice(0,219)+"…"):flat;
       const subject=node("code","activity-subject"+(view.isPath?" activity-path":""),compact);subject.title=view.subject;header.append(subject);
     }
     if(view.changed){
@@ -151,7 +160,6 @@
       else {counts.textContent="+? -?";counts.title=options.english?"Line counts unknown":"变更行数未知";}
       header.append(counts);
     }
-    if(view.commandTruncated)header.append(node("span","activity-preview-note",options.english?"Command truncated":"命令已截断"));
     const outcome=node("span","activity-outcome"+(view.quietOutcome?" activity-outcome-quiet":""),view.outcome);outcome.title=view.outcome;header.append(outcome);
     if(expandable){
       header.type="button";header.setAttribute("aria-expanded",String(open));
@@ -162,13 +170,32 @@
     container.replaceChildren(header);
     container.classList.toggle("is-error",view.error); container.classList.toggle("is-active",view.active); container.classList.toggle("is-open",open);
     if(!open)return;
-    const body=node("div","activity-detail");
-    const path=view.path && window.BotsTeamMessages?.localPath(view.path,options.root);
-    if(path && options.open){const link=node("button","message-file-link",view.detail);link.type="button";link.dataset.artifactPath=path;link.addEventListener("click",()=>options.open(path));body.appendChild(link);}
-    else body.textContent=view.detail;
-    if(view.detail)container.appendChild(body);
-    if(view.outputLabel)container.appendChild(node("div","activity-preview-note activity-output-label",view.outputLabel));
-    if(view.output || view.isShell)container.appendChild(node("pre","activity-output",view.output || (options.english?"No output captured.":"未捕获到输出。")));
+    const en=options.english, args=call.args||{}, parameters=node("dl","activity-parameters");
+    const field=(zh,label,value,linkPath="")=>{
+      if(value===undefined||value===null||value==="")return;
+      const name=node("dt","",en?label:zh), body=node("dd","activity-parameter-value");
+      const path=linkPath&&window.BotsTeamMessages?.localPath(linkPath,options.root);
+      if(path&&options.open){const link=node("button","message-file-link",value);link.type="button";link.dataset.artifactPath=path;link.addEventListener("click",()=>options.open(path));body.appendChild(link);}
+      else body.appendChild(node("code","",value));
+      parameters.append(name,body);
+    };
+    if(["grep","find"].includes(call.name)){
+      field("搜索条件","Pattern",clip(redact(args.query||args.pattern||args.glob||""),1024));
+      field("目录","Folder",view.path);
+      if(args.glob&&args.glob!==(args.query||args.pattern))field("文件匹配","Glob",clip(redact(args.glob),256));
+    }else field(view.isShell?"命令":view.path?"路径":"参数",view.isShell?"Command":view.path?"Path":"Parameters",view.path||view.detail,view.path);
+    if(call.name==="read"){
+      const range=["offset","limit"].filter(key=>args[key]!==undefined&&/^(0|[1-9]\d*)$/.test(String(args[key]))).map(key=>`${key} ${args[key]}`).join(" · ");
+      field("请求范围","Requested range",range);
+    }
+    if(parameters.children.length)container.appendChild(parameters);
+    const result=node("section","activity-result");
+    if(view.output||view.isShell){
+      result.appendChild(node("div","activity-preview-note activity-output-label",view.outputLabel));
+      result.appendChild(node("pre","activity-output",view.output||(en?"No output captured.":"未捕获到输出。")));
+    }
+    if(view.previewNote)result.appendChild(node("p","activity-preview-note activity-preview-limit",view.previewNote));
+    if(result.children.length)container.appendChild(result);
   }
   function renderQuestion(container,entry,options={}) {
     container._entry=entry;container._options=options;
@@ -271,12 +298,13 @@
     render(container,taskID,runID,options={}){
       const runs=this.tasks.get(taskID)?.runs,run=runs?.get(runID||"legacy"),status=run?.status||options.status||"running";
       const live=liveState(run,options,status);
-      const stamp=`${taskID}:${runID}:${run?.version||0}:${status}:${options.english}:${options.version}:${options.continued}:${live}`;
+      const stamp=`${taskID}:${runID}:${run?.version||0}:${status}:${options.english}:${options.version}:${options.continued}:${!!options.showDiagnostics}:${live}`;
       if(container._activityStamp===stamp)return;container._activityStamp=stamp;
       const rows=container._activityRows ||= new Map(), desired=[];
       const indicator=()=>{let row=rows.get("live");if(!row){row=node("div","activity-live");row.setAttribute("role","status");const dots=node("span","response-dots");dots.setAttribute("aria-hidden","true");for(let i=0;i<3;i++)dots.appendChild(node("i",""));row._label=node("span","activity-live-label");row.append(dots,row._label);rows.set("live",row);}row._label.textContent=`${live}…`;return row;};
-      if(!run?.entries.length){rows.clear();container.replaceChildren(live?indicator():node("p","activity-empty",options.english?"No execution activity observed yet.":"尚未观察到执行活动。"));return;}
+      if(!run?.entries.some(entry=>entry.kind!=="diagnostic"||options.showDiagnostics)){rows.clear();container.replaceChildren(live?indicator():node("p","activity-empty",options.english?"No execution activity observed yet.":"尚未观察到执行活动。"));return;}
       for(const [index,entry] of run.entries.entries()){
+        if(entry.kind==="diagnostic"&&!options.showDiagnostics)continue;
         const key=JSON.stringify([taskID,runID||"legacy",entry.kind,["tool","question","diagnostic"].includes(entry.kind)?entry.id:index]);
         let row=rows.get(key);
         if(!row){row=node("div",entry.kind==="text"?"activity-assistant":entry.kind==="thinking"?"activity-row activity-thinking":entry.kind==="question"?"activity-row activity-question":"activity-row");rows.set(key,row);}

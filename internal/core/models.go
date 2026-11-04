@@ -111,6 +111,7 @@ type HandoffContract struct {
 type Conversation struct {
 	ID          string    `json:"id"`
 	ProjectID   string    `json:"project_id"`
+	LoopID      string    `json:"loop_id,omitempty"`
 	Title       string    `json:"title"`
 	TitleSource string    `json:"title_source"` // "default" (from the first message) or "manual"
 	Archived    bool      `json:"archived"`
@@ -129,6 +130,39 @@ const ChannelDirect = "direct"
 // TaskKindReview marks a review gate appended by the engine after implementation work.
 const TaskKindReview = "review"
 
+// LoopConfig is immutable, user-supplied acceptance criteria for a bounded task.
+// WorkflowID selects a saved workflow at submission; Workflow is the frozen
+// snapshot every round uses, so later edits never change a running Loop.
+type LoopConfig struct {
+	Criteria   string    `json:"criteria"`
+	MaxRounds  int       `json:"max_rounds"`
+	JobID      string    `json:"job_id"`
+	Iteration  int       `json:"iteration"`
+	WorkflowID string    `json:"workflow_id,omitempty"`
+	Workflow   *Workflow `json:"workflow,omitempty"`
+}
+
+// WorkflowStep is one fixed step of a saved workflow: which Bot, one line of
+// what it does, and which earlier steps it waits for. Details are left to the model.
+type WorkflowStep struct {
+	Key        string   `json:"key"`
+	EmployeeID string   `json:"employee_id"`
+	Title      string   `json:"title"`
+	DependsOn  []string `json:"depends_on,omitempty"`
+}
+
+// Workflow is a global, reusable member DAG (not bound to one project). The
+// Leader or a Loop runs it verbatim: members, steps and dependencies are fixed.
+type Workflow struct {
+	ID          string         `json:"id"`
+	Name        string         `json:"name"`
+	Description string         `json:"description"` // when to use it; shown to the Leader
+	Steps       []WorkflowStep `json:"steps"`
+	Revision    int            `json:"revision"`
+	CreatedAt   time.Time      `json:"created_at"`
+	UpdatedAt   time.Time      `json:"updated_at"`
+}
+
 // Task represents a durable unit of engineering work.
 type Task struct {
 	ID                 string           `json:"id"`
@@ -141,6 +175,7 @@ type Task struct {
 	Channel            string           `json:"channel"`                   // project chat or a direct Bot conversation
 	ConversationID     string           `json:"conversation_id,omitempty"` // project-chat thread; children inherit it, direct tasks have none
 	Kind               string           `json:"kind,omitempty"`            // "" for normal work; TaskKindReview for an engine-appended review gate
+	Loop               *LoopConfig      `json:"loop,omitempty"`
 	Status             TaskStatus       `json:"status"`
 	ResultSummary      string           `json:"result_summary,omitempty"`
 	ResultCommitSHA    string           `json:"result_commit_sha,omitempty"`

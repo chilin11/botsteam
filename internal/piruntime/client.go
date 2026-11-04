@@ -136,6 +136,12 @@ func NewClient(cfg Config) (*Client, error) {
 		}
 		cfg.AgentDir = tempDir
 	}
+	if cfg.TransportFactory == nil && cfg.TransientRetry {
+		if err := snapshotTransientRetry(tempDir); err != nil {
+			_ = os.RemoveAll(tempDir)
+			return nil, err
+		}
+	}
 	if cfg.TransportFactory == nil && cfg.AutoCompaction != nil {
 		enabled := *cfg.AutoCompaction
 		cfg.AutoCompaction = &enabled
@@ -733,48 +739,6 @@ func (c *Client) WaitSettled(ctx context.Context) error {
 		case <-changed:
 		}
 	}
-}
-
-// assistantText reads complete authoritative messages, never streaming deltas.
-func assistantText(raw json.RawMessage) (text string, assistant bool, err error) {
-	var m struct {
-		Role       string          `json:"role"`
-		Content    json.RawMessage `json:"content"`
-		StopReason string          `json:"stopReason"`
-	}
-	if json.Unmarshal(raw, &m) != nil {
-		return "", false, errors.New("invalid Pi message")
-	}
-	if m.Role != "assistant" {
-		return "", false, nil
-	}
-	if m.StopReason == "error" || m.StopReason == "aborted" {
-		return "", true, fmt.Errorf("Pi assistant stopped: %s", m.StopReason)
-	}
-	var plain string
-	if json.Unmarshal(m.Content, &plain) == nil {
-		return plain, true, nil
-	}
-	var blocks []struct {
-		Type string `json:"type"`
-		Text string `json:"text"`
-	}
-	if len(m.Content) == 0 || bytes.Equal(m.Content, []byte("null")) {
-		return "", true, nil
-	}
-	if json.Unmarshal(m.Content, &blocks) != nil {
-		return "", true, errors.New("invalid Pi assistant content")
-	}
-	var b strings.Builder
-	for _, block := range blocks {
-		if block.Type == "text" {
-			if b.Len()+len(block.Text) > maxRecordBytes {
-				return "", true, errors.New("Pi result exceeds limit")
-			}
-			b.WriteString(block.Text)
-		}
-	}
-	return b.String(), true, nil
 }
 
 func lastAssistant(messages []json.RawMessage) (string, bool, error) {

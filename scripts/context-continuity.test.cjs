@@ -1,0 +1,26 @@
+'use strict';
+const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),assert=require('node:assert/strict'),{test}=require('node:test');
+function fixture(){
+  const elements=new Map(),el=id=>{if(!elements.has(id))elements.set(id,{style:{},value:'',textContent:'',classList:{toggle(){}},addEventListener(){},setAttribute(){},removeAttribute(){}});return elements.get(id);};
+  let state={enabled:true,scope:'conversation',employee:{id:'leader',provider_id:'p',model_id:'model'},model:{contextWindow:100000},tasks:[{id:'first',assigned_employee_id:'leader',status:'completed',created_at:'1'}]};
+  const c={window:{},document:{getElementById:el}};vm.createContext(c);vm.runInContext(fs.readFileSync(path.join(__dirname,'../web/context.js'),'utf8'),c);
+  const ui=new c.window.BotsTeamContext.Context({state:()=>state,language:()=>'en',api:async()=>({ok:false})});ui.refresh();
+  return {ui,el,state,next(task){state.tasks.push({id:task,assigned_employee_id:'leader',status:'pending',created_at:String(state.tasks.length+1)});ui.refresh();}};
+}
+test('new turns retain whole-session occupancy until the next native snapshot, never accumulate token usage',()=>{
+  const f=fixture();f.ui.ingest('first',{sessionId:'main',tokens:{total:500000},contextUsage:{tokens:25000,contextWindow:100000}});assert.equal(f.el('main-context-percent').textContent,'25%');
+  f.next('second');assert.equal(f.el('main-context-percent').textContent,'25%');assert.match(f.el('main-context-detail').textContent,/Waiting for this turn/);
+  f.ui.ingest('second',{sessionId:'main',tokens:{total:1000},contextUsage:{tokens:27000,contextWindow:100000}});assert.equal(f.el('main-context-percent').textContent,'27%');
+  f.next('third');f.ui.ingest('third',{sessionId:'main',tokens:{total:9000000},contextUsage:{tokens:82000,contextWindow:100000}});assert.equal(f.el('main-context-percent').textContent,'82%');
+});
+test('compaction unknown does not revive old context; exact next reading can decrease',()=>{
+  const f=fixture();f.ui.ingest('first',{contextUsage:{tokens:80000,contextWindow:100000}});f.next('second');
+  f.ui.ingest('second',{contextUsage:{tokens:null,contextWindow:100000}});assert.equal(f.el('main-context-percent').textContent,'—');
+  f.ui.compacted('second',{estimatedTokensAfter:12000});assert.equal(f.el('main-context-percent').textContent,'~12%');
+  f.ui.ingest('second',{contextUsage:{tokens:13000,contextWindow:100000}});assert.equal(f.el('main-context-percent').textContent,'13%');
+});
+test('child readings and out-of-order old root readings cannot replace the latest main context',()=>{
+  const f=fixture();f.ui.ingest('first',{contextUsage:{tokens:25000,contextWindow:100000}});f.next('second');f.ui.ingest('second',{contextUsage:{tokens:30000,contextWindow:100000}});
+  f.state.tasks.push({id:'worker',parent_id:'second',assigned_employee_id:'member'});f.ui.ingest('worker',{contextUsage:{tokens:99000,contextWindow:100000}});f.ui.ingest('first',{contextUsage:{tokens:4000,contextWindow:100000}});assert.equal(f.el('main-context-percent').textContent,'30%');
+  f.state.scope='different-conversation';f.state.tasks=[];f.ui.refresh();assert.equal(f.el('main-context-percent').textContent,'—');
+});

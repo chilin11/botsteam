@@ -15,7 +15,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -45,7 +47,7 @@ func remoteToolNames(t *core.Task, emp *core.Employee, remoteOS string) []string
 		tools = append(tools, "Browser", "preview_file")
 	}
 	if emp.Role == "leader" && t.Mode == core.ModeLeader && t.ParentID == "" && core.AllowsToolCapability(caps, "planning") {
-		tools = append(tools, "team_list", "delegate_tasks", "delegate_task", "task_result")
+		tools = append(tools, "team_list", "delegate_tasks", "delegate_task", "task_result", "workflow_list", "workflow_run")
 	}
 	return tools
 }
@@ -53,14 +55,12 @@ func remoteToolNames(t *core.Task, emp *core.Employee, remoteOS string) []string
 // hookFromEnv copies only allowlisted, nonsecret Run identifiers.
 var remoteHookEnv = map[string]string{"BOTSTEAM_CACHE_KEY": "cache_key", "BOTSTEAM_SESSION_AFFINITY": "session_affinity", "BOTSTEAM_SERVICE_TIER": "service_tier", "BOTSTEAM_SERVICE_TIER_PROVIDER": "service_tier_provider", "BOTSTEAM_SERVICE_TIER_MODEL": "service_tier_model"}
 
-// PrepareRemoteRun is the remote counterpart of the local PrepareRun. It never
-// resolves a local path, reads local MCP configuration or exposes the local
-// runtime URL/token. The returned factory starts the remote Pi through the
-// connection's helper and the SAME piruntime.Client used for local work.
-func (s *Server) PrepareRemoteRun(ctx context.Context, task *core.Task, project *core.Project, emp *core.Employee, runID string) (engine.RunSetup, error) {
+// PrepareRemoteRun keeps Pi, model requests, credentials and history LOCAL.
+// Only explicit root-confined file operations and approved commands cross SSH.
+func (s *Server) PrepareRemoteRun(ctx context.Context, task *core.Task, project *core.Project, emp *core.Employee, runID, bridgeURL string) (engine.RunSetup, error) {
 	svc := s.services.Remote
-	if svc == nil || !remoteProject(project) || s.services.Permissions == nil {
-		return engine.RunSetup{}, errors.New("remote SSH service unavailable; no local fallback")
+	if svc == nil || !remoteProject(project) || s.services.Permissions == nil || bridgeURL == "" || s.services.ExtensionPath == "" {
+		return engine.RunSetup{}, errors.New("remote tools unavailable; no local fallback")
 	}
 	target := project.Workspace
 	connection, status, err := svc.Connection(target.AuthorityID)
@@ -70,57 +70,66 @@ func (s *Server) PrepareRemoteRun(ctx context.Context, task *core.Task, project 
 	if err = s.store.CheckRemoteAvailable(ctx, target.AuthorityID); err != nil {
 		return engine.RunSetup{}, err
 	}
-	snapshot, err := piruntime.ExportRemoteProvider(s.agentDir(), emp.ProviderID, emp.ModelID)
+	io, err := svc.Workspace(ctx, target)
 	if err != nil {
 		return engine.RunSetup{}, err
 	}
-	if !svc.providerApproved(connection, status.Epoch, snapshot.ProviderID, snapshot.BaseURL) {
-		clear(snapshot.Env)
-		return engine.RunSetup{}, fmt.Errorf("%w: approve Provider %q (%s) in the SSH connection panel first", ErrProviderDisclosure, snapshot.ProviderID, snapshot.BaseURL)
-	}
+	io.Close()
 	nonce := make([]byte, 24)
 	if _, err = rand.Read(nonce); err != nil {
-		clear(snapshot.Env)
 		return engine.RunSetup{}, err
 	}
 	runNonce := hex.EncodeToString(nonce)
-	broker := s.services.Permissions
-	token, cleanup := broker.Register(ctx, permissions.Run{RunID: runID, TaskID: task.ID, ProjectID: project.ID, EmployeeID: emp.ID, Root: permissions.RemoteRootKey(target.AuthorityID, target.RootIdentity), ToolCapabilities: emp.ToolCapabilities})
-	run, err := broker.Lookup(token)
+	ref := remotessh.WorkspaceRef{Kind: core.WorkspaceSSH, AuthorityID: connection, RemoteOS: target.OS, PathFlavor: target.PathFlavor, CanonicalRoot: target.CanonicalRoot, RootIdentity: target.RootIdentity}
+	tools, err := svc.Manager.BindTools(connection, remotessh.ToolRunRequest{RunHandle: runID, RunNonce: runNonce, Workspace: ref})
 	if err != nil {
-		cleanup()
-		clear(snapshot.Env)
 		return engine.RunSetup{}, err
 	}
-	ref := remotessh.WorkspaceRef{Kind: core.WorkspaceSSH, AuthorityID: connection, RemoteOS: target.OS, PathFlavor: target.PathFlavor, CanonicalRoot: target.CanonicalRoot, RootIdentity: target.RootIdentity}
-	allowed := remoteToolNames(task, emp, target.OS)
-	callback := func(ctx context.Context, kind string, body json.RawMessage) (json.RawMessage, error) {
-		return s.remoteCallback(ctx, run, ref, status.Epoch, runNonce, kind, body)
+	token, cleanup := s.services.Permissions.Register(ctx, permissions.Run{RunID: runID, TaskID: task.ID, ProjectID: project.ID, EmployeeID: emp.ID, Root: permissions.RemoteRootKey(target.AuthorityID, target.RootIdentity), ToolCapabilities: emp.ToolCapabilities})
+	cwd := filepath.Join(s.services.DataDir, "ssh-agent-cwd", project.ID)
+	if err = os.MkdirAll(cwd, 0700); err != nil {
+		cleanup()
+		_, _ = tools.Stop(context.Background())
+		tools.Forget()
+		return engine.RunSetup{}, err
 	}
-	factory := func(cfg piruntime.Config, session engine.RemoteSession) (*piruntime.Client, error) {
-		hooks := map[string]string{}
-		for env, hook := range remoteHookEnv {
-			if v := cfg.Env[env]; v != "" {
-				hooks[hook] = v
+	st, err := os.Lstat(cwd)
+	if err != nil || !st.IsDir() || st.Mode()&os.ModeSymlink != 0 || st.Mode().Perm()&0077 != 0 {
+		cleanup()
+		_, _ = tools.Stop(context.Background())
+		tools.Forget()
+		return engine.RunSetup{}, errors.New("private local SSH agent CWD required")
+	}
+	svc.mu.Lock()
+	svc.localTools[runID] = tools
+	svc.mu.Unlock()
+	allowed, _ := json.Marshal(remoteToolNames(task, emp, target.OS))
+	return engine.RunSetup{
+		ExtensionPath: s.services.ExtensionPath, WorkDir: cwd,
+		Env: map[string]string{"BOTSTEAM_BRIDGE_URL": bridgeURL, "BOTSTEAM_RUN_TOKEN": token, "BOTSTEAM_SSH_TOOLS": string(allowed)},
+		ClientFactory: func(cfg piruntime.Config, _ engine.RemoteSession) (*piruntime.Client, error) {
+			cfg.WorkDir = cwd
+			return piruntime.NewClient(cfg)
+		},
+		RemoteEpoch: fmt.Sprintf("%d:%s", status.Epoch, runNonce),
+		CleanupProof: func(ctx context.Context) (json.RawMessage, error) {
+			receipt, err := tools.Stop(ctx)
+			if err != nil {
+				return nil, err
 			}
-		}
-		request := remotessh.StartRequest{RunHandle: runID, RunNonce: runNonce, Workspace: ref, SystemPrompt: cfg.SystemPrompt, ProviderID: cfg.ProviderID, ModelID: cfg.ModelID, ThinkingLevel: cfg.ThinkingLevel,
-			Env: snapshot.Env, AgentSettings: snapshot.Models, Extension: remotessh.RemoteControlExtension(), ExtensionSHA256: remotessh.RemoteControlExtensionSHA256(), AllowedTools: allowed, Hooks: hooks,
-			SessionKey: session.Key, SessionID: session.ID, SessionMustExist: session.MustExist}
-		// The remote client never inherits local paths, MCP, extension or AgentDir.
-		remoteCfg := piruntime.Config{SystemPrompt: cfg.SystemPrompt, ProviderID: cfg.ProviderID, ModelID: cfg.ModelID, ThinkingLevel: cfg.ThinkingLevel, AutoCompaction: cfg.AutoCompaction}
-		client, err := svc.Manager.NewClient(connection, request, callback, remoteCfg)
-		clear(snapshot.Env) // the frozen request inside the factory is scrubbed after start
-		return client, err
-	}
-	proof := func(context.Context) (json.RawMessage, error) {
-		receipt, err := svc.Manager.ReleaseRun(connection, runID)
-		if err != nil {
-			return nil, err
-		}
-		return json.Marshal(receipt)
-	}
-	return engine.RunSetup{ClientFactory: factory, RemoteEpoch: fmt.Sprintf("%d:%s", status.Epoch, runNonce), CleanupProof: proof, Cleanup: func() { cleanup(); clear(snapshot.Env) }}, nil
+			return json.Marshal(receipt)
+		},
+		Cleanup: func() {
+			cleanup()
+			stop, done := context.WithTimeout(context.Background(), 5*time.Second)
+			_, _ = tools.Stop(stop)
+			done()
+			tools.Forget()
+			svc.mu.Lock()
+			delete(svc.localTools, runID)
+			svc.mu.Unlock()
+		},
+	}, nil
 }
 
 // remoteCallback is the ONLY local surface a remote Run can reach. It is bound to

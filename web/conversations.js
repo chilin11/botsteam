@@ -6,12 +6,26 @@
   const storageKey = projectID => `botsteam_conversation:${projectID}`;
   class Conversations {
     // options: api(url, init), project(), language(), icon(el, name, size), onSelect(id), notice(message, error)
-    constructor(options) { this.o = options; this.list = []; this.archived = []; this.selected = ""; this.scope = ""; this.sequence = 0; this.showArchived = false; this.editing = ""; this.editDrafts = new Map(); this.busy = false; }
+    constructor(options) { this.o = options; this.list = []; this.archived = []; this.loopConversations = new Map(); this.selected = ""; this.scope = ""; this.sequence = 0; this.navigation = 0; this.showArchived = false; this.editing = ""; this.editDrafts = new Map(); this.busy = false; this.deleted = new Set(); }
     text(zh, en) { return this.o.language() === "en" ? en : zh; }
-    reset() { this.sequence++; this.list = []; this.archived = []; this.selected = ""; this.scope = this.o.project()?.id || ""; this.showArchived = false; this.editing = ""; this.editDrafts.clear(); }
-    current() { return this.list.find(item => item.id === this.selected) || null; }
+    reset() { this.sequence++; this.navigation++; this.list = []; this.archived = []; this.loopConversations.clear(); this.selected = ""; this.scope = this.o.project()?.id || ""; this.showArchived = false; this.editing = ""; this.editDrafts.clear(); }
+    current() { return this.loopConversations.get(this.selected) || this.list.find(item => item.id === this.selected) || null; }
     title(item) { return item?.title || this.text("新对话", "New conversation"); }
-    remember() { try { if (this.scope && this.selected) localStorage.setItem(storageKey(this.scope), this.selected); } catch { /* preference only */ } }
+    remember() { if (this.loopConversations.has(this.selected)) return; try { if (this.scope) { if (this.selected) localStorage.setItem(storageKey(this.scope), this.selected); else localStorage.removeItem?.(storageKey(this.scope)); } } catch { /* preference only */ } }
+    selectLoop(job) {
+      if (!job.id || !job.conversation_id || job.project_id !== this.o.project()?.id) return false;
+      if (this.scope !== job.project_id) this.reset();
+      this.sequence++; this.navigation++; // Old ordinary loads/creates must not undo explicit navigation.
+      this.loopConversations.set(job.conversation_id, {id:job.conversation_id, project_id:job.project_id, title:job.title || job.goal, loop_id:job.id});
+      this.selected = job.conversation_id; this.o.onSelect(this.selected); return true;
+    }
+    leaveLoop() {
+      if (!this.loopConversations.has(this.selected)) return;
+      this.sequence++; this.navigation++;
+      let saved = ""; try { saved = localStorage.getItem(storageKey(this.scope)); } catch { /* preference only */ }
+      this.selected = this.list.find(item => item.id === saved)?.id || this.list[0]?.id || "";
+      this.remember(); this.o.onSelect(this.selected);
+    }
     async load(preferred = "") {
       const project = this.o.project(); if (!project) return;
       if (this.scope !== project.id) this.reset();
@@ -20,21 +34,23 @@
         const response = await this.o.api(`/api/conversations?project_id=${encodeURIComponent(scope)}${archived ? "&archived=1" : ""}`);
         const data = await response.json();
         if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
-        return Array.isArray(data) ? data.filter(item => item.project_id === scope) : [];
+        return Array.isArray(data) ? data.filter(item => item.project_id === scope && !this.deleted.has(`${scope}:${item.id}`)) : [];
       };
       try {
-        const [list, archived] = await Promise.all([fetchList(false), fetchList(true)]);
+        const [all, allArchived] = await Promise.all([fetchList(false), fetchList(true)]);
         if (sequence !== this.sequence || this.o.project()?.id !== scope) return;
+        for (const item of [...all, ...allArchived]) if (item.loop_id) this.loopConversations.set(item.id, item);
+        const list = all.filter(item => !item.loop_id), archived = allArchived.filter(item => !item.loop_id);
         this.list = list; this.archived = archived;
         let saved = ""; try { saved = localStorage.getItem(storageKey(scope)) || ""; } catch { /* ignore */ }
-        const next = [preferred, this.selected, saved].find(id => id && list.some(item => item.id === id)) || list[0]?.id || "";
+        const next = preferred && list.some(item => item.id === preferred) ? preferred : this.loopConversations.has(this.selected) ? this.selected : [this.selected, saved].find(id => id && list.some(item => item.id === id)) || list[0]?.id || "";
         if (next !== this.selected) { this.selected = next; this.remember(); this.o.onSelect(next); }
         else this.o.rerender?.(); // titles/order may change without a selection change
       } catch (error) { if (sequence === this.sequence) this.o.notice(error.message, true); }
     }
-    select(id) { if (!id || id === this.selected || !this.list.some(item => item.id === id)) return; this.selected = id; this.remember(); this.o.onSelect(id); }
-    // An unseen ID (e.g. created by a send or another window) triggers one reload.
-    observe(ids) { if ([...ids].some(id => id && !this.list.some(item => item.id === id) && !this.archived.some(item => item.id === id))) this.load(); }
+    select(id) { if (!id || id === this.selected || !this.list.some(item => item.id === id)) return; this.sequence++; this.navigation++; this.selected = id; this.remember(); this.o.onSelect(id); }
+    // Loop IDs are known, but never become ordinary navigation candidates.
+    observe(ids) { if ([...ids].some(id => id && !this.loopConversations.has(id) && !this.deleted.has(`${this.scope}:${id}`) && !this.list.some(item => item.id === id) && !this.archived.some(item => item.id === id))) this.load(); }
     async request(url, body) {
       const response = await this.o.api(url, { method: "POST", body }); const data = await response.json();
       if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
@@ -42,9 +58,9 @@
     }
     async create() {
       const project = this.o.project(); if (!project || this.busy) return;
-      this.busy = true;
-      try { const created = await this.request("/api/conversations", { project_id: project.id }); if (this.o.project()?.id === project.id) await this.load(created.id); }
-      catch (error) { this.o.notice(error.message, true); }
+      this.busy = true; const navigation = ++this.navigation;
+      try { const created = await this.request("/api/conversations", { project_id: project.id }); if (this.o.project()?.id === project.id && navigation === this.navigation) await this.load(created.id); }
+      catch (error) { if (this.o.project()?.id === project.id && navigation === this.navigation) this.o.notice(error.message, true); }
       finally { this.busy = false; }
     }
     async update(id, patch) {
@@ -62,23 +78,51 @@
       // Keep the current chat selected until the server accepts the archive.
       return this.update(id, { archived });
     }
-    // live: Set of conversation IDs with pending/running work, derived from loaded tasks.
-    render(container, live = new Set()) {
+    async remove(id) {
+      const project=this.o.project(),item=[...this.list,...this.archived].find(value=>value.id===id);
+      if(!project||!item||this.busy||item.active_count>0)return false;
+      const message=this.text(`删除对话「${this.title(item)}」及其应用内历史？此操作不可撤销；工程文件、项目知识和 Bot 长期经验不受影响。`,`Delete conversation “${this.title(item)}” and its in-app history? This cannot be undone. Project files, project knowledge and Bot long-term experience are kept.`);
+      if(!(this.o.confirm?this.o.confirm(message):window.confirm(message)))return false;
+      this.busy=true;this.removing={projectID:project.id,id};this.sequence++;this.o.onDeleteState?.();this.o.rerender?.();
+      try{
+        const response=await this.o.api(`/api/conversations/${encodeURIComponent(id)}?project_id=${encodeURIComponent(project.id)}`,{method:"DELETE"});
+        let data;try{data=await response.json();}catch{throw new Error(this.text("删除结果未确认，请刷新核对；不会自动重发。","Deletion outcome unconfirmed. Refresh to verify; the request will not be retried."));}
+        if(!response.ok)throw new Error(data?.error||`HTTP ${response.status}`);
+        if(data?.ok!==true||data.id!==id||data.project_id!==project.id)throw new Error(this.text("删除结果不匹配，请刷新核对。","Deletion result mismatch. Refresh to verify."));
+        this.deleted.add(`${project.id}:${id}`);this.o.onRemoved?.(id,project.id);
+        if(this.o.project()?.id!==project.id)return true;
+        this.list=this.list.filter(value=>value.id!==id);this.archived=this.archived.filter(value=>value.id!==id);
+        this.editDrafts.delete(id);if(this.editing===id)this.editing="";
+        if(this.selected===id){this.selected=this.list[0]?.id||"";this.remember();this.o.onSelect(this.selected);}
+        this.o.rerender?.();
+        await this.load();return true;
+      }catch(error){if(this.o.project()?.id===project.id)this.o.notice(error.message,true);return false;}
+      finally{this.busy=false;this.removing=null;this.o.onDeleteState?.();if(this.o.project()?.id===project.id)this.o.rerender?.();}
+    }
+    deleteButton(item,live=false) {
+      const button=node("button","conversation-action icon is-destructive");button.type="button";
+      button.title=live||item.active_count>0?this.text("任务未结算或清理待核验，暂不能删除","Tasks unsettled or cleanup unconfirmed; cannot delete yet"):this.text("删除对话","Delete conversation");
+      button.setAttribute("aria-label",button.title);button.disabled=live||item.active_count>0||this.busy;this.o.icon(button,"trash",13);
+      button.addEventListener("click",()=>this.remove(item.id));return button;
+    }
+    // Unsettled cleanup keeps action guards, but is not a running animation.
+    render(container, live = new Set(), cleanup = new Set()) {
       container.replaceChildren();
       container.className = "sidebar-conversations";
       const head = node("div", "conversation-head"), label = node("span", "conversation-head-title", this.text("对话", "Conversations"));
       const add = node("button", "sidebar-icon-btn conversation-new"); add.type = "button";
       add.title = this.text("新对话", "New conversation"); add.setAttribute("aria-label", add.title); this.o.icon(add, "plus", 14);
+      add.disabled=this.busy;
       add.addEventListener("click", event => { event.stopPropagation(); this.create(); });
       head.append(label, add); container.appendChild(head);
       const list = node("div", "conversation-list"); list.setAttribute("role", "list");
-      for (const item of this.list) list.appendChild(this.row(item, live.has(item.id)));
+      for (const item of this.list) list.appendChild(this.row(item, live.has(item.id), cleanup.has(item.id)));
       if (!this.list.length) list.appendChild(node("p", "conversation-empty", this.text("发送第一条消息即开始对话", "Send a message to start a conversation")));
       container.appendChild(list);
       if (this.archived.length) {
         const toggle = node("button", "conversation-archived-toggle", `${this.showArchived ? "▾" : "▸"} ${this.text("已归档", "Archived")} ${this.archived.length}`); toggle.type = "button";
         toggle.setAttribute("aria-expanded", String(this.showArchived));
-        toggle.addEventListener("click", () => { this.showArchived = !this.showArchived; this.render(container, live); });
+        toggle.addEventListener("click", () => { this.showArchived = !this.showArchived; this.render(container, live, cleanup); });
         container.appendChild(toggle);
         if (this.showArchived) {
           const archivedList = node("div", "conversation-list is-archived");
@@ -86,14 +130,15 @@
             const row = node("div", "conversation-row is-archived"), name = node("span", "conversation-title", this.title(item));
             const restore = node("button", "conversation-action", this.text("恢复", "Restore")); restore.type = "button";
             restore.addEventListener("click", () => this.archive(item.id, false));
-            row.append(name, restore); archivedList.appendChild(row);
+            restore.disabled=this.busy;row.append(name, restore, this.deleteButton(item,live.has(item.id)||cleanup.has(item.id))); archivedList.appendChild(row);
           }
           container.appendChild(archivedList);
         }
       }
     }
-    row(item, live) {
-      const row = node("div", "conversation-row" + (item.id === this.selected ? " is-active" : "") + (live ? " is-running" : "")); row.setAttribute("role", "listitem"); row.dataset.conversationId = item.id;
+    row(item, live, cleanup = false) {
+      const cleanupOnly = cleanup && !live, blocked = live || cleanup || item.active_count > 0;
+      const row = node("div", "conversation-row" + (item.id === this.selected ? " is-active" : "") + (live ? " is-running" : cleanupOnly ? " is-cleanup" : "")); row.setAttribute("role", "listitem"); row.dataset.conversationId = item.id;
       if (this.editing === item.id) {
         const input = node("input", "conversation-rename"); input.type = "text"; input.value = this.editDrafts.get(item.id) ?? item.title ?? ""; input.maxLength = 120; input.disabled = this.busy;
         input.setAttribute("aria-label", this.text("对话名称", "Conversation name"));
@@ -116,14 +161,15 @@
       const main = node("button", "conversation-main"); main.type = "button";
       main.setAttribute("aria-current", item.id === this.selected ? "true" : "false");
       const dot = node("span", "conversation-dot"); dot.setAttribute("aria-hidden", "true");
-      const name = node("span", "conversation-title", this.title(item)); main.title = this.title(item);
+      const name = node("span", "conversation-title", this.title(item)); main.title = this.title(item) + (cleanupOnly ? this.text(" · 清理待核验", " · Cleanup unconfirmed") : "");
       main.append(dot, name); main.addEventListener("click", () => this.select(item.id));
       main.addEventListener("dblclick", () => { this.editing = item.id; this.o.rerender(); });
       const rename = node("button", "conversation-action icon"); rename.type = "button"; rename.title = this.text("重命名", "Rename"); rename.setAttribute("aria-label", rename.title); this.o.icon(rename, "pencil", 13);
       rename.addEventListener("click", () => { this.editing = item.id; this.o.rerender(); });
-      const archive = node("button", "conversation-action icon"); archive.type = "button"; archive.title = live ? this.text("运行中，先停止再归档", "Running; stop before archiving") : this.text("归档", "Archive"); archive.setAttribute("aria-label", archive.title); archive.disabled = live || this.busy; this.o.icon(archive, "archive", 13);
+      rename.disabled=this.busy;
+      const archive = node("button", "conversation-action icon"); archive.type = "button"; archive.title = cleanupOnly ? this.text("清理待核验，暂不能归档", "Cleanup unconfirmed; cannot archive yet") : blocked ? this.text("任务未结算，暂不能归档", "Tasks unsettled; cannot archive yet") : this.text("归档", "Archive"); archive.setAttribute("aria-label", archive.title); archive.disabled = blocked || this.busy; this.o.icon(archive, "archive", 13);
       archive.addEventListener("click", () => this.archive(item.id, true));
-      row.append(main, rename, archive);
+      row.append(main, rename, archive, this.deleteButton(item,blocked));
       return row;
     }
   }

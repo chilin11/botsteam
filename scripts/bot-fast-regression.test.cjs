@@ -32,7 +32,7 @@ function fixture(initial){
 test('GPT Bot gets a permanent separate lightning button; other models do not',()=>{
   const f=fixture(),item=new f.Element('button'),row=f.controller.wrap(item,f.employee('a'));
   assert.equal(row.tagName,'DIV');assert.equal(row.children[0],item);assert.equal(row.children[1].tagName,'BUTTON');assert.equal(item.children.length,0,'never nest the Fast button inside the chat button');
-  const fast=row.children[1];assert.equal(fast.children[0].tagName,'SVG');assert.equal(fast.attributes['aria-pressed'],'false');assert.match(fast.title,/save Fast.*no per-conversation/);assert.equal(fast.disabled,false);
+  const fast=row.children[1];assert.equal(fast.children[0].tagName,'SVG');assert.equal(fast.attributes['aria-pressed'],'false');assert.match(fast.title,/Fast mode: Off.*click to turn on.*provider/);assert.equal(fast.disabled,false);
   assert.equal(f.controller.create(f.employee('c')),null);
 });
 
@@ -40,10 +40,11 @@ test('saving Fast persists only the chosen Bot and survives fresh view/controlle
   const f=fixture(),before={...f.employee('a')},fast=f.controller.create(f.employee('a'));
   await f.click(fast);
   assert.equal(f.requests.length,1);assert.equal(f.requests[0].url,'/api/employees/a');assert.deepEqual(JSON.parse(JSON.stringify(f.requests[0].body)),{service_tier:'fast'});
-  assert.deepEqual(f.employee('a'),{...before,service_tier:'fast'});assert.equal(f.employee('b').service_tier,'default');assert.equal(fast.attributes['aria-pressed'],'true');assert.match(fast.title,/Saved for Coder.*all future conversations/);
+  assert.deepEqual(f.employee('a'),{...before,service_tier:'fast'});assert.equal(f.employee('b').service_tier,'default');assert.equal(fast.attributes['aria-pressed'],'true');assert.match(fast.title,/Fast mode: On.*click to turn off/);
   const reloaded=fixture([...f.stored.values()]),again=reloaded.controller.create(reloaded.employee('a'));
   assert.equal(again.attributes['aria-pressed'],'true');assert.equal(reloaded.requests.length,0,'reading saved state does not make inference or write requests');
   await f.click(fast);assert.equal(f.employee('a').service_tier,'default');assert.equal(fast.attributes['aria-pressed'],'false');
+  assert.deepEqual(f.notices,[],'successful toggles need only the icon state and hover explanation');
 });
 
 test('concurrent sidebar/composer saves coalesce and do not optimistically show enabled',async()=>{
@@ -69,7 +70,7 @@ test('standard-only GPT cannot enable Fast but can clear a saved unavailable pre
   const f=fixture();f.options.model=employee=>({id:employee.model_id,botsteam:{serviceTier:{mode:'standard'}}});
   const button=f.controller.create(f.employee('a'));assert.equal(button.disabled,true);
   await assert.rejects(f.controller.save(f.employee('a'),'fast'),/cannot request Fast/);assert.equal(f.requests.length,0);
-  f.setEmployee('a',{service_tier:'fast'});f.controller.refresh();assert.equal(button.disabled,false);assert.equal(button.dataset.available,'false');assert.match(button.title,/Saved · unavailable/);
+  f.setEmployee('a',{service_tier:'fast'});f.controller.refresh();assert.equal(button.disabled,false);assert.equal(button.dataset.available,'false');assert.match(button.title,/Fast disabled for this model.*turn off the saved Fast/);
   await f.click(button);assert.equal(f.employee('a').service_tier,'default');assert.equal(button.disabled,true);
 });
 

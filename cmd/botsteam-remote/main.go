@@ -11,6 +11,9 @@ import (
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "sudo-exec" {
+		os.Exit(remotessh.RunSudoExec(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
+	}
 	if len(os.Args) < 2 || os.Args[1] != "serve" {
 		fmt.Fprintln(os.Stderr, "usage: botsteam-remote serve --install ABSOLUTE_PRIVATE_PATH --nonce HEX")
 		os.Exit(2)

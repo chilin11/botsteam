@@ -62,7 +62,7 @@ func (s *Server) serveRemoteFile(w http.ResponseWriter, r *http.Request, operati
 					if strings.Count(name, "/") < 64 && len(queue) < 5000 {
 						queue = append(queue, name)
 					}
-				} else if entry.Size <= maxFileBytes {
+				} else { // larger/binary files are listed so they can be downloaded
 					files = append(files, name)
 					if len(files) >= 5000 {
 						break
@@ -90,7 +90,7 @@ func (s *Server) serveRemoteFile(w http.ResponseWriter, r *http.Request, operati
 	writeJSON(w, 200, snapshot)
 	return true
 }
-func (s *Server) serveRemoteSave(w http.ResponseWriter, r *http.Request, id, name, version, content string) bool {
+func (s *Server) serveRemoteSave(w http.ResponseWriter, r *http.Request, id, name, version, content string, base *string) bool {
 	p, remote := s.remoteFileProject(r, id)
 	if !remote {
 		return false
@@ -117,11 +117,28 @@ func (s *Server) serveRemoteSave(w http.ResponseWriter, r *http.Request, id, nam
 	}
 	defer io.Close()
 	snapshot, err := io.Apply(r.Context(), name, version, content)
+	merged := false
+	if errors.Is(err, remotessh.ErrConflict) && base != nil {
+		// Same rule as local saves: merge an outside change to other lines,
+		// then write against the version just read (CAS still applies).
+		current, readErr := io.Read(r.Context(), name)
+		if readErr != nil {
+			remoteError(w, readErr)
+			return true
+		}
+		combined, ok := mergeSave(base, version, content, current.Content)
+		if !ok {
+			writeSaveConflict(w)
+			return true
+		}
+		content, merged = combined, combined != content
+		snapshot, err = io.Apply(r.Context(), name, current.Version, content)
+	}
 	if err != nil {
 		remoteError(w, err)
 		return true
 	}
-	writeJSON(w, 200, map[string]any{"ok": true, "path": snapshot.Path, "version": snapshot.Version})
+	writeSaved(w, snapshot.Path, snapshot.Version, content, merged)
 	return true
 }
 func (s *Server) serveRemotePreviewURL(w http.ResponseWriter, r *http.Request) bool {

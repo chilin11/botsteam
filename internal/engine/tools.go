@@ -44,6 +44,10 @@ func (e *Engine) RuntimeTool(ctx context.Context, taskID, name string, args json
 			return nil, err
 		}
 		return e.DelegatePlan(ctx, t.ID, plan)
+	case "workflow_list":
+		return e.workflowList(ctx, t)
+	case "workflow_run":
+		return e.workflowRun(ctx, t, args)
 	case "memory_search":
 		return e.recallMemory(ctx, t, args)
 	case "memory_save":

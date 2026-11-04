@@ -20,8 +20,16 @@
 .transcript-speech-body > :first-child { margin-top: 0; }
 .transcript-speech-body > :last-child { margin-bottom: 0; }
 .member-transcript .activity-assistant { white-space: normal; }
-.member-transcript .activity-assistant + .activity-assistant { margin-top: 1rem; }
+.member-transcript .activity-assistant + .activity-assistant { margin-top: .5rem; }
 .member-inspector-acceptance > .message-markdown { margin-top: .4rem; white-space: normal; }
 .member-inspector-body.message-markdown { white-space: normal; }
 .member-transcript .message-code { white-space: pre; max-width: 100%; overflow-x: auto; }
 .member-transcript .activity-output { white-space: pre-wrap; }
+.member-transcript .transcript-speech + .transcript-speech { margin-top: .65rem; }
+.member-transcript .transcript-continuation { padding-top: .35rem; margin-bottom: .3rem; }
+.message-download-link { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: .25em; max-width: 100%; text-align: start; vertical-align: baseline; }
+.message-download-link > :first-child { min-width: 0; overflow-wrap: anywhere; white-space: normal; }
+.message-download-label { white-space: nowrap; font: inherit; color: var(--accent); }
+.chat-response-state[data-state="cleanup_unknown"] .response-dots,
+.chat-response-state[data-state="waiting_cleanup"] .response-dots { display: none; }
+.chat-response-state[data-state="cleanup_unknown"], .chat-response-state[data-state="waiting_cleanup"] { color: var(--text-secondary); }

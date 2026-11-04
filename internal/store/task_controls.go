@@ -113,7 +113,7 @@ func (s *Store) RetryTask(ctx context.Context, source string, revision int, next
 	if c.Revision != revision || c.ReplacementID != "" {
 		return ErrControlConflict
 	}
-	if err = insertPendingTask(ctx, tx, next); err != nil {
+	if err = insertPendingTask(ctx, tx, next, false); err != nil {
 		return err
 	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO task_controls(task_id,retry_of) VALUES(?,?)`, next.ID, source); err != nil {

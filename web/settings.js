@@ -159,15 +159,8 @@
       this.el("btn-settings-plugins").addEventListener("click", this.options.openPlugins);
       this.el("appearance-language").value = this.options.language();
       this.el("appearance-language").addEventListener("change", event => this.options.onLanguage(event.target.value));
-      const stored = localStorage.getItem("botsteam_theme") || "dark";
-      this.el("appearance-theme").value = stored;
-      this.setTheme(stored);
+      this.el("appearance-theme").value = window.BotsTeamTheme.preference();
       this.el("appearance-theme").addEventListener("change", event => this.setTheme(event.target.value));
-      if (typeof matchMedia === "function") {
-        matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
-          if (this.el("appearance-theme").value === "system") this.setTheme("system");
-        });
-      }
     }
     renderPresets() {
       const select = this.el("prov-preset-select"), previous = select.value;
@@ -203,12 +196,7 @@
         : this.text("Base URL 使用服务商提供的兼容 API 地址。获取列表不会自动选择或启用模型。", "Use the provider's compatible API base URL. Fetching a catalog does not select or enable new models.");
     }
     setTheme(value) {
-      const theme = ["dark", "light", "system"].includes(value) ? value : "dark";
-      const dark = theme === "dark" || (theme === "system" && typeof matchMedia === "function" && matchMedia("(prefers-color-scheme: dark)").matches);
-      const next = dark ? "dark" : "light";
-      if (document.documentElement.dataset.theme && document.documentElement.dataset.theme !== next) window.BotsTeamMotion?.themeTransition();
-      document.documentElement.dataset.theme = next;
-      localStorage.setItem("botsteam_theme", theme);
+      window.BotsTeamTheme.apply(value);
     }
     selectTab(tab) {
       if (this.busy || this.options.roleBusy?.()) return;

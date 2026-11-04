@@ -1,0 +1,68 @@
+'use strict';
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const root = path.resolve(__dirname, '..');
+const java = 'android/app/src/main/java/com/chi/botsteam/android/';
+const read = file => fs.readFileSync(path.join(root, file), 'utf8');
+const activity = read(java + 'MainActivity.java');
+const between = (start, end) => activity.slice(activity.indexOf(start), activity.indexOf(end, activity.indexOf(start)));
+
+test('native connection text is bounded pure Java, not a credential URI', () => {
+  const parser = read(java + 'ConnectionDetails.java');
+  assert.match(parser, /BOTSTEAM-CONNECT-1/);
+  assert.match(parser, /lines\.length != 3/);
+  assert.match(parser, /bt_\[0-9a-f\]\{64\}/);
+  assert.match(parser, /input\.length\(\) > MAX_TEXT_LENGTH/);
+  assert.match(parser, /SecurityRules\.origin\(lines\[1\]\)/);
+  assert.match(parser, /Character\.isISOControl/);
+  assert.doesNotMatch(parser, /import android\.|https?:\/\/.+token|java\.net\./);
+  const manifest = read('android/app/src/main/AndroidManifest.xml');
+  assert.match(manifest, /android.intent.action.SEND/);
+  assert.match(manifest, /android:mimeType="text\/plain"/);
+  assert.doesNotMatch(manifest, /android.intent.action.VIEW|android:scheme=|BROWSABLE/);
+});
+
+test('clipboard is read once only from explicit Paste gesture; manual and share imports only fill', () => {
+  assert.equal((activity.match(/getPrimaryClip\(/g) || []).length, 1);
+  assert.match(between('private void pasteConnectionDetails()', 'private void enterConnectionDetails()'), /getPrimaryClip\(/);
+  assert.doesNotMatch(between('@Override public void onCreate(', 'private String t('), /getPrimaryClip|pasteConnectionDetails\(\)/);
+  assert.match(activity, /onNewIntent\(Intent intent\)/);
+  assert.match(activity, /intent\.removeExtra\(Intent.EXTRA_TEXT\)/);
+  const imports = between('private void receiveConnectionShare(', 'private void closePendingLogin()');
+  assert.match(imports, /TYPE_TEXT_FLAG_MULTI_LINE/);
+  assert.match(imports, /details\.origin \+ t\(/);
+  assert.match(imports, /fillConnectionForm\(details.origin, details.token\)/);
+  assert.doesNotMatch(imports, /ApiClient\.connect|credentials\.save|\bconnect\(\)/);
+});
+
+test('cold restore is foreground-only and stale form loads/saves are fenced', () => {
+  assert.match(activity, /!shared && \(state == null \|\| state.getBoolean\("connected"\)\)/);
+  assert.match(activity, /generation != formGeneration \|\| clearing/);
+  assert.match(between('private void maybeAutoRestore()', 'private static boolean isConnectionShare('), /!foreground/);
+  assert.match(activity, /saveIfCurrent\(origin, token, credentialGate, \(\) -> !destroyed && epoch == sessionEpoch\)/);
+  assert.match(activity, /synchronized \(credentialGate\) \{ destroyed = true; sessionEpoch\+\+; \}/);
+  const store = read(java + 'CredentialStore.java');
+  assert.match(store, /synchronized \(gate\) \{\s*if \(!current.getAsBoolean\(\)\) return false;/);
+});
+
+test('pause removes poll/reconnect and resume cannot duplicate a stream or late-open it', () => {
+  assert.match(between('@Override protected void onPause()', '@Override protected void onSaveInstanceState('), /main.removeCallbacks\(poll\); stopStream\(\)/);
+  assert.match(between('private void stopStream()', 'private void updateStreamStatus()'), /main.removeCallbacks\(streamReconnect\)/);
+  assert.match(between('private void startStream()', 'private void reconnectStream('), /streamRunning \|\| streamReconnect != null/);
+  assert.match(activity, /connectionPolicy.ready\(\)/);
+  assert.match(activity, /connectionPolicy.disconnected\(\)/);
+  const api = read(java + 'ApiClient.java');
+  assert.match(api, /synchronized \(lock\) \{\s*checkOpenLocked\(\);[\s\S]*?if \(cancelled.getAsBoolean\(\)\)/);
+});
+
+test('retry and foreground snapshot policy is capped without runtime dependencies', () => {
+  const policy = read(java + 'ConnectionPolicy.java');
+  assert.match(policy, /1000, 2000, 4000, 8000, 15000, 30000/);
+  assert.match(policy, /running \? 15000 : 60000/);
+  assert.match(policy, /: 6000/);
+  assert.match(policy, /void ready\(\) \{ failures = 0;/);
+  assert.doesNotMatch(read('android/app/build.gradle'), /^\s*implementation\b/m);
+  assert.doesNotMatch(read('android/app/src/main/AndroidManifest.xml'), /<service|<receiver|<provider/);
+});

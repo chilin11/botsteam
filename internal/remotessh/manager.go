@@ -28,6 +28,7 @@ type connection struct {
 	ssh      *ssh.Client
 	peer     *peer
 	runs     map[string]*remoteTransport
+	toolRuns map[string]*ToolRun
 	forwards map[string]*Forward
 }
 type Manager struct {
@@ -243,22 +244,60 @@ func (m *Manager) connect(c *connection, credentials Credentials) {
 		defer wipe(credentials.PrivateKey)
 	}
 	var auth []ssh.AuthMethod
-	if len(credentials.PrivateKey) > 0 {
-		var signer ssh.Signer
-		var e error
-		if len(credentials.Passphrase) > 0 {
-			signer, e = ssh.ParsePrivateKeyWithPassphrase(credentials.PrivateKey, credentials.Passphrase)
-		} else {
-			signer, e = ssh.ParsePrivateKey(credentials.PrivateKey)
+	var usedSecret, usedKind string
+	var credentialRevision uint64
+	defer func() { usedSecret = "" }()
+	credential := func(kind string, supplied []byte) (string, error) {
+		c.mu.Lock()
+		fingerprint := c.status.HostKey
+		c.mu.Unlock()
+		if fingerprint == "" {
+			return "", errors.New("SSH host identity is not verified")
 		}
-		if e != nil {
-			failure(errors.New("private key format/passphrase rejected (no agent or external SSH fallback)"))
-			return
+		if m.opts.Credentials != nil {
+			credentialRevision = m.opts.Credentials.Revision(CredentialScope(c.profile, fingerprint, kind, credentials.IdentityPath))
 		}
-		auth = append(auth, ssh.PublicKeys(signer))
+		value := string(supplied)
+		if value == "" && m.opts.Credentials != nil {
+			value, _ = m.opts.Credentials.Get(ctx, CredentialScope(c.profile, fingerprint, kind, credentials.IdentityPath))
+		}
+		usedSecret, usedKind = value, kind
+		return value, nil
 	}
-	if len(credentials.Password) > 0 {
-		auth = append(auth, ssh.Password(string(credentials.Password)))
+	if len(credentials.PrivateKey) > 0 {
+		auth = append(auth, ssh.PublicKeysCallback(func() ([]ssh.Signer, error) {
+			pass, e := credential("ssh-key-passphrase", credentials.Passphrase)
+			if e != nil {
+				return nil, e
+			}
+			var signer ssh.Signer
+			if pass != "" {
+				signer, e = ssh.ParsePrivateKeyWithPassphrase(credentials.PrivateKey, []byte(pass))
+			} else {
+				signer, e = ssh.ParsePrivateKey(credentials.PrivateKey)
+			}
+			if e != nil {
+				return nil, errors.New("private key format/passphrase rejected; enter the key passphrase again")
+			}
+			return []ssh.Signer{signer}, nil
+		}))
+	}
+	if len(credentials.Password) > 0 || len(credentials.PrivateKey) == 0 && m.opts.Credentials != nil {
+		attempted := false
+		auth = append(auth, ssh.PasswordCallback(func() (string, error) {
+			if attempted {
+				return "", errors.New("SSH password was already attempted; no automatic retry")
+			}
+			attempted = true
+			v, e := credential("ssh-password", credentials.Password)
+			if e != nil {
+				return "", e
+			}
+			if v == "" {
+				return "", errors.New("no saved SSH password; enter the login password")
+			}
+			return v, nil
+		}))
 	}
 	if len(auth) == 0 {
 		failure(errors.New("explicit in-memory password or private key required"))
@@ -333,6 +372,16 @@ func (m *Manager) connect(c *connection, credentials Credentials) {
 		failure(fmt.Errorf("SSH handshake failed: %w", e))
 		return
 	}
+	if usedSecret != "" && m.opts.Credentials != nil {
+		c.mu.Lock()
+		fingerprint := c.status.HostKey
+		c.mu.Unlock()
+		state := m.opts.Credentials.PutAt(ctx, CredentialScope(c.profile, fingerprint, usedKind, credentials.IdentityPath), usedSecret, credentialRevision)
+		c.mu.Lock()
+		c.status.CredentialState = state
+		c.mu.Unlock()
+		usedSecret = ""
+	}
 	client := ssh.NewClient(clientConn, chans, reqs)
 	c.mu.Lock()
 	c.ssh = client
@@ -369,7 +418,11 @@ func (m *Manager) connect(c *connection, credentials Credentials) {
 		}
 		if stage != "disconnected" {
 			_ = e
-			m.update(c, "lost", "SSH transport lost; active runs require cleanup reconciliation")
+			code := "transport_or_helper_closed"
+			if p != nil {
+				code = p.failureCode()
+			}
+			m.update(c, "lost", "SSH transport lost ("+code+"); active runs require cleanup reconciliation")
 		}
 	}()
 	go func() {
@@ -384,6 +437,11 @@ func (m *Manager) connect(c *connection, credentials Credentials) {
 				e := c.peer.call(ping, "", "heartbeat", struct{}{}, nil)
 				stop()
 				if e != nil {
+					// A busy/slow request is not a dead transport. Match the helper's
+					// receive-inactivity watchdog before declaring the connection lost.
+					if c.peer.responsiveWithin(20 * time.Second) {
+						continue
+					}
 					c.peer.fail(e)
 					client.Close()
 					return
@@ -410,6 +468,10 @@ func (m *Manager) Disconnect(ctx context.Context, id string, expectedEpoch uint6
 	for _, run := range c.runs {
 		runs = append(runs, run)
 	}
+	tools := make([]*ToolRun, 0, len(c.toolRuns))
+	for _, run := range c.toolRuns {
+		tools = append(tools, run)
+	}
 	client := c.ssh
 	c.mu.Unlock()
 	var cleanup error
@@ -420,6 +482,15 @@ func (m *Manager) Disconnect(ctx context.Context, id string, expectedEpoch uint6
 			}
 		} else if e = run.Stop(ctx); e != nil {
 			cleanup = errors.Join(cleanup, e)
+		}
+	}
+	for _, run := range tools {
+		if force {
+			if !run.confirmed() {
+				cleanup = ErrCleanupUnknown
+			}
+		} else if _, err := run.Stop(ctx); err != nil {
+			cleanup = errors.Join(cleanup, err)
 		}
 	}
 	if cleanup != nil && !force {

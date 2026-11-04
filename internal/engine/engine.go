@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -17,12 +18,13 @@ import (
 // RunSetup binds a task-scoped extension/environment. Cleanup runs after the process exits.
 type RunSetup struct {
 	ExtensionPath string
+	WorkDir       string // private local CWD when project tools execute over SSH
 	Env           map[string]string
 	MCPSnapshot   json.RawMessage
 	Cleanup       func()
-	// Remote targets only: the host supplies a transport into the SAME Client and
-	// event pump (never another model loop). RemoteEpoch fences the execution
-	// record; CleanupProof returns the supervisor-confirmed receipt or an error.
+	// SSH targets use the SAME local Client and model configuration. The factory
+	// binds remote tools without exporting Provider credentials. RemoteEpoch and
+	// CleanupProof fence and confirm the remote Shell session.
 	ClientFactory func(piruntime.Config, RemoteSession) (*piruntime.Client, error)
 	RemoteEpoch   string
 	CleanupProof  func(context.Context) (json.RawMessage, error)
@@ -59,7 +61,8 @@ type job struct {
 	yield             chan struct{}
 	err               error
 	runID, phase      string
-	questionsClosed   bool // guarded by Engine.mu; closed before attempt teardown
+	questionsClosed   bool           // guarded by Engine.mu; closed before attempt teardown
+	loopAdmission     *loopAdmission // interval's non-blocking first execution reservation
 }
 type Engine struct {
 	store              *store.Store
@@ -84,6 +87,8 @@ type Engine struct {
 
 	workerSessions sync.Map                    // shared member-session directory -> exclusive task ID
 	questions      map[string]*pendingQuestion // live Run-bound user decisions; guarded by mu
+	loopStop       chan struct{}
+	loopDone       chan struct{}
 }
 
 func NewEngine(s *store.Store, opts Options) *Engine {
@@ -98,6 +103,7 @@ func NewEngine(s *store.Store, opts Options) *Engine {
 	}
 	e := &Engine{store: s, opts: opts, sem: make(chan struct{}, opts.MaxConcurrentRuns), jobs: map[string]*job{}, activeRuns: map[string]*piruntime.Client{}, stopping: map[string]bool{}, roots: map[string]*rootLease{}, changed: make(chan struct{}), subscribers: map[chan core.Event]struct{}{}}
 	e.remoteReservations = map[string]func(){}
+	e.loopStop, e.loopDone = make(chan struct{}), make(chan struct{})
 	ctx, cancel := context.WithTimeout(context.Background(), opts.CleanupTimeout)
 	defer cancel()
 	e.initErr = s.RecoverInterruptedRuns(ctx)
@@ -107,6 +113,10 @@ func NewEngine(s *store.Store, opts Options) *Engine {
 	if e.initErr == nil {
 		e.pruneSessions(ctx)
 	}
+	if e.initErr == nil {
+		e.initErr = s.RebaseLoopSchedules(ctx, time.Now().UTC())
+	}
+	go e.loopScheduler()
 	return e
 }
 func (e *Engine) signalLocked() { close(e.changed); e.changed = make(chan struct{}) }
@@ -118,6 +128,7 @@ func (e *Engine) newJobLocked(parent context.Context, t *core.Task) *job {
 }
 func (e *Engine) run(j *job) {
 	err := e.execute(j)
+	e.releaseLoopAdmission(j)
 	e.mu.Lock()
 	j.err = err
 	delete(e.jobs, j.taskID)
@@ -137,6 +148,7 @@ type SubmitTaskRequest struct {
 	AssignedEmployeeID string             `json:"assigned_employee_id,omitempty"`
 	ParentTaskID       string             `json:"parent_task_id,omitempty"`
 	ConversationID     string             `json:"conversation_id,omitempty"` // project chat thread; empty uses the latest
+	Loop               *core.LoopConfig   `json:"loop,omitempty"`
 }
 
 // stopKey scopes a team-stop fence: a whole project, or one conversation in it.
@@ -222,7 +234,10 @@ func (e *Engine) submit(ctx context.Context, req SubmitTaskRequest, insideFence 
 	if mode == core.ModeLeader && (emp.Role != "leader" || emp.ID != p.LeaderEmployeeID) {
 		return nil, errors.New("leader mode requires project's configured leader")
 	}
-	t := &core.Task{ID: core.NewID("task"), ProjectID: p.ID, Title: req.Title, Description: req.Description, AssignedEmployeeID: id, Mode: mode, Channel: channel, ConversationID: req.ConversationID, Status: core.TaskPending}
+	if req.Loop, err = e.freezeLoop(ctx, req, mode, channel, emp, false); err != nil {
+		return nil, err
+	}
+	t := &core.Task{ID: core.NewID("task"), ProjectID: p.ID, Title: req.Title, Description: req.Description, AssignedEmployeeID: id, Mode: mode, Channel: channel, ConversationID: req.ConversationID, Status: core.TaskPending, Loop: req.Loop}
 	if e.chatCompactingLocked(t) {
 		return nil, ErrContextBusy
 	}
@@ -273,6 +288,9 @@ func (e *Engine) delegateSubtask(ctx context.Context, parentTaskID, assignedBotI
 	}
 	if store.Terminal(parent.Status) {
 		return nil, errors.New("cannot delegate from a terminal task")
+	}
+	if workflowLoop(parent) {
+		return nil, errWorkflowLoopOnly
 	}
 	emp, err := e.store.GetEmployee(ctx, assignedBotID)
 	if err != nil {
@@ -415,7 +433,41 @@ func (e *Engine) ActiveCount() int {
 	return n
 }
 func (e *Engine) ConcurrencyLimit() int { return cap(e.sem) }
-func (e *Engine) AgentDir() string      { return e.opts.AgentDir }
+
+// RuntimeActivity distinguishes live local work from reserved cleanup fences.
+// ActiveCount remains the scheduler reservation count for existing callers.
+func (e *Engine) RuntimeActivity() (runs, jobs, cleanup int) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return len(e.activeRuns), len(e.jobs) + len(e.compactions), len(e.remoteReservations)
+}
+
+// LiveProjectIDs lists projects with registered local work (queued, running or
+// waiting tasks and context compactions), so the sidebar can mark projects
+// whose Bots are busy. Cleanup-only reservations are not live work.
+func (e *Engine) LiveProjectIDs() []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	seen := map[string]bool{}
+	out := []string{}
+	add := func(id string) {
+		if id != "" && !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	for _, j := range e.jobs {
+		add(j.projectID)
+	}
+	for _, c := range e.compactions {
+		if c != nil && c.task != nil {
+			add(c.task.ProjectID)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+func (e *Engine) AgentDir() string { return e.opts.AgentDir }
 func (e *Engine) CancelTask(ctx context.Context, id string) error {
 	_, err := e.InterruptTask(ctx, id, InterruptRequest{})
 	return err
@@ -436,6 +488,9 @@ func (e *Engine) beginStop(ctx context.Context, projectID, conversationID string
 	}
 	if p == nil {
 		return nil, nil, fmt.Errorf("project %s not found", projectID)
+	}
+	if err = e.pauseLoopJobsLocked(ctx, projectID, conversationID); err != nil {
+		return nil, nil, err
 	}
 	e.stopping[key] = true
 	active, err := e.store.ListActiveTasksByProject(ctx, projectID)
@@ -557,6 +612,7 @@ func (e *Engine) Close(ctx context.Context) error {
 	e.mu.Lock()
 	if e.closeDone == nil {
 		e.closed = true
+		close(e.loopStop)
 		e.closeDone = make(chan struct{})
 		jobs := make([]*job, 0, len(e.jobs))
 		for _, j := range e.jobs {
@@ -569,6 +625,7 @@ func (e *Engine) Close(ctx context.Context) error {
 			compactions = append(compactions, c)
 		}
 		go func() {
+			<-e.loopDone // no scheduler may touch SQLite after it closes
 			err := e.drain(context.Background(), jobs)
 			for _, c := range compactions {
 				<-c.done // includes Pi teardown and host cleanup

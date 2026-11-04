@@ -1,8 +1,8 @@
 # Remote SSH：远程工作区，本地团队控制
 
-> **以 Linux VPS 为主要目标，不再限定 Mac→Mac。** 当前源码允许 macOS / Windows / Linux（amd64、arm64）客户端通过共享 Go SSH/SFTP 连接 Linux amd64/arm64 POSIX 目标，并保留 macOS arm64 远端；远端 Windows 仍不支持。本轮 Linux/Fast 修复已按用户授权构建并替换本地 App，交付记录见 `docs/STATUS.md`。下文第 0 节是当前事实，其余章节保留设计合同与历史源码研究；原型仍是模拟。
+> **当前源码默认已改为本地 Agent + SSH 远端工具，尚未推送或安装。** Pi、CPA/Provider 请求、密钥、会话历史留在当前 App；远端仅执行文件操作、Git、Shell、构建与发布。新连接只安装小型 helper，不再下载或安装远端 Pi，也不再请求 Provider 投放。详见 [当前执行边界](ssh-local-agent.md)。下列原远端 Pi 设计与已发布版本的验收记录作为历史保留，不能当作新模式已在公网 VPS 验收。
 
-## 0. 实现状态
+## 0. 历史远端 Pi 实现状态（非当前默认）
 
 - **支持与验收分开**：`main.go supportedSSHTargets` 按远端 `OS/arch:shell` 定义能力；客户端 macOS/Windows/Linux 使用同一 Go SSH/SFTP，不再按“只有某个客户端验过”锁死其他客户端。`ValidatedTargets` / `BOTSTEAM_SSH_ACCEPTANCE_TARGETS` 仅供精确组合的显式验收，不是日常连接 Linux 的必要配置。安装仍核验真实远端 OS/arch、helper/Pi SHA、私有目录与协议。
 - **Linux 原生实测**：macOS arm64→Linux arm64 **55 项**、Linux arm64→Linux arm64 **56 项**有效断言通过。独立 Debian 12 容器原生运行于 Linux arm64 VM，glibc 2.36、服务端 UID10001；Linux 客户端使用真实 CGO SQLite 后端、非 root。客户端 PATH 为空，服务端无 Node/npm。容器不是公网 VPS，也不证明原生 amd64/Windows 已验。
@@ -134,7 +134,7 @@ windows-x64   0f7256ea8bdac3af20012b94fdc1252a31cc6dc0d2f9b9eb539555d22e3e321b
 - **应用 profile 是默认来源**：显式 `label,hostname,port,user,auth_method,identity_file_ref,remote_os_hint,remote_arch_hint,exec_shell_hint`，可选一个应用内 `jump_profile_id`。Host/DNS/IP/IPv6 独立解析；拒绝控制字符、命令/选项串，port 1–65535。不枚举用户 `.ssh`，不读取 Provider 配置作探测。
 - 可选导入只解析用户明确选取的文本中 **单个字面 Host block + HostName/User/Port/一个 IdentityFile**；仅明确支持当前用户 `~/` 路径展开，其余 `%`/环境变量展开、通配/否定 Host、Include、Match、ProxyCommand、LocalCommand、RemoteCommand、自动转发、证书/GSSAPI 设置均拒绝并列明行号，不能静默忽略。`ProxyJump` 需显式转换为应用内单跳 profile 后逐台确认，MVP 不宣称链式跳板或完整 `ssh_config` 兼容，不调用 `ssh -G`。
 - MVP 支持选取私钥文件（经验证的 OpenSSH/PEM 格式）和加密私钥口令，Go `ParsePrivateKey*` 内存解锁；口令错误可有限重试，未知格式/硬件密钥明确不支持。SSH password 可用同一内存 challenge；keyboard-interactive/MFA 后续另立合同。不要求先启动/解锁 agent；可选 Unix agent socket 或 Windows OpenSSH agent named-pipe 连接器逐平台验收，**Windows 服务未开启不影响密钥文件登录**。不转发 agent。
-- profile 仅存文件引用/认证类型；私钥字节、解密 signer、口令/密码只进受限生命周期内存，不上传私钥、不写 askpass/明文临时文件、不进入 argv/URL/日志/SSE/历史。原始加密密钥文件留在用户原位置；取消/失败/断开清空可控缓冲与 UI 输入。Go GC/OS swap/crash dump 无法保证彻底内存擦除，不能承诺抗本机管理员；默认不持久保存口令。
+- profile 仅存文件引用/认证类型；私钥字节与 signer 只进受限生命周期内存，不上传私钥、不写 askpass/明文临时文件、不进入 argv/URL/日志/SSE/历史。经成功认证的密码/口令现在按用户选择的自然体验自动安全保存于本机系统保护的加密存储，不可用时仅保留当前 App 会话；详见 [SSH credentials](ssh-credentials.md)。主机指纹核验前不读取保存的密码，失败不覆盖旧项，设置可删除。原始密钥文件留在用户原位置。Go GC/OS swap/crash dump 无法保证彻底内存擦除，不能承诺抗本机管理员。
 - **结构化信任**：Go handshake 的 `HostKeyCallback` 先查应用私有 known_hosts/pin，`KeyError.Want=[]` 才是 unknown、非空为 mismatch，`RevokedError` 硬阻断；文件缺失须有明确首次初始化状态，读取/解析失败不可当未知。callback 发 `{challenge_id,attempt_id,hop,target,algorithm,fingerprint,known_fingerprints,expires_at}` 给本地 UI 并有界等待，不解析 stderr/askpass 文本，不信 helper 自报指纹。
 - 首次确认绑定实际目标/端口/hop/key 与连接 attempt，超时/取消撤销；原子写应用信任记录成功才继续该 key 握手。保存失败不降级为临时信任；后续握手校验真实 key 与应用 pin。应用不写系统 known_hosts；用户显式导入的信任文件只读验证，冲突一律阻断，删除文件也不能清掉既有 authority pin。
 - key 变更/revoked：显示旧/新完整指纹、来源和目标，禁止“仍然连接”/自动更新；管理员独立核验后的专门信任管理操作有审计与 trust_revision，新 epoch 不继承旧 Run 凭据批准。多算法按明确批准 key 集合处理，不因协商新算法自动扩 pin；HostKeyAlias/主机证书/CA 尚未验的变体拒绝。
@@ -143,7 +143,7 @@ windows-x64   0f7256ea8bdac3af20012b94fdc1252a31cc6dc0d2f9b9eb539555d22e3e321b
 
 ### 不依赖 POSIX 工具链的探测与安装
 1. **先选小适配器，再确认真实目标**：profile 的 OS/arch/default-shell 提示只用于选择固定探测/启动模板；SSH banner、SFTP path 不能证明 OS。`RemotePlatform` 集中处理 POSIX shell、Windows cmd、Windows PowerShell 的不同 quoting/编码规则；不做任意通用 shell 探测。可用服务器原生内建探测，最终以带 nonce 的原生 helper hello 校验 OS/arch/用户/路径/能力；不匹配即中止，未知 shell 明确 unsupported。
-2. **安装位置**：Linux `${HOME}/.local/share/botsteam-remote/`，macOS `${HOME}/Library/Application Support/BotsTeam/remote/`，Windows `%LOCALAPPDATA%\BotsTeam\remote\`（经目标账号解析，非本地环境变量）。`releases/<manifest-hash>/` 并存，无 sudo/提权/服务注册，版本不覆盖活动 Run。SFTP HOME/路径映射与 exec 原生路径由适配器核实，不假定 Windows SFTP `/C:/...` 或 HOME 格式全实现相同。
+2. **安装位置**：当前 Unix 默认 `${HOME}/.botsteam-remote/`；新增主机按用户名建议 Linux `/home/<user>`（root 为 `/root`）、macOS `/Users/<user>`（root 为 `/var/root`），高级设置保留显式 native/SFTP 自定义映射。目录浏览从远端账号实际 HOME 开始，不使用本地环境变量或强制 `/`。缺失的最后一级私有目录仅在安装计划获批后创建为0700，父目录须存在且 canonical、无链接、不可被其它账号写入；已有不安全目录拒绝，不自动改权限。`release-<manifest-hash>/` 并存，无 sudo/提权/服务注册，不覆盖活动 Run。Windows 远端当前仍不支持，后续原生路径/ACL 设计另验。详见 [轻量手机与远程连接](mobile-connection.md)。
 3. **私有 staging 是安全前置**：SFTP 创建随机独占 staging，拒绝已有链接/特殊文件；Unix 校验 owner/mode，Windows 用受控原生 ACL 探测/设置验证当前 SID、必要 SYSTEM/管理员与非宽泛写权限，不用 chmod(0700) 假代 DACL。SFTP 协议不提供足够 ACL 证据时，由固定 Windows 原生适配步骤建立/核验；不能证明私有目录、HOME 可执行或受管策略允许就停止，尚不投放秘密。无需用户另装 ACL 工具。
 4. **SFTP 上传与读回校验**：本地验证随签名 App 固定的 manifest 与官方完整 Pi 归档/helper；通过同一 SSH client 的 SFTP 上传，关闭写句柄，再以有界流读回每个工件，在本地 Go 计算 SHA256 比对。缺少服务端 hash 扩展不影响；不要求远端 `sh/uname/sha256sum/curl/tar/scp`。初始 helper 验证后从不可被非授权账号改写的 staging 启动，再用 Go 安全解包/验证完整资源并发布 ready marker；SHA256 不能防同账号/root 恶意换包，这与既定信任边界一致。
 5. **exec 是字符串而非 argv**：SSH exec 仍可能由服务端默认 shell 解析。本地 Go 不调用 `sh -c`；远端仅发送适配器产生的固定探测/启动命令，工件路径/摘要来自受控安装计划，按 POSIX/cmd/PowerShell **分别**引用，不共用单引号函数、不直接插入用户路径。项目路径、文本、模型配置、认证数据一律在 helper 启动后走长度有界 stdin 帧；无法安全表达的安装路径/默认 shell 返回明确错误。Windows cmd 的 `% ! ^ &` 与 PowerShell 的反引号/引号、UTF-16/UTF-8 必须单列验收；PowerShell 是 OS 原生适配，不要求外部 PS7。
@@ -206,7 +206,7 @@ Terminal 仍使用 settled/failed/aborted；Task 仍使用现有终态语义。
 
 | 数据/工具 | MVP 位置与能力 |
 | --- | --- |
-| SSH 私钥/agent/known_hosts | 私钥原文件由用户保管，Go 仅内存读取/解锁；口令不落盘，agent 可选且不转发；应用私有信任记录不改系统文件，profile 无 secret |
+| SSH 私钥/agent/known_hosts | 私钥原文件由用户保管，Go 内存读取/解锁；认证成功的密码/口令由桌面系统保护的加密存储自动保存，缺安全存储则仅会话内存；不转发 agent，应用私有信任记录不改系统文件，profile 无 secret |
 | Provider 配置 | 本地唯一配置来源；只投放当前 Run 所选 Provider 的最小 endpoint/model/auth/settings 与批准 env allowlist，不整体复制 agentDir/auth.json/所有环境。远端不可达的 localhost Provider 报错，不反向开放本机 Provider/API |
 | 临时配置与秘密 | 非秘密配置/扩展可在逐 Run 私有目录落盘（Unix 0700/0600；Windows 限制性 DACL），secret/cap 经 SSH 帧进入 helper 内存，再用官方 Pi 已验环境变量/受控内存通道交付；不把密码/API key 写临时 auth.json/脚本/argv/事件。要求文件型秘密且无安全通道的 Provider 暂不支持；不因此改成第二模型路由。子进程环境/会话可能被同账号/root 读取，无法保证聊天工具输出不留秘密；清理目录不承诺安全擦除，建议短期可撤销 key，OAuth/刷新 token 暂不支持 |
 | Pi/Shell/Git | 远端 OS 账号；官方完整原生 Pi 包，不走 PATH/npm。Unix Shell 与 Windows PowerShell 按冻结能力显式选择，不能把 bash 文本直接当 PowerShell；cmd 仅经独立已验适配开放。Git/项目编译器缺失报告对应能力不可用。Shell 继承 SSH 用户 HOME/登录 PATH/工具链变量（见第10节“权限与运行环境”）；禁远端隐式全局/项目扩展/MCP/skills/环境秘密，隔离 flags 与旧 `.pi/commands` 风险仍须阻断 |
@@ -224,6 +224,8 @@ Terminal 仍使用 settled/failed/aborted；Task 仍使用现有终态语义。
 - 已在 Debian 13 容器以非 root（uid1000，umask 022/002）跑 remotessh 全包，并实测 uid2000 拥有的仓库基线与组可写共享文件编辑后属主/组/权限/inode 不变；非真实 VPS。
 
 **文件夹（2026-11）**：远端目录选择器提供“新建文件夹”（`POST /api/ssh/connections/{id}/directories/create`，只在当前目录下建一级，拒绝路径分隔符、已存在项与 helper 私有目录），对应本地系统选择器的“新建文件夹”。Agent `write` 新文件（`expected_version=missing`）时与本地 write 一样自动创建缺失的父目录：逐级 `mkdirat` 后再以 `O_NOFOLLOW` 打开，链接/文件冒充目录仍拒绝，版本冲突不建任何目录。
+
+**下载到本机（2026-11）**：远程项目的文件面板每个文件可“下载”，面板头可“下载整个项目（zip）”；点开二进制/超 512 KiB 的文件会改为询问是否下载（文件列表也因此列出大文件）。`GET /api/files/download?project_id=&path=[&folder=1][&check=1]`：`check=1` 只预检并返回 `{name, files, bytes}`，错误留在 App 内，用户确认后再取正文。helper 新增 `read_chunk`（每段 ≤512 KiB 原始字节，沿用 `O_NOFOLLOW` 根内逐级打开，只读普通文件；每段核对 dev/inode/size/mtime，变化即中止下载）。文件夹按 zip 流式输出：保留权限位（`gradlew` 等仍可执行），已压缩格式 Store；与文件面板同样跳过 `.git`、`.env*`、密钥/凭据，另跳过依赖目录（`node_modules`、`.venv`、`.gradle` 等）；上限 20000 个文件 / 2 GiB，超限在开始前给出 413。Electron 只放行本 App 源的 `/api/files/download` 下载，不预设路径，由系统保存对话框选位置，完成后通知可点开 Finder；其它下载仍全部拒绝。旧 helper 不认识 `read_chunk` 时返回“需重连以重装远端组件”（409）。
 
 **已实现（2026-11）**：没有单独的“端口”面板，入口就是工作台地址栏和 Agent 的 `Browser` 工具。
 - 远程项目里 `http(s)://localhost|127.x|[::1]:PORT` 一律表示 **SSH 主机**的 `127.0.0.1:PORT`。工作台导航前调 `POST /api/browser/forward`（UI 认证 + CSRF，仅远程项目、仅 loopback URL）；Agent 的 `Browser navigate` 在 Browser 授权**通过之后**由 Go 自动建立转发并改写 URL。其他 URL 不变，本地项目不受影响。

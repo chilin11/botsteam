@@ -156,3 +156,14 @@ test('legacy handoff and permission settlement are durable speech boundaries, no
  const p=create();for(const event of [ev(1,'text_delta','r','Before handoff'),ev(2,'task_phase','r',JSON.stringify({phase:'waiting_children'})),ev(3,'text_delta','r','After handoff'),ev(4,'permission_resolved','r','{}'),ev(5,'text_delta','r','After permission')])p.ingest(event);
  assert.deepEqual(Array.from(p.project([task]).find(r=>r.kind==='reply').speech,b=>b.text),['Before handoff','After handoff','After permission']);
 });
+
+test('Loop progress replays without duplicating speech or replacing the authoritative final reply',()=>{
+ const events=[ev(1,'run_starting','r',''),ev(2,'loop_round','r',JSON.stringify({round:1,max_rounds:3})),ev(3,'assistant_message_start','r',JSON.stringify({index:1})),ev(4,'text_delta','r','Check failed'),ev(5,'assistant_message_end','r',JSON.stringify({index:1})),ev(6,'loop_round','r',JSON.stringify({round:2,max_rounds:3})),ev(7,'assistant_message_start','r',JSON.stringify({index:2})),ev(8,'text_delta','r','Fixed'),ev(9,'assistant_message_end','r',JSON.stringify({index:2})),ev(10,'task_completed','r',JSON.stringify({summary:'model reported',reply:'Fixed'}))];
+ for(const p of [create(),create()]){for(const event of events){p.ingest(event);p.ingest(event);}const row=p.project([{...task,status:'completed'}]).find(r=>r.kind==='reply');assert.equal(row.loopRound.round,2);assert.equal(row.loopRound.max,3);assert.equal(row.text,'Fixed');assert.deepEqual(Array.from(row.speech,b=>b.text),['Check failed','Fixed']);}
+});
+
+test('Loop iteration projection accepts user-selected counts beyond three and an unbounded schedule',()=>{
+ for(const max of [0,30]){const p=create();p.ingest(ev(1,'run_starting','r',''));p.ingest(ev(2,'loop_round','r',JSON.stringify({round:7,max_rounds:max})));p.ingest(ev(3,'text_delta','r','Evidence'));const row=p.project([task]).find(r=>r.kind==='reply');assert.equal(row.loopRound.round,7);assert.equal(row.loopRound.max,max);}
+ const p=create();p.ingest(ev(1,'run_starting','r',''));p.ingest(ev(2,'loop_round','r',JSON.stringify({round:7,max_rounds:3})));assert.equal(p.project([task]).find(r=>r.kind==='reply').loopRound,undefined);
+ const source=fs.readFileSync(require('node:path').join(__dirname,'../web/messages.js'),'utf8');assert.match(source,/loop\.max \? `\/\$\{loop\.max\}` : ""/);assert.doesNotMatch(source,/max_rounds<=3/);
+});

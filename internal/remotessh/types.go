@@ -10,6 +10,7 @@ import (
 	"io"
 	"time"
 
+	"botsteam/internal/credentialhost"
 	"botsteam/internal/piruntime"
 )
 
@@ -25,6 +26,8 @@ var (
 	ErrPermission = errors.New("permission denied for the SSH user")
 	// ErrNotStarted is definitive: no remote process exists for this Run.
 	ErrNotStarted = errors.New("remote Run not started")
+	// ErrHelperOutdated means the installed helper predates a requested feature.
+	ErrHelperOutdated = errors.New("remote helper is outdated; reconnect to reinstall it")
 )
 
 // Profile is an explicit application profile, never an ssh_config or command.
@@ -71,9 +74,10 @@ type ConnectionStatus struct {
 	Reason    string `json:"reason,omitempty"`
 	Platform  string `json:"platform"`
 	// HostKey is the SHA256 fingerprint verified against the application trust store.
-	HostKey   string          `json:"host_key,omitempty"`
-	Challenge *TrustChallenge `json:"challenge,omitempty"`
-	Install   *InstallPlan    `json:"install,omitempty"`
+	HostKey         string          `json:"host_key,omitempty"`
+	Challenge       *TrustChallenge `json:"challenge,omitempty"`
+	Install         *InstallPlan    `json:"install,omitempty"`
+	CredentialState string          `json:"credential_state,omitempty"`
 }
 type InstallPlan struct {
 	ManifestHash string `json:"manifest_hash"`
@@ -93,6 +97,7 @@ type InstallConsent struct {
 // supplies no task/project/Bot identity and cannot select local HTTP endpoints.
 type RuntimeCallback func(ctx context.Context, kind string, body json.RawMessage) (json.RawMessage, error)
 type Options struct {
+	Credentials   *credentialhost.Host
 	TrustFile     string // application-owned pins; parent directory must already be private
 	AssetsDir     string // generated helper binaries + manifest.json (build-remote script)
 	PiArchivesDir string // explicitly provisioned, fixed official archives; no auto-download
@@ -145,6 +150,29 @@ type WorkspaceIO interface {
 	// GitHead returns the HEAD blob for one path via fixed plumbing commands.
 	GitHead(context.Context, string) (GitBaseline, error)
 	Close() error
+}
+
+// MaxChunkBytes bounds one binary read so a base64 frame stays well inside the
+// transport frame limit.
+const MaxChunkBytes = 512 * 1024
+
+// FileChunk is one raw byte range of a regular file for user downloads.
+// Identity (device, inode, size, mtime) lets callers detect a file that changed
+// between chunks; Mode carries permission bits so executables stay executable.
+type FileChunk struct {
+	Path     string    `json:"path"`
+	Size     int64     `json:"size"`
+	Identity string    `json:"identity"`
+	Mode     uint32    `json:"mode"`
+	Modified time.Time `json:"modified"`
+	Offset   int64     `json:"offset"`
+	Data     []byte    `json:"data"`
+}
+
+// ChunkReader reads raw bytes of one root-confined regular file (no symlinks or
+// special files). It is optional so older helpers fail with a clear message.
+type ChunkReader interface {
+	ReadChunk(ctx context.Context, path string, offset int64, length int) (FileChunk, error)
 }
 
 // StartRequest contains only this Run's explicitly selected nonpersistent data.

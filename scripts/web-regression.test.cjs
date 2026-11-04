@@ -39,7 +39,7 @@ function fixture(initialStorage = {}, markdown = false) {
   const document = { getElementById(id) { if (!elements.has(id)) elements.set(id, new Element()); return elements.get(id); }, createElement: tag => new Element(tag), querySelectorAll: () => [], querySelector: () => null };
   document.getElementById('chat-timeline').appendChild(new Element());
   const pending = () => new Promise(() => {});
-  const context = { console, document, navigator: { language: 'en' }, localStorage: { getItem: key => storage.get(key) || null, setItem: (key,value) => storage.set(key,value) }, setTimeout(callback,delay) {const timer={callback,delay};timers.add(timer);return timer;}, clearTimeout(timer) {timers.delete(timer);}, alert() {}, confirm: () => accept, EventSource: class { constructor(url) {this.url=url;this.listeners={};sources.push(this);} addEventListener(name,fn) {this.listeners[name]=fn;} close() {this.closed=true;} }, FormData: class {}, Event: class { constructor(type) { this.type = type; } }, fetch: async (url, options = {}) => {
+  const context = { console, document, TextEncoder, navigator: { language: 'en' }, localStorage: { getItem: key => storage.get(key) || null, setItem: (key,value) => storage.set(key,value) }, setTimeout(callback,delay) {const timer={callback,delay};timers.add(timer);return timer;}, clearTimeout(timer) {timers.delete(timer);}, alert() {}, confirm: () => accept, EventSource: class { constructor(url) {this.url=url;this.listeners={};sources.push(this);} addEventListener(name,fn) {this.listeners[name]=fn;} close() {this.closed=true;} }, FormData: class {}, Event: class { constructor(type) { this.type = type; } }, fetch: async (url, options = {}) => {
     if (fetchResponse) return fetchResponse(url, options);
     if (url === '/api/direct') { const {employee_id}=JSON.parse(options.body); return {ok:true,json:async()=>({id:'direct_'+employee_id,root_path:'',default_employee_id:employee_id})}; }
     if (url === '/api/direct/attach') { const body=JSON.parse(options.body);moves.push(body);return moveResponse?moveResponse(body):{ok:true,json:async()=>({...body,conversation_id:'moved-'+body.employee_id})}; }
@@ -55,8 +55,8 @@ function fixture(initialStorage = {}, markdown = false) {
   const marker = '  initSession();'; assert.equal(source.split(marker).length, 2, 'test entry point must be uniquely anchored');
   source = source.replace(marker, `  globalThis.harness = { switchProject, switchView, filterAndRenderTimeline: (tasks) => { if(tasks)lastLoadedTasks=tasks; filterAndRenderTimeline(tasks); }, openFile, saveCurrentFile, renderTimeline: tasks => { lastLoadedTasks=tasks; renderTimeline(tasks); }, handleStreamEvent,
     apiFetch, startSSE, pollStatus, focusTask, copyReply, setClipboard: fn => {navigator.clipboard={writeText:fn};}, flushDrafts: () => composerDrafts.flush?.(),
-    setWorkbench: value => {workbench=value;}, connection: () => streamState,
-    renderFileList, loadFiles, loadTasks, loadProjects, updateWorkspaceUI, handleComposerKeydown, handleSendOrStop, saveComposerDraft, submitCurrentTask, updateSendStopButton, stopCurrentTasks,
+    setWorkbench: value => {workbench=value;}, connection: () => streamState, simulateStartup: () => {viewSwitchSequence=0;},
+    renderFileList, downloadRemote, loadFiles, loadTasks, loadProjects, updateWorkspaceUI, handleComposerKeydown, handleSendOrStop, saveComposerDraft, submitCurrentTask, updateSendStopButton, stopCurrentTasks, openLoopTask,
     renderTargetPicker, renderSidebarBots, selectConversation, employeeDisplayName, projectDisplayName, updateModelContextTip, updateContextUI, changeBotWorkspace, openBotSettings, renderBotSwitcher, loadBotConfigIntoForm, saveBotConfiguration, loadEmployees, employees: () => employees, renderHeroTeam, contextMeter: mainContextUI,
     setLanguageForTest: value => { currentLang = value; }, setProviders: value => { configuredProviders = value; },
     project: () => currentProject, view: () => currentView, setCurrentProject: p => { currentProject = p; },
@@ -169,16 +169,21 @@ test('legacy candidate UI is not recalled or promoted and offers only optional r
   assert.equal(f.requests.length, 0);
 });
 
-test('project send stays available while team stop is a separate explicit control', () => {
+test('active team and waiting leader show whole-conversation stop, preserving typed drafts', async () => {
   const f = fixture();
   const btn = f.document.getElementById('btn-send-stop');
   const label = f.document.getElementById('action-btn-label');
   assert.ok(btn.classList.contains('btn-send'));
   assert.equal(label.textContent, 'Send');
 
-  f.renderTimeline([task('running')]);
-  assert.ok(btn.classList.contains('btn-send'));
+  const input = f.document.getElementById('chat-input-text'); input.value = 'keep this draft';
+  f.renderTimeline([{...task('running'),phase:'waiting_children'}]);
+  assert.ok(btn.classList.contains('btn-stop'));
+  assert.equal(label.textContent,'Stop conversation');
+  assert.match(f.document.getElementById('dispatcher-hint-text').textContent,/Leader waiting/);
   assert.equal(f.document.getElementById('btn-stop-team').disabled,false);
+  await f.submitCurrentTask(); assert.equal(f.taskWrites.length,0); assert.equal(input.value,'keep this draft');
+  await f.handleSendOrStop(); assert.equal(f.taskWrites.length,1); assert.equal(f.taskWrites[0].url,'/api/team/stop'); assert.equal(input.value,'keep this draft');
 
   f.handleStreamEvent({ id: 10, task_id: 'task', type: 'task_completed', payload: JSON.stringify({ summary: 'done' }) });
   f.renderTimeline([task('completed')]);
@@ -248,7 +253,10 @@ test('settings modal contains providers, bots, and skills tabs with all controls
 test('cancelled sidebar project click does not change selected project or view', async () => {
   const f = fixture(); await f.openFile('README.md'); f.document.getElementById('code-content').value = 'unsaved A';
   f.setConfirm(false);
-  const button = f.document.getElementById('sidebar-project-list').children.find(item => item.dataset.projectId === 'B');
+  const row = f.document.getElementById('sidebar-project-list').children.find(item => item.children.some(child => child.dataset.projectId === 'B'));
+  const button = row.children.find(item => item.dataset.projectId === 'B');
+  assert.equal(row.children[1].tagName, 'button', 'delete is a sibling action, never a nested button');
+  assert.equal(button.children.some(child => child.tagName === 'button'), false);
   button.listeners.click(); assert.equal(f.project().id, 'A'); assert.equal(f.view().id, 'A');
 });
 
@@ -451,6 +459,8 @@ test('sidebar shows escaped model names as small secondary text instead of repea
   const f=fixture();f.setEmployees([{id:'bot',name:'Custom Bot',role:'frontend',provider_id:'provider',model_id:'<img src=x onerror=alert(1)>'}]);f.renderSidebarBots();
   const list=f.document.getElementById('sidebar-bot-list'),sub=descendants(list).find(node=>node.className==='sidebar-bot-sub');
   assert.equal(sub.textContent,'<img src=x onerror=alert(1)>');assert.equal(sub.children.length,0);assert.match(sub.title,/provider/);
+  const name=descendants(list).find(node=>node.className==='sidebar-item-name sidebar-bot-name');
+  assert.equal(name.title,'Custom Bot','a truncated sidebar name retains its full text on hover');
 });
 
 test('late Bot scope response cannot replace a subsequently selected project', async () => {
@@ -616,7 +626,7 @@ test('copy reply uses the original Markdown, only after completion, and reports 
 });
 
 test('startup restore never steals a newer pending Bot navigation', async () => {
-  const f=fixture({botsteam_last_view:JSON.stringify({type:'bot',id:'frontend'})});f.setCurrentProject(null);let restore,manual;
+  const f=fixture({botsteam_last_view:JSON.stringify({type:'bot',id:'frontend'})});f.setCurrentProject(null);f.simulateStartup();let restore,manual;
   f.setFetch((url,options)=>url==='/api/projects'?Promise.resolve({ok:true,json:async()=>[{id:'A'},{id:'B'}]}):url==='/api/direct'?new Promise(resolve=>{if(JSON.parse(options.body).employee_id==='frontend')restore=resolve;else manual=resolve;}):new Promise(()=>{}));
   const loading=f.loadProjects();await new Promise(resolve=>setImmediate(resolve));assert.equal(typeof restore,'function');const changing=f.switchView({type:'bot',id:'backend'});
   restore({ok:true,json:async()=>({id:'direct_frontend',root_path:''})});await loading;assert.equal(f.project(),null);
@@ -844,6 +854,34 @@ test('Pi post-compaction estimates are labelled approximate until native usage b
   assert.equal(f.document.getElementById('main-context-tokens').textContent,'36.0K / 100.0K');
 });
 
+test('SSH files offer download: preflight errors stay in the app, confirmed downloads use the download endpoint', async () => {
+  const f = fixture(), clicked = [];
+  Element.prototype.click = function () { clicked.push(this.href); };
+  try {
+    f.document.body = new Element('body');
+    f.setCurrentProject({id:'R', workspace:{kind:'ssh'}});
+    f.renderFileList(['build/app.apk']);
+    const row = f.document.getElementById('file-list').children[0];
+    assert.equal(row.className, 'file-row');
+    const [open, download] = row.children;
+    assert.equal(open.dataset.filePath, 'build/app.apk'); assert.match(download.className, /file-download/);
+    assert.equal(f.document.getElementById('btn-download-project').hidden, false);
+    const calls = [];
+    f.setFetch(async url => { calls.push(url); return url.includes('path=secret') ? {ok:false,status:403,json:async()=>({error:'path outside workspace'})} : {ok:true,status:200,json:async()=>({name:'app.apk',files:1,bytes:2048})}; });
+    await download.listeners.click();
+    assert.match(calls[0], /^\/api\/files\/download\?project_id=R&path=build%2Fapp\.apk&check=1$/);
+    assert.deepEqual(clicked, ['/api/files/download?project_id=R&path=build%2Fapp.apk']);
+    assert.equal(f.document.body.children.length, 0, 'temporary link removed');
+    await f.downloadRemote('secret');
+    assert.equal(clicked.length, 1, 'a refused preflight never starts a download');
+    f.setConfirm(false); await f.downloadRemote('', true);
+    assert.match(calls.at(-1), /folder=1&check=1$/); assert.equal(clicked.length, 1, 'declining keeps nothing');
+    f.setCurrentProject({id:'L'}); f.renderFileList(['a.txt']);
+    assert.equal(f.document.getElementById('file-list').children[0].className, 'file-item');
+    assert.equal(f.document.getElementById('btn-download-project').hidden, true);
+  } finally { delete Element.prototype.click; }
+});
+
 test('segmented Leader transcript preserves same-message streaming, real continuation times, final and copy through replay',async()=>{
   for(const replay of [false,true]){
     const f=fixture({},true),root={...task('running'),mode:'leader',channel:'project',created_at:'2026-01-01T00:00:00Z'};f.setEmployees([{id:'bot',name:'Leader',role:'leader'}]);f.renderTimeline([root]);
@@ -867,4 +905,38 @@ test('background task completions never navigate even when Markdown URL extracti
   const f=fixture({},true),navigations=[];f.setWorkbench({navigate:url=>navigations.push(url),event(){}});f.renderTimeline([task('running')]);
   f.setURLExtractor(()=> 'https://example.com/private');
   f.handleStreamEvent({id:1,task_id:'task',type:'task_completed',payload:JSON.stringify({summary:'[web](https://example.com/private)'})});assert.deepEqual(navigations,[]);
+});
+
+// Loop's single-Bot payload and uncertain-write guards moved to loops-regression.test.cjs:
+// plans now use /api/loops, not /api/conversations + /api/tasks.
+test('Loop entry is a short manager bridge, not an inline task submitter', () => {
+ const source=fs.readFileSync(path.join(root,'web/app.js'),'utf8');
+ assert.match(source,/function openLoopTask\(\) \{ getLoops\(\)\?\.open\(\); \}/);
+ assert.doesNotMatch(source,/function submitLoopTask|loopUncertain|max_rounds:rounds/);
+ assert.match(source,/isLoopConversation\(\).*return;/);
+});
+
+test('member rail starts compact unless the user explicitly expanded it',()=>{
+ for(const [saved,want] of [[{},'true'],[{botsteam_rail_collapsed:'0'},'false'],[{botsteam_rail_collapsed:'1'},'true']]){const f=fixture(saved);f.renderTimeline([task('running')]);assert.equal(f.document.getElementById('team-rail').dataset.collapsed,want);}
+});
+
+test('empty project refresh after navigation never restores a stale startup Bot view', async () => {
+  const f = fixture({botsteam_last_view:JSON.stringify({type:'bot',id:'bot'})}), calls=[];
+  f.setCurrentProject(null);
+  f.setFetch(async (url, options={}) => { calls.push({url,method:options.method}); return {ok:true,json:async()=>url==='/api/direct'?{id:'direct_bot',root_path:''}:[]}; });
+  await f.loadProjects();
+  assert.equal(f.project(), null);
+  assert.equal(calls.some(call => call.url==='/api/direct'), false, 'deleting the last project must keep its empty state');
+});
+
+test('cleanup-unknown SSE clears working presentation without inventing a failed terminal task', async () => {
+  const f=fixture(),t={...task('running'),project_id:'A',run_id:'run-1'};f.renderTimeline([t]);
+  const ref=f.refs().task;assert.equal(ref.card.classList.contains('is-running'),true);
+  f.handleStreamEvent({id:901,task_id:'task',run_id:'run-1',type:'remote_execution',payload:JSON.stringify({state:'unknown',cleanup:'unconfirmed'})});
+  assert.equal(ref.card.classList.contains('is-running'),false);assert.match(ref.badge.textContent,/cleanup unconfirmed/);assert.equal(ref.status,'running','durable terminal state is not fabricated');
+  f.renderTimeline([{...t,phase:'cleanup_unknown'}]);assert.equal(f.refs().task.card,ref.card);assert.equal(ref.card.classList.contains('is-running'),false);assert.match(ref.presenceLabel.textContent,/cleanup unconfirmed/);
+  assert.doesNotMatch(ref.presenceLabel.textContent,/Replying|Working|Waiting for response/);
+  f.setFetch(async()=>({ok:true,json:async()=>({active_runs:1,live_runs:0,live_jobs:0,cleanup_pending_runs:1})}));await f.pollStatus();
+  f.sources.at(-1).listeners.stream_ready();
+  assert.equal(f.document.getElementById('active-runs-label').textContent,'1 cleanup unconfirmed');
 });

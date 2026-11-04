@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, Menu, dialog, ipcMain, screen, clipboard } = require('electron');
+const { app, BrowserWindow, Menu, Notification, dialog, ipcMain, screen, shell, clipboard, safeStorage, nativeTheme } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawn, execFileSync } = require('node:child_process');
@@ -9,7 +9,15 @@ const { HostBridge } = require('./bridge.cjs');
 const { exportLegacyUI, pendingUIState, importUIState, safeWindowBounds, legacyWindowBounds } = require('./legacy-ui.cjs');
 const { gracefulQuit } = require('./lifecycle.cjs');
 const { userShellEnv } = require('./shell-path.cjs');
-const { desktopAddresses, copyRemoteAccessToken } = require('./remote-access.cjs');
+const { desktopAddresses, copyRemoteAccessToken, copyRemoteConnection } = require('./remote-access.cjs');
+const { SSHVault } = require('./ssh-vault.cjs');
+const { CredentialBridge } = require('./credential-bridge.cjs');
+const { webLinkMenu, openWebExternal } = require('./external-links.cjs');
+
+// Downloads come only from the app's own remote-workspace download endpoint.
+function downloadAllowed(url, baseURL) {
+  try { const target = new URL(url); return target.origin === new URL(baseURL).origin && target.pathname === '/api/files/download'; } catch { return false; }
+}
 
 app.setName('BotsTeam');
 const isolated = !!process.env.BOTSTEAM_DATA_HOME;
@@ -41,14 +49,14 @@ if (isolated && /^[1-9][0-9]{0,4}$/.test(process.env.BOTSTEAM_REMOTE_DEBUG_PORT 
 }
 // UI zoom must stay at one CSS pixel per content DIP for the native panel slot.
 app.commandLine.appendSwitch('force-color-profile', 'srgb');
-let win, host, bridge, backend, quitting = false, choosingDirectory = false;
+let win, host, bridge, credentialBridge, backend, quitting = false, choosingDirectory = false;
 const prefsPath = path.join(desktopHome, 'window-state.json');
 let prefs = {};
 try { prefs = JSON.parse(fs.readFileSync(prefsPath, 'utf8')); } catch { /* First launch. */ }
 function savePreferences() {
   if (!win || win.isDestroyed()) return;
   try {
-    prefs = { bounds: win.getNormalBounds(), maximized: win.isMaximized(), language: prefs.language || 'zh' };
+    prefs = { ...prefs, bounds: win.getNormalBounds(), maximized: win.isMaximized(), language: prefs.language || 'zh' };
     fs.writeFileSync(prefsPath, JSON.stringify(prefs), { mode: 0o600 });
   } catch { /* Preferences cannot prevent shutdown. */ }
 }
@@ -115,9 +123,10 @@ async function createWindow() {
   const bounds = prefs.bounds || (!fs.existsSync(prefsPath) ? legacyWindowBounds({ isolated, displays,
     primaryDisplay: screen.getPrimaryDisplay() }) : null);
   const safeBounds = safeWindowBounds(bounds, displays) || {};
+  const light = prefs.theme === 'light' || (prefs.theme === 'system' && !nativeTheme.shouldUseDarkColors);
   win = new BrowserWindow({
     width: 1200, height: 820, ...safeBounds, minWidth: 860, minHeight: 580,
-    show: false, title: 'BotsTeam', backgroundColor: '#0b0b0b',
+    show: false, title: 'BotsTeam', backgroundColor: light ? '#e9e8e4' : '#1b1c1e',
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false,
       partition: 'persist:app-ui', webSecurity: true, navigateOnDragDrop: false, safeDialogs: true },
@@ -137,7 +146,20 @@ async function createWindow() {
   const uiSession = win.webContents.session;
   uiSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
   uiSession.setPermissionCheckHandler(() => false);
-  uiSession.on('will-download', event => event.preventDefault());
+  // Only explicit remote-workspace downloads are allowed. No save path is preset,
+  // so the user picks the location in the native Save dialog.
+  uiSession.on('will-download', (event, item) => {
+    if (!downloadAllowed(item.getURL(), baseURL)) { event.preventDefault(); return; }
+    item.once('done', (_event, state) => {
+      if (state === 'cancelled' || !Notification.isSupported()) return;
+      const en = prefs.language === 'en', name = path.basename(item.getSavePath() || item.getFilename());
+      const note = new Notification(state === 'completed'
+        ? { title: en ? 'Download complete' : '下载完成', body: en ? `${name} · click to show in Finder` : `${name} · 点击在 Finder 中显示` }
+        : { title: en ? 'Download failed' : '下载失败', body: en ? `${name} did not finish; the remote file may have changed or the connection dropped.` : `${name} 未完成：远端文件可能已变化或连接中断。` });
+      if (state === 'completed') note.on('click', () => shell.showItemInFolder(item.getSavePath()));
+      note.show();
+    });
+  });
   uiSession.webRequest.onBeforeRequest({ urls: ['<all_urls>'] }, (details, callback) => {
     let allowed = true;
     if (details.resourceType === 'mainFrame') {
@@ -154,7 +176,17 @@ async function createWindow() {
   bridge = new HostBridge({ baseURL, token: hostToken, host });
   ipc('botsteam:browser-panel', value => host.panel(value));
   ipc('botsteam:set-language', value => { menu(value?.language); savePreferences(); return { ok: true }; });
+  ipc('botsteam:set-theme', value => {
+    if (!['dark', 'light', 'system'].includes(value?.theme) || !['dark', 'light'].includes(value?.resolved)) throw new Error('Invalid theme');
+    win.setBackgroundColor(value.resolved === 'light' ? '#e9e8e4' : '#1b1c1e');
+    if (prefs.theme !== value.theme) { prefs.theme = value.theme; savePreferences(); }
+    return { ok: true };
+  });
+  let resolveInterface;
+  const interfaceReady = new Promise(resolve => { resolveInterface = resolve; });
+  ipc('botsteam:ui-ready', () => { resolveInterface(); return { ok: true }; });
   ipc('botsteam:copy-remote-token', value => copyRemoteAccessToken(value, clipboard));
+  ipc('botsteam:copy-remote-connection', value => copyRemoteConnection(value, clipboard));
   ipc('botsteam:choose-directory', async value => {
     if (choosingDirectory) throw new Error('A folder selection is already open');
     choosingDirectory = true;
@@ -174,6 +206,8 @@ async function createWindow() {
       return result.canceled || !result.filePaths[0] ? { cancelled: true } : { path: fs.realpathSync(result.filePaths[0]) };
     } finally { choosingDirectory = false; }
   });
+  ipc('botsteam:web-link-menu', value => webLinkMenu({ Menu, window: win, url: value?.url, language: value?.language }));
+  ipc('botsteam:open-web-external', value => openWebExternal(shell, value?.url));
   menu(prefs.language);
   win.on('close', event => {
     savePreferences();
@@ -191,8 +225,15 @@ async function createWindow() {
     }
   }
   await win.loadURL(baseURL);
+  // Renderer signals after initial navigation/history and two painted frames.
+  // A failed renderer must still be visible rather than leaving a hidden app.
+  let readyTimer;
+  await Promise.race([interfaceReady, new Promise(resolve => { readyTimer = setTimeout(resolve, 5000); })]);
+  clearTimeout(readyTimer);
   if (prefs.maximized) win.maximize();
   win.show();
+  credentialBridge = new CredentialBridge({ bridge, vault: new SSHVault({ directory: desktopHome, safeStorage }) });
+  credentialBridge.start().catch(() => {});
   bridge.start().catch(() => {});
 }
 if (!app.requestSingleInstanceLock()) app.quit();
@@ -206,6 +247,7 @@ const shutdown = gracefulQuit({
     quitting = true;
     savePreferences();
     if (win && !win.isDestroyed()) win.hide();
+    credentialBridge?.stop();
     bridge?.stop();
     host?.close();
   },

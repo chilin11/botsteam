@@ -109,7 +109,7 @@ func (s *Server) serveSecure(w http.ResponseWriter, r *http.Request) {
 	// The Electron main bridge is a separate trust domain: never accept UI
 	// cookies/login tokens or model run identities here. Keep origin/loopback
 	// checks above it; do not widen authentication for any other API.
-	if strings.HasPrefix(r.URL.Path, "/api/browser-host/") {
+	if strings.HasPrefix(r.URL.Path, "/api/browser-host/") || strings.HasPrefix(r.URL.Path, "/api/credential-host/") {
 		auth := r.Header.Get("Authorization")
 		if len(r.Header.Values("Authorization")) != 1 || !strings.HasPrefix(auth, "Bearer ") || !s.services.Browser.Authenticate(strings.TrimPrefix(auth, "Bearer ")) {
 			writeError(w, 401, "dedicated Browser host identity required")

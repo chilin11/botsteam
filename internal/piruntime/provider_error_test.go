@@ -1,0 +1,58 @@
+package piruntime
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+func TestAssistantProviderFailureHints(t *testing.T) {
+	for _, tc := range []struct {
+		name, reason, detail, want string
+	}{
+		{"gateway reset", "error", `{"type":"error","error":{"type":"api_error","message":"read tcp 172.20.0.2:60000->192.0.2.10:443: read: connection reset by peer"}}`, "Pi assistant stopped: error (provider api_error: upstream connection reset by peer)"},
+		{"direct envelope", "error", `{"type":"rate_limit_error","message":"sensitive request body"}`, "Pi assistant stopped: error (provider rate_limit_error)"},
+		{"plain transport", "error", "ECONNRESET https://user:password@fixture.invalid/?api_key=secret", "Pi assistant stopped: error (provider transport error: upstream connection reset by peer)"},
+		{"untrusted kind", "error", `{"type":"secret-kind","message":"secret request"}`, "Pi assistant stopped: error"},
+		{"raw response", "error", "Authorization: Bearer secret-token; private prompt", "Pi assistant stopped: error"},
+		{"known kind no raw echo", "error", `{"error":{"type":"authentication_error","message":"x-api-key: secret-token"}}`, "Pi assistant stopped: error (provider authentication_error)"},
+		{"missing detail", "error", "", "Pi assistant stopped: error"},
+		{"oversize detail", "error", strings.Repeat("private", 3000) + "connection reset by peer", "Pi assistant stopped: error"},
+		{"aborted stays aborted", "aborted", "connection reset by peer", "Pi assistant stopped: aborted"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := json.Marshal(map[string]any{"role": "assistant", "stopReason": tc.reason, "errorMessage": tc.detail, "content": []any{map[string]string{"type": "text", "text": "partial reply must not become success"}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			text, assistant, err := assistantText(raw)
+			if !assistant || text != "" || err == nil || err.Error() != tc.want {
+				t.Fatalf("text=%q assistant=%t err=%v; want %q", text, assistant, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestFinalResultKeepsProviderFailureAcrossTerminalEvents(t *testing.T) {
+	message := map[string]any{"role": "assistant", "stopReason": "error", "errorMessage": `{"error":{"type":"api_error","message":"read: connection reset by peer; Authorization: Bearer secret-token"}}`, "content": []any{map[string]string{"type": "text", "text": "not a final successful answer"}}}
+	c := &Client{prompted: true, changed: make(chan struct{})}
+	for _, event := range []struct {
+		kind string
+		body map[string]any
+	}{
+		{"message_end", map[string]any{"message": message}},
+		{"agent_end", map[string]any{"messages": []any{map[string]string{"role": "user", "content": "private question"}, message}}},
+		{"agent_settled", map[string]any{}},
+	} {
+		raw, err := json.Marshal(event.body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.trackResult(EventRecord{Type: event.kind, Raw: raw})
+	}
+	text, err := c.FinalResult(context.Background())
+	if text != "" || err == nil || !strings.Contains(err.Error(), "provider api_error: upstream connection reset by peer") || strings.Contains(err.Error(), "secret-token") {
+		t.Fatalf("text=%q err=%v", text, err)
+	}
+}

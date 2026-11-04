@@ -144,7 +144,7 @@ func (e *Engine) execute(j *job) (result error) {
 			// Opaque, conservative: remote roots cannot be compared locally.
 			lane = "remote:" + p.Workspace.AuthorityID
 		}
-		release, getErr := e.acquireLane(j.ctx, lane, group, func() { e.setPhase(j, "run_slot_queue") })
+		release, getErr := e.acquireTaskLane(j, lane, group, func() { e.setPhase(j, "run_slot_queue") })
 		if getErr != nil {
 			return getErr
 		}
@@ -259,7 +259,12 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 	// Root chat work continues one persisted Pi session (PI-Desktop style): later
 	// turns send only what is new, so earlier history stays a cached prefix.
 	remote := remoteProject(p)
-	plan := e.planSessionForWorkspace(j.ctx, t, emp, remote)
+	var plan sessionPlan
+	if remote {
+		plan = e.planLocalSSHSession(j.ctx, t, emp)
+	} else {
+		plan = e.planSession(j.ctx, t, emp)
+	}
 	retainSession := false // an unknown remote process may still append to its history
 	if plan.release != nil {
 		defer func() {
@@ -293,10 +298,12 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 		}
 		prompt.full, prompt.deliveryCursor = newTurnPrompt(t, prompt, team, reviewGate, control, plan.marker), nil
 	}
-	nextMarker := sessionMarker{TaskID: t.ID, TeamSHA: teamSHA, RulesSHA: rulesSHA, ConfigKey: promptCacheKey(emp, prompt.system)}
-	if plan.kind != sessionFresh && plan.marker.TaskID == t.ID {
-		nextMarker.Deliveries = plan.marker.Deliveries
+	loopSuffix, workflowRan, err := e.loopTurn(j.ctx, t)
+	if err != nil {
+		return err
 	}
+	prompt.full += loopSuffix
+	nextMarker := nextSessionMarker(t, plan, teamSHA, rulesSHA, promptCacheKey(emp, prompt.system), prompt.workflows != nil)
 	serviceTier, err := piruntime.ResolveServiceTier(e.opts.AgentDir, emp.ProviderID, emp.ModelID, emp.ServiceTier)
 	if err != nil {
 		return fmt.Errorf("service tier: %w", err)
@@ -350,6 +357,7 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 	observed := newObservedChanges(root)
 	finalText := ""
 	yielded := false
+	loopFailure := ""
 	remoteReserved, remoteStarted := false, false
 	prompted, usageSettled := false, false
 	if plan.kind == sessionNewTurn || plan.kind == sessionDelegated {
@@ -392,7 +400,7 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 			var proofErr error
 			if client == nil || !remoteStarted {
 				proof, _ = json.Marshal(map[string]any{"cleanup": "not_started", "run_id": runID})
-			} else if errors.Is(cleanupErr, piruntime.ErrCleanupUnknown) || setup.CleanupProof == nil {
+			} else if setup.CleanupProof == nil {
 				proofErr = piruntime.ErrCleanupUnknown
 			} else {
 				proof, proofErr = setup.CleanupProof(proofCtx)
@@ -448,9 +456,15 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 		status, rs := core.TaskCompleted, core.RunSettled
 		reason := ""
 		summary := store.BoundText(strings.TrimSpace(finalText), 8192)
+		summary = loopSummary(t, loopFailure, summary)
 		if needsCapabilityEscalation(t, summary) {
 			status = core.TaskFailed // model turn settled, but its work is not a successful dependency
 			reason = "Capability escalation requested; see the persisted delivery"
+		}
+		if loopFailure != "" {
+			status = core.TaskFailed
+			reason = loopFailure
+			summary = store.BoundText(loopFailure+"\n"+strings.TrimSpace(finalText), 8192)
 		}
 		if result != nil || cleanupErr != nil {
 			status, rs = core.TaskFailed, core.RunFailed
@@ -525,6 +539,11 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 		}
 	}
 	config := piruntime.Config{PiPath: e.opts.PiPath, WorkDir: root, AgentDir: e.opts.AgentDir, SystemPrompt: prompt.system, ExtensionPath: setup.ExtensionPath, Env: env, MCPSnapshot: setup.MCPSnapshot, ProviderID: emp.ProviderID, ModelID: emp.ModelID, ThinkingLevel: thinking, AutoCompaction: &emp.AutoCompact, SessionDir: plan.dir, SessionID: plan.id, SessionFile: sessionFile}
+	config.TransientRetry = serviceTier.Preference != "fast"
+	if setup.WorkDir != "" {
+		config.WorkDir = setup.WorkDir
+		config.SessionFile = plan.file
+	}
 	if remote {
 		if setup.ClientFactory == nil || setup.RemoteEpoch == "" {
 			return errors.New("remote SSH transport unavailable for this Run; no local fallback")
@@ -564,13 +583,9 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 	if err = e.emit(j.ctx, t.ID, runID, "run_starting", emp.ID); err != nil {
 		return err
 	}
-	if t.ParentID != "" {
-		// A failed member returns its scope to the Leader rather than making
-		// repeated quota/model requests. Root chats retain their retry policy.
-		if _, err = client.Call(j.ctx, "set_auto_retry", map[string]any{"enabled": false}); err != nil {
-			return fmt.Errorf("disable member automatic retry: %w", err)
-		}
-	} else if err = client.ConfigureServiceTierRetry(j.ctx, serviceTier); err != nil {
+	// Native Pi retries transient model failures within this Run. It does not
+	// restart the task or replay completed tools. Fast keeps its no-retry policy.
+	if err = client.ConfigureServiceTierRetry(j.ctx, serviceTier); err != nil {
 		return fmt.Errorf("disable Fast automatic retry: %w", err)
 	}
 	effective, err := client.ConfirmStartup(j.ctx)
@@ -599,70 +614,100 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 		}
 	}
 	e.emitSessionContext(j.ctx, t.ID, runID, plan, baseline, len(prompt.full))
-	finishEvents, stopRefresh = e.streamEvents(client, t.ID, runID, emp, observed)
-	prompted = true // a failed prompt acknowledgement may still have started work
-	disposition, err := client.Prompt(j.ctx, prompt.full)
-	if err != nil {
-		return err
+	var emitRound func(context.Context, int, int) error
+	finishEvents, stopRefresh, emitRound = e.streamEvents(client, t.ID, runID, emp, observed)
+	rounds := 1
+	if t.Loop != nil && !workflowLoop(t) {
+		rounds = t.Loop.MaxRounds
 	}
-	if disposition != "accepted" {
-		return fmt.Errorf("unexpected prompt disposition %q", disposition)
-	}
-	// Only a session that received a full turn may be continued later.
-	if markerErr := plan.writeMarker(nextMarker); markerErr != nil {
-		// Do not silently promise reliable history reuse or abort otherwise valid
-		// model work. Persist a non-secret, Run-scoped warning in the execution flow.
-		if err := e.emit(j.ctx, t.ID, runID, "session_warning", `{"code":"session_checkpoint_unavailable"}`); err != nil {
-			return fmt.Errorf("persist session checkpoint warning: %w", errors.Join(markerErr, err))
+	for round := 1; round <= rounds; round++ {
+		if t.Loop != nil {
+			shown, limit := loopProgress(t, round, rounds, workflowRan)
+			if err = emitRound(j.ctx, shown, limit); err != nil {
+				return err
+			}
 		}
-	}
-	waitCtx, waitCancel := context.WithCancel(j.ctx)
-	defer waitCancel()
-	settled := make(chan error, 1)
-	go func() { settled <- client.WaitSettled(waitCtx) }()
-	select {
-	case <-j.ctx.Done():
-		waitCancel()
-		<-settled
-		return j.ctx.Err()
-	case <-j.yield:
-		yielded = true
-		// The delegate tool ends the turn itself (terminate) right after its result
-		// is recorded; wait briefly so the persisted session ends cleanly instead
-		// of aborting mid-call. Abort only if the model keeps going.
-		grace := time.NewTimer(yieldGrace)
-		defer grace.Stop()
+		// Never present a prior round as the final reply if this round is cancelled.
+		if round > 1 {
+			finalText = ""
+		}
+		turnPrompt := prompt.full
+		if round > 1 {
+			turnPrompt = "Continue the same goal and acceptance criteria. Use the previous round's actual findings; correct remaining failures, check again where possible, and finish with exactly one LOOP_STATUS: COMPLETE, LOOP_STATUS: CONTINUE, or LOOP_STATUS: BLOCKED line. Do not repeat already completed work unnecessarily."
+		}
+		prompted = true // a failed acknowledgement may still have started work
+		usageSettled = false
+		disposition, promptErr := client.Prompt(j.ctx, turnPrompt)
+		if promptErr != nil {
+			return promptErr
+		}
+		if disposition != "accepted" {
+			return fmt.Errorf("unexpected prompt disposition %q", disposition)
+		}
+		if round == 1 {
+			if markerErr := plan.writeMarker(nextMarker); markerErr != nil {
+				if err := e.emit(j.ctx, t.ID, runID, "session_warning", `{"code":"session_checkpoint_unavailable"}`); err != nil {
+					return fmt.Errorf("persist session checkpoint warning: %w", errors.Join(markerErr, err))
+				}
+			}
+		}
+		waitCtx, waitCancel := context.WithCancel(j.ctx)
+		settled := make(chan error, 1)
+		go func() { settled <- client.WaitSettled(waitCtx) }()
 		select {
-		case settleErr := <-settled:
-			usageSettled = settleErr == nil
-		case <-grace.C:
-			waitCancel()
-			<-settled
 		case <-j.ctx.Done():
 			waitCancel()
 			<-settled
 			return j.ctx.Err()
+		case <-j.yield:
+			yielded = true
+			grace := time.NewTimer(yieldGrace)
+			select {
+			case settleErr := <-settled:
+				usageSettled = settleErr == nil
+			case <-grace.C:
+				waitCancel()
+				<-settled
+			case <-j.ctx.Done():
+				waitCancel()
+				<-settled
+				grace.Stop()
+				return j.ctx.Err()
+			}
+			grace.Stop()
+			waitCancel()
+			return errYield
+		case err = <-settled:
+			waitCancel()
+			if err != nil {
+				return err
+			}
+			usageSettled = true
 		}
-		return errYield
-	case err = <-settled:
+		select {
+		case <-j.yield:
+			yielded = true
+			return errYield
+		default:
+		}
+		finalText, err = client.FinalResult(j.ctx)
 		if err != nil {
-			return err
+			return fmt.Errorf("final result: %w", err)
 		}
-		usageSettled = true
-	}
-	// A delegate may have arrived with the settle event; it wins over completion.
-	select {
-	case <-j.yield:
-		yielded = true
-		return errYield
-	default:
-	}
-	finalText, err = client.FinalResult(j.ctx)
-	if err != nil {
-		return fmt.Errorf("final result: %w", err)
-	}
-	if strings.TrimSpace(finalText) == "" {
-		return errors.New("empty final result")
+		if strings.TrimSpace(finalText) == "" {
+			return errors.New("empty final result")
+		}
+		if t.Loop == nil {
+			break
+		}
+		failure, done, outcomeErr := e.settledLoopOutcome(j.ctx, t, runID, finalText, round, rounds, workflowRan)
+		if outcomeErr != nil {
+			return outcomeErr
+		}
+		if done {
+			loopFailure = failure // authoritative reply remains intact
+			break
+		}
 	}
 	return nil
 }
@@ -673,10 +718,11 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 // yieldGrace bounds how long a yielding Leader may finish its current turn.
 var yieldGrace = 15 * time.Second
 
-func (e *Engine) streamEvents(client *piruntime.Client, taskID, runID string, emp *core.Employee, observed *observedChanges) (func() (string, error), func()) {
+func (e *Engine) streamEvents(client *piruntime.Client, taskID, runID string, emp *core.Employee, observed *observedChanges) (func() (string, error), func(), func(context.Context, int, int) error) {
 	ch := make(chan piruntime.EventRecord, 256)
 	client.SubscribeEventsReliable(ch)
 	done := make(chan struct{})
+	roundAck := make(chan error, 1)
 	statsCtx, stopStats := context.WithCancel(context.Background())
 	statsRequests := make(chan struct{}, 1)
 	statsDone := make(chan struct{})
@@ -742,6 +788,12 @@ func (e *Engine) streamEvents(client *piruntime.Client, taskID, runID string, em
 			case rec, ok := <-ch:
 				if !ok {
 					return
+				}
+				if rec.Type == "botsteam_internal_loop_round" {
+					flush()
+					emit("loop_round", string(rec.Data))
+					roundAck <- streamErr
+					continue
 				}
 				if rec.Type == "message_update" {
 					// Partial-message updates repeat the whole message; decode only
@@ -820,13 +872,28 @@ func (e *Engine) streamEvents(client *piruntime.Client, taskID, runID string, em
 		}
 	}()
 	return func() (string, error) {
-		stopStats()
-		client.UnsubscribeEvents(ch)
-		close(ch)
-		<-done
-		stopRefresh()
-		return wip.String(), streamErr
-	}, stopRefresh
+			stopStats()
+			client.UnsubscribeEvents(ch)
+			close(ch)
+			<-done
+			stopRefresh()
+			return wip.String(), streamErr
+		}, stopRefresh, func(ctx context.Context, round, max int) error {
+			payload, _ := json.Marshal(map[string]int{"round": round, "max_rounds": max})
+			// Enqueue on the same reliable stream as Pi records so progress cannot
+			// overtake the previous round's text or tool events during replay.
+			select {
+			case ch <- piruntime.EventRecord{Type: "botsteam_internal_loop_round", Data: payload}:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			select {
+			case err := <-roundAck:
+				return err
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
 }
 
 func (e *Engine) refreshRunStats(ctx context.Context, client *piruntime.Client, taskID, runID string, emp *core.Employee) {

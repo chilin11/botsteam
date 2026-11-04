@@ -48,11 +48,26 @@ type sessionMarker struct {
 	TeamSHA    string            `json:"team_sha,omitempty"`
 	ConfigKey  string            `json:"config_key,omitempty"`
 	RulesSHA   string            `json:"rules_sha,omitempty"`
+	Workflows  bool              `json:"workflows,omitempty"` // a saved_workflows catalog is in this session
 	Deliveries map[string]string `json:"deliveries,omitempty"`
 	UpdatedAt  string            `json:"updated_at"`
 }
 
 const markerFile = "botsteam-turn.json"
+
+// nextSessionMarker records what this turn's prompt actually carried. A resume
+// prompt carries deliveries only, so it keeps the team/rules/workflow state the
+// session already saw and the next new turn resends any change.
+func nextSessionMarker(t *core.Task, plan sessionPlan, teamSHA, rulesSHA, configKey string, workflows bool) sessionMarker {
+	next := sessionMarker{TaskID: t.ID, TeamSHA: teamSHA, RulesSHA: rulesSHA, ConfigKey: configKey, Workflows: workflows}
+	if plan.kind != sessionFresh && plan.marker.TaskID == t.ID {
+		next.Deliveries = plan.marker.Deliveries
+	}
+	if plan.kind == sessionDelegated {
+		next.TeamSHA, next.RulesSHA, next.Workflows = plan.marker.TeamSHA, plan.marker.RulesSHA, plan.marker.Workflows
+	}
+	return next
+}
 
 // sessionRetention bounds how long an idle chat session is kept on disk.
 var sessionRetention = 7 * 24 * time.Hour
@@ -81,7 +96,18 @@ func (e *Engine) planSession(ctx context.Context, t *core.Task, emp *core.Employ
 	return e.planSessionForWorkspace(ctx, t, emp, false)
 }
 
+// SSH agent history now lives locally. A distinct namespace prevents reusing a
+// checkpoint whose JSONL lived on the remote host. Old history is never deleted.
+func (e *Engine) planLocalSSHSession(ctx context.Context, t *core.Task, emp *core.Employee) sessionPlan {
+	return e.planSessionNamespace(ctx, t, emp, false, "ssh-")
+}
+
 func (e *Engine) planSessionForWorkspace(ctx context.Context, t *core.Task, emp *core.Employee, remote bool) sessionPlan {
+	return e.planSessionNamespace(ctx, t, emp, remote, "")
+}
+
+func (e *Engine) planSessionNamespace(ctx context.Context, t *core.Task, emp *core.Employee, remote bool, namespace string) sessionPlan {
+	load := func(key string, scope bool) sessionPlan { return e.loadPlan(namespace+key, scope, t, remote) }
 	if e.opts.SessionDir == "" || emp == nil || t.Kind != "" || !safeSessionName(t.ID) {
 		return sessionPlan{reason: "task_isolated", workItemID: t.ID, remote: remote}
 	}
@@ -94,7 +120,7 @@ func (e *Engine) planSessionForWorkspace(ctx context.Context, t *core.Task, emp 
 		workItemID = e.memberWorkItem(ctx, t)
 		leading := leaderTurn && core.AllowsToolCapability(emp.ToolCapabilities, "planning")
 		key = "w-" + shortHash(t.ProjectID, t.ConversationID, workItemID, emp.ID, emp.ProviderID, emp.ModelID, systemPrompt(emp, leading))
-		dir := filepath.Join(e.opts.SessionDir, key)
+		dir := filepath.Join(e.opts.SessionDir, namespace+key)
 		if _, busy := e.workerSessions.LoadOrStore(dir, t.ID); busy {
 			key, taskScope, isolation = "t-"+t.ID, true, "concurrent_assignment"
 		} else {
@@ -114,10 +140,10 @@ func (e *Engine) planSessionForWorkspace(ctx context.Context, t *core.Task, emp 
 	default:
 		return sessionPlan{reason: "task_isolated", workItemID: workItemID, remote: remote}
 	}
-	plan := e.loadPlan(key, taskScope, t, remote)
+	plan := load(key, taskScope)
 	configKey := promptCacheKey(emp, systemPrompt(emp, leaderTurn && core.AllowsToolCapability(emp.ToolCapabilities, "planning")))
 	if key != "t-"+t.ID {
-		private := e.loadPlan("t-"+t.ID, true, t, remote)
+		private := load("t-"+t.ID, true)
 		if private.kind == sessionDelegated && private.marker.ConfigKey == configKey && (t.ParentID == "" || !private.memberExpired(time.Now())) {
 			// A yielded private task must not switch into another turn's chat
 			// history merely because that earlier turn has just completed.
@@ -130,7 +156,7 @@ func (e *Engine) planSessionForWorkspace(ctx context.Context, t *core.Task, emp 
 	}
 	if plan.kind == sessionNewTurn && plan.marker.TaskID != "" {
 		if prev, err := e.store.GetTask(ctx, plan.marker.TaskID); err != nil || (prev != nil && !store.Terminal(prev.Status)) {
-			plan = e.loadPlan("t-"+t.ID, true, t, remote)
+			plan = load("t-"+t.ID, true)
 			isolation = "previous_turn_active"
 		}
 	}
@@ -340,6 +366,10 @@ func promptCacheKey(emp *core.Employee, system string) string {
 
 func contextHashes(prompt promptPayload, team []teamMember) (teamSHA, rulesSHA string) {
 	t, _ := json.Marshal(team)
+	if prompt.workflows != nil { // absent catalogs keep existing session hashes unchanged
+		w, _ := json.Marshal(prompt.workflows)
+		t = append(t, w...)
+	}
 	r, _ := json.Marshal(prompt.instructions)
 	return shortHash(string(t)), shortHash(string(r))
 }
@@ -390,6 +420,7 @@ func newTurnPrompt(task *core.Task, prompt promptPayload, team []teamMember, rev
 	update := struct {
 		Team         []teamMember           `json:"team_directory,omitempty"`
 		ReviewGate   string                 `json:"review_gate_member_id,omitempty"`
+		Workflows    *workflowCatalog       `json:"saved_workflows,omitempty"`
 		Instructions *[]instructionSnapshot `json:"project_instruction_snapshots,omitempty"`
 		TaskID       string                 `json:"task_id"`
 		InputVersion int                    `json:"input_version"`
@@ -400,7 +431,10 @@ func newTurnPrompt(task *core.Task, prompt promptPayload, team []teamMember, rev
 		Control      *core.TaskControl      `json:"task_control,omitempty"`
 	}{TaskID: task.ID, ParentTaskID: task.ParentID, InputVersion: task.InputVersion, Assignment: prompt.assignment, Dependencies: prompt.dependencies, Handoff: task.InputHandoff, Control: control}
 	if len(team) > 0 && teamSHA != marker.TeamSHA {
-		update.Team, update.ReviewGate = team, reviewGate // membership changed since the session began
+		update.Team, update.ReviewGate, update.Workflows = team, reviewGate, prompt.workflows // membership or workflows changed
+		if prompt.workflows == nil && marker.Workflows {
+			update.Workflows = &workflowCatalog{Note: workflowCatalogNote, Workflows: []workflowCard{}} // all removed: revoke the earlier list
+		}
 	}
 	if rulesSHA != marker.RulesSHA {
 		instructions := prompt.instructions

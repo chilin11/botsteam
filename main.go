@@ -190,7 +190,7 @@ func run() error {
 				if srv == nil {
 					return engine.RunSetup{}, errors.New("remote runtime not ready")
 				}
-				return srv.PrepareRemoteRun(ctx, task, project, employee, runID)
+				return srv.PrepareRemoteRun(ctx, task, project, employee, runID, baseURL+"/api/runtime")
 			}
 			root, err := filepath.Abs(project.RootPath)
 			if err != nil {

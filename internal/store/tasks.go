@@ -31,6 +31,26 @@ func scanTask(row scanner) (*core.Task, error) {
 	}
 	return &t, nil
 }
+func loopAt(ctx context.Context, db *sql.DB, id string) (*core.LoopConfig, error) {
+	var loop core.LoopConfig
+	var snapshot string
+	err := db.QueryRowContext(ctx, `SELECT l.criteria,l.max_rounds,COALESCE(w.workflow_json,''),COALESCE(r.loop_id,''),COALESCE(r.iteration,0) FROM task_loops l LEFT JOIN task_loop_workflows w ON w.task_id=l.task_id LEFT JOIN loop_job_runs r ON r.task_id=l.task_id WHERE l.task_id=?`, id).Scan(&loop.Criteria, &loop.MaxRounds, &snapshot, &loop.JobID, &loop.Iteration)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if snapshot != "" {
+		var w core.Workflow
+		if err := json.Unmarshal([]byte(snapshot), &w); err != nil {
+			return nil, fmt.Errorf("invalid loop workflow snapshot: %w", err)
+		}
+		loop.Workflow, loop.WorkflowID = &w, w.ID
+	}
+	return &loop, nil
+}
+
 func (s *Store) GetTask(ctx context.Context, id string) (*core.Task, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -39,6 +59,9 @@ func (s *Store) GetTask(ctx context.Context, id string) (*core.Task, error) {
 		return nil, nil
 	}
 	if err != nil {
+		return nil, err
+	}
+	if t.Loop, err = loopAt(ctx, s.db, t.ID); err != nil {
 		return nil, err
 	}
 	if t.Control, err = controlAt(ctx, s.db, t.ID); err != nil {
@@ -80,6 +103,9 @@ func (s *Store) listTasks(ctx context.Context, where string, args ...any) ([]cor
 	}
 	rows.Close()
 	for i := range list {
+		if list[i].Loop, err = loopAt(ctx, s.db, list[i].ID); err != nil {
+			return nil, err
+		}
 		if list[i].Control, err = controlAt(ctx, s.db, list[i].ID); err != nil {
 			return nil, err
 		}
@@ -203,9 +229,6 @@ func (s *Store) finalizeTask(ctx context.Context, taskID, runID string, status c
 		return err
 	}
 	n, _ := res.RowsAffected()
-	if n == 0 {
-		return nil
-	}
 	if runID != "" {
 		code := 0
 		if runStatus != core.RunSettled {
@@ -217,6 +240,11 @@ func (s *Store) finalizeTask(ctx context.Context, taskID, runID string, status c
 		if _, err = tx.ExecContext(ctx, `UPDATE runs SET status=?,error_message=?,exit_code=?,finished_at=? WHERE id=? AND task_id=? AND finished_at IS NULL`, runStatus, errMsg, code, now, runID, taskID); err != nil {
 			return err
 		}
+	}
+	if n == 0 {
+		// The task may already be cancelled, but its process can finish later.
+		// Preserve that terminal decision while closing only this unfinished Run.
+		return tx.Commit()
 	}
 	if h != nil {
 		h.SourceTaskID = taskID

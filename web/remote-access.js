@@ -5,7 +5,7 @@
   class RemoteAccess {
     constructor(options) { this.options = options; this.config = null; this.busy = false; this.sequence = 0; }
     text(zh, en) { return this.options.language() === "en" ? en : zh; }
-    hide() { clearTimeout(this.hideTimer); if (this.token) { this.token.type = "password"; this.show.textContent = this.text("显示", "Show"); this.show.setAttribute("aria-pressed", "false"); } }
+    hide() { clearTimeout(this.hideTimer); if (this.bundle) { this.bundle.value = ""; this.bundle.hidden = true; } if (this.token) { this.token.type = "password"; this.show.textContent = this.text("显示", "Show"); this.show.setAttribute("aria-pressed", "false"); } }
     feedback(message, error = false) { this.status.textContent = message; this.status.classList.toggle("is-error", error); }
     async request(path, options) { const result = await this.options.api(path, options); const data = await result.json(); if (!result.ok) throw new Error(data.error || `HTTP ${result.status}`); return data; }
     render() {
@@ -29,9 +29,23 @@
       this.refresh = node("button", "grok-btn grok-btn-subtle", this.text("刷新", "Refresh"));
       for (const button of [this.copy, this.rotate, this.refresh]) button.type = "button";
       actions.append(this.copy, this.rotate, this.refresh);
-      const note = node("p", "remote-access-note", this.text("服务默认监听 0.0.0.0:8099（本机与局域网）。cloudflared 在本机时指向 127.0.0.1:8099，在其他局域网设备上则指向本机的局域网 IP；保留外部 Host，不要改写为 localhost。APK 仍填写 HTTPS 地址和这里的 Token。持有 Token 的人可以操作工作台；请勿分享。Mac 需保持运行。", "The service listens on 0.0.0.0:8099 by default (local and LAN). Point local cloudflared at 127.0.0.1:8099, or use this computer's LAN IP from another LAN device. Preserve the external Host; never rewrite it to localhost. The APK still requires an HTTPS URL and this Token. The Token grants workbench access; keep it private. The Mac must remain running."));
+      const note = node("p", "remote-access-note", this.text("手机只需导入一次连接资料，之后自动恢复。连接使用 HTTPS；Mac 和 BotsTeam 需保持运行。连接资料包含 Token，等同工作台钥匙，请勿公开分享。", "Import connection details once; the phone then reconnects automatically. HTTPS is required. Keep the Mac and BotsTeam running. Connection details contain the Token — your workbench key; never share them publicly."));
       this.status = node("p", "remote-access-feedback"); this.status.setAttribute("role", "status"); this.status.setAttribute("aria-live", "polite");
       card.append(row, tokenLabel, tokenRow, actions, note, this.status); root.append(card);
+      const pairing = node("section", "remote-connection-card"), addressLabel = node("label", "", this.text("手机连接地址（只设置一次）", "Phone connection address (set once)"));
+      addressLabel.htmlFor = "remote-public-url";
+      this.address = node("input", "grok-input"); this.address.id = "remote-public-url"; this.address.type = "url"; this.address.placeholder = "https://bots.example.com"; this.address.autocomplete = "off"; this.address.spellcheck = false; this.address.maxLength = 2048;
+      const addressRow = node("div", "remote-token-row");
+      this.saveAddress = node("button", "grok-btn grok-btn-subtle", this.text("保存地址", "Save address")); this.saveAddress.type = "button";
+      addressRow.append(this.address, this.saveAddress);
+      this.copyConnectionButton = node("button", "grok-btn grok-btn-primary", this.text("复制手机连接资料", "Copy phone connection details")); this.copyConnectionButton.type = "button";
+      this.bundle = node("textarea", "grok-input remote-connection-bundle"); this.bundle.readOnly = true; this.bundle.hidden = true; this.bundle.setAttribute("aria-label", this.text("连接资料（含 Token，请勿分享）", "Connection details (contains Token; keep private)"));
+      const hint = node("p", "field-hint", this.text("填已配置的 HTTPS 域名，不填 /api。复制后，在 APK 选择「导入连接资料」粘贴或通过系统分享导入；确认地址再连接。不会自动创建公网隧道。", "Use your configured HTTPS origin, without /api. Copy, then paste into Import connection details in the APK or share the text to BotsTeam. Confirm the address before connecting. This does not create a public tunnel."));
+      const technical = node("details", "remote-access-note"); technical.append(node("summary", "", this.text("局域网与反向代理说明", "LAN & reverse proxy setup")), node("p", "", this.text("本机与局域网默认监听 8099；手机仍须经可信 HTTPS 连接。本机 cloudflared 指向 127.0.0.1:8099，其他设备反代用本机局域网 IP。保留外部 Host，不改写为 localhost。", "The server listens on port 8099 locally and on the LAN; phones still use trusted HTTPS. Local cloudflared targets 127.0.0.1:8099; a proxy on another device uses this computer's LAN IP. Preserve the external Host; never rewrite it to localhost.")));
+      pairing.append(addressLabel, addressRow, hint, this.copyConnectionButton, this.bundle, technical); card.appendChild(pairing);
+      this.address.addEventListener("input", () => { this.hide(); this.lock(this.busy); });
+      this.saveAddress.addEventListener("click", () => this.savePublicURL());
+      this.copyConnectionButton.addEventListener("click", () => this.copyConnection());
       this.toggle.addEventListener("change", () => this.mutate(false));
       this.rotate.addEventListener("click", () => this.mutate(true));
       this.refresh.addEventListener("click", () => this.load());
@@ -40,8 +54,14 @@
       this.lock(true);
       return true;
     }
-    lock(busy) { this.busy = busy; for (const el of [this.toggle, this.show, this.copy, this.rotate]) el.disabled = busy || !this.config; this.refresh.disabled = busy; }
-    apply(data) { if (!data || typeof data.enabled !== "boolean" || !/^bt_[0-9a-f]{64}$/.test(data.token) || !Number.isSafeInteger(data.revision)) throw new Error(this.text("远程设置返回格式错误", "Invalid remote settings response")); this.config = data; this.toggle.checked = data.enabled; this.token.value = data.token; this.hide(); }
+    lock(busy) {
+      this.busy = busy;
+      for (const el of [this.toggle, this.show, this.copy, this.rotate, this.address]) el.disabled = busy || !this.config;
+      this.refresh.disabled = busy;
+      this.saveAddress.disabled = busy || !this.config || this.address.value.trim() === (this.config.public_url || "");
+      this.copyConnectionButton.disabled = busy || !this.config?.enabled || !this.config.public_url || this.address.value.trim() !== this.config.public_url;
+    }
+    apply(data) { if (!data || typeof data.enabled !== "boolean" || !/^bt_[0-9a-f]{64}$/.test(data.token) || !Number.isSafeInteger(data.revision) || (data.public_url !== undefined && typeof data.public_url !== "string")) throw new Error(this.text("远程设置返回格式错误", "Invalid remote settings response")); this.config = data; this.toggle.checked = data.enabled; this.token.value = data.token; this.address.value = data.public_url || ""; this.hide(); }
     async load() {
       if (this.busy) return;
       const sequence = ++this.sequence;
@@ -64,6 +84,29 @@
         this.feedback(error.message, true);
       }
       finally { this.lock(false); }
+    }
+    async savePublicURL() {
+      if (this.busy || !this.config) return;
+      const draft = this.address.value.trim(); this.lock(true); this.hide();
+      try { this.apply(await this.request("/api/remote-access", { method: "PUT", body: { revision: this.config.revision, public_url: draft } })); this.feedback(this.text("地址已保存；开启远程访问后可复制手机连接资料。", "Address saved; enable remote access to copy phone connection details.")); }
+      catch (error) {
+        try { this.apply(await this.request("/api/remote-access")); } catch { this.config = null; }
+        this.address.value = draft; this.feedback(error.message, true);
+      } finally { this.lock(false); }
+    }
+    async copyConnection() {
+      if (this.busy || this.copyConnectionButton.disabled || !this.config) return;
+      const value = { url: this.config.public_url, token: this.config.token }, text = `BOTSTEAM-CONNECT-1\n${value.url}\n${value.token}`;
+      try {
+        const nativeCopy = window.webkit?.messageHandlers?.copyRemoteConnection;
+        if (nativeCopy?.postMessage) { if (!(await nativeCopy.postMessage(value))?.ok) throw new Error("Copy unavailable"); }
+        else { if (!navigator.clipboard?.writeText) throw new Error("Copy unavailable"); await navigator.clipboard.writeText(text); }
+        this.feedback(this.text("连接资料已复制。在手机 APK 导入即可；请勿公开分享。", "Connection details copied. Import them in the phone APK; keep them private."));
+      } catch {
+        this.bundle.value = text; this.bundle.hidden = false; this.bundle.focus(); this.bundle.select();
+        clearTimeout(this.hideTimer); this.hideTimer = setTimeout(() => this.hide(), 60000);
+        this.feedback(this.text("无法自动复制，已选中连接资料，请手动复制；一分钟后隐藏。", "Clipboard unavailable. Copy the selected connection details manually; hidden after one minute."), true);
+      }
     }
     async copyToken() {
       if (this.busy || !this.config) return;

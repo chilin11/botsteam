@@ -6,6 +6,7 @@
   const MAX_TASKS = 9; // 8 Leader tasks + 1 engine-appended review gate
   const terminal = status => ["completed", "failed", "cancelled", "interrupted"].includes(status);
   const pick = (english, zh, en) => english ? en : zh;
+  const cleanupPending = task => ["cleanup_unknown", "waiting_cleanup"].includes(task?.phase);
 
   // Group plan tasks into columns by dependency depth (0 = can start immediately).
   function stages(plan) {
@@ -37,6 +38,8 @@
     if (!task) return { state: "queued", label: pick(english, "排队中", "Queued") };
     const status = task.status, phase = task.phase || "", text = String(task.result_summary || "").trim();
     if (task.control?.blocked_by) return { state: "blocked", label: pick(english, "未执行 · 上游被打断", "Not run · upstream stopped") };
+    if (phase === "cleanup_unknown") return {state:"blocked",label:pick(english,"已中断 · 清理待核验","Interrupted · cleanup unconfirmed")};
+    if (phase === "waiting_cleanup") return {state:"waiting",label:pick(english,"等待远端清理","Waiting for remote cleanup")};
     if (status === "completed") {
       if (work.kind === "review" || task.kind === "review") {
         if (text.startsWith("[Review skipped]")) return { state: "skipped", label: pick(english, "无改动 · 已跳过", "No changes · skipped") };
@@ -85,7 +88,7 @@
     create() { const root = el("section", "team-plan"); root.setAttribute("aria-label", "Team pipeline"); return root; }
     update(root, plan, tasksByID, english = false) {
       const model = view(plan, tasksByID, id => this.nameOf(id), english);
-      const shape = `${english}|${JSON.stringify((plan.tasks || []).map(work => [work.key,work.task_id,this.nameOf(work.assigned_employee_id),work.title,work.acceptance,work.assessment,work.member_level]))}`;
+      const shape = `${english}|${JSON.stringify(plan.workflow || null)}|${JSON.stringify((plan.tasks || []).map(work => [work.key,work.task_id,this.nameOf(work.assigned_employee_id),work.title,work.acceptance,work.assessment,work.member_level]))}`;
       if (root._shape !== shape) this.build(root, plan, model, english, shape);
       const refs = root._refs;
       refs.progress.textContent = model.settled === model.total ? pick(english, `全部结束 · ${model.total} 项`, `All settled · ${model.total}`) : `${model.settled}/${model.total} ${pick(english, "已结束", "settled")}`;
@@ -98,7 +101,8 @@
       return model;
     }
     build(root, plan, model, english, shape) {
-      const head = el("header", "pipeline-head"), title = el("span", "pipeline-title", pick(english, "团队流水线", "Team pipeline"));
+      // A saved workflow ran verbatim: name it (and its Loop round) instead of a Leader plan.
+      const flow = plan.workflow, head = el("header", "pipeline-head"), title = el("span", "pipeline-title", flow?.name ? pick(english, `工作流 · ${flow.name}`, `Workflow · ${flow.name}`) : pick(english, "团队流水线", "Team pipeline"));
       const summary = el("span", "pipeline-summary", String(plan.summary || "")), progress = el("span", "pipeline-progress");
       const track = el("div", "pipeline-track"), bar = el("i", "");
       const list = el("ol", "pipeline-stages"), nodes = new Map(), toggle = el("button", "pipeline-toggle");
@@ -108,7 +112,9 @@
       const sync = () => { list.hidden = !root._expanded; toggle.textContent = root._expanded ? pick(english, "收起", "Collapse") : pick(english, "展开流水线", "Show pipeline"); toggle.setAttribute("aria-expanded", String(!!root._expanded)); };
       toggle.type = "button"; toggle.setAttribute("aria-controls", list.id);
       toggle.addEventListener("click", () => { root._expanded = !root._expanded; sync(); });
-      track.setAttribute("aria-hidden", "true"); track.appendChild(bar); head.append(title, summary, progress, toggle);
+      track.setAttribute("aria-hidden", "true"); track.appendChild(bar); head.append(title);
+      if (flow?.round > 0) head.appendChild(el("span", "pipeline-workflow-round", pick(english, `第 ${flow.round}/${flow.max_rounds} 轮`, `Round ${flow.round}/${flow.max_rounds}`)));
+      head.append(summary, progress, toggle);
       model.columns.forEach((column, index) => {
         const stage = el("li", "pipeline-stage"), label = el("span", "pipeline-stage-label", model.labels[index]), body = el("div", "pipeline-stage-nodes");
         stage.dataset.parallel=String(column.length);
@@ -134,5 +140,5 @@
     }
   }
 
-  window.BotsTeamPipeline = { MAX_TASKS, stages, nodeState, view, stageLabel, UI };
+  window.BotsTeamPipeline = { MAX_TASKS, stages, nodeState, view, stageLabel, cleanupPending, UI };
 })();

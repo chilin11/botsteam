@@ -28,7 +28,7 @@ func (s *Store) TurnUsage(ctx context.Context, id string) (*core.TurnUsage, erro
 	u := &core.TurnUsage{TaskID: id}
 	var parent string
 	var status core.TaskStatus
-	err = tx.QueryRowContext(ctx, `SELECT project_id,parent_id,status FROM tasks WHERE id=?`, id).Scan(&u.ProjectID, &parent, &status)
+	err = tx.QueryRowContext(ctx, `SELECT project_id,parent_id,status,assigned_employee_id FROM tasks WHERE id=?`, id).Scan(&u.ProjectID, &parent, &status, &u.MainEmployeeID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrUsageTaskNotFound
 	}
@@ -79,7 +79,7 @@ func (s *Store) TurnUsage(ctx context.Context, id string) (*core.TurnUsage, erro
 	query := usageTree + `, latest AS (
 	 SELECT e.run_id,e.payload,ROW_NUMBER() OVER (PARTITION BY e.run_id ORDER BY e.id DESC) AS n
 	 FROM events e JOIN runs r ON r.id=e.run_id AND r.task_id=e.task_id JOIN tree ON tree.id=r.task_id WHERE e.type='context_usage'
-	) SELECT r.employee_id,CASE WHEN r.effective_model<>'' THEN r.effective_model ELSE r.model_id END,r.status,r.finished_at,COALESCE(l.payload,'')
+) SELECT r.task_id,r.employee_id,CASE WHEN r.effective_model<>'' THEN r.effective_model ELSE r.model_id END,r.status,r.finished_at,COALESCE(l.payload,'')
 	FROM runs r JOIN tree ON tree.id=r.task_id LEFT JOIN latest l ON l.run_id=r.id AND l.n=1 ORDER BY r.started_at,r.id`
 	rows, err = tx.QueryContext(ctx, query, id, id)
 	if err != nil {
@@ -88,13 +88,18 @@ func (s *Store) TurnUsage(ctx context.Context, id string) (*core.TurnUsage, erro
 	defer rows.Close()
 	total := core.TokenUsage{}
 	for rows.Next() {
-		var employee, model, runStatus, raw string
+		var taskID, employee, model, runStatus, raw string
 		var finished sql.NullTime
-		if err = rows.Scan(&employee, &model, &runStatus, &finished, &raw); err != nil {
+		if err = rows.Scan(&taskID, &employee, &model, &runStatus, &finished, &raw); err != nil {
 			return nil, err
 		}
 		if !finished.Valid || (runStatus != string(core.RunSettled) && runStatus != string(core.RunFailed) && runStatus != string(core.RunAborted)) {
 			return notReady(), nil
+		}
+		if taskID == id {
+			// Only the latest root Run may describe the main chat. A newer
+			// missing/partial snapshot clears older occupancy rather than guessing.
+			u.MainContext = turnContextSnapshot(raw)
 		}
 		bot := botFor(employee)
 		bot.Runs++
@@ -171,4 +176,19 @@ func addUsage(a *core.TokenUsage, b core.TokenUsage) {
 	a.CacheRead += b.CacheRead
 	a.CacheWrite += b.CacheWrite
 	a.Total += b.Total
+}
+
+func turnContextSnapshot(raw string) *core.TurnContext {
+	var snapshot struct {
+		Final   bool              `json:"usage_final"`
+		Context *core.TurnContext `json:"contextUsage"`
+	}
+	if json.Unmarshal([]byte(raw), &snapshot) != nil || !snapshot.Final || snapshot.Context == nil {
+		return nil
+	}
+	c := snapshot.Context
+	if (c.Tokens != nil && (*c.Tokens < 0 || *c.Tokens > 1e12)) || (c.ContextWindow != nil && (*c.ContextWindow <= 0 || *c.ContextWindow > 1e12)) {
+		return nil
+	}
+	return c
 }

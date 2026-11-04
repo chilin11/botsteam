@@ -28,14 +28,16 @@ test('one Projection diagnostic per Run deduplicates replay and late calls do no
   p.clear();for(let i=1;i<=3;i++)p.ingest(event('model_observation',obs(i),{id:i}));assert.equal(entry(p).observations.size,3);
 });
 
-test('session context and model observations share one initially collapsed row and preserve disclosure',()=>{
+test('diagnostics stay hidden normally; explicit debug view preserves disclosure and retained data',()=>{
   const A=load(),p=new A.Projection(),root=new Element();
   p.ingest(event('session_context',session(),{id:1}));p.ingest(event('model_observation',obs(),{id:2}));p.render(root,'task','run',{english:true,status:'completed'});
+  assert.doesNotMatch(root.textContent,/Request observation|not billing|Latest request/);assert.equal(entry(p).observations.size,1);
+  p.render(root,'task','run',{english:true,status:'completed',showDiagnostics:true});
   assert.equal(root.children.length,1);const row=root.children[0];assert.match(row.textContent,/Request observation · not billing/);assert.equal(row.children.length,1);assert.equal(row.children[0].attributes['aria-expanded'],'false');
   row.children[0].listeners.click();assert.match(row.textContent,/Session: Resume · Same task/);assert.match(row.textContent,/30 \/ — \/ 4/);assert.doesNotMatch(row.textContent,/SECRET|DO NOT DISPLAY|50 bytes/);
-  p.ingest(event('model_observation',obs(2,{system_sha256:'c'.repeat(64)}),{id:3}));p.render(root,'task','run',{english:false,status:'completed'});
+  p.ingest(event('model_observation',obs(2,{system_sha256:'c'.repeat(64)}),{id:3}));p.render(root,'task','run',{english:false,status:'completed',showDiagnostics:true});
   assert.equal(root.children[0],row);assert.match(row.textContent,/请求观测·非账单/);assert.match(row.textContent,/会话：续聊 · 同一任务/);assert.match(row.textContent,/观察到变更/);
-  p.clear();p.ingest(event('session_context',session(),{id:1}));p.ingest(event('model_observation',obs(),{id:2}));p.render(root,'task','run',{english:false,status:'completed'});assert.equal(row.children[0].attributes['aria-expanded'],'true');
+  p.clear();p.ingest(event('session_context',session(),{id:1}));p.ingest(event('model_observation',obs(),{id:2}));p.render(root,'task','run',{english:false,status:'completed',showDiagnostics:true});assert.equal(row.children[0].attributes['aria-expanded'],'true');
 });
 
 test('unknown values stay dashes and fixed enums never render arbitrary event text',()=>{

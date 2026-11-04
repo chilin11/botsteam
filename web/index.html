@@ -1,15 +1,18 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-theme="dark">
+<html lang="zh-CN" data-theme="dark" class="app-starting">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="color-scheme" content="dark light">
   <title>BotsTeam</title>
+  <script src="theme.js"></script>
   <link rel="stylesheet" href="style.css">
   <link rel="stylesheet" href="remote.css">
   <link rel="stylesheet" href="remote-access.css">
   <link rel="stylesheet" href="transcript.css">
   <link rel="stylesheet" href="bot-fast.css">
+  <link rel="stylesheet" href="workflows.css">
+  <link rel="stylesheet" href="loops.css">
 </head>
 <body class="grok-app">
   <div class="workspace-notice" id="workspace-notice" role="status" hidden><span id="workspace-notice-text"></span><button type="button" class="icon-btn" id="btn-dismiss-notice" aria-label="关闭提示 / Dismiss notification"><span data-icon="close" data-icon-size="16"></span></button></div>
@@ -31,6 +34,8 @@
         </section>
       </div>
       <nav class="sidebar-bottom-bar" aria-label="工作区工具 / Workspace tools">
+        <button type="button" class="sidebar-nav-item" id="btn-new-loop"><span data-icon="refresh"></span><span data-i18n="loopTasks">Loop 任务</span></button>
+        <button type="button" class="sidebar-nav-item" id="btn-sidebar-workflows"><span data-icon="flow"></span><span data-i18n="workflowsNav">工作流</span></button>
         <button type="button" class="sidebar-nav-item" id="btn-sidebar-knowledge"><span data-icon="book"></span><span data-i18n="knowledge">知识库</span></button>
         <button type="button" class="sidebar-nav-item" id="btn-sidebar-settings"><span data-icon="settings"></span><span data-i18n="settings">设置</span></button>
       </nav>
@@ -41,6 +46,7 @@
         <div class="context-bar-left"><button type="button" class="icon-btn" id="btn-sidebar-toggle" aria-label="切换侧栏 / Toggle sidebar" title="切换侧栏 / Toggle sidebar" aria-controls="app-sidebar" aria-expanded="true"><span data-icon="sidebar"></span></button><span class="context-avatar" id="context-view-avatar" data-icon="folder" data-icon-size="24"></span><div class="context-titles"><h1 class="context-title" id="context-view-title">工作区</h1><div class="context-subtitle" id="context-view-subtitle">选择项目，开始协作</div></div></div>
         <div class="context-bar-right"><div class="status-indicator" role="status"><span class="pulse-dot" aria-hidden="true"></span><span id="active-runs-label">就绪</span></div><span class="context-pill" id="context-mode-pill">项目群聊</span><button type="button" class="grok-btn grok-btn-subtle" id="btn-context-files" aria-controls="files-drawer" aria-expanded="false" disabled><span data-icon="sidebar" data-icon-size="16"></span><span data-i18n="workbench">工作台</span></button></div>
       </header>
+      <div class="loop-conversation-banner" id="loop-conversation-banner" hidden><span id="loop-conversation-label">Loop 专属会话 · 由计划调度，不能发送普通消息 / Loop conversation · scheduled runs only</span><div class="loop-job-actions"><button type="button" class="text-btn" id="btn-loop-manage">管理计划 / Manage plan</button><button type="button" class="text-btn" id="btn-loop-leave">返回普通对话 / Back to conversations</button></div></div>
       <div class="team-control-bar" id="team-control-bar"><span id="team-active-count" role="status"></span><button type="button" class="icon-btn stop-icon-button" id="btn-stop-team" disabled aria-label="停止团队 / Stop team" title="停止团队 / Stop team"><span data-icon="square" data-icon-size="12"></span><span class="stop-text-label" data-i18n="stopTeam">停止团队</span></button></div>
       <div class="chat-body">
       <div class="chat-column">
@@ -81,6 +87,7 @@
             <section class="main-context" id="main-context" aria-label="主会话上下文 / Main-chat context" hidden>
               <div class="main-context-meter">
                 <div class="context-ring" id="main-context-ring" role="meter" tabindex="0" aria-label="主会话上下文 / Main-chat context" aria-describedby="main-context-tokens main-context-detail" aria-valuemin="0" aria-valuemax="100"><span class="context-meter-percent" id="main-context-percent">—</span></div>
+                <span class="main-context-readout" id="main-context-readout" aria-hidden="true">— / —</span>
                 <div class="main-context-popover" role="group" aria-labelledby="main-context-label">
                   <span class="main-context-caption"><strong id="main-context-label">主会话 · Context</strong><span id="main-context-tokens">— / —</span></span>
                   <p class="main-context-detail" id="main-context-detail"></p>
@@ -110,9 +117,48 @@
       <div class="drawer-header"><h2 class="drawer-title" data-i18n="workbench">工作台</h2><button type="button" class="close-drawer-btn" id="btn-close-files" aria-label="收起工作台 / Close workbench"><span data-icon="close"></span></button></div>
       <nav class="workbench-tabs" role="tablist" aria-label="工作台 / Workbench"><button type="button" id="workbench-tab-preview" role="tab" aria-selected="true" aria-controls="workbench-pane-preview">浏览器</button><button type="button" id="workbench-tab-files" role="tab" aria-selected="false" aria-controls="workbench-pane-files">文件</button><button type="button" id="workbench-tab-member" role="tab" aria-selected="false" aria-controls="workbench-pane-member">成员详情</button></nav>
       <section id="workbench-pane-preview" class="workbench-pane preview-pane" role="tabpanel" aria-labelledby="workbench-tab-preview"><div class="browser-toolbar"><div class="browser-nav-buttons"><button type="button" class="icon-btn" id="btn-browser-back" title="后退 / Back" aria-label="后退 / Back"><span data-icon="chevron-left" data-icon-size="14">‹</span></button><button type="button" class="icon-btn" id="btn-browser-forward" title="前进 / Forward" aria-label="前进 / Forward"><span data-icon="chevron-right" data-icon-size="14">›</span></button><button type="button" class="icon-btn" id="btn-browser-reload" title="刷新 / Reload" aria-label="刷新 / Reload"><span data-icon="refresh" data-icon-size="14">↻</span></button><button type="button" class="icon-btn" id="btn-browser-home" title="主页 / Home" aria-label="主页 / Home"><span data-icon="home" data-icon-size="14">⌂</span></button></div><form id="browser-address-form" class="browser-address-bar"><span class="browser-address-badge">URL</span><input type="text" id="browser-url-input" class="browser-url-input" placeholder="http://localhost:3000 或输入网页/文件路径" autocomplete="off" spellcheck="false" aria-label="浏览器地址 / Browser URL"><button type="submit" class="icon-btn browser-go-btn" id="btn-browser-go" title="前往 / Go" aria-label="前往 / Go"><span data-icon="arrow-right" data-icon-size="13">➔</span></button></form><div class="browser-actions"><button type="button" class="text-btn" id="btn-preview-source">源码</button><span class="preview-address" id="preview-path" style="display:none;"></span><button type="button" class="icon-btn" id="btn-preview-reload" style="display:none;" title="刷新预览 / Reload preview" aria-label="刷新预览 / Reload preview"><span data-icon="refresh" data-icon-size="16"></span></button></div></div><p id="preview-empty" class="workbench-empty"></p><div id="preview-native-slot" class="browser-native-slot" aria-label="Chromium Browser" hidden></div><iframe id="preview-frame" class="browser-frame" title="浏览器 / Browser" sandbox="allow-scripts allow-forms allow-same-origin allow-popups" referrerpolicy="no-referrer" hidden></iframe><p id="preview-security-note" class="preview-security-note"></p></section>
-      <section id="workbench-pane-files" class="workbench-pane drawer-content" role="tabpanel" aria-labelledby="workbench-tab-files" hidden><div class="file-list-heading"><span data-i18n="files">文件</span><button type="button" class="icon-btn" id="btn-refresh-files" title="刷新文件 / Refresh files" aria-label="刷新文件 / Refresh files"><span data-icon="refresh" data-icon-size="15"></span></button></div><div class="file-list" id="file-list"></div><div class="editor-pane" id="editor-pane" style="display: none;"><div class="editor-toolbar"><span id="editor-current-path" class="editor-file-path"></span><div class="editor-mode-toggle"><button type="button" class="text-btn active" id="btn-editor-mode-source" data-i18n="editorSource">代码</button><button type="button" class="text-btn" id="btn-editor-mode-diff" data-i18n="editorDiff">改动对比</button></div><span id="editor-save-status" class="editor-save-status" role="status"></span><button type="button" class="grok-btn grok-btn-primary" id="btn-save-file" data-i18n="save">保存</button></div><label for="code-content" class="sr-only">File content</label><textarea id="code-content" class="code-textarea" spellcheck="false" placeholder="// File content"></textarea><div id="diff-viewer" class="diff-viewer" style="display: none;"></div></div></section>
+      <section id="workbench-pane-files" class="workbench-pane drawer-content" role="tabpanel" aria-labelledby="workbench-tab-files" hidden><div class="file-list-heading"><span data-i18n="files">文件</span><span class="file-list-actions"><button type="button" class="icon-btn" id="btn-download-project" hidden title="下载整个项目（zip）/ Download project (zip)" aria-label="下载整个项目（zip）/ Download project (zip)"><span data-icon="download" data-icon-size="15"></span></button><button type="button" class="icon-btn" id="btn-refresh-files" title="刷新文件 / Refresh files" aria-label="刷新文件 / Refresh files"><span data-icon="refresh" data-icon-size="15"></span></button></span></div><div class="file-list" id="file-list"></div><div class="editor-pane" id="editor-pane" style="display: none;"><div class="editor-toolbar"><span id="editor-current-path" class="editor-file-path"></span><div class="editor-mode-toggle"><button type="button" class="text-btn active" id="btn-editor-mode-source" data-i18n="editorSource">代码</button><button type="button" class="text-btn" id="btn-editor-mode-diff" data-i18n="editorDiff">改动对比</button></div><span id="editor-save-status" class="editor-save-status" role="status"></span><button type="button" class="grok-btn grok-btn-subtle" id="btn-download-file" hidden><span data-icon="download" data-icon-size="14"></span><span data-i18n="download">下载</span></button><button type="button" class="grok-btn grok-btn-primary" id="btn-save-file" data-i18n="save">保存</button></div><label for="code-content" class="sr-only">File content</label><textarea id="code-content" class="code-textarea" spellcheck="false" placeholder="// File content"></textarea><div id="diff-viewer" class="diff-viewer" style="display: none;"></div></div></section>
       <section id="workbench-pane-member" class="workbench-pane workbench-member" role="tabpanel" aria-labelledby="workbench-tab-member" hidden><p id="workbench-member-empty" class="workbench-empty"></p><div id="workbench-member-container" class="workbench-member-container"></div></section>
     </aside>
+  </div>
+
+  <div class="grok-modal-overlay" id="loops-modal">
+    <section class="grok-modal-dialog loops-dialog" role="dialog" aria-modal="true" aria-labelledby="loops-title" tabindex="-1">
+      <header class="grok-modal-header"><h2 class="grok-modal-title" id="loops-title">Loop 计划</h2><button type="button" class="grok-modal-close" id="btn-close-loops" aria-label="关闭 / Close"><span data-icon="close"></span></button></header>
+      <div class="grok-modal-body">
+        <p class="grok-tip-text" id="loops-scope"></p>
+        <p class="field-hint" id="loops-runtime"></p>
+        <div class="loops-toolbar"><button type="button" class="grok-btn grok-btn-primary" id="btn-create-loop">新建计划 / New plan</button><button type="button" class="grok-btn grok-btn-subtle" id="btn-refresh-loops">刷新 / Refresh</button></div>
+        <p class="loops-feedback" id="loops-feedback" role="status" aria-live="polite"></p>
+        <div class="loops-list" id="loops-list" role="list" aria-label="已保存计划 / Saved plans"></div>
+      </div>
+    </section>
+  </div>
+
+  <div class="grok-modal-overlay" id="loop-task-modal">
+    <form class="grok-modal-dialog project-folder-dialog" id="loop-task-form" role="dialog" aria-modal="true" aria-labelledby="loop-task-title" tabindex="-1">
+      <header class="grok-modal-header"><h2 class="grok-modal-title" id="loop-task-title">新建 Loop 任务</h2><button type="button" class="grok-modal-close" id="btn-close-loop" aria-label="关闭 / Close"><span data-icon="close"></span></button></header>
+      <div class="grok-modal-body">
+        <p class="grok-tip-text" id="loop-task-scope"></p>
+        <div class="grok-form-group"><span class="section-label" id="loop-task-mode-label">执行方式 / Runs with</span><div class="loop-mode-choices" id="loop-task-mode" role="radiogroup" aria-labelledby="loop-task-mode-label"><button type="button" role="radio" data-mode="bot" aria-checked="true">单个 Bot / One Bot</button><button type="button" role="radio" data-mode="workflow" aria-checked="false">工作流 / Workflow</button></div></div>
+        <div class="grok-form-group" id="loop-task-bot-group"><label for="loop-task-bot">执行 Bot / Bot</label><select class="grok-input" id="loop-task-bot"></select></div>
+        <div class="grok-form-group" id="loop-task-workflow-group" hidden><label for="loop-task-workflow">工作流 / Workflow</label><select class="grok-input" id="loop-task-workflow"></select><div class="wf-graph-host loop-workflow-graph" id="loop-task-workflow-graph"></div><p class="field-hint" id="loop-task-workflow-hint"></p><button type="button" class="text-btn" id="btn-loop-refresh-workflows">刷新工作流 / Refresh workflows</button></div>
+        <div class="grok-form-group" id="loop-task-goal-group"><label for="loop-task-goal" id="loop-task-goal-label">每轮执行什么 / Task for each run</label><textarea class="grok-input" id="loop-task-goal" rows="3" required></textarea></div>
+        <div class="grok-form-group"><label for="loop-task-schedule">重复方式 / Repeat</label><select class="grok-input" id="loop-task-schedule"><option value="count">按次数 / By count</option><option value="interval">定时重复 / On an interval</option></select></div>
+        <div class="grok-form-group" id="loop-task-count-group"><label for="loop-task-rounds" id="loop-task-rounds-label">运行次数 / Runs</label><input class="grok-input" id="loop-task-rounds" type="number" min="1" step="1" value="3" required aria-describedby="loop-task-schedule-hint"></div>
+        <div class="grok-form-group" id="loop-task-interval-group" hidden><label for="loop-task-minutes">每隔多少分钟 / Interval in minutes</label><input class="grok-input" id="loop-task-minutes" type="number" min="1" step="1" value="5" disabled aria-describedby="loop-task-schedule-hint"></div>
+        <p class="field-hint" id="loop-task-schedule-hint"></p>
+        <details class="loop-form-advanced" id="loop-task-advanced">
+          <summary id="loop-task-advanced-label">高级设置（可选）/ Advanced settings (optional)</summary>
+          <div class="grok-form-group" id="loop-task-workflow-goal-group" hidden><label for="loop-task-workflow-goal" id="loop-task-workflow-goal-label">补充说明（可选）/ Additional instructions (optional)</label><textarea class="grok-input" id="loop-task-workflow-goal" rows="3" disabled></textarea></div>
+          <div class="grok-form-group" id="loop-task-stop-early-group"><label class="loop-stop-early"><input type="checkbox" id="loop-task-stop-early" aria-controls="loop-task-criteria-group"><span id="loop-task-stop-early-label">满足条件后提前结束 / Stop early when a condition is met</span></label></div>
+          <div class="grok-form-group" id="loop-task-criteria-group" hidden><label for="loop-task-criteria" id="loop-task-criteria-label">停止条件 / Stop condition</label><textarea class="grok-input" id="loop-task-criteria" rows="3" maxlength="4096" disabled></textarea></div>
+        </details>
+        <p class="field-hint" id="loop-task-runtime"></p>
+        <p class="project-folder-error" id="loop-task-error" role="alert"></p>
+      </div>
+      <footer class="grok-modal-footer"><button type="button" class="grok-btn grok-btn-subtle" id="btn-cancel-loop">取消 / Cancel</button><button type="submit" class="grok-btn grok-btn-primary" id="btn-start-loop">开始 Loop / Start Loop</button></footer>
+    </form>
   </div>
 
   <div class="grok-modal-overlay" id="project-folder-modal">
@@ -329,6 +375,13 @@
     </section>
   </div>
 
+  <div class="grok-modal-overlay" id="workflows-modal">
+    <section class="grok-modal-dialog workflows-modal-dialog" role="dialog" aria-modal="true" aria-labelledby="workflows-modal-title" tabindex="-1">
+      <header class="grok-modal-header"><h2 class="grok-modal-title" id="workflows-modal-title" data-i18n="workflowsNav">工作流</h2><button type="button" class="grok-modal-close" id="btn-close-workflows-x" aria-label="关闭 / Close"><span data-icon="close"></span></button></header>
+      <div class="grok-modal-body settings-content" id="workflows-settings-root"></div>
+    </section>
+  </div>
+
   <div class="grok-modal-overlay" id="knowledge-modal">
     <section class="grok-modal-dialog utility-modal-dialog" role="dialog" aria-modal="true" aria-labelledby="knowledge-modal-title" tabindex="-1">
       <header class="grok-modal-header"><h2 class="grok-modal-title" id="knowledge-modal-title" data-i18n="knowledgeTitle">知识与记忆</h2><button type="button" class="grok-modal-close" id="btn-close-knowledge-x" aria-label="关闭 / Close"><span data-icon="close"></span></button></header>
@@ -361,14 +414,18 @@
   <script src="conversations.js"></script>
   <script src="todos.js"></script>
   <script src="questions.js"></script>
+  <script src="credentials.js"></script>
   <script src="permissions.js"></script>
   <script src="messages.js"></script>
   <script src="pipeline.js"></script>
+  <script src="workflows.js"></script>
+  <script src="loops.js"></script>
   <script src="team-rail.js"></script>
   <script src="mcp.js"></script>
   <script src="composer.js"></script>
   <script src="chat-state.js"></script>
   <script src="context.js"></script>
+  <script src="project-live.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

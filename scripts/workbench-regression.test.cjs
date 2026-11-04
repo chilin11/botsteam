@@ -32,22 +32,15 @@ test('project file links reject traversal, protocols, query and foreign roots',(
   for(const raw of ['../x','%2e%2e/x','https://x/a','javascript:alert(1)','/work/AB/x','a?token=x','a\\b','a%00b']) assert.equal(local(raw,'/work/A'),null,raw);
   assert.equal(local('/work/A/assets/a.svg','/work/A'),'assets/a.svg');assert.equal(local('./index.html#top'),'index.html');
 });
-test('safe Markdown creates local buttons and web links, not model HTML or external anchors', () => {
-  const f = fixture(), container = new Element(), opens = [], webUrls = [];
-  f.context.window.BotsTeamMessages.render(
-    container,
-    '<img src=x onerror=alert(1)>\n[page](./index.html)\n[missing](gone.html)\n[external](https://x)\n```html\n<script>bad()</script>\n```',
-    { root: '/work/A', files: new Set(['index.html']), open: p => opens.push(p), openUrl: u => webUrls.push(u) }
-  );
-  assert.equal(descendants(container).some(el => ['img', 'script', 'a'].includes(el.tagName)), false);
-  const buttons = descendants(container).filter(el => el.tagName === 'button');
-  assert.equal(buttons.length, 3);
-  buttons[0].listeners.click();
-  assert.deepEqual(opens, ['index.html']);
-  assert.match(buttons[1].className, /is-missing/);
-  buttons[2].listeners.click();
-  assert.deepEqual(webUrls, ['https://x']);
-  assert.match(buttons[2].className, /message-web-link/);
+test('safe Markdown keeps file buttons and native web links; left-click remains in-app and right-click is explicit', () => {
+  const f = fixture(), container = new Element(), opens = [], webUrls = [], menus = [];
+  f.context.window.BotsTeamMessages.render(container, '<img src=x onerror=alert(1)>\n[page](./index.html)\n[missing](gone.html)\n[external](https://x)\n```html\n<script>bad()</script>\n```',
+    { root: '/work/A', files: new Set(['index.html']), open: p => opens.push(p), openUrl: u => webUrls.push(u), openUrlMenu:u=>menus.push(u) });
+  assert.equal(descendants(container).some(el => ['img', 'script'].includes(el.tagName)), false);
+  const buttons = descendants(container).filter(el => el.tagName === 'button'),links=descendants(container).filter(el=>el.tagName==='a');
+  assert.equal(buttons.length, 2);assert.equal(links.length,1);buttons[0].listeners.click();assert.deepEqual(opens, ['index.html']);assert.match(buttons[1].className, /is-missing/);
+  let prevented=0;links[0].listeners.click({preventDefault(){prevented++;}});assert.deepEqual(webUrls,['https://x']);assert.equal(prevented,1);assert.equal(links[0].href,'https://x');
+  assert.deepEqual(menus,[]);links[0].listeners.contextmenu({preventDefault(){prevented++;}});assert.deepEqual(menus,['https://x']);assert.equal(webUrls.length,1,'right click never opens the workbench');assert.equal(prevented,2);
 });
 test('preview project switch rejects a late capability URL',async()=>{
   const f=fixture(),w=f.workbench();w.reset(f.options.project());let finish;f.setAPI(()=>new Promise(resolve=>{finish=resolve;}));
@@ -218,7 +211,7 @@ test('clicking web service markdown link in message opens workbench browser to t
     open: p => w.openArtifact(p)
   });
 
-  const buttons = descendants(container).filter(el => el.tagName === 'button');
+  const buttons = descendants(container).filter(el => ['button','a'].includes(el.tagName));
   assert.equal(buttons.length, 2);
   assert.equal(buttons[0].textContent, '模型工作台');
   assert.equal(buttons[0].dataset.webUrl, 'http://127.0.0.1:3000');
@@ -336,17 +329,30 @@ test('collapsed writes identify actual paths and only observed numeric changes, 
   const el=new Element();A.renderTool(el,A.merge(null,{type:'tool_execution_end',payload:JSON.stringify({toolName:'write',args:{path:'empty.txt'},changes:{added:0,removed:0}})}),{english:false});assert.match(el.textContent,/写入.*empty.txt.*\+0-0.*已完成/);
 });
 
-test('Shell headers show sanitized real commands and state; expanded previews retain JSON and explicit truncation',()=>{
+test('Shell details keep real errors and one incomplete-record note without noisy header badges',()=>{
   const f=fixture(),A=f.context.window.BotsTeamActivity,out=new Element();
   const start={id:1,task_id:'worker',run_id:'run',type:'tool_execution_start',payload:JSON.stringify({toolName:'bash',toolCallId:'shell',args:{command:'API_KEY=private-command node --check src/real.js'}})};
   let call=A.merge(null,start);A.renderTool(out,call,{english:true,status:'running'});assert.match(out.textContent,/node --check src\/real.js.*Running/);assert.doesNotMatch(out.textContent,/private-command|Output/);
   out.children[0].listeners.click();
   call=A.merge(call,{...start,type:'tool_execution_end',payload:JSON.stringify({toolName:'bash',exitCode:7,outputTruncated:true,summary:'{"errors":["actual failure"],"password":"private-output"}'})});
-  A.renderTool(out,call,{english:true});assert.equal(out.children[0].attributes['aria-expanded'],'true');assert.match(out.textContent,/Failed · exit 7.*Output\/error preview · truncated \(not a complete log\).*actual failure/s);assert.doesNotMatch(out.textContent,/private-command|private-output/);
+  A.renderTool(out,call,{english:true});assert.equal(out.children[0].attributes['aria-expanded'],'true');assert.match(out.textContent,/Failed · exit 7.*Output.*actual failure.*Only part of the output is available/s);assert.doesNotMatch(out.textContent,/private-command|private-output|[Tt]runcated|not a complete log|\[bounded\]/);
   const unknown=A.merge(null,{type:'tool_execution_end',payload:JSON.stringify({toolName:'powershell',args:{command:'Write-Output ok'},summary:'ok'})});
-  assert.match(A.describe(unknown,true).outcome,/Succeeded · exit unknown/);assert.doesNotMatch(A.describe(unknown,true).outcome,/exit 0/);
+  assert.equal(A.describe(unknown,true).outcome,'Succeeded');assert.equal(A.describe(unknown,false).outcome,'成功');
+  A.renderTool(out,unknown,{english:true});assert.doesNotMatch(out.textContent,/exit unknown|exit 0|退出码未知/);
+  const failedUnknown=A.merge(null,{type:'tool_execution_end',payload:JSON.stringify({toolName:'bash',isError:true,summary:'permission denied'})});
+  assert.equal(A.describe(failedUnknown,true).outcome,'Failed');assert.equal(A.describe(failedUnknown,false).outcome,'失败');assert.match(A.describe(failedUnknown,true).output,/permission denied/);
   const long=A.merge(null,{type:'tool_execution_end',payload:JSON.stringify({toolName:'bash',args:{command:'echo '+ 'x'.repeat(1500)},summary:'z'.repeat(5000)})});
-  const view=A.describe(long,false);assert.equal(view.commandTruncated,true);assert.match(view.outputLabel,/已截断.*非完整日志/);assert.ok(view.output.length<=2048);assert.match(view.output,/\[bounded\]/);
+  const view=A.describe(long,false);assert.equal(view.commandTruncated,true);assert.equal(view.outputLabel,'输出');assert.match(view.previewNote,/仅保留了部分命令和输出/);assert.ok(view.output.length<=2048);assert.ok(view.output.endsWith('…'));assert.doesNotMatch(view.output,/\[bounded\]/);
+  const row=new Element();A.renderTool(row,long,{english:true});assert.doesNotMatch(row.textContent,/Truncated|Only part|\[bounded\]|not a complete log/);assert.match(row.textContent,/Succeeded/);
+  assert.ok(descendants(row).find(el=>el.className==='activity-subject').textContent.length>220,'header ellipsis is visual, not another destructive JS slice');
+  row.children[0].listeners.click();assert.match(row.textContent,/Only part of the command and output is available/);assert.equal(descendants(row).filter(el=>el.className.includes('activity-preview-limit')).length,1,'one note covers command and output together');
+  A.renderTool(row,long,{english:false});assert.match(row.textContent,/仅保留了部分命令和输出/);assert.doesNotMatch(row.textContent,/Only part|[Tt]runcated|\[bounded\]/);
+  const old=A.merge(null,{type:'tool_execution_end',payload:JSON.stringify({toolName:'bash',args:{command:'echo old\n[bounded]'},summary:'older output\n[bounded]'})});
+  A.renderTool(row,old,{english:true});assert.match(row.textContent,/echo old….*older output….*Only part of the command and output/s);assert.doesNotMatch(row.textContent,/\[bounded\]/);
+  const short=A.merge(null,{type:'tool_execution_end',payload:JSON.stringify({toolName:'bash',args:{command:'printf ok'},summary:'ok',exitCode:0})});
+  A.renderTool(row,short,{english:true});assert.match(row.textContent,/Succeeded · exit 0.*Outputok/s);assert.doesNotMatch(row.textContent,/Only part|preview|complete log|[Tt]runcated/);
+  const upstream=A.merge(null,{type:'tool_execution_end',payload:JSON.stringify({toolName:'bash',args:{command:'build'},result:{structuredContent:{truncated:true},content:[{type:'text',text:'upstream preview'}]}})});
+  A.renderTool(row,upstream,{english:true});assert.match(row.textContent,/Only part of the output/);assert.equal(descendants(row).filter(el=>el.className.includes('activity-preview-limit')).length,1);
 });
 
 test('tool expansion survives end updates, replay, language changes and inspector remount, isolated by task and Run',()=>{
@@ -390,7 +396,8 @@ test('GFM tables, nested/ordered lists, quotes and rules render as DOM; raw HTML
   const text=['**Measured**','| | Before | After |','|---|:-:|---:|','| fps | `107.4` | **115** |','','- Parent','  - Child with [file](./a.ts)','3. third','4. fourth','','> quoted *em* ~~old~~','','---','- [x] done','line one','line two <img src=x onerror=alert(1)>','见 http://localhost:8080，然后继续'].join('\n');
   f.context.window.BotsTeamMessages.render(out,text,{root:'/work/A',files:new Set(['a.ts']),english:true});
   const all=descendants(out),tags=all.map(el=>el.tagName);
-  assert.equal(tags.some(t=>['img','script','a','input'].includes(t)),false);
+  assert.equal(tags.some(t=>['img','script','input'].includes(t)),false);
+  assert.ok(all.filter(el=>el.tagName==='a').every(el=>/^https?:\/\//.test(el.href)),'only parsed HTTP(S) text becomes a native link');
   const table=all.find(el=>el.tagName==='table');assert.ok(table);
   assert.deepEqual(descendants(table).filter(el=>el.tagName==='th').map(el=>el.textContent),['','Before','After']);
   const cells=descendants(table).filter(el=>el.tagName==='td');assert.equal(cells[1].dataset.align,'center');assert.equal(cells[2].dataset.align,'right');
@@ -435,7 +442,7 @@ test('Read shows its real target while folded, preserves requested zero offsets 
   const call=A.merge(null,event);A.renderTool(out,call,{english:true});
   assert.match(out.children[0].textContent,/Read.*src\/app.js/);assert.doesNotMatch(out.textContent,/Read file|PRIVATE|\+\?/);
   assert.ok(descendants(out).some(el=>el.className.includes('activity-outcome-quiet')),'success is accessible without a repeated visible Completed badge');
-  out.children[0].listeners.click();assert.match(out.textContent,/from line 0.*up to 10 lines/);assert.doesNotMatch(out.textContent,/PRIVATE/);
+  out.children[0].listeners.click();assert.match(out.textContent,/Requested range.*offset 0 · limit 10/);assert.doesNotMatch(out.textContent,/PRIVATE/);
   const missing=A.merge(null,{...event,payload:JSON.stringify({toolName:'read',summary:'invented-path.ts'})});A.renderTool(out,missing,{english:true});assert.match(out.textContent,/Unknown file/);assert.doesNotMatch(out.textContent,/invented-path/);
   const longPath='long-directory/'.repeat(40)+'recognizable-file.ts',long=new Element();A.renderTool(long,A.merge(null,{...event,payload:JSON.stringify({toolName:'read',args:{path:longPath}})}),{english:true});
   const subject=descendants(long).find(el=>el.tagName==='code');assert.ok(subject.textContent.length<=220);assert.match(subject.textContent,/recognizable-file\.ts$/);assert.equal(subject.title,longPath);
@@ -463,9 +470,9 @@ test('right pane prose uses safe Markdown with guarded project links; raw shell 
   const out=f.el('workbench-member-container'),all=descendants(out),trace=all.find(el=>el.className==='member-transcript');
   assert.ok(descendants(trace).some(el=>el.tagName==='h4'&&el.textContent==='Actual speech'));assert.ok(descendants(trace).some(el=>el.tagName==='strong'&&el.textContent==='Ready'));
   assert.ok(all.some(el=>el.tagName==='strong'&&el.textContent==='Verified'));assert.ok(all.some(el=>el.tagName==='blockquote'&&el.textContent==='Delivered'));
-  assert.equal(all.some(el=>['img','script','a'].includes(el.tagName)),false);
+  assert.equal(all.some(el=>['img','script'].includes(el.tagName)),false);
   const actions=[];w.openArtifact=path=>actions.push(['file',path]);w.navigate=url=>actions.push(['web',url]);
-  const links=descendants(trace).filter(el=>el.tagName==='button'&&(el.dataset.artifactPath||el.dataset.webUrl));links[0].listeners.click();links[1].listeners.click();assert.deepEqual(actions,[['file','src/app.js'],['web','https://example.com/report']]);
+  const links=descendants(trace).filter(el=>['button','a'].includes(el.tagName)&&(el.dataset.artifactPath||el.dataset.webUrl));links[0].listeners.click();links[1].listeners.click();assert.deepEqual(actions,[['file','src/app.js'],['web','https://example.com/report']]);
   f.setProject({id:'B',root_path:'/work/B'});links[0].listeners.click();links[1].listeners.click();assert.equal(actions.length,2,'detached links cannot act on another project');
   const shell=descendants(trace).find(el=>el.className==='activity-row');shell.children[0].listeners.click();const pre=descendants(shell).find(el=>el.tagName==='pre');assert.equal(pre.textContent,'**RAW SHELL** <img onerror=bad>');assert.equal(descendants(pre).length,0);
 });
@@ -483,4 +490,77 @@ test('legacy activity thinking and diagnostic events do not split continuous spe
  for(const [id,type,payload] of [[1,'text_delta','**Same'],[2,'thinking_delta','reason'],[3,'context_usage','{}'],[4,'text_delta',' speech**']])p.ingest({id,type,run_id:'r',task_id:'worker',payload});
  assert.deepEqual(Array.from(p.tasks.get('worker').runs.get('r').entries.filter(e=>e.kind==='text'),e=>e.text),['**Same speech**']);
  p.render(out,'worker','r',{english:true,status:'running',live:true});assert.match(out.textContent,/Waiting for the model/);assert.doesNotMatch(out.textContent,/Thinking/);
+});
+
+test('default browser menu only opens after selection and ignores a stale project or chat',async()=>{
+  const f=fixture(),w=f.workbench(),opened=[];f.context.URL=URL;let choice={action:'cancel'},release;
+  f.context.window.webkit={messageHandlers:{webLinkMenu:{postMessage:async()=>choice},openWebExternal:{postMessage:async({url})=>opened.push(url)}}};
+  await w.openLinkMenu('https://example.com/report');assert.deepEqual(opened,[]);assert.equal(f.requests.length,0);
+  choice={action:'open'};await w.openLinkMenu('https://example.com/report');assert.deepEqual(opened,['https://example.com/report']);
+  f.context.window.webkit.messageHandlers.webLinkMenu.postMessage=()=>new Promise(resolve=>{release=resolve;});
+  const pending=w.openLinkMenu('https://example.com/late');f.setProject({id:'B',root_path:'/work/B'});release({action:'open'});await pending;assert.equal(opened.length,1);
+  assert.equal(w.previewPath,'','external opening never navigates the right panel');
+});
+
+test('external SSH localhost uses the existing forward, never a wrong-machine fallback',async()=>{
+  const f=fixture(),w=f.workbench(),opened=[];f.context.URL=URL;
+  f.setProject({id:'remote',workspace:{kind:'ssh',canonical_root:'/srv/app'}});
+  f.context.window.webkit={messageHandlers:{webLinkMenu:{postMessage:async()=>({action:'open'})},openWebExternal:{postMessage:async({url})=>opened.push(url)}}};
+  f.setAPI(async()=>response({url:'http://127.0.0.1:4545/report'}));
+  await w.openLinkMenu('http://localhost:3000/report');assert.equal(f.requests[0].url,'/api/browser/forward');assert.equal(f.requests[0].options.body.project_id,'remote');assert.deepEqual(opened,['http://127.0.0.1:4545/report']);
+  f.setAPI(async()=>response({error:'forward unavailable'},false));await w.openLinkMenu('http://localhost:3000/report');assert.equal(opened.length,1);assert.match(f.notices.at(-1)[0],/forward unavailable/);
+});
+
+test('expanded tool details use labelled parameters and results without exposing file bodies',()=>{
+  const f=fixture(),A=f.context.window.BotsTeamActivity,row=new Element();
+  const call=A.merge(null,{type:'tool_execution_end',payload:JSON.stringify({toolName:'bash',toolCallId:'bash',args:{command:'echo ok\npwd'},summary:'ok\n/work/A',exitCode:0})});
+  row._open=true;A.renderTool(row,call,{english:true,status:'completed'});
+  const fields=descendants(row).filter(el=>el.tagName==='dt');assert.deepEqual(fields.map(el=>el.textContent),['Command']);assert.match(row.textContent,/echo ok\npwd/);assert.match(row.textContent,/exit 0/);assert.ok(descendants(row).some(el=>el.className==='activity-output'));
+  assert.equal(descendants(row).filter(el=>el.className==='activity-result-status').length,0,'expanded output does not repeat the header status');
+  assert.equal((row.textContent.match(/Succeeded · exit 0/g)||[]).length,1);
+  const read=A.merge(null,{type:'tool_execution_end',payload:JSON.stringify({toolName:'read',toolCallId:'read',args:{path:'src/app.js',offset:0,limit:20},summary:'PRIVATE FILE BODY'})});
+  A.renderTool(row,read,{english:true,status:'completed'});assert.match(row.textContent,/Requested range.*offset 0 · limit 20/);assert.doesNotMatch(row.textContent,/PRIVATE FILE BODY/);
+  assert.equal(descendants(row).some(el=>el.className==='activity-result'),false,'file tools do not add an empty result card');
+});
+
+test('a stale Markdown web link cannot open an external menu in another scope',()=>{
+  const f=fixture(),w=f.workbench(),out=new Element(),menus=[];f.context.window.workbench=w;
+  f.context.window.BotsTeamMessages.render(out,'[report](https://example.com/report)',{openUrlMenu:url=>menus.push(url)});
+  const link=descendants(out).find(el=>el.tagName==='a');link.listeners.contextmenu({preventDefault(){}});assert.equal(menus.length,1);
+  f.setProject({id:'B',root_path:'/work/B'});link.listeners.contextmenu({preventDefault(){}});assert.equal(menus.length,1);
+});
+
+test('dense inspector removes only duplicate briefs and empty live delivery sections',async()=>{
+  const f=fixture(),task={id:'short',project_id:'A',assigned_employee_id:'fe',status:'running',title:'能不能build 安卓apk',description:'能不能build 安卓apk'};
+  const w=new f.context.window.BotsTeamWorkbench({...f.options,task:()=>task,employee:()=>({id:'fe',name:'Frontend',role:'frontend'})});w.init();
+  await w.inspectMember(task.id);const root=f.el('workbench-member-container');
+  assert.equal(root.textContent.split(task.title).length,2,'the exact request appears once');
+  assert.doesNotMatch(root.textContent,/Task Brief & Acceptance|Deliverables & Output/);
+  task.acceptance='The APK must exist';await w.renderMember(task.id);assert.match(root.textContent,/The APK must exist/);
+  delete task.acceptance;task.description='Use the existing Android build configuration';await w.renderMember(task.id);assert.match(root.textContent,/Use the existing Android build configuration/);
+  task.status='completed';task.result_summary='Build remains blocked';await w.renderMember(task.id);assert.match(root.textContent,/Deliverables & Output.*Build remains blocked/);
+});
+
+test('SSH build artifact paths render explicit downloads without text reads or trusting the file listing', async () => {
+  const f=fixture(),root='/home/chi/workspace/skislope',relative='app/build/outputs/apk/debug/app-debug.apk',downloads=[];
+  f.setProject({id:'R',workspace:{kind:'ssh',canonical_root:root}});f.options.download=p=>downloads.push(p);
+  const w=f.workbench();w.reset(f.options.project());w.setFiles([]);
+  const container=new Element();
+  f.context.window.BotsTeamMessages.render(container,`已生成：\n\n\`${root}/${relative}\`\n\n[APK](${root}/${relative})\n\n路径 ${root}/${relative}。`,w.messageOptions(false));
+  const buttons=descendants(container).filter(el=>el.className?.includes('message-download-link'));
+  assert.equal(buttons.length,3);assert.equal(downloads.length,0,'rendering never downloads automatically');
+  for(const b of buttons){assert.match(b.textContent,/下载/);assert.match(b.title,/SSH/);b.listeners.click();}
+  assert.deepEqual(downloads,[relative,relative,relative]);assert.equal(f.requests.length,0);
+  await w.openArtifact(root+'/'+relative);assert.equal(downloads.at(-1),relative);assert.ok(!f.notices.some(n=>n[0]==='source'),'APK never opened as text');
+  const rejected=new Element();f.context.window.BotsTeamMessages.render(rejected,'`/outside/app.apk` [escape](../app.apk) `javascript:app.apk`',w.messageOptions());
+  assert.equal(descendants(rejected).filter(el=>el.className?.includes('message-download-link')).length,0);
+  f.setProject({id:'other',root_path:'/other'});buttons[0].listeners.click();assert.equal(downloads.length,4,'stale project download is ignored');
+});
+
+test('local artifacts retain file behavior and SSH download callbacks are scoped to the current chat', () => {
+  const f=fixture(),downloads=[],container=new Element();let chat='one';f.options.download=p=>downloads.push(p);f.options.browserContext=()=>({conversation_id:chat});
+  const w=f.workbench();w.reset(f.options.project());f.context.window.BotsTeamMessages.render(container,'`/work/A/app.apk`',w.messageOptions());
+  assert.equal(descendants(container).filter(el=>el.className?.includes('message-download-link')).length,0);
+  f.setProject({id:'R',workspace:{kind:'ssh',canonical_root:'/srv/app'}});w.reset(f.options.project());f.context.window.BotsTeamMessages.render(container,'[APK](/srv/app/app.apk)',w.messageOptions());
+  const button=descendants(container).find(el=>el.className?.includes('message-download-link'));chat='two';button.listeners.click();assert.deepEqual(downloads,[]);
 });

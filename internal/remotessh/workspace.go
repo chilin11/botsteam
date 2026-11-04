@@ -11,10 +11,13 @@ type fileRequest struct {
 	Path      string       `json:"path"`
 	Expected  string       `json:"expected,omitempty"`
 	Content   string       `json:"content,omitempty"`
+	Offset    int64        `json:"offset,omitempty"`
+	Length    int          `json:"length,omitempty"`
 }
 type remoteWorkspace struct {
 	c   *connection
 	ref WorkspaceRef
+	run *ToolRun // nil for explicit user file APIs, frozen session for model tools
 }
 
 func (m *Manager) Resolve(ctx context.Context, id, absolute string) (WorkspaceRef, error) {
@@ -55,7 +58,11 @@ func (m *Manager) OpenWorkspace(ctx context.Context, id string, ref WorkspaceRef
 func (w *remoteWorkspace) Ref() WorkspaceRef { return w.ref }
 func (w *remoteWorkspace) Close() error      { return nil }
 func (w *remoteWorkspace) call(ctx context.Context, kind, p, expected, content string, out any) error {
-	return w.c.peer.call(ctx, "", kind, fileRequest{Workspace: w.ref, Path: p, Expected: expected, Content: content}, out)
+	handle := ""
+	if w.run != nil {
+		handle = w.run.request.RunHandle
+	}
+	return w.c.peer.call(ctx, handle, kind, fileRequest{Workspace: w.ref, Path: p, Expected: expected, Content: content}, out)
 }
 func (w *remoteWorkspace) List(ctx context.Context, p string) ([]FileEntry, error) {
 	var out []FileEntry
@@ -80,6 +87,16 @@ func (w *remoteWorkspace) Diff(ctx context.Context, p, proposed string) (FileDif
 func (w *remoteWorkspace) Rules(ctx context.Context) ([]RuleSnapshot, error) {
 	var out []RuleSnapshot
 	e := w.call(ctx, "rules", "", "", "", &out)
+	return out, e
+}
+
+// ReadChunk fetches one raw byte range; older helpers reject the request kind.
+func (w *remoteWorkspace) ReadChunk(ctx context.Context, p string, offset int64, length int) (FileChunk, error) {
+	var out FileChunk
+	e := w.c.peer.call(ctx, "", "read_chunk", fileRequest{Workspace: w.ref, Path: p, Offset: offset, Length: length}, &out)
+	if e != nil && e.Error() == "helper request kind forbidden" {
+		return out, ErrHelperOutdated
+	}
 	return out, e
 }
 func decode(raw json.RawMessage, out any) error { return json.Unmarshal(raw, out) }

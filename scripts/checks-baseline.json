@@ -1,0 +1,17 @@
+{
+  "tool-catalog-chars": {
+    "resources/extensions/control.ts": 16679,
+    "internal/remotessh/control.ts": 12900
+  },
+  "large-files": {
+    "internal/api/server.go": 821,
+    "internal/engine/lifecycle.go": 945,
+    "internal/piruntime/client.go": 920,
+    "web/app.js": 3348
+  },
+  "exec-command-context": {
+    "internal/api/diff.go": 1,
+    "internal/computeruse/computeruse.go": 1,
+    "internal/remotessh/git.go": 1
+  }
+}

@@ -12,6 +12,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -31,9 +33,11 @@ const SessionLifetime = 30 * 24 * time.Hour
 // Config contains a recoverable secret so it can be shown ONLY in the local UI.
 // It is stored as an atomic 0600 file, never in the project database or events.
 type Config struct {
-	Enabled  bool   `json:"enabled"`
-	Token    string `json:"token"`
-	Revision uint64 `json:"revision"`
+	Enabled         bool   `json:"enabled"`
+	Token           string `json:"token"`
+	Revision        uint64 `json:"revision"`
+	SessionRevision uint64 `json:"session_revision,omitempty"`
+	PublicURL       string `json:"public_url,omitempty"`
 }
 
 type Manager struct {
@@ -86,7 +90,7 @@ func New(path string) (*Manager, error) {
 	if err = d.Decode(&m.config); err != nil {
 		return nil, errors.New("invalid remote access config")
 	}
-	if d.Decode(new(any)) != io.EOF || m.config.Revision == 0 || !validToken(m.config.Token) {
+	if d.Decode(new(any)) != io.EOF || m.config.Revision == 0 || m.config.SessionRevision > m.config.Revision || !validToken(m.config.Token) {
 		return nil, errors.New("invalid remote access config")
 	}
 	return m, nil
@@ -140,15 +144,27 @@ func (m *Manager) View() Config {
 	return m.config
 }
 
-// Update persists before publishing changes. Revision fencing protects multiple
-// local windows; every actual change revokes cookies and cancels open streams.
+// Update preserves the existing configuration API for access enable/rotation.
 func (m *Manager) Update(revision uint64, enabled *bool, rotate bool) (Config, error) {
+	return m.Configure(revision, enabled, nil, rotate)
+}
+
+// Configure persists before publishing changes and fences concurrent edits.
+// Address-only changes neither grant access nor revoke existing sessions.
+func (m *Manager) Configure(revision uint64, enabled *bool, publicURL *string, rotate bool) (Config, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if revision != m.config.Revision {
 		return Config{}, ErrConflict
 	}
 	next := m.config
+	if publicURL != nil {
+		normalized, err := NormalizePublicURL(*publicURL)
+		if err != nil {
+			return Config{}, err
+		}
+		next.PublicURL = normalized
+	}
 	if enabled != nil {
 		next.Enabled = *enabled
 	}
@@ -162,13 +178,20 @@ func (m *Manager) Update(revision uint64, enabled *bool, rotate bool) (Config, e
 	if next.Revision == 0 {
 		return Config{}, errors.New("remote access revision exhausted")
 	}
+	authChanged := next.Enabled != m.config.Enabled || next.Token != m.config.Token
+	next.SessionRevision = sessionRevision(m.config)
+	if authChanged {
+		next.SessionRevision = next.Revision
+	}
 	if err := m.persist(next); err != nil {
 		return Config{}, errors.New("could not save remote access settings")
 	}
 	m.config = next
-	close(m.changed)
-	m.changed = make(chan struct{})
-	m.failures = 0
+	if authChanged {
+		close(m.changed)
+		m.changed = make(chan struct{})
+		m.failures = 0
+	}
 	return next, nil
 }
 
@@ -198,7 +221,7 @@ func (m *Manager) Login(host, token string) (string, Identity, error) {
 	}
 	m.failures = 0
 	expires := now.Add(SessionLifetime).Truncate(time.Second)
-	payload := fmt.Sprintf("1.%d.%d.%s", m.config.Revision, expires.Unix(), randomSecret())
+	payload := fmt.Sprintf("1.%d.%d.%s", sessionRevision(m.config), expires.Unix(), randomSecret())
 	cookie := payload + "." + sign(m.config.Token, "session", host, payload)
 	return cookie, Identity{CSRF: sign(m.config.Token, "csrf", host, cookie), Expires: expires, Changed: m.changed}, nil
 }
@@ -217,7 +240,7 @@ func (m *Manager) Authenticate(host, cookie, bearer string) (Identity, bool) {
 		return Identity{}, false
 	}
 	revision, err := strconv.ParseUint(parts[1], 10, 64)
-	if err != nil || revision != m.config.Revision {
+	if err != nil || revision != sessionRevision(m.config) {
 		return Identity{}, false
 	}
 	expires, err := strconv.ParseInt(parts[2], 10, 64)
@@ -229,4 +252,56 @@ func (m *Manager) Authenticate(host, cookie, bearer string) (Identity, bool) {
 		return Identity{}, false
 	}
 	return Identity{CSRF: sign(m.config.Token, "csrf", host, cookie), Expires: time.Unix(expires, 0), Changed: m.changed}, true
+}
+
+var ErrInvalidPublicURL = errors.New("use an HTTPS server origin without credentials, path, query or fragment")
+
+// Empty removes the saved address. Never echo rejected input: it can contain
+// credentials accidentally pasted into the address field.
+func NormalizePublicURL(input string) (string, error) {
+	input = strings.TrimSpace(input)
+	if input == "" {
+		return "", nil
+	}
+	if len(input) > 2048 || strings.ContainsAny(input, "\\?#\x00\r\n\t ") {
+		return "", ErrInvalidPublicURL
+	}
+	u, err := url.Parse(input)
+	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.User != nil || u.Opaque != "" || u.Hostname() == "" || (u.EscapedPath() != "" && u.EscapedPath() != "/") || strings.HasSuffix(u.Host, ":") {
+		return "", ErrInvalidPublicURL
+	}
+	host := strings.ToLower(u.Hostname())
+	if net.ParseIP(host) == nil {
+		for _, c := range host {
+			if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '.') {
+				return "", ErrInvalidPublicURL
+			}
+		}
+	}
+	port := u.Port()
+	if port != "" {
+		n, err := strconv.Atoi(port)
+		if err != nil || n < 1 || n > 65535 {
+			return "", ErrInvalidPublicURL
+		}
+		if n == 443 {
+			port = ""
+		} else {
+			port = strconv.Itoa(n)
+		}
+	}
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	if port != "" {
+		host += ":" + port
+	}
+	return "https://" + host, nil
+}
+
+func sessionRevision(config Config) uint64 {
+	if config.SessionRevision != 0 {
+		return config.SessionRevision
+	}
+	return config.Revision // old configurations and their cookies remain valid
 }

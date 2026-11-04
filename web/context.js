@@ -26,7 +26,7 @@
       const state = this.options.state();
       const roots = state.tasks.filter(task => !task.parent_id && task.assigned_employee_id === state.employee?.id);
       roots.sort((a, b) => String(a.created_at || "").localeCompare(String(b.created_at || "")));
-      return { ...state, root: roots.at(-1), busy: state.tasks.some(task => ["pending", "running"].includes(task.status)) || state.blocked };
+      return { ...state, roots, root: roots.at(-1), busy: state.tasks.some(task => ["pending", "running"].includes(task.status)) || state.blocked };
     }
     isBusy() { return this.busyScope === this.scope && !!this.busyScope; }
     refresh() {
@@ -45,7 +45,9 @@
     }
     render(state = this.state()) {
       this.el("main-context").hidden = !state.enabled;
-      const snapshot = state.root && this.snapshots.get(state.root.id), current = usage(snapshot, state.model?.contextWindow, state.root && this.estimates.get(state.root.id));
+      const observedRoot = state.roots.slice().reverse().find(root => this.snapshots.has(root.id));
+      const snapshot = observedRoot && this.snapshots.get(observedRoot.id), current = usage(snapshot, state.model?.contextWindow, observedRoot && this.estimates.get(observedRoot.id));
+      const awaiting = observedRoot && observedRoot.id !== state.root?.id;
       const ring = this.el("main-context-ring"), value = this.el("main-context-percent");
       const name = this.text("主会话", "Main chat"), prefix = current.estimated ? "~" : "", label = `${name} · Context ${prefix}${tokens(current.used)} / ${tokens(current.size)}`;
       ring.style.background = `conic-gradient(currentColor ${(current.percent ?? 0) * 3.6}deg, var(--border-subtle) 0)`;
@@ -56,8 +58,10 @@
       value.textContent = current.percent === null ? "—" : `${prefix}${current.percent}%`;
       this.el("main-context-label").textContent = `${name} · Context${current.estimated ? this.text("（估算）", " (est.)") : ""}`;
       this.el("main-context-tokens").textContent = `${prefix}${tokens(current.used)} / ${tokens(current.size)}`;
-      this.el("main-context-tokens").title = this.text("仅当前主会话，不含子 Bot；~ 为 Pi 原生压缩估算，等待新读数；未知显示 —。尚无会话时容量来自模型配置。", "Main chat only, excluding sub-Bots. ~ is Pi's compaction estimate until new usage arrives; unknown is —. Before a session exists, capacity uses model configuration.");
-      this.el("main-context-detail").textContent = this.el("main-context-tokens").title;
+      this.el("main-context-readout").textContent = `${prefix}${tokens(current.used)} / ${tokens(current.size)}`;
+      this.el("main-context-tokens").title = this.text("整个主会话跨轮保留的上下文占用 / 模型窗口容量，不是本轮新增量，也不是历轮请求消耗之和；不含子 Bot 私有历史。~ 为 Pi 原生压缩估算，未知显示 —。", "Retained context across all turns of the main chat / model window capacity. Not this turn's increment or cumulative request usage; excludes private sub-Bot histories. ~ is Pi's compaction estimate; unknown is —.");
+      this.el("main-context-readout").title = this.el("main-context-tokens").title;
+      this.el("main-context-detail").textContent = `${this.el("main-context-tokens").title}${awaiting ? this.text(" 新一轮等待读数，暂保留上一份主会话快照。", " Waiting for this turn's reading; retaining the last main-chat snapshot.") : ""}`;
       const button = this.el("btn-context-compact"), compacting = this.busyScope === this.scope;
       button.textContent = compacting ? this.text("压缩中…", "Compacting…") : this.text("压缩上下文", "Compact context");
       button.disabled = !state.root || state.busy || !!this.busyScope;

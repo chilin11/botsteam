@@ -46,6 +46,7 @@ type Config struct {
 	ThinkingLevel  string
 	AutoCompaction *bool           // optional per-run override in the private settings snapshot
 	MCPSnapshot    json.RawMessage // Go-owned explicit project configuration; private per-run file
+	TransientRetry bool            // bounded native Pi retries in this run's private settings only
 	// SessionDir+SessionID persist one Pi session on disk (private 0700 dir) so a
 	// later client can resume it with the same history and prompt-cache prefix.
 	// Empty keeps the default ephemeral --no-session run.

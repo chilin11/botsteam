@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const root = path.resolve(__dirname, '..');
 class Element {
-  constructor(tag = 'div') { this.tagName = tag; this.children = []; this.value = ''; this.style = {}; this.dataset = {}; this.attrs = {}; this.listeners = {}; this.disabled = false; const classes = new Set(); this.classList = { toggle: (key, on) => on ? classes.add(key) : classes.delete(key), contains: key => classes.has(key) }; }
+  constructor(tag = 'div') { this.tagName = tag; this.children = []; this.value = ''; this.style = {}; this.dataset = {}; this.attrs = {}; this.listeners = {}; this.disabled = false; const classes = new Set(); this.classList = { add:key=>classes.add(key), remove:key=>classes.delete(key), toggle: (key, on) => on ? classes.add(key) : classes.delete(key), contains: key => classes.has(key) }; }
   appendChild(child) { this.children.push(child); return child; }
   append(...children) { this.children.push(...children); }
   replaceChildren(...children) { this.children = children; this._text = ''; }
@@ -17,10 +17,11 @@ class Element {
 }
 function fixture() {
   const elements = new Map(), requests = [], storage = new Map();
-  const document = { documentElement: { dataset: {} }, createElement: tag => new Element(tag), getElementById(id) { if (!elements.has(id)) elements.set(id, new Element()); return elements.get(id); } };
+  const document = { documentElement: new Element(), createElement: tag => new Element(tag), getElementById(id) { if (!elements.has(id)) elements.set(id, new Element()); return elements.get(id); } };
   let handler = async (url) => ({ ok: true, json: async () => url === '/api/providers' ? [] : { ok: true, models: [] } });
-  const context = { window: {}, document, URL, localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) }, confirm: () => true };
+  const context = { window: {addEventListener(){}}, document, URL, localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) }, confirm: () => true, getComputedStyle:()=>({}), requestAnimationFrame:()=>0, cancelAnimationFrame(){} };
   vm.createContext(context);
+  vm.runInContext(fs.readFileSync(path.join(root, 'web/theme.js'), 'utf8'), context);
   vm.runInContext(fs.readFileSync(path.join(root, 'web/provider-presets.js'), 'utf8'), context);
   vm.runInContext(fs.readFileSync(path.join(root, 'web/settings.js'), 'utf8'), context);
   const controller = new context.window.BotsTeamSettings({ api: (url, options) => { requests.push({ url, options }); return handler(url, options); }, language: () => 'en', onProviders() {}, onLanguage() {}, openKnowledge() {}, openPlugins() {} });
@@ -33,7 +34,7 @@ test('editing a saved provider never puts its masked key into the input or stora
   assert.equal(f.document.getElementById('prov-key-input').value, '');
   assert.equal(f.document.getElementById('prov-id-input').disabled, true);
   assert.equal(f.controller.draft().api, 'openai-responses');
-  assert.equal(f.storage.size, 1); assert.equal(f.storage.get('botsteam_theme'), 'dark');
+  assert.equal(f.storage.size, 0, 'theme bootstrap reads saved preferences without rewriting storage');
   assert.match(f.document.getElementById('prov-key-input').placeholder, /leave blank/);
 });
 test('switching providers refreshes the visible protocol and never changes another provider', async () => {

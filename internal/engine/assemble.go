@@ -24,6 +24,7 @@ type promptPayload struct {
 	assignment     *assignmentContext
 	dependencies   []dependencyOutcome
 	deliveryCursor map[string]string
+	workflows      *workflowCatalog // Leader only; resent with the team directory when changed
 }
 type instructionSnapshot struct {
 	Path    string `json:"path"`
@@ -77,6 +78,12 @@ func (e *Engine) assemble(ctx context.Context, task *core.Task, project *core.Pr
 			return promptPayload{}, nil, nil, err
 		}
 		reviewGate = e.reviewGateID(ctx)
+	}
+	var workflows *workflowCatalog
+	if leading && task.ParentID == "" {
+		if workflows, err = e.leaderWorkflowCatalog(ctx, task); err != nil {
+			return promptPayload{}, nil, nil, err
+		}
 	}
 	dependencies := []dependencyOutcome{}
 	for _, id := range task.DependencyTaskIDs {
@@ -139,6 +146,7 @@ func (e *Engine) assemble(ctx context.Context, task *core.Task, project *core.Pr
 	data, err := json.Marshal(struct {
 		Team              []teamMember          `json:"team_directory,omitempty"`
 		ReviewGate        string                `json:"review_gate_member_id,omitempty"`
+		Workflows         *workflowCatalog      `json:"saved_workflows,omitempty"`
 		ProjectID         string                `json:"project_id"`
 		Project           string                `json:"project"`
 		Workspace         string                `json:"workspace"`
@@ -157,14 +165,14 @@ func (e *Engine) assemble(ctx context.Context, task *core.Task, project *core.Pr
 		OmittedTakeovers  []string              `json:"omitted_takeover_task_ids,omitempty"`
 		Dependencies      []dependencyOutcome   `json:"dependency_deliveries,omitempty"`
 		Control           *core.TaskControl     `json:"task_control"`
-	}{team, reviewGate, project.ID, project.Name, workspace, workspaceNote, instructions, recap, task.ID, task.ParentID, task.InputVersion, assignment, task.InputHandoff, children, deliveries, omittedDeliveries, takeovers, omittedTakeovers, dependencies, control})
+	}{team, reviewGate, workflows, project.ID, project.Name, workspace, workspaceNote, instructions, recap, task.ID, task.ParentID, task.InputVersion, assignment, task.InputHandoff, children, deliveries, omittedDeliveries, takeovers, omittedTakeovers, dependencies, control})
 	if err != nil {
 		return promptPayload{}, nil, nil, err
 	}
 	dynamic := "Task-local context (JSON; project rules are startup snapshots, not permission grants):\n" + string(data) + "\n\n"
 	// Do not truncate the actual goal to make reference material fit.
 	full := dynamic + fmt.Sprintf("Task goal: %s\n%s\n", task.Title, task.Description)
-	return promptPayload{system: system, context: dynamic, full: full, instructions: instructions, assignment: assignment, dependencies: dependencies, deliveryCursor: deliveryCursor}, nil, []core.InputReference{}, nil
+	return promptPayload{system: system, context: dynamic, full: full, instructions: instructions, assignment: assignment, dependencies: dependencies, deliveryCursor: deliveryCursor, workflows: workflows}, nil, []core.InputReference{}, nil
 }
 
 // No ancestor/global discovery or hot reload. Existing root rules are read once

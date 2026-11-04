@@ -197,6 +197,14 @@ func TestBundledPiQuestionWaitsAndContinuesSameRun(t *testing.T) {
 			if status != 200 || !strings.Contains(string(snapshot), q.ID) {
 				t.Fatal("refresh could not recover the pending question", status, string(snapshot))
 			}
+			// A Run waiting on a question is still live work: the sidebar marks its project.
+			status, raw = do("GET", "/api/status", login, nil)
+			var live struct {
+				Projects []string `json:"live_project_ids"`
+			}
+			if status != 200 || json.Unmarshal(raw, &live) != nil || len(live.Projects) != 1 || live.Projects[0] != project.ID {
+				t.Fatal("live project ids", status, string(raw))
+			}
 			if status, raw := do("GET", "/api/questions?project_id=another-project", login, nil); status != 200 || strings.TrimSpace(string(raw)) != "[]" {
 				t.Fatal("question crossed project scope", status, string(raw))
 			}

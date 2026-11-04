@@ -24,18 +24,23 @@
     }
     createFastButton() {
       const fast=node("button","composer-chip composer-fast-chip");fast.type="button";fast.id="btn-composer-fast";fast.dataset.composerControl="";
-      fast.setAttribute("aria-controls","composer-popover");fast.setAttribute("aria-expanded","false");fast.setAttribute("aria-label","GPT Fast");
+      fast.setAttribute("aria-pressed","false");fast.setAttribute("aria-label","GPT Fast");
       const svg=document.createElementNS("http://www.w3.org/2000/svg","svg"),path=document.createElementNS("http://www.w3.org/2000/svg","path");
       for(const [key,value]of Object.entries({viewBox:"0 0 24 24",width:"16",height:"16",fill:"none",stroke:"currentColor","stroke-width":"1.7","stroke-linecap":"round","stroke-linejoin":"round","aria-hidden":"true",focusable:"false"}))svg.setAttribute(key,value);
       path.setAttribute("d","m13 2-9 12h7l-1 8 10-12h-7l1-8Z");svg.appendChild(path);fast.appendChild(svg);
-      fast.addEventListener("click",()=>this.toggle("fast"));return fast;
+      fast.addEventListener("click",()=>this.toggleFast());return fast;
     }
     refreshFast(employee,model,workspaceBusy=false) {
       const tier=window.BotsTeamServiceTier,cap=tier.capability(model||{id:employee?.model_id},this.options.providers().find(p=>p.id===employee?.provider_id)?.api),button=this.el("btn-composer-fast");
-      const available=cap.eligible&&cap.supported,state=!available?"unavailable":employee?.service_tier==="fast"?"fast":"default";
-      const label=state==="fast"?this.text("开启 · Fast 请求","On · request Fast"):state==="unavailable"?this.text("普通 · Fast 不可用","Standard · Fast unavailable"):this.text("关闭 · 普通","Off · Standard");
-      button.dataset.state=state;button.setAttribute("aria-pressed",String(state==="fast"));button.setAttribute("aria-label",`GPT Fast · ${label}`);
-      button.disabled=!employee||this.busy||workspaceBusy||!!this.options.serviceTierBusy?.(employee?.id);button.title=`GPT Fast · ${label} — ${tier.stateLabel(cap,this.options.language()==="en")}${this.options.language()==="en"?". ":"。"}${tier.warning(this.options.language()==="en")}`;
+      const available=cap.eligible&&cap.supported,on=employee?.service_tier==="fast",saving=!!this.options.serviceTierBusy?.(employee?.id),state=!available?"unavailable":on?"fast":"default";
+      const label=on?this.text("开启","On"):this.text("关闭","Off");
+      button.dataset.state=state;button.dataset.saving=String(saving);button.setAttribute("aria-pressed",String(on));button.setAttribute("aria-busy",String(saving));button.setAttribute("aria-label",this.text(`快速模式：${label}`,`Fast mode: ${label}`));
+      button.disabled=!employee||this.busy||workspaceBusy||saving||(!available&&!on);
+      button.title=saving?this.text("正在保存快速模式…","Saving Fast mode…"):available?this.text(`快速模式：${label}，点击${on?"关闭":"开启"}。仅此 Bot 的后续任务生效，可能额外收费；实际加速由服务商决定。`,`Fast mode: ${label} — click to turn ${on?"off":"on"}. Subsequent tasks for this Bot only; may cost extra. Actual acceleration depends on the provider.`):`${tier.stateLabel(cap,this.options.language()==="en")}${on?this.text("；点击关闭已保存的 Fast 设置。","; click to turn off the saved Fast preference."):""}`;
+    }
+    toggleFast() {
+      const employee=this.employee();if(!employee||this.el("btn-composer-fast").disabled)return;
+      this.close(false);return this.saveTier(employee,employee.service_tier==="fast"?"default":"fast");
     }
     employee() { return this.options.employee(); }
     positionPopover() {
@@ -76,7 +81,7 @@
     }
     close(focus=true) {
       const previous=this.kind;this.kind="";this.el("composer-popover").hidden=true;
-      for(const kind of ["target","model","reasoning","fast","permission","workspace"])this.el(`btn-composer-${kind}`).setAttribute("aria-expanded","false");
+      for(const kind of ["target","model","reasoning","permission","workspace"])this.el(`btn-composer-${kind}`).setAttribute("aria-expanded","false");
       if(focus&&previous)this.el(`btn-composer-${previous}`).focus();
     }
     toggle(kind) {
@@ -85,13 +90,11 @@
       this.el("composer-popover").hidden=false;
       this.el(`btn-composer-${kind}`).setAttribute("aria-expanded","true");
       this.el("composer-popover-title").textContent={target:this.text("对话对象","Conversation"),model:this.text("选择模型","Choose model"),reasoning:this.text("推理强度 · Reasoning","Reasoning level"),permission:this.text("项目权限模式","Project permissions"),workspace:this.text("工作目录","Workspace")}[kind];
-      if(kind==="fast")this.el("composer-popover-title").textContent=this.text("GPT Fast · 当前 Bot","GPT Fast · this Bot");
       if(kind==="permission")this.renderModes();
       if(kind==="workspace")this.renderWorkspaces();
       if(kind==="target")this.renderTargets();
       if(kind==="model")this.renderModels();
       if(kind==="reasoning")this.renderReasoning();
-      if(kind==="fast")this.renderFast();
       this.positionPopover();
       (this.el("composer-popover-body").querySelector("input")||this.el("composer-popover")).focus();
     }
@@ -114,7 +117,7 @@
       });
       const add=node("button","composer-add-workspace",this.text("＋ 添加本地文件夹…","＋ Add local folder…"));add.type="button";
       add.addEventListener("click",()=>{this.close(false);this.options.addWorkspace();});
-      const ssh=node("button","composer-add-workspace",window.BotsTeamWorkspace.isRemote(current)?this.text("SSH 连接与授权…","SSH connection & approvals…"):this.text("＋ 连接 SSH 工作区…","＋ Connect SSH workspace…"));ssh.type="button";ssh.hidden=!this.options.addRemoteWorkspace;
+      const ssh=node("button","composer-add-workspace",this.text("＋ 打开远程工程…","＋ Open remote project…"));ssh.type="button";ssh.hidden=!this.options.addRemoteWorkspace;
       ssh.addEventListener("click",()=>{this.close(false);this.options.addRemoteWorkspace?.();});
       body.append(add,ssh,node("p","composer-popover-note",this.options.view().type==="bot"?this.text("添加目录后，当前单聊会归入该项目并继续与此 Bot 对话；文件不会移动。","Adding a folder moves this chat into the project and keeps the same Bot. Files stay in place."):this.text("文件留在原目录；切换不会移动文件或停止任务。","Files stay in place. Switching does not move files or stop work.")));
     }
@@ -166,28 +169,11 @@
       for(const level of levels){const button=node("button","choice-button",window.BotsTeamModelCapabilities.label(level,this.options.language()==="en"));button.type="button";button.dataset.reasoningLevel=level;button.setAttribute("aria-pressed",String(employee.thinking_level===level));button.disabled=this.busy;button.addEventListener("click",()=>this.saveModel(employee,employee.provider_id,model,level));group.appendChild(button);}
       body.append(group,node("p","composer-popover-note",this.text("只保存当前成员的推理档位，不改变角色指令、压缩设置或正在运行的任务。","Changes only this member's reasoning level; role instructions, compaction and running tasks stay unchanged.")));
     }
-    renderFast() {
-      const employee=this.employee(),body=this.el("composer-popover-body"),tier=window.BotsTeamServiceTier;body.replaceChildren();if(!employee)return;
-      const model=this.options.model(employee) || {id:employee.model_id},api=this.options.providers().find(p=>p.id===employee.provider_id)?.api;
-      const cap=tier.capability(model,api);
-      body.appendChild(node("p","field-hint",tier.stateLabel(cap,this.options.language()==="en")));
-      if(!cap.eligible) body.appendChild(node("p","composer-popover-note",this.text(`当前模型「${model.id||"未选模型"}」或协议不能请求 Fast，关闭即可使用普通请求。`,`Current model "${model.id||"No model"}" or protocol cannot request Fast. Turn it off to use standard requests.`)));
-      for(const[value,zh,en]of[["default","关闭 · 普通","Off · Standard"],["fast","开启 · Fast 请求","On · request Fast"]]){
-        const button=this.row(this.text(zh,en),value==="fast"?this.text("请求加速，可能额外收费","Request Fast; may cost extra"):this.text("普通请求","Standard requests"),value===(employee.service_tier==="fast"&&cap.supported?"fast":"default"),()=>this.saveTier(employee,value));
-        button.disabled=this.busy||(value==="fast"&&!cap.supported);button.dataset.serviceTier=value;body.appendChild(button);
-      }
-      if(cap.state==="standard-only") {
-        const settings=node("button","text-btn",this.text("修改服务商的 Fast 限制…","Change Provider Fast override…"));settings.type="button";
-        settings.addEventListener("click",()=>{this.close(false);this.options.openSettings?.("providers");});body.appendChild(settings);
-      }
-      body.appendChild(node("p","composer-popover-note",tier.warning(this.options.language()==="en")));
-      body.appendChild(node("p","composer-popover-note",this.text("这是此 Bot 的长期设置：保存一次，后续所有会话沿用，直到你关闭。", "This is a saved Bot preference: set it once and future conversations keep it until you turn it off.")));
-    }
     async saveTier(employee,value) {
       if(this.busy||this.options.serviceTierBusy?.(employee.id))return;this.busy=true;this.refresh();
-      try { await this.options.saveServiceTier(employee,value);this.close(); }
+      try { await this.options.saveServiceTier(employee,value); }
       catch(error){this.options.notice(error.message,true);}
-      finally{this.busy=false;this.refresh();if(this.kind==="fast")this.renderFast();}
+      finally{this.busy=false;this.refresh();}
     }
     async saveModel(employee,provider,model,thinking) {
       if(this.busy)return;this.busy=true;this.refresh();
