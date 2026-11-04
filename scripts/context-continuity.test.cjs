@@ -9,7 +9,7 @@ function fixture(){
 }
 test('new turns retain whole-session occupancy until the next native snapshot, never accumulate token usage',()=>{
   const f=fixture();f.ui.ingest('first',{sessionId:'main',tokens:{total:500000},contextUsage:{tokens:25000,contextWindow:100000}});assert.equal(f.el('main-context-percent').textContent,'25%');
-  f.next('second');assert.equal(f.el('main-context-percent').textContent,'25%');assert.match(f.el('main-context-detail').textContent,/Waiting for this turn/);
+  f.next('second');assert.equal(f.el('main-context-percent').textContent,'25%');assert.equal(f.el('main-context-tokens').textContent,'25.0K / 100.0K');
   f.ui.ingest('second',{sessionId:'main',tokens:{total:1000},contextUsage:{tokens:27000,contextWindow:100000}});assert.equal(f.el('main-context-percent').textContent,'27%');
   f.next('third');f.ui.ingest('third',{sessionId:'main',tokens:{total:9000000},contextUsage:{tokens:82000,contextWindow:100000}});assert.equal(f.el('main-context-percent').textContent,'82%');
 });
@@ -23,4 +23,16 @@ test('child readings and out-of-order old root readings cannot replace the lates
   const f=fixture();f.ui.ingest('first',{contextUsage:{tokens:25000,contextWindow:100000}});f.next('second');f.ui.ingest('second',{contextUsage:{tokens:30000,contextWindow:100000}});
   f.state.tasks.push({id:'worker',parent_id:'second',assigned_employee_id:'member'});f.ui.ingest('worker',{contextUsage:{tokens:99000,contextWindow:100000}});f.ui.ingest('first',{contextUsage:{tokens:4000,contextWindow:100000}});assert.equal(f.el('main-context-percent').textContent,'30%');
   f.state.scope='different-conversation';f.state.tasks=[];f.ui.refresh();assert.equal(f.el('main-context-percent').textContent,'—');
+});
+test('main context shows only the ring until hover or focus, without explanatory copy',()=>{
+  const read=file=>fs.readFileSync(path.join(__dirname,'../web',file),'utf8');
+  const html=read('index.html'),css=read('style.css'),script=read('context.js');
+  const section=html.match(/<section class="main-context"[\s\S]*?<\/section>/)?.[0];assert.ok(section);
+  assert.match(section,/<div class="context-ring"[^>]*aria-describedby="main-context-tokens"[^>]*><span class="context-meter-percent"[^>]*>—<\/span><\/div>\s*<div class="main-context-popover"/);
+  assert.match(section,/<span id="main-context-tokens">— \/ —<\/span>/);
+  for(const source of [html,css,script])assert.doesNotMatch(source,/main-context-(?:readout|detail)/);
+  assert.match(css,/\.main-context-popover\s*\{[^}]*visibility:\s*hidden;[^}]*pointer-events:\s*none/);
+  assert.match(css,/\.main-context-meter:hover \.main-context-popover, \.main-context-meter:focus-within \.main-context-popover\s*\{[^}]*visibility:\s*visible;[^}]*pointer-events:\s*auto/);
+  const f=fixture();f.ui.ingest('first',{contextUsage:{tokens:25000,contextWindow:100000}});
+  assert.equal(f.el('main-context-percent').textContent,'25%');assert.equal(f.el('main-context-tokens').textContent,'25.0K / 100.0K');assert.equal(f.el('main-context-tokens').title,undefined);
 });
