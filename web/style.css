@@ -52,7 +52,7 @@
   --bg-canvas: #e9e8e4; --bg-surface: #dcded8; --bg-card: #f7f6f1;
   --bg-card-subtle: #e2e4de; --bg-input: #f3f3ed; --bg-hover: #d1d6ce; --bg-active: #c7d0c5;
   --border-subtle: #c6ccc2; --border-medium: #a9b4a6; --border-focus: #496c87;
-  --text-main: #292e29; --text-muted: #505d51; --text-dim: #5f6b60;
+  --text-main: #292e29; --text-muted: #4b584d; --text-dim: #4e5b50;
   --accent-cyan: #365f82; --accent-emerald: #316c48; --accent-amber: #826017;
   --accent-rose: #ad4244; --accent-purple: #70518c;
   --button-bg: #34483b; --button-text: #f7f6f1; --overlay: rgb(31 39 31 / 30%);
@@ -65,7 +65,7 @@
     --bg-canvas: #e9e8e4; --bg-surface: #dcded8; --bg-card: #f7f6f1;
     --bg-card-subtle: #e2e4de; --bg-input: #f3f3ed; --bg-hover: #d1d6ce; --bg-active: #c7d0c5;
     --border-subtle: #c6ccc2; --border-medium: #a9b4a6; --border-focus: #496c87;
-    --text-main: #292e29; --text-muted: #505d51; --text-dim: #5f6b60;
+    --text-main: #292e29; --text-muted: #4b584d; --text-dim: #4e5b50;
     --accent-cyan: #365f82; --accent-emerald: #316c48; --accent-amber: #826017;
     --accent-rose: #ad4244; --accent-purple: #70518c;
     --button-bg: #34483b; --button-text: #f7f6f1; --overlay: rgb(31 39 31 / 30%);
