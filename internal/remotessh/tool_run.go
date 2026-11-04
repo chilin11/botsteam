@@ -341,7 +341,7 @@ func (r *ToolRun) Begin(ctx context.Context) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.receipt != nil {
-		return ErrOffline
+		return ErrToolSessionClosed
 	}
 	if r.started {
 		return r.beginErr

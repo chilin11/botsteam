@@ -89,8 +89,8 @@ func TestToolSessionRunsRemoteShellWithoutAppSecretsAndNoReplay(t *testing.T) {
 	if err != nil || receipt.Cleanup != "confirmed" {
 		t.Fatalf("durable receipt=%+v %v", receipt, err)
 	}
-	if _, err = r.Shell(context.Background(), "after", "true", 10); err == nil {
-		t.Fatal("command admitted after stop")
+	if _, err = r.Shell(context.Background(), "after", "true", 10); !errors.Is(err, ErrToolSessionClosed) || errors.Is(err, ErrOffline) {
+		t.Fatalf("command after stop must report a closed tool session, not offline: %v", err)
 	}
 	r.Forget()
 }

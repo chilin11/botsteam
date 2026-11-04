@@ -740,7 +740,7 @@ func remoteError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, remotessh.ErrOffline):
 		status = 503
-	case errors.Is(err, remotessh.ErrConflict):
+	case errors.Is(err, remotessh.ErrConflict), errors.Is(err, remotessh.ErrToolSessionClosed):
 		status = 409
 	case errors.Is(err, remotessh.ErrVersionRequired):
 		status = 428

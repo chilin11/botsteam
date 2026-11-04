@@ -93,7 +93,9 @@ export default async function (pi: any) {
   async function call(path: string, data: unknown, signal?: AbortSignal) {
 	const duration = path === "ssh-tool" && (data as any)?.name === "bash" ? (Math.max(120, (data as any)?.args?.timeout || 120) + 160) * 1000 : 150_000;
 	const timeout = AbortSignal.timeout(duration);
-    const response = await fetch(`${url}/${path}`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` }, body: JSON.stringify(data), signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
+	// Bundled Pi runs on Bun, whose fetch aborts after 300s by default; long SSH
+	// commands would fail early and fence the Run. Our signal is the only bound.
+    const response = await fetch(`${url}/${path}`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` }, body: JSON.stringify(data), signal: signal ? AbortSignal.any([signal, timeout]) : timeout, timeout: false } as any);
     const result = await response.json();
     if (!response.ok) throw Object.assign(new Error(result.error || `Botsteam request denied (${response.status})`), { status: response.status });
     return result;

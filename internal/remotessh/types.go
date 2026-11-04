@@ -21,7 +21,10 @@ var (
 	ErrVersionRequired = errors.New("expected file version required")
 	ErrEscape          = errors.New("path outside workspace or symlink/special file")
 	ErrOffline         = errors.New("remote connection offline")
-	ErrNotFound        = errors.New("remote file not found")
+	// A Run's tool session is fenced after an interrupted call; the shared SSH
+	// connection is unaffected, so this must not read as a disconnect.
+	ErrToolSessionClosed = errors.New("this Run's SSH tool session was closed after an interrupted or timed-out call; the SSH connection itself may still be ready, so do not ask the user to reconnect. Finish this turn; continuing in a new turn starts a fresh session. The interrupted command was stopped and is not replayed")
+	ErrNotFound          = errors.New("remote file not found")
 	// ErrPermission is the SSH user's OS permission, never a workspace escape.
 	ErrPermission = errors.New("permission denied for the SSH user")
 	// ErrNotStarted is definitive: no remote process exists for this Run.
