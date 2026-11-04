@@ -24,6 +24,7 @@
       for (const id of ["btn-close-loop", "btn-cancel-loop"]) $(id).addEventListener("click", () => this.o.hide("loop-task-modal"));
       $("loop-task-form").addEventListener("submit", event => { event.preventDefault(); this.submit(); });
       $("loop-task-schedule").addEventListener("change", () => this.syncForm());
+      $("loop-task-stop-early").addEventListener("change", () => this.syncForm());
       $("btn-loop-refresh-workflows").addEventListener("click", () => this.picker.open());
       document.addEventListener("visibilitychange", () => {
         this.invalidateRead();
@@ -31,7 +32,7 @@
       });
     }
     text(zh, en) { return this.o.language() === "en" ? en : zh; }
-    runtime() { return this.text("App 必须保持运行；睡眠或退出时不执行。忙时不重叠、不补跑。沿用项目权限；结果由模型报告，并非独立验证。", "The App must stay running; nothing runs while asleep or closed. Busy runs never overlap or catch up. Project permissions apply; results are model-reported, not independently verified."); }
+    runtime() { return this.text("App 必须保持运行；睡眠或退出时不执行。忙时不重叠、不补跑。失败或遇阻仍会暂停。沿用项目权限；结果由模型报告，并非独立验证。", "The App must stay running; nothing runs while asleep or closed. Busy runs never overlap or catch up. Failure or a blocker still pauses the plan. Project permissions apply; results are model-reported, not independently verified."); }
     uncertain() { return this.text("创建结果不确定，可能已保存。请刷新列表核对；确认前不能重复创建，系统不会自动重发。", "Creation is uncertain and may have succeeded. Refresh the list to verify; creation stays locked until confirmed. Nothing is automatically resent."); }
     persistPending() { try { sessionStorage.setItem(pendingKey, JSON.stringify([...this.pending])); } catch { /* keep the in-memory lock */ } }
     invalidateRead() { this.sequence++; clearTimeout(this.timer); this.timer = null; this.loading = false; }
@@ -141,13 +142,16 @@
       const runs = job.mode === "interval" ? this.text(`已运行 ${job.runs} 次`, `${job.runs} runs so far`) : this.text(`运行 ${job.runs}/${job.max_runs}`, `Run ${job.runs}/${job.max_runs}`);
       for (const [label, value] of [
         [this.text("进度", "Progress"), runs],
-        [this.text("重复方式", "Repeat"), job.mode === "interval" ? this.text(`每 ${job.interval_seconds / 60} 分钟 · 直到停止`, `Every ${job.interval_seconds / 60} min · until stopped`) : this.text("按次数 · 达标可提前结束", "By count · can finish early")],
+        [this.text("重复方式", "Repeat"), job.mode === "interval" ? this.text(`每 ${job.interval_seconds / 60} 分钟 · 直到手动停止`, `Every ${job.interval_seconds / 60} min · until stopped manually`) : job.criteria?.trim() ? this.text("按次数 · 达标可提前结束", "By count · can finish early") : this.text("按次数 · 跑满设定次数", "By count · run all scheduled runs")],
         [this.text("执行者", "Runs with"), job.workflow_id ? `${this.text("工作流", "Workflow")} · ${job.workflow?.name || job.workflow_id}` : worker ? this.o.name(worker) : job.employee_id],
         [this.text("下一次（本地时间）", "Next run (local time)"), time]
       ]) { const group = el("div", ""); group.append(el("dt", "", label), el("dd", "", value)); info.appendChild(group); }
       const detail = el("details", "loop-job-details");
-      const summary = el("summary", "", this.text("目标与完成条件", "Goal & acceptance criteria")); summary.tabIndex = 0; summary.dataset.action = "details";
-      detail.append(summary, el("p", "", job.goal), el("p", "", job.criteria));
+      const criteria = job.criteria?.trim();
+      const summary = el("summary", "", criteria ? job.mode === "interval" ? this.text("任务说明与本轮完成条件", "Task details & per-run completion condition") : this.text("任务说明与停止条件", "Task details & stop condition") : this.text("任务说明", "Task details")); summary.tabIndex = 0; summary.dataset.action = "details";
+      detail.appendChild(summary);
+      if (job.goal?.trim()) detail.appendChild(el("p", "", job.goal));
+      if (criteria) detail.append(el("h4", "", job.mode === "interval" ? this.text("本轮完成条件", "Per-run completion condition") : this.text("停止条件", "Stop condition")), el("p", "", job.criteria));
       const actions = el("div", "loop-job-actions");
       const button = (key, label, action, disabled) => { const b = el("button", "grok-btn grok-btn-subtle", label); b.type = "button"; b.dataset.action = key; b.disabled = disabled; b.addEventListener("click", action); actions.appendChild(b); return b; };
       button("view", this.text("查看专属会话", "View conversation"), () => { if (this.validScope() && this.o.viewConversation(job) !== false) this.o.hide("loops-modal"); }, this.busy || !job.conversation_id);
@@ -161,7 +165,9 @@
     newPlan() {
       if (this.busy || this.pending.has(this.scope) || !this.validScope() || !this.o.available()) return;
       this.o.hide("loops-modal"); this.formOpen = true;
-      $("loop-task-goal").value = ""; $("loop-task-criteria").value = ""; $("loop-task-rounds").value = "3"; $("loop-task-minutes").value = "5"; $("loop-task-schedule").value = "count";
+      $("loop-task-goal").value = ""; $("loop-task-workflow-goal").value = ""; $("loop-task-criteria").value = "";
+      $("loop-task-stop-early").checked = false; $("loop-task-advanced").open = false;
+      $("loop-task-rounds").value = "3"; $("loop-task-minutes").value = "5"; $("loop-task-schedule").value = "count";
       $("loop-task-error").textContent = "";
       const select = $("loop-task-bot"), placeholder = el("option", "", this.text("选择一个 Bot", "Choose one Bot")); placeholder.value = ""; select.replaceChildren(placeholder);
       for (const employee of this.o.employees()) { const option = el("option", "", this.o.name(employee)); option.value = employee.id; select.appendChild(option); }
@@ -170,13 +176,25 @@
     syncForm() {
       if (!this.formOpen) return;
       const locked = this.busy || this.pending.has(this.scope), interval = $("loop-task-schedule").value === "interval", workflow = this.picker.mode === "workflow";
+      const early = !interval && $("loop-task-stop-early").checked;
       $("loop-task-form").setAttribute("aria-busy", String(this.busy));
       $("loop-task-form").querySelectorAll("input, textarea, select, button").forEach(field => { field.disabled = locked; });
       // An uncertain creation can be closed, but reopening never removes its lock.
       $("btn-close-loop").disabled = $("btn-cancel-loop").disabled = this.busy;
-      for (const [id, on] of [["loop-task-rounds", !interval], ["loop-task-minutes", interval], ["loop-task-bot", !workflow], ["loop-task-workflow", workflow]]) { $(id).required = on; $(id).disabled = locked || !on; }
+      for (const [id, on] of [["loop-task-rounds", !interval], ["loop-task-minutes", interval], ["loop-task-bot", !workflow], ["loop-task-workflow", workflow], ["loop-task-goal", !workflow], ["loop-task-criteria", early]]) { $(id).required = on && !locked; $(id).disabled = locked || !on; }
+      $("loop-task-workflow-goal").required = false; $("loop-task-workflow-goal").disabled = locked || !workflow;
+      $("loop-task-stop-early").disabled = locked || interval;
       $("loop-task-count-group").hidden = interval; $("loop-task-interval-group").hidden = !interval;
-      $("loop-task-schedule-hint").textContent = interval ? this.text("至少 1 分钟。第一轮在首个间隔后执行；每次成功只结束本次运行，整个计划无限重复，直到你停止。恢复后也等待一个间隔。", "At least 1 minute. The first run waits one interval. Each success ends only that run; the plan repeats without a run limit until stopped. Resuming also waits a full interval.") : this.text("填写正整数，无固定次数上限。达到完成条件可提前结束；次数用完则停止。", "Enter a positive integer; there is no fixed run cap. The plan can finish early when its criteria are met, or stops when runs are exhausted.");
+      $("loop-task-goal-group").hidden = workflow; $("loop-task-workflow-goal-group").hidden = !workflow;
+      $("loop-task-advanced").hidden = interval && !workflow;
+      $("loop-task-stop-early-group").hidden = interval; $("loop-task-criteria-group").hidden = !early;
+      $("loop-task-goal-label").textContent = this.text("每轮执行什么", "Task for each run");
+      $("loop-task-rounds-label").textContent = this.text("运行次数", "Runs");
+      $("loop-task-advanced-label").textContent = this.text("高级设置（可选）", "Advanced settings (optional)");
+      $("loop-task-workflow-goal-label").textContent = this.text("补充说明（可选）", "Additional instructions (optional)");
+      $("loop-task-stop-early-label").textContent = this.text("满足条件后提前结束", "Stop early when a condition is met");
+      $("loop-task-criteria-label").textContent = this.text("停止条件", "Stop condition");
+      $("loop-task-schedule-hint").textContent = interval ? this.text("至少 1 分钟。第一轮在首个间隔后执行；每次成功只结束本轮，计划一直按间隔执行，直到你手动停止。恢复后也等待一个间隔。", "At least 1 minute. The first run waits one interval. Each success ends only that run; the plan keeps running on the interval until you stop it manually. Resuming also waits a full interval.") : early ? this.text("填写正整数，无固定次数上限。满足停止条件可提前结束，否则跑满设定次数。", "Enter a positive integer; there is no fixed run cap. The plan can finish early when its stop condition is met; otherwise it runs all scheduled runs.") : this.text("填写正整数，无固定次数上限。默认跑满设定次数；可在高级设置中启用达标提前结束。", "Enter a positive integer; there is no fixed run cap. By default, the plan runs all scheduled runs. Enable an optional stop condition in advanced settings to finish early.");
       $("loop-task-runtime").textContent = this.runtime();
       $("btn-start-loop").textContent = this.busy ? this.text("正在保存…", "Saving…") : this.text("保存并启动", "Save & start");
       $("btn-start-loop").disabled = locked || (workflow && (this.picker.loading || !!this.picker.loadError || !this.picker.list.length));
@@ -185,9 +203,13 @@
     }
     body() {
       const mode = $("loop-task-schedule").value, workflow = this.picker.mode === "workflow";
-      const goal = $("loop-task-goal").value.trim(), criteria = $("loop-task-criteria").value.trim();
+      // Read only the active mode's fields; hidden Bot/criteria drafts stay local.
+      const goal = $(workflow ? "loop-task-workflow-goal" : "loop-task-goal").value.trim();
+      const early = mode === "count" && $("loop-task-stop-early").checked;
+      const criteria = early ? $("loop-task-criteria").value.trim() : "";
       const count = Number($("loop-task-rounds").value), minutes = Number($("loop-task-minutes").value);
-      if (!goal || !criteria || new TextEncoder().encode(criteria).length > 4096) throw new Error(this.text("请填写目标和完成条件（完成条件最多 4096 字节）。", "Enter a goal and criteria (criteria: up to 4096 bytes)."));
+      if (!workflow && !goal) throw new Error(this.text("请填写每轮执行的任务。", "Enter a task for each run."));
+      if (early && (!criteria || new TextEncoder().encode(criteria).length > 4096)) throw new Error(this.text("请填写停止条件（最多 4096 字节），或关闭提前结束。", "Enter a stop condition (up to 4096 bytes), or turn off early stopping."));
       if (!["count", "interval"].includes(mode) || !(mode === "count" ? Number.isSafeInteger(count) && count > 0 : Number.isSafeInteger(minutes * 60) && Number.isInteger(minutes) && minutes >= 1)) throw new Error(this.text("次数须为正整数；定时间隔须为至少 1 分钟的整数。", "Runs must be a positive integer; the interval must be a whole number of minutes, at least 1."));
       const body = {project_id: this.scope, title: goal.slice(0, 80), goal, criteria, mode, max_runs: mode === "count" ? count : 0, interval_seconds: mode === "interval" ? minutes * 60 : 0};
       if (workflow) {

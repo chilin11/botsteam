@@ -141,12 +141,17 @@
         <div class="grok-form-group"><span class="section-label" id="loop-task-mode-label">执行方式 / Runs with</span><div class="loop-mode-choices" id="loop-task-mode" role="radiogroup" aria-labelledby="loop-task-mode-label"><button type="button" role="radio" data-mode="bot" aria-checked="true">单个 Bot / One Bot</button><button type="button" role="radio" data-mode="workflow" aria-checked="false">工作流 / Workflow</button></div></div>
         <div class="grok-form-group" id="loop-task-bot-group"><label for="loop-task-bot">执行 Bot / Bot</label><select class="grok-input" id="loop-task-bot"></select></div>
         <div class="grok-form-group" id="loop-task-workflow-group" hidden><label for="loop-task-workflow">工作流 / Workflow</label><select class="grok-input" id="loop-task-workflow"></select><div class="wf-graph-host loop-workflow-graph" id="loop-task-workflow-graph"></div><p class="field-hint" id="loop-task-workflow-hint"></p><button type="button" class="text-btn" id="btn-loop-refresh-workflows">刷新工作流 / Refresh workflows</button></div>
-        <div class="grok-form-group"><label for="loop-task-goal">目标 / Goal</label><textarea class="grok-input" id="loop-task-goal" rows="3" required></textarea></div>
-        <div class="grok-form-group"><label for="loop-task-criteria">完成条件 / Acceptance criteria</label><textarea class="grok-input" id="loop-task-criteria" rows="3" maxlength="4096" required></textarea></div>
+        <div class="grok-form-group" id="loop-task-goal-group"><label for="loop-task-goal" id="loop-task-goal-label">每轮执行什么 / Task for each run</label><textarea class="grok-input" id="loop-task-goal" rows="3" required></textarea></div>
         <div class="grok-form-group"><label for="loop-task-schedule">重复方式 / Repeat</label><select class="grok-input" id="loop-task-schedule"><option value="count">按次数 / By count</option><option value="interval">定时重复 / On an interval</option></select></div>
-        <div class="grok-form-group" id="loop-task-count-group"><label for="loop-task-rounds">最多运行次数 / Maximum runs</label><input class="grok-input" id="loop-task-rounds" type="number" min="1" step="1" value="3" required aria-describedby="loop-task-schedule-hint"></div>
+        <div class="grok-form-group" id="loop-task-count-group"><label for="loop-task-rounds" id="loop-task-rounds-label">运行次数 / Runs</label><input class="grok-input" id="loop-task-rounds" type="number" min="1" step="1" value="3" required aria-describedby="loop-task-schedule-hint"></div>
         <div class="grok-form-group" id="loop-task-interval-group" hidden><label for="loop-task-minutes">每隔多少分钟 / Interval in minutes</label><input class="grok-input" id="loop-task-minutes" type="number" min="1" step="1" value="5" disabled aria-describedby="loop-task-schedule-hint"></div>
         <p class="field-hint" id="loop-task-schedule-hint"></p>
+        <details class="loop-form-advanced" id="loop-task-advanced">
+          <summary id="loop-task-advanced-label">高级设置（可选）/ Advanced settings (optional)</summary>
+          <div class="grok-form-group" id="loop-task-workflow-goal-group" hidden><label for="loop-task-workflow-goal" id="loop-task-workflow-goal-label">补充说明（可选）/ Additional instructions (optional)</label><textarea class="grok-input" id="loop-task-workflow-goal" rows="3" disabled></textarea></div>
+          <div class="grok-form-group" id="loop-task-stop-early-group"><label class="loop-stop-early"><input type="checkbox" id="loop-task-stop-early" aria-controls="loop-task-criteria-group"><span id="loop-task-stop-early-label">满足条件后提前结束 / Stop early when a condition is met</span></label></div>
+          <div class="grok-form-group" id="loop-task-criteria-group" hidden><label for="loop-task-criteria" id="loop-task-criteria-label">停止条件 / Stop condition</label><textarea class="grok-input" id="loop-task-criteria" rows="3" maxlength="4096" disabled></textarea></div>
+        </details>
         <p class="field-hint" id="loop-task-runtime"></p>
         <p class="project-folder-error" id="loop-task-error" role="alert"></p>
       </div>

@@ -40,7 +40,7 @@ func (s *Store) createTasks(ctx context.Context, tasks []*core.Task, payload str
 	}
 	defer tx.Rollback()
 	for _, task := range tasks {
-		if err = insertPendingTask(ctx, tx, task); err != nil {
+		if err = insertPendingTask(ctx, tx, task, false); err != nil {
 			return err
 		}
 	}
@@ -57,7 +57,9 @@ func (s *Store) createTasks(ctx context.Context, tasks []*core.Task, payload str
 	}
 	return tx.Commit()
 }
-func insertPendingTask(ctx context.Context, tx *sql.Tx, t *core.Task) error {
+
+// scheduled is set only by StartLoopIteration, never inferred from caller-supplied IDs.
+func insertPendingTask(ctx context.Context, tx *sql.Tx, t *core.Task, scheduled bool) error {
 	if t == nil || t.ID == "" || t.ProjectID == "" || t.AssignedEmployeeID == "" || strings.TrimSpace(t.Title) == "" {
 		return errors.New("task id, project, employee and title required")
 	}
@@ -162,7 +164,7 @@ func insertPendingTask(ctx context.Context, tx *sql.Tx, t *core.Task) error {
 			}
 			snapshot = string(raw)
 		}
-		if t.ParentID != "" || t.Mode != wantMode || strings.TrimSpace(t.Loop.Criteria) == "" || len(t.Loop.Criteria) > 4096 || t.Loop.MaxRounds < 1 {
+		if t.ParentID != "" || t.Mode != wantMode || !scheduled && strings.TrimSpace(t.Loop.Criteria) == "" || len(t.Loop.Criteria) > 4096 || t.Loop.MaxRounds < 1 {
 			return errors.New("loop requires a root task in the matching mode, criteria and positive rounds")
 		}
 		if _, err = tx.ExecContext(ctx, `INSERT INTO task_loops(task_id,criteria,max_rounds) VALUES(?,?,?)`, t.ID, t.Loop.Criteria, t.Loop.MaxRounds); err != nil {

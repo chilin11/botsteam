@@ -938,7 +938,6 @@ button.activity-thinking-heading { display: grid; grid-template-columns: 13px mi
 .activity-tool .activity-changes { gap: 4px; white-space: nowrap; font-size: 11px; font-variant-numeric: tabular-nums; }
 .activity-tool .activity-outcome { flex: 0 1 auto; max-width: 120px; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 11px; }
 .activity-tool .activity-outcome-quiet { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-.activity-tool > .activity-heading > .activity-preview-note { flex: 0 1 auto; max-width: 70px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .activity-tool > :is(.activity-detail, .activity-output, .activity-output-label) { margin-left: 21px; }
 .activity-tool.is-active .activity-mark { color: var(--accent-cyan); animation: response-breathe 1.2s ease-in-out infinite; }
 .activity-tool.is-error .activity-mark { color: var(--accent-rose); }
@@ -952,6 +951,7 @@ button.activity-thinking-heading { display: grid; grid-template-columns: 13px mi
 .activity-result-status { margin: 0 0 5px; color: var(--text-muted); font: 11px/1.5 var(--font-sans); }
 .activity-tool.is-error .activity-result-status { color: var(--accent-rose); }
 .activity-result .activity-output-label { margin: 6px 0; font: 500 11px/1.5 var(--font-sans); }
+.activity-result .activity-preview-limit { margin: 5px 0 0; line-height: 1.5; }
 .activity-result .activity-output { max-height: 230px; min-width: 0; margin: 0; padding: 10px 12px; border: 1px solid var(--border-subtle); border-radius: 8px; color: var(--text-main); font: 12px/1.65 var(--font-mono); font-variant-ligatures: none; tab-size: 2; user-select: text; }
 .activity-tool.is-error .activity-result .activity-output { border-color: color-mix(in srgb, var(--accent-rose) 25%, var(--border-subtle)); background: color-mix(in srgb, var(--accent-rose) 5%, var(--bg-input)); }
 
@@ -1649,8 +1649,7 @@ button { transition: background-color var(--duration-fast) ease-out, border-colo
 .member-transcript .activity-tool > .activity-heading > .activity-mark { grid-column: 1; grid-row: 1; }
 .member-transcript .activity-tool > .activity-heading > strong { grid-column: 2; grid-row: 1; max-width: 150px; }
 .member-transcript .activity-tool > .activity-heading > .activity-subject { grid-column: 2 / -1; grid-row: 2; font-size: 11.5px; line-height: 1.5; }
-.member-transcript .activity-tool > .activity-heading > :is(.activity-changes, .activity-preview-note) { grid-column: 3; grid-row: 1; justify-self: end; }
-.member-transcript .activity-tool > .activity-heading > .activity-preview-note { max-width: none; font-size: 10px; }
+.member-transcript .activity-tool > .activity-heading > .activity-changes { grid-column: 3; grid-row: 1; justify-self: end; }
 .member-transcript .activity-tool > .activity-heading > .activity-outcome { grid-column: 4; grid-row: 1; margin-left: 0; max-width: 150px; font-size: 10.5px; }
 .member-transcript .activity-tool > .activity-heading > .activity-chevron { grid-column: 5; grid-row: 1; margin-left: 0; }
 .member-transcript .activity-parameters { grid-template-columns: minmax(44px, 62px) minmax(0, 1fr); gap: 3px 8px; margin: 2px 0 5px 24px; padding: 6px 8px; border-radius: 5px; }

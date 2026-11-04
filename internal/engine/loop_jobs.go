@@ -28,6 +28,15 @@ type CreateLoopJobRequest struct {
 	IntervalSeconds    int    `json:"interval_seconds"`
 }
 
+// A workflow already defines the work. An omitted extra instruction uses only
+// its frozen name; no completion target is invented. Replays use the same snapshot.
+func loopJobGoal(goal string, workflow *core.Workflow) string {
+	if goal = strings.TrimSpace(goal); goal != "" || workflow == nil {
+		return goal
+	}
+	return fmt.Sprintf("Run the saved workflow %q according to its defined steps.", workflow.Name)
+}
+
 func (e *Engine) CreateLoopJob(ctx context.Context, req CreateLoopJobRequest) (*core.LoopJob, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -51,7 +60,7 @@ func (e *Engine) CreateLoopJob(ctx context.Context, req CreateLoopJobRequest) (*
 			return nil, err
 		}
 		if prior != nil {
-			if prior.ProjectID != req.ProjectID || prior.Goal != strings.TrimSpace(req.Goal) || prior.Criteria != strings.TrimSpace(req.Criteria) || prior.Mode != req.Mode || prior.MaxRuns != req.MaxRuns || prior.IntervalSeconds != req.IntervalSeconds || prior.WorkflowID != req.WorkflowID || req.WorkflowID == "" && prior.EmployeeID != req.AssignedEmployeeID {
+			if prior.ProjectID != req.ProjectID || prior.Goal != loopJobGoal(req.Goal, prior.Workflow) || prior.Criteria != strings.TrimSpace(req.Criteria) || prior.Mode != req.Mode || prior.MaxRuns != req.MaxRuns || prior.IntervalSeconds != req.IntervalSeconds || prior.WorkflowID != req.WorkflowID || req.WorkflowID == "" && prior.EmployeeID != req.AssignedEmployeeID {
 				return nil, store.ErrLoopConflict
 			}
 			return prior, nil
@@ -78,12 +87,15 @@ func (e *Engine) CreateLoopJob(ctx context.Context, req CreateLoopJobRequest) (*
 	if emp == nil {
 		return nil, errors.New("select an existing Bot or saved workflow")
 	}
-	config, err := e.freezeLoop(ctx, SubmitTaskRequest{Description: req.Goal, Loop: &core.LoopConfig{Criteria: req.Criteria, MaxRounds: 1, WorkflowID: req.WorkflowID}}, mode, core.ChannelProject, emp)
+	config, err := e.freezeLoop(ctx, SubmitTaskRequest{Description: req.Goal, Loop: &core.LoopConfig{Criteria: req.Criteria, MaxRounds: 1, WorkflowID: req.WorkflowID}}, mode, core.ChannelProject, emp, true)
 	if err != nil {
 		return nil, err
 	}
 	now := time.Now().UTC()
-	job := &core.LoopJob{ID: id, ProjectID: p.ID, Title: strings.TrimSpace(req.Title), Goal: strings.TrimSpace(req.Goal), Criteria: strings.TrimSpace(req.Criteria), EmployeeID: employeeID, RunMode: mode, Mode: req.Mode, MaxRuns: req.MaxRuns, IntervalSeconds: req.IntervalSeconds, Status: "active", NextRunAt: now, RootPath: p.RootPath, Workspace: p.Workspace, WorkflowID: req.WorkflowID, Workflow: config.Workflow}
+	job := &core.LoopJob{ID: id, ProjectID: p.ID, Title: strings.TrimSpace(req.Title), Goal: loopJobGoal(req.Goal, config.Workflow), Criteria: strings.TrimSpace(req.Criteria), EmployeeID: employeeID, RunMode: mode, Mode: req.Mode, MaxRuns: req.MaxRuns, IntervalSeconds: req.IntervalSeconds, Status: "active", NextRunAt: now, RootPath: p.RootPath, Workspace: p.Workspace, WorkflowID: req.WorkflowID, Workflow: config.Workflow}
+	if job.Title == "" && config.Workflow != nil {
+		job.Title = config.Workflow.Name
+	}
 	// Intervals wait for the first due time, just like /loop. Count mode starts now.
 	if job.Mode == "interval" {
 		if job.IntervalSeconds < 60 || int64(job.IntervalSeconds) > int64((1<<63-1)/time.Second) {
@@ -370,7 +382,7 @@ func (e *Engine) settleLoopIterationLocked(ctx context.Context, job *core.LoopJo
 	} else if job.Status == "active" {
 		job.LastError = ""
 		switch {
-		case job.Mode == "count" && outcome == "COMPLETE":
+		case job.Mode == "count" && strings.TrimSpace(job.Criteria) != "" && outcome == "COMPLETE":
 			job.Status, job.NextRunAt = "completed", time.Time{}
 		case job.Mode == "count" && job.Runs >= job.MaxRuns:
 			job.Status, job.NextRunAt = "exhausted", time.Time{}

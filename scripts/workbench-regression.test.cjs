@@ -329,20 +329,30 @@ test('collapsed writes identify actual paths and only observed numeric changes, 
   const el=new Element();A.renderTool(el,A.merge(null,{type:'tool_execution_end',payload:JSON.stringify({toolName:'write',args:{path:'empty.txt'},changes:{added:0,removed:0}})}),{english:false});assert.match(el.textContent,/写入.*empty.txt.*\+0-0.*已完成/);
 });
 
-test('Shell headers show sanitized real commands and state; expanded previews retain JSON and explicit truncation',()=>{
+test('Shell details keep real errors and one incomplete-record note without noisy header badges',()=>{
   const f=fixture(),A=f.context.window.BotsTeamActivity,out=new Element();
   const start={id:1,task_id:'worker',run_id:'run',type:'tool_execution_start',payload:JSON.stringify({toolName:'bash',toolCallId:'shell',args:{command:'API_KEY=private-command node --check src/real.js'}})};
   let call=A.merge(null,start);A.renderTool(out,call,{english:true,status:'running'});assert.match(out.textContent,/node --check src\/real.js.*Running/);assert.doesNotMatch(out.textContent,/private-command|Output/);
   out.children[0].listeners.click();
   call=A.merge(call,{...start,type:'tool_execution_end',payload:JSON.stringify({toolName:'bash',exitCode:7,outputTruncated:true,summary:'{"errors":["actual failure"],"password":"private-output"}'})});
-  A.renderTool(out,call,{english:true});assert.equal(out.children[0].attributes['aria-expanded'],'true');assert.match(out.textContent,/Failed · exit 7.*Output\/error preview · truncated \(not a complete log\).*actual failure/s);assert.doesNotMatch(out.textContent,/private-command|private-output/);
+  A.renderTool(out,call,{english:true});assert.equal(out.children[0].attributes['aria-expanded'],'true');assert.match(out.textContent,/Failed · exit 7.*Output.*actual failure.*Only part of the output is available/s);assert.doesNotMatch(out.textContent,/private-command|private-output|[Tt]runcated|not a complete log|\[bounded\]/);
   const unknown=A.merge(null,{type:'tool_execution_end',payload:JSON.stringify({toolName:'powershell',args:{command:'Write-Output ok'},summary:'ok'})});
   assert.equal(A.describe(unknown,true).outcome,'Succeeded');assert.equal(A.describe(unknown,false).outcome,'成功');
   A.renderTool(out,unknown,{english:true});assert.doesNotMatch(out.textContent,/exit unknown|exit 0|退出码未知/);
   const failedUnknown=A.merge(null,{type:'tool_execution_end',payload:JSON.stringify({toolName:'bash',isError:true,summary:'permission denied'})});
   assert.equal(A.describe(failedUnknown,true).outcome,'Failed');assert.equal(A.describe(failedUnknown,false).outcome,'失败');assert.match(A.describe(failedUnknown,true).output,/permission denied/);
   const long=A.merge(null,{type:'tool_execution_end',payload:JSON.stringify({toolName:'bash',args:{command:'echo '+ 'x'.repeat(1500)},summary:'z'.repeat(5000)})});
-  const view=A.describe(long,false);assert.equal(view.commandTruncated,true);assert.match(view.outputLabel,/已截断.*非完整日志/);assert.ok(view.output.length<=2048);assert.match(view.output,/\[bounded\]/);
+  const view=A.describe(long,false);assert.equal(view.commandTruncated,true);assert.equal(view.outputLabel,'输出');assert.match(view.previewNote,/仅保留了部分命令和输出/);assert.ok(view.output.length<=2048);assert.ok(view.output.endsWith('…'));assert.doesNotMatch(view.output,/\[bounded\]/);
+  const row=new Element();A.renderTool(row,long,{english:true});assert.doesNotMatch(row.textContent,/Truncated|Only part|\[bounded\]|not a complete log/);assert.match(row.textContent,/Succeeded/);
+  assert.ok(descendants(row).find(el=>el.className==='activity-subject').textContent.length>220,'header ellipsis is visual, not another destructive JS slice');
+  row.children[0].listeners.click();assert.match(row.textContent,/Only part of the command and output is available/);assert.equal(descendants(row).filter(el=>el.className.includes('activity-preview-limit')).length,1,'one note covers command and output together');
+  A.renderTool(row,long,{english:false});assert.match(row.textContent,/仅保留了部分命令和输出/);assert.doesNotMatch(row.textContent,/Only part|[Tt]runcated|\[bounded\]/);
+  const old=A.merge(null,{type:'tool_execution_end',payload:JSON.stringify({toolName:'bash',args:{command:'echo old\n[bounded]'},summary:'older output\n[bounded]'})});
+  A.renderTool(row,old,{english:true});assert.match(row.textContent,/echo old….*older output….*Only part of the command and output/s);assert.doesNotMatch(row.textContent,/\[bounded\]/);
+  const short=A.merge(null,{type:'tool_execution_end',payload:JSON.stringify({toolName:'bash',args:{command:'printf ok'},summary:'ok',exitCode:0})});
+  A.renderTool(row,short,{english:true});assert.match(row.textContent,/Succeeded · exit 0.*Outputok/s);assert.doesNotMatch(row.textContent,/Only part|preview|complete log|[Tt]runcated/);
+  const upstream=A.merge(null,{type:'tool_execution_end',payload:JSON.stringify({toolName:'bash',args:{command:'build'},result:{structuredContent:{truncated:true},content:[{type:'text',text:'upstream preview'}]}})});
+  A.renderTool(row,upstream,{english:true});assert.match(row.textContent,/Only part of the output/);assert.equal(descendants(row).filter(el=>el.className.includes('activity-preview-limit')).length,1);
 });
 
 test('tool expansion survives end updates, replay, language changes and inspector remount, isolated by task and Run',()=>{

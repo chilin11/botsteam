@@ -234,7 +234,7 @@ func (e *Engine) submit(ctx context.Context, req SubmitTaskRequest, insideFence 
 	if mode == core.ModeLeader && (emp.Role != "leader" || emp.ID != p.LeaderEmployeeID) {
 		return nil, errors.New("leader mode requires project's configured leader")
 	}
-	if req.Loop, err = e.freezeLoop(ctx, req, mode, channel, emp); err != nil {
+	if req.Loop, err = e.freezeLoop(ctx, req, mode, channel, emp, false); err != nil {
 		return nil, err
 	}
 	t := &core.Task{ID: core.NewID("task"), ProjectID: p.ID, Title: req.Title, Description: req.Description, AssignedEmployeeID: id, Mode: mode, Channel: channel, ConversationID: req.ConversationID, Status: core.TaskPending, Loop: req.Loop}

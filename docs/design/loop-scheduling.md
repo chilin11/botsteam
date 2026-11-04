@@ -11,16 +11,18 @@ BotsTeam provides two explicit modes, rather than conflating periodic checks wit
 
 | Mode | First iteration | Next iteration | End |
 | --- | --- | --- | --- |
-| `count` | Immediately | After the previous task and all its children/processes settle | Criteria reported met, user-selected maximum consumed, manual stop, or an execution/cleanup problem |
+| `count` | Immediately | After the previous task and all its children/processes settle | User-selected maximum consumed, optional early-stop condition reported met, manual stop, or an execution/cleanup problem |
 | `interval` | After the selected interval (minimum one minute) | Next future cadence slot; no overlapping or catch-up iterations | Manual stop or an execution/cleanup problem; a successful individual check does **not** end the schedule |
 
 There is no hard-coded 3/100-round cap or hidden schedule expiry. Count is a positive integer selected by the user; interval mode has no count cap. A stopped/cancelled iteration consumes its admitted count. Increasing an exhausted plan's budget means creating a new plan, not silently rewriting a frozen one.
+
+The default is simple repetition, not goal-seeking: choose a saved workflow and a count/interval, or give a single Bot one per-run task. Workflow plans need no extra goal text; the server derives their iteration instruction from the frozen workflow name and steps. Optional workflow context can still be supplied. No completion criteria are required. The count-mode advanced option “stop early when a condition is met” sends nonempty `criteria`; otherwise `criteria` is empty. The new UI never sends a hidden condition for interval mode. Existing plans keep their saved criteria and behavior.
 
 The backend must be running and the machine awake. Missed intervals while busy, asleep or offline are skipped. This is not a cloud service, OS wake timer, arbitrary cron parser or real GitHub event subscription.
 
 ## Ownership and persistence
 
-- `loop_jobs` stores immutable goal, criteria, target Bot or frozen workflow/workspace and mutable scheduling state with revision CAS.
+- `loop_jobs` stores immutable per-run instruction (`goal`), optional completion criteria, target Bot or frozen workflow/workspace and mutable scheduling state with revision CAS; no schema migration is needed for empty criteria.
 - Creating a plan atomically creates a **new, dedicated project conversation**. It never reuses an ordinary empty chat. Repetitions keep their own session history, but never enter a Bot's independent direct-chat namespace.
 - Every fire creates a new root task in that conversation. `loop_job_runs` links task, plan and iteration, with uniqueness on task and plan/iteration. Task creation, audit, pointer, count and revision update commit in one transaction.
 - An iteration uses the existing Pi execution, permissions, approvals, questions, workspace lanes, usage accounting, handoffs and cancellation paths. Waiting for a timer holds no Pi process, run slot or workspace lane.
@@ -32,7 +34,7 @@ The backend must be running and the machine awake. Missed intervals while busy, 
 
 A settled iteration emits a durable `loop_outcome` enum based on the exact final `LOOP_STATUS` line. Scheduling never relies on a truncated summary or a streamed preview:
 
-- `COMPLETE`: the model reports the criteria met. A count plan ends; an interval plan waits for its next fire.
+- `COMPLETE`: the model reports this iteration finished (or the configured criteria met). A count plan ends early **only when it has nonempty criteria**; without them it continues until its count is consumed. An interval plan always waits for its next fire.
 - `CONTINUE`: the pass ended but more work remains. Count continues within the user's budget; interval waits for the next fire.
 - `BLOCKED`, missing/invalid marker, execution failure or cancellation: pause for inspection. No automatic replay of tools or partially executed releases.
 
@@ -51,6 +53,8 @@ Active plans protect their conversation/project from deletion or archiving even 
 - `GET /api/loops[?project_id=...]`
 - `POST /api/loops`: `{request_id, project_id, goal, criteria, assigned_employee_id|workflow_id, mode, max_runs|interval_seconds}`
 - `POST /api/loops/{id}`: `{revision, active}` for stop/resume.
+
+For `/api/loops`, `goal` is required for a single Bot but optional with `workflow_id`; `criteria` is optional. Empty criteria never imply a model-chosen stopping condition. Omitted workflow instructions are normalized against the frozen snapshot, including request-ID reconciliation after a template rename. The older single-task `POST /api/tasks` Loop contract is unchanged.
 
 Focused checks:
 

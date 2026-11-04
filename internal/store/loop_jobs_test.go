@@ -81,6 +81,13 @@ func TestLoopJobValidation(t *testing.T) {
 			t.Fatalf("interval %d: %v, duration %s", seconds, err, j.Interval())
 		}
 	}
+	for _, criteria := range []string{"", " \n "} {
+		j := loopJobPlan()
+		j.Criteria = criteria
+		if err := ValidateLoopJob(j); err != nil {
+			t.Fatalf("optional criteria %q rejected: %v", criteria, err)
+		}
+	}
 	invalid := map[string]func(*core.LoopJob){
 		"zero count":     func(j *core.LoopJob) { j.MaxRuns = 0 },
 		"negative count": func(j *core.LoopJob) { j.MaxRuns = -1 },
@@ -92,7 +99,7 @@ func TestLoopJobValidation(t *testing.T) {
 		"mode":           func(j *core.LoopJob) { j.Mode = "forever" },
 		"run mode":       func(j *core.LoopJob) { j.RunMode = core.ModeLeader },
 		"empty goal":     func(j *core.LoopJob) { j.Goal = " \n " },
-		"empty criteria": func(j *core.LoopJob) { j.Criteria = " " },
+		"long criteria":  func(j *core.LoopJob) { j.Criteria = strings.Repeat("x", 4097) },
 		"status":         func(j *core.LoopJob) { j.Status = "running" },
 		"no snapshot":    func(j *core.LoopJob) { j.WorkflowID = "wf_missing" },
 	}

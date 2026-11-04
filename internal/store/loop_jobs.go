@@ -57,8 +57,8 @@ func ValidateLoopJob(j *core.LoopJob) error {
 	if j == nil || j.ProjectID == "" || j.EmployeeID == "" {
 		return errors.New("loop project and Bot required")
 	}
-	if strings.TrimSpace(j.Goal) == "" || len(j.Goal) > 256*1024 || strings.TrimSpace(j.Criteria) == "" || len(j.Criteria) > 4096 || len(j.Title) > 4096 {
-		return errors.New("loop requires a goal, criteria and bounded task text")
+	if strings.TrimSpace(j.Goal) == "" || len(j.Goal) > 256*1024 || len(j.Criteria) > 4096 || len(j.Title) > 4096 {
+		return errors.New("loop requires a task and bounded optional completion criteria")
 	}
 	switch j.Mode {
 	case "count":
@@ -312,7 +312,7 @@ func (s *Store) StartLoopIteration(ctx context.Context, job *core.LoopJob, task 
 		ConversationID: j.ConversationID, Status: core.TaskPending, CreatedAt: now,
 		Loop: &core.LoopConfig{Criteria: j.Criteria, MaxRounds: 1, WorkflowID: j.WorkflowID, Workflow: j.Workflow, JobID: j.ID, Iteration: j.Runs + 1},
 	}
-	if err = insertPendingTask(ctx, tx, &t); err != nil {
+	if err = insertPendingTask(ctx, tx, &t, true); err != nil {
 		return err
 	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO loop_job_runs(loop_id,task_id,iteration) VALUES(?,?,?)`, j.ID, t.ID, t.Loop.Iteration); err != nil {

@@ -9,7 +9,7 @@ function dom() {
   const elements = new Map();
   const document = {hidden:false, activeElement:null, listeners:{}, addEventListener(k, f) { this.listeners[k] = f; }};
   class Element {
-    constructor(tag = 'div') { this.tagName = tag; this.children = []; this.dataset = {}; this.attributes = {}; this.listeners = {}; this.value = ''; this._text = ''; this.style = {setProperty(k,v) { this[k]=v; }}; this.hidden = false; this.scrollHeight = this.clientHeight = 500; this.scrollTop = 0; this.classes = new Set(); this.classList = {add:k=>this.classes.add(k), remove:k=>this.classes.delete(k), contains:k=>this.classes.has(k), toggle:(k,on)=>on?this.classes.add(k):this.classes.delete(k)}; }
+    constructor(tag = 'div') { this.tagName = tag; this.children = []; this.dataset = {}; this.attributes = {}; this.listeners = {}; this.value = ''; this._text = ''; this.style = {setProperty(k,v) { this[k]=v; }}; this.hidden = this.disabled = this.required = this.checked = this.open = false; this.scrollHeight = this.clientHeight = 500; this.scrollTop = 0; this.classes = new Set(); this.classList = {add:k=>this.classes.add(k), remove:k=>this.classes.delete(k), contains:k=>this.classes.has(k), toggle:(k,on)=>on?this.classes.add(k):this.classes.delete(k)}; }
     set textContent(v) { this._text = v; this.children = []; } get textContent() { return this._text + this.children.map(c=>c.textContent).join(''); }
     get firstElementChild() { return this.children[0]; } get options() { return this.children; }
     appendChild(child) { child.remove(); this.children.push(child); child.parentElement=this; return child; }
@@ -34,7 +34,7 @@ function dom() {
   document.querySelector = () => null;
   return {document, $, Element};
 }
-function fixture(saved = new Map()) {
+function fixture(saved = new Map(), language = 'en') {
   const {document, $, Element} = dom(), calls = [], selections = [], notices = [], timers = new Set();
   let project = {id:'A', name:'Demo project', root_path:'/demo', leader_employee_id:'leader'}, handler = async()=>response([]), uuid = 0;
   const storage = {getItem:k=>saved.get(k)||null, setItem:(k,v)=>saved.set(k,v), removeItem:k=>saved.delete(k)};
@@ -43,29 +43,72 @@ function fixture(saved = new Map()) {
   for(const file of ['workflows.js','loops.js','conversations.js']) vm.runInContext(source(file),context);
   const api = async (url, options) => { calls.push({url, options}); return handler(url,options); };
   const employees = [{id:'bot',name:'Demo Bot',role:'frontend'},{id:'leader',name:'Leader',role:'leader'}];
-  const c = new context.window.BotsTeamConversations({api, project:()=>project, language:()=> 'en', icon(){}, notice:m=>notices.push(m), onSelect:id=>selections.push(id), rerender(){}});
-  const m = new context.window.BotsTeamLoops.Manager({api, project:()=>project, language:()=> 'en', employees:()=>employees, name:e=>e.name, avatar(){}, available:()=>!!project, viewConversation:j=>c.selectLoop(j), show:id=>$(id).classList.add('active'), hide:id=>{if(m.canClose(id)){$(id).classList.remove('active');m.closed(id);}}});
-  const prepare = () => {m.scope=project.id; m.newPlan(); $('loop-task-goal').value='Goal';$('loop-task-criteria').value='Checks pass';$('loop-task-bot').value='bot';};
-  return {m,c,calls,selections,notices,$,context,document,Element,saved,timers,prepare,setHandler:h=>handler=h,setProject:p=>{project=p;}, response, writes:()=>calls.filter(c=>c.options?.method==='POST')};
+  const c = new context.window.BotsTeamConversations({api, project:()=>project, language:()=>language, icon(){}, notice:m=>notices.push(m), onSelect:id=>selections.push(id), rerender(){}});
+  const m = new context.window.BotsTeamLoops.Manager({api, project:()=>project, language:()=>language, employees:()=>employees, name:e=>e.name, avatar(){}, available:()=>!!project, viewConversation:j=>c.selectLoop(j), show:id=>$(id).classList.add('active'), hide:id=>{if(m.canClose(id)){$(id).classList.remove('active');m.closed(id);}}});
+  const prepare = () => {m.scope=project.id; m.newPlan(); $('loop-task-goal').value='Goal';$('loop-task-bot').value='bot';};
+  return {m,c,calls,selections,notices,$,context,document,Element,saved,timers,prepare,setLanguage:l=>{language=l;},setHandler:h=>handler=h,setProject:p=>{project=p;}, response, writes:()=>calls.filter(c=>c.options?.method==='POST')};
 }
 
 test('one Bot creates only a Loop plan with positive count >100 and an idempotency key', async()=>{
   const f=fixture(); f.prepare(); await tick(); f.$('loop-task-rounds').value='1001'; f.$('loop-task-bot').value='team'; await f.m.submit(); assert.equal(f.writes().length,0,'Team is not a Bot');
   f.$('loop-task-bot').value='bot'; f.setHandler(async(u,o)=>o?response(job({id:'loop-'+o.body.request_id}),201):response([])); await f.m.submit();
-  assert.equal(f.writes().length,1); const {url,options:{body}}=f.writes()[0];assert.equal(url,'/api/loops');assert.equal(body.assigned_employee_id,'bot');assert.equal(body.mode,'count');assert.equal(body.max_runs,1001);assert.equal(body.interval_seconds,0);assert.equal(body.request_id,'request-1');assert.equal(body.workflow_id,undefined);assert.equal(f.selections.length,0,'creation must not navigate');
+  assert.equal(f.writes().length,1); const {url,options:{body}}=f.writes()[0];assert.equal(url,'/api/loops');assert.equal(body.assigned_employee_id,'bot');assert.equal(body.goal,'Goal');assert.equal(body.criteria,'');assert.equal(body.mode,'count');assert.equal(body.max_runs,1001);assert.equal(body.interval_seconds,0);assert.equal(body.request_id,'request-1');assert.equal(body.workflow_id,undefined);assert.equal(f.selections.length,0,'creation must not navigate');
   assert.equal(f.calls.some(c=>c.url==='/api/tasks'||c.url==='/api/conversations'),false);
+});
+test('a Bot needs only its per-run task; hidden optional drafts are neither validated nor sent',async()=>{
+  const f=fixture();f.prepare();await tick();
+  assert.equal(f.$('loop-task-goal-group').hidden,false);assert.equal(f.$('loop-task-goal').required,true);assert.equal(f.$('loop-task-goal').disabled,false);
+  assert.equal(f.$('loop-task-advanced').open,false);assert.equal(f.$('loop-task-stop-early').checked,false);assert.equal(f.$('loop-task-criteria-group').hidden,true);assert.equal(f.$('loop-task-criteria').required,false);assert.equal(f.$('loop-task-criteria').disabled,true);
+  assert.equal(f.$('loop-task-workflow-goal-group').hidden,true);assert.equal(f.$('loop-task-workflow-goal').required,false);assert.equal(f.$('loop-task-workflow-goal').disabled,true);
+  f.$('loop-task-workflow-goal').value='Hidden workflow draft';f.$('loop-task-criteria').value='界'.repeat(4096);f.$('loop-task-goal').value=' \n ';await f.m.submit();
+  assert.equal(f.writes().length,0);assert.match(f.$('loop-task-error').textContent,/task for each run/);
+  f.$('loop-task-goal').value='  Check the inbox  ';const body=f.m.body();assert.equal(body.goal,'Check the inbox');assert.equal(body.criteria,'');assert.equal(body.title,'Check the inbox');
+});
+test('early stopping requires an explicit count-only opt-in and a nonempty byte-bounded condition',async()=>{
+  for(const executor of ['bot','workflow']) {
+    const f=fixture();f.prepare();await tick();
+    if(executor==='workflow'){f.m.picker.setList([{id:'wf',name:'Demo workflow',steps:[]}]);f.m.picker.setMode('workflow');}
+    f.$('loop-task-advanced').open=true;f.$('loop-task-stop-early').checked=true;f.$('loop-task-stop-early').dispatchEvent({type:'change'});
+    assert.equal(f.$('loop-task-criteria-group').hidden,false);assert.equal(f.$('loop-task-criteria').disabled,false);assert.equal(f.$('loop-task-criteria').required,true);assert.match(f.$('loop-task-schedule-hint').textContent,/finish early when its stop condition is met/);
+    for(const invalid of ['', ' \n ', '界'.repeat(1366)]){f.$('loop-task-criteria').value=invalid;assert.throws(()=>f.m.body(),/stop condition.*4096 bytes/);}
+    f.$('loop-task-criteria').value='x'.repeat(4096);assert.equal(f.m.body().criteria.length,4096);
+    f.$('loop-task-criteria').value='  Checks pass  ';assert.equal(f.m.body().criteria,'Checks pass');
+    f.$('loop-task-stop-early').checked=false;f.$('loop-task-stop-early').dispatchEvent({type:'change'});assert.equal(f.m.body().criteria,'');assert.equal(f.$('loop-task-criteria').disabled,true);assert.equal(f.$('loop-task-criteria').required,false);assert.equal(f.$('loop-task-criteria-group').hidden,true);
+    f.$('loop-task-stop-early').checked=true;f.$('loop-task-schedule').value='interval';f.$('loop-task-schedule').dispatchEvent({type:'change'});
+    assert.equal(f.m.body().criteria,'');assert.equal(f.$('loop-task-stop-early-group').hidden,true);assert.equal(f.$('loop-task-stop-early').disabled,true);assert.equal(f.$('loop-task-criteria-group').hidden,true);assert.equal(f.$('loop-task-criteria').required,false);assert.equal(f.$('loop-task-criteria').disabled,true);assert.equal(f.$('loop-task-advanced').hidden,executor==='bot');
+    f.$('loop-task-criteria').value='界'.repeat(4096);assert.equal(f.m.body().criteria,'','even an oversized interval draft stays local');
+    f.$('loop-task-schedule').value='count';f.m.syncForm();assert.equal(f.$('loop-task-stop-early').checked,true);assert.equal(f.$('loop-task-criteria').value,'界'.repeat(4096),'switching schedules preserves drafts');
+  }
 });
 test('interval uses only matching required fields, first interval semantics, and no run limit', async()=>{
   const f=fixture();f.prepare();await tick();f.$('loop-task-schedule').value='interval';f.$('loop-task-rounds').value='';f.$('loop-task-minutes').value='1';f.m.syncForm();
   assert.equal(f.$('loop-task-rounds').required,false);assert.equal(f.$('loop-task-rounds').disabled,true);assert.equal(f.$('loop-task-minutes').required,true);
-  const body=f.m.body();assert.equal(body.max_runs,0);assert.equal(body.interval_seconds,60);assert.match(f.$('loop-task-schedule-hint').textContent,/first run waits one interval/i);assert.match(f.$('loop-task-schedule-hint').textContent,/Each success ends only that run/);
+  const body=f.m.body();assert.equal(body.max_runs,0);assert.equal(body.interval_seconds,60);assert.equal(body.criteria,'');assert.match(f.$('loop-task-schedule-hint').textContent,/first run waits one interval/i);assert.match(f.$('loop-task-schedule-hint').textContent,/Each success ends only that run/);assert.match(f.$('loop-task-schedule-hint').textContent,/until you stop it manually/);assert.match(f.$('loop-task-runtime').textContent,/Failure or a blocker still pauses/);
   for(const invalid of ['0','-1','0.5','Infinity','']) {f.$('loop-task-minutes').value=invalid;assert.throws(()=>f.m.body());}
   f.$('loop-task-schedule').value='count';for(const invalid of ['0','-1','1.5','Infinity','']) {f.$('loop-task-rounds').value=invalid;assert.throws(()=>f.m.body());}
 });
 test('workflow uses saved workflow_id, never posts a DAG or model-scheduled task', async()=>{
   const f=fixture();f.prepare();await tick();f.m.picker.setList([{id:'wf',name:'Demo workflow',steps:[]}]);f.m.picker.setMode('workflow');f.$('loop-task-workflow').value='wf';f.m.syncForm();
-  const body=f.m.body();assert.equal(body.workflow_id,'wf');assert.equal(body.assigned_employee_id,undefined);assert.equal(body.workflow,undefined);assert.equal(f.$('loop-task-bot').required,false);assert.equal(f.$('loop-task-workflow').required,true);assert.match(f.$('loop-task-workflow-hint').textContent,/entire frozen DAG once.*Go schedules/);
+  const body=f.m.body();assert.equal(body.workflow_id,'wf');assert.equal(body.goal,'','never send the hidden Bot draft');assert.equal(body.criteria,'');assert.equal(body.assigned_employee_id,undefined);assert.equal(body.workflow,undefined);assert.equal(f.$('loop-task-bot').required,false);assert.equal(f.$('loop-task-workflow').required,true);assert.equal(f.$('loop-task-goal-group').hidden,true);assert.equal(f.$('loop-task-goal').required,false);assert.equal(f.$('loop-task-goal').disabled,true);assert.equal(f.$('loop-task-workflow-goal-group').hidden,false);assert.equal(f.$('loop-task-workflow-goal').required,false);assert.equal(f.$('loop-task-workflow-goal').disabled,false);assert.match(f.$('loop-task-workflow-hint').textContent,/entire frozen DAG once.*Go schedules/);
   f.m.picker.loadError='offline';f.m.syncForm();assert.equal(f.$('btn-start-loop').disabled,true);assert.throws(()=>f.m.body());
+});
+test('workflow count and interval plans POST without a goal or criteria; optional notes use a separate draft',async()=>{
+  for(const mode of ['count','interval']) {
+    const f=fixture();f.prepare();await tick();f.m.picker.setList([{id:'wf',name:'Demo workflow',steps:[]}]);f.m.picker.setMode('workflow');f.$('loop-task-schedule').value=mode;f.m.syncForm();
+    f.$('loop-task-workflow-goal').value='  Workflow-only notes  ';assert.equal(f.m.body().goal,'Workflow-only notes');
+    f.m.picker.setMode('bot');assert.equal(f.m.body().goal,'Goal');assert.equal(f.$('loop-task-workflow-goal').disabled,true);
+    f.m.picker.setMode('workflow');assert.equal(f.$('loop-task-workflow-goal').value,'  Workflow-only notes  ');assert.equal(f.$('loop-task-goal').value,'Goal');
+    f.$('loop-task-workflow-goal').value='';f.$('loop-task-goal').value='';f.$('loop-task-criteria').value='Hidden count draft';
+    f.setHandler(async(u,o)=>o?response(job({id:'loop-'+o.body.request_id,workflow_id:'wf',goal:'Run Demo workflow',criteria:'',mode}),201):response([]));await f.m.submit();
+    assert.equal(f.writes().length,1);const body=f.writes()[0].options.body;assert.equal(body.goal,'');assert.equal(body.criteria,'');assert.equal(body.workflow_id,'wf');assert.equal(body.assigned_employee_id,undefined);assert.equal(body.mode,mode);assert.equal(f.m.formOpen,false);
+    assert.deepEqual(Object.keys(body).sort(),['project_id','title','goal','criteria','mode','max_runs','interval_seconds','workflow_id','request_id'].sort(),'no additional API fields');
+  }
+});
+test('starting a new plan resets advanced options and both mode drafts',async()=>{
+  const f=fixture();f.prepare();await tick();f.$('loop-task-stop-early').checked=true;f.$('loop-task-advanced').open=true;f.$('loop-task-workflow-goal').value='Notes';f.$('loop-task-criteria').value='Condition';f.$('loop-task-schedule').value='interval';f.m.syncForm();
+  f.m.o.hide('loop-task-modal');await tick();f.m.newPlan();await tick();
+  assert.equal(f.$('loop-task-advanced').open,false);assert.equal(f.$('loop-task-stop-early').checked,false);for(const id of ['loop-task-goal','loop-task-workflow-goal','loop-task-criteria'])assert.equal(f.$(id).value,'');
+  assert.equal(f.$('loop-task-schedule').value,'count');assert.equal(f.$('loop-task-rounds').value,'3');assert.equal(f.$('loop-task-minutes').value,'5');assert.equal(f.$('loop-task-criteria').required,false);assert.equal(f.$('loop-task-criteria').disabled,true);assert.match(f.$('loop-task-schedule-hint').textContent,/By default, the plan runs all scheduled runs/);
 });
 test('lost creation acknowledgement only GETs derived ID; reopening and reload cannot bypass lock', async()=>{
   const f=fixture();f.prepare();await tick();f.setHandler(async(u,o)=>{if(o)throw Error('lost acknowledgement');return response([]);});await f.m.submit();await f.m.submit();
@@ -78,11 +121,12 @@ test('uncertain POST reconciles matching ID only, without automatically navigati
   const f=fixture();f.prepare();await tick();f.setHandler(async(u,o)=>{if(o)throw Error('lost');return response([job()]);});await f.m.submit();assert.equal(f.writes().length,1);assert.equal(f.m.pending.size,0);assert.equal(f.selections.length,0);assert.equal(f.m.formOpen,false);
 });
 test('definite rejection retains form and allows deliberate correction, no automatic retry',async()=>{
-  const f=fixture();f.prepare();await tick();f.setHandler(async()=>response({error:'Invalid bot'},422));await f.m.submit();assert.equal(f.m.pending.size,0);assert.equal(f.writes().length,1);assert.equal(f.m.formOpen,true);assert.equal(f.$('loop-task-goal').value,'Goal');assert.match(f.$('loop-task-error').textContent,/Invalid bot/);
+  const f=fixture();f.prepare();await tick();f.$('loop-task-stop-early').checked=true;f.$('loop-task-advanced').open=true;f.$('loop-task-criteria').value='Checks pass';f.$('loop-task-workflow-goal').value='Workflow draft';f.m.syncForm();f.setHandler(async()=>response({error:'Invalid bot'},422));await f.m.submit();assert.equal(f.m.pending.size,0);assert.equal(f.writes().length,1);assert.equal(f.m.formOpen,true);assert.equal(f.$('loop-task-goal').value,'Goal');assert.equal(f.$('loop-task-workflow-goal').value,'Workflow draft');assert.equal(f.$('loop-task-stop-early').checked,true);assert.equal(f.$('loop-task-criteria').value,'Checks pass');assert.equal(f.$('loop-task-criteria').required,true);assert.equal(f.$('loop-task-criteria').disabled,false);assert.equal(f.$('loop-task-advanced').open,true);assert.equal(f.writes()[0].options.body.criteria,'Checks pass');assert.match(f.$('loop-task-error').textContent,/Invalid bot/);
 });
 test('write is single flight, locks form, and cannot late-navigate across project generations',async()=>{
   const f=fixture();f.prepare();await tick();let resolve;f.setHandler((u,o)=>o?new Promise(r=>resolve=r):Promise.resolve(response([])));
   const save=f.m.submit();await f.m.submit();assert.equal(f.writes().length,1);assert.equal(f.$('loop-task-goal').disabled,true);assert.equal(f.m.canClose('loop-task-modal'),false);
+  for(const id of ['loop-task-goal','loop-task-workflow-goal','loop-task-criteria','loop-task-stop-early','loop-task-rounds','loop-task-minutes','loop-task-bot','loop-task-workflow','loop-task-schedule']){assert.equal(f.$(id).disabled,true,id);assert.equal(f.$(id).required,false,id);}
   f.setProject({id:'B'});f.m.reset();f.setProject({id:'A'});f.m.open();resolve(response(job(),201));await save;assert.equal(f.selections.length,0);assert.equal(f.m.formOpen,false);assert.equal(f.$('loop-task-modal').classList.contains('active'),false);
 });
 test('stop/resume sends revision once; stale 409 refreshes without repeating an action',async()=>{
@@ -111,6 +155,24 @@ test('render covers five statuses, zero next time, error and safely displays unt
   const f=fixture();f.m.scope='A';f.m.fresh=true;f.m.list=[job({title:'<img onerror=bad>',next_run_at:'0001-01-01T00:00:00Z'}),job({id:'two',current_task_id:'t'}),job({id:'three',status:'paused',last_error:'Offline'}),job({id:'four',status:'completed'}),job({id:'five',status:'exhausted'})];f.m.render();
   const text=f.$('loops-list').textContent;for(const match of [/Waiting/,/Running/,/Paused/,/Completed/,/Runs exhausted/,/Offline/,/<img onerror=bad>/,/Run 0\/1001/])assert.match(text,match);assert.doesNotMatch(text,/0001/);assert.equal(f.$('loops-list').querySelector('img'),null);
 });
+test('cards distinguish full-count runs, legacy early stopping, and interval per-run conditions',()=>{
+  const f=fixture();
+  for(const criteria of ['', ' \n ', undefined]) {
+    const node=new f.Element('article');f.m.renderJob(node,job({criteria}));const detail=node.querySelector('details');assert.equal(detail.querySelector('summary').textContent,'Task details');assert.equal(detail.querySelectorAll('p').length,1);assert.equal(detail.querySelector('h4'),null);assert.match(node.textContent,/By count · run all scheduled runs/);assert.doesNotMatch(node.textContent,/finish early|stop condition/i);
+  }
+  const legacy=new f.Element('article');f.m.renderJob(legacy,job());assert.match(legacy.textContent,/By count · can finish early/);assert.equal(legacy.querySelector('h4').textContent,'Stop condition');assert.equal(legacy.querySelector('details').querySelectorAll('p').length,2);
+  const interval=new f.Element('article');f.m.renderJob(interval,job({mode:'interval',interval_seconds:60}));assert.match(interval.textContent,/Every 1 min · until stopped manually/);assert.equal(interval.querySelector('h4').textContent,'Per-run completion condition');assert.match(interval.querySelector('summary').textContent,/per-run completion condition/);assert.doesNotMatch(interval.textContent,/stop condition|finish early/i);
+  f.setLanguage('zh');f.m.renderJob(legacy,job());assert.match(legacy.querySelector('summary').textContent,/任务说明与停止条件/);assert.equal(legacy.querySelector('h4').textContent,'停止条件');f.m.renderJob(interval,job({mode:'interval',interval_seconds:60}));assert.equal(interval.querySelector('h4').textContent,'本轮完成条件');assert.doesNotMatch(interval.textContent,/停止条件|提前结束/);
+});
+test('simplified form labels, hints and validation are complete in Chinese and English',async()=>{
+  const labels={en:['Task for each run','Advanced settings (optional)','Additional instructions (optional)','Stop early when a condition is met','Stop condition'],zh:['每轮执行什么','高级设置（可选）','补充说明（可选）','满足条件后提前结束','停止条件']};
+  for(const language of ['en','zh']) {
+    const f=fixture(new Map(),language);f.prepare();await tick();['goal','advanced','workflow-goal','stop-early','criteria'].forEach((id,i)=>assert.equal(f.$(`loop-task-${id}-label`).textContent,labels[language][i]));
+    assert.match(f.$('loop-task-schedule-hint').textContent,language==='en'?/By default, the plan runs all scheduled runs/:/默认跑满设定次数/);assert.match(f.$('loop-task-runtime').textContent,language==='en'?/Failure or a blocker still pauses/:/失败或遇阻仍会暂停/);
+    f.$('loop-task-goal').value='';assert.throws(()=>f.m.body(),language==='en'?/task for each run/:/每轮执行的任务/);f.$('loop-task-goal').value='Task';f.$('loop-task-stop-early').checked=true;assert.throws(()=>f.m.body(),language==='en'?/stop condition/:/停止条件/);
+    f.$('loop-task-schedule').value='interval';f.m.syncForm();assert.match(f.$('loop-task-schedule-hint').textContent,language==='en'?/until you stop it manually/:/直到你手动停止/);assert.equal(f.m.body().criteria,'');
+  }
+});
 test('ordinary list/latest/observe exclude loop_id, explicit Loop survives polls without saving latest',async()=>{
   const f=fixture();f.setHandler(async url=>response(url.includes('archived=1')?[]:[{id:'private-loop',project_id:'A',loop_id:job().id},{id:'normal',project_id:'A',title:'Loop prefix is an ordinary title'}]));await f.c.load();assert.equal(f.c.selected,'normal');assert.equal(f.c.list.length,1);assert.equal(f.c.loopConversations.size,1);
   f.c.selectLoop(job());const count=f.selections.length;await f.c.load();assert.equal(f.c.selected,'private-loop');assert.equal(f.selections.length,count);assert.equal(f.saved.get('botsteam_conversation:A'),'normal');const reads=f.calls.length;f.c.observe(new Set(['private-loop']));assert.equal(f.calls.length,reads);
@@ -124,6 +186,9 @@ test('normal create exits Loop, late list cannot undo explicit selection, and pr
 });
 test('markup has no fixed count cap; scripts are CSP-safe and styles include narrow/reduced-motion support',()=>{
   const html=source('index.html'),js=source('loops.js'),css=source('loops.css');const count=html.match(/<input[^>]+id="loop-task-rounds"[^>]*>/)[0];assert.doesNotMatch(count,/\bmax=/);assert.match(count,/min="1"/);assert.match(html,/src="loops.js"/);assert.doesNotMatch(js,/innerHTML|\/api\/tasks|setInterval/);assert.match(css,/max-width: 520px/);assert.match(css,/prefers-reduced-motion/);assert.doesNotMatch(css,/transition:\s*all/);
+  const advanced=html.match(/<details\b[^>]*id="loop-task-advanced"[^>]*>([\s\S]*?)<\/details>/);assert.ok(advanced);assert.doesNotMatch(advanced[0].split('>')[0],/\bopen(?:\s|=|$)/);assert.match(advanced[1],/id="loop-task-workflow-goal"/);assert.match(advanced[1],/id="loop-task-criteria"/);
+  const checkbox=html.match(/<input[^>]+id="loop-task-stop-early"[^>]*>/)[0];assert.match(checkbox,/type="checkbox"/);assert.doesNotMatch(checkbox,/\bchecked(?:\s|=|>)/);
+  const criteria=html.match(/<textarea[^>]+id="loop-task-criteria"[^>]*>/)[0];assert.match(criteria,/\bdisabled\b/);assert.doesNotMatch(criteria,/\brequired\b/);assert.match(html,/每轮执行什么 \/ Task for each run/);assert.doesNotMatch(html,/目标 \/ Goal|Acceptance criteria/);
 });
 
 test('load error preserves prior rows, disables revision controls, and recovers to a real empty state',async()=>{

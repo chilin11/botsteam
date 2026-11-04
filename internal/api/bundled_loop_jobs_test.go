@@ -239,6 +239,25 @@ func TestBundledScheduledLoopCountAndIsolation(t *testing.T) {
 	}
 }
 
+func TestBundledScheduledLoopSimpleRepeat(t *testing.T) {
+	var repeatPrompt atomic.Bool
+	f := newScheduledFixture(t, func(body scheduledModelRequest, n int) scheduledReply {
+		raw, _ := json.Marshal(body)
+		if strings.Contains(string(raw), "COMPLETE does not end the repeating plan") {
+			repeatPrompt.Store(true)
+		}
+		return scheduledReply{Text: fmt.Sprintf("Pass %d done.\nLOOP_STATUS: COMPLETE", n)}
+	})
+	job, err := f.eng.CreateLoopJob(f.ctx, engine.CreateLoopJobRequest{ProjectID: "proj_botsteam", Goal: "Read the local fixture once per iteration", AssignedEmployeeID: "bot_frontend", Mode: "count", MaxRuns: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	job = f.wait(t, job.ID, func(j *core.LoopJob) bool { return j.Status != "active" })
+	if job.Status != "exhausted" || job.Runs != 3 || f.requests.Load() != 3 || !repeatPrompt.Load() {
+		t.Fatalf("COMPLETE ended an unconditioned plan early or lost repeat instructions: %+v requests=%d prompt=%v", job, f.requests.Load(), repeatPrompt.Load())
+	}
+}
+
 func TestBundledScheduledLoopIntervalStopResume(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once

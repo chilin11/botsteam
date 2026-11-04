@@ -3,6 +3,9 @@
   "use strict";
   const parse = value => { try { const data=JSON.parse(value);return data && typeof data==="object" && !Array.isArray(data)?data:{}; } catch { return {}; } };
   const clip = (value, max = 2048) => typeof value === "string" ? value.length > max ? value.slice(0, max - 10) + "\n[bounded]" : value : "";
+  // Storage markers are not UI labels. Explain incomplete records once, inside
+  // the expanded details; the collapsed command uses ordinary visual ellipsis.
+  const previewText = value => value.replace(/\n?\[bounded\]/g, "…");
   const integer = value => Number.isSafeInteger(value) && value >= 0;
   const changes = value => value && integer(value.added) && integer(value.removed) ? {added:value.added,removed:value.removed} : null;
   const shell = name => ["bash","powershell"].includes(name);
@@ -127,10 +130,14 @@
       } else output = redact(raw);
     }
     if (file && call.error) outcome = text("失败 · 请检查路径、权限或运行状态","Failed · check path, permissions or run status");
+    const commandTruncated=isShell && !!(call.commandTruncated || command.includes("[bounded]"));
+    const outputTruncated=!!(call.outputTruncated || call.summary?.length>2048 || call.summary?.includes("[bounded]"));
     const subject=file?(path||text("文件未知","Unknown file")):isShell?(command||text("命令未知","Unknown command")):search?(query||path||text("目标未知","Unknown target")):detail;
     const counts=changed && call.ended && !call.error ? changes(call.changes) : null;
-    return {title, subject, detail, outcome, output, counts, changed, isShell, isPath, quietOutcome:!isShell&&!call.handedOff&&!call.error&&(call.ended||["running","pending"].includes(status)), commandTruncated:isShell && (call.commandTruncated || /\[bounded\]/.test(detail)),
-      outputLabel:isShell?text("输出/错误预览","Output/error preview")+(call.outputTruncated || call.summary?.length>2048 || call.summary?.includes("[bounded]")?text(" · 已截断（非完整日志）"," · truncated (not a complete log)"):text("（非完整日志）"," (not a complete log)")):"",
+    const missing=commandTruncated&&outputTruncated?text("命令和输出","command and output"):commandTruncated?text("命令","command"):text("输出","output");
+    return {title, subject:isShell?previewText(subject):subject, detail:isShell?previewText(detail):detail, outcome, output:isShell?previewText(output):output, counts, changed, isShell, isPath, quietOutcome:!isShell&&!call.handedOff&&!call.error&&(call.ended||["running","pending"].includes(status)), commandTruncated, outputTruncated,
+      outputLabel:isShell?text("输出","Output"):text("结果","Result"),
+      previewNote:isShell&&(commandTruncated||outputTruncated)?text(`此记录仅保留了部分${missing}。`,`Only part of the ${missing} is available in this record.`):"",
       path, error:call.error, active:!call.ended && ["running","pending"].includes(status)};
   }
   const node = (tag, cls, value) => { const el=document.createElement(tag); el.className=cls; if(value !== undefined)el.textContent=value; return el; };
@@ -144,7 +151,7 @@
     mark.title=view.outcome;mark.setAttribute("aria-label",view.outcome);
     const title=node("strong","",view.title);title.title=view.title;header.append(mark,title);
     if(view.subject){
-      const flat=view.subject.replace(/\s+/g," ").trim(),compact=flat.length>220?(view.isPath?flat.slice(0,64)+"…"+flat.slice(-155):flat.slice(0,219)+"…"):flat;
+      const flat=view.subject.replace(/\s+/g," ").trim(), compact=!view.isShell&&flat.length>220?(view.isPath?flat.slice(0,64)+"…"+flat.slice(-155):flat.slice(0,219)+"…"):flat;
       const subject=node("code","activity-subject"+(view.isPath?" activity-path":""),compact);subject.title=view.subject;header.append(subject);
     }
     if(view.changed){
@@ -153,7 +160,6 @@
       else {counts.textContent="+? -?";counts.title=options.english?"Line counts unknown":"变更行数未知";}
       header.append(counts);
     }
-    if(view.commandTruncated){const note=node("span","activity-preview-note",options.english?"Truncated":"已截断");note.title=options.english?"Command truncated; the stored preview is incomplete":"命令已截断；当前保存的预览不完整";header.append(note);}
     const outcome=node("span","activity-outcome"+(view.quietOutcome?" activity-outcome-quiet":""),view.outcome);outcome.title=view.outcome;header.append(outcome);
     if(expandable){
       header.type="button";header.setAttribute("aria-expanded",String(open));
@@ -185,9 +191,10 @@
     if(parameters.children.length)container.appendChild(parameters);
     const result=node("section","activity-result");
     if(view.output||view.isShell){
-      result.appendChild(node("div","activity-preview-note activity-output-label",view.outputLabel||(en?"Result preview":"结果预览")));
+      result.appendChild(node("div","activity-preview-note activity-output-label",view.outputLabel));
       result.appendChild(node("pre","activity-output",view.output||(en?"No output captured.":"未捕获到输出。")));
     }
+    if(view.previewNote)result.appendChild(node("p","activity-preview-note activity-preview-limit",view.previewNote));
     if(result.children.length)container.appendChild(result);
   }
   function renderQuestion(container,entry,options={}) {
