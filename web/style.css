@@ -139,7 +139,6 @@ a { color: var(--accent-cyan); text-underline-offset: 3px; }
 .sidebar-item-dot { display: none; width: 5px; height: 5px; border-radius: 50%; flex: 0 0 5px; background: var(--accent-emerald); }
 .sidebar-item.is-running .sidebar-item-dot { display: block; }
 .sidebar-item.is-running .sidebar-bot-time { color: var(--accent-emerald); }
-.sidebar-bot-time.is-resource { font-variant-numeric: tabular-nums; }
 .sidebar-empty, .empty-state { padding: 12px 8px; font-size: 13px; color: var(--text-dim); overflow-wrap: anywhere; }
 .project-item-info { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
 .project-item-info .sidebar-item-name, .sidebar-project-path { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -173,6 +172,8 @@ a { color: var(--accent-cyan); text-underline-offset: 3px; }
 .conversation-list.is-archived .conversation-title { font-size: 12px; color: var(--text-dim); }
 @media (hover: none) { .conversation-action.icon { display: inline-flex; } }
 .sidebar-project-row { display: flex; align-items: center; gap: 2px; min-width: 0; }
+.sidebar-project-live { display: none; width: 7px; height: 7px; border-radius: 50%; flex: 0 0 7px; margin-left: auto; background: var(--accent-rose); }
+.sidebar-item.is-live .sidebar-project-live { display: block; animation: live-ripple-rose 1.8s var(--ease-out) infinite; }
 .sidebar-project-row > .sidebar-item { flex: 1 1 0; min-width: 0; }
 .sidebar-project-delete { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 26px; width: 26px; height: 28px; padding: 0; border-radius: 6px; color: var(--text-dim); opacity: 0; }
 .sidebar-project-row:hover .sidebar-project-delete, .sidebar-project-row:focus-within .sidebar-project-delete { opacity: 1; }
@@ -1491,6 +1492,7 @@ button { transition: background-color var(--duration-fast) ease-out, border-colo
 @keyframes disclose { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
 @keyframes flash-ok { 0% { opacity: 0; transform: translateY(3px); color: var(--accent-emerald); } 18% { opacity: 1; transform: none; color: var(--accent-emerald); } 70% { color: var(--accent-emerald); } }
 @keyframes live-ripple { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent-emerald) 60%, transparent); } 100% { box-shadow: 0 0 0 7px transparent; } }
+@keyframes live-ripple-rose { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent-rose) 60%, transparent); } 100% { box-shadow: 0 0 0 7px transparent; } }
 @keyframes track-shimmer { from { background-position: -80% 0; } to { background-position: 180% 0; } }
 @keyframes hero-breathe { 0%, 100% { opacity: .7; transform: scale(.96); } 50% { opacity: 1; transform: scale(1.04); } }
 @media (prefers-reduced-motion: reduce) {

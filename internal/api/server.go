@@ -75,6 +75,7 @@ func (s *Server) routes() {
 			"live_runs":            runs,
 			"live_jobs":            jobs,
 			"cleanup_pending_runs": cleanup,
+			"live_project_ids":     s.engine.LiveProjectIDs(),
 			"max_concurrency":      s.engine.ConcurrencyLimit(),
 		})
 	})
@@ -106,7 +107,6 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/tasks/{id}", s.handleGetTask)
 	s.mux.HandleFunc("GET /api/tasks/{id}/changes", s.handleTurnChanges)
 	s.mux.HandleFunc("GET /api/tasks/{id}/usage", s.handleTurnUsage)
-	s.mux.HandleFunc("GET /api/resources", s.handleRunResources)
 	s.mux.HandleFunc("GET /api/conversations", s.handleListConversations)
 	s.mux.HandleFunc("POST /api/conversations", s.handleCreateConversation)
 	s.mux.HandleFunc("POST /api/conversations/{id}", s.handleUpdateConversation)

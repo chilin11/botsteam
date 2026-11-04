@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -439,6 +440,32 @@ func (e *Engine) RuntimeActivity() (runs, jobs, cleanup int) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return len(e.activeRuns), len(e.jobs) + len(e.compactions), len(e.remoteReservations)
+}
+
+// LiveProjectIDs lists projects with registered local work (queued, running or
+// waiting tasks and context compactions), so the sidebar can mark projects
+// whose Bots are busy. Cleanup-only reservations are not live work.
+func (e *Engine) LiveProjectIDs() []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	seen := map[string]bool{}
+	out := []string{}
+	add := func(id string) {
+		if id != "" && !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	for _, j := range e.jobs {
+		add(j.projectID)
+	}
+	for _, c := range e.compactions {
+		if c != nil && c.task != nil {
+			add(c.task.ProjectID)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 func (e *Engine) AgentDir() string { return e.opts.AgentDir }
 func (e *Engine) CancelTask(ctx context.Context, id string) error {

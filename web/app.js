@@ -604,6 +604,7 @@
       }
       item.appendChild(avatar);
       item.appendChild(info);
+      window.BotsTeamProjectLive?.mount(item);
       item.addEventListener("click", () => { if (switchProject(p.id)) focusComposer(); });
       const row = document.createElement("div"); row.className = "sidebar-project-row";
       const remove = document.createElement("button"); remove.type = "button"; remove.className = "sidebar-project-delete";
@@ -664,7 +665,6 @@
       const time = document.createElement("span");
       time.className = "sidebar-bot-time";
       time.textContent = isRunning ? (currentLang === "en" ? "Active" : "运行中") : (currentLang === "en" ? "Ready" : "就绪");
-      if (isRunning) window.BotsTeamResources?.apply(time, emp.id);
 
       topRow.appendChild(name);
       topRow.appendChild(time);
@@ -950,6 +950,7 @@
       if (currentProject && (!eventSource || eventSource.readyState === 2)) startSSE();
       statusActiveRuns = data.live_runs ?? data.active_runs ?? 0;
       statusCleanupPending = data.cleanup_pending_runs || 0;
+      window.BotsTeamProjectLive?.update(data.live_project_ids, () => currentLang === "en");
       renderConnectionStatus();
       updateSendStopButton();
       renderSidebarBots();
@@ -3040,7 +3041,6 @@
   // --- Event Listeners Attachment ---
 
   function setupEventListeners() {
-    window.BotsTeamResources?.start(apiFetch, () => currentLang === "en");
     if (window.BotsTeamBotFast) botFastManager = new window.BotsTeamBotFast({
       api: apiFetch, employees: () => employees, providers: () => configuredProviders, model: modelForEmployee,
       language: () => currentLang, name: employeeDisplayName, notice: showNotice,
