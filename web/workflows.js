@@ -103,7 +103,7 @@
       const heading = el("div", "settings-pane-heading");
       // Plain-language guide: what it is, one complete example, how it starts.
       const example = el("p", "wf-intro-example");
-      example.append(el("strong", "", this.text("例如「处理 GitHub Issues」：", "Example \"Handle GitHub issues\": ")), document.createTextNode(this.text("初级后端 查看新 issue、挑出要修的 → 高级后端 修复 → 代码审查 检查改动 → 初级后端 发布新版本", "Junior backend reviews new issues and picks what to fix → Senior backend fixes them → Code reviewer checks the changes → Junior backend publishes a release")));
+      example.append(el("strong", "", this.text("例如「处理 GitHub Issues」：", "Example \"Handle GitHub issues\": ")), document.createTextNode(this.text("初级后端 查看新 issue、挑出要修的 → 高级后端 修复 → 代码审查 检查改动 → 初级后端 发布新版本", "Junior Backend reviews new issues and picks what to fix → Senior Backend fixes them → Reviewer checks the changes → Junior Backend publishes a release")));
       heading.append(
         el("p", "", this.text("把常用的做事流程存下来：哪个 Bot 先做、哪个接着做、每步做什么。所有项目通用，每步只写一句话，具体怎么做由各 Bot 自己判断。", "Save a routine way of working: which Bot goes first, who follows, and what each step does. Usable in every project; one line per step, and each Bot works out the details.")),
         example,

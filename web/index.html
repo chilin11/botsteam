@@ -298,7 +298,7 @@
                   <h3 data-i18n="skillsAndMemory">技能与记忆</h3>
                   <p data-i18n="skillsMemoryDesc">项目技能与工程经验按需检索与激活，支持自主沉淀与主动修正。</p>
                 </div>
-                <div class="skills-subnav-toggle" role="tablist" aria-label="技能与记忆分区">
+                <div class="skills-subnav-toggle" role="tablist" aria-label="技能与记忆分区 / Skills and memory">
                   <button type="button" class="subnav-pill active" id="btn-subnav-skills" data-sub="skills" role="tab" aria-selected="true"><span data-icon="book" data-icon-size="14"></span><span data-i18n="skillsLabel">项目技能</span></button>
                   <button type="button" class="subnav-pill" id="btn-subnav-memory" data-sub="memory" role="tab" aria-selected="false"><span data-icon="layers" data-icon-size="14"></span><span data-i18n="memoriesLabel">经验记忆</span></button>
                 </div>
@@ -316,7 +316,7 @@
                     <div class="grok-form-group"><label for="skill-name-input" data-i18n="skillName">技能名称</label><input type="text" id="skill-name-input" class="grok-input" placeholder="e.g. database-migration" required></div>
                     <div class="grok-form-group"><label for="skill-employee-select" data-i18n="skillEmployee">归属成员</label><select id="skill-employee-select" class="grok-select"></select></div>
                   </div>
-                  <div class="grok-form-group"><label for="skill-desc-input" data-i18n="skillDesc">简短说明</label><input type="text" id="skill-desc-input" class="grok-input" placeholder="在何种场景下激活此技能" required></div>
+                  <div class="grok-form-group"><label for="skill-desc-input" data-i18n="skillDesc">简短说明</label><input type="text" id="skill-desc-input" class="grok-input" placeholder="在何种场景下使用此技能 / When should this skill be used" required></div>
                   <div class="grok-form-group"><label for="skill-body-input" data-i18n="skillBody">技能指令与知识正文</label><textarea id="skill-body-input" class="grok-textarea" rows="5" placeholder="## When to use&#10;...&#10;## Guidelines&#10;..." required></textarea></div>
                   <div class="skill-form-actions">
                     <button type="button" class="grok-btn grok-btn-subtle" id="btn-cancel-skill" data-i18n="cancel">取消</button>
@@ -426,6 +426,7 @@
   <script src="chat-state.js"></script>
   <script src="context.js"></script>
   <script src="project-live.js"></script>
+  <script src="localize.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

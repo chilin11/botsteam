@@ -88,6 +88,7 @@
     create() { const root = el("section", "team-plan"); root.setAttribute("aria-label", "Team pipeline"); return root; }
     update(root, plan, tasksByID, english = false) {
       const model = view(plan, tasksByID, id => this.nameOf(id), english);
+      root.setAttribute("aria-label", pick(english, "团队流程", "Team pipeline"));
       const shape = `${english}|${JSON.stringify(plan.workflow || null)}|${JSON.stringify((plan.tasks || []).map(work => [work.key,work.task_id,this.nameOf(work.assigned_employee_id),work.title,work.acceptance,work.assessment,work.member_level]))}`;
       if (root._shape !== shape) this.build(root, plan, model, english, shape);
       const refs = root._refs;

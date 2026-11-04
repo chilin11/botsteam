@@ -552,7 +552,7 @@
         (this.options.employees?.() || []).forEach(emp => {
           const opt = document.createElement("option");
           opt.value = emp.id;
-          opt.textContent = `${emp.name} (${emp.role})`;
+          opt.textContent = this.options.employeeName?.(emp) || emp.name;
           empSelect.appendChild(opt);
         });
       }
@@ -575,10 +575,15 @@
           const card = node("article", "skill-card");
           const top = node("div", "skill-card-top");
           const title = node("strong", "skill-card-title", skill.name);
-          const meta = node("span", "skill-card-meta", skill.builtin ? this.text("全体成员 · 按需加载", "All members · loaded on demand") : `r${skill.revision} · ${member?.name || skill.employee_id}`);
+          const meta = node("span", "skill-card-meta", skill.builtin ? this.text("全体成员 · 按需加载", "All members · loaded on demand") : `r${skill.revision} · ${(member && (this.options.employeeName?.(member) || member.name)) || skill.employee_id}`);
           if (skill.builtin) { card.className += " is-builtin"; title.appendChild(node("span", "skill-builtin-badge", this.text("内置", "Built-in"))); }
           top.append(title, meta);
-          const desc = node("p", "skill-card-desc", skill.description);
+          const builtinDescriptions = {
+            builtin_computer_use: ["截屏观察并操作 macOS 应用：点击、拖拽、滚动、输入、按键和打开应用。", "Observe and operate macOS apps with screenshots: click, drag, scroll, type, press keys and open apps."],
+            builtin_browser_use: ["会话隔离的后台 Chromium：导航、无障碍快照、点击与填写、网页截图、JavaScript 与控制台。", "Session-isolated background Chromium: navigate, accessibility snapshots, click and fill, page screenshots, JavaScript and console."]
+          };
+          const localized = skill.builtin && builtinDescriptions[skill.id];
+          const desc = node("p", "skill-card-desc", localized ? this.text(...localized) : skill.description);
           card.append(top, desc);
           if (skill.body) {
             const preview = node("pre", "skill-card-body-preview", skill.body);

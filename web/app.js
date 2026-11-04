@@ -141,7 +141,7 @@
     heroDesc: "Let the team delegate work, or choose a member to handle it directly.", syncLeaderModel: "Match team lead", providerAuth: "Authentication", authAnthropic: "Anthropic standard · x-api-key", authBearer: "Compatible gateway · Bearer",
     selectAll: "Select all", selectNone: "Select none", invertSelection: "Invert selection", selectionFilterHint: "Applies to current search results", modelConfigNote: "Only selected models are saved. Newly fetched models stay unselected. Configure each model's context and thinking levels; Pi runtime readback remains authoritative.",
     botModelDefaultNote: "Selecting a model applies its default thinking level. Each role can override it; existing roles are not changed automatically.", roleLeader: "Team lead", roleArchitect: "Architect", roleBackend: "Backend engineer", roleFrontend: "Frontend engineer", roleReviewer: "Code reviewer", roleOperator: "Computer Use Operator", usageUnavailable: "Context usage not available yet", unknownWindow: "window unspecified", status_waiting_approval: "Awaiting approval", status_delegating: "Delegating",
-    teamRoles: "Subagents & Roles", duplicateRole: "Duplicate", deleteRole: "Delete", skillsAndMemory: "Skills & Memory", skillsMemoryDesc: "Project skills and long-term memory indexed on demand, with self-learning and user review.", addSkill: "New Skill", skillEditorTitle: "Author Project Skill", skillName: "Skill name", skillEmployee: "Assigned member", skillDesc: "Description", skillBody: "Skill instructions and body", roleCapabilities: "Tool Capabilities Grant", capFiles: "Files & Code", capShell: "Terminal & Shell", capBrowser: "Browser", capComputer: "Computer Use", capReview: "Review Gate", capPlanning: "Lead & Delegate"
+    teamRoles: "Subagents & Roles", duplicateRole: "Duplicate", deleteRole: "Delete", skillsAndMemory: "Skills & Memory", skillsMemoryDesc: "Project skills and long-term memory indexed on demand, with self-learning and user review.", addSkill: "New Skill", skillEditorTitle: "Author Project Skill", skillName: "Skill name", skillEmployee: "Assigned member", skillDesc: "Description", skillBody: "Skill instructions and body", roleCapabilities: "Tool capabilities", capFiles: "Files & Code", capShell: "Terminal & Shell", capBrowser: "Browser", capComputer: "Computer Use", capReview: "Review Gate", capPlanning: "Lead & Delegate"
   });
   Object.assign(i18n.zh, { workbench: "工作台", inspectDetails: "在工作台查看", inspectDetailsHint: "在右侧工作台查看任务目标、验收标准与执行工具", settingsPermissions: "权限", permissionsDescription: "为当前项目设置持续授权，避免每次点击 Allow once。随时可以撤销。", permissionPreset: "授权预设", permissionCustom: "自定义权限", permissionAsk: "全部逐次询问", permissionFiles: "允许项目文件写入", permissionTrusted: "信任项目 · 文件、终端、已启用工具", permissionWarning: "应用授权不是系统沙箱。终端/插件使用你的系统账号。授权只用于此项目并保存在本机，直到撤销；不会安装或启用未接入的工具。", revokePermissions: "撤销全部授权", savePermissions: "保存项目权限", allowProject: "此项目始终允许", stopped: "已停止", you: "你", projectMode: "项目群聊", composerNote: "成员在同一个项目中协作 · 可在权限设置中持续授权", pluginsDescription: "手动启用本地插件；按项目权限执行。", pluginsTip: "从 .botsteam/plugins/ 发现本地插件。执行能力由项目权限管理。" });
   Object.assign(i18n.en, { workbench: "Workbench", inspectDetails: "Inspect", inspectDetailsHint: "Inspect task brief, acceptance and tools in workbench", settingsPermissions: "Permissions", permissionsDescription: "Grant capabilities for this project instead of approving each call. Revoke at any time.", permissionPreset: "Permission preset", permissionCustom: "Custom capabilities", permissionAsk: "Ask for every call", permissionFiles: "Allow project file writes", permissionTrusted: "Trust project · files, shell, enabled tools", permissionWarning: "App authorization is not an OS sandbox. Shell/plugins use your OS account. Grants are local to this project until revoked; they do not install or enable disconnected tools.", revokePermissions: "Revoke all grants", savePermissions: "Save project permissions", allowProject: "Always allow for project", stopped: "Stopped", you: "You", projectMode: "Project group chat", composerNote: "A shared project with your team · manage persistent grants in Permissions", pluginsDescription: "Enable local plugins explicitly; project permissions apply.", pluginsTip: "Plugins are discovered in .botsteam/plugins/. Project permission settings govern execution." });
@@ -175,6 +175,7 @@
         el.textContent = dict[key];
       }
     });
+    window.BotsTeamLocalize?.apply(document, currentLang);
 
     const langLabel = document.getElementById("lang-label");
     if (langLabel) {
@@ -260,19 +261,16 @@
     return el;
   }
 
+  const presetRoleKeys = { bot_leader: "leader", bot_architect: "architect", bot_backend_senior: "backend_senior", bot_backend_junior: "backend_junior", bot_frontend: "frontend", bot_frontend_junior: "frontend_junior", bot_reviewer: "reviewer" };
   function getBotRoleKey(emp) {
     if (!emp) return "custom";
-    const id = emp.id || "";
-    const role = emp.role || "";
-    if (id === "bot_leader" || role === "leader") return "leader";
-    if (id === "bot_architect" || role === "architect") return "architect";
-    if (id === "bot_backend_senior" || (role === "backend" && (emp.name || "").includes("高级"))) return "backend_senior";
-    if (id === "bot_backend_junior" || (role === "backend" && (emp.name || "").includes("初级"))) return "backend_junior";
-    if (id === "bot_frontend" || (role === "frontend" && !(emp.name || "").includes("初级"))) return "frontend";
-    if (id === "bot_frontend_junior" || (role === "frontend" && (emp.name || "").includes("初级"))) return "frontend_junior";
-    if (id === "bot_reviewer" || role === "reviewer") return "reviewer";
-    if (role === "backend") return "backend_senior";
-    if (role === "frontend") return "frontend";
+    const role = emp.role || "", name = (emp.name || "").toLowerCase();
+    const junior = emp.task_level ? emp.task_level === "junior" : name.includes("初级") || name.includes("junior");
+    if (role === "leader") return "leader";
+    if (presetRoleKeys[emp.id]) return presetRoleKeys[emp.id];
+    if (role === "architect" || role === "reviewer") return role;
+    if (role === "backend") return junior ? "backend_junior" : "backend_senior";
+    if (role === "frontend") return junior ? "frontend_junior" : "frontend";
     return "custom";
   }
 
@@ -298,13 +296,7 @@
 
   function employeeDisplayName(employee) {
     if (!employee) return "";
-    const names = {
-      bot_leader: ["Leader (团队主管)", "团队主管", "Team lead"], bot_architect: ["系统架构师", "架构师", "Architect"],
-      bot_backend_senior: ["高级后端工程师", "高级后端工程师", "Senior backend engineer"], bot_backend_junior: ["初级后端工程师", "初级后端工程师", "Junior backend engineer"],
-      bot_frontend: ["前端工程师", "前端工程师", "Frontend engineer"], bot_frontend_junior: ["初级前端工程师", "初级前端工程师", "Junior frontend engineer"], bot_reviewer: ["代码审查员", "代码审查", "Code reviewer"]
-    };
-    const preset = names[employee.id];
-    return preset && employee.name === preset[0] ? preset[currentLang === "en" ? 2 : 1] : (employee.name || roleLabel(employee.role));
+    return window.BotsTeamLocalize?.presetName(employee, currentLang) || employee.name || roleLabel(employee.role);
   }
 
   function projectDisplayName(project) {
@@ -1314,7 +1306,7 @@
   function getSettings() {
     if (!settingsManager) {
       settingsManager = new window.BotsTeamSettings({
-        api: apiFetch, language: () => currentLang, project:()=>currentProject, employees:()=>employees,
+        api: apiFetch, language: () => currentLang, project:()=>currentProject, employees:()=>employees, employeeName: employeeDisplayName,
         roleBusy: () => roleSaving,
         notice: showNotice,
         onRemoteProjectOpen: async (project, target) => {
@@ -3033,7 +3025,7 @@
 
   function loadKnowledgeList() {
     if (!knowledgeManager) {
-      knowledgeManager = new window.BotsTeamKnowledge(apiFetch, () => currentProject, () => employees, () => currentLang);
+      knowledgeManager = new window.BotsTeamKnowledge(apiFetch, () => currentProject, () => employees, () => currentLang, employeeDisplayName);
     }
     knowledgeManager.refresh();
   }
@@ -3092,7 +3084,7 @@
       employees: () => employees, providers: () => configuredProviders, permissions: () => permissionsManager,
       target: () => document.getElementById("dispatch-target-select").value,
       employee: () => currentView.type === "bot" ? employees.find(employee => employee.id === currentView.id) : document.getElementById("dispatch-target-select").value === "team" ? getLeaderEmployee() : employees.find(employee => employee.id === document.getElementById("dispatch-target-select").value),
-      employeeName: employee => employee ? employeeDisplayName(employee) : t("teamOption"), model: modelForEmployee,
+      employeeName: employee => employee ? employeeDisplayName(employee) : t("teamOption"), projectName: projectDisplayName, model: modelForEmployee,
       setTarget: id => { const select=document.getElementById("dispatch-target-select");select.value=id;select.dispatchEvent(new Event("change",{bubbles:true})); },
       changeWorkspace: async id => currentView.type === "bot" ? changeBotWorkspace(id) : switchProject(id),
       workspaceBusy: () => workspaceAttachBusy,

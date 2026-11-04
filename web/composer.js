@@ -57,7 +57,7 @@
       this.el("btn-composer-target").disabled=!project||view.type==="bot"||this.busy||workspaceBusy;
       this.el("composer-model-label").textContent=employee?.model_id||this.text("选择模型","Choose model");
       this.el("btn-composer-model").disabled=!employee||this.busy||workspaceBusy;
-      this.el("btn-composer-model").title=employee?`${employee.provider_id||""} / ${employee.model_id||""} · ${employee.thinking_level||"off"}`:"";
+      this.el("btn-composer-model").title=employee?.model_id?`${employee.provider_id||""} / ${employee.model_id} · ${employee.thinking_level||"off"}`:this.text("选择模型","Choose model");
       const model=employee&&this.options.model(employee),levels=model?window.BotsTeamModelCapabilities.supported(model):[];
       const available=levels.some(level=>level!=="off"),level=employee?.thinking_level||window.BotsTeamModelCapabilities.defaultThinking(model);
       this.el("composer-reasoning-label").textContent=`Reasoning · ${model?(available?window.BotsTeamModelCapabilities.label(level,this.options.language()==="en"):this.text("不支持","Unavailable")):this.text("未确认","Unconfirmed")}`;
@@ -112,7 +112,7 @@
       const current=this.options.project();
       const body=this.searchable(this.text("搜索名称或绝对路径","Search name or absolute path"),(query,list)=>{
         list.replaceChildren();const projects=this.options.projects().filter(p=>`${p.name} ${window.BotsTeamWorkspace.root(p)}`.toLowerCase().includes(query));
-        for(const project of projects)list.appendChild(this.row(project.name,window.BotsTeamWorkspace.root(project),project.id===current?.id,async()=>{if(await this.options.changeWorkspace(project.id))this.close();}));
+        for(const project of projects)list.appendChild(this.row(this.options.projectName?.(project)||project.name,window.BotsTeamWorkspace.root(project),project.id===current?.id,async()=>{if(await this.options.changeWorkspace(project.id))this.close();}));
         if(!projects.length)list.appendChild(node("p","field-hint",this.text("没有匹配的目录","No matching workspace")));
       });
       const add=node("button","composer-add-workspace",this.text("＋ 添加本地文件夹…","＋ Add local folder…"));add.type="button";

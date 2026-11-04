@@ -61,7 +61,7 @@ function fixture(initialStorage = {}, markdown = false) {
     setLanguageForTest: value => { currentLang = value; }, setProviders: value => { configuredProviders = value; },
     project: () => currentProject, view: () => currentView, setCurrentProject: p => { currentProject = p; },
     setProjects: p => { projects = p; }, setEmployees: e => { employees = e; }, refs: () => taskCards, activeTasks: () => activeTaskIDs };`);
-  context.window={};vm.createContext(context);for(const file of [...(markdown?['vendor/marked.umd.js','workbench.js']:[]),'remote.js','chat-state.js','messages.js','activity.js','pipeline.js','team-rail.js','context.js'])vm.runInContext(fs.readFileSync(path.join(root,'web',file),'utf8'),context);vm.runInContext(source, context);
+  context.window={};vm.createContext(context);for(const file of [...(markdown?['vendor/marked.umd.js','workbench.js']:[]),'remote.js','chat-state.js','messages.js','activity.js','pipeline.js','team-rail.js','context.js','localize.js'])vm.runInContext(fs.readFileSync(path.join(root,'web',file),'utf8'),context);vm.runInContext(source, context);
   context.harness.setProjects([{ id: 'A' }, { id: 'B' }]); context.harness.switchProject('A');
   return { ...context.harness, document, writes, taskWrites, cancelWrites, storage, sources, moves, setMoveResponse: fn => {moveResponse=fn;}, setFetch: fn => {fetchResponse=fn;}, setConfirm: value => { accept = value; }, setFileResponse: value => { fileResponse = value; },
     setURLExtractor: fn => {context.window.BotsTeamMessages={...context.window.BotsTeamMessages,extractWebUrl:fn};},
@@ -340,14 +340,22 @@ test('team collaboration and direct team-lead chat have distinct localized label
     const select = f.document.getElementById('dispatch-target-select');
     assert.equal(select.children[0].value, 'team');
     assert.equal(select.children[0].textContent.includes('Leader'), false);
-    assert.match(select.children[1].children[0].textContent, lang === 'zh' ? /团队主管.*直聊/ : /Team lead.*Direct/);
+    assert.match(select.children[1].children[0].textContent, lang === 'zh' ? /^Leader.*直聊/ : /^Leader.*Direct/);
     assert.match(select.children[1].label, lang === 'zh' ? /成员直聊/ : /Direct conversation/);
   }
 });
 
 test('preset employee names translate but user-custom names are preserved', () => {
   const f = fixture(); f.setLanguageForTest('en');
-  assert.equal(f.employeeDisplayName({ id: 'bot_backend_senior', name: '高级后端工程师', role: 'backend' }), 'Senior backend engineer');
+  assert.equal(f.employeeDisplayName({ id: 'bot_backend_senior', name: '高级后端', role: 'backend' }), 'Senior Backend');
+  assert.equal(f.employeeDisplayName({ id: 'bot_backend_senior', name: '高级后端工程师', role: 'backend' }), 'Senior Backend');
+  assert.equal(f.employeeDisplayName({ id: 'bot_frontend', name: '前端工程师', role: 'frontend' }), 'Senior Frontend');
+  assert.equal(f.employeeDisplayName({ id: 'bot_frontend_junior', name: '初级前端', role: 'frontend' }), 'Junior Frontend');
+  assert.equal(f.employeeDisplayName({ id: 'bot_reviewer', name: '代码审查', role: 'reviewer' }), 'Reviewer');
+  f.setLanguageForTest('zh');
+  assert.equal(f.employeeDisplayName({ id: 'bot_backend_junior', name: '初级后端工程师', role: 'backend' }), '初级后端');
+  assert.equal(f.employeeDisplayName({ id: 'bot_leader', name: 'Leader (团队主管)', role: 'leader' }), 'Leader');
+  f.setLanguageForTest('en');
   assert.equal(f.employeeDisplayName({ id: 'bot_leader', name: 'My custom captain', role: 'leader' }), 'My custom captain');
   assert.equal(f.projectDisplayName({id:'proj_botsteam',name:'botsteam (当前工作区)',root_path:'/Users/test/project'}),'project');
 });

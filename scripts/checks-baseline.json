@@ -7,7 +7,7 @@
     "internal/api/server.go": 821,
     "internal/engine/lifecycle.go": 945,
     "internal/piruntime/client.go": 920,
-    "web/app.js": 3348
+    "web/app.js": 3340
   },
   "exec-command-context": {
     "internal/api/diff.go": 1,
