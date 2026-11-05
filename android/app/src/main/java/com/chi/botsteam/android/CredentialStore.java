@@ -12,6 +12,7 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
 import java.util.Arrays;
+import java.util.function.BooleanSupplier;
 
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
@@ -43,6 +44,11 @@ final class CredentialStore {
     }
 
     synchronized void save(String origin, String token) throws Exception {
+        saveIfCurrent(origin, token, this, () -> true);
+    }
+
+    synchronized boolean saveIfCurrent(String origin, String token, Object gate, BooleanSupplier current) throws Exception {
+        if (!current.getAsBoolean()) return false;
         byte[] plaintext = new JSONObject().put("origin", origin).put("token", token)
                 .toString().getBytes(StandardCharsets.UTF_8);
         try {
@@ -53,8 +59,13 @@ final class CredentialStore {
             byte[] iv = cipher.getIV();
             if (iv.length != 12) throw new IllegalStateException("Unexpected GCM nonce length");
             byte[] payload = ByteBuffer.allocate(iv.length + encrypted.length).put(iv).put(encrypted).array();
-            if (!preferences.edit().putString("payload", "1:" + Base64.encodeToString(payload, Base64.NO_WRAP))
-                    .commit()) throw new IllegalStateException("Cannot persist encrypted connection");
+            // Encryption can finish after clear/destroy. Only the short commit is lifecycle-atomic.
+            synchronized (gate) {
+                if (!current.getAsBoolean()) return false;
+                if (!preferences.edit().putString("payload", "1:" + Base64.encodeToString(payload, Base64.NO_WRAP))
+                        .commit()) throw new IllegalStateException("Cannot persist encrypted connection");
+            }
+            return true;
         } finally {
             Arrays.fill(plaintext, (byte) 0);
         }
