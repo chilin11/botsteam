@@ -17,12 +17,18 @@ import (
 
 const maxFileBytes = 512 * 1024
 
+// appDataParents are the per-user application data containers in which a
+// "BotsTeam" directory is the App's own data (macOS, Linux and Windows).
+var appDataParents = map[string]bool{"application support": true, ".config": true, "share": true, "roaming": true, "local": true}
+
 func blockedPath(name string) bool {
+	parent := ""
 	for _, part := range strings.Split(filepath.ToSlash(name), "/") {
 		p := strings.ToLower(part)
-		if p == ".git" || p == ".botsteam" || p == ".pi" || p == ".ssh" || p == ".aws" || p == ".gnupg" || strings.HasPrefix(p, ".env") || p == "auth.json" || p == "models.json" || p == "models-store.json" || p == "credentials" || p == "credentials.json" || p == "botsteam" {
+		if p == ".git" || p == ".botsteam" || p == ".pi" || p == ".ssh" || p == ".aws" || p == ".gnupg" || strings.HasPrefix(p, ".env") || p == "auth.json" || p == "models.json" || p == "models-store.json" || p == "credentials" || p == "credentials.json" || p == "botsteam" && appDataParents[parent] {
 			return true
 		}
+		parent = p
 	}
 	lower := strings.ToLower(name)
 	for _, ext := range []string{".db", ".db-wal", ".db-shm", ".pem", ".key", ".p12", ".pfx"} {

@@ -1,6 +1,7 @@
 package remotessh
 
 import (
+	"botsteam/internal/search"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -133,6 +134,21 @@ func (w *FileWorkspace) Read(ctx context.Context, p string) (FileSnapshot, error
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.read(p)
+}
+
+// Search runs grep/find over the workspace through an os.Root whose identity
+// must still match the registered root, so a replaced directory is refused.
+// The walk never follows links; protected-path policy is applied by the caller.
+func (w *FileWorkspace) Search(ctx context.Context, tool string, req search.GrepRequest) (any, error) {
+	if tool != "grep" && tool != "find" {
+		return nil, fmt.Errorf("%w: unknown search tool", search.ErrInvalid)
+	}
+	root, e := openSearchRoot(w.ref.CanonicalRoot, w.ref.RootIdentity)
+	if e != nil {
+		return nil, e
+	}
+	defer root.Close()
+	return search.Run(ctx, root.FS(), tool, req, nil)
 }
 
 // ReadChunk returns raw bytes of one root-confined regular file for a user

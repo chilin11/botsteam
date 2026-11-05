@@ -10,6 +10,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 type nativeRoot struct{ fd int }
@@ -287,4 +288,24 @@ func writeInPlace(fd int, name string, checked *unix.Stat_t, data []byte) error 
 		e = f.Sync()
 	}
 	return e
+}
+
+// openSearchRoot opens the workspace for a read-only walk and rejects a root
+// that no longer has the identity recorded when the workspace was registered.
+func openSearchRoot(canonical, identity string) (*os.Root, error) {
+	root, e := os.OpenRoot(canonical)
+	if e != nil {
+		return nil, e
+	}
+	st, e := root.Stat(".")
+	if e != nil {
+		root.Close()
+		return nil, e
+	}
+	sys, ok := st.Sys().(*syscall.Stat_t)
+	if !ok || fmt.Sprintf("%d:%d", sys.Dev, sys.Ino) != identity {
+		root.Close()
+		return nil, ErrEscape
+	}
+	return root, nil
 }

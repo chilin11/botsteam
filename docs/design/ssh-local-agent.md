@@ -6,7 +6,7 @@
 - Pi 在当前 App 的本机启动，直接使用原本的 Provider/CPA 配置。模型 API key、认证文件、模型配置、系统提示与 Pi 会话历史不作为 SSH Run 配置发送。
 - 远端只安装随 App 固定的小型 Go helper；SFTP 回读校验 helper，hello 验证 nonce、OS/arch、路径与协议。首次安装保留明确批准；不再下载远端 Pi、Node 或项目依赖。
 - `ToolRunRequest` 只有 Run/nonce/workspace；严格拒绝新增 `env`、Provider、模型等字段。旧 Provider 投放 API 返回 410；新前端不显示或调用投放接口。
-- 本地 pinned 扩展将 read/ls 与原生 write/edit 的文件操作路由到 Go，再经 SSH 使用原 root-confined/no-follow/CAS 文件执行器。写入保留逐 Run 文件租约、项目授权、不可改写规则文件、版本冲突拒绝；无本机文件回退。
+- 本地 pinned 扩展将 read/ls/grep/find 与原生 write/edit 的文件操作路由到 Go（grep/find 由 helper 内置的有界 Go 搜索执行，不依赖远端 rg/fd；旧 helper 返回需重装），再经 SSH 使用原 root-confined/no-follow/CAS 文件执行器。写入保留逐 Run 文件租约、项目授权、不可改写规则文件、版本冲突拒绝；无本机文件回退。
 - bash 在远端项目目录执行，使用远端账号的 HOME、PATH 和允许的工具链变量。Go 批准后才发送命令；不复制 App/Pi 的环境变量、Provider key 或 runtime token。命令返回有界输出、实际退出码与清理状态，调用 ID 不重放。
 - Browser 仍在本机，已有 SSH loopback 转发按原 Browser scope 使用。远端项目不启用本机 MCP、插件、Computer Use、原生本机 Shell 或本机文件工具回退。
 

@@ -1,18 +1,20 @@
 package remotessh
 
 import (
+	"botsteam/internal/search"
 	"context"
 	"encoding/json"
 	"errors"
 )
 
 type fileRequest struct {
-	Workspace WorkspaceRef `json:"workspace"`
-	Path      string       `json:"path"`
-	Expected  string       `json:"expected,omitempty"`
-	Content   string       `json:"content,omitempty"`
-	Offset    int64        `json:"offset,omitempty"`
-	Length    int          `json:"length,omitempty"`
+	Workspace WorkspaceRef        `json:"workspace"`
+	Path      string              `json:"path"`
+	Expected  string              `json:"expected,omitempty"`
+	Content   string              `json:"content,omitempty"`
+	Offset    int64               `json:"offset,omitempty"`
+	Length    int                 `json:"length,omitempty"`
+	Search    *search.GrepRequest `json:"search,omitempty"`
 }
 type remoteWorkspace struct {
 	c   *connection
@@ -98,6 +100,28 @@ func (w *remoteWorkspace) ReadChunk(ctx context.Context, p string, offset int64,
 		return out, ErrHelperOutdated
 	}
 	return out, e
+}
+
+// Grep and Find run on the helper inside the frozen tool Run (when bound) so a
+// stopped Run cannot keep reading; older helpers reject the request kind.
+func (w *remoteWorkspace) Grep(ctx context.Context, req search.GrepRequest) (search.GrepResult, error) {
+	var out search.GrepResult
+	return out, w.search(ctx, "grep", req, &out)
+}
+func (w *remoteWorkspace) Find(ctx context.Context, req search.FindRequest) (search.FindResult, error) {
+	var out search.FindResult
+	return out, w.search(ctx, "find", search.GrepRequest{Pattern: req.Pattern, Path: req.Path, Limit: req.Limit}, &out)
+}
+func (w *remoteWorkspace) search(ctx context.Context, kind string, req search.GrepRequest, out any) error {
+	handle := ""
+	if w.run != nil {
+		handle = w.run.request.RunHandle
+	}
+	e := w.c.peer.call(ctx, handle, kind, fileRequest{Workspace: w.ref, Search: &req}, out)
+	if e != nil && e.Error() == "helper request kind forbidden" {
+		return ErrHelperOutdated
+	}
+	return e
 }
 func decode(raw json.RawMessage, out any) error { return json.Unmarshal(raw, out) }
 

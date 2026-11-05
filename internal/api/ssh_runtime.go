@@ -173,6 +173,8 @@ func (s *Server) serveSSHTool(ctx context.Context, w http.ResponseWriter, r *htt
 			}
 			writeJSON(w, 200, out)
 		}
+	case "grep", "find":
+		s.serveSSHSearch(ctx, w, io, req.Name, req.Args)
 	case "bash":
 		var args struct {
 			Command string `json:"command"`

@@ -277,6 +277,10 @@ func (s *Server) serveRuntime(w http.ResponseWriter, r *http.Request, run permis
 			writeJSON(w, 200, map[string]any{"ok": true, "path": args.Path, "status": "preview_requested", "note": "File exists; preview requested in the workbench. This is not visual verification."})
 			return
 		}
+		if req.Name == "grep" || req.Name == "find" || req.Name == "ls" {
+			s.serveSearchTool(ctx, w, run, req.Name, req.Args)
+			return
+		}
 		if req.Name == "todo_write" {
 			s.serveTodoWrite(ctx, w, run, req.Args)
 			return
@@ -474,9 +478,6 @@ func (s *Server) handleSSEEvents(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 }
-
-// Kept separate to make resource strings safe for terminal/UI audit logs.
-func trimText(s string) string { return strings.TrimSpace(s) }
 
 // serveComputerUse asks the broker for every desktop observation/control call;
 // persistent project grants apply, otherwise the user approves in the workbench.

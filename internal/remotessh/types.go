@@ -4,6 +4,7 @@
 package remotessh
 
 import (
+	"botsteam/internal/search"
 	"context"
 	"encoding/json"
 	"errors"
@@ -176,6 +177,13 @@ type FileChunk struct {
 // special files). It is optional so older helpers fail with a clear message.
 type ChunkReader interface {
 	ReadChunk(ctx context.Context, path string, offset int64, length int) (FileChunk, error)
+}
+
+// Searcher runs the bounded read-only grep/find tools on the helper. It is
+// optional so older helpers fail with ErrHelperOutdated instead of a vague error.
+type Searcher interface {
+	Grep(ctx context.Context, req search.GrepRequest) (search.GrepResult, error)
+	Find(ctx context.Context, req search.FindRequest) (search.FindResult, error)
 }
 
 // StartRequest contains only this Run's explicitly selected nonpersistent data.

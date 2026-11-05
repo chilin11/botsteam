@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"botsteam/internal/process"
+	"botsteam/internal/search"
 )
 
 type helperServer struct {
@@ -285,7 +286,7 @@ func (s *helperServer) handle(ctx context.Context, f frame) (json.RawMessage, er
 		}
 		s.mu.Unlock()
 		return marshal(w.Ref())
-	case "list", "read", "read_chunk", "apply", "diff", "rules", "git_head":
+	case "list", "read", "read_chunk", "apply", "diff", "rules", "git_head", "grep", "find":
 		var req fileRequest
 		if e := decode(f.Body, &req); e != nil {
 			return nil, e
@@ -324,6 +325,11 @@ func (s *helperServer) handle(ctx context.Context, f frame) (json.RawMessage, er
 			result, e = w.Rules(ctx)
 		case "git_head":
 			result, e = w.GitHead(ctx, req.Path, s.private)
+		case "grep", "find":
+			if req.Search == nil {
+				return nil, fmt.Errorf("%w: search arguments required", search.ErrInvalid)
+			}
+			result, e = w.Search(ctx, f.Kind, *req.Search)
 		}
 		if e != nil {
 			return nil, notFound(e)

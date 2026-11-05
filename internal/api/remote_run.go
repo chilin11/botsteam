@@ -6,26 +6,18 @@ import (
 	"botsteam/internal/permissions"
 	"botsteam/internal/piruntime"
 	"botsteam/internal/remotessh"
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path"
 	"path/filepath"
 	"strings"
 	"time"
 )
-
-// ErrProviderDisclosure is returned before any remote process exists when the
-// user has not approved sending the selected Provider configuration/credential
-// to this SSH connection. Trusted-project permission never implies it.
-var ErrProviderDisclosure = errors.New("Provider disclosure to this SSH host is not approved")
 
 // remoteToolNames freezes the remote tool allowlist from the same role groups
 // and Leader rule as the local extension. Plugins, MCP, Computer Use, catalog,
@@ -34,7 +26,7 @@ func remoteToolNames(t *core.Task, emp *core.Employee, remoteOS string) []string
 	caps := emp.ToolCapabilities
 	tools := []string{"todo_write", "ask_user", "memory_search", "memory_save", "memory_forget", "task_history", "skill_save", "skill_list", "skill_read"}
 	if core.AllowsToolCapability(caps, "files") {
-		tools = append(tools, "read", "write", "edit", "ls")
+		tools = append(tools, "read", "write", "edit", "ls", "grep", "find")
 	}
 	if core.AllowsToolCapability(caps, "shell") {
 		if remoteOS == "windows" {
@@ -132,70 +124,6 @@ func (s *Server) PrepareRemoteRun(ctx context.Context, task *core.Task, project 
 	}, nil
 }
 
-// remoteCallback is the ONLY local surface a remote Run can reach. It is bound to
-// the real local Run (identity, role tools, root key) and dispatches in-process
-// to the same authenticated runtime handlers as local Runs, never over HTTP.
-func (s *Server) remoteCallback(ctx context.Context, run permissions.Run, ref remotessh.WorkspaceRef, epoch uint64, nonce, kind string, body json.RawMessage) (json.RawMessage, error) {
-	if run.Context != nil && run.Context.Err() != nil {
-		return nil, errors.New("Run is no longer active")
-	}
-	switch kind {
-	case "remote-file":
-		return s.remoteFileGrant(ctx, run, ref, epoch, nonce, body)
-	case "authorize":
-		var req struct {
-			Tool string `json:"tool"`
-		}
-		if json.Unmarshal(body, &req) != nil || (req.Tool != "bash" && req.Tool != "powershell") {
-			return nil, errors.New("remote authorization is only for the native Shell")
-		}
-		return s.dispatchRuntime(ctx, run, "authorize", body)
-	case "tool":
-		var req struct {
-			Name string          `json:"name"`
-			Args json.RawMessage `json:"args"`
-		}
-		if json.Unmarshal(body, &req) != nil {
-			return nil, errors.New("invalid tool callback")
-		}
-		switch req.Name {
-		case "BrowserPreview", "plugin_call", "computer_screenshot", "computer_action", "context_compact":
-			return nil, errors.New("tool unavailable for remote workspaces")
-		case "preview_file":
-			return s.remotePreviewRequest(ctx, run, req.Args)
-		}
-		return s.dispatchRuntime(ctx, run, "tool", body)
-	case "release", "browser", "service-tier", "model-observation":
-		return s.dispatchRuntime(ctx, run, kind, body)
-	default:
-		return nil, errors.New("remote callback kind forbidden")
-	}
-}
-
-func (s *Server) dispatchRuntime(ctx context.Context, run permissions.Run, route string, body json.RawMessage) (json.RawMessage, error) {
-	if len(body) > 128*1024 {
-		return nil, errors.New("runtime callback too large")
-	}
-	request := httptest.NewRequest("POST", "/api/runtime/"+route, bytes.NewReader(body)).WithContext(ctx)
-	request.Header.Set("Content-Type", "application/json")
-	recorder := httptest.NewRecorder()
-	s.serveRuntime(recorder, request, run)
-	result := recorder.Body.Bytes()
-	if recorder.Code != http.StatusOK {
-		var failure struct {
-			Error string `json:"error"`
-		}
-		if json.Unmarshal(result, &failure) == nil && failure.Error != "" {
-			return nil, errors.New(failure.Error)
-		}
-		return nil, fmt.Errorf("runtime request denied (%d)", recorder.Code)
-	}
-	if !json.Valid(result) {
-		return nil, errors.New("invalid runtime response")
-	}
-	return append(json.RawMessage(nil), result...), nil
-}
-
 func remoteRelative(p string, allowRoot bool) (string, error) {
 	if allowRoot && (p == "" || p == ".") {
 		return ".", nil
@@ -212,53 +140,6 @@ func remoteRelative(p string, allowRoot bool) (string, error) {
 		return "", errors.New("protected path")
 	}
 	return p, nil
-}
-
-// remoteFileGrant authorizes ONE exact file operation for this Run and returns a
-// single-use, short-lived grant bound to Run/nonce/epoch/root and content hash.
-func (s *Server) remoteFileGrant(ctx context.Context, run permissions.Run, ref remotessh.WorkspaceRef, epoch uint64, nonce string, body json.RawMessage) (json.RawMessage, error) {
-	var req remotessh.FileGrantRequest
-	d := json.NewDecoder(bytes.NewReader(body))
-	d.DisallowUnknownFields()
-	if d.Decode(&req) != nil || req.CallID == "" || len(req.CallID) > 128 {
-		return nil, errors.New("invalid file grant request")
-	}
-	clean, err := remoteRelative(req.Path, req.Operation == "list")
-	if err != nil {
-		return nil, err
-	}
-	switch req.Operation {
-	case "read":
-		if !run.AllowsTool("read") {
-			return nil, errors.New("file tools are disabled for this role")
-		}
-	case "list":
-		if !run.AllowsTool("ls") {
-			return nil, errors.New("file tools are disabled for this role")
-		}
-	case "apply":
-		if !run.AllowsTool("write") {
-			return nil, errors.New("file tools are disabled for this role")
-		}
-		if instructionFile(clean) {
-			return nil, errors.New("runtime instruction files are immutable; user-managed changes apply to later runs")
-		}
-		if req.ExpectedVersion == "" || len(req.ContentSHA256) != 64 {
-			return nil, remotessh.ErrVersionRequired
-		}
-		reason := fmt.Sprintf("write remote file (CAS from version %s); content SHA256 %s. Project permission settings apply; not an OS sandbox.", permissions.SafeText(req.ExpectedVersion, 80), req.ContentSHA256)
-		if err = s.services.Permissions.Ask(ctx, run, "file_write", remoteResource(ref.CanonicalRoot, clean), reason); err != nil {
-			return nil, err
-		}
-	default:
-		return nil, errors.New("file operation forbidden")
-	}
-	id := make([]byte, 24)
-	if _, err = rand.Read(id); err != nil {
-		return nil, err
-	}
-	grant := remotessh.FileGrant{ID: hex.EncodeToString(id), RunHandle: run.RunID, RunNonce: nonce, Epoch: epoch, AuthorityID: ref.AuthorityID, RootIdentity: ref.RootIdentity, FileGrantRequest: req, ExpiresAt: time.Now().Add(45 * time.Second)}
-	return json.Marshal(remotessh.FileGrantResponse{Grant: grant})
 }
 
 // remoteResource renders the exact remote target the user approves, in the
