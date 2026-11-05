@@ -31,7 +31,6 @@ type RemoteService struct {
 	mu          sync.RWMutex
 	authorities map[string]string            // stable authority -> current connection ID
 	profiles    map[string]remotessh.Profile // connection ID -> frozen profile
-	consents    map[string]bool              // connection/epoch/provider/endpoint -> explicit disclosure
 	forwardMu   sync.Mutex
 	forwards    map[remoteForwardKey]*remotessh.Forward // Browser loopback forwards; see remote_forward.go
 	localTools  map[string]*remotessh.ToolRun           // real local Run -> remote tools only
@@ -41,7 +40,7 @@ func NewRemoteService(opts remotessh.Options) (*RemoteService, error) {
 	if opts.Credentials == nil {
 		opts.Credentials = credentialhost.New()
 	}
-	r := &RemoteService{authorities: map[string]string{}, profiles: map[string]remotessh.Profile{}, consents: map[string]bool{}, localTools: map[string]*remotessh.ToolRun{}}
+	r := &RemoteService{authorities: map[string]string{}, profiles: map[string]remotessh.Profile{}, localTools: map[string]*remotessh.ToolRun{}}
 	opts.OnStatus = r.onStatus
 	manager, err := remotessh.NewManager(opts)
 	if err != nil {
@@ -164,22 +163,9 @@ func (r *RemoteService) openPath(ctx context.Context, id, path string) (remotess
 	return r.wrap(io, authority), profile, nil
 }
 
-func consentKey(id string, epoch uint64, provider, endpoint string) string {
-	return fmt.Sprintf("%s\x00%d\x00%s\x00%s", id, epoch, provider, endpoint)
-}
-func (r *RemoteService) providerApproved(id string, epoch uint64, provider, endpoint string) bool {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	return r.consents[consentKey(id, epoch, provider, endpoint)]
-}
 func (r *RemoteService) forget(id string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for key := range r.consents {
-		if strings.HasPrefix(key, id+"\x00") {
-			delete(r.consents, key)
-		}
-	}
 	for authority, conn := range r.authorities {
 		if conn == id {
 			delete(r.authorities, authority)

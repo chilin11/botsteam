@@ -19,10 +19,6 @@ type RemoteWorkspaceOpener func(context.Context, *core.WorkspaceRef) (remotessh.
 
 func remoteProject(p *core.Project) bool { return p != nil && p.Workspace.IsRemote() }
 
-func remoteRef(w *core.WorkspaceRef) remotessh.WorkspaceRef {
-	return remotessh.WorkspaceRef{Kind: core.WorkspaceSSH, AuthorityID: w.AuthorityID, RemoteOS: w.OS, PathFlavor: w.PathFlavor, CanonicalRoot: w.CanonicalRoot, RootIdentity: w.RootIdentity}
-}
-
 func (e *Engine) remoteWorkspace(ctx context.Context, p *core.Project) (remotessh.WorkspaceIO, error) {
 	if !remoteProject(p) || e.opts.RemoteWorkspace == nil {
 		return nil, errors.New("remote workspace service unavailable; no local fallback")

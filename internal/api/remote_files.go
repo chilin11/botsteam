@@ -196,32 +196,6 @@ func (s *Server) serveRemotePreviewAsset(w http.ResponseWriter, r *http.Request,
 	return true
 }
 
-func remoteTextPath(ref *core.WorkspaceRef, value string) (string, error) {
-	if ref == nil || value == "" || len(value) > 8192 || strings.ContainsAny(value, "\x00\r\n") {
-		return "", remotessh.ErrEscape
-	}
-	// This is protocol-relative component validation, not local filepath logic.
-	if ref.OS == "windows" {
-		value = strings.ReplaceAll(value, `\`, "/")
-	}
-	root := strings.TrimRight(strings.ReplaceAll(ref.CanonicalRoot, `\`, "/"), "/")
-	if strings.HasPrefix(value, root+"/") {
-		value = strings.TrimPrefix(value, root+"/")
-	}
-	if strings.HasPrefix(value, "/") || strings.Contains(value, ":") || strings.Contains(value, `\`) {
-		return "", remotessh.ErrEscape
-	}
-	for _, part := range strings.Split(value, "/") {
-		if part == "" || part == "." || part == ".." {
-			return "", remotessh.ErrEscape
-		}
-	}
-	if blockedPath(value) {
-		return "", errors.New("protected remote path")
-	}
-	return value, nil
-}
-
 // serveRemoteDiff compares the remote working file with the remote Git HEAD blob
 // read by the helper. Without a repository/commit it reports Baseline "none".
 func (s *Server) serveRemoteDiff(w http.ResponseWriter, r *http.Request, io remotessh.WorkspaceIO, name string) {

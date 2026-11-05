@@ -772,11 +772,6 @@ func (e *Engine) emit(ctx context.Context, taskID, runID, kind, payload string) 
 	}
 	return nil
 }
-func (e *Engine) broadcastEvent(taskID, runID, kind, payload string) {
-	ctx, cancel := e.cleanupContext()
-	defer cancel()
-	_ = e.emit(ctx, taskID, runID, kind, payload)
-}
 
 // decodeArgs disallows unknown fields so scripts/paths/owner overrides fail closed.
 func decodeArgs(raw json.RawMessage, v any) error {

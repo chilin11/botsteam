@@ -3,7 +3,7 @@
 > 当前主线：自研 IDE + Go/SQLite 团队内核，App 内置官方独立 Pi 发行包，通过原生 RPC 控制。  
 > 日期：2026-10-27。状态：设计；可搬移 sidecar、双实例模型/思考配置及扩展确认冒烟通过，完整 App 尚未实现。  
 > 不变目标：持久专业员工、各自选择模型、Leader 真派工、可靠代码交付与跨项目专业经验。  
-> [Kandev 审计与增量备选](/Users/chi/Documents/botsteam/agent-team-plan.md)仅保留历史依据，不作为当前实施指令。
+> [Kandev 审计与增量备选](agent-team-plan.md)仅保留历史依据，不作为当前实施指令。
 
 ## 1. 纠正：不需要连接 PI-Desktop
 
