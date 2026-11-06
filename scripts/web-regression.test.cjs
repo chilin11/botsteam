@@ -83,7 +83,7 @@ function fixture(initialStorage = {}, markdown = false, scroll = false) {
 const task = status => ({ id: 'task', assigned_employee_id: 'bot', status, title: 'Goal', description: 'original goal', result_summary: status === 'completed' ? 'final answer' : '' });
 
 const scrollTasks = (conversation, count = 4, extra = {}) => Array.from({length:count}, (_, i) => ({...task('completed'), id:`${conversation}-${i}`, project_id:'A', conversation_id:conversation, ...extra}));
-const scrollTo = (timeline, top) => { timeline.scrollTop = top; timeline.dispatchEvent({type:'scroll'}); };
+const scrollTo = (timeline, top) => { timeline.dispatchEvent({type:'wheel',deltaY:top-timeline.scrollTop}); timeline.scrollTop = top; timeline.dispatchEvent({type:'scroll'}); timeline.dispatchEvent({type:'scrollend'}); };
 const assertBottom = timeline => assert.equal(timeline.scrollTop, timeline.scrollHeight - timeline.clientHeight);
 
 test('timeline restores independent conversations, including following the bottom after returning', () => {
@@ -148,6 +148,19 @@ test('late project snapshot renders the currently selected conversation without 
   const loading=f.loadTasks(); f.selectConversation('two'); scrollTo(timeline, 120);
   complete({ok:true,json:async()=>all}); await loading;
   assert.equal(timeline.scrollTop,120);
+});
+
+test('layout scroll events cannot rewrite bottom intent before project teardown or after restoration', () => {
+  const f=fixture({},false,true), timeline=f.document.getElementById('chat-timeline');
+  f.selectConversation('one'); f.filterAndRenderTimeline(scrollTasks('one')); assertBottom(timeline);
+  // Workbench/approval resets can reflow the old DOM before the next render.
+  f.setWorkbench({reset() {timeline.scrollTop=40;},syncBrowserContext() {}});
+  f.switchProject('B'); f.switchProject('A'); f.selectConversation('one'); f.filterAndRenderTimeline(scrollTasks('one'));
+  assertBottom(timeline);
+  timeline.scrollTop=120; timeline.dispatchEvent({type:'scroll'}); f.resizeTimeline();
+  assertBottom(timeline);
+  scrollTo(timeline,500); f.filterAndRenderTimeline([]); timeline.dispatchEvent({type:'scroll'});
+  f.filterAndRenderTimeline(scrollTasks('one')); assert.equal(timeline.scrollTop,500,'short snapshots must not replace an intended offset with their clipped position');
 });
 
 test('project switch clears editor; old content is never saved to new project', async () => {
@@ -1168,3 +1181,107 @@ test('native retry events repaint live chat and replay without invented attempts
     assert.doesNotMatch(f.document.getElementById('chat-timeline').textContent,/Retry 7\/10/);
   }
 });
+
+// Opt-in real DOM regression, with an isolated profile and a loopback-only mock
+// API. No installed app, database, remote host or model is accessed.
+// BOTSTEAM_SCROLL_BROWSER=1 node --test --test-name-pattern=Chromium scripts/web-regression.test.cjs
+test('Chromium native scroll, layout clipping and asynchronous cross-project restoration', {skip:process.env.BOTSTEAM_SCROLL_BROWSER !== '1', timeout:45000}, async () => {
+  const {execFile} = require('node:child_process'), {promisify} = require('node:util');
+  assert.ok(process.env.PI_SCRATCH_DIR, 'set PI_SCRATCH_DIR for the isolated browser profile');
+  const temp = fs.mkdtempSync(path.join(process.env.PI_SCRATCH_DIR, 'scroll-regression-'));
+  const runner = path.join(temp, 'runner.cjs');
+  fs.writeFileSync(runner, `(${scrollChromiumRegression.toString()})();`);
+  try {
+    const {stdout} = await promisify(execFile)(require('electron'), [runner], {timeout:40000, env:{...process.env, ELECTRON_RUN_AS_NODE:'', BOTSTEAM_SCROLL_ROOT:root, BOTSTEAM_SCROLL_PROFILE:temp}});
+    const result = JSON.parse(stdout.trim());
+    assert.ok(result.nativeScrolls > 10 && result.nativeWheels >= 3, JSON.stringify(result));
+    console.log('isolated Chromium:', result);
+  } finally { fs.rmSync(temp, {recursive:true,force:true}); }
+});
+
+async function scrollChromiumRegression() {
+  const {app,BrowserWindow} = require('electron');
+  const fs = require('node:fs'), path = require('node:path'), http = require('node:http'), assert = require('node:assert/strict');
+  const web = path.join(process.env.BOTSTEAM_SCROLL_ROOT, 'web');
+  app.setPath('userData', path.join(process.env.BOTSTEAM_SCROLL_PROFILE, 'profile'));
+  const tasks = (p,c,n) => Array.from({length:n}, (_,i) => ({id:`${p}-${c}-${i}`,project_id:p,conversation_id:c,assigned_employee_id:'bot',mode:'leader',status:'completed',title:`Task ${i}`,description:'Test message '.repeat(25),result_summary:'Result '.repeat(c === 'two' ? 150 : 40)}));
+  const snapshots = {A:[...tasks('A','one',12),...tasks('A','two',20)], B:tasks('B','one',5)};
+  const server = http.createServer((req,res) => {
+    const url = new URL(req.url,'http://localhost'), p = url.searchParams.get('project_id') || 'A';
+    if (url.pathname === '/api/events') {
+      res.writeHead(200,{'Content-Type':'text/event-stream'}); res.write(': isolated replay\n\n');
+      const event = {id:1,task_id:`${p}-one-0`,type:'text_delta',payload:'historical replay'};
+      const replay = setTimeout(() => res.write(`data: ${JSON.stringify(event)}\n\n`),90);
+      const ready = setTimeout(() => res.write('event: stream_ready\ndata: {}\n\n'),140);
+      req.on('close', () => {clearTimeout(replay);clearTimeout(ready);}); return;
+    }
+    if (url.pathname.startsWith('/api/')) {
+      assert.equal(req.method,'GET','the browser regression must not issue writes');
+      const data = url.pathname === '/api/tasks' ? snapshots[p] || [] : url.pathname === '/api/conversations' ? (url.searchParams.has('archived') ? [] : (p === 'A' ? ['one','two'] : ['one']).map(id => ({id,project_id:p,title:`${p} ${id}`}))) : url.pathname === '/api/employees' ? [] : {};
+      // Exercise both list-before-tasks and tasks-before-list/observe races.
+      const delay = (url.pathname === '/api/tasks') === (p === 'A') ? 75 : 30;
+      setTimeout(() => {res.writeHead(200,{'Content-Type':'application/json'});res.end(JSON.stringify(data));},delay); return;
+    }
+    const file = path.join(web,url.pathname === '/' ? 'index.html' : url.pathname);
+    if (!file.startsWith(web + path.sep)) {res.writeHead(403).end();return;}
+    try {
+      let data = fs.readFileSync(file);
+      if (url.pathname === '/app.js') data = Buffer.from(data.toString().replace('  initSession();', `
+        window.scrollTest = {switchProject, loadTasks, select:id=>conversationsUI.select(id), render:tasks=>{lastLoadedTasks=tasks;filterAndRenderTimeline(tasks);},
+          event:ev=>handleStreamEvent(ev,true), state:()=>({project:currentProject?.id,conversation:currentConversationId,count:lastLoadedTasks.length,replayed:Object.values(taskStreams).some(s=>s.lastID>0)}),
+          init:()=>{setupTimelineScroll();projects=[{id:'A'},{id:'B'}];conversationsUI=new window.BotsTeamConversations({api:apiFetch,project:()=>currentProject,language:()=>currentLang,icon:()=>{},onSelect:selectConversation,notice:showNotice,rerender:renderConversationRail});}};
+      `));
+      res.writeHead(200,{'Content-Type':file.endsWith('.js')?'text/javascript':file.endsWith('.css')?'text/css':file.endsWith('.html')?'text/html':'application/octet-stream'});res.end(data);
+    } catch {res.writeHead(404).end();}
+  });
+  let win, failed = false;
+  try {
+    await app.whenReady(); await new Promise(resolve => server.listen(0,'127.0.0.1',resolve));
+    win = new BrowserWindow({show:false,width:1100,height:720,webPreferences:{sandbox:true,contextIsolation:true,backgroundThrottling:false}});
+    const origin = `http://127.0.0.1:${server.address().port}`;
+    win.webContents.session.webRequest.onBeforeRequest((details,callback) => callback({cancel:!details.url.startsWith(origin + '/') && details.url !== 'about:blank'}));
+    await win.loadURL(origin + '/'); win.webContents.debugger.attach('1.3');
+    const js = code => win.webContents.executeJavaScript(code);
+    const settle = () => new Promise(resolve => setTimeout(resolve,250));
+    const position = () => js(`({top:t.scrollTop,max:t.scrollHeight-t.clientHeight,...scrollTest.state()})`);
+    const bottom = async label => {await settle();const s=await position();assert.ok(Math.abs(s.top-s.max)<2,`${label}: ${JSON.stringify(s)}`);};
+    const offset = async (top,label) => {await settle();const s=await position();assert.ok(Math.abs(s.top-top)<2,`${label}: wanted ${top}, ${JSON.stringify(s)}`);};
+    const go = async (p,c) => {await js(`scrollTest.switchProject(${JSON.stringify(p)})`);await settle();const s=await position();assert.equal(s.project,p);assert.equal(s.conversation,c);assert.ok(s.count>0);};
+    const wheel = async deltaY => {
+      const {x,y} = await js(`(()=>{const r=t.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()`);
+      await win.webContents.debugger.sendCommand('Input.dispatchMouseEvent',{type:'mouseWheel',x,y,deltaY,deltaX:0});
+      await settle(); return (await position()).top;
+    };
+    // No dispatchEvent('scroll'): these are asynchronous native Chromium events.
+    await js(`window.t=document.getElementById('chat-timeline');window.nativeScrolls=0;window.nativeWheels=0;t.addEventListener('scroll',e=>{if(e.isTrusted)nativeScrolls++;});t.addEventListener('wheel',e=>{if(e.isTrusted)nativeWheels++;});scrollTest.init();`);
+    await go('A','one'); await bottom('A one initially bottom');
+    await js(`scrollTest.select('two')`); await bottom('A two initially bottom');
+    await go('B','one'); await bottom('B initially bottom');
+    const bTop = await wheel(-260); assert.ok(bTop>0 && bTop<(await position()).max-50);
+    await go('A','two'); await bottom('A two restored via conversations.load');
+    await js(`scrollTest.select('one')`); await bottom('A one independent bottom');
+    const aTop = await wheel(-550); assert.ok(aTop<(await position()).max-50);
+    await js(`scrollTest.select('two')`); await bottom('A two still follows');
+    // Replacing/reflowing a short layout discards anchors and clips scrollTop.
+    // Restoring the full DOM before the observer runs still queues a native scroll.
+    const clip = `(()=>{const old=Array.from(t.children).slice(1),short=old.map(el=>{const n=el.cloneNode(true);Object.assign(n.style,{height:'2px',minHeight:'0',overflow:'hidden'});return n;});old.forEach((el,i)=>el.replaceWith(short[i]));const clipped=t.scrollTop;short.forEach((el,i)=>el.replaceWith(old[i]));return clipped;})()`;
+    const clipped = await js(clip); assert.ok(clipped<(await position()).max-100);
+    await bottom('layout clipping is not user intent');
+    await go('B','one'); await offset(bTop,'B keeps its user offset');
+    await go('A','two'); await bottom('A returns to bottom, not the clipped offset');
+    await js(`scrollTest.select('one')`); await offset(aTop,'A one keeps its independent offset');
+    await js(clip); await offset(aTop,'native layout scrolling cannot overwrite a reading offset');
+    await js(`scrollTest.render([])`); await settle(); await js(`scrollTest.loadTasks()`); await offset(aTop,'empty snapshot then delayed tasks');
+    // A native upward input wins over a queued replay frame and a delayed GET.
+    await js(`document.getElementById('btn-new-messages').click();scrollTest.event({id:2,task_id:'A-one-0',type:'text_delta',payload:'queued replay'});scrollTest.loadTasks();`);
+    const newerTop = await wheel(-420); await offset(newerTop,'new user scroll wins over replay and GET');
+    assert.ok(newerTop<(await position()).max-100);
+    await js(`const spacer=document.createElement('div');spacer.style.height='400px';t.lastElementChild.appendChild(spacer);`); await offset(newerTop,'late layout must not pull up-scrolled user down');
+    await js(`document.getElementById('btn-new-messages').click()`); await bottom('explicit bottom resumes following');
+    win.setSize(950,800); await bottom('native viewport resize follows bottom'); win.setSize(1100,720); await bottom('viewport restored');
+    await go('B','one'); await offset(bTop,'B after all replay/layout changes');
+    await go('A','one'); await bottom('A remembers the explicit bottom action');
+    const result = await js(`({nativeScrolls,nativeWheels,replayed:scrollTest.state().replayed})`); assert.ok(result.replayed); console.log(JSON.stringify(result));
+  } catch (error) {failed=true;console.error(error.stack || error);}
+  finally {win?.destroy();server.closeAllConnections();server.close();app.exit(failed?1:0);}
+}

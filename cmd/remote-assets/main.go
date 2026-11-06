@@ -32,7 +32,9 @@ func generate(out string) error {
 			name += ".exe"
 		}
 		file := filepath.Join(out, name)
-		cmd := exec.Command("go", "build", "-trimpath", "-ldflags=-s -w -buildid=", "-o", file, "./cmd/botsteam-remote")
+		// UI-only commits must not force a remote reinstall. The manifest still
+		// pins the actual helper bytes, protocol, dependencies and Go toolchain.
+		cmd := exec.Command("go", "build", "-trimpath", "-buildvcs=false", "-ldflags=-s -w -buildid=", "-o", file, "./cmd/botsteam-remote")
 		cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS="+target.OS, "GOARCH="+target.Arch)
 		cmd.Stdout = os.Stdout
 		cmd.Stderr = os.Stderr

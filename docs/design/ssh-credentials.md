@@ -2,7 +2,7 @@
 
 ## User experience
 
-- Successful SSH passwords and private-key passphrases are automatically saved locally. Leaving the connection password blank reuses a saved credential, but only after SSH host-key verification. No automatic connection retry occurs after an authentication failure.
+- Successful SSH passwords and private-key passphrases are automatically saved locally. Reconnect defaults to saved credentials with its input hidden and disabled; only an explicit “Use different credentials” choice allows an entered value to override the vault. Saved credentials are read only after SSH host-key verification. A key passphrase is not the login password; App-managed keys use their stored random passphrase. No automatic connection retry occurs after an authentication failure.
 - Desktop Electron `safeStorage` protects encrypted records in `Desktop/ssh-credentials.json`. This uses a Keychain-protected application key on macOS and DPAPI on Windows; it is not a separate native Keychain item per password. Linux accepts only a recognized secure synchronous backend, never `basic_text` or `unknown`.
 - If the desktop vault is unavailable, a successful credential is retained only in backend memory for this App session. Connection status distinguishes `saved`, `session`, and `forgotten`. No plaintext fallback file is written. Private key contents are not persisted.
 - Settings can forget all credentials for a saved host account, even while disconnected. Existing SSH connections stay alive. Account deletion invalidates pending input and fences in-flight authentication from saving an old password again. Failure to delete the desktop ciphertext is reported, never called success.

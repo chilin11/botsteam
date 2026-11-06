@@ -198,24 +198,34 @@
       const form = node("form", "ssh-form");
       form.appendChild(node("code", "ssh-fingerprint ssh-wide", this.address(record)));
       if (p.auth_method !== "password") form.appendChild(node("p", "ssh-note", this.text(`使用已保存的本机私钥：${p.identity_file}`, `Saved local identity file: ${p.identity_file}`)));
-      const credential = this.field(form, p.auth_method === "password" ? this.text("登录密码（留空使用已保存密码）", "Password (leave blank to use saved)") : this.text("私钥口令（留空使用已保存口令）", "Key passphrase (leave blank to use saved)"), "credential", "", "password");
-      credential.required = false;
-      credential.closest("label").classList.add("ssh-wide");
+      const credential = this.field(form, p.auth_method === "password" ? this.text("登录密码", "Login password") : this.text("私钥口令（不是登录密码）", "Key passphrase (not the login password)"), "credential", "", "password");
+      const credentialRow = credential.closest("label"); credentialRow.classList.add("ssh-wide");
+      let manualCredential = false;
+      credential.required = false; credential.disabled = true; credentialRow.hidden = true;
+      form.appendChild(node("p", "ssh-note", this.text("默认从系统保险库读取已保存凭据，本地更新 App 后仍可复用。App 专用私钥的随机口令无需手动输入。", "Saved credentials are read from secure storage and reused after local App updates. App-managed keys do not need their random passphrase entered manually.")));
       const home = knownHome(p.install_path);
       if (home) this.runtimeWarning(form, home, () => this.form(record, true));
       form.appendChild(node("p", "ssh-note", this.text("本次只认证，不重新保存主机配置。需要修改主机、私钥或运行目录时请选择编辑。", "Authenticate only; this does not re-save the host profile. Use Edit to change the host, identity file or runtime directory.")));
-      const actions = node("div", "ssh-actions"), submit = node("button", "ssh-primary", this.text("连接", "Connect")); submit.type = "submit"; submit.disabled = !!home;
-      actions.append(submit, this.button(this.text("编辑主机设置", "Edit host settings"), () => this.form(record)), this.button(this.text("返回", "Back"), () => this.back())); form.appendChild(actions);
+      const actions = node("div", "ssh-actions"), submit = node("button", "ssh-primary", this.text("使用已保存凭据连接", "Connect with saved credentials")); submit.type = "submit"; submit.disabled = !!home;
+      const override = node("button", "text-btn", this.text("改用其他凭据", "Use different credentials")); override.type = "button";
+      override.addEventListener("click", () => {
+        if (this.busy) return;
+        manualCredential = !manualCredential; credential.value = ""; credential.disabled = !manualCredential; credentialRow.hidden = !manualCredential;
+        override.textContent = manualCredential ? this.text("改用已保存凭据", "Use saved credentials") : this.text("改用其他凭据", "Use different credentials");
+        submit.textContent = manualCredential ? this.text("使用输入的凭据连接", "Connect with entered credentials") : this.text("使用已保存凭据连接", "Connect with saved credentials");
+        if (manualCredential) credential.focus(); else submit.focus();
+      });
+      actions.append(submit, override, this.button(this.text("编辑主机设置", "Edit host settings"), () => this.form(record)), this.button(this.text("返回", "Back"), () => this.back())); form.appendChild(actions);
       form.addEventListener("submit", event => {
         event.preventDefault();
         if (generation !== this.seq || home) return;
         this.action(async () => {
-          let secret = credential.value; credential.value = "";
+          let secret = manualCredential ? credential.value : ""; credential.value = "";
           this.clearSecret = () => { secret = ""; };
           await this.connect(record, secret);
         });
       });
-      this.body.appendChild(form); credential.focus();
+      this.body.appendChild(form); submit.focus();
     }
     runtimeHome(status, record) {
       const native = cleanPath(status.install?.native_path);

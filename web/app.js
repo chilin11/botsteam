@@ -686,46 +686,43 @@
   }
 
   function draftKey(projectID = currentProject?.id, view = currentView, conversation = currentConversationId) { return `${projectID || ""}:${view.type === "bot" ? `bot:${view.id}` : `project:${conversation || ""}`}`; }
-  // The DOM is shared by all chats; its scroll position belongs to the last
-  // rendered scope, not necessarily the scope already selected by navigation.
+  // Save intent, not layout-driven scroll offsets (clamping/anchoring also emit
+  // native scroll events). Only a current user gesture may change a chat's state.
   const timelinePositions = new Map();
   let timelineScope = null, timelinePosition = null, timelineExpectedTop = 0, timelineObserver = null;
+  let timelineInput = false, timelineInputTimer = null;
   function timelineKey() { return JSON.stringify([currentProject?.id || "", currentView.type, currentView.type === "bot" ? currentView.id : currentConversationId]); }
   function timelineAtBottom(timeline) { return timeline.scrollHeight - timeline.scrollTop - timeline.clientHeight <= 2; }
   function timelineScrolled() {
     const timeline = document.getElementById("chat-timeline");
-    if (!timelinePosition || Math.abs(timeline.scrollTop - timelineExpectedTop) < 1) return;
+    if (!timelineInput || !timelinePosition || Math.abs(timeline.scrollTop - timelineExpectedTop) < 1) return;
     timelinePosition.bottom = timelineAtBottom(timeline);
-    timelinePosition.top = timeline.scrollTop; timelinePosition.pending = false;
-    timelineExpectedTop = timeline.scrollTop;
+    timelinePosition.top = timeline.scrollTop; timelineExpectedTop = timeline.scrollTop;
     if (timelinePosition.bottom) document.getElementById("btn-new-messages").hidden = true;
+    clearTimeout(timelineInputTimer); timelineInputTimer = setTimeout(endTimelineInput, 180);
   }
+  function endTimelineInput() { clearTimeout(timelineInputTimer); timelineInput = false; }
+  function leaveTimeline() { timelineScrolled(); endTimelineInput(); }
   function timelineUserIntent() {
     if (!timelinePosition) return;
     const timeline = document.getElementById("chat-timeline");
-    timelinePosition.bottom = false; timelinePosition.pending = false; timelinePosition.top = timeline.scrollTop;
+    timelineInput = true; timelinePosition.bottom = false; timelinePosition.top = timeline.scrollTop;
     timelineExpectedTop = timeline.scrollTop;
+    clearTimeout(timelineInputTimer); timelineInputTimer = setTimeout(endTimelineInput, 180);
   }
   function applyTimelinePosition(timeline) {
-    if (!timelinePosition) return;
-    // A scroll can precede its scroll event. Never overwrite that newer input.
-    if (Math.abs(timeline.scrollTop - timelineExpectedTop) >= 1) timelineScrolled();
-    if (timelinePosition.bottom) timeline.scrollTop = timeline.scrollHeight;
-    else if (timelinePosition.pending) {
-      timeline.scrollTop = timelinePosition.top;
-      if (timeline.scrollTop >= timelinePosition.top - 1) timelinePosition.pending = false;
-    } else timeline.scrollTop = timelinePosition.top;
+    // Let the browser finish newer wheel/touch/keyboard input, even when a
+    // queued render or ResizeObserver runs before its asynchronous scroll event.
+    if (!timelinePosition || timelineInput) return;
+    timeline.scrollTop = timelinePosition.bottom ? timeline.scrollHeight : timelinePosition.top;
     timelineExpectedTop = timeline.scrollTop;
   }
   function beginTimelineRender(timeline) {
     const key = timelineKey();
     if (timelineScope !== key) {
-      if (timelinePosition) timelineScrolled();
-      timelineScope = key;
-      timelinePosition = timelinePositions.get(key) || {bottom:true, top:0, pending:false};
+      endTimelineInput(); timelineScope = key;
+      timelinePosition = timelinePositions.get(key) || {bottom:true, top:0};
       timelinePositions.set(key, timelinePosition);
-      if (!timelinePosition.bottom) timelinePosition.pending = true;
-      timelineExpectedTop = timeline.scrollTop;
       lastTimelineIDs.clear();
       document.getElementById("btn-new-messages").hidden = true;
     } else timelineScrolled();
@@ -738,14 +735,16 @@
   }
   function setupTimelineScroll() {
     const timeline = document.getElementById("chat-timeline");
-    timeline.addEventListener("scroll", timelineScrolled);
-    timeline.addEventListener("wheel", event => { if (event.deltaY < 0) timelineUserIntent(); }, {passive:true});
+    timeline.addEventListener("scroll", () => { if (timelineInput) timelineScrolled(); else applyTimelinePosition(timeline); });
+    timeline.addEventListener("scrollend", endTimelineInput);
+    timeline.addEventListener("wheel", timelineUserIntent, {passive:true});
     timeline.addEventListener("touchstart", timelineUserIntent, {passive:true});
     timeline.addEventListener("pointerdown", event => { if (event.target === timeline) timelineUserIntent(); });
-    timeline.addEventListener("keydown", event => { if (["ArrowUp", "PageUp", "Home"].includes(event.key)) timelineUserIntent(); });
+    timeline.addEventListener("keydown", event => { if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(event.key)) timelineUserIntent(); });
     document.getElementById("btn-new-messages").addEventListener("click", () => {
-      if (timelinePosition) { timelinePosition.bottom = true; timelinePosition.pending = false; }
-      timeline.scrollTop = timeline.scrollHeight; timelineExpectedTop = timeline.scrollTop;
+      endTimelineInput();
+      if (timelinePosition) timelinePosition.bottom = true;
+      applyTimelinePosition(timeline);
       document.getElementById("btn-new-messages").hidden = true;
     });
   }
@@ -767,6 +766,7 @@
 
   // Selecting a conversation keeps each thread's unsent draft separate.
   function selectConversation(id, { adoptDraft = false } = {}) {
+    leaveTimeline();
     chatNavigation++;
     composerHistory?.reset();
     const composer = document.getElementById("chat-input-text");
@@ -820,6 +820,7 @@
   }
 
   function setView(view) {
+    leaveTimeline();
     chatNavigation++;
     composerHistory?.reset();
     const composer = document.getElementById("chat-input-text");
@@ -939,6 +940,7 @@
       return true;
     }
     if (!deleted && !canLeaveProject()) return false;
+    leaveTimeline();
     const composer = document.getElementById("chat-input-text");
     if (currentProject && !deleted) composerDrafts.set(draftKey(), composer.value);
     composer.value = next ? composerDrafts.get(draftKey(next.id, view, "")) || "" : "";
@@ -2080,6 +2082,7 @@
     const ref = taskCards[taskID]; if (!ref) return;
     for (let parent=ref.card.parentElement;parent;parent=parent.parentElement) if(parent.classList?.contains("team-call-group"))parent.open=true;
     if (ref.details.hidden) ref.detailsHeader.click ? ref.detailsHeader.click() : (ref.details.hidden=false, renderActivity(ref));
+    timelineUserIntent();
     ref.card.scrollIntoView?.({block:"center",behavior:"smooth"}); ref.card.focus?.();
     ref.card.classList.add("is-located"); clearTimeout(ref.locateTimer); ref.locateTimer=setTimeout(()=>ref.card.classList.remove("is-located"),1400);
   }
@@ -2367,6 +2370,7 @@
     clamp.toggle.setAttribute("aria-expanded", String(!!clamp.expanded));
     // Collapsing a long reply must not strand the reader far below its card.
     if (user && !clamp.expanded) {
+      timelineUserIntent();
       const card = ref.card.getBoundingClientRect?.(), view = document.getElementById("chat-timeline")?.getBoundingClientRect?.();
       if (card && view && card.top < view.top) ref.card.scrollIntoView?.({block: "start"});
     }
