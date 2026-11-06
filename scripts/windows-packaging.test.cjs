@@ -61,6 +61,7 @@ test('Windows options use only Windows native resources and omit all Mac icon/pl
   for (const key of ['icon', 'extendInfo', 'appBundleId', 'appCategoryType']) assert.equal(Object.hasOwn(options, key), false);
   assert.equal(options.asar, false);
   assert.equal(options.prune, false);
+  assert.deepEqual(options.win32metadata, { CompanyName: 'BotsTeam' }); // staged package has no author to infer
 });
 
 test('Mac packager options preserve the existing plist, icon, version and resource contract', () => {
