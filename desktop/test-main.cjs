@@ -164,7 +164,10 @@ app.whenReady().then(async () => {
   assert.equal(await importUIState({ desktopHome: importHome, webContents: win.webContents, baseURL }), false);
   assert.equal(await win.webContents.executeJavaScript('localStorage.getItem("botsteam_draft")'), 'new Chromium draft');
   const A = 'a'.repeat(32), B = 'b'.repeat(32);
-  const cmd = (scope, action, extra = {}) => host.command({ scope, action, ...extra });
+  const cmd = async (scope, action, extra = {}) => {
+    try { return await host.command({ scope, action, ...extra }); }
+    catch (error) { throw new Error(`Browser fixture ${scope[0]}/${action}: ${error.message}`, { cause: error }); }
+  };
   const evalPage = async (scope, expression) => (await cmd(scope, 'evaluate', { expression })).value;
   await cmd(A, 'navigate', { url: fixtureURL + '/a' });
   await host.panel({ op: 'present', scope: A, visible: true, rect: { x: 500, y: 100, width: 9999, height: 9999 } });
