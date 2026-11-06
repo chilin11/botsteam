@@ -9,7 +9,10 @@
     "desktop:vendor": "node desktop/transpile-vendor.cjs",
     "desktop:test": "node scripts/electron-browser-test.cjs",
     "check": "node scripts/checks.cjs",
-    "desktop:package": "node desktop/package.cjs"
+    "desktop:package": "node desktop/package.cjs",
+    "desktop:build:windows": "pwsh -NoProfile -File scripts/build-windows.ps1",
+    "desktop:test:packaging": "node --test scripts/windows-packaging.test.cjs",
+    "desktop:fetch-pi-windows": "node scripts/fetch-pi-windows.cjs download"
   },
   "devDependencies": {
     "@electron/packager": "20.3.0",

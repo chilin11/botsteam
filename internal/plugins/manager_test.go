@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -28,23 +29,29 @@ func TestPlugins_DiscoveryAndExecution(t *testing.T) {
 		"name":         "Test Tool",
 		"version":      "1.0.0",
 		"description":  "A local test tool",
-		"command":      "run.sh",
+		"command":      "run",
+		"args":         []string{"-test.run=^TestPluginNativeHelper$", "--", "botsteam-plugin-helper"},
 		"capabilities": []string{"file_read"},
 		"tools": []map[string]any{
 			{"name": "echo", "description": "Echo input data"},
 		},
 	}
+	if runtime.GOOS == "windows" {
+		manifest["command"] = "run.exe"
+	}
 	raw, _ := json.Marshal(manifest)
 	if err := os.WriteFile(filepath.Join(pluginDir, "plugin.json"), raw, 0644); err != nil {
 		t.Fatal(err)
 	}
-
-	script := `#!/bin/sh
-read -r line
-echo '{"protocol":1,"call_id":"call_123","result":{"echoed":true}}'
-`
-	scriptPath := filepath.Join(pluginDir, "run.sh")
-	if err := os.WriteFile(scriptPath, []byte(script), 0755); err != nil {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	executable, err := os.ReadFile(self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pluginDir, manifest["command"].(string)), executable, 0700); err != nil {
 		t.Fatal(err)
 	}
 
@@ -124,4 +131,19 @@ echo '{"protocol":1,"call_id":"call_123","result":{"echoed":true}}'
 	case <-time.After(5 * time.Second):
 		t.Fatal("plugin call timed out")
 	}
+}
+
+// Reuse the native Go test executable, not a Unix-only shell fixture.
+func TestPluginNativeHelper(t *testing.T) {
+	if os.Args[len(os.Args)-1] != "botsteam-plugin-helper" {
+		return
+	}
+	var request struct {
+		CallID string `json:"call_id"`
+	}
+	if json.NewDecoder(os.Stdin).Decode(&request) != nil {
+		os.Exit(2)
+	}
+	_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"protocol": 1, "call_id": request.CallID, "result": map[string]bool{"echoed": true}})
+	os.Exit(0)
 }

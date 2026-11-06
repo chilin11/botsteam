@@ -76,17 +76,19 @@ export default async function (pi: any) {
   const enabled = (group: string) => configured === null || configured.includes(group);
   const toolGroup = (name: string) => {
     if (["read", "edit", "write", "grep", "find", "ls"].includes(name)) return "files";
-    if (name === "bash") return "shell";
+    if (["bash", "powershell"].includes(name)) return "shell";
     if (["Browser", "BrowserPreview", "preview_file"].includes(name)) return "browser";
     if (["computer_screenshot", "computer_action"].includes(name)) return "computer";
     if (leaderOnly.has(name)) return "planning";
     return "";
   };
   // Freeze once per process. Role settings never hot-rewrite a running toolset.
+  const shellTool = process.platform === "win32" ? "powershell" : "bash";
+  const otherShell = shellTool === "bash" ? "powershell" : "bash";
   pi.on("session_start", () => {
 		if (sshTools) { pi.setActiveTools(sshTools); return; }
-    if (configured === null) return;
-    pi.setActiveTools(pi.getActiveTools().filter((name: string) => !toolGroup(name) || enabled(toolGroup(name))));
+    const names = new Set<string>([...pi.getActiveTools(), shellTool]);
+    pi.setActiveTools([...names].filter((name: string) => name !== otherShell && (!toolGroup(name) || enabled(toolGroup(name)))));
   });
   installQuestionBarrier(pi);
   // Remove only our private identity from extension diagnostics; never print it.

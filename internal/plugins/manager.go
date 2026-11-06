@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -80,6 +81,9 @@ func New(root string, broker *permissions.Broker) (*Manager, error) {
 		}
 	} else if !os.IsNotExist(err) {
 		return nil, err
+	}
+	if m.enabled == nil {
+		m.enabled = map[string]string{}
 	}
 	if err = m.Reload(); err != nil {
 		return nil, err
@@ -153,7 +157,7 @@ func (m *Manager) inspect(dir string) (Info, error) {
 		return info, errors.New("command escapes plugin directory")
 	}
 	st, err = root.Stat(p.Command)
-	if err != nil || !st.Mode().IsRegular() || st.Mode()&0111 == 0 || st.Size() > 256<<20 {
+	if err != nil || !st.Mode().IsRegular() || !commandExecutable(p.Command, st.Mode()) || st.Size() > 256<<20 {
 		return info, errors.New("command must be executable, regular, and <=256 MiB")
 	}
 	executable, err := root.Open(p.Command)
@@ -211,16 +215,17 @@ func (m *Manager) Enable(id string, enable bool) error {
 	if !ok || p.Error != "" {
 		return errors.New("valid plugin not found")
 	}
+	next := maps.Clone(m.enabled)
 	if enable {
 		current, err := m.inspect(p.dir)
 		if err != nil || current.Digest != p.Digest {
 			return errors.New("plugin changed; reload and inspect before enabling")
 		}
-		m.enabled[id] = p.Digest
+		next[id] = p.Digest
 	} else {
-		delete(m.enabled, id)
+		delete(next, id)
 	}
-	raw, _ := json.MarshalIndent(m.enabled, "", "  ")
+	raw, _ := json.MarshalIndent(next, "", "  ")
 	temp, err := os.CreateTemp(m.root, ".enabled-*")
 	if err != nil {
 		return err
@@ -237,6 +242,7 @@ func (m *Manager) Enable(id string, enable bool) error {
 	if err = os.Rename(name, filepath.Join(m.root, "enabled.json")); err != nil {
 		return err
 	}
+	m.enabled = next
 	p.Enabled = enable
 	m.plugins[id] = p
 	return nil
@@ -363,7 +369,7 @@ func (m *Manager) Call(ctx context.Context, run permissions.Run, callID, id, too
 	defer os.RemoveAll(temp)
 	cmd := exec.Command(p.executable, p.Args...)
 	cmd.Dir = p.dir
-	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=en_US.UTF-8", "HOME=" + temp, "TMPDIR=" + temp}
+	cmd.Env = pluginEnvironment(temp)
 	cmd.Stdin = bytes.NewReader(raw)
 	var stdout, stderr boundedBuffer
 	cmd.Stdout = &stdout

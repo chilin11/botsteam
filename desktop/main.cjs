@@ -21,7 +21,9 @@ function downloadAllowed(url, baseURL) {
 
 app.setName('BotsTeam');
 const isolated = !!process.env.BOTSTEAM_DATA_HOME;
-const legacy = app.isPackaged ? path.resolve(path.dirname(process.execPath), '../../..') : path.resolve(__dirname, '..');
+const legacy = app.isPackaged
+  ? (process.platform === 'darwin' ? path.resolve(path.dirname(process.execPath), '../../..') : null)
+  : path.resolve(__dirname, '..');
 function chooseDataHome() {
   if (isolated) return path.resolve(process.env.BOTSTEAM_DATA_HOME);
   if (process.platform === 'darwin') {
@@ -30,7 +32,7 @@ function chooseDataHome() {
       if (path.isAbsolute(saved) && fs.statSync(path.join(saved, 'botsteam.db')).isFile()) return saved;
     } catch { /* No valid legacy preference. Never copy an active database. */ }
   }
-  if (fs.existsSync(path.join(legacy, 'botsteam.db'))) return legacy;
+  if (legacy && fs.existsSync(path.join(legacy, 'botsteam.db'))) return legacy;
   return path.join(app.getPath('appData'), 'BotsTeam');
 }
 const dataHome = chooseDataHome();
@@ -65,8 +67,9 @@ function menu(language) {
   prefs.language = en ? 'en' : 'zh';
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     { label: 'BotsTeam', submenu: [{ role: 'about', label: en ? 'About BotsTeam' : '关于 BotsTeam' }, { type: 'separator' },
-      { role: 'hide', label: en ? 'Hide BotsTeam' : '隐藏 BotsTeam' }, { role: 'hideOthers', label: en ? 'Hide Others' : '隐藏其他' },
-      { role: 'unhide', label: en ? 'Show All' : '显示全部' }, { type: 'separator' }, { role: 'quit', label: en ? 'Quit BotsTeam' : '退出 BotsTeam' }] },
+      ...(process.platform === 'darwin' ? [{ role: 'hide', label: en ? 'Hide BotsTeam' : '隐藏 BotsTeam' },
+        { role: 'hideOthers', label: en ? 'Hide Others' : '隐藏其他' }, { role: 'unhide', label: en ? 'Show All' : '显示全部' }, { type: 'separator' }] : []),
+      { role: 'quit', label: en ? 'Quit BotsTeam' : '退出 BotsTeam' }] },
     { label: en ? 'Edit' : '编辑', submenu: [
       { role: 'undo', label: en ? 'Undo' : '撤销' }, { role: 'redo', label: en ? 'Redo' : '重做' }, { type: 'separator' },
       { role: 'cut', label: en ? 'Cut' : '剪切' }, { role: 'copy', label: en ? 'Copy' : '复制' },
@@ -87,12 +90,15 @@ function startBackend() {
   const root = path.resolve(__dirname, '..');
   const suffix = process.platform === 'win32' ? '.exe' : '';
   const binary = app.isPackaged ? path.join(process.resourcesPath, `BotsTeam-backend${suffix}`) : path.join(root, `build/BotsTeam-backend${suffix}`);
-  const pi = app.isPackaged ? path.join(process.resourcesPath, `pi-engine/pi${suffix}`) : path.join(root, `resources/pi-engine/pi${suffix}`);
+  const pi = app.isPackaged ? path.join(process.resourcesPath, `pi-engine/pi${suffix}`)
+    : path.join(root, process.platform === 'win32' ? `build/pi-engine-windows-${process.arch}/pi.exe` : 'resources/pi-engine/pi');
   const workspace = dataHome === legacy ? legacy : path.join(dataHome, 'Workspace');
   fs.mkdirSync(workspace, { recursive: true });
   backend = spawn(binary, [`-addr=${address}`, '-open=false', `-db=${path.join(dataHome, 'botsteam.db')}`,
-    `-data-dir=${path.join(dataHome, '.botsteam')}`, `-workspace=${workspace}`, `-pi=${pi}`], {
-    cwd: dataHome, env: { ...process.env, ...userShellEnv(), BOTSTEAM_BROWSER_HOST_TOKEN: hostToken }, stdio: ['ignore', 'ignore', 'ignore'],
+    `-data-dir=${path.join(dataHome, '.botsteam')}`, `-workspace=${workspace}`, `-pi=${pi}`,
+    ...(process.platform === 'win32' ? ['-shutdown-on-stdin-eof'] : [])], {
+    cwd: dataHome, env: { ...process.env, ...userShellEnv(), BOTSTEAM_BROWSER_HOST_TOKEN: hostToken },
+    windowsHide: true, stdio: [process.platform === 'win32' ? 'pipe' : 'ignore', 'ignore', 'ignore'],
   });
   backend.on('error', () => fail('Could not launch the bundled backend. Build the application first.'));
   backend.on('exit', () => { if (!quitting) fail('Backend exited. Check the listen port and data directory. No existing data was replaced.'); });
@@ -228,6 +234,8 @@ else {
 }
 const shutdown = gracefulQuit({
   app, getBackend: () => backend,
+  // Windows SIGTERM is abrupt: close only our private pipe and wait for Go's drain.
+  requestStop: process.platform === 'win32' ? child => child.stdin.end() : undefined,
   prepare: () => {
     quitting = true;
     savePreferences();

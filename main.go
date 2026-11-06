@@ -61,7 +61,12 @@ func run() error {
 	remoteAssetsFlag := flag.String("remote-assets", getEnvOrDefault("BOTSTEAM_REMOTE_ASSETS", ""), "Generated SSH helper assets directory (manifest.json)")
 	concurrency := flag.Int("concurrency", 4, "Maximum concurrent Pi runs")
 	openFlag := flag.Bool("open", false, "Open authenticated workbench in browser")
+	parentEOF := flag.Bool("shutdown-on-stdin-eof", false, "Desktop host only: drain workers when the private parent stdin pipe closes")
 	flag.Parse()
+	var parentClosed <-chan struct{}
+	if *parentEOF {
+		parentClosed = parentShutdown(os.Stdin)
+	}
 	addr, err := listenAddress(*addrFlag)
 	if err != nil {
 		return err
@@ -246,6 +251,7 @@ func run() error {
 	defer stop()
 	select {
 	case <-signalCtx.Done():
+	case <-parentClosed:
 	case err = <-serverError:
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			return err

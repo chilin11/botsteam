@@ -4,11 +4,47 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const os = require('node:os');
 const { execFileSync } = require('node:child_process');
-(async () => {
-  const { packager } = await import('@electron/packager');
+const { validatePEFile, verifyDirectory } = require('../scripts/fetch-pi-windows.cjs');
+
+function resolveTarget(env = process.env, host = process) {
+  const platform = env.BOTSTEAM_PACKAGE_PLATFORM || host.platform;
+  const arch = env.BOTSTEAM_PACKAGE_ARCH || host.arch;
+  if (!((platform === 'darwin' && ['arm64', 'x64'].includes(arch)) || (platform === 'win32' && arch === 'x64'))) {
+    throw new Error(`Unsupported desktop target: ${platform}/${arch}; use native macOS or Windows x64.`);
+  }
+  if (platform !== host.platform || arch !== host.arch) throw new Error(`Native packaging required: target ${platform}/${arch}, host ${host.platform}/${host.arch}. Cross-packaging is not supported.`);
+  return { platform, arch };
+}
+
+function createPackagerOptions({ root, stage, manifest, target, plist, windowsPiResource }) {
+  const windows = target.platform === 'win32';
+  return {
+    dir: stage, name: 'BotsTeam', executableName: 'BotsTeam',
+    platform: target.platform, arch: target.arch, electronVersion: manifest.devDependencies.electron,
+    out: path.join(root, 'build/electron'), overwrite: true, asar: false, prune: false,
+    appVersion: manifest.version, buildVersion: manifest.version,
+    extraResource: [path.join(root, windows ? 'build/BotsTeam-backend.exe' : 'build/BotsTeam-backend'), windows ? windowsPiResource : path.join(root, 'resources/pi-engine'), path.join(root, 'build/remote')],
+    ...(windows ? {} : {
+      appBundleId: 'com.chi.botsteam', icon: path.join(root, 'build/AppIcon.icns'),
+      appCategoryType: 'public.app-category.developer-tools', extendInfo: plist,
+    }),
+  };
+}
+
+async function validateWindowsInputs(root) {
+  await validatePEFile(path.join(root, 'build/BotsTeam-backend.exe'));
+  await verifyDirectory(path.join(root, 'build/pi-engine-windows-x64'));
+  if (!(await fs.stat(path.join(root, 'build/remote/manifest.json'))).isFile()) throw new Error('Missing remote helper manifest.');
+}
+
+async function packageDesktop() {
+  const target = resolveTarget();
   const root = path.resolve(__dirname, '..');
   const manifest = require('../package.json');
-  const stage = await fs.mkdtemp(path.join(process.env.PI_SCRATCH_DIR || os.tmpdir(), 'botsteam-electron-'));
+  if (target.platform === 'win32') await validateWindowsInputs(root);
+  const { packager } = await import('@electron/packager');
+  const temporary = await fs.mkdtemp(path.join(process.env.PI_SCRATCH_DIR || os.tmpdir(), 'botsteam-electron-'));
+  const stage = path.join(temporary, 'app');
   try {
     await fs.mkdir(path.join(stage, 'desktop'), { recursive: true });
     for (const name of ['main.cjs', 'preload.cjs', 'browser-host.cjs', 'bridge.cjs', 'ssh-vault.cjs', 'credential-bridge.cjs', 'external-links.cjs', 'legacy-ui.cjs', 'lifecycle.cjs', 'shell-path.cjs', 'remote-access.cjs', 'transpile-vendor.cjs', 'vendor']) {
@@ -17,24 +53,37 @@ const { execFileSync } = require('node:child_process');
     await fs.writeFile(path.join(stage, 'package.json'), JSON.stringify({ name: manifest.name, productName: 'BotsTeam', version: manifest.version, main: manifest.main }));
     await fs.mkdir(path.join(stage, 'build-source'));
     for (const name of ['package.json', 'package-lock.json']) await fs.copyFile(path.join(root, name), path.join(stage, 'build-source', name));
-    const plist = JSON.parse(execFileSync('/usr/bin/plutil', ['-convert', 'json', '-o', '-', path.join(root, 'resources/packaging/Info.plist')], { encoding: 'utf8' }));
-    const output = await packager({
-      dir: stage, name: 'BotsTeam', executableName: 'BotsTeam', appBundleId: 'com.chi.botsteam',
-      platform: 'darwin', arch: process.arch, electronVersion: manifest.devDependencies.electron,
-      out: path.join(root, 'build/electron'), overwrite: true, asar: false, prune: false,
-      icon: path.join(root, 'build/AppIcon.icns'), appVersion: manifest.version, buildVersion: manifest.version,
-      appCategoryType: 'public.app-category.developer-tools', extendInfo: plist,
-      extraResource: [path.join(root, 'build/BotsTeam-backend'), path.join(root, 'resources/pi-engine'), path.join(root, 'build/remote')],
-    });
-    const target = path.join(root, 'BotsTeam.app');
-    await fs.rm(target, { recursive: true, force: true });
-    await fs.rename(path.join(output[0], 'BotsTeam.app'), target);
-    const resources = path.join(target, 'Contents/Resources');
-    // extendInfo intentionally preserves the historical CFBundleIconFile=AppIcon.
-    await fs.copyFile(path.join(root, 'build/AppIcon.icns'), path.join(resources, 'AppIcon.icns'));
+    let plist;
+    let windowsPiResource;
+    if (target.platform === 'darwin') {
+      plist = JSON.parse(execFileSync('/usr/bin/plutil', ['-convert', 'json', '-o', '-', path.join(root, 'resources/packaging/Info.plist')], { encoding: 'utf8' }));
+    } else {
+      // Keep native resources outside app staging; packager retains the basename.
+      windowsPiResource = path.join(temporary, 'pi-engine');
+      await fs.cp(path.join(root, 'build/pi-engine-windows-x64'), windowsPiResource, { recursive: true });
+      await verifyDirectory(windowsPiResource);
+    }
+    const output = await packager(createPackagerOptions({ root, stage, manifest, target, plist, windowsPiResource }));
+    let resources;
+    if (target.platform === 'darwin') {
+      const app = path.join(root, 'BotsTeam.app');
+      await fs.rm(app, { recursive: true, force: true });
+      await fs.rename(path.join(output[0], 'BotsTeam.app'), app);
+      resources = path.join(app, 'Contents/Resources');
+      // extendInfo intentionally preserves the historical CFBundleIconFile=AppIcon.
+      await fs.copyFile(path.join(root, 'build/AppIcon.icns'), path.join(resources, 'AppIcon.icns'));
+      await fs.copyFile(path.join(root, 'resources/packaging/PkgInfo'), path.join(app, 'Contents/PkgInfo'));
+    } else {
+      resources = path.join(output[0], 'resources');
+      await validatePEFile(path.join(output[0], 'BotsTeam.exe'));
+      await validatePEFile(path.join(resources, 'BotsTeam-backend.exe'));
+      await verifyDirectory(path.join(resources, 'pi-engine'));
+    }
     await fs.copyFile(path.join(root, 'internal/modelcatalog/LICENSE'), path.join(resources, 'models.dev-LICENSE.txt'));
     await fs.copyFile(path.join(root, 'internal/modelcatalog/README.md'), path.join(resources, 'models.dev-NOTICE.md'));
-    await fs.copyFile(path.join(root, 'resources/packaging/PkgInfo'), path.join(target, 'Contents/PkgInfo'));
-    console.log('Packaged BotsTeam.app (unarchived LGPL source/module included; no developer node_modules).');
-  } finally { await fs.rm(stage, { recursive: true, force: true }); }
-})().catch(error => { console.error(error.message); process.exitCode = 1; });
+    console.log(`Packaged ${target.platform === 'darwin' ? 'BotsTeam.app' : output[0]} (unarchived LGPL source/module included; no developer node_modules).`);
+  } finally { await fs.rm(temporary, { recursive: true, force: true }); }
+}
+
+module.exports = { resolveTarget, createPackagerOptions, validateWindowsInputs };
+if (require.main === module) packageDesktop().catch(error => { console.error(error.message); process.exitCode = 1; });

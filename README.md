@@ -133,3 +133,7 @@ npm ci && npm run desktop:test
 Node/npm 仅用于开发构建与回归；正式 App 自带 Electron/Chromium 和独立 Pi，不依赖用户安装的 Node。真实捆绑 Pi 的记忆、委派、用量与 Browser 集成测试连接隔离本地模型夹具，不消耗外部模型额度。Browser 内核复用 PI-Desktop 的独立 LGPLv3 模块，保留可替换源码、许可证与构建说明，见 [Browser 与宿主设计](docs/BROWSER.md)。
 
 覆盖范围和已知边界见 [交付/审查记录](docs/STATUS.md)；请勿把 RPC 开关成功、进程结束或模型自报结果当作完整工程验收。
+
+## Windows x64 原生构建
+
+新增 `npm run desktop:build:windows` 与 GitHub Actions 原生 CGO/SQLite、Electron、Pi 和 ZIP 门禁；完整打包官方独立 Pi，不要求用户另装 Node/Pi。Windows 11 x64 为优先验收目标，Windows 10 兼容性及 ARM64 待原生验证；不支持 Windows 7/8/8.1 或 32 位。前置条件、打包及验收边界见 [Windows 支持与构建](docs/design/windows-support.md)。

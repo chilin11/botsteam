@@ -1,0 +1,33 @@
+{
+  "schema": 1,
+  "repository": "https://github.com/earendil-works/pi",
+  "version": "1.4.0",
+  "tag": "v1.4.0",
+  "sourceCommit": "4a080252f06caf63a525d7873c5d94d3c23887e0",
+  "sourceURL": "https://github.com/earendil-works/pi/tree/4a080252f06caf63a525d7873c5d94d3c23887e0",
+  "checksums": {
+    "url": "https://github.com/earendil-works/pi/releases/download/v1.4.0/SHA256SUMS",
+    "sha256": "8b66581fc7439ac791cfc4a7dd9b88809a5ecd30c573327b30c4fab738be2a22",
+    "bytes": 822
+  },
+  "assets": {
+    "x64": {
+      "name": "pi-windows-x64.zip",
+      "url": "https://github.com/earendil-works/pi/releases/download/v1.4.0/pi-windows-x64.zip",
+      "sha256": "0f7256ea8bdac3af20012b94fdc1252a31cc6dc0d2f9b9eb539555d22e3e321b",
+      "bytes": 45136547,
+      "desktopBuildSupported": true
+    },
+    "arm64": {
+      "name": "pi-windows-arm64.zip",
+      "url": "https://github.com/earendil-works/pi/releases/download/v1.4.0/pi-windows-arm64.zip",
+      "sha256": "17ab17ee0e9088545c7dfa56d29490c45bd915425610b0db0cd937632f2df714",
+      "bytes": 43770747,
+      "desktopBuildSupported": false
+    }
+  },
+  "requiredFiles": ["pi.exe", "package.json", "README.md", "CHANGELOG.md", "photon_rs_bg.wasm"],
+  "requiredDirectories": ["theme", "assets", "export-html", "docs", "examples", "native/win32/prebuilds/win32-x64"],
+  "provenanceFile": "botsteam-provenance.json",
+  "notes": "Pins match internal/remotessh/manifest.go and the official release API/SHA256SUMS. Upstream ARM64 availability is not native BotsTeam ARM64 validation. Always unpack and ship the complete x64 archive, not pi.exe alone."
+}
