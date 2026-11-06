@@ -2,7 +2,7 @@
 
 ## 结论与支持边界
 
-**推荐 Windows 11 x64 为首要验收目标；当前提供有边界的原生构建/CI 路径，不宣称已经通过 Windows 实机验证。** 此次实现与离线测试在 macOS 完成，Windows 原生 Go/CGO、Electron、打包和 SQLite/Pi smoke **尚未在这里运行**；没有推送或主动触发 CI。新增 CI job 是待运行的门禁，不是已通过的证据。
+**推荐 Windows 11 x64 为首要产品验收目标；GitHub 原生 Windows x64 CI 已通过测试、构建和包内 smoke。** 验证宿主为 Windows Server 2025 x64，不等于 Windows 11 实机或 Windows 10 验收。当前唯一分发阻塞是 GitHub artifact 存储配额：ZIP 已在 runner 构建成功，但上传失败，没有可下载产物；整轮 Actions 因此仍显示 failure，未忽略失败或删除历史产物。
 
 | 系统/架构 | 当前定位 |
 | --- | --- |
@@ -86,7 +86,7 @@ npm run desktop:package
 
 Node 在 Windows 上的 `SIGTERM` 是突然终止，不能触发 Go 的正常任务清理。桌面宿主因此持有后端私有 stdin 管道，并显式传 `-shutdown-on-stdin-eof`：退出或宿主崩溃关闭管道，Go 走正常 worker/预览服务/HTTP 清理，再等待真实进程退出；25 秒后才对持有的 ChildProcess 强制终止。不新增公开 shutdown API，不按端口/名称找进程。CLI 后端默认不监听 stdin EOF，macOS 的信号退出路径保持不变。
 
-本次本机检查：14 项离线打包用例、4 项平台 Shell/管道退出回归、相关 Go race/vet、实际 Electron 浏览器夹具，以及隔离的 macOS 后端 SQLite 写入/重启/完整性与 Pi RPC/嵌入扩展加载均通过；Windows x64/ARM64 插件与 Job 测试仅交叉编译，未原生执行。官方 Windows x64 Pi 完整 ZIP 已真实下载，大小/SHA-256、237 个归档项中的 211 个文件、目录清单与原生 PE 均在 Mac 验证通过，未执行 Windows 二进制。这些均不代替 Windows 原生验收。
+本机离线打包、平台 Shell/管道、Go race/vet、Electron 以及隔离后端/Pi 检查通过；官方 Windows x64 Pi 完整归档大小/SHA-256、目录清单与原生 PE 均已核验。随后 GitHub 原生 Windows runner 实际执行通过了 store/plugins/process/safefile/remotessh（CGO=1）、Electron、PowerShell 语法、应用 ZIP 构建和包内 SQLite/Pi RPC/控制扩展；ARM64 仍只有部分交叉编译检查，未启用。
 
 ## CI 与发布门禁
 
@@ -98,4 +98,12 @@ node scripts/windows-smoke.cjs build/electron/BotsTeam-win32-x64
 
 smoke 必须对**已打包** backend 验证 SQLite 可用、bundled Pi 能启动/协议可用，不调用付费模型，不使用日常数据库。CI 会从 smoke 的 PATH 移除 MinGW，防止构建机 DLL 掩盖运行时依赖。只有全部步骤通过才上传 ZIP；任何步骤失败均不上传。原有 `native-ssh-client` 的 CGO=0 job 保留并标为 **limited check**：它只能证明纯 Go SSH/ACL 等有限部分，不能证明桌面/SQLite 可用。macOS jobs 与现有 WIP 保留。
 
-离线 fixtures 可在 macOS/Linux 执行，覆盖校验失败、错误 OS/架构的 PE、Pi companion 完整性/来源清单、原生目标选项、Mac plist/icon/resource 选项回归及 allowlist；**不能替代 Windows 原生测试**。首次原生 CI 与 Windows 11 实机验收仍是发布阻塞项；Windows 10、ARM64、远端 Windows 执行与 computer-use 不能从它们推导为已支持。
+离线 fixtures 可在 macOS/Linux 执行，但不替代 Windows 原生测试。已完成的原生 CI 使用 Windows Server 2025 x64；Windows 11 实机、Windows 10、ARM64、远端 Windows 执行与 computer-use 仍不能由此推导为已验收。现阶段分发还需解决 GitHub artifact 配额；不以关闭安全策略、跳过 smoke 或吞掉上传错误绕过门禁。
+
+### 已执行的 GitHub 验证
+
+- 代码提交：`b12990d37e21091170d702a0dccb4c66410488b3`；[Actions 42160882256](https://github.com/chilin11/botsteam/actions/runs/42160882256)。
+- Windows：原生 CGO/SQLite、插件/Job/ACL/SSH、Electron 浏览器、ZIP 构建全部成功；包内 smoke 实际通过 SQLite 写入/重开/integrity、认证 readiness、stdin 清理、官方 Pi **1.4.0** RPC 与控制扩展 **powershell** 激活。无模型请求。
+- macOS：现有测试/race/vet、App/DMG/archive 构建成功。
+- Windows ZIP 与 macOS DMG 的上传均因 `Artifact storage quota has been hit` 失败；该次 Artifacts API 数量为 **0**，不能把 runner 上生成文件称为已交付下载。
+- 原生运行暴露并修正：同 tick/时钟回拨的记忆替换修订保护、用量测试对数组顺序的误假设、Windows 隐藏页截图缺少活动合成器，以及 packager 缺少 author 时的 CompanyName 推断失败。未放宽 deadline、截图大小或安全限制。

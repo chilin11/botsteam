@@ -4,15 +4,17 @@ Upstream: https://github.com/vastsa/PI-Desktop
 Source revision: 79fb39b4524fed3542d325d7b6e0e62756feb76b
 Original path: apps/desktop/electron/main/browser-cdp.ts
 
-browser-cdp.ts is an unmodified copy of the upstream source. The upstream
-file has no individual copyright header; upstream's root LICENSE is copied
-in full as LICENSE. COPYING.GPL-3.0 supplies the full GPLv3 terms incorporated
-by LGPLv3. This module is NOT MIT-licensed.
+browser-cdp.ts is derived from the upstream source. The upstream file has no
+individual copyright header; upstream's root LICENSE is copied in full as
+LICENSE. COPYING.GPL-3.0 supplies the full GPLv3 terms incorporated by LGPLv3.
+This module is NOT MIT-licensed.
 
-BotsTeam changes: browser-cdp.cjs is a mechanical TypeScript 5.9.3 ES2022 /
-CommonJS transpilation with an attribution header; no behavioral changes
-were made to the vendor source. Additional navigation/security/snapshot and
-image-size policies are implemented outside this module in browser-host.cjs.
+BotsTeam modifications (2026-11-05): browser-cdp.ts wakes the compositor for
+screenshots of hidden Windows WebContentsView pages using native capturePage,
+while retaining the bounded CDP image and without showing/focusing the window.
+browser-cdp.cjs is its mechanical TypeScript 5.9.3 ES2022/CommonJS transpilation
+with an attribution header. Additional navigation/security/snapshot and
+image-size policies remain in browser-host.cjs.
 
 The unarchived app includes this source, generated module, the calling host
 sources, transpile-vendor.cjs and exact npm build manifests in build-source/.
