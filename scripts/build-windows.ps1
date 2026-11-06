@@ -69,6 +69,7 @@ try {
     Invoke-Checked 'go' @('build', '-trimpath', '-buildvcs=false', '-o', 'build/BotsTeam-backend.exe', '.')
     if (Test-Path -LiteralPath 'build/remote') { Remove-Item -LiteralPath 'build/remote' -Recurse -Force }
     Invoke-Checked 'go' @('run', './cmd/remote-assets', '-out', 'build/remote')
+    Invoke-Checked 'go' @('run', './cmd/plugin-assets', '-out', 'build/plugins')
 
     Write-Host '=== 3. Transpile the LGPL module and package the explicit desktop allowlist ==='
     Invoke-Checked 'npm.cmd' @('run', 'desktop:vendor')

@@ -35,7 +35,7 @@ function stopOwnedBackend(child, { graceMs = 25000, forceMs = 5000, requestStop 
     if (child.exitCode !== null || child.signalCode !== null) exited(child.exitCode, child.signalCode);
   });
 }
-function gracefulQuit({ app, getBackend, prepare, onOutcome = () => {}, graceMs, forceMs, requestStop }) {
+function gracefulQuit({ app, getBackend, prepare, canQuit = async () => true, onOutcome = () => {}, graceMs, forceMs, requestStop }) {
   let started = false, ready = false, pending;
   return {
     get started() { return started; },
@@ -47,6 +47,9 @@ function gracefulQuit({ app, getBackend, prepare, onOutcome = () => {}, graceMs,
       if (started) return;
       started = true;
       pending = (async () => {
+        let allowed = false;
+        try { allowed = await canQuit(); } catch { /* Unknown UI state must not discard edits. */ }
+        if (!allowed) { started = false; return { status: 'cancelled', cleanupTimedOut: false }; }
         try { await prepare(); } catch { /* UI teardown cannot bypass backend cleanup. */ }
         const outcome = await stopOwnedBackend(getBackend(), { graceMs, forceMs, requestStop });
         try { onOutcome(outcome); } catch { /* Still complete the bounded shutdown. */ }

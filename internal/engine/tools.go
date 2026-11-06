@@ -68,9 +68,10 @@ func (e *Engine) RuntimeTool(ctx context.Context, taskID, name string, args json
 
 	case "skill_save":
 		var req struct {
-			Name        string `json:"name"`
-			Description string `json:"description"`
-			Body        string `json:"body"`
+			Name             string `json:"name"`
+			Description      string `json:"description"`
+			Body             string `json:"body"`
+			ExpectedRevision int    `json:"expected_revision"`
 		}
 		if err := decodeArgs(args, &req); err != nil {
 			return nil, err
@@ -81,9 +82,10 @@ func (e *Engine) RuntimeTool(ctx context.Context, taskID, name string, args json
 			Name:        req.Name,
 			Description: req.Description,
 			Body:        req.Body,
+			Revision:    req.ExpectedRevision,
 			Active:      true,
 		}
-		if err := e.store.SaveSkill(ctx, skill); err != nil {
+		if err := e.store.SaveRuntimeSkill(ctx, skill); err != nil {
 			return nil, err
 		}
 		return map[string]any{
@@ -92,6 +94,7 @@ func (e *Engine) RuntimeTool(ctx context.Context, taskID, name string, args json
 			"name":        skill.Name,
 			"revision":    skill.Revision,
 			"description": skill.Description,
+			"active":      skill.Active,
 		}, nil
 
 	case "skill_read":

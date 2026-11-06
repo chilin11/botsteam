@@ -1,0 +1,11 @@
+{
+  "protocol": 1,
+  "id": "example-text",
+  "name": "Text statistics / 文本统计",
+  "version": "1.0.0",
+  "description": "Local text statistics; no network or file access / 本地文本统计，不访问网络或文件。",
+  "command": "sample-plugin",
+  "args": ["text"],
+  "capabilities": [],
+  "tools": [{"name":"stats","description":"Count text / 统计文本。Arguments / 参数: {text: string} (required / 必填); UTF-8 text <=64 KiB / 文本最多64 KiB，参数JSON最多128 KiB。"}]
+}

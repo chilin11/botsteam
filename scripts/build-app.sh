@@ -14,6 +14,7 @@ GO_BIN="${GO:-$(command -v go 2>/dev/null || echo /opt/homebrew/bin/go)}"
 rm -rf build/remote
 GO="$GO_BIN" ./scripts/build-remote.sh build/remote
 test -f build/remote/manifest.json
+GO="$GO_BIN" "$GO_BIN" run ./cmd/plugin-assets -out build/plugins
 
 PI_SOURCE="resources/pi-engine/pi"
 if [ ! -f "$PI_SOURCE" ] || ! file "$PI_SOURCE" | grep -q 'Mach-O'; then
@@ -36,20 +37,36 @@ APP_NAME="BotsTeam.app"
 PI_BUNDLED="$APP_NAME/Contents/Resources/pi-engine/pi"
 plutil -lint "$APP_NAME/Contents/Info.plist"
 
+# Stable local identity (scripts/make-signing-identity.sh) when available, so
+# Keychain "Always Allow" and Screen Recording/Accessibility grants survive
+# rebuilds. Without it (CI, other Macs) fall back to ad-hoc signing.
+SIGN_NAME="${BOTSTEAM_SIGN_IDENTITY:-BotsTeam Local Signing}"
+SIGN_ID="-"
+if [ "${BOTSTEAM_ADHOC:-0}" != "1" ] && security find-identity -p codesigning 2>/dev/null | grep -qF "\"$SIGN_NAME\""; then
+    SIGN_ID="$SIGN_NAME"
+fi
+echo "Signing identity: $([ "$SIGN_ID" = "-" ] && echo "ad-hoc (run ./scripts/make-signing-identity.sh once for a stable identity)" || echo "$SIGN_ID")"
+
 # Resources executables are not reliably discovered by --deep. Sign explicitly.
 # Only bundled copies are changed; never modify the tracked standalone release.
 echo "=== 4. Explicitly sign/verify standalone Pi and backend ==="
-codesign --force --sign - --identifier com.chi.botsteam.pi "$PI_BUNDLED"
+codesign --force --sign "$SIGN_ID" --identifier com.chi.botsteam.pi "$PI_BUNDLED"
 codesign --verify --strict "$PI_BUNDLED"
 "$PI_BUNDLED" --version
-codesign --force --sign - --identifier com.chi.botsteam.backend "$APP_NAME/Contents/Resources/BotsTeam-backend"
+codesign --force --sign "$SIGN_ID" --identifier com.chi.botsteam.backend "$APP_NAME/Contents/Resources/BotsTeam-backend"
 codesign --verify --strict "$APP_NAME/Contents/Resources/BotsTeam-backend"
 test -f "$APP_NAME/Contents/Resources/remote/manifest.json"
+for id in example-text example-json; do
+    SAMPLE="$APP_NAME/Contents/Resources/plugins/$id/sample-plugin"
+    codesign --force --sign "$SIGN_ID" --identifier com.chi.botsteam.sample-plugin "$SAMPLE"
+    codesign --verify --strict "$SAMPLE"
+done
 
-echo "=== 5. Local ad-hoc outer signature (not notarization or TCC authorization) ==="
-codesign --force --deep --sign - --identifier com.chi.botsteam "$APP_NAME"
+echo "=== 5. Outer signature (local identity or ad-hoc; not notarization or TCC authorization) ==="
+codesign --force --deep --sign "$SIGN_ID" --identifier com.chi.botsteam "$APP_NAME"
 codesign --verify --deep --strict "$APP_NAME"
 codesign --verify --strict "$PI_BUNDLED"
-codesign -dv --verbose=4 "$APP_NAME" 2>&1 | grep -E 'Identifier|Signature|Format|CodeDirectory'
+codesign -dv --verbose=4 "$APP_NAME" 2>&1 | grep -E 'Identifier|Signature|Format|CodeDirectory|Authority'
+codesign -d -r- "$APP_NAME" 2>&1 | grep designated
 echo "Built $ROOT_DIR/$APP_NAME — Electron/Chromium; no external Chrome/Node; existing Go/Pi/data retained."
 echo "Not installed. Run ./scripts/build-dmg.sh for the drag-to-Applications image."

@@ -141,6 +141,26 @@
       path, error:call.error, active:!call.ended && ["running","pending"].includes(status)};
   }
   const node = (tag, cls, value) => { const el=document.createElement(tag); el.className=cls; if(value !== undefined)el.textContent=value; return el; };
+  // Explicit preview shortcuts for real, finished results: a requested preview,
+  // a written previewable file, or a loopback dev-server URL in Shell output.
+  // They only offer a click; nothing navigates automatically.
+  function toolActions(call,view,options){
+    const kit=window.BotsTeamPreviewKit;
+    if(!kit||!call.ended||view.error)return null;
+    const en=options.english, buttons=[];
+    const make=(label,title,onClick,data)=>{const b=node("button","activity-action",label);b.type="button";b.title=title;Object.assign(b.dataset,data);b.addEventListener("click",event=>{event.stopPropagation();onClick();});buttons.push(b);};
+    const path=view.path&&window.BotsTeamMessages?.localPath(view.path,options.root);
+    const kind=path?kit.previewKind(path):"";
+    if(path&&options.open&&(["preview_file","BrowserPreview"].includes(call.name)||view.changed&&kind)){
+      const label=kind==="markdown"?(en?"Preview Markdown":"预览 Markdown"):(en?"Open preview":"打开预览");
+      make(label,path,()=>options.open(path),{previewPath:path});
+    }
+    if(view.isShell&&options.openUrl&&call.summary){
+      for(const url of kit.localUrls(redact(call.summary)))make((en?"Open ":"打开 ")+kit.portLabel(url),url,()=>options.openUrl(url),{previewUrl:url});
+    }
+    if(!buttons.length)return null;
+    const row=node("div","activity-actions");row.append(...buttons);return row;
+  }
   // The action and real target stay visible in one compact row. Full identifying
   // arguments are available on hover/expand; file bodies and patches stay private.
   function renderTool(container, call, options = {}) {
@@ -169,6 +189,8 @@
     }
     container.replaceChildren(header);
     container.classList.toggle("is-error",view.error); container.classList.toggle("is-active",view.active); container.classList.toggle("is-open",open);
+    const actions=toolActions(call,view,options);
+    if(actions)container.appendChild(actions);
     if(!open)return;
     const en=options.english, args=call.args||{}, parameters=node("dl","activity-parameters");
     const field=(zh,label,value,linkPath="")=>{

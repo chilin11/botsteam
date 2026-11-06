@@ -152,15 +152,10 @@ func (e *Engine) CompactTask(ctx context.Context, taskID, instructions string) (
 	}
 	leading := emp.Role == "leader" && t.Mode == core.ModeLeader && core.AllowsToolCapability(emp.ToolCapabilities, "planning")
 	system := systemPrompt(emp, leading)
-	serviceTier, err := piruntime.ResolveServiceTier(e.opts.AgentDir, emp.ProviderID, emp.ModelID, emp.ServiceTier)
-	if err != nil {
-		return nil, err
-	}
 	env := map[string]string{}
 	for k, v := range setup.Env {
 		env[k] = v
 	}
-	serviceTierEnv(env, serviceTier, emp.ProviderID, emp.ModelID)
 	env["BOTSTEAM_CACHE_KEY"] = promptCacheKey(emp, system)
 	env["BOTSTEAM_SESSION_AFFINITY"] = plan.id
 	caps, err := json.Marshal(emp.ToolCapabilities)
@@ -278,7 +273,7 @@ func (e *Engine) idleContextLocked(ctx context.Context, id string) (*core.Task, 
 	if emp == nil {
 		return fail(ErrContextUnavailable)
 	}
-	emp, err = e.ResolveEmployeeModel(ctx, p, emp)
+	emp, err = e.resolveConversationEmployeeModel(ctx, p, emp, t.ConversationID)
 	if err != nil {
 		return fail(fmt.Errorf("%w: %v", ErrContextUnavailable, err))
 	}

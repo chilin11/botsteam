@@ -19,3 +19,4 @@ func (*nativeRoot) replace(string, []byte, string) error { return ErrUnsupported
 func fileIdentity(st os.FileInfo) string {
 	return fmt.Sprintf("%d:%d", st.Size(), st.ModTime().UnixNano())
 }
+func openSearchRoot(string, string) (*os.Root, error) { return nil, ErrUnsupported }

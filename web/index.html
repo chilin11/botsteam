@@ -1,17 +1,19 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-theme="dark">
+<html lang="zh-CN" data-theme="dark" class="app-starting">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="color-scheme" content="dark light">
   <title>BotsTeam</title>
+  <script src="theme.js"></script>
   <link rel="stylesheet" href="style.css">
   <link rel="stylesheet" href="remote.css">
   <link rel="stylesheet" href="remote-access.css">
   <link rel="stylesheet" href="transcript.css">
-  <link rel="stylesheet" href="bot-fast.css">
   <link rel="stylesheet" href="workflows.css">
   <link rel="stylesheet" href="loops.css">
+  <link rel="stylesheet" href="preview.css">
+  <link rel="stylesheet" href="image-generation.css">
 </head>
 <body class="grok-app">
   <div class="workspace-notice" id="workspace-notice" role="status" hidden><span id="workspace-notice-text"></span><button type="button" class="icon-btn" id="btn-dismiss-notice" aria-label="关闭提示 / Dismiss notification"><span data-icon="close" data-icon-size="16"></span></button></div>
@@ -73,7 +75,7 @@
         <div class="dispatcher-island">
           <label class="sr-only" for="chat-input-text" data-i18n="taskInputLabel">消息或任务目标</label>
           <section class="slash-commands" id="slash-commands" aria-label="斜杠命令 / Slash commands" hidden><button type="button" id="btn-slash-compact" class="slash-command"><code>/compact</code><span id="slash-compact-description">压缩主会话上下文 · 可附保留重点</span><kbd>Tab ↹</kbd></button></section>
-          <textarea id="chat-input-text" class="grok-textarea composer-input" rows="2" placeholder="先打开本地文件夹" aria-controls="slash-commands" aria-expanded="false" disabled></textarea>
+          <textarea id="chat-input-text" class="grok-textarea composer-input" rows="2" placeholder="先打开本地文件夹" title="空输入按 ↑ 召回；Alt+↑/↓ 浏览已发送输入 / Empty input: ↑ recalls; Alt+↑/↓ browses sent inputs" aria-controls="slash-commands" aria-expanded="false" disabled></textarea>
           <div class="dispatcher-bottom-bar">
             <div class="dispatcher-left-controls">
               <button type="button" class="grok-action-btn btn-attach" id="btn-quick-attach" title="工作区工具 / Workspace tools" aria-label="工作区工具 / Workspace tools" aria-controls="quick-attach-menu" aria-expanded="false"><span data-icon="plus" data-icon-size="20"></span></button>
@@ -85,10 +87,9 @@
             </div>
             <section class="main-context" id="main-context" aria-label="主会话上下文 / Main-chat context" hidden>
               <div class="main-context-meter">
-                <div class="context-ring" id="main-context-ring" role="meter" tabindex="0" aria-label="主会话上下文 / Main-chat context" aria-describedby="main-context-tokens main-context-detail" aria-valuemin="0" aria-valuemax="100"><span class="context-meter-percent" id="main-context-percent">—</span></div>
+                <div class="context-ring" id="main-context-ring" role="meter" tabindex="0" aria-label="主会话上下文 / Main-chat context" aria-describedby="main-context-tokens" aria-valuemin="0" aria-valuemax="100"><span class="context-meter-percent" id="main-context-percent">—</span></div>
                 <div class="main-context-popover" role="group" aria-labelledby="main-context-label">
                   <span class="main-context-caption"><strong id="main-context-label">主会话 · Context</strong><span id="main-context-tokens">— / —</span></span>
-                  <p class="main-context-detail" id="main-context-detail"></p>
                   <div class="main-context-actions"><span class="main-context-feedback" id="main-context-feedback" role="status" aria-live="polite"></span><button type="button" class="btn-compact main-context-compact" id="btn-context-compact" disabled>压缩上下文</button></div>
                 </div>
               </div>
@@ -100,7 +101,7 @@
           <div class="quick-attach-menu" id="quick-attach-menu" style="display: none;" aria-label="工作区工具 / Workspace tools">
             <button type="button" class="quick-attach-item" id="btn-attach-files"><span data-icon="folder"></span><span data-i18n="files">工作区文件</span></button>
             <button type="button" class="quick-attach-item" id="btn-attach-knowledge"><span data-icon="book"></span><span data-i18n="knowledge">知识库</span></button>
-            <button type="button" class="quick-attach-item" id="btn-attach-imagegen"><span data-icon="sliders"></span><span data-i18n="settingsSkills">技能与插件</span></button>
+            <button type="button" class="quick-attach-item" id="btn-attach-imagegen" title="图像生成设置 / Image generation settings"><span data-icon="sliders"></span><span id="imagegen-attach-label">图像生成</span></button>
           </div>
         </div>
         <p class="composer-note" id="composer-note" data-i18n="composerNote">重要操作会先请求授权。请检查 AI 的输出。</p>
@@ -114,8 +115,8 @@
       <div class="workbench-resizer" id="workbench-resizer" role="separator" tabindex="0" aria-orientation="vertical" aria-controls="files-drawer" aria-label="调整工作台宽度 / Resize workbench" title="拖动调整宽度，双击恢复 / Drag to resize, double-click to reset"></div>
       <div class="drawer-header"><h2 class="drawer-title" data-i18n="workbench">工作台</h2><button type="button" class="close-drawer-btn" id="btn-close-files" aria-label="收起工作台 / Close workbench"><span data-icon="close"></span></button></div>
       <nav class="workbench-tabs" role="tablist" aria-label="工作台 / Workbench"><button type="button" id="workbench-tab-preview" role="tab" aria-selected="true" aria-controls="workbench-pane-preview">浏览器</button><button type="button" id="workbench-tab-files" role="tab" aria-selected="false" aria-controls="workbench-pane-files">文件</button><button type="button" id="workbench-tab-member" role="tab" aria-selected="false" aria-controls="workbench-pane-member">成员详情</button></nav>
-      <section id="workbench-pane-preview" class="workbench-pane preview-pane" role="tabpanel" aria-labelledby="workbench-tab-preview"><div class="browser-toolbar"><div class="browser-nav-buttons"><button type="button" class="icon-btn" id="btn-browser-back" title="后退 / Back" aria-label="后退 / Back"><span data-icon="chevron-left" data-icon-size="14">‹</span></button><button type="button" class="icon-btn" id="btn-browser-forward" title="前进 / Forward" aria-label="前进 / Forward"><span data-icon="chevron-right" data-icon-size="14">›</span></button><button type="button" class="icon-btn" id="btn-browser-reload" title="刷新 / Reload" aria-label="刷新 / Reload"><span data-icon="refresh" data-icon-size="14">↻</span></button><button type="button" class="icon-btn" id="btn-browser-home" title="主页 / Home" aria-label="主页 / Home"><span data-icon="home" data-icon-size="14">⌂</span></button></div><form id="browser-address-form" class="browser-address-bar"><span class="browser-address-badge">URL</span><input type="text" id="browser-url-input" class="browser-url-input" placeholder="http://localhost:3000 或输入网页/文件路径" autocomplete="off" spellcheck="false" aria-label="浏览器地址 / Browser URL"><button type="submit" class="icon-btn browser-go-btn" id="btn-browser-go" title="前往 / Go" aria-label="前往 / Go"><span data-icon="arrow-right" data-icon-size="13">➔</span></button></form><div class="browser-actions"><button type="button" class="text-btn" id="btn-preview-source">源码</button><span class="preview-address" id="preview-path" style="display:none;"></span><button type="button" class="icon-btn" id="btn-preview-reload" style="display:none;" title="刷新预览 / Reload preview" aria-label="刷新预览 / Reload preview"><span data-icon="refresh" data-icon-size="16"></span></button></div></div><p id="preview-empty" class="workbench-empty"></p><div id="preview-native-slot" class="browser-native-slot" aria-label="Chromium Browser" hidden></div><iframe id="preview-frame" class="browser-frame" title="浏览器 / Browser" sandbox="allow-scripts allow-forms allow-same-origin allow-popups" referrerpolicy="no-referrer" hidden></iframe><p id="preview-security-note" class="preview-security-note"></p></section>
-      <section id="workbench-pane-files" class="workbench-pane drawer-content" role="tabpanel" aria-labelledby="workbench-tab-files" hidden><div class="file-list-heading"><span data-i18n="files">文件</span><span class="file-list-actions"><button type="button" class="icon-btn" id="btn-download-project" hidden title="下载整个项目（zip）/ Download project (zip)" aria-label="下载整个项目（zip）/ Download project (zip)"><span data-icon="download" data-icon-size="15"></span></button><button type="button" class="icon-btn" id="btn-refresh-files" title="刷新文件 / Refresh files" aria-label="刷新文件 / Refresh files"><span data-icon="refresh" data-icon-size="15"></span></button></span></div><div class="file-list" id="file-list"></div><div class="editor-pane" id="editor-pane" style="display: none;"><div class="editor-toolbar"><span id="editor-current-path" class="editor-file-path"></span><div class="editor-mode-toggle"><button type="button" class="text-btn active" id="btn-editor-mode-source" data-i18n="editorSource">代码</button><button type="button" class="text-btn" id="btn-editor-mode-diff" data-i18n="editorDiff">改动对比</button></div><span id="editor-save-status" class="editor-save-status" role="status"></span><button type="button" class="grok-btn grok-btn-subtle" id="btn-download-file" hidden><span data-icon="download" data-icon-size="14"></span><span data-i18n="download">下载</span></button><button type="button" class="grok-btn grok-btn-primary" id="btn-save-file" data-i18n="save">保存</button></div><label for="code-content" class="sr-only">File content</label><textarea id="code-content" class="code-textarea" spellcheck="false" placeholder="// File content"></textarea><div id="diff-viewer" class="diff-viewer" style="display: none;"></div></div></section>
+      <section id="workbench-pane-preview" class="workbench-pane preview-pane" role="tabpanel" aria-labelledby="workbench-tab-preview"><div class="browser-toolbar"><div class="browser-nav-buttons"><button type="button" class="icon-btn" id="btn-browser-back" title="后退 / Back" aria-label="后退 / Back"><span data-icon="chevron-left" data-icon-size="14">‹</span></button><button type="button" class="icon-btn" id="btn-browser-forward" title="前进 / Forward" aria-label="前进 / Forward"><span data-icon="chevron-right" data-icon-size="14">›</span></button><button type="button" class="icon-btn" id="btn-browser-reload" title="刷新 / Reload" aria-label="刷新 / Reload"><span data-icon="refresh" data-icon-size="14">↻</span></button><button type="button" class="icon-btn" id="btn-browser-home" title="主页 / Home" aria-label="主页 / Home"><span data-icon="home" data-icon-size="14">⌂</span></button></div><form id="browser-address-form" class="browser-address-bar"><span class="browser-address-badge">URL</span><input type="text" id="browser-url-input" class="browser-url-input" placeholder="http://localhost:3000 或输入网页/文件路径" autocomplete="off" spellcheck="false" aria-label="浏览器地址 / Browser URL"><button type="submit" class="icon-btn browser-go-btn" id="btn-browser-go" title="前往 / Go" aria-label="前往 / Go"><span data-icon="arrow-right" data-icon-size="13">➔</span></button></form><div class="browser-actions"><button type="button" class="icon-btn preview-services-toggle" id="btn-preview-services" aria-expanded="false" aria-controls="preview-services" title="预览服务与端口 / Preview service &amp; ports" aria-label="预览服务与端口 / Preview service &amp; ports"><span data-icon="monitor" data-icon-size="14"></span></button><button type="button" class="text-btn" id="btn-preview-source">源码</button><span class="preview-address" id="preview-path" style="display:none;"></span><button type="button" class="icon-btn" id="btn-preview-reload" style="display:none;" title="刷新预览 / Reload preview" aria-label="刷新预览 / Reload preview"><span data-icon="refresh" data-icon-size="16"></span></button></div></div><div id="preview-services" class="preview-services" hidden></div><p id="preview-empty" class="workbench-empty"></p><div id="preview-native-slot" class="browser-native-slot" aria-label="Chromium Browser" hidden></div><iframe id="preview-frame" class="browser-frame" title="浏览器 / Browser" sandbox="allow-scripts allow-forms allow-same-origin allow-popups" referrerpolicy="no-referrer" hidden></iframe><p id="preview-security-note" class="preview-security-note"></p></section>
+      <section id="workbench-pane-files" class="workbench-pane drawer-content" role="tabpanel" aria-labelledby="workbench-tab-files" hidden><div class="file-list-heading"><span data-i18n="files">文件</span><span class="file-list-actions"><button type="button" class="icon-btn" id="btn-download-project" hidden title="下载整个项目（zip）/ Download project (zip)" aria-label="下载整个项目（zip）/ Download project (zip)"><span data-icon="download" data-icon-size="15"></span></button><button type="button" class="icon-btn" id="btn-refresh-files" title="刷新文件 / Refresh files" aria-label="刷新文件 / Refresh files"><span data-icon="refresh" data-icon-size="15"></span></button></span></div><div class="file-list" id="file-list"></div><div class="editor-pane" id="editor-pane" style="display: none;"><div class="editor-toolbar"><span id="editor-current-path" class="editor-file-path"></span><div class="editor-mode-toggle"><button type="button" class="text-btn active" id="btn-editor-mode-source" data-i18n="editorSource">代码</button><button type="button" class="text-btn" id="btn-editor-mode-diff" data-i18n="editorDiff">改动对比</button><button type="button" class="text-btn" id="btn-editor-mode-preview" data-i18n="editorPreview" hidden>预览</button></div><span id="editor-save-status" class="editor-save-status" role="status"></span><button type="button" class="grok-btn grok-btn-subtle" id="btn-download-file" hidden><span data-icon="download" data-icon-size="14"></span><span data-i18n="download">下载</span></button><button type="button" class="grok-btn grok-btn-primary" id="btn-save-file" data-i18n="save">保存</button></div><label for="code-content" class="sr-only">File content</label><textarea id="code-content" class="code-textarea" spellcheck="false" placeholder="// File content"></textarea><div id="diff-viewer" class="diff-viewer" style="display: none;"></div><div id="markdown-preview" class="markdown-preview message-markdown" style="display: none;"></div></div></section>
       <section id="workbench-pane-member" class="workbench-pane workbench-member" role="tabpanel" aria-labelledby="workbench-tab-member" hidden><p id="workbench-member-empty" class="workbench-empty"></p><div id="workbench-member-container" class="workbench-member-container"></div></section>
     </aside>
   </div>
@@ -178,6 +179,7 @@
         <nav class="settings-modal-tabs" role="tablist" aria-orientation="vertical" aria-label="设置分区 / Settings sections">
           <button type="button" class="settings-tab-btn active" id="tab-btn-providers" data-tab="providers" role="tab" aria-controls="pane-providers" aria-selected="true" title="服务商 / Providers"><span data-icon="plug"></span><span data-i18n="settingsProviders">服务商</span></button>
           <button type="button" class="settings-tab-btn" id="tab-btn-bots" data-tab="bots" role="tab" aria-controls="pane-bots" aria-selected="false" title="模型与角色 / Models and roles"><span data-icon="bot"></span><span data-i18n="settingsBots">模型与角色</span></button>
+          <button type="button" class="settings-tab-btn" id="tab-btn-image-generation" data-tab="image-generation" role="tab" aria-controls="pane-image-generation" aria-selected="false" title="图像生成 / Image generation"><span data-icon="sliders"></span><span id="imagegen-tab-label">图像生成</span></button>
           <button type="button" class="settings-tab-btn" id="tab-btn-skills" data-tab="skills" role="tab" aria-controls="pane-skills" aria-selected="false" title="Skills"><span data-icon="book"></span><span data-i18n="settingsSkills">Skills</span></button>
           <button type="button" class="settings-tab-btn" id="tab-btn-plugins" data-tab="plugins" role="tab" aria-controls="pane-plugins" aria-selected="false" title="Plugins"><span data-icon="plug"></span><span data-i18n="plugins">插件</span></button>
           <button type="button" class="settings-tab-btn" id="tab-btn-mcp" data-tab="mcp" role="tab" aria-controls="pane-mcp" aria-selected="false" title="MCP"><span data-icon="sliders"></span><span>MCP</span></button>
@@ -289,6 +291,10 @@
             </div>
           </section>
 
+          <section class="settings-tab-pane" id="pane-image-generation" aria-labelledby="tab-btn-image-generation" style="display: none;">
+            <div id="image-generation-settings"></div>
+          </section>
+
           <section class="settings-tab-pane" id="pane-skills" aria-labelledby="tab-btn-skills" style="display: none;">
             <div class="settings-pane-heading">
               <div class="pane-heading-with-subtabs">
@@ -296,7 +302,7 @@
                   <h3 data-i18n="skillsAndMemory">技能与记忆</h3>
                   <p data-i18n="skillsMemoryDesc">项目技能与工程经验按需检索与激活，支持自主沉淀与主动修正。</p>
                 </div>
-                <div class="skills-subnav-toggle" role="tablist" aria-label="技能与记忆分区">
+                <div class="skills-subnav-toggle" role="tablist" aria-label="技能与记忆分区 / Skills and memory">
                   <button type="button" class="subnav-pill active" id="btn-subnav-skills" data-sub="skills" role="tab" aria-selected="true"><span data-icon="book" data-icon-size="14"></span><span data-i18n="skillsLabel">项目技能</span></button>
                   <button type="button" class="subnav-pill" id="btn-subnav-memory" data-sub="memory" role="tab" aria-selected="false"><span data-icon="layers" data-icon-size="14"></span><span data-i18n="memoriesLabel">经验记忆</span></button>
                 </div>
@@ -314,7 +320,7 @@
                     <div class="grok-form-group"><label for="skill-name-input" data-i18n="skillName">技能名称</label><input type="text" id="skill-name-input" class="grok-input" placeholder="e.g. database-migration" required></div>
                     <div class="grok-form-group"><label for="skill-employee-select" data-i18n="skillEmployee">归属成员</label><select id="skill-employee-select" class="grok-select"></select></div>
                   </div>
-                  <div class="grok-form-group"><label for="skill-desc-input" data-i18n="skillDesc">简短说明</label><input type="text" id="skill-desc-input" class="grok-input" placeholder="在何种场景下激活此技能" required></div>
+                  <div class="grok-form-group"><label for="skill-desc-input" data-i18n="skillDesc">简短说明</label><input type="text" id="skill-desc-input" class="grok-input" placeholder="在何种场景下使用此技能 / When should this skill be used" required></div>
                   <div class="grok-form-group"><label for="skill-body-input" data-i18n="skillBody">技能指令与知识正文</label><textarea id="skill-body-input" class="grok-textarea" rows="5" placeholder="## When to use&#10;...&#10;## Guidelines&#10;..." required></textarea></div>
                   <div class="skill-form-actions">
                     <button type="button" class="grok-btn grok-btn-subtle" id="btn-cancel-skill" data-i18n="cancel">取消</button>
@@ -396,15 +402,20 @@
   <script src="provider-presets.js"></script>
   <script src="knowledge.js"></script>
   <script src="choices.js"></script>
+  <script src="remote-pairing.js"></script>
   <script src="remote-access.js"></script>
+  <script src="image-generation.js"></script>
   <script src="settings.js"></script>
-  <script src="bot-fast.js"></script>
   <script src="remote.js"></script>
+  <script src="ssh-recovery.js"></script>
   <script src="projects.js"></script>
+  <script src="preview-kit.js"></script>
   <script src="activity.js"></script>
   <script src="browser.js"></script>
   <script src="vendor/marked.umd.js"></script>
+  <script src="preview-services.js"></script>
   <script src="workbench.js"></script>
+  <script src="file-editor.js"></script>
   <script src="layout.js"></script>
   <script src="delivery.js"></script>
   <script src="turn-changes.js"></script>
@@ -419,11 +430,13 @@
   <script src="workflows.js"></script>
   <script src="loops.js"></script>
   <script src="team-rail.js"></script>
+  <script src="mcp-interop.js"></script>
   <script src="mcp.js"></script>
   <script src="composer.js"></script>
   <script src="chat-state.js"></script>
   <script src="context.js"></script>
   <script src="project-live.js"></script>
+  <script src="localize.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

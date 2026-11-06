@@ -6,6 +6,8 @@
     constructor(options) { this.options = options; this.config = null; this.busy = false; this.sequence = 0; }
     text(zh, en) { return this.options.language() === "en" ? en : zh; }
     hide() { clearTimeout(this.hideTimer); if (this.bundle) { this.bundle.value = ""; this.bundle.hidden = true; } if (this.token) { this.token.type = "password"; this.show.textContent = this.text("显示", "Show"); this.show.setAttribute("aria-pressed", "false"); } }
+    // Leaving the pane or closing Settings also closes any open pairing window.
+    leave() { this.hide(); this.phone?.close(true); }
     feedback(message, error = false) { this.status.textContent = message; this.status.classList.toggle("is-error", error); }
     async request(path, options) { const result = await this.options.api(path, options); const data = await result.json(); if (!result.ok) throw new Error(data.error || `HTTP ${result.status}`); return data; }
     render() {
@@ -29,7 +31,7 @@
       this.refresh = node("button", "grok-btn grok-btn-subtle", this.text("刷新", "Refresh"));
       for (const button of [this.copy, this.rotate, this.refresh]) button.type = "button";
       actions.append(this.copy, this.rotate, this.refresh);
-      const note = node("p", "remote-access-note", this.text("手机只需导入一次连接资料，之后自动恢复。连接使用 HTTPS；Mac 和 BotsTeam 需保持运行。连接资料包含 Token，等同工作台钥匙，请勿公开分享。", "Import connection details once; the phone then reconnects automatically. HTTPS is required. Keep the Mac and BotsTeam running. Connection details contain the Token — your workbench key; never share them publicly."));
+      const note = node("p", "remote-access-note", this.text("推荐用下方「连接手机」扫码：每台设备有独立凭据，可单独移除。连接使用 HTTPS；Mac 和 BotsTeam 需保持运行。Token 等同工作台钥匙，请勿公开分享。", "Prefer “Connect a phone” below: each device gets its own credential and can be removed separately. HTTPS is required. Keep the Mac and BotsTeam running. The Token is your workbench key; never share it publicly."));
       this.status = node("p", "remote-access-feedback"); this.status.setAttribute("role", "status"); this.status.setAttribute("aria-live", "polite");
       card.append(row, tokenLabel, tokenRow, actions, note, this.status); root.append(card);
       const pairing = node("section", "remote-connection-card"), addressLabel = node("label", "", this.text("手机连接地址（只设置一次）", "Phone connection address (set once)"));
@@ -38,11 +40,18 @@
       const addressRow = node("div", "remote-token-row");
       this.saveAddress = node("button", "grok-btn grok-btn-subtle", this.text("保存地址", "Save address")); this.saveAddress.type = "button";
       addressRow.append(this.address, this.saveAddress);
-      this.copyConnectionButton = node("button", "grok-btn grok-btn-primary", this.text("复制手机连接资料", "Copy phone connection details")); this.copyConnectionButton.type = "button";
+      this.copyConnectionButton = node("button", "grok-btn grok-btn-subtle", this.text("复制手机连接资料", "Copy phone connection details")); this.copyConnectionButton.type = "button";
       this.bundle = node("textarea", "grok-input remote-connection-bundle"); this.bundle.readOnly = true; this.bundle.hidden = true; this.bundle.setAttribute("aria-label", this.text("连接资料（含 Token，请勿分享）", "Connection details (contains Token; keep private)"));
-      const hint = node("p", "field-hint", this.text("填已配置的 HTTPS 域名，不填 /api。复制后，在 APK 选择「导入连接资料」粘贴或通过系统分享导入；确认地址再连接。不会自动创建公网隧道。", "Use your configured HTTPS origin, without /api. Copy, then paste into Import connection details in the APK or share the text to BotsTeam. Confirm the address before connecting. This does not create a public tunnel."));
+      const hint = node("p", "field-hint", this.text("填手机能访问的 HTTPS 根地址，不填 /api。入口（cloudflared、Tailscale 或局域网 HTTPS 反代）需自行配置，BotsTeam 不会自动创建公网隧道。", "Use an HTTPS origin the phone can reach, without /api. Set up the entry yourself (cloudflared, Tailscale or a LAN HTTPS proxy); BotsTeam never creates a public tunnel."));
+      const legacy = node("details", "remote-access-note"); legacy.append(node("summary", "", this.text("其他方式：复制连接资料（含共用 Token）", "Other way: copy connection details (shared Token)")), node("p", "", this.text("三行资料包含所有设备共用的长期 Token，只能通过重置 Token 撤销。在 APK 选择「粘贴连接资料」导入。", "The three lines contain the long-lived shared Token, revocable only by resetting it. Import with “Paste details” in the APK.")), this.copyConnectionButton, this.bundle);
       const technical = node("details", "remote-access-note"); technical.append(node("summary", "", this.text("局域网与反向代理说明", "LAN & reverse proxy setup")), node("p", "", this.text("本机与局域网默认监听 8099；手机仍须经可信 HTTPS 连接。本机 cloudflared 指向 127.0.0.1:8099，其他设备反代用本机局域网 IP。保留外部 Host，不改写为 localhost。", "The server listens on port 8099 locally and on the LAN; phones still use trusted HTTPS. Local cloudflared targets 127.0.0.1:8099; a proxy on another device uses this computer's LAN IP. Preserve the external Host; never rewrite it to localhost.")));
-      pairing.append(addressLabel, addressRow, hint, this.copyConnectionButton, this.bundle, technical); card.appendChild(pairing);
+      this.phone?.close(true);
+      this.phone = window.BotsTeamRemotePairing ? new window.BotsTeamRemotePairing({ request: (path, options) => this.request(path, options), language: this.options.language }) : null;
+      const lanRow = node("div", "setting-row"), lanText = node("div"), lanLabel = node("label", "", this.text("允许局域网直连", "Allow LAN access"));
+      this.lanToggle = node("input", "switch-input"); this.lanToggle.id = "remote-lan-enabled"; this.lanToggle.type = "checkbox"; lanLabel.htmlFor = this.lanToggle.id;
+      lanText.append(lanLabel, node("p", "field-hint", this.text("同一 Wi‑Fi 下扫码即连，无需反代。明文 HTTP，只在信任的网络打开；仅已配对设备可登录，且不能输入密钥。", "Scan and connect on the same Wi‑Fi, no proxy needed. Cleartext HTTP: trusted networks only. Only paired devices can sign in, and secrets cannot be entered.")));
+      lanRow.append(lanText, this.lanToggle); this.lanToggle.addEventListener("change", () => this.mutateLAN());
+      pairing.append(addressLabel, addressRow, hint, lanRow); this.phone?.mount(pairing); pairing.append(legacy, technical); card.appendChild(pairing);
       this.address.addEventListener("input", () => { this.hide(); this.lock(this.busy); });
       this.saveAddress.addEventListener("click", () => this.savePublicURL());
       this.copyConnectionButton.addEventListener("click", () => this.copyConnection());
@@ -56,19 +65,20 @@
     }
     lock(busy) {
       this.busy = busy;
-      for (const el of [this.toggle, this.show, this.copy, this.rotate, this.address]) el.disabled = busy || !this.config;
+      for (const el of [this.toggle, this.show, this.copy, this.rotate, this.address, this.lanToggle]) el.disabled = busy || !this.config;
       this.refresh.disabled = busy;
       this.saveAddress.disabled = busy || !this.config || this.address.value.trim() === (this.config.public_url || "");
       this.copyConnectionButton.disabled = busy || !this.config?.enabled || !this.config.public_url || this.address.value.trim() !== this.config.public_url;
+      this.phone?.update(this.config, this.address.value.trim() !== (this.config?.public_url || ""), busy);
     }
-    apply(data) { if (!data || typeof data.enabled !== "boolean" || !/^bt_[0-9a-f]{64}$/.test(data.token) || !Number.isSafeInteger(data.revision) || (data.public_url !== undefined && typeof data.public_url !== "string")) throw new Error(this.text("远程设置返回格式错误", "Invalid remote settings response")); this.config = data; this.toggle.checked = data.enabled; this.token.value = data.token; this.address.value = data.public_url || ""; this.hide(); }
+    apply(data) { if (!data || typeof data.enabled !== "boolean" || !/^bt_[0-9a-f]{64}$/.test(data.token) || !Number.isSafeInteger(data.revision) || (data.public_url !== undefined && typeof data.public_url !== "string") || (data.lan_enabled !== undefined && typeof data.lan_enabled !== "boolean")) throw new Error(this.text("远程设置返回格式错误", "Invalid remote settings response")); this.config = data; this.toggle.checked = data.enabled; this.token.value = data.token; this.address.value = data.public_url || ""; this.lanToggle.checked = data.lan_enabled === true; this.hide(); }
     async load() {
       if (this.busy) return;
       const sequence = ++this.sequence;
       this.hide(); this.config = null;
       if (!this.render()) return;
       this.feedback(this.text("正在读取…", "Loading…"));
-      try { const data = await this.request("/api/remote-access"); if (sequence !== this.sequence) return; this.apply(data); this.feedback(data.enabled ? this.text("远程访问已开启 · 与本地共用同一端口", "Remote access enabled · same port as local") : this.text("远程访问已关闭 · 本地无需登录", "Remote access off · local access stays password-free")); }
+      try { const data = await this.request("/api/remote-access"); if (sequence !== this.sequence) return; this.apply(data); this.phone?.loadDevices(); this.feedback(data.enabled ? this.text("远程访问已开启 · 与本地共用同一端口", "Remote access enabled · same port as local") : this.text("远程访问已关闭 · 本地无需登录", "Remote access off · local access stays password-free")); }
       catch (error) { if (sequence === this.sequence) this.feedback(error.message, true); }
       finally { if (sequence === this.sequence) this.lock(false); }
     }
@@ -83,6 +93,15 @@
         try { this.apply(await this.request("/api/remote-access")); } catch { this.config = null; this.token.value = ""; this.toggle.checked = false; }
         this.feedback(error.message, true);
       }
+      finally { this.lock(false); }
+    }
+    async mutateLAN() {
+      if (this.busy || !this.config) return;
+      const enabled = this.lanToggle.checked;
+      if (enabled && !confirm(this.text("局域网直连使用明文 HTTP：同一网络里的其他设备可能看到通信内容。只在家里或办公室等信任的 Wi‑Fi 打开。确定开启？", "LAN access uses cleartext HTTP: other devices on the network may see the traffic. Only enable it on a trusted Wi‑Fi. Enable?"))) { this.lanToggle.checked = false; return; }
+      this.lock(true);
+      try { this.apply(await this.request("/api/remote-access", { method: "PUT", body: { revision: this.config.revision, lan_enabled: enabled } })); this.feedback(enabled ? this.text("局域网直连已开启。", "LAN access enabled.") : this.text("局域网直连已关闭，局域网连接已断开。", "LAN access disabled; LAN connections closed.")); }
+      catch (error) { try { this.apply(await this.request("/api/remote-access")); } catch { this.config = null; } this.feedback(error.message, true); } // read back, never replay
       finally { this.lock(false); }
     }
     async savePublicURL() {

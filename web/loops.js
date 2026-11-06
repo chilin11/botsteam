@@ -226,7 +226,7 @@
     async submit() {
       if (this.busy || !this.formOpen || this.pending.has(this.scope) || !this.validScope() || !this.o.available()) return;
       let body;
-      try { body = {...this.body(), request_id: crypto.randomUUID()}; } catch (error) { $("loop-task-error").textContent = error.message; return; }
+      try { body = {...this.body(), request_id: crypto.randomUUID ? crypto.randomUUID() : ([1e7] + -1e3 + -4e3 + -8e3 + -1e11).replace(/[018]/g, c => (c ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> c / 4).toString(16))}; } catch (error) { $("loop-task-error").textContent = error.message; return; }
       const scope = this.scope, generation = this.generation, id = `loop-${body.request_id}`;
       this.pending.set(scope, id); this.persistPending(); this.busy = true; this.invalidateRead(); this.syncForm();
       let created, definite = false, problem = "";

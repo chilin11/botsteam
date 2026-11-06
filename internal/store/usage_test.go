@@ -40,7 +40,7 @@ func TestTurnUsageUsesLatestRunSnapshotsAndRealAncestry(t *testing.T) {
 	}
 	snapshot := func(task, run string, n int, final bool) {
 		t.Helper()
-		raw := fmt.Sprintf(`{"usage_scope":"run","usage_final":%t,"tokens":{"input":%d,"output":%d,"cacheRead":%d,"cacheWrite":%d,"total":999999}}`, final, n, 2*n, 3*n, 4*n)
+		raw := fmt.Sprintf(`{"usage_scope":"run","usage_final":%t,"tokens":{"input":%d,"output":%d,"cacheRead":%d,"cacheWrite":%d,"total":999999},"contextUsage":{"tokens":%d,"contextWindow":700000}}`, final, n, 2*n, 3*n, 4*n, 100*n)
 		if _, err := s.RecordEvent(ctx, task, run, "context_usage", raw); err != nil {
 			t.Fatal(err)
 		}
@@ -106,6 +106,9 @@ func TestTurnUsageUsesLatestRunSnapshotsAndRealAncestry(t *testing.T) {
 	if leader.Runs != 2 || leader.Tokens.Total != 50 || fmt.Sprint(leader.Models) != "[actual-model old-model]" {
 		t.Fatalf("not grouped by actual run models: %+v", leader)
 	}
+	if u.MainEmployeeID != "bot_leader" || u.MainContext == nil || *u.MainContext.Tokens != 300 || *u.MainContext.ContextWindow != 700000 {
+		t.Fatalf("main chat must use the last root snapshot, not child context or summed usage: %+v", u)
+	}
 	if bots["bot_frontend"].PartialRuns != 1 || bots["bot_reviewer"].KnownRuns != 0 || bots["bot_reviewer"].MissingRuns != 1 {
 		t.Fatalf("missing/partial diagnostics: %+v", u.Bots)
 	}
@@ -154,5 +157,17 @@ func TestTurnUsageRejectsUnknownSnapshotsAndUnfinishedRuns(t *testing.T) {
 	json.Unmarshal(body, &wire)
 	if _, ok := wire["tokens"]; ok {
 		t.Fatal("unknown totals serialized as zero")
+	}
+}
+
+func TestTurnContextSnapshotKeepsUnknownSeparateFromUsage(t *testing.T) {
+	for _, raw := range []string{`{}`, `{"usage_final":false,"contextUsage":{"tokens":42}}`, `{"usage_final":true,"contextUsage":{"tokens":-1}}`, `{"usage_final":true,"contextUsage":{"contextWindow":0}}`} {
+		if turnContextSnapshot(raw) != nil {
+			t.Fatalf("accepted invalid or partial snapshot: %s", raw)
+		}
+	}
+	c := turnContextSnapshot(`{"usage_final":true,"tokens":{"total":900000},"contextUsage":{"tokens":null,"contextWindow":700000}}`)
+	if c == nil || c.Tokens != nil || *c.ContextWindow != 700000 {
+		t.Fatalf("invented occupancy from usage: %+v", c)
 	}
 }

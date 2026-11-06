@@ -1,0 +1,11 @@
+{
+  "protocol": 1,
+  "id": "example-json",
+  "name": "JSON formatter / JSON 格式化",
+  "version": "1.0.0",
+  "description": "Validate and format JSON locally / 本地校验并格式化 JSON，不访问网络或文件。",
+  "command": "sample-plugin",
+  "args": ["json"],
+  "capabilities": [],
+  "tools": [{"name":"format","description":"Format JSON / 格式化 JSON。Arguments / 参数: {text: string, indent?: integer}; text required, UTF-8 <=64 KiB; indent default 2, 0 compact, 1–8 pretty / 文本必填，默认2，0压缩，1–8缩进。Output <=512 KiB / 输出最多512 KiB。"}]
+}

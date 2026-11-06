@@ -3,6 +3,20 @@
   "use strict";
   const terminal = status => ["completed", "failed", "cancelled", "interrupted"].includes(status);
   const parse = value => {try{return JSON.parse(value)||{};}catch{return {};}};
+  // Only durable same-origin image resources, never provider URLs or tool-result base64.
+  const generatedImage = (data, event) => {
+    if (!data || typeof data.id !== "string" || data.id.length !== 38 || !/^image_[a-f0-9]{32}$/.test(data.id) || typeof data.task_id !== "string" ||
+        !data.task_id || /[^A-Za-z0-9_-]/.test(data.task_id) || data.task_id !== event.task_id ||
+        typeof data.run_id !== "string" || !data.run_id || (event.run_id && data.run_id !== event.run_id) ||
+        data.url !== `/api/tasks/${data.task_id}/images/${data.id}` ||
+        !["image/png", "image/jpeg", "image/webp"].includes(data.mime_type) ||
+        typeof data.model_id !== "string" || !data.model_id || typeof data.provider_id !== "string" || !data.provider_id ||
+        typeof data.file_name !== "string" || !["png", "jpg", "jpeg", "webp"].some(ext => data.file_name === `${data.id}.${ext}`)) return null;
+    return {id:data.id, task_id:data.task_id, run_id:data.run_id, url:data.url, file_name:data.file_name,
+      mime_type:data.mime_type, provider_id:data.provider_id, model_id:data.model_id,
+      width:Number.isSafeInteger(data.width) && data.width > 0 ? data.width : 0,
+      height:Number.isSafeInteger(data.height) && data.height > 0 ? data.height : 0};
+  };
   // Offsets refer to the untouched delta stream, not formatted Markdown. Only
   // actual Pi boundaries (or durable interruptions in older event logs) split it.
   const messageBoundary = (run,event,data) => {
@@ -35,12 +49,14 @@
   class Messages {
     constructor() { this.clear(); }
     clear() { this.states = new Map(); }
-    state(id) { if (!this.states.has(id)) this.states.set(id, {lastID:0, runs:new Map(), plans:new Map()}); return this.states.get(id); }
+    state(id) { if (!this.states.has(id)) this.states.set(id, {lastID:0, runs:new Map(), plans:new Map(), imageIDs:new Set()}); return this.states.get(id); }
     ingest(event) {
       const state = this.state(event.task_id);
       if (event.id && event.id <= state.lastID) return false;
       state.lastID = event.id || state.lastID;
       const data=parse(event.payload);
+      const image = event.type === "image_generated" ? generatedImage(data, event) : null;
+      if (event.type === "image_generated" && (!image || state.imageIDs.has(image.id))) return true;
       if (event.type === "team_plan") {
         // The owning Run is the latest one seen before this plan (same rule as
         // project()); remember how much of its text preceded the plan so the
@@ -49,11 +65,12 @@
         if (Array.isArray(data.tasks) && data.tasks.length <= 9 && data.tasks.every(work => work && typeof work.title === "string" && (!work.depends_on || Array.isArray(work.depends_on)))) state.plans.set(event.id, {id:`plan:${event.id}`,kind:"plan",plan:data,time:event.created_at,eventID:event.id,ownerKey,textAt:owner?owner.text.length:0});
         if(owner&&!owner.messageOpen)owner.speechBreak=true;
       }
-      if (!["run_starting","run_ready","text_delta","thinking_delta","assistant_message_start","assistant_message_end","task_phase","tool_execution_start","tool_execution_end","loop_round","task_completed","task_failed","task_cancelled","task_interrupted"].includes(event.type)&&!event.type.startsWith("permission_")&&!event.type.startsWith("question_")) return true;
-      const key = event.run_id || "legacy";
+      if (!["image_generated","run_starting","run_ready","text_delta","thinking_delta","assistant_message_start","assistant_message_end","task_phase","tool_execution_start","tool_execution_end","loop_round","task_completed","task_failed","task_cancelled","task_interrupted"].includes(event.type)&&!event.type.startsWith("permission_")&&!event.type.startsWith("question_")) return true;
+      const key = image?.run_id || event.run_id || "legacy";
       let run = state.runs.get(key);
       if(!run&&event.type==="tool_execution_end")return true;
-      if (!run) { run = {id:`reply:${event.task_id}:${key}`,kind:"reply",runID:event.run_id || "",time:event.created_at,eventID:event.id,text:"",segments:[],status:"running",tools:new Map(),approvals:new Set(),questions:new Set()}; state.runs.set(key,run); }
+      if (!run) { run = {id:`reply:${event.task_id}:${key}`,kind:"reply",runID:image?.run_id || event.run_id || "",time:event.created_at,eventID:event.id,text:"",segments:[],status:"running",tools:new Map(),approvals:new Set(),questions:new Set(),images:new Map(),pendingImages:new Map()}; state.runs.set(key,run); }
+      if (image) { run.images.set(image.id, image); state.imageIDs.add(image.id); }
       run.lastAt=event.created_at;run.lastEventID=event.id;
       if(event.type==="run_starting")run.phase="starting";
       if(event.type==="run_ready")run.phase="responding";
@@ -67,8 +84,9 @@
       if (event.type === "thinking_delta") {run.thinking=(run.thinking||"")+event.payload;run.thinkingVersion=(run.thinkingVersion||0)+1;run.lastStream="thinking";}
       if (event.type === "tool_execution_start") run.lastStream="tool";
       if(event.type==="task_phase")run.phase=data.phase;
-      if(event.type==="tool_execution_start") {run.tools.set(data.toolCallId||event.id,data.toolName||"");run.phase="tool";}
-      if(event.type==="tool_execution_end") {run.tools.delete(data.toolCallId||event.id);if(run.phase!=="waiting_children")run.phase=run.tools.size?"tool":"responding";}
+      // An observed, still-open GenerateImages call is the only placeholder source.
+      if(event.type==="tool_execution_start") {run.tools.set(data.toolCallId||event.id,data.toolName||"");run.phase="tool";if(data.toolName==="GenerateImages")run.pendingImages.set(data.toolCallId||event.id,{id:String(data.toolCallId||event.id),at:event.created_at});}
+      if(event.type==="tool_execution_end") {run.tools.delete(data.toolCallId||event.id);run.pendingImages.delete(data.toolCallId||event.id);if(run.phase!=="waiting_children")run.phase=run.tools.size?"tool":"responding";}
       if(["tool_execution_start","tool_execution_end"].includes(event.type)) {
         const at=Date.parse(event.created_at);
         if(Number.isFinite(at)&&(!run.lastActivity||at>=run.lastActivity.at))run.lastActivity={at,tool:data.toolName||"",ended:event.type==="tool_execution_end",error:!!data.isError};
@@ -77,9 +95,9 @@
       else if(event.type.startsWith("permission_"))run.approvals.delete(data.id||event.id);
       if(event.type==="question_pending")run.questions.add(data.id||event.id);
       else if(event.type==="question_answered"||event.type==="question_cancelled")run.questions.delete(data.id||event.id);
-      if(event.type==="task_phase"&&data.phase==="waiting_children")run.tools.clear();
-      if(event.type==="remote_execution"&&data.state==="unknown"){run.phase="cleanup_unknown";run.tools.clear();run.approvals.clear();run.questions.clear();}
-      if (["task_completed","task_failed","task_cancelled","task_interrupted"].includes(event.type)) { run.status=event.type.slice(5); run.summary=data.summary || ""; run.finalText=typeof data.reply==="string"?data.reply:undefined; run.terminal=true;run.endedAt=event.created_at;run.endEventID=event.id;run.tools.clear();run.approvals.clear();run.questions.clear(); }
+      if(event.type==="task_phase"&&data.phase==="waiting_children"){run.tools.clear();run.pendingImages.clear();}
+      if(event.type==="remote_execution"&&data.state==="unknown"){run.phase="cleanup_unknown";run.tools.clear();run.approvals.clear();run.questions.clear();run.pendingImages.clear();}
+      if (["task_completed","task_failed","task_cancelled","task_interrupted"].includes(event.type)) { run.status=event.type.slice(5); run.summary=data.summary || ""; run.finalText=typeof data.reply==="string"?data.reply:undefined; run.terminal=true;run.endedAt=event.created_at;run.endEventID=event.id;run.tools.clear();run.approvals.clear();run.questions.clear();run.pendingImages.clear(); }
       return true;
     }
     response(task,run,latest=true,now=Date.now()) {
@@ -122,19 +140,20 @@
         const last=runs.at(-1);
         for (const run of runs) {
           const latest=run===last,plans=owned.get(run)||[];
-          if (!latest && !plans.length && !run.text && !run.summary && !run.finalText && !run.thinking) continue;
+          if (!latest && !plans.length && !run.text && !run.summary && !run.finalText && !run.thinking && !run.images?.size) continue;
           const status=latest ? (run.terminal&&!terminal(task.status)?run.status:task.status) : (run.terminal ? run.status : "settled");
           const text=run.finalText ?? (latest && terminal(status) ? (task.result_summary || run.summary || run.text) : (run.summary || run.text));
           const activity=this.response(task,run,latest);
           // A working Leader (e.g. waiting for its members) stays visible as a
           // status line next to the Pipeline; only idle empty entries collapse.
-          if (!plans.length && !text && !run.thinking && state.plans.size && (!latest || (task.status==="pending" && !activity))) continue;
+          if (!plans.length && !text && !run.thinking && !run.images?.size && state.plans.size && (!latest || (task.status==="pending" && !activity))) continue;
           // Split the Leader's words around its first plan: opening text, the
           // pipeline, then anything it said after delegating in the same Run.
           const anchor=plans.find(plan=>Number.isInteger(plan.textAt)&&state.runs.get(plan.ownerKey)===run);
           const blocks=speech(run,text,real.indexOf(run)>0&&real.slice(0,real.indexOf(run)).some(previous=>previous.text||previous.finalText));
           const planAt=anchor&&blocks.some(block=>block.start+block.text.length>anchor.textAt)?anchor.textAt:undefined;
-          const entry={...run,kind:"reply",task,latest,status,text,speech:blocks,activity,plans,planAt,runID:run.runID || (latest?task.run_id:"") || ""};
+          const pendingImages=latest&&!run.terminal&&!terminal(status)?[...(run.pendingImages?.values()||[])]:[];
+          const entry={...run,images:[...(run.images?.values() || [])],pendingImages,kind:"reply",task,latest,status,text,speech:blocks,activity,plans,planAt,runID:run.runID || (latest?task.run_id:"") || ""};
           // Member replies follow processing order: delivered replies by when they
           // were delivered, unfinished ones after them in pipeline order.
           if (task.parent_id) {
@@ -162,9 +181,69 @@
   }
   const node=(tag,cls,text)=>{const el=document.createElement(tag);el.className=cls;if(text!==undefined)el.textContent=text;return el;};
   const reconcile=(parent,nodes)=>{for(let i=0;i<nodes.length;i++)if(parent.children[i]!==nodes[i])parent.insertBefore(nodes[i],parent.children[i]||null);const keep=new Set(nodes);for(const child of Array.from(parent.children))if(!keep.has(child))child.remove();};
+  // Stable DOM outside Markdown: streaming/final text updates cannot erase the gallery.
+  function renderImages(ref, entry, english) {
+    const images = (entry.images || []).filter(image => generatedImage(image, {task_id:entry.task.id, run_id:entry.runID}));
+    const pending = Array.isArray(entry.pendingImages) ? entry.pendingImages.filter(item => item && typeof item.id === "string" && item.id) : [];
+    if (!images.length && !pending.length && !ref.imageGallery) return;
+    if (!ref.imageGallery) {
+      ref.imageGallery = node("section", "imagegen-gallery"); ref.imageNodes = new Map();
+      ref.card.insertBefore(ref.imageGallery, ref.actions || null);
+    }
+    const gallery = ref.imageGallery; gallery.hidden = !images.length && !pending.length;
+    gallery.setAttribute("aria-label", english ? "Generated images" : "生成的图片");
+    const desired = images.map((image, index) => {
+      let card = ref.imageNodes.get(image.id);
+      if (!card) {
+        card = node("figure", "imagegen-image"); card.style.setProperty("--imagegen-delay", `${Math.min(index, 4) * 32}ms`);
+        const preview = node("div", "imagegen-thumbnail"), img = node("img"), status = node("span", "imagegen-image-status");
+        preview.dataset.state = "loading"; status.setAttribute("role", "status"); img.loading = "lazy"; img.decoding = "async";
+        if (image.width && image.height) { img.width = image.width; img.height = image.height; }
+        const caption = node("figcaption", "imagegen-caption"), model = node("strong", "", image.model_id);
+        const dimensions = image.width && image.height ? ` · ${image.width} × ${image.height}` : "";
+        caption.append(model, node("small", "", `${image.provider_id}${dimensions}`));
+        const actions = node("div", "imagegen-image-actions"), original = node("a"), download = node("a"), retry = node("button", "text-btn");
+        original.href = image.url; original.target = "_blank"; original.rel = "noopener noreferrer";
+        original.addEventListener("click", event => { if (window.BotsTeamImageGeneration?.openImage) { event.preventDefault(); window.BotsTeamImageGeneration.openImage(image, card._english); } });
+        download.href = `${image.url}?download=1`; download.download = image.file_name;
+        retry.type = "button"; retry.hidden = true;
+        card._localize = en => {
+          card._english = en; img.alt = en ? "Generated image" : "生成的图片";
+          original.textContent = en ? "Open original ↗" : "打开原图 ↗"; download.textContent = en ? "Download" : "下载";
+          retry.textContent = en ? "Retry preview" : "重试预览";
+          status.textContent = preview.dataset.state === "error" ? (en ? "Preview unavailable. Retry or open the original." : "预览加载失败，可重试或打开原图。") : (en ? "Loading image…" : "正在加载图片…");
+        };
+        img.addEventListener("load", () => { preview.dataset.state = "ready"; status.hidden = true; retry.hidden = true; });
+        img.addEventListener("error", () => { preview.dataset.state = "error"; status.hidden = false; retry.hidden = false; card._localize(card._english); });
+        retry.addEventListener("click", () => { preview.dataset.state = "loading"; retry.hidden = true; status.hidden = false; card._localize(card._english); img.src = image.url; });
+        preview.append(img, status); actions.append(original, download, retry); caption.appendChild(actions); card.append(preview, caption);
+        card._localize(english); img.src = image.url; ref.imageNodes.set(image.id, card);
+      }
+      card._localize(english); return card;
+    });
+    // Placeholder only while the observed GenerateImages call is still open;
+    // it carries no prompt, provider data or progress claim.
+    for (const item of pending) {
+      const key = `pending:${item.id}`;
+      let card = ref.imageNodes.get(key);
+      if (!card) {
+        card = node("figure", "imagegen-image imagegen-pending");
+        const preview = node("div", "imagegen-thumbnail"), status = node("span", "sr-only"), caption = node("figcaption", "imagegen-caption"), title = node("strong", ""), hint = node("small", "");
+        preview.dataset.state = "generating"; preview.setAttribute("aria-hidden", "true"); status.setAttribute("role", "status");
+        caption.append(title, hint); card.append(preview, status, caption);
+        card._localize = en => { status.textContent = en ? "Generating image…" : "正在生成图片…"; title.textContent = en ? "Generating image" : "正在生成图片"; hint.textContent = en ? "The image appears here when ready" : "完成后会显示在这里"; };
+        ref.imageNodes.set(key, card);
+      }
+      card._localize(english); desired.push(card);
+    }
+    reconcile(gallery, desired);
+    const keep = new Set([...images.map(image => image.id), ...pending.map(item => `pending:${item.id}`)]);
+    for (const id of ref.imageNodes.keys()) if (!keep.has(id)) ref.imageNodes.delete(id);
+  }
   class ConversationUI {
     constructor(){this.scope="";this.turns=new Map();this.calls=new Map();this.footer=null;}
     update(ref,entry,english=false,speechOnly=false){
+      renderImages(ref, entry, english);
       if(!ref.presence){
         ref.presence=node("div","chat-response-state");ref.presence.setAttribute("role","status");
         const dots=node("span","response-dots");dots.setAttribute("aria-hidden","true");for(let i=0;i<3;i++)dots.appendChild(node("i",""));

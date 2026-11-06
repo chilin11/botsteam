@@ -92,6 +92,9 @@ func (m *Manager) Connect(ctx context.Context, p Profile, credentials Credential
 	conn.status = ConnectionStatus{ID: id, ProfileID: p.ID, Epoch: m.epoch.Add(1), Stage: "verifying", Platform: p.OS + "/" + p.Arch}
 	m.mu.Lock()
 	if len(m.connections) >= 64 {
+		m.pruneLocked()
+	}
+	if len(m.connections) >= 64 {
 		m.mu.Unlock()
 		cancel()
 		return "", errors.New("SSH connection limit exceeded")
@@ -100,6 +103,20 @@ func (m *Manager) Connect(ctx context.Context, p Profile, credentials Credential
 	m.mu.Unlock()
 	go m.connect(conn, c)
 	return id, nil
+}
+
+// pruneLocked drops finished attempts (error/blocked/disconnected) that own no
+// Run, tool session or forward. Lost connections are kept: their Runs may still
+// need cleanup reconciliation.
+func (m *Manager) pruneLocked() {
+	for id, c := range m.connections {
+		c.mu.Lock()
+		stage, owns := c.status.Stage, len(c.runs)+len(c.toolRuns)+len(c.forwards)
+		c.mu.Unlock()
+		if owns == 0 && (stage == "error" || stage == "blocked" || stage == "disconnected") {
+			delete(m.connections, id)
+		}
+	}
 }
 func (m *Manager) Status(id string) (ConnectionStatus, bool) {
 	m.mu.RLock()
@@ -259,25 +276,22 @@ func (m *Manager) connect(c *connection, credentials Credentials) {
 		}
 		value := string(supplied)
 		if value == "" && m.opts.Credentials != nil {
-			value, _ = m.opts.Credentials.Get(ctx, CredentialScope(c.profile, fingerprint, kind, credentials.IdentityPath))
+			var err error
+			value, err = m.opts.Credentials.Get(ctx, CredentialScope(c.profile, fingerprint, kind, credentials.IdentityPath))
+			if err != nil {
+				return "", fmt.Errorf("saved SSH credential could not be read; unlock or allow BotsTeam Safe Storage in the system keychain, then reconnect (existing keys are unchanged): %w", err)
+			}
 		}
 		usedSecret, usedKind = value, kind
 		return value, nil
 	}
 	if len(credentials.PrivateKey) > 0 {
 		auth = append(auth, ssh.PublicKeysCallback(func() ([]ssh.Signer, error) {
-			pass, e := credential("ssh-key-passphrase", credentials.Passphrase)
+			signer, e := privateKeySigner(credentials.PrivateKey, func() (string, error) {
+				return credential("ssh-key-passphrase", credentials.Passphrase)
+			})
 			if e != nil {
 				return nil, e
-			}
-			var signer ssh.Signer
-			if pass != "" {
-				signer, e = ssh.ParsePrivateKeyWithPassphrase(credentials.PrivateKey, []byte(pass))
-			} else {
-				signer, e = ssh.ParsePrivateKey(credentials.PrivateKey)
-			}
-			if e != nil {
-				return nil, errors.New("private key format/passphrase rejected; enter the key passphrase again")
 			}
 			return []ssh.Signer{signer}, nil
 		}))

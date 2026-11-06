@@ -148,6 +148,9 @@ func insertPendingTask(ctx context.Context, tx *sql.Tx, t *core.Task, scheduled 
 	if err != nil {
 		return err
 	}
+	if err = freezeConversationModelTx(ctx, tx, t); err != nil {
+		return err
+	}
 	if t.Loop != nil {
 		// A single-Bot Loop runs in direct mode; a workflow Loop is a Leader team
 		// turn that runs its frozen workflow snapshot each round.

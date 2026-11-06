@@ -1,0 +1,165 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"botsteam/internal/core"
+	"botsteam/internal/permissions"
+	"botsteam/internal/remotessh"
+	"botsteam/internal/search"
+)
+
+// searchTimeout bounds one grep/find/ls call; the walk itself is budgeted too.
+const searchTimeout = 30 * time.Second
+
+// serveSearchTool answers the read-only grep/find/ls tools for a local project.
+// Like read, these need no approval: the walk is confined to the project root,
+// never follows links and withholds the same protected paths as the file API.
+func (s *Server) serveSearchTool(ctx context.Context, w http.ResponseWriter, run permissions.Run, name string, raw json.RawMessage) {
+	if s.runtimeIsSSH(ctx, run) {
+		writeError(w, 403, "SSH projects search through the remote executor; no local fallback")
+		return
+	}
+	project, err := s.store.GetProject(ctx, run.ProjectID)
+	if err != nil || project == nil || core.IsDirectorylessProject(project) || run.Root == "" {
+		writeError(w, 400, "add a project folder before searching files")
+		return
+	}
+	if st, err := os.Lstat(run.Root); err != nil || !st.IsDir() || st.Mode()&os.ModeSymlink != 0 {
+		writeError(w, 409, "project root changed")
+		return
+	}
+	var args search.GrepRequest
+	if err := json.Unmarshal(raw, &args); err != nil {
+		writeError(w, 400, "invalid search arguments")
+		return
+	}
+	if start, err := search.Clean(args.Path); err != nil || start != "." && blockedPath(start) {
+		writeError(w, 403, "protected or non-local path")
+		return
+	}
+	root, err := os.OpenRoot(run.Root)
+	if err != nil {
+		writeError(w, 404, "project unavailable")
+		return
+	}
+	defer root.Close()
+	ctx, cancel := context.WithTimeout(ctx, searchTimeout)
+	defer cancel()
+	result, err := search.Run(ctx, root.FS(), name, args, s.searchHide(run.Root))
+	writeSearchResult(w, result, err)
+}
+
+// searchHide withholds protected names and the App's own data directory.
+func (s *Server) searchHide(root string) search.Hide {
+	data := ""
+	if s.services.DataDir != "" {
+		if abs, err := filepath.Abs(s.services.DataDir); err == nil {
+			if rel, err := filepath.Rel(root, abs); err == nil && filepath.IsLocal(rel) {
+				data = filepath.ToSlash(rel)
+			}
+		}
+	}
+	return func(rel string, _ bool) bool {
+		return blockedPath(rel) || data != "" && (rel == data || strings.HasPrefix(rel, data+"/"))
+	}
+}
+
+// serveSSHSearch runs grep/find on the SSH helper. Results are filtered again
+// locally so protected paths stay hidden even if the helper's own rules differ.
+func (s *Server) serveSSHSearch(ctx context.Context, w http.ResponseWriter, io remotessh.WorkspaceIO, name string, raw json.RawMessage) {
+	var args search.GrepRequest
+	if err := json.Unmarshal(raw, &args); err != nil {
+		writeError(w, 400, "invalid search arguments")
+		return
+	}
+	if start, err := search.Clean(args.Path); err != nil || start != "." && blockedPath(start) {
+		writeError(w, 403, "protected or non-local path")
+		return
+	}
+	searcher, ok := io.(remotessh.Searcher)
+	if !ok {
+		remoteError(w, remotessh.ErrHelperOutdated)
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, searchTimeout)
+	defer cancel()
+	switch name {
+	case "grep":
+		out, err := searcher.Grep(ctx, args)
+		if err != nil {
+			remoteSearchError(w, err)
+			return
+		}
+		kept := out.Matches[:0]
+		for _, m := range out.Matches {
+			if !blockedPath(m.Path) {
+				kept = append(kept, m)
+			}
+		}
+		out.Matches = kept
+		writeJSON(w, 200, out)
+	case "find":
+		out, err := searcher.Find(ctx, search.FindRequest{Pattern: args.Pattern, Path: args.Path, Limit: args.Limit})
+		if err != nil {
+			remoteSearchError(w, err)
+			return
+		}
+		kept := out.Paths[:0]
+		for _, p := range out.Paths {
+			if !blockedPath(p) {
+				kept = append(kept, p)
+			}
+		}
+		out.Paths = kept
+		writeJSON(w, 200, out)
+	default:
+		writeError(w, 400, "unknown search tool")
+	}
+}
+
+func remoteSearchError(w http.ResponseWriter, err error) {
+	if errors.Is(err, search.ErrInvalid) || strings.Contains(err.Error(), search.ErrInvalid.Error()) {
+		writeError(w, 400, err.Error())
+		return
+	}
+	remoteError(w, err)
+}
+
+// Grep forwards the optional helper search; older helpers report outdated.
+func (w stableWorkspace) Grep(ctx context.Context, req search.GrepRequest) (search.GrepResult, error) {
+	s, ok := w.WorkspaceIO.(remotessh.Searcher)
+	if !ok {
+		return search.GrepResult{}, remotessh.ErrHelperOutdated
+	}
+	return s.Grep(ctx, req)
+}
+
+// Find forwards the optional helper path search.
+func (w stableWorkspace) Find(ctx context.Context, req search.FindRequest) (search.FindResult, error) {
+	s, ok := w.WorkspaceIO.(remotessh.Searcher)
+	if !ok {
+		return search.FindResult{}, remotessh.ErrHelperOutdated
+	}
+	return s.Find(ctx, req)
+}
+
+func writeSearchResult(w http.ResponseWriter, result any, err error) {
+	switch {
+	case errors.Is(err, search.ErrInvalid):
+		writeError(w, 400, err.Error())
+	case errors.Is(err, context.DeadlineExceeded):
+		writeError(w, 504, "search timed out; narrow path, glob or pattern")
+	case err != nil:
+		writeError(w, 500, "search failed")
+	default:
+		writeJSON(w, 200, result)
+	}
+}

@@ -76,3 +76,17 @@ test('million-token turn normalizes the heading, each Bot and totals while retai
   assert.equal(rows[0].children[1].title,'13,203');assert.equal(rows[2].children[3].textContent,'1.39M');
   assert.equal(table.children[2].children[0].children.at(-1).textContent,'2.72M');assert.equal(JSON.stringify(payload),original);
 });
+
+test('main chat is not a sub-Bot: phase count, root context and cumulative usage remain distinct',async()=>{
+  const f=fixture();f.setAPI(async()=>({ok:true,json:async()=>data('root',{main_employee_id:'fe',main_context:{tokens:23839,contextWindow:700000},bots:[...data().bots,{employee_id:'worker',models:['worker-model'],runs:1,known_runs:1,tokens:totals}]})}));
+  const card=f.ui.card(group());await tick();
+  assert.match(card.textContent,/Main chat \+ 1 sub-Bot/);assert.match(card.textContent,/Main chat · <b>Frontend<\/b>/);
+  assert.match(card.textContent,/2 execution phases/);assert.match(card.textContent,/Context at turn end · 23.84K \/ 700K/);
+  const rows=card.children[1].children[0].children[0].children[1].children;
+  assert.equal(rows[0].children.at(-1).textContent,'237');assert.doesNotMatch(rows[1].textContent,/Context at turn end|Main chat/);
+  f.setLang('zh');f.ui.card(group());assert.match(card.textContent,/主会话 \+ 1 子 Bot/);assert.match(card.textContent,/2 个执行阶段/);
+});
+test('missing main context stays unknown instead of reusing cumulative token counts',async()=>{
+  const f=fixture();f.setAPI(async()=>({ok:true,json:async()=>data('root',{main_employee_id:'fe',main_context:{tokens:null,contextWindow:700000}})}));
+  const card=f.ui.card(group());await tick();assert.match(card.textContent,/Context at turn end · — \/ 700K/);
+});

@@ -22,6 +22,7 @@ func (s *Server) browserRoutes() {
 	s.mux.HandleFunc("GET /api/browser-host/poll", s.handleBrowserPoll)
 	s.mux.HandleFunc("POST /api/browser-host/result", s.handleBrowserResult)
 	s.mux.HandleFunc("POST /api/browser-host/state", s.handleBrowserState)
+	s.mux.HandleFunc("POST /api/browser-host/file-target", s.handleFileTarget)
 }
 func (s *Server) handleBrowserPoll(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Get("ready") == "1" {

@@ -23,7 +23,7 @@ function createPackagerOptions({ root, stage, manifest, target, plist, windowsPi
     platform: target.platform, arch: target.arch, electronVersion: manifest.devDependencies.electron,
     out: path.join(root, 'build/electron'), overwrite: true, asar: false, prune: false,
     appVersion: manifest.version, buildVersion: manifest.version,
-    extraResource: [path.join(root, windows ? 'build/BotsTeam-backend.exe' : 'build/BotsTeam-backend'), windows ? windowsPiResource : path.join(root, 'resources/pi-engine'), path.join(root, 'build/remote')],
+    extraResource: [path.join(root, windows ? 'build/BotsTeam-backend.exe' : 'build/BotsTeam-backend'), windows ? windowsPiResource : path.join(root, 'resources/pi-engine'), path.join(root, 'build/remote'), path.join(root, 'build/plugins')],
     ...(windows ? { win32metadata: { CompanyName: 'BotsTeam' } } : {
       appBundleId: 'com.chi.botsteam', icon: path.join(root, 'build/AppIcon.icns'),
       appCategoryType: 'public.app-category.developer-tools', extendInfo: plist,
@@ -37,17 +37,36 @@ async function validateWindowsInputs(root) {
   if (!(await fs.stat(path.join(root, 'build/remote/manifest.json'))).isFile()) throw new Error('Missing remote helper manifest.');
 }
 
+async function validatePluginInputs(root, target) {
+  const command = target.platform === 'win32' ? 'sample-plugin.exe' : 'sample-plugin';
+  for (const id of ['example-text', 'example-json']) {
+    const dir = path.join(root, 'build/plugins', id);
+    if (!(await fs.lstat(dir)).isDirectory()) throw new Error(`Invalid bundled plugin directory: ${id}`);
+    for (const file of ['plugin.json', command]) {
+      if (!(await fs.lstat(path.join(dir, file))).isFile()) throw new Error(`Missing regular bundled plugin file: ${id}/${file}`);
+    }
+    const manifest = JSON.parse(await fs.readFile(path.join(dir, 'plugin.json'), 'utf8'));
+    if (manifest.id !== id || manifest.protocol !== 1 || manifest.command !== command) throw new Error(`Invalid bundled plugin manifest: ${id}`);
+    if (target.platform === 'win32') await validatePEFile(path.join(dir, command));
+    else {
+      const executable = await fs.readFile(path.join(dir, command));
+      if (executable.length < 4 || !['cffaedfe', 'cefaedfe', 'feedfacf', 'feedface', 'cafebabe', 'bebafeca'].includes(executable.subarray(0, 4).toString('hex')) || !((await fs.stat(path.join(dir, command))).mode & 0o111)) throw new Error(`Missing native Mach-O executable: ${id}`);
+    }
+  }
+}
+
 async function packageDesktop() {
   const target = resolveTarget();
   const root = path.resolve(__dirname, '..');
   const manifest = require('../package.json');
   if (target.platform === 'win32') await validateWindowsInputs(root);
+  await validatePluginInputs(root, target);
   const { packager } = await import('@electron/packager');
   const temporary = await fs.mkdtemp(path.join(process.env.PI_SCRATCH_DIR || os.tmpdir(), 'botsteam-electron-'));
   const stage = path.join(temporary, 'app');
   try {
     await fs.mkdir(path.join(stage, 'desktop'), { recursive: true });
-    for (const name of ['main.cjs', 'preload.cjs', 'browser-host.cjs', 'bridge.cjs', 'ssh-vault.cjs', 'credential-bridge.cjs', 'external-links.cjs', 'legacy-ui.cjs', 'lifecycle.cjs', 'shell-path.cjs', 'remote-access.cjs', 'transpile-vendor.cjs', 'vendor']) {
+    for (const name of ['main.cjs', 'preload.cjs', 'browser-host.cjs', 'bridge.cjs', 'ssh-vault.cjs', 'credential-bridge.cjs', 'external-links.cjs', 'file-actions.cjs', 'legacy-ui.cjs', 'lifecycle.cjs', 'shell-path.cjs', 'remote-access.cjs', 'transpile-vendor.cjs', 'vendor']) {
       await fs.cp(path.join(__dirname, name), path.join(stage, 'desktop', name), { recursive: true });
     }
     await fs.writeFile(path.join(stage, 'package.json'), JSON.stringify({ name: manifest.name, productName: 'BotsTeam', version: manifest.version, main: manifest.main }));
@@ -85,5 +104,5 @@ async function packageDesktop() {
   } finally { await fs.rm(temporary, { recursive: true, force: true }); }
 }
 
-module.exports = { resolveTarget, createPackagerOptions, validateWindowsInputs };
+module.exports = { resolveTarget, createPackagerOptions, validateWindowsInputs, validatePluginInputs };
 if (require.main === module) packageDesktop().catch(error => { console.error(error.message); process.exitCode = 1; });

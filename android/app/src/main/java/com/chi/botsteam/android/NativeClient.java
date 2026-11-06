@@ -7,6 +7,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InterruptedIOException;
 import java.io.OutputStream;
+import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
@@ -17,29 +18,77 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
-import javax.net.ssl.HttpsURLConnection;
 
-/** One cancellable native HTTPS operation. Never replaces TLS/hostname verification. */
+/** One cancellable native operation: HTTPS (platform TLS/hostname verification unchanged) or opt-in LAN HTTP. */
 final class NativeClient {
     private static final int LOGIN_LIMIT = 64 * 1024;
     private static final long DOWNLOAD_LIMIT = 256L * 1024 * 1024;
-    private volatile HttpsURLConnection active;
+    private volatile HttpURLConnection active;
     private volatile boolean cancelled;
 
     static final class Failure extends IOException {
         Failure(String message) { super(message); }
     }
 
+    /** A pairing request the server answered with an error status (wrong/expired code, limit, rate). */
+    static final class PairRejected extends IOException {
+        final int status;
+        PairRejected(int status) { super("Pairing rejected (HTTP " + status + ")."); this.status = status; }
+    }
+
+    /**
+     * Redeems a one-time pairing code for this phone's own device Token. Never
+     * retried: a lost response leaves at most an unused device the user can
+     * remove on the computer.
+     */
+    String pair(String origin, String credential, String deviceName) throws Exception {
+        HttpURLConnection connection = open(SecurityRules.origin(origin) + "/api/remote-access/pair");
+        byte[] body = new JSONObject().put("credential", credential).put("device_name", deviceName).toString().getBytes(StandardCharsets.UTF_8);
+        long deadline = System.nanoTime() + 30_000_000_000L;
+        ScheduledExecutorService watchdog = watchdog(30);
+        try {
+            connection.setRequestMethod("POST");
+            connection.setRequestProperty("Content-Type", "application/json");
+            connection.setRequestProperty("Accept", "application/json");
+            connection.setDoOutput(true);
+            connection.setFixedLengthStreamingMode(body.length);
+            try (OutputStream out = connection.getOutputStream()) { out.write(body); }
+            int status = connection.getResponseCode();
+            if (status >= 300 && status < 400) throw new Failure("Redirects are not allowed. Use the final HTTPS server origin.");
+            if (status != 200) throw new PairRejected(status);
+            String type = connection.getContentType();
+            if (type == null || !type.toLowerCase(Locale.ROOT).split(";", 2)[0].trim().equals("application/json")) throw new Failure("The server did not return a JSON pairing response.");
+            ByteArrayOutputStream result = new ByteArrayOutputStream();
+            try (InputStream in = connection.getInputStream()) {
+                byte[] buffer = new byte[4096];
+                int count;
+                while ((count = in.read(buffer)) != -1) {
+                    checkDeadline(deadline);
+                    if (result.size() + count > LOGIN_LIMIT) throw new Failure("The pairing response is too large.");
+                    result.write(buffer, 0, count);
+                }
+            }
+            Object token = new JSONObject(result.toString(StandardCharsets.UTF_8.name())).opt("token");
+            if (!(token instanceof String) || !((String) token).matches("bt_[0-9a-f]{64}")) throw new Failure("The server returned an invalid device credential.");
+            return (String) token;
+        } finally {
+            watchdog.shutdownNow();
+            Arrays.fill(body, (byte) 0);
+            connection.disconnect();
+            active = null;
+        }
+    }
+
     void cancel() {
         cancelled = true;
-        HttpsURLConnection connection = active;
+        HttpURLConnection connection = active;
         if (connection != null) connection.disconnect();
     }
 
-    private HttpsURLConnection open(String url) throws IOException {
-        SecurityRules.httpsUri(url);
+    private HttpURLConnection open(String url) throws IOException {
+        SecurityRules.serverUri(url); // HTTPS, or cleartext only to a private IPv4 (LAN access)
         checkCancelled();
-        HttpsURLConnection connection = (HttpsURLConnection) new URL(url).openConnection();
+        HttpURLConnection connection = (HttpURLConnection) new URL(url).openConnection();
         active = connection;
         connection.setInstanceFollowRedirects(false);
         connection.setConnectTimeout(10_000);
@@ -51,7 +100,7 @@ final class NativeClient {
     }
 
     String login(String origin, String token) throws Exception {
-        HttpsURLConnection connection = open(SecurityRules.origin(origin) + "/api/remote-access/login");
+        HttpURLConnection connection = open(SecurityRules.origin(origin) + "/api/remote-access/login");
         byte[] body = new JSONObject().put("token", token).toString().getBytes(StandardCharsets.UTF_8);
         long deadline = System.nanoTime() + 30_000_000_000L;
         ScheduledExecutorService watchdog = watchdog(30);
@@ -91,7 +140,7 @@ final class NativeClient {
                 for (String cookie : entry.getValue()) {
                     if (++cookieCount > 16) throw new Failure("Too many login cookies.");
                     if (cookie != null && cookie.startsWith(SecurityRules.SESSION_COOKIE + "=")) {
-                        if (session != null || !SecurityRules.validSessionCookie(cookie)) {
+                        if (session != null || !SecurityRules.validSessionCookie(cookie, !SecurityRules.isLan(SecurityRules.origin(origin)))) {
                             throw new Failure("The server returned an unsafe session cookie.");
                         }
                         session = cookie;
@@ -109,8 +158,8 @@ final class NativeClient {
     }
 
     void download(String origin, String url, String cookie, OutputStream out) throws IOException {
-        if (!SecurityRules.sameOrigin(origin, url)) throw new Failure("Only same-origin HTTPS downloads are supported.");
-        HttpsURLConnection connection = open(url);
+        if (!SecurityRules.sameOrigin(origin, url)) throw new Failure("Only same-origin downloads are supported.");
+        HttpURLConnection connection = open(url);
         long deadline = System.nanoTime() + 300_000_000_000L;
         ScheduledExecutorService watchdog = watchdog(300);
         try {

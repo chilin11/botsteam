@@ -55,6 +55,7 @@ public final class SmokeTestRunner extends Instrumentation {
     private static final Object LOCK = new Object();
     private static final List<JSONObject> requests = new ArrayList<>(), events = new ArrayList<>(), tasks = new ArrayList<>();
     private static volatile boolean permission, question, failWrite, revoked;
+    private static volatile boolean directStopConflict;
     private static volatile boolean oversizedEvents;
     private static volatile int streamStatus;
     private static volatile String failHomePath = "";
@@ -77,7 +78,7 @@ public final class SmokeTestRunner extends Instrumentation {
             reset(); transport(); reset();
             new CredentialStore(getTargetContext()).clear(); new DraftStore(getTargetContext()).clear();
             activity = startActivitySync(new Intent(getTargetContext(), MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-            await(() -> field("connectButton", TextView.class).isEnabled());
+            await(() -> field("connectButton", TextView.class).isEnabled()); capture("00-connect");
             connectionImportsAndRestore();
             connectionEdges();
             onMain(() -> {
@@ -87,8 +88,8 @@ public final class SmokeTestRunner extends Instrumentation {
                 field("connectButton", TextView.class).performClick(); check(url.getError() != null, "HTTP UI rejection missing");
                 url.setText(ORIGIN); field("connectButton", TextView.class).performClick();
             });
-            await(() -> findText("Native workspace") != null); capture("01-home");
-            clickText("Native workspace"); await(() -> allText().contains("A native response")); capture("02-chat");
+            await(() -> findInDrawer("Native workspace") != null); Thread.sleep(300); capture("01-sidebar");
+            clickInDrawer("Native workspace"); await(() -> allText().contains("A native response")); Thread.sleep(300); capture("02-chat");
             connectionLifecycle();
             if (connectionOnly) {
                 onMain(activity::finish); activity = null;
@@ -97,17 +98,19 @@ public final class SmokeTestRunner extends Instrumentation {
             }
             check(!allText().contains("**A native response**"), "Markdown did not render natively");
             onMain(() -> field("composer", EditText.class).setText("draft in first conversation"));
-            invoke("goBack"); clickText("Second conversation"); await(() -> field("composer", EditText.class) != null);
+            invoke("goBack"); clickInDrawer("Second conversation"); await(() -> field("composer", EditText.class) != null);
             onMain(() -> check(field("composer", EditText.class).length() == 0, "Draft leaked into another conversation"));
-            invoke("goBack"); clickText("Native workspace");
+            invoke("goBack"); clickInDrawer("Native workspace");
             await(() -> field("composer", EditText.class) != null && field("composer", EditText.class).getText().toString().equals("draft in first conversation"));
             onMain(() -> {
                 field("composer", EditText.class).setText("Native streaming test"); field("sendButton", View.class).performClick(); field("sendButton", View.class).performClick();
             });
             await(() -> allText().contains("Streaming from the API"));
+            onMain(() -> invokeWith("activityDetails", new Class<?>[]{String.class}, "task_current1:run_current")); Thread.sleep(500); capture("03-execution-sheet");
+            onMain(() -> invokeNow("closeDetail"));
             check(count("/api/tasks", "POST") == 1, "Duplicate task submission");
             await(() -> findText("Allow once") != null && findText("Use existing backend") != null);
-            capture("03-pending-actions");
+            capture("04-pending-actions");
             clickText("Allow once"); await(() -> !permission);
             clickText("Use existing backend"); await(() -> !question);
             JSONObject answer = last("/api/questions/question_native/answer").getJSONObject("body");
@@ -116,7 +119,7 @@ public final class SmokeTestRunner extends Instrumentation {
                 EditText composer = field("composer", EditText.class); composer.setText("keyboard draft"); composer.requestFocus();
                 ((InputMethodManager) activity.getSystemService(Activity.INPUT_METHOD_SERVICE)).showSoftInput(composer, InputMethodManager.SHOW_IMPLICIT);
             });
-            Thread.sleep(1000); geometry(); capture("04-keyboard");
+            Thread.sleep(1000); geometry(); capture("05-keyboard");
             onMain(() -> ((InputMethodManager) activity.getSystemService(Activity.INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(field("composer", EditText.class).getWindowToken(), 0));
             onMain(() -> field("stopButton", TextView.class).performClick()); await(() -> count("/api/team/stop", "POST") == 1);
             check(last("/api/team/stop").getJSONObject("body").getString("conversation_id").equals("conv_a"), "Stop omitted conversation fence");
@@ -126,17 +129,21 @@ public final class SmokeTestRunner extends Instrumentation {
             await(() -> allText().contains("Not retried") || allText().contains("未自动重发")); Thread.sleep(400);
             check(count("/api/tasks", "POST") == 2, "Ambiguous write was replayed");
             onMain(() -> check(field("composer", EditText.class).getText().toString().equals("preserve after lost response"), "Failed send erased draft"));
-            invoke("goBack"); clickDescription("Files"); await(() -> findText("README.md") != null); clickText("README.md");
-            await(() -> allText().contains("Native file contents")); capture("05-file"); clickText("Diff"); await(() -> allText().contains("+native diff line"));
-            invoke("goBack"); clickDescription("Bots"); await(() -> findText("Frontend") != null); clickText("Frontend");
-            await(() -> field("composer", EditText.class) != null); capture("06-bot-chat");
+            invoke("goBack"); clickDescription("Files"); await(() -> findText("README.md") != null); Thread.sleep(200); capture("06-files"); clickText("README.md");
+            await(() -> allText().contains("Native file contents")); Thread.sleep(200); capture("07-file"); clickText("Diff"); await(() -> allText().contains("+native diff line")); capture("08-diff");
+            invoke("goBack"); onMain(() -> check(field("panel", String.class).equals("files"), "Back from file did not return to files"));
+            invoke("goBack"); onMain(() -> check(field("panel", String.class).isEmpty() && field("inChat", Boolean.class), "Back from files did not return to chat"));
+            openDrawer(); clickInDrawer("Frontend");
+            await(() -> field("composer", EditText.class) != null); Thread.sleep(300); capture("09-bot-chat");
             onMain(() -> { field("composer", EditText.class).setText("Direct native test"); field("sendButton", View.class).performClick(); });
             await(() -> count("/api/tasks", "POST") == 3);
-            JSONObject direct = last("/api/tasks").getJSONObject("body");
+            JSONObject direct = lastPost("/api/tasks").getJSONObject("body");
             check(direct.getString("channel").equals("direct") && direct.getString("assigned_employee_id").equals("bot_frontend") && !direct.has("conversation_id"), "Direct chat contract");
-            invoke("goBack"); clickDescription("Projects"); await(() -> findText("Native project") != null); capture("07-projects");
+            standaloneDirectStop();
+            invoke("goBack"); await(() -> findInDrawer("Native project") != null && field("drawerOpen", Boolean.class)); Thread.sleep(300); capture("10-sidebar-direct");
+            onMain(() -> check(field("drawerFromBack", Boolean.class), "Back did not open sidebar"));
             onMain(() -> check(!containsClass(activity.getWindow().getDecorView(), "android.webkit.WebView"), "WebView appeared after navigation"));
-            restorationAndLateAttach(); oversizedStream();
+            conversationDirectStop(); restorationAndLateAttach(); oversizedStream();
             JSONObject summary = obj("ok", true, "sdk", android.os.Build.VERSION.SDK_INT, "native_views", true, "requests", requests.size(), "paid_model_calls", 0,
                     "checks", "Keystore, transport/CSRF/redirects, SSE cancel+replay+terminal limit, native Markdown, task/run projection, drafts, double-send, approvals, questions, fenced stop, lost-write handling, keyboard, files/diff, Bot/project navigation, clear/login+destroy races, initialization retry, target restoration, late attach navigation");
             try (FileOutputStream output = new FileOutputStream(new File(evidence, "result.json"))) { output.write(summary.toString(2).getBytes(StandardCharsets.UTF_8)); }
@@ -216,9 +223,9 @@ public final class SmokeTestRunner extends Instrumentation {
         // Cold launch, not recreation: one foreground automatic login with saved credentials.
         onMain(activity::finish); await(() -> field("destroyed", Boolean.class));
         activity = startActivitySync(new Intent(getTargetContext(), MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-        await(() -> findText("Native workspace") != null);
+        await(() -> findInDrawer("Native workspace") != null);
         check(count("/api/remote-access/login", "POST") == logins + 1, "Saved cold start did not restore exactly once");
-        clickText("Native workspace"); onMain(() -> field("composer", EditText.class).setText("keep draft on cancelled share"));
+        clickInDrawer("Native workspace"); onMain(() -> field("composer", EditText.class).setText("keep draft on cancelled share"));
         ApiClient original = field("api", ApiClient.class);
         onMain(() -> { share(details); field("connectionDialog", AlertDialog.class).getButton(AlertDialog.BUTTON_NEGATIVE).performClick();
             check(field("api", ApiClient.class) == original && field("composer", EditText.class).getText().toString().equals("keep draft on cancelled share"), "Cancelled share lost original session/draft"); });
@@ -260,13 +267,13 @@ public final class SmokeTestRunner extends Instrumentation {
         int deniedStreams = count("/api/events", "GET");
         onMain(() -> { callActivityOnPause(activity); callActivityOnResume(activity); invokeNow("startStream"); }); Thread.sleep(1200);
         check(count("/api/events", "GET") == deniedStreams && field("chatStatus", TextView.class).getText().toString().contains("failed"), "403 stream retried or failed state missing");
-        streamStatus = 0; invoke("goBack"); clickText("Native workspace");
+        streamStatus = 0; invoke("goBack"); clickInDrawer("Native workspace");
         await(() -> field("connectionPolicy", ConnectionPolicy.class).state() == ConnectionPolicy.State.LIVE);
         oversizedEvents = true; invoke("stopStream"); invoke("startStream");
         await(() -> field("chat", ChatState.class).streamLimited); int limitedStreams = count("/api/events", "GET");
         onMain(() -> { callActivityOnPause(activity); callActivityOnResume(activity); invokeNow("startStream"); }); Thread.sleep(1200);
         check(count("/api/events", "GET") == limitedStreams, "Oversized SSE reopened after resume");
-        oversizedEvents = false; invoke("goBack"); clickText("Native workspace");
+        oversizedEvents = false; invoke("goBack"); clickInDrawer("Native workspace");
         await(() -> field("connectionPolicy", ConnectionPolicy.class).state() == ConnectionPolicy.State.LIVE);
         streamStatus = 401; invoke("stopStream"); invoke("startStream");
         await(() -> field("api", ApiClient.class) == null && field("connectionStatus", TextView.class).getText().toString().contains("expired"));
@@ -275,8 +282,8 @@ public final class SmokeTestRunner extends Instrumentation {
         check(count("/api/remote-access/login", "POST") == expiredLogins, "401 automatically replayed login");
         streamStatus = 0;
         await(() -> field("tokenInput", EditText.class).getText().toString().equals(TOKEN));
-        onMain(() -> field("connectButton", TextView.class).performClick()); await(() -> findText("Native workspace") != null);
-        clickText("Native workspace"); await(() -> field("connectionPolicy", ConnectionPolicy.class).state() == ConnectionPolicy.State.LIVE);
+        onMain(() -> field("connectButton", TextView.class).performClick()); await(() -> findInDrawer("Native workspace") != null);
+        clickInDrawer("Native workspace"); await(() -> field("connectionPolicy", ConnectionPolicy.class).state() == ConnectionPolicy.State.LIVE);
     }
     private void connectionEdges() throws Exception {
         CredentialStore store = new CredentialStore(getTargetContext());
@@ -316,7 +323,7 @@ public final class SmokeTestRunner extends Instrumentation {
         field("credentialWorker", ExecutorService.class).submit(() -> {}).get(5, TimeUnit.SECONDS); waitForIdleSync();
     }
     private void restorationAndLateAttach() throws Exception {
-        clickDescription("Chats"); clickText("Native workspace");
+        clickInDrawer("Native workspace");
         onMain(() -> {
             try {
                 Field team = MainActivity.class.getDeclaredField("team"), bot = MainActivity.class.getDeclaredField("botId"); team.setAccessible(true); bot.setAccessible(true);
@@ -330,9 +337,9 @@ public final class SmokeTestRunner extends Instrumentation {
         await(() -> field("composer", EditText.class) != null && field("composer", EditText.class).getText().toString().equals("restore non-leader target"));
         onMain(() -> { check(!field("team", Boolean.class) && field("botId", String.class).equals("bot_frontend"), "Restoration changed dispatch target"); field("sendButton", View.class).performClick(); });
         await(() -> count("/api/tasks", "POST") == 4);
-        JSONObject sent = last("/api/tasks").getJSONObject("body");
+        JSONObject sent = lastPost("/api/tasks").getJSONObject("body");
         check(sent.getString("mode").equals("direct") && sent.getString("assigned_employee_id").equals("bot_frontend") && sent.getString("conversation_id").equals("conv_a"), "Restored Bot sent with leader mode");
-        invoke("goBack"); clickDescription("Bots"); clickText("Frontend"); await(() -> field("composer", EditText.class) != null);
+        openDrawer(); clickInDrawer("Frontend"); await(() -> field("composer", EditText.class) != null);
         attachEntered = new CountDownLatch(1); attachRelease = new CountDownLatch(1);
         onMain(() -> {
             try {
@@ -341,12 +348,13 @@ public final class SmokeTestRunner extends Instrumentation {
             } catch (Exception error) { throw new RuntimeException(error); }
         });
         check(attachEntered.await(5, TimeUnit.SECONDS), "Attach fixture did not block");
-        invoke("goBack"); clickDescription("Projects"); attachRelease.countDown(); drainWork();
-        onMain(() -> check(!field("inChat", Boolean.class) && field("tab", String.class).equals("projects"), "Late attach stole navigation"));
+        openDrawer(); clickDescription("Settings"); attachRelease.countDown(); drainWork();
+        onMain(() -> check(field("panel", String.class).equals("settings") && field("direct", Boolean.class), "Late attach stole navigation"));
+        capture("11-settings");
         check(count("/api/direct/attach", "POST") == 1, "Attach was replayed"); attachEntered = attachRelease = null;
     }
     private void oversizedStream() throws Exception {
-        clickDescription("Chats"); clickText("Native workspace"); oversizedEvents = true; invoke("stopStream"); invoke("startStream");
+        invoke("goBack"); openDrawer(); clickInDrawer("Native workspace"); oversizedEvents = true; invoke("stopStream"); invoke("startStream");
         await(() -> allText().contains("Live sync is paused")); int before = count("/api/events", "GET");
         invoke("startStream"); Thread.sleep(3300); waitForIdleSync();
         check(count("/api/events", "GET") == before, "Oversized event caused infinite reconnect");
@@ -392,6 +400,73 @@ public final class SmokeTestRunner extends Instrumentation {
         check(client.getObject("/api/session").getBoolean("remote"), "Cancelling SSE closed the whole session"); client.close();
         boolean closed = false; try { client.getObject("/api/session"); } catch (IOException expected) { closed = true; } check(closed, "Closed client reopened");
     }
+    private void standaloneDirectStop() throws Exception {
+        synchronized (LOCK) {
+            tasks.add(task("direct_queued", "direct_fixture", "", "direct", "pending", "Queued Direct turn"));
+            tasks.add(task("direct_other_bot", "direct_fixture", "", "direct", "running", "Other Bot"));
+            tasks.get(tasks.size() - 1).put("assigned_employee_id", "bot_leader");
+            tasks.add(task("direct_loop", "direct_fixture", "", "direct", "running", "Loop must survive"));
+            tasks.get(tasks.size() - 1).put("loop", obj("enabled", true));
+            tasks.add(task("direct_team", "direct_fixture", "other", "project", "running", "Team must survive"));
+        }
+        onMain(() -> invokeWith("refreshScope", new Class<?>[]{boolean.class}, true));
+        await(() -> field("chat", ChatState.class).tasks.containsKey("direct_queued") && !field("refreshing", Boolean.class));
+        int before = count("/api/direct/stop", "POST"); directStopConflict = true;
+        onMain(() -> {
+            TextView stop = field("stopButton", TextView.class); stop.performClick();
+            check(!stop.isEnabled(), "Stop button did not become busy"); stop.performClick();
+        });
+        await(() -> allText().contains("Not retried") && "cancelled".equals(ChatState.string(field("chat", ChatState.class).tasks.get("direct_queued"), "status")));
+        drainWork();
+        check(count("/api/direct/stop", "POST") == before + 1, "Direct stop conflict was replayed or multi-task stop fanned out");
+        JSONObject body = lastPost("/api/direct/stop").getJSONObject("body");
+        check(body.length() == 2 && body.getString("project_id").equals("direct_fixture")
+                && body.getString("assigned_employee_id").equals("bot_frontend") && !body.has("conversation_id"), "Standalone Direct stop widened its scope");
+        onMain(() -> {
+            check(!field("pendingActions", java.util.Set.class).contains("stop") && field("stopButton", TextView.class).isEnabled(), "Conflict left Stop busy");
+            check("cancelled".equals(ChatState.string(field("chat", ChatState.class).tasks.get("task_current3"), "status")), "Conflict did not refresh the running target");
+        });
+        synchronized (LOCK) {
+            for (String id : new String[]{"direct_other_bot", "direct_loop", "direct_team"}) check(fixtureTask(id).optString("status").equals("running"), "Direct stop mixed scopes: " + id);
+            for (JSONObject request : requests) check(!request.optString("path").endsWith("/cancel"), "Direct stop fell back to per-task cancel");
+        }
+    }
+
+    private void conversationDirectStop() throws Exception {
+        synchronized (LOCK) {
+            JSONObject first = task("conv_direct_a", "proj_native", "conv_b", "project", "running", "First Bot turn");
+            first.put("mode", "direct").put("assigned_employee_id", "bot_frontend"); tasks.add(first);
+            JSONObject switched = task("conv_direct_b", "proj_native", "conv_b", "project", "pending", "Switched Bot turn");
+            switched.put("mode", "direct").put("assigned_employee_id", "bot_leader"); tasks.add(switched);
+        }
+        clickInDrawer("Second conversation");
+        await(() -> field("chat", ChatState.class).tasks.containsKey("conv_direct_b"));
+        onMain(() -> {
+            try {
+                Field bot = MainActivity.class.getDeclaredField("botId"), team = MainActivity.class.getDeclaredField("team");
+                bot.setAccessible(true); team.setAccessible(true); bot.set(activity, "bot_frontend"); team.set(activity, false);
+                invokeNow("updateComposer");
+            } catch (Exception error) { throw new RuntimeException(error); }
+        });
+        int teamStops = count("/api/team/stop", "POST"), directStops = count("/api/direct/stop", "POST");
+        onMain(() -> field("stopButton", TextView.class).performClick());
+        await(() -> count("/api/direct/stop", "POST") == directStops + 1 && field("chat", ChatState.class).active("conv_b", "bot_frontend", false).isEmpty());
+        JSONObject body = lastPost("/api/direct/stop").getJSONObject("body");
+        check(body.getString("project_id").equals("proj_native") && body.getString("conversation_id").equals("conv_b")
+                && body.getString("assigned_employee_id").equals("bot_frontend"), "Conversation Direct stop fence missing");
+        check(count("/api/team/stop", "POST") == teamStops, "Direct-only conversation used team stop");
+        synchronized (LOCK) {
+            check(fixtureTask("conv_direct_a").getString("status").equals("cancelled") && fixtureTask("conv_direct_b").getString("status").equals("cancelled"), "Bot change escaped conversation stop");
+            check(fixtureTask("task_current2").getString("status").equals("running"), "Direct stop touched another conversation");
+        }
+        openDrawer();
+    }
+
+    private static JSONObject fixtureTask(String id) {
+        for (JSONObject task : tasks) if (id.equals(task.optString("id"))) return task;
+        throw new AssertionError("Missing fixture task " + id);
+    }
+
     private void geometry() throws Exception {
         onMain(() -> {
             Rect rect = new Rect(); View send = field("sendButton", View.class), root = field("root", View.class);
@@ -401,12 +476,21 @@ public final class SmokeTestRunner extends Instrumentation {
         });
     }
     private void capture(String name) throws Exception {
-        onMain(() -> activity.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE)); waitForIdleSync(); Thread.sleep(150);
+        onMain(() -> { activity.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE); android.app.Dialog sheet = field("detailSheet", android.app.Dialog.class); if (sheet != null) sheet.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE); }); waitForIdleSync(); Thread.sleep(150);
         Bitmap image = getUiAutomation().takeScreenshot();
         try { check(image != null, "Screenshot unavailable"); try (FileOutputStream out = new FileOutputStream(new File(evidence, name + ".png"))) { image.compress(Bitmap.CompressFormat.PNG, 100, out); } }
-        finally { if (image != null) image.recycle(); onMain(() -> activity.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE)); }
+        finally { if (image != null) image.recycle(); onMain(() -> { activity.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE); android.app.Dialog sheet = field("detailSheet", android.app.Dialog.class); if (sheet != null) sheet.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE); }); }
     }
     private void invoke(String method) throws Exception { onMain(() -> invokeNow(method)); }
+    private void invokeWith(String method, Class<?>[] types, Object... args) { try { Method call = MainActivity.class.getDeclaredMethod(method, types); call.setAccessible(true); call.invoke(activity, args); } catch (Exception error) { throw new RuntimeException(error); } }
+    private void openDrawer() throws Exception { onMain(() -> invokeWith("openDrawer", new Class<?>[]{boolean.class}, false)); waitForIdleSync(); }
+    /** Sidebar rows live in the drawer; the chat header may show the same title, so scope the lookup. */
+    private TextView findInDrawer(String value) { View drawer = field("drawer", View.class); View view = drawer == null ? null : find(drawer, value, false); return view instanceof TextView ? (TextView) view : null; }
+    private void clickInDrawer(String value) throws Exception {
+        await(() -> findInDrawer(value) != null);
+        onMain(() -> { View target = findInDrawer(value); while (!target.isClickable() && target.getParent() instanceof View) target = (View) target.getParent(); check(target.performClick(), "Could not click sidebar " + value); });
+        waitForIdleSync();
+    }
     private void invokeNow(String method) { try { Method call = MainActivity.class.getDeclaredMethod(method); call.setAccessible(true); call.invoke(activity); } catch (Exception error) { throw new RuntimeException(error); } }
     private <T> T field(String name, Class<T> type) { try { Field field = MainActivity.class.getDeclaredField(name); field.setAccessible(true); return type.cast(field.get(activity)); } catch (Exception error) { throw new RuntimeException(error); } }
     private void clickText(String value) throws Exception { await(() -> findText(value) != null); onMain(() -> { View target = findText(value); while (!target.isClickable() && target.getParent() instanceof View) target = (View) target.getParent(); check(target.performClick(), "Could not click " + value); }); waitForIdleSync(); }
@@ -429,6 +513,7 @@ public final class SmokeTestRunner extends Instrumentation {
     private static void check(boolean condition, String message) { if (!condition) throw new AssertionError(message); }
     private static JSONObject obj(Object... values) { JSONObject out = new JSONObject(); try { for (int i = 0; i < values.length; i += 2) out.put((String) values[i], values[i + 1]); } catch (Exception impossible) { throw new RuntimeException(impossible); } return out; }
     private static int count(String path, String method) { synchronized (LOCK) { int count = 0; for (JSONObject request : requests) if (request.optString("path").equals(path) && request.optString("method").equals(method)) count++; return count; } }
+    private static JSONObject lastPost(String path) { synchronized (LOCK) { for (int i = requests.size() - 1; i >= 0; i--) if (requests.get(i).optString("path").equals(path) && requests.get(i).optString("method").equals("POST")) return requests.get(i); } throw new AssertionError("No POST " + path); }
     private static JSONObject last(String path) { synchronized (LOCK) { for (int i = requests.size() - 1; i >= 0; i--) if (requests.get(i).optString("path").equals(path)) return requests.get(i); } throw new AssertionError("No request " + path); }
     private static JSONObject task(String id, String project, String conv, String channel, String status, String description) { return obj("id", id, "project_id", project, "conversation_id", conv, "channel", channel, "assigned_employee_id", channel.equals("direct") ? "bot_frontend" : "bot_leader", "mode", channel.equals("direct") ? "direct" : "leader", "status", status, "description", description, "title", description, "created_at", "2026-11-01T10:0" + taskSequence + ":00Z", "run_id", "run_current"); }
     private static void event(String task, String run, String type, String payload) { synchronized (LOCK) { events.add(obj("id", events.size() + 1, "task_id", task, "run_id", run, "type", type, "payload", payload)); LOCK.notifyAll(); } }
@@ -438,6 +523,13 @@ public final class SmokeTestRunner extends Instrumentation {
             tasks.add(task("task_old", "proj_native", "conv_a", "project", "completed", "Review the project"));
             event("task_old", "run_old", "run_starting", "bot_leader"); event("task_old", "run_old", "text_delta", "partial");
             event("task_old", "run_old", "task_completed", obj("status", "completed", "summary", "short summary", "reply", "**A native response**\n\nYour project is ready.\n- Native navigation\n- Live updates\n\n`No embedded webpage.`").toString());
+            JSONObject member = task("task_member", "proj_native", "conv_a", "project", "completed", "Build the settings screen");
+            try { member.put("parent_id", "task_old").put("assigned_employee_id", "bot_frontend").put("mode", "direct"); } catch (Exception impossible) { throw new RuntimeException(impossible); }
+            tasks.add(member);
+            event("task_member", "run_member", "run_starting", "bot_frontend"); event("task_member", "run_member", "thinking_delta", "Checking the existing layout first.");
+            event("task_member", "run_member", "tool_execution_end", obj("type", "tool_execution_end", "toolName", "edit", "toolCallId", "call_m1", "args", obj("path", "app/src/main/Settings.java"), "summary", "", "changes", obj("added", 24, "removed", 3)).toString());
+            event("task_member", "run_member", "tool_execution_end", obj("type", "tool_execution_end", "toolName", "bash", "toolCallId", "call_m2", "args", obj("command", "./gradlew testDebugUnitTest"), "summary", "BUILD SUCCESSFUL", "exitCode", 0).toString());
+            event("task_member", "run_member", "task_completed", obj("status", "completed", "reply", "Settings screen done.\n\n```java\nfinal class Settings { }\n```\n\n| Check | Result |\n| --- | --- |\n| Unit tests | passed |").toString());
         }
     }
     private static final class FixtureConnection extends HttpsURLConnection {
@@ -487,6 +579,24 @@ public final class SmokeTestRunner extends Instrumentation {
                         check(body.optString("conversation_id").equals("conv_a"), "Team stop widened its scope");
                         for (JSONObject task : tasks) if (!ChatState.terminal(task.optString("status"))) { try { task.put("status", "cancelled"); } catch (Exception ignored) {} event(task.optString("id"), "run_current", "task_cancelled", obj("status", "cancelled", "summary", "Stopped from phone").toString()); }
                         value = obj("ok", true); break;
+                    case "/api/direct/stop":
+                        check(getRequestMethod().equals("POST"), "Direct stop must be one POST");
+                        check(!body.optString("project_id").isEmpty() && !body.optString("assigned_employee_id").isEmpty(), "Direct stop required scope missing");
+                        String stopProject = body.optString("project_id"), stopConversation = body.optString("conversation_id");
+                        JSONArray stopped = new JSONArray();
+                        for (JSONObject task : tasks) {
+                            boolean sameProject = stopProject.equals(task.optString("project_id"));
+                            boolean root = task.optString("parent_id").isEmpty() && task.optString("mode").equals("direct") && task.isNull("loop");
+                            boolean scope = stopConversation.isEmpty() ? task.optString("channel").equals("direct") && task.optString("assigned_employee_id").equals(body.optString("assigned_employee_id"))
+                                    : stopConversation.equals(task.optString("conversation_id"));
+                            if (sameProject && root && scope && !ChatState.terminal(task.optString("status"))) {
+                                try { task.put("status", "cancelled"); } catch (Exception impossible) { throw new AssertionError(impossible); }
+                                stopped.put(task.optString("id"));
+                            }
+                        }
+                        // No terminal SSE event: Android must read back state even after a 409.
+                        status = directStopConflict ? 409 : 200; directStopConflict = false;
+                        value = obj("ok", status == 200, "task_ids", stopped, "error", status == 409 ? "cleanup incomplete" : ""); break;
                     case "/api/files": value = new JSONArray().put("README.md").put("src/main.go"); break;
                     case "/api/file": value = obj("path", "README.md", "content", "# Native file contents\n\nThis content came from the file API.\n", "version", "fixture"); break;
                     case "/api/diff": value = obj("path", "README.md", "diff", "@@ -0,0 +1 @@\n+native diff line", "baseline", "git_head", "additions", 1, "deletions", 0); break;

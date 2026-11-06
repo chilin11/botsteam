@@ -31,17 +31,42 @@ type RemoteService struct {
 	mu          sync.RWMutex
 	authorities map[string]string            // stable authority -> current connection ID
 	profiles    map[string]remotessh.Profile // connection ID -> frozen profile
-	consents    map[string]bool              // connection/epoch/provider/endpoint -> explicit disclosure
 	forwardMu   sync.Mutex
 	forwards    map[remoteForwardKey]*remotessh.Forward // Browser loopback forwards; see remote_forward.go
 	localTools  map[string]*remotessh.ToolRun           // real local Run -> remote tools only
+	reconnect   reconnectState                          // see remote_reconnect.go
+	// autoReconnect re-establishes an offline authority when no new decision or
+	// secret is needed; wired by Server.ConfigureServices.
+	autoReconnect func(ctx context.Context, authority string) error
+}
+
+type reconnectKey struct{}
+
+// WithReconnect marks ctx as task execution: an offline SSH authority may be
+// reconnected (no new decision or secret) before failing. UI reads stay fast
+// and report the offline state instead.
+func WithReconnect(ctx context.Context) context.Context {
+	return context.WithValue(ctx, reconnectKey{}, true)
+}
+
+// ensure returns a READY connection for authority, reconnecting once if the
+// caller is task execution and no human input is needed.
+func (r *RemoteService) ensure(ctx context.Context, authority string) (string, remotessh.ConnectionStatus, error) {
+	id, status, err := r.Connection(authority)
+	if err == nil || r == nil || r.autoReconnect == nil || ctx.Value(reconnectKey{}) == nil {
+		return id, status, err
+	}
+	if rerr := r.autoReconnect(ctx, authority); rerr != nil {
+		return "", status, rerr
+	}
+	return r.Connection(authority)
 }
 
 func NewRemoteService(opts remotessh.Options) (*RemoteService, error) {
 	if opts.Credentials == nil {
 		opts.Credentials = credentialhost.New()
 	}
-	r := &RemoteService{authorities: map[string]string{}, profiles: map[string]remotessh.Profile{}, consents: map[string]bool{}, localTools: map[string]*remotessh.ToolRun{}}
+	r := &RemoteService{authorities: map[string]string{}, profiles: map[string]remotessh.Profile{}, localTools: map[string]*remotessh.ToolRun{}}
 	opts.OnStatus = r.onStatus
 	manager, err := remotessh.NewManager(opts)
 	if err != nil {
@@ -119,6 +144,15 @@ func (w stableWorkspace) ReadChunk(ctx context.Context, p string, offset int64, 
 	return reader.ReadChunk(ctx, p, offset, length)
 }
 
+// PreviewService forwards the optional helper preview-service controller.
+func (w stableWorkspace) PreviewService(ctx context.Context, op string, req remotessh.PreviewServiceRequest) (remotessh.PreviewServiceStatus, error) {
+	controller, ok := w.WorkspaceIO.(remotessh.PreviewServiceController)
+	if !ok {
+		return remotessh.PreviewServiceStatus{}, remotessh.ErrHelperOutdated
+	}
+	return controller.PreviewService(ctx, op, req)
+}
+
 func (r *RemoteService) wrap(io remotessh.WorkspaceIO, authority string) remotessh.WorkspaceIO {
 	ref := io.Ref()
 	ref.AuthorityID = authority
@@ -131,7 +165,7 @@ func (r *RemoteService) Workspace(ctx context.Context, w *core.WorkspaceRef) (re
 	if r == nil || r.Manager == nil || w == nil || !w.IsRemote() {
 		return nil, remotessh.ErrOffline
 	}
-	id, _, err := r.Connection(w.AuthorityID)
+	id, _, err := r.ensure(ctx, w.AuthorityID)
 	if err != nil {
 		return nil, err
 	}
@@ -164,22 +198,9 @@ func (r *RemoteService) openPath(ctx context.Context, id, path string) (remotess
 	return r.wrap(io, authority), profile, nil
 }
 
-func consentKey(id string, epoch uint64, provider, endpoint string) string {
-	return fmt.Sprintf("%s\x00%d\x00%s\x00%s", id, epoch, provider, endpoint)
-}
-func (r *RemoteService) providerApproved(id string, epoch uint64, provider, endpoint string) bool {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	return r.consents[consentKey(id, epoch, provider, endpoint)]
-}
 func (r *RemoteService) forget(id string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for key := range r.consents {
-		if strings.HasPrefix(key, id+"\x00") {
-			delete(r.consents, key)
-		}
-	}
 	for authority, conn := range r.authorities {
 		if conn == id {
 			delete(r.authorities, authority)
@@ -208,6 +229,8 @@ func (s *Server) remoteRoutes() {
 	s.mux.HandleFunc("GET /api/ssh/connections/{id}/providers", s.handleSSHProviders)
 	s.mux.HandleFunc("POST /api/ssh/connections/{id}/provider-consent", s.handleSSHProviderConsent)
 	s.mux.HandleFunc("POST /api/ssh/connections/{id}/disconnect", s.handleSSHDisconnect)
+	s.mux.HandleFunc("POST /api/ssh/connections/{id}/setup-key", s.handleSSHSetupKey)
+	s.mux.HandleFunc("POST /api/ssh/reconnect", s.handleSSHReconnect)
 	s.mux.HandleFunc("GET /api/ssh/pi-archives", s.handleSSHPiArchives)
 	s.mux.HandleFunc("POST /api/ssh/pi-archives", s.handleSSHPiArchives)
 	s.mux.HandleFunc("POST /api/projects/open-remote", s.handleOpenRemote)
@@ -740,7 +763,7 @@ func remoteError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, remotessh.ErrOffline):
 		status = 503
-	case errors.Is(err, remotessh.ErrConflict):
+	case errors.Is(err, remotessh.ErrConflict), errors.Is(err, remotessh.ErrToolSessionClosed):
 		status = 409
 	case errors.Is(err, remotessh.ErrVersionRequired):
 		status = 428

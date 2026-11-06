@@ -47,6 +47,7 @@ function fixture(initialStorage = {}, markdown = false) {
     if (url.startsWith('/api/files?')) return listResponse ? listResponse(url) : pending();
     if (url === '/api/tasks' && options.method === 'POST') { taskWrites.push(JSON.parse(options.body)); return taskResponse ? taskResponse(url, options) : { ok: true, json: async () => ({ id: 'submitted' }) }; }
     if (url === '/api/team/stop') { taskWrites.push({url, ...JSON.parse(options.body)}); return {ok:true,json:async()=>({ok:true,stopped_count:1})}; }
+    if (url === '/api/direct/stop') { taskWrites.push({url,...JSON.parse(options.body)});return {ok:true,json:async()=>({ok:true,task_ids:['stopped']})}; }
     if (/^\/api\/tasks\/[^/]+\/cancel$/.test(url)) { taskWrites.push({url});cancelWrites.push({url,body:JSON.parse(options.body)});return {ok:true,json:async()=>({ok:true})}; }
     if (url === '/api/file') { writes.push(JSON.parse(options.body)); return saveResponse ? saveResponse(url, options) : { ok: true, json: async () => ({ version: 'sha-edited' }) }; }
     return pending();
@@ -56,12 +57,13 @@ function fixture(initialStorage = {}, markdown = false) {
   source = source.replace(marker, `  globalThis.harness = { switchProject, switchView, filterAndRenderTimeline: (tasks) => { if(tasks)lastLoadedTasks=tasks; filterAndRenderTimeline(tasks); }, openFile, saveCurrentFile, renderTimeline: tasks => { lastLoadedTasks=tasks; renderTimeline(tasks); }, handleStreamEvent,
     apiFetch, startSSE, pollStatus, focusTask, copyReply, setClipboard: fn => {navigator.clipboard={writeText:fn};}, flushDrafts: () => composerDrafts.flush?.(),
     setWorkbench: value => {workbench=value;}, connection: () => streamState, simulateStartup: () => {viewSwitchSequence=0;},
-    renderFileList, downloadRemote, loadFiles, loadTasks, loadProjects, updateWorkspaceUI, handleComposerKeydown, handleSendOrStop, saveComposerDraft, submitCurrentTask, updateSendStopButton, stopCurrentTasks, openLoopTask,
+    hasUnsavedChanges, handleBeforeUnload, setupConversations: () => { conversationsUI = new window.BotsTeamConversations({api:apiFetch,project:()=>currentProject,language:()=>currentLang,onSelect:selectConversation,notice:showNotice,rerender:renderConversationRail});conversationsUI.reset();return conversationsUI; },
+    renderFileList, downloadRemote, markdownOptions, loadPluginsList, renderPluginsTable, loadFiles, loadTasks, loadProjects, updateWorkspaceUI, handleComposerKeydown, handleSendOrStop, saveComposerDraft, submitCurrentTask, updateSendStopButton, stopCurrentTasks, openLoopTask,
     renderTargetPicker, renderSidebarBots, selectConversation, employeeDisplayName, projectDisplayName, updateModelContextTip, updateContextUI, changeBotWorkspace, openBotSettings, renderBotSwitcher, loadBotConfigIntoForm, saveBotConfiguration, loadEmployees, employees: () => employees, renderHeroTeam, contextMeter: mainContextUI,
     setLanguageForTest: value => { currentLang = value; }, setProviders: value => { configuredProviders = value; },
     project: () => currentProject, view: () => currentView, setCurrentProject: p => { currentProject = p; },
     setProjects: p => { projects = p; }, setEmployees: e => { employees = e; }, refs: () => taskCards, activeTasks: () => activeTaskIDs };`);
-  context.window={};vm.createContext(context);for(const file of [...(markdown?['vendor/marked.umd.js','workbench.js']:[]),'remote.js','chat-state.js','messages.js','activity.js','pipeline.js','team-rail.js','context.js'])vm.runInContext(fs.readFileSync(path.join(root,'web',file),'utf8'),context);vm.runInContext(source, context);
+  context.window={};vm.createContext(context);for(const file of [...(markdown?['vendor/marked.umd.js','workbench.js']:[]),'file-editor.js','remote.js','chat-state.js','conversations.js','messages.js','activity.js','pipeline.js','team-rail.js','context.js','localize.js','ssh-recovery.js'])vm.runInContext(fs.readFileSync(path.join(root,'web',file),'utf8'),context);vm.runInContext(source, context);
   context.harness.setProjects([{ id: 'A' }, { id: 'B' }]); context.harness.switchProject('A');
   return { ...context.harness, document, writes, taskWrites, cancelWrites, storage, sources, moves, setMoveResponse: fn => {moveResponse=fn;}, setFetch: fn => {fetchResponse=fn;}, setConfirm: value => { accept = value; }, setFileResponse: value => { fileResponse = value; },
     setURLExtractor: fn => {context.window.BotsTeamMessages={...context.window.BotsTeamMessages,extractWebUrl:fn};},
@@ -109,9 +111,9 @@ test('historical text replay does not revive completed animation or summary', ()
 });
 
 test('all literal DOM IDs exist and CSS block delimiters remain balanced', () => {
-  const html = fs.readFileSync(path.join(root, 'web/index.html'), 'utf8'); const js = fs.readFileSync(path.join(root, 'web/app.js'), 'utf8');
+  const html = fs.readFileSync(path.join(root, 'web/index.html'), 'utf8'); const js = ['app.js', 'file-editor.js'].map(file => fs.readFileSync(path.join(root, 'web', file), 'utf8')).join('\n');
   const ids = new Set([...html.matchAll(/id="([^"]+)"/g)].map(m => m[1]));
-  // Controls built by settings.js at render time (e.g. the per-Bot GPT Fast select).
+  // Controls built by settings.js at render time (dynamically created controls).
   for (const [, id] of fs.readFileSync(path.join(root, 'web/settings.js'), 'utf8').matchAll(/\.id\s*=\s*"([^"]+)"/g)) ids.add(id);
   for (const [, id] of js.matchAll(/getElementById\("([^"]+)"\)/g)) assert.ok(ids.has(id), `missing element ${id}`);
   const css = fs.readFileSync(path.join(root, 'web/style.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, ''); let depth = 0;
@@ -340,14 +342,22 @@ test('team collaboration and direct team-lead chat have distinct localized label
     const select = f.document.getElementById('dispatch-target-select');
     assert.equal(select.children[0].value, 'team');
     assert.equal(select.children[0].textContent.includes('Leader'), false);
-    assert.match(select.children[1].children[0].textContent, lang === 'zh' ? /团队主管.*直聊/ : /Team lead.*Direct/);
+    assert.match(select.children[1].children[0].textContent, lang === 'zh' ? /^Leader.*直聊/ : /^Leader.*Direct/);
     assert.match(select.children[1].label, lang === 'zh' ? /成员直聊/ : /Direct conversation/);
   }
 });
 
 test('preset employee names translate but user-custom names are preserved', () => {
   const f = fixture(); f.setLanguageForTest('en');
-  assert.equal(f.employeeDisplayName({ id: 'bot_backend_senior', name: '高级后端工程师', role: 'backend' }), 'Senior backend engineer');
+  assert.equal(f.employeeDisplayName({ id: 'bot_backend_senior', name: '高级后端', role: 'backend' }), 'Senior Backend');
+  assert.equal(f.employeeDisplayName({ id: 'bot_backend_senior', name: '高级后端工程师', role: 'backend' }), 'Senior Backend');
+  assert.equal(f.employeeDisplayName({ id: 'bot_frontend', name: '前端工程师', role: 'frontend' }), 'Senior Frontend');
+  assert.equal(f.employeeDisplayName({ id: 'bot_frontend_junior', name: '初级前端', role: 'frontend' }), 'Junior Frontend');
+  assert.equal(f.employeeDisplayName({ id: 'bot_reviewer', name: '代码审查', role: 'reviewer' }), 'Reviewer');
+  f.setLanguageForTest('zh');
+  assert.equal(f.employeeDisplayName({ id: 'bot_backend_junior', name: '初级后端工程师', role: 'backend' }), '初级后端');
+  assert.equal(f.employeeDisplayName({ id: 'bot_leader', name: 'Leader (团队主管)', role: 'leader' }), 'Leader');
+  f.setLanguageForTest('en');
   assert.equal(f.employeeDisplayName({ id: 'bot_leader', name: 'My custom captain', role: 'leader' }), 'My custom captain');
   assert.equal(f.projectDisplayName({id:'proj_botsteam',name:'botsteam (当前工作区)',root_path:'/Users/test/project'}),'project');
 });
@@ -475,7 +485,7 @@ test('late send success cannot clear another Bot draft in the same workspace', a
 
 test('direct stop ignores team and other Bots tasks in the same workspace', async () => {
   const f=fixture();await f.switchView({type:'bot',id:'frontend'});const all=[{...task('running'),id:'team',assigned_employee_id:'frontend',channel:'project'},{...task('running'),id:'mine',assigned_employee_id:'frontend',channel:'direct'},{...task('running'),id:'other',assigned_employee_id:'backend',channel:'direct'}];
-  f.filterAndRenderTimeline(all);assert.deepEqual([...f.activeTasks()],['mine']);await f.stopCurrentTasks();assert.deepEqual(f.taskWrites,[{url:'/api/tasks/mine/cancel'}]);
+  f.filterAndRenderTimeline(all);assert.deepEqual([...f.activeTasks()],['mine']);await f.stopCurrentTasks();assert.deepEqual(f.taskWrites,[{url:'/api/direct/stop',project_id:'direct_frontend',assigned_employee_id:'frontend'}]);assert.equal(f.cancelWrites.length,0);
 });
 
 test('team reply hides all process/actions; interrupt still preserves observed task/run and recovery', async () => {
@@ -607,7 +617,7 @@ test('project-bound single Bot keeps direct layout and stops only this conversat
   const f=fixture({botsteam_conversation_targets:JSON.stringify({solo:'frontend'})});f.selectConversation('solo');
   f.filterAndRenderTimeline([{...task('running'),id:'own',mode:'direct',conversation_id:'solo',assigned_employee_id:'frontend'},{...task('running'),id:'other',mode:'leader',conversation_id:'another'}]);
   assert.equal(f.document.getElementById('chat-timeline').dataset.view,'bot');assert.equal(f.refs().own.card.dataset.side,'left');assert.equal(f.document.getElementById('team-control-bar').hidden,true);
-  assert.deepEqual([...f.activeTasks()],['own']);await f.stopCurrentTasks();assert.deepEqual(f.taskWrites,[{url:'/api/tasks/own/cancel'}],f.document.getElementById('workspace-notice-text').textContent);
+  assert.deepEqual([...f.activeTasks()],['own']);await f.stopCurrentTasks();assert.deepEqual(f.taskWrites,[{url:'/api/direct/stop',project_id:'A',assigned_employee_id:'frontend',conversation_id:'solo'}],f.document.getElementById('workspace-notice-text').textContent);assert.equal(f.cancelWrites.length,0);
 });
 
 test('composer drafts persist per scope and successful sends remove only the submitted draft', async () => {
@@ -882,6 +892,48 @@ test('SSH files offer download: preflight errors stay in the app, confirmed down
   } finally { delete Element.prototype.click; }
 });
 
+test('message download callback stays pending through SSH reconnect and resumes the file preflight once', async () => {
+  const f=fixture(),clicked=[],calls=[];let reconnect;
+  Element.prototype.click=function(){clicked.push(this.href);};
+  try{
+    f.document.body=new Element('body');f.setCurrentProject({id:'R',workspace:{kind:'ssh'}});
+    f.setFetch(async(url,options)=>{
+      calls.push({url,method:options.method});
+      if(url==='/api/ssh/reconnect')return new Promise(resolve=>{reconnect=resolve;});
+      const ready=calls.some(call=>call.url==='/api/ssh/reconnect');
+      return ready?{ok:true,status:200,json:async()=>({name:'app.apk',files:1,bytes:2048})}:{ok:false,status:503,json:async()=>({error:'remote connection offline'})};
+    });
+    const pending=f.markdownOptions().download('build/app.apk');
+    assert.equal(typeof pending?.then,'function','the Markdown callback must return the download promise');
+    await new Promise(resolve=>setImmediate(resolve));assert.equal(clicked.length,0);
+    assert.match(f.document.getElementById('workspace-notice-text').textContent,/Connecting to SSH/);
+    reconnect({ok:true,status:200,json:async()=>({status:'ready'})});await pending;
+    assert.equal(calls.filter(call=>call.url==='/api/ssh/reconnect').length,1);
+    assert.equal(calls.filter(call=>call.url.includes('check=1')).length,2);
+    assert.deepEqual(clicked,['/api/files/download?project_id=R&path=build%2Fapp.apk']);
+  }finally{delete Element.prototype.click;}
+});
+
+test('offline downloads return an inline error and an explicit SSH recovery action without approving a decision', async () => {
+  const f=fixture(),calls=[];f.setCurrentProject({id:'R',workspace:{kind:'ssh'}});
+  f.setFetch(async(url,options)=>{calls.push(url);return url==='/api/ssh/reconnect'?{ok:false,status:409,json:async()=>({status:'needs_decision'})}:{ok:false,status:503,json:async()=>({error:'remote connection offline'})};});
+  const result=await f.downloadRemote('build/app.apk');
+  assert.match(result.error,/SSH.*not connected/);
+  const notice=f.document.getElementById('workspace-notice');assert.equal(notice.hidden,false);assert.equal(notice.attributes.role,'alert');
+  assert.equal(f.document.getElementById('workspace-notice-text').children[0].textContent,'Reconnect SSH');
+  assert.equal(calls.length,2,'only one reconnect; no trust/install approval and no actual download');
+});
+
+test('download preserves a credential-storage failure and never continues in a different chat', async () => {
+  const f=fixture();let resolve;const calls=[];f.setCurrentProject({id:'R',workspace:{kind:'ssh'}});
+  f.setFetch(async url=>{calls.push(url);return url==='/api/ssh/reconnect'?{ok:false,status:502,json:async()=>({status:'offline',error:'remote connection offline: secure desktop credential storage unavailable'})}:{ok:false,status:503,json:async()=>({error:'remote connection offline'})};});
+  assert.match((await f.downloadRemote('app.apk')).error,/Safe Storage.*Keychain/);
+  f.setFetch(async url=>{calls.push(url);return url==='/api/ssh/reconnect'?new Promise(done=>{resolve=done;}):{ok:false,status:503,json:async()=>({error:'remote connection offline'})};});
+  const pending=f.downloadRemote('app.apk');await new Promise(done=>setImmediate(done));
+  f.selectConversation('other');resolve({ok:true,status:200,json:async()=>({status:'ready'})});await pending;
+  assert.equal(calls.length,4,'a late reconnect never starts another check or a download in the new chat');
+});
+
 test('segmented Leader transcript preserves same-message streaming, real continuation times, final and copy through replay',async()=>{
   for(const replay of [false,true]){
     const f=fixture({},true),root={...task('running'),mode:'leader',channel:'project',created_at:'2026-01-01T00:00:00Z'};f.setEmployees([{id:'bot',name:'Leader',role:'leader'}]);f.renderTimeline([root]);
@@ -939,4 +991,66 @@ test('cleanup-unknown SSE clears working presentation without inventing a failed
   f.setFetch(async()=>({ok:true,json:async()=>({active_runs:1,live_runs:0,live_jobs:0,cleanup_pending_runs:1})}));await f.pollStatus();
   f.sources.at(-1).listeners.stream_ready();
   assert.equal(f.document.getElementById('active-runs-label').textContent,'1 cleanup unconfirmed');
+});
+
+test('plugin settings surface failed loads and failed consent writes without flipping the toggle', async () => {
+  const f=fixture();f.setFetch(async()=>({ok:false,status:500,json:async()=>({error:'plugin state write failed'})}));
+  await f.loadPluginsList();assert.match(f.document.getElementById('workspace-notice-text').textContent,/plugin state write failed/);
+  const plugin={id:'fixture',name:'Fixture',description:'Test plugin',enabled:false,digest:'abc'};
+  f.renderPluginsTable([plugin]);const tbody=f.document.getElementById('plugins-table-body'),row=tbody.children[0],button=row.children[3].children[0];
+  const label=button.textContent;await button.listeners.click();assert.equal(button.textContent,label);assert.equal(plugin.enabled,false);assert.equal(button.disabled,false);
+  assert.match(f.document.getElementById('workspace-notice-text').textContent,/plugin state write failed/);
+  f.renderPluginsTable([{...plugin,error:'plugin.json must be a regular file'}]);
+  assert.match(tbody.children[0].children[1].textContent,/plugin.json must be a regular file/);assert.equal(tbody.children[0].children[3].children[0].disabled,true);
+});
+test('a slow file open rechecks edits made after the request and keeps them when discard is declined',async()=>{
+  const f=fixture();await f.openFile('a.txt');let release;f.setFileResponse(()=>new Promise(resolve=>{release=resolve;}));
+  const opening=f.openFile('b.txt');f.document.getElementById('code-content').value='new edits while B loads';f.setConfirm(false);
+  release({ok:true,json:async()=>({content:'B text',version:'B'})});await opening;
+  assert.equal(f.document.getElementById('editor-current-path').textContent,'a.txt');assert.equal(f.document.getElementById('code-content').value,'new edits while B loads');
+  await f.saveCurrentFile();assert.equal(f.writes[0].path,'a.txt');assert.equal(f.writes[0].content,'new edits while B loads');
+});
+test('accepting discard after a slow read opens the requested file, but an in-flight save cannot be navigated away from',async()=>{
+  const f=fixture();await f.openFile('a.txt');let release;f.setFileResponse(()=>new Promise(resolve=>{release=resolve;}));const opening=f.openFile('b.txt');
+  f.document.getElementById('code-content').value='new edit';release({ok:true,json:async()=>({content:'B',version:'B'})});await opening;assert.equal(f.document.getElementById('code-content').value,'B');
+  f.document.getElementById('code-content').value='save B';let finish;f.setSaveResponse(()=>new Promise(resolve=>{finish=resolve;}));const saving=f.saveCurrentFile();
+  await f.openFile('c.txt');assert.equal(f.document.getElementById('editor-current-path').textContent,'b.txt');finish({ok:true,json:async()=>({version:'saved'})});await saving;
+});
+test('first model/reasoning configuration adopts the latest draft into its new conversation',async()=>{
+  for(const thinking of ['medium','high']) {
+    const f=fixture(),c=f.setupConversations(),input=f.document.getElementById('chat-input-text');input.value='original coding goal';let release;
+    f.setFetch((url,options)=>url==='/api/conversations'?new Promise(resolve=>{release=resolve;}):url.endsWith('/model')?Promise.resolve({ok:true,json:async()=>({id:'first',project_id:'A',model_revision:1,model_overrides:{bot:{provider_id:'p',model_id:'m',thinking_level:thinking}}})}):new Promise(()=>{}));
+    const saving=c.saveModel('bot',{provider_id:'p',model_id:'m',thinking_level:thinking});input.value='latest goal typed during creation';
+    release({ok:true,json:async()=>({id:'first',project_id:'A',model_revision:0})});assert.equal(await saving,true);assert.equal(input.value,'latest goal typed during creation');assert.equal(c.selected,'first');
+    f.flushDrafts();const drafts=JSON.parse(f.storage.get('botsteam_chat_drafts')).drafts;assert.equal(drafts.find(([key])=>key==='A:project:first')[1],input.value);assert.equal(drafts.some(([key])=>key==='A:project:'),false);
+  }
+});
+test('late first-send acknowledgement never reselects a conversation after explicit navigation, including A-B-A',async()=>{
+  for(const aba of [false,true]) {
+    const f=fixture(),c=f.setupConversations(),input=f.document.getElementById('chat-input-text');c.list=[{id:'B',project_id:'A'},{id:'C',project_id:'A'}];let release,reads=0;
+    f.setFetch((url,options)=>url==='/api/tasks'&&options?.method==='POST'?new Promise(resolve=>{release=resolve;}):url.startsWith('/api/conversations?')?(reads++,Promise.resolve({ok:true,json:async()=>url.includes('archived=1')?[]:[{id:'first',project_id:'A'},...c.list]})):new Promise(()=>{}));
+    input.value='first goal';const sending=f.submitCurrentTask();c.select('B');if(aba){c.select('C');c.select('B');}input.value='draft for B';f.saveComposerDraft();
+    release({ok:true,json:async()=>({id:'newtask',project_id:'A',conversation_id:'first',assigned_employee_id:'bot',status:'pending'})});await sending;await Promise.resolve();
+    assert.equal(c.selected,'B');assert.equal(input.value,'draft for B');assert.equal(reads,0);f.flushDrafts();assert.equal(JSON.parse(f.storage.get('botsteam_chat_drafts')).drafts.find(([key])=>key==='A:project:B')[1],'draft for B');
+  }
+});
+test('beforeunload protects dirty and saving files but leaves a clean editor alone',async()=>{
+  const f=fixture();await f.openFile('a.txt');const input=f.document.getElementById('code-content');let prevented=0;
+  const event=()=>({preventDefault(){prevented++;}});f.handleBeforeUnload(event());assert.equal(prevented,0);input.value='unsaved code';
+  const dirty=event();f.handleBeforeUnload(dirty);assert.equal(prevented,1);assert.equal(dirty.returnValue,'');let release;f.setSaveResponse(()=>new Promise(resolve=>{release=resolve;}));const saving=f.saveCurrentFile();
+  const busy=event();f.handleBeforeUnload(busy);assert.equal(prevented,2);release({ok:true,json:async()=>({version:'saved'})});await saving;f.handleBeforeUnload(event());assert.equal(prevented,2);
+});
+test('single-chat stop is one request for running and queued turns and cleanup failure preserves the draft',async()=>{
+  const f=fixture();await f.switchView({type:'bot',id:'frontend'});f.filterAndRenderTimeline([{...task('running'),id:'a',mode:'direct',channel:'direct',assigned_employee_id:'frontend'},{...task('pending'),id:'b',mode:'direct',channel:'direct',assigned_employee_id:'frontend'}]);
+  const input=f.document.getElementById('chat-input-text');input.value='keep draft';let release;const requests=[];
+  f.setFetch((url,options)=>{if(url==='/api/direct/stop'){requests.push(JSON.parse(options.body));return new Promise(resolve=>{release=resolve;});}return new Promise(()=>{});});
+  const stopping=f.stopCurrentTasks();await f.stopCurrentTasks();assert.equal(requests.length,1);assert.equal(f.cancelWrites.length,0);
+  release({ok:false,status:409,json:async()=>({ok:false,task_ids:['a','b'],error:'cleanup unknown'})});await stopping;
+  assert.equal(requests.length,1);assert.equal(input.value,'keep draft');assert.match(f.document.getElementById('workspace-notice-text').textContent,/Stop requested; cleanup is incomplete: cleanup unknown/);
+});
+test('first-send automatic selection moves newly typed follow-up draft, not the already submitted input',async()=>{
+  const f=fixture(),c=f.setupConversations(),input=f.document.getElementById('chat-input-text');let release;
+  f.setFetch((url,options)=>url==='/api/tasks'&&options?.method==='POST'?new Promise(resolve=>{release=resolve;}):url.startsWith('/api/conversations?')?Promise.resolve({ok:true,json:async()=>url.includes('archived=1')?[]:[{id:'first',project_id:'A'}]}):new Promise(()=>{}));
+  input.value='sent input';const sending=f.submitCurrentTask();input.value='new unsent follow-up';f.saveComposerDraft();release({ok:true,json:async()=>({id:'newtask',project_id:'A',conversation_id:'first',assigned_employee_id:'bot',status:'pending'})});await sending;
+  for(let i=0;i<12;i++)await Promise.resolve();assert.equal(c.selected,'first');assert.equal(input.value,'new unsent follow-up');f.flushDrafts();const drafts=JSON.parse(f.storage.get('botsteam_chat_drafts')).drafts;assert.equal(drafts.find(([key])=>key==='A:project:first')[1],'new unsent follow-up');assert.equal(drafts.some(([key])=>key==='A:project:'),false);
 });

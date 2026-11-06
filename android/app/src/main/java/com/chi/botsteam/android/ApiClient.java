@@ -9,6 +9,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.HttpURLConnection;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.net.SocketTimeoutException;
@@ -21,7 +22,6 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
 
-import javax.net.ssl.HttpsURLConnection;
 
 /** Independent native HTTPS calls. Credentials live only in this client's memory. */
 final class ApiClient implements AutoCloseable {
@@ -30,8 +30,8 @@ final class ApiClient implements AutoCloseable {
     private final String origin;
     private final Object lock = new Object();
     private final Object refreshLock = new Object();
-    private final Set<HttpsURLConnection> active = new HashSet<>();
-    private final Set<HttpsURLConnection> streams = new HashSet<>();
+    private final Set<HttpURLConnection> active = new HashSet<>();
+    private final Set<HttpURLConnection> streams = new HashSet<>();
     // All mutable session/lifecycle state is guarded by lock; never persisted.
     private String cookie;
     private String csrf;
@@ -66,7 +66,7 @@ final class ApiClient implements AutoCloseable {
 
     ApiClient(String origin, String cookieHeader) {
         this.origin = SecurityRules.origin(origin);
-        if (!SecurityRules.validSessionCookie(cookieHeader)) {
+        if (!SecurityRules.validSessionCookie(cookieHeader, !SecurityRules.isLan(this.origin))) {
             throw new IllegalArgumentException("A secure remote session cookie is required.");
         }
         // Only NAME=VALUE belongs in Cookie; Set-Cookie attributes must never be sent.
@@ -115,7 +115,7 @@ final class ApiClient implements AutoCloseable {
 
     void stream(String path, long after, Events listener, BooleanSupplier cancelled) throws Exception {
         if (listener == null) throw new IllegalArgumentException("An event listener is required.");
-        HttpsURLConnection connection = open("GET", path, "text/event-stream", 40_000, after, cancelled);
+        HttpURLConnection connection = open("GET", path, "text/event-stream", 40_000, after, cancelled);
         try {
             checkOpen();
             checkStatus(connection.getResponseCode());
@@ -138,13 +138,13 @@ final class ApiClient implements AutoCloseable {
     }
     /** Cancel only event streams when switching pages/backgrounding; keep the session. */
     void cancelStreams() {
-        ArrayList<HttpsURLConnection> pending;
+        ArrayList<HttpURLConnection> pending;
         synchronized (lock) { pending = new ArrayList<>(streams); streams.clear(); }
-        for (HttpsURLConnection connection : pending) disconnect(connection);
+        for (HttpURLConnection connection : pending) disconnect(connection);
     }
 
     @Override public void close() {
-        ArrayList<HttpsURLConnection> pending;
+        ArrayList<HttpURLConnection> pending;
         synchronized (lock) {
             if (closed) return;
             closed = true;
@@ -153,7 +153,7 @@ final class ApiClient implements AutoCloseable {
             pending = new ArrayList<>(active);
         }
         // Never hold the lifecycle lock while disconnecting a blocked network call.
-        for (HttpsURLConnection connection : pending) disconnect(connection);
+        for (HttpURLConnection connection : pending) disconnect(connection);
     }
 
     private Object request(String method, String path, JSONObject body) throws IOException {
@@ -167,7 +167,7 @@ final class ApiClient implements AutoCloseable {
             throw new Failure(0, "GET requests cannot contain a request body.");
         }
         byte[] bytes = null;
-        HttpsURLConnection connection = null;
+        HttpURLConnection connection = null;
         try {
             checkOpen();
             if (body != null) {
@@ -234,12 +234,12 @@ final class ApiClient implements AutoCloseable {
         }
     }
 
-    private HttpsURLConnection open(String method, String path, String accept,
+    private HttpURLConnection open(String method, String path, String accept,
                                     int readTimeout, long after) throws IOException {
         return open(method, path, accept, readTimeout, after, () -> false);
     }
 
-    private HttpsURLConnection open(String method, String path, String accept,
+    private HttpURLConnection open(String method, String path, String accept,
                                     int readTimeout, long after, BooleanSupplier cancelled) throws IOException {
         String url = apiUrl(path);
         synchronized (lock) {
@@ -249,7 +249,7 @@ final class ApiClient implements AutoCloseable {
             if (!method.equals("GET") && csrf == null) {
                 throw new Failure(0, "Refresh the session before sending a write request.");
             }
-            HttpsURLConnection connection = (HttpsURLConnection) new URL(url).openConnection();
+            HttpURLConnection connection = (HttpURLConnection) new URL(url).openConnection();
             try {
                 // Keep platform certificate and hostname verification unchanged.
                 connection.setInstanceFollowRedirects(false);
@@ -321,7 +321,7 @@ final class ApiClient implements AutoCloseable {
         throw new Failure(0, "Expected a JSON object response.");
     }
 
-    private static void requireType(HttpsURLConnection connection, String expected) throws Failure {
+    private static void requireType(HttpURLConnection connection, String expected) throws Failure {
         String type = connection.getContentType();
         if (type == null || !type.split(";", 2)[0].trim().equalsIgnoreCase(expected)) {
             throw new Failure(0, "The server returned an unexpected response content type.");
@@ -356,7 +356,7 @@ final class ApiClient implements AutoCloseable {
         if (Thread.currentThread().isInterrupted()) throw new Failure(0, "The API request was interrupted.");
     }
 
-    private void release(HttpsURLConnection connection) {
+    private void release(HttpURLConnection connection) {
         try {
             disconnect(connection);
         } finally {
@@ -364,7 +364,7 @@ final class ApiClient implements AutoCloseable {
         }
     }
 
-    private static void disconnect(HttpsURLConnection connection) {
+    private static void disconnect(HttpURLConnection connection) {
         try { connection.disconnect(); }
         catch (RuntimeException ignored) { /* Still cancel/release the other calls. */ }
     }

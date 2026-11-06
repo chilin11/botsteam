@@ -23,15 +23,5 @@
     return el;
   }
 
-  // Cross-fade colors while the theme tokens swap.
-  let themeTimer = 0;
-  function themeTransition() {
-    if (reduced() || typeof document === "undefined") return;
-    const root = document.documentElement;
-    root.classList.add("theme-switching");
-    clearTimeout(themeTimer);
-    themeTimer = setTimeout(() => root.classList.remove("theme-switching"), 380);
-  }
-
-  window.BotsTeamMotion = { enter, themeTransition, reduced };
+  window.BotsTeamMotion = { enter, reduced };
 })();

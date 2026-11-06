@@ -165,9 +165,14 @@ func TestChatSessionPlanAndPrompts(t *testing.T) {
 func TestRunStatsExcludeEarlierTurns(t *testing.T) {
 	e := &Engine{}
 	e.baselines.Store("run1", piruntime.TokenCounts{Input: 100, CacheRead: 1000, Output: 50, Total: 1150})
-	got := e.runStats("run1", &piruntime.SessionStats{Tokens: piruntime.TokenCounts{Input: 130, CacheRead: 1900, Output: 70, Total: 2100}})
+	used, percent := 42000, 42.0
+	contextUsage := &piruntime.ContextUsage{Tokens: &used, ContextWindow: 100000, Percent: &percent}
+	got := e.runStats("run1", &piruntime.SessionStats{Tokens: piruntime.TokenCounts{Input: 130, CacheRead: 1900, Output: 70, Total: 2100}, ContextUsage: contextUsage})
 	if got.Tokens != (piruntime.TokenCounts{Input: 30, CacheRead: 900, Output: 20, Total: 950}) {
 		t.Fatalf("per-run usage = %+v", got.Tokens)
+	}
+	if got.ContextUsage != contextUsage || *got.ContextUsage.Tokens != 42000 || *got.ContextUsage.Percent != 42 {
+		t.Fatalf("whole-session context must never subtract the per-run baseline: %+v", got.ContextUsage)
 	}
 	if same := (&piruntime.SessionStats{Tokens: piruntime.TokenCounts{Input: 5}}); e.runStats("fresh", same) != same {
 		t.Fatal("fresh runs report Pi stats unchanged")

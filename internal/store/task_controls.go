@@ -45,6 +45,35 @@ func (s *Store) InterruptControl(ctx context.Context, id, expectedRun, reason st
 		return nil, err
 	}
 	defer tx.Rollback()
+	c, err := interruptControlTx(ctx, tx, id, expectedRun, reason)
+	if err != nil {
+		return nil, err
+	}
+	if err = tx.Commit(); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+// InterruptControls commits a frozen stop snapshot atomically before any cleanup.
+func (s *Store) InterruptControls(ctx context.Context, tasks []core.Task, reason string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, task := range tasks {
+		if _, err = interruptControlTx(ctx, tx, task.ID, task.RunID, reason); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func interruptControlTx(ctx context.Context, tx *sql.Tx, id, expectedRun, reason string) (*core.TaskControl, error) {
+	var err error
 	var parent string
 	var status core.TaskStatus
 	if err = tx.QueryRowContext(ctx, `SELECT parent_id,status FROM tasks WHERE id=?`, id).Scan(&parent, &status); err != nil {
@@ -82,9 +111,6 @@ func (s *Store) InterruptControl(ctx context.Context, id, expectedRun, reason st
 		return nil, err
 	}
 	if err = controlEvent(ctx, tx, id, "task_interrupt_requested", c); err != nil {
-		return nil, err
-	}
-	if err = tx.Commit(); err != nil {
 		return nil, err
 	}
 	return c, nil

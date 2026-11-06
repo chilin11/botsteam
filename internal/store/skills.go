@@ -17,6 +17,8 @@ var (
 	skillID   = regexp.MustCompile(`^skill_[0-9a-f]{16}$`)
 )
 
+var ErrSkillConflict = errors.New("skill revision changed or name already exists; read the current skill before updating")
+
 func ValidateSkill(k *core.Skill) error {
 	if k == nil || k.ProjectID == "" || k.EmployeeID == "" || !skillName.MatchString(k.Name) {
 		return errors.New("skill requires project/employee owner and a lowercase slug (1-64)")
@@ -38,6 +40,15 @@ func scanSkill(row scanner) (*core.Skill, error) {
 	return &k, err
 }
 func (s *Store) SaveSkill(ctx context.Context, k *core.Skill) error {
+	return s.saveSkill(ctx, k, false)
+}
+
+// SaveRuntimeSkill updates documentation, never the user's existing active state.
+func (s *Store) SaveRuntimeSkill(ctx context.Context, k *core.Skill) error {
+	return s.saveSkill(ctx, k, true)
+}
+
+func (s *Store) saveSkill(ctx context.Context, k *core.Skill, preserveActive bool) error {
 	if err := ValidateSkill(k); err != nil {
 		return err
 	}
@@ -52,24 +63,35 @@ func (s *Store) SaveSkill(ctx context.Context, k *core.Skill) error {
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	k.Revision = 1
-	k.CreatedAt = time.Now().UTC()
-	k.ID = core.NewID("skill")
-	if err == nil {
-		k.ID = old.ID
-		k.Revision = old.Revision + 1
-		k.CreatedAt = old.CreatedAt
+	if (err == nil && (k.Revision <= 0 || k.Revision != old.Revision)) || (errors.Is(err, sql.ErrNoRows) && k.Revision != 0) {
+		return ErrSkillConflict
 	}
-	k.UpdatedAt = time.Now().UTC()
-	_, err = tx.ExecContext(ctx, `INSERT INTO skills (`+skillColumns+`) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(project_id,employee_id,name) DO UPDATE SET description=excluded.description,body=excluded.body,revision=excluded.revision,active=excluded.active,updated_at=excluded.updated_at`, k.ID, k.ProjectID, k.EmployeeID, k.Name, k.Description, k.Body, k.Revision, k.Active, k.CreatedAt, k.UpdatedAt)
+	next := *k
+	next.Revision = 1
+	next.CreatedAt = time.Now().UTC()
+	next.ID = core.NewID("skill")
+	if err == nil {
+		next.ID = old.ID
+		next.Revision = old.Revision + 1
+		next.CreatedAt = old.CreatedAt
+		if preserveActive {
+			next.Active = old.Active
+		}
+	}
+	next.UpdatedAt = time.Now().UTC()
+	_, err = tx.ExecContext(ctx, `INSERT INTO skills (`+skillColumns+`) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(project_id,employee_id,name) DO UPDATE SET description=excluded.description,body=excluded.body,revision=excluded.revision,active=excluded.active,updated_at=excluded.updated_at`, next.ID, next.ProjectID, next.EmployeeID, next.Name, next.Description, next.Body, next.Revision, next.Active, next.CreatedAt, next.UpdatedAt)
 	if err != nil {
 		return err
 	}
-	data, _ := json.Marshal(k)
-	if _, err = tx.ExecContext(ctx, `INSERT INTO skill_revisions VALUES(?,?,?)`, k.ID, k.Revision, string(data)); err != nil {
+	data, _ := json.Marshal(next)
+	if _, err = tx.ExecContext(ctx, `INSERT INTO skill_revisions VALUES(?,?,?)`, next.ID, next.Revision, string(data)); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	*k = next
+	return nil
 }
 func (s *Store) ListSkills(ctx context.Context, projectID, employeeID string) ([]core.Skill, error) {
 	if projectID == "" || employeeID == "" {
@@ -93,6 +115,15 @@ func (s *Store) ListSkills(ctx context.Context, projectID, employeeID string) ([
 	return append(out, BuiltinSkills()...), rows.Err()
 }
 func (s *Store) GetSkill(ctx context.Context, projectID, employeeID, key string) (*core.Skill, error) {
+	return s.getSkill(ctx, projectID, employeeID, key, true)
+}
+
+// GetManagedSkill is for authenticated UI previews, not model runtime reads.
+func (s *Store) GetManagedSkill(ctx context.Context, projectID, employeeID, key string) (*core.Skill, error) {
+	return s.getSkill(ctx, projectID, employeeID, key, false)
+}
+
+func (s *Store) getSkill(ctx context.Context, projectID, employeeID, key string, activeOnly bool) (*core.Skill, error) {
 	if projectID == "" || employeeID == "" || (!skillName.MatchString(key) && !skillID.MatchString(key) && !isBuiltinSkillID(key)) {
 		return nil, errors.New("invalid skill owner/name/id")
 	}
@@ -101,7 +132,7 @@ func (s *Store) GetSkill(ctx context.Context, projectID, employeeID, key string)
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	k, err := scanSkill(s.db.QueryRowContext(ctx, `SELECT `+skillColumns+` FROM skills WHERE project_id=? AND employee_id=? AND active=1 AND (name=? OR id=?)`, projectID, employeeID, key, key))
+	k, err := scanSkill(s.db.QueryRowContext(ctx, `SELECT `+skillColumns+` FROM skills WHERE project_id=? AND employee_id=? AND (?=0 OR active=1) AND (name=? OR id=?)`, projectID, employeeID, activeOnly, key, key))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

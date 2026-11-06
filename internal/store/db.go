@@ -205,7 +205,7 @@ func (s *Store) seedDefaults() error {
 	defaultEmployees := []core.Employee{
 		{
 			ID:            "bot_leader",
-			Name:          "Leader (团队主管)",
+			Name:          "Leader",
 			Role:          "leader",
 			Avatar:        "👑",
 			TaskLevel:     "senior",
@@ -218,7 +218,7 @@ func (s *Store) seedDefaults() error {
 		},
 		{
 			ID:            "bot_architect",
-			Name:          "系统架构师",
+			Name:          "架构师",
 			Role:          "architect",
 			Avatar:        "🏛️",
 			TaskLevel:     "principal",
@@ -231,66 +231,66 @@ func (s *Store) seedDefaults() error {
 		},
 		{
 			ID:            "bot_backend_senior",
-			Name:          "高级后端工程师",
+			Name:          "高级后端",
 			Role:          "backend",
 			Avatar:        "🛠️",
 			TaskLevel:     "senior",
 			ProviderID:    "",
 			ModelID:       "",
 			ThinkingLevel: "high",
-			Instructions:  "你是资深后端工程师。负责数据库模型、API 端点、并发性能调优与核心业务逻辑，完成后提供规范的数据结构与接口交接给前端。",
+			Instructions:  "你是高级后端工程师。负责数据库模型、API 设计、并发与性能、核心业务逻辑等复杂后端工作，完成后交接清晰的数据结构与接口说明。",
 			CreatedAt:     now,
 			UpdatedAt:     now,
 		},
 		{
 			ID:            "bot_backend_junior",
-			Name:          "初级后端工程师",
+			Name:          "初级后端",
 			Role:          "backend",
 			Avatar:        "⚙️",
 			TaskLevel:     "junior",
 			ProviderID:    "",
 			ModelID:       "",
 			ThinkingLevel: "low",
-			Instructions:  "你是初级后端工程师。负责辅助 API 开发、数据校验、工具脚本编写与单元测试补全。",
+			Instructions:  "你是初级后端工程师。负责常规后端工作：简单 API 与数据校验、工具脚本、补充单元测试和小范围修复。",
 			CreatedAt:     now,
 			UpdatedAt:     now,
 		},
 		{
 			ID:            "bot_frontend",
-			Name:          "前端工程师",
+			Name:          "高级前端",
 			Role:          "frontend",
 			Avatar:        "🎨",
 			TaskLevel:     "senior",
 			ProviderID:    "",
 			ModelID:       "",
 			ThinkingLevel: "medium",
-			Instructions:  "你是敏捷前端工程师。基于后端提供的 API 规范与数据格式，实现优雅易用的用户交互与页面展示。",
+			Instructions:  "你是高级前端工程师。负责前端架构、复杂交互、状态管理与性能优化，基于后端 API 规范实现完整页面。",
 			CreatedAt:     now,
 			UpdatedAt:     now,
 		},
 		{
 			ID:            "bot_frontend_junior",
-			Name:          "初级前端工程师",
+			Name:          "初级前端",
 			Role:          "frontend",
 			Avatar:        "📱",
 			TaskLevel:     "junior",
 			ProviderID:    "",
 			ModelID:       "",
 			ThinkingLevel: "low",
-			Instructions:  "你是初级前端工程师。基于后端提供的 API 规范与数据格式，实现优雅易用的用户交互与页面展示。",
+			Instructions:  "你是初级前端工程师。负责常规前端工作：按既定设计和 API 实现页面与组件、样式调整和小范围修复。",
 			CreatedAt:     now,
 			UpdatedAt:     now,
 		},
 		{
 			ID:            "bot_reviewer",
-			Name:          "代码审查员",
+			Name:          "代码审查",
 			Role:          "reviewer",
 			Avatar:        "🔍",
 			TaskLevel:     "senior",
 			ProviderID:    "",
 			ModelID:       "",
 			ThinkingLevel: "medium",
-			Instructions:  "你是严格的代码审计员。审查 diff、检查边界条件和测试通过证据，给出中立客观的验收意见。",
+			Instructions:  "你是代码审查员。审查 diff、边界条件和测试证据，给出客观的验收意见。",
 			CreatedAt:     now,
 			UpdatedAt:     now,
 		},
@@ -316,6 +316,9 @@ func (s *Store) seedDefaults() error {
 	// Upgrade legacy avatars for seeded employees
 	for _, emp := range defaultEmployees {
 		_, _ = s.db.Exec(`UPDATE employees SET avatar = ? WHERE id = ? AND (avatar = '' OR avatar = '🤖')`, emp.Avatar, emp.ID)
+	}
+	if err := s.renameLegacySeedEmployees(defaultEmployees); err != nil {
+		return err
 	}
 
 	// Default project
@@ -414,10 +417,10 @@ func (s *Store) GetEmployee(ctx context.Context, id string) (*core.Employee, err
 	var emp core.Employee
 	var caps string
 	row := s.db.QueryRowContext(ctx, `
-		SELECT id, name, role, avatar, task_level, provider_id, model_id, thinking_level, instructions, auto_compact, compact_threshold, created_at, updated_at, tool_capabilities, service_tier
+		SELECT id, name, role, avatar, task_level, provider_id, model_id, thinking_level, instructions, auto_compact, compact_threshold, created_at, updated_at, tool_capabilities
 		FROM employees WHERE id = ?
 	`, id)
-	err := row.Scan(&emp.ID, &emp.Name, &emp.Role, &emp.Avatar, &emp.TaskLevel, &emp.ProviderID, &emp.ModelID, &emp.ThinkingLevel, &emp.Instructions, &emp.AutoCompact, &emp.CompactThreshold, &emp.CreatedAt, &emp.UpdatedAt, &caps, &emp.ServiceTier)
+	err := row.Scan(&emp.ID, &emp.Name, &emp.Role, &emp.Avatar, &emp.TaskLevel, &emp.ProviderID, &emp.ModelID, &emp.ThinkingLevel, &emp.Instructions, &emp.AutoCompact, &emp.CompactThreshold, &emp.CreatedAt, &emp.UpdatedAt, &caps)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -435,8 +438,11 @@ func (s *Store) ListEmployees(ctx context.Context) ([]core.Employee, error) {
 	defer s.mu.RUnlock()
 
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, name, role, avatar, task_level, provider_id, model_id, thinking_level, instructions, auto_compact, compact_threshold, created_at, updated_at, tool_capabilities, service_tier
-		FROM employees ORDER BY role = 'leader' DESC, name ASC
+		SELECT id, name, role, avatar, task_level, provider_id, model_id, thinking_level, instructions, auto_compact, compact_threshold, created_at, updated_at, tool_capabilities
+		FROM employees ORDER BY role = 'leader' DESC,
+			CASE id WHEN 'bot_leader' THEN 0 WHEN 'bot_architect' THEN 1 WHEN 'bot_backend_senior' THEN 2 WHEN 'bot_backend_junior' THEN 3
+				WHEN 'bot_frontend' THEN 4 WHEN 'bot_frontend_junior' THEN 5 WHEN 'bot_reviewer' THEN 6 ELSE 7 END,
+			created_at ASC, name ASC
 	`)
 	if err != nil {
 		return nil, err
@@ -447,7 +453,7 @@ func (s *Store) ListEmployees(ctx context.Context) ([]core.Employee, error) {
 	for rows.Next() {
 		var emp core.Employee
 		var caps string
-		if err := rows.Scan(&emp.ID, &emp.Name, &emp.Role, &emp.Avatar, &emp.TaskLevel, &emp.ProviderID, &emp.ModelID, &emp.ThinkingLevel, &emp.Instructions, &emp.AutoCompact, &emp.CompactThreshold, &emp.CreatedAt, &emp.UpdatedAt, &caps, &emp.ServiceTier); err != nil {
+		if err := rows.Scan(&emp.ID, &emp.Name, &emp.Role, &emp.Avatar, &emp.TaskLevel, &emp.ProviderID, &emp.ModelID, &emp.ThinkingLevel, &emp.Instructions, &emp.AutoCompact, &emp.CompactThreshold, &emp.CreatedAt, &emp.UpdatedAt, &caps); err != nil {
 			return nil, err
 		}
 		if err := decodeEmployeeCapabilities(caps, &emp); err != nil {
@@ -470,13 +476,6 @@ func decodeEmployeeCapabilities(raw string, emp *core.Employee) error {
 func (s *Store) UpsertEmployee(ctx context.Context, emp *core.Employee) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	switch emp.ServiceTier {
-	case "":
-		emp.ServiceTier = "auto"
-	case "auto", "default", "fast":
-	default:
-		return errors.New("invalid employee service_tier")
-	}
 	if err := core.ValidateToolCapabilities(emp.ToolCapabilities); err != nil {
 		return err
 	}
@@ -497,8 +496,8 @@ func (s *Store) UpsertEmployee(ctx context.Context, emp *core.Employee) error {
 		emp.CompactThreshold = 75
 	}
 	_, err = s.db.ExecContext(ctx, `
-		INSERT INTO employees (id, name, role, avatar, task_level, provider_id, model_id, thinking_level, instructions, auto_compact, compact_threshold, created_at, updated_at, tool_capabilities, service_tier)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO employees (id, name, role, avatar, task_level, provider_id, model_id, thinking_level, instructions, auto_compact, compact_threshold, created_at, updated_at, tool_capabilities)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			name = excluded.name,
 			role = excluded.role,
@@ -511,9 +510,8 @@ func (s *Store) UpsertEmployee(ctx context.Context, emp *core.Employee) error {
 			auto_compact = excluded.auto_compact,
 			compact_threshold = excluded.compact_threshold,
 			tool_capabilities = excluded.tool_capabilities,
-			service_tier = excluded.service_tier,
 			updated_at = excluded.updated_at
-	`, emp.ID, emp.Name, emp.Role, emp.Avatar, emp.TaskLevel, emp.ProviderID, emp.ModelID, emp.ThinkingLevel, emp.Instructions, emp.AutoCompact, emp.CompactThreshold, emp.CreatedAt, emp.UpdatedAt, string(caps), emp.ServiceTier)
+	`, emp.ID, emp.Name, emp.Role, emp.Avatar, emp.TaskLevel, emp.ProviderID, emp.ModelID, emp.ThinkingLevel, emp.Instructions, emp.AutoCompact, emp.CompactThreshold, emp.CreatedAt, emp.UpdatedAt, string(caps))
 	return err
 }
 func (s *Store) DeleteEmployee(ctx context.Context, id string) error {

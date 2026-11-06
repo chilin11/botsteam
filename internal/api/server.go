@@ -31,6 +31,7 @@ type Server struct {
 	services      Services
 	projectMu     sync.Mutex
 	mcpProbeMu    sync.Mutex
+	imageMu       sync.Mutex
 }
 
 // NewServer configures HTTP routing using standard library http.NewServeMux.
@@ -56,6 +57,7 @@ func NewServer(s *store.Store, eng *engine.Engine, webFS fs.FS, workspaceRoot ..
 	srv.credentialRoutes()
 	srv.questionRoutes()
 	srv.remoteAccessRoutes()
+	srv.imageGenerationRoutes()
 	return srv
 }
 
@@ -93,7 +95,6 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/employees/{id}", s.handleUpdateEmployee)
 	s.mux.HandleFunc("DELETE /api/employees/{id}", s.handleDeleteEmployee)
 	s.mux.HandleFunc("GET /api/models", s.handleGetModels)
-	s.mux.HandleFunc("GET /api/models/service-tier", s.handleServiceTierCapability)
 	// Provider and Model Management (like PI-Desktop)
 	s.mux.HandleFunc("GET /api/providers", s.handleListProviders)
 	s.mux.HandleFunc("POST /api/providers", s.handleSaveProvider)
@@ -111,7 +112,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/conversations", s.handleCreateConversation)
 	s.mux.HandleFunc("POST /api/conversations/{id}", s.handleUpdateConversation)
 	s.mux.HandleFunc("DELETE /api/conversations/{id}", s.handleDeleteConversation)
+	s.mux.HandleFunc("POST /api/conversations/{id}/model", s.handleConversationModel)
 	s.mux.HandleFunc("POST /api/tasks/{id}/cancel", s.handleCancelTask)
+	s.mux.HandleFunc("POST /api/direct/stop", s.handleDirectStop)
 	s.mux.HandleFunc("POST /api/tasks/{id}/retry", s.handleRetryTask)
 	s.mux.HandleFunc("POST /api/tasks/{id}/delegate", s.handleDelegateSubtask)
 	s.mux.HandleFunc("GET /api/tasks/{id}/stats", s.handleGetTaskStats)
@@ -186,12 +189,6 @@ func (s *Server) handleUpdateEmployee(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	if rawTier, present := fields["service_tier"]; present {
-		if err := serviceTierField(rawTier); err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-	}
 	if err := core.ValidateToolCapabilities(req.ToolCapabilities); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -223,9 +220,6 @@ func (s *Server) handleUpdateEmployee(w http.ResponseWriter, r *http.Request) {
 		if req.ThinkingLevel != "" {
 			existing.ThinkingLevel = req.ThinkingLevel
 		}
-		if _, present := fields["service_tier"]; present {
-			existing.ServiceTier = req.ServiceTier
-		}
 		if _, present := fields["instructions"]; present {
 			existing.Instructions = req.Instructions
 		}
@@ -237,11 +231,6 @@ func (s *Server) handleUpdateEmployee(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.CompactThreshold > 0 {
 			existing.CompactThreshold = req.CompactThreshold
-		}
-		_, tierPresent := fields["service_tier"]
-		if err := s.validateEmployeeServiceTierUpdate(r.Context(), existing, tierPresent || req.ProviderID != "" || req.ModelID != ""); err != nil {
-			writeError(w, 400, err.Error())
-			return
 		}
 		if err := s.store.UpsertEmployee(r.Context(), existing); err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
@@ -256,10 +245,6 @@ func (s *Server) handleUpdateEmployee(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.CompactThreshold <= 0 {
 		req.CompactThreshold = 75
-	}
-	if err := s.validateEmployeeServiceTier(r.Context(), &req); err != nil {
-		writeError(w, 400, err.Error())
-		return
 	}
 	if err := s.store.UpsertEmployee(r.Context(), &req); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -288,29 +273,14 @@ func (s *Server) handleCreateEmployee(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "invalid request body")
 		return
 	}
-	// Creation has no previous value to keep, so an empty string means auto.
-	if rawTier, present := fields["service_tier"]; present && string(rawTier) != `""` {
-		if err := serviceTierField(rawTier); err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-	}
+	// Old clients may still send the removed service_tier field; core.Employee
+	// no longer has it, so json.Unmarshal ignores it.
 	if err := core.ValidateToolCapabilities(emp.ToolCapabilities); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	if emp.ID == "" {
 		emp.ID = core.NewID("bot")
-	}
-	if _, present := fields["service_tier"]; !present {
-		previous, err := s.store.GetEmployee(r.Context(), emp.ID)
-		if err != nil {
-			writeError(w, 500, "could not load Bot preference")
-			return
-		}
-		if previous != nil {
-			emp.ServiceTier = previous.ServiceTier
-		}
 	}
 	if emp.Avatar == "" {
 		emp.Avatar = "🤖"
@@ -323,10 +293,6 @@ func (s *Server) handleCreateEmployee(w http.ResponseWriter, r *http.Request) {
 	}
 	if emp.CompactThreshold <= 0 {
 		emp.CompactThreshold = 75
-	}
-	if err := s.validateEmployeeServiceTier(r.Context(), &emp); err != nil {
-		writeError(w, 400, err.Error())
-		return
 	}
 	if err := s.store.UpsertEmployee(r.Context(), &emp); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())

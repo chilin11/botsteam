@@ -1,0 +1,85 @@
+# 代码结构与扩展指引
+
+## 分层与状态所有权
+
+BotsTeam 保留 Go + SQLite 控制面、唯一 Pi 编码运行时、vanilla JS 网页、Electron 宿主和原生 Android。按职责增加内聚模块，不为了统一目录或减少行数迁移框架。
+
+```text
+web/ 或 android/ ── HTTP / SSE ── internal/api
+                                    │
+                       internal/engine ── internal/piruntime ── Pi RPC
+                             │
+                       internal/store ── SQLite
+                             │
+                       internal/core
+
+desktop/ ── 启动/监督 Go 后端；受限 IPC 提供 Browser、凭据及原生系统能力
+resources/extensions/control.ts ── Pi 工具与 Go 权限/执行 API 之间的薄适配
+```
+
+图表示主要调用方向，不是所有 import 的清单。具体边界：
+
+| 位置 | 应负责 | 不应负责 |
+| --- | --- | --- |
+| `main.go` | 配置、依赖装配、进程启动与退出 | 新增业务分支、客户端状态 |
+| `internal/core` | 跨层领域类型、状态与契约 | HTTP、UI、数据库连接、调度循环 |
+| `internal/api` | 鉴权、请求解析、scope 校验、HTTP/SSE 协议 | 在 handler 内另建调度器或竞争任务历史 |
+| `internal/engine` | 任务排队、执行、依赖、取消、租约和结算 | UI 展示、由模型自行决定权限 |
+| `internal/store` | SQL、迁移、事务、revision/CAS | Pi RPC、HTTP 请求或前端状态 |
+| `internal/piruntime` | Pi RPC、配置快照、会话与协议适配 | 第二套工具/模型重试循环或任务调度 |
+| `internal/remotessh` | SSH/SFTP、helper 协议、远端执行及清理证明 | 把断线当停止成功、自动重放不确定写操作 |
+| `web/` | 展示、用户意图、可丢弃缓存与异步响应隔离 | 持久任务状态的第二权威 |
+| `desktop/` | Electron 生命周期、受限 IPC、系统集成 | 复制 Go 的业务/权限判断 |
+| `android/` | 原生展示、连接、HTTP/SSE 客户端 | 自建后端或逐任务模拟服务端原子操作 |
+
+`permissions`、`process`、`browserhost`、`credentialhost`、`remoteaccess`、`imagegen`、`mcpconfig`、`plugins`、`modelcatalog`、`search` 和 `safefile` 是按能力划分的模块。新增能力先找其状态和权限的现有所有者，避免创建通用大杂烩 `utils`/`manager`。
+
+## 本轮明确的模块接口
+
+### 文件编辑器
+
+`web/file-editor.js` 的 `BotsTeamFileEditor` 独占文件身份、版本、保存基线、缺失状态、打开/Diff 请求代次和保存中状态。依赖通过构造参数传入，不读取 `app.js` 闭包变量。
+
+- `open(path, mode)`、`save()`：文件读取、版本保存/合并、错误及迟到响应处理。
+- `reset()`：导航失效旧读取/Diff、清空文件；尚未结算的旧项目保存继续保护退出。
+- `canLeave()`、`hasUnsavedChanges()`：导航确认及退出保护；保存中也算未完成。
+- `bind()`、`updateState()`：编辑器控件及只读/忙碌状态，绑定幂等。
+- `path`、`dirty`、`saving`：只读查询；文件状态字段私有，不在入口维护镜像。
+
+`app.js` 只装配依赖、转发 `openFile/saveCurrentFile`、组合全应用未保存状态。`Workbench` 保留面板、浏览器和 Markdown 预览，不接管 CAS 或文件导航代次。`window.BotsTeamHasUnsavedChanges` 是网页与桌面退出共用的契约。
+
+### Engine 事件管线
+
+`internal/engine/run_events.go` 集中可靠订阅、消息边界、文字/思考合批、工具变更观测及单一统计刷新 worker。`lifecycle.go` 保留唯一关闭顺序：停止刷新 → 最终统计 → 关闭 Client → 排空事件/清理 → 终态事务。提取事件处理不能改变这条顺序、可靠订阅或 SSH unknown 隔离。
+
+### Android 任务命令
+
+`TaskCommands.java` 是不依赖 Android UI 的请求模块，集中 `create/stop/cancel` 的路径、不可变 payload 和单次发送；`MainActivity` 保留线程、busy、错误反馈和展示。
+
+- Direct Stop 用一次 `/api/direct/stop`，项目 Direct 会话携带 `conversation_id`，无会话时仅指定 Bot scope。
+- Team/Loop 根任务历史与 Direct scope 分开；执行详情的单任务取消保留 observed Run fencing。
+- 409 或不确定传输失败不重试写请求；读取真实状态对账，不能回退逐项 cancel。
+
+## 新功能放在哪里
+
+1. **新增 API/领域行为**：先明确 `core` 契约；按领域在 `api/<feature>.go` 接入现有路由/鉴权；调度进 `engine`，事务进 `store`，测试放同包 `*_test.go`。不在前端补偿服务端原子性。
+2. **新增 Pi 工具**：在 `resources/extensions/control.ts` 做薄转发，Go 执行端复用能力授权和 Run scope。工具说明受字符预算限制；不要另加运行时。旧 SSH 扩展共有函数受 `control-ts-parity` 约束，不把它误当当前 SSH 主执行入口。
+3. **新增网页功能**：沿用独立 `web/<feature>.js` 模块和显式依赖。新脚本加到 `web/index.html`，构造器提供方先于 `app.js`。VM 夹具使用该功能时也须加载真实模块，避免 stub 掩盖接入遗漏。
+4. **新增 Electron 能力**：新建窄模块，由 `main.cjs` 装配；IPC 限可信主 frame，并同步 `desktop/package.cjs` 白名单。第三方 vendor 保留源码/许可证，不手改机械生成代码。
+5. **新增 Android 任务操作**：优先扩展 `TaskCommands` 并补请求契约测试；连接/认证留在 `ApiClient`/现有安全模块。Activity 只处理用户意图，不散落业务端点。
+6. **新增可回放状态**：复用 Go 持久事件和现有投影，按 task/Run/call 标识关联；不要增加另一份聊天历史或后台事件驱动的页面导航。
+
+## 接入检查
+
+- `npm run check`：工具预算、安全 DOM、桌面白名单、前端入口脚本存在/语法/重复/构造器加载顺序、共享扩展函数及大文件棘轮。入口规则不是完整 JS 依赖分析，真实页面验收仍必要。
+- `node --test scripts/*.test.cjs`：现有 UI/协议回归；编辑器独立用例在 `scripts/file-editor.test.cjs`。
+- `BOTSTEAM_PI_PATH="$PWD/resources/pi-engine/pi" go test -count=1 -race ./...`、`go vet ./...`；开发时先选最小相关模块，集成负责人再集中做发布检查。
+- `npm run desktop:test`：隔离 Electron/Chromium 宿主验证，不使用正式数据库或付费模型。
+- Android：在 `android/` 使用现有 Gradle 单测/编译入口；instrumentation 编译成功不代表模拟器用例已执行。
+
+网页通过 `main.go` 的 `go:embed web/*` 编入后端。修改 JS 后必须重编后端，不能仅替换 Electron 文件并声称交付生效。构建、签名、Windows 原生与实际发布分别验收，见 README 和 `docs/design/windows-support.md`。
+
+## 保留的后续结构债
+
+- 本地 Run 准备仍在 `main.go` 闭包，远端准备属于 `api.Server`，存在对象装配回环；后续先提取可独立测试的本地准备函数，不在发布前迁移整个远端服务。
+- `app.js` 仍含角色设置、聊天编排等职责；`MainActivity` 仍含连接/流/导航。后续按真实功能边界逐步提取，不以一次清空入口或零大文件为目标。

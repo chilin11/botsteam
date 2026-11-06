@@ -14,6 +14,8 @@ func TestAssistantProviderFailureHints(t *testing.T) {
 		{"gateway reset", "error", `{"type":"error","error":{"type":"api_error","message":"read tcp 172.20.0.2:60000->192.0.2.10:443: read: connection reset by peer"}}`, "Pi assistant stopped: error (provider api_error: upstream connection reset by peer)"},
 		{"direct envelope", "error", `{"type":"rate_limit_error","message":"sensitive request body"}`, "Pi assistant stopped: error (provider rate_limit_error)"},
 		{"plain transport", "error", "ECONNRESET https://user:password@fixture.invalid/?api_key=secret", "Pi assistant stopped: error (provider transport error: upstream connection reset by peer)"},
+		{"image complexity is independent", "error", "Complexity 'xhigh' is not supported for this image model.", "Pi assistant stopped: error (provider image parameter error: unsupported image complexity xhigh; image levels are low/medium/high, independent of chat reasoning)"},
+		{"image complexity hides credentials", "error", `{"error":{"type":"invalid_request_error","message":"Complexity 'max' is not supported for this image model. Authorization: Bearer private-key"}}`, "Pi assistant stopped: error (provider image parameter error: unsupported image complexity max; image levels are low/medium/high, independent of chat reasoning)"},
 		{"untrusted kind", "error", `{"type":"secret-kind","message":"secret request"}`, "Pi assistant stopped: error"},
 		{"raw response", "error", "Authorization: Bearer secret-token; private prompt", "Pi assistant stopped: error"},
 		{"known kind no raw echo", "error", `{"error":{"type":"authentication_error","message":"x-api-key: secret-token"}}`, "Pi assistant stopped: error (provider authentication_error)"},

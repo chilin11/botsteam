@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync"
 
 	"golang.org/x/crypto/ssh"
@@ -123,6 +124,45 @@ func (s *TrustStore) Accept(target string, remote net.Addr, key ssh.PublicKey) e
 	data = append(data, []byte("\n"+knownhosts.Line([]string{knownhosts.Normalize(target)}, key)+"\n")...)
 	return atomicPrivateWrite(s.path, data)
 }
+
+// Fingerprints lists SHA256 fingerprints pinned for one host:port target. It
+// only reads the application's own trust file.
+func (s *TrustStore) Fingerprints(target string) ([]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if e := checkPrivate(s.path, false); e != nil {
+		return nil, e
+	}
+	data, e := os.ReadFile(s.path)
+	if e != nil {
+		return nil, e
+	}
+	want := knownhosts.Normalize(target)
+	var out []string
+	for rest := data; len(rest) > 0; {
+		marker, hosts, key, _, next, err := ssh.ParseKnownHosts(rest)
+		if err != nil {
+			break
+		}
+		rest = next
+		if marker != "" {
+			continue
+		}
+		for _, h := range hosts {
+			if h == want {
+				out = append(out, ssh.FingerprintSHA256(key))
+				break
+			}
+		}
+	}
+	return out, nil
+}
+
+// KnownFingerprints returns the pinned host-key fingerprints for a profile.
+func (m *Manager) KnownFingerprints(p Profile) ([]string, error) {
+	return m.trust.Fingerprints(net.JoinHostPort(p.Hostname, strconv.Itoa(p.Port)))
+}
+
 func atomicPrivateWrite(path string, data []byte) error {
 	if e := checkPrivate(filepath.Dir(path), true); e != nil {
 		return e

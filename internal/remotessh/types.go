@@ -4,6 +4,7 @@
 package remotessh
 
 import (
+	"botsteam/internal/search"
 	"context"
 	"encoding/json"
 	"errors"
@@ -21,7 +22,10 @@ var (
 	ErrVersionRequired = errors.New("expected file version required")
 	ErrEscape          = errors.New("path outside workspace or symlink/special file")
 	ErrOffline         = errors.New("remote connection offline")
-	ErrNotFound        = errors.New("remote file not found")
+	// A Run's tool session is fenced after an interrupted call; the shared SSH
+	// connection is unaffected, so this must not read as a disconnect.
+	ErrToolSessionClosed = errors.New("this Run's SSH tool session was closed after an interrupted or timed-out call; the SSH connection itself may still be ready, so do not ask the user to reconnect. Finish this turn; continuing in a new turn starts a fresh session. The interrupted command was stopped and is not replayed")
+	ErrNotFound          = errors.New("remote file not found")
 	// ErrPermission is the SSH user's OS permission, never a workspace escape.
 	ErrPermission = errors.New("permission denied for the SSH user")
 	// ErrNotStarted is definitive: no remote process exists for this Run.
@@ -175,6 +179,13 @@ type ChunkReader interface {
 	ReadChunk(ctx context.Context, path string, offset int64, length int) (FileChunk, error)
 }
 
+// Searcher runs the bounded read-only grep/find tools on the helper. It is
+// optional so older helpers fail with ErrHelperOutdated instead of a vague error.
+type Searcher interface {
+	Grep(ctx context.Context, req search.GrepRequest) (search.GrepResult, error)
+	Find(ctx context.Context, req search.FindRequest) (search.FindResult, error)
+}
+
 // StartRequest contains only this Run's explicitly selected nonpersistent data.
 // AgentSettings is nonsecret models/settings JSON. Provider secrets belong in
 // Env only; session/auth/config discovery and remote plugins/MCP are disabled.
@@ -192,7 +203,7 @@ type StartRequest struct {
 	ExtensionSHA256 string            `json:"extension_sha256"`
 	AllowedTools    []string          `json:"allowed_tools"`
 	// Hooks carries only allowlisted, nonsecret Run identifiers (cache key,
-	// session affinity, frozen service tier); the helper maps them to fixed env.
+	// session affinity, toolset); the helper maps them to fixed env.
 	Hooks map[string]string `json:"hooks,omitempty"`
 	// SessionKey/SessionID select private remote Pi history in the stable helper
 	// base. SessionMustExist fails closed instead of resuming an empty history.

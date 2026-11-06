@@ -15,9 +15,14 @@ function fixture(send) {
 const message=(usage={input:7,output:3,cacheRead:20,cacheWrite:4},stopReason='stop')=>({message:{role:'assistant',usage,stopReason}});
 const freeze=value=>{if(value&&typeof value==='object'){Object.freeze(value);Object.values(value).forEach(freeze);}return value;};
 
-test('local and remote observer are byte-identical and observe after cache/service hooks',()=>{
+test('local and remote observer are byte-identical and observe after the cache hook; no service_tier injection',()=>{
   assert.ok(observer);assert.equal(observer,extract(remote));
-  for(const source of [local,remote])assert.ok(source.indexOf('  attachModelObservation(pi,')>source.indexOf('  attachServiceTier(pi,'));
+  for(const source of [local,remote]){
+    const cacheHook=source.indexOf('return { ...payload, prompt_cache_key: cacheKey }');
+    assert.ok(cacheHook>0&&source.indexOf('  attachModelObservation(pi,')>cacheHook);
+    // GPT Fast was removed: BotsTeam must never add service_tier to provider requests.
+    assert.doesNotMatch(source,/service_tier|serviceTier|ServiceTier|SERVICE_TIER|service-tier/);
+  }
   assert.match(local,/attachModelObservation\(pi,[^\n]*Authorization: `Bearer \$\{token\}`/);
   assert.match(remote,/attachModelObservation\(pi,[^\n]*"X-Botsteam-Remote-Cap": cap/);
   assert.doesNotMatch(observer,/cacheTTL|cacheWarming|service_tier:|prompt_cache_key:|\.payload\s*=|\.tools\s*=|console\./);

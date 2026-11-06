@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="dark light">
+  <meta name="referrer" content="no-referrer">
+  <title>BotsTeam · 连接手机</title>
+  <link rel="stylesheet" href="/remote-access.css">
+</head>
+<body class="remote-login-page">
+  <main class="remote-login-card">
+    <div class="remote-login-mark" aria-hidden="true">B</div>
+    <p class="remote-login-eyebrow">BOTSTEAM · PAIR</p>
+    <h1 id="remote-pair-title">连接这台电脑</h1>
+    <p id="remote-pair-intro">确认下面是你自己的电脑，再选择用 App 还是浏览器继续。配对码两分钟内有效，只能使用一次。</p>
+    <p class="remote-login-origin" id="remote-pair-origin"></p>
+    <div class="remote-pair-actions" id="remote-pair-actions">
+      <a class="remote-pair-button is-primary" id="remote-pair-app" href="#" hidden>在 BotsTeam App 中打开</a>
+      <button type="button" class="remote-pair-button" id="remote-pair-browser">在此浏览器中使用</button>
+    </div>
+    <p id="remote-pair-feedback" role="status" aria-live="polite"></p>
+    <small id="remote-pair-note">没有 App？在浏览器中使用也可以。配对成功后可在电脑「设置 → 远程访问」随时移除这台设备。</small>
+  </main>
+  <script src="/remote-pair.js"></script>
+</body>
+</html>

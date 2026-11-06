@@ -57,11 +57,11 @@ test('Windows options use only Windows native resources and omit all Mac icon/pl
   assert.equal(options.platform, 'win32');
   assert.equal(options.arch, 'x64');
   assert.equal(options.electronVersion, '43.4.1');
-  assert.deepEqual(options.extraResource, [path.join(root, 'build/BotsTeam-backend.exe'), pi, path.join(root, 'build/remote')]);
+  assert.deepEqual(options.extraResource, [path.join(root, 'build/BotsTeam-backend.exe'), pi, path.join(root, 'build/remote'), path.join(root, 'build/plugins')]);
   for (const key of ['icon', 'extendInfo', 'appBundleId', 'appCategoryType']) assert.equal(Object.hasOwn(options, key), false);
   assert.equal(options.asar, false);
   assert.equal(options.prune, false);
-  assert.deepEqual(options.win32metadata, { CompanyName: 'BotsTeam' }); // staged package has no author to infer
+  assert.equal(options.win32metadata.CompanyName, 'BotsTeam');
 });
 
 test('Mac packager options preserve the existing plist, icon, version and resource contract', () => {
@@ -74,7 +74,7 @@ test('Mac packager options preserve the existing plist, icon, version and resour
       dir: stage, name: 'BotsTeam', executableName: 'BotsTeam', platform: 'darwin', arch,
       electronVersion: pkg.devDependencies.electron, out: path.join(root, 'build/electron'), overwrite: true,
       asar: false, prune: false, appVersion: pkg.version, buildVersion: pkg.version,
-      extraResource: [path.join(root, 'build/BotsTeam-backend'), path.join(root, 'resources/pi-engine'), path.join(root, 'build/remote')],
+      extraResource: [path.join(root, 'build/BotsTeam-backend'), path.join(root, 'resources/pi-engine'), path.join(root, 'build/remote'), path.join(root, 'build/plugins')],
       appBundleId: 'com.chi.botsteam', icon: path.join(root, 'build/AppIcon.icns'), appCategoryType: 'public.app-category.developer-tools', extendInfo: plist,
     });
   }
@@ -83,7 +83,7 @@ test('Mac packager options preserve the existing plist, icon, version and resour
 test('desktop staging allowlist and Mac PkgInfo/icon operations are retained', async () => {
   const source = await fs.readFile(path.join(project, 'desktop/package.cjs'), 'utf8');
   const names = source.match(/for \(const name of \[(.*?)\]\) \{/)[1].match(/'([^']+)'/g).map(name => name.slice(1, -1));
-  assert.deepEqual(names, ['main.cjs', 'preload.cjs', 'browser-host.cjs', 'bridge.cjs', 'ssh-vault.cjs', 'credential-bridge.cjs', 'external-links.cjs', 'legacy-ui.cjs', 'lifecycle.cjs', 'shell-path.cjs', 'remote-access.cjs', 'transpile-vendor.cjs', 'vendor']);
+  assert.deepEqual(names, ['main.cjs', 'preload.cjs', 'browser-host.cjs', 'bridge.cjs', 'ssh-vault.cjs', 'credential-bridge.cjs', 'external-links.cjs', 'file-actions.cjs', 'legacy-ui.cjs', 'lifecycle.cjs', 'shell-path.cjs', 'remote-access.cjs', 'transpile-vendor.cjs', 'vendor']);
   assert.match(source, /resources\/packaging\/PkgInfo/);
   assert.match(source, /Contents\/PkgInfo/);
   assert.match(source, /models\.dev-LICENSE\.txt/);

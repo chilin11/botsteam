@@ -17,12 +17,18 @@ import (
 
 const maxFileBytes = 512 * 1024
 
+// appDataParents are the per-user application data containers in which a
+// "BotsTeam" directory is the App's own data (macOS, Linux and Windows).
+var appDataParents = map[string]bool{"application support": true, ".config": true, "share": true, "roaming": true, "local": true}
+
 func blockedPath(name string) bool {
+	parent := ""
 	for _, part := range strings.Split(filepath.ToSlash(name), "/") {
 		p := strings.ToLower(part)
-		if p == ".git" || p == ".botsteam" || p == ".pi" || p == ".ssh" || p == ".aws" || p == ".gnupg" || strings.HasPrefix(p, ".env") || p == "auth.json" || p == "models.json" || p == "models-store.json" || p == "credentials" || p == "credentials.json" || p == "botsteam" {
+		if p == ".git" || p == ".botsteam" || p == ".pi" || p == ".ssh" || p == ".aws" || p == ".gnupg" || strings.HasPrefix(p, ".env") || p == "auth.json" || p == "models.json" || p == "models-store.json" || p == "credentials" || p == "credentials.json" || p == "botsteam" && appDataParents[parent] {
 			return true
 		}
+		parent = p
 	}
 	lower := strings.ToLower(name)
 	for _, ext := range []string{".db", ".db-wal", ".db-shm", ".pem", ".key", ".p12", ".pfx"} {
@@ -143,10 +149,10 @@ func (s *Server) handleListFiles(w http.ResponseWriter, r *http.Request) {
 			}
 			return nil
 		}
+		// Every regular file is listed (like remote projects) so links to large
+		// images/PDFs/artifacts resolve; text editing keeps its own 512 KiB limit.
 		if d.Type().IsRegular() {
-			if st, e := d.Info(); e == nil && st.Size() <= maxFileBytes {
-				files = append(files, name)
-			}
+			files = append(files, name)
 		}
 		return nil
 	})
@@ -218,8 +224,8 @@ func (s *Server) handleSaveFile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 428, "version required; read the file first (use new for creation)")
 		return
 	}
-	s.security.fileMu.Lock()
-	defer s.security.fileMu.Unlock()
+	unlock := lockLocalFile(rootPath, req.Path)
+	defer unlock()
 	root, err := os.OpenRoot(rootPath)
 	if err != nil {
 		writeError(w, 400, "cannot open project root")

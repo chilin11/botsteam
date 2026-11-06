@@ -6,6 +6,8 @@
 - Desktop Electron `safeStorage` protects encrypted records in `Desktop/ssh-credentials.json`. This uses a Keychain-protected application key on macOS and DPAPI on Windows; it is not a separate native Keychain item per password. Linux accepts only a recognized secure synchronous backend, never `basic_text` or `unknown`.
 - If the desktop vault is unavailable, a successful credential is retained only in backend memory for this App session. Connection status distinguishes `saved`, `session`, and `forgotten`. No plaintext fallback file is written. Private key contents are not persisted.
 - Settings can forget all credentials for a saved host account, even while disconnected. Existing SSH connections stay alive. Account deletion invalidates pending input and fences in-flight authentication from saving an old password again. Failure to delete the desktop ciphertext is reported, never called success.
+- App updates must retain the signing identity and the existing vault/key files. An older macOS Keychain item may still require one explicit **Always Allow** for `BotsTeam Safe Storage` after moving from ad-hoc to stable signing. Allow it with the Mac login password, then reconnect with the passphrase field blank; do not delete the item or regenerate the SSH key. A vault read failure is reported as a storage/unlock problem, not a wrong private-key passphrase.
+- App-owned passwordless keys require a durably saved random passphrase before creation. Existing locked/invalid identities are preserved on read failures; setup never silently replaces them or downgrades a new key to unencrypted storage. Plain imported/legacy keys do not need a vault lookup.
 
 ## Managed sudo
 

@@ -7,11 +7,11 @@
 - **支持与验收分开**：`main.go supportedSSHTargets` 按远端 `OS/arch:shell` 定义能力；客户端 macOS/Windows/Linux 使用同一 Go SSH/SFTP，不再按“只有某个客户端验过”锁死其他客户端。`ValidatedTargets` / `BOTSTEAM_SSH_ACCEPTANCE_TARGETS` 仅供精确组合的显式验收，不是日常连接 Linux 的必要配置。安装仍核验真实远端 OS/arch、helper/Pi SHA、私有目录与协议。
 - **Linux 原生实测**：macOS arm64→Linux arm64 **55 项**、Linux arm64→Linux arm64 **56 项**有效断言通过。独立 Debian 12 容器原生运行于 Linux arm64 VM，glibc 2.36、服务端 UID10001；Linux 客户端使用真实 CGO SQLite 后端、非 root。客户端 PATH 为空，服务端无 Node/npm。容器不是公网 VPS，也不证明原生 amd64/Windows 已验。
 - **amd64 兼容性实测**：macOS arm64→Linux amd64 在 Docker 模拟执行下 **57 项**有效断言通过，包括停止、断线隔离与回执恢复；未设置 `BOTSTEAM_SSH_ACCEPTANCE_TARGETS`，验证的是默认产品路径。此组验证 x64 官方 Pi/helper 实际执行，但不是原生 x86 性能/平台验收。夹具已修正模拟环境参数首项不同导致的进程漏检，并为异常退出显式记失败。
-- **链路已验**：固定官方 Pi v1.4.0 经应用 API 显式下载并校验；指纹核对/变更硬阻断、安装批准/复用、Provider 独立投放同意、目录/文件/CAS/穿越与 symlink 防护/Git diff、官方 Pi 远端工具与 Shell、历史续聊、Fast 三档、停止；真实杀断 SSH→unknown 隔离且任务不落终态/阻止新任务→helper 清理 Pi→重连读取绑定回执→interrupted→恢复新 Run；离线不回退本地。历史 Mac→Mac 首版也已完整验收。
+- **链路已验**：固定官方 Pi v1.4.0 经应用 API 显式下载并校验；指纹核对/变更硬阻断、安装批准/复用、Provider 独立投放同意、目录/文件/CAS/穿越与 symlink 防护/Git diff、官方 Pi 远端工具与 Shell、历史续聊、停止；真实杀断 SSH→unknown 隔离且任务不落终态/阻止新任务→helper 清理 Pi→重连读取绑定回执→interrupted→恢复新 Run；离线不回退本地。历史 Mac→Mac 首版也已完整验收。
 - **本轮修复**：官方 Linux arm64 `pi/pi` 为107260048字节，超过原100MiB单文件解包上限，已调至128MiB并保留总量300MiB/计数/路径/链接防护及回归；Unix-only flags 移入 `internal/safefile` 平台适配，Windows 全树交叉编译通过；Windows 本机信任库新增受保护 DACL 创建/owner-ACE-reparse 检查与 write-through 原子替换，不把 `chmod` 当 ACL。
-- **原生 CI 入口**：Ubuntu/Windows job 构建后端并运行本机 trust/ACL/safefile/Fast 测试，推送后由 GitHub Actions 执行，运行结果单独核对。本机没有 Windows 原生运行环境，不以交叉编译冒称通过。Windows/Linux 整个桌面 App 的打包/安装/Computer Use 不随 SSH 核心改动宣称完成。
+- **原生 CI 入口**：Ubuntu/Windows job 构建后端并运行本机 trust/ACL/safefile 测试，推送后由 GitHub Actions 执行，运行结果单独核对。本机没有 Windows 原生运行环境，不以交叉编译冒称通过。Windows/Linux 整个桌面 App 的打包/安装/Computer Use 不随 SSH 核心改动宣称完成。
 - **范围与前提**：Linux amd64/arm64 VPS 须提供 SSH exec、SFTP、POSIX shell、可执行私有目录及官方 Pi 兼容的系统 libc；本轮原生 Linux 基线为 Debian12/glibc2.36，musl/32-bit 不承诺。Git/项目工具缺失明确报错，不自动安装。网络、防火墙、账号及服务端策略仍会影响连通，不能保证任意主机都可连接。
-- **仍未完成**：远端 Windows 文件/原生 Shell/Git 安全验收、真实 Debian 主机上的端口转发端到端验收、按 Browser scope 的 Electron 端口隔离、二进制 BrowserPreview、远端 sessions 定期清理、Leader→成员完整远端派工专门验收、真实 Provider Fast 速度与费用。主机信任、Provider 投放、Run 身份与 unknown 隔离合同均未放宽。
+- **仍未完成**：远端 Windows 文件/原生 Shell/Git 安全验收、真实 Debian 主机上的端口转发端到端验收、按 Browser scope 的 Electron 端口隔离、二进制 BrowserPreview、远端 sessions 定期清理、Leader→成员完整远端派工专门验收。主机信任、Provider 投放、Run 身份与 unknown 隔离合同均未放宽。
 
 ## 1. 推荐与非目标
 
@@ -189,6 +189,16 @@ Terminal 仍使用 settled/failed/aborted；Task 仍使用现有终态语义。
 - **每轮每 Bot 一个停止入口**：冻结该 Bot 全部未结束 task + observed `expected_run_id`，现有人工派发暂停、部分失败与下游阻塞不变；Pipeline 只查看。停止 frontend 不停止独立 backend；断开共享 Host 则须列出所有受影响项目。
 - 重连最多有界退避（如 1/2/5s，之后手动）；只重做连接/只读探测。新请求“继续”重新检查文件、权限和依赖，不复活旧 Pi；排队项也需清理确认后显式“恢复队列”，防止重连突然开工。
 
+**已实现：断线提示与重连（2026-11）**：
+- 任务因 SSH 不可达而失败时，摘要固定以 `SSH not connected: <原因>` 开头（`engine.RemoteOfflineSummaryPrefix`），不再是笼统的“Execution failed before a final result”。远端项目里这类任务卡（以及 `[WIP] The remote connection was lost…`）下方常驻「重新连接 SSH · 继续」，文件面板离线态也有「重新连接 SSH」。
+- `POST /api/ssh/reconnect {project_id}`：按项目的 authority 找到指纹已固定的已保存主机，**只用已有凭据**重连（app 密钥 / 保存的密码 / 本会话内存）。结果：200 `ready`；409 `needs_credential`（附 `profile_id`，前端打开该主机的密码框）；409 `needs_decision`（新指纹或 helper 需重装，前端打开连接详情，**不代为批准**）；502 `offline`。同一 authority 单飞，失败 20s 冷却（用户点按钮时跳过冷却）。
+- 自动重连**只在任务执行时**发生（`api.WithReconnect` 标记 ctx：`RemoteWorkspace` 打开、远端 Run 启动）；文件列表等 UI 读取保持快速失败、显示离线。重连成功不重放旧任务，用户点「继续」才开新请求。
+
+**已实现：免密登录（2026-11）**：类似 `ssh-copy-id`，但用 App 自己的密钥。
+- 入口：设置 → Remote SSH → 已连接的**密码**主机 →「设置免密登录」（`POST /api/ssh/connections/{id}/setup-key {profile_id, profile_revision}`）。
+- 流程：生成 ed25519（`<数据目录>/keys/<profileID>_ed25519`，0600，目录 0700），用 32 字节随机口令加密，口令存系统保护的加密存储（scope `ssh-key-passphrase` + 密钥路径）；存储不可用时退回未加密 0600 并在 UI 明示。经**已验证指纹**的现有连接以 `sh -c` + stdin 追加一行到远端 `~/.ssh/authorized_keys`（缺失时创建 0700/0600；已有文件不改权限、补换行；幂等 `added`/`present`；只接受单行 ssh-ed25519）。随后**仅用密钥**、仅接受已固定指纹做一次新登录验证，成功才把 profile 改为 `auth_method=key`，并删除保存的登录密码。失败则 profile 保持密码登录。
+- 撤销：删除远端 `authorized_keys` 中以 ` botsteam-<profileID>` 结尾的那一行；本机删除密钥文件或把主机改回密码登录。“删除密码…”会同时删掉密钥口令，此后需改回密码登录再重新设置。Windows 目标暂不支持。
+
 ## 8. 文件、规则、历史与租约
 
 - `WorkspaceRef={kind,authority_id,remote_os,path_flavor,canonical_root,root_identity}`；authority 关联已验证 host key、有效 user/port 与 install identity。Unix root identity 用设备/文件 ID，Windows 用 volume identity/file ID 与规范化句柄路径；不能只按别名去重或把同名 `/srv/app` 合并。改主机/目录新建项目，不搬旧历史。
@@ -238,6 +248,10 @@ Terminal 仍使用 settled/failed/aborted；Task 仍使用现有终态语义。
 - scope 内显式“在浏览器打开”或真实 Run Browser 控制可导航；其他 scope guest 禁止访问该 forward URL（含重定向/子请求），Electron guest 网络校验覆盖。仅连接隔离，**不对同一本地机器其他进程形成认证隔离**；Dev 服务不承载管理秘密，默认不打开外部系统浏览器。
 - 失联关闭本地 listener，保留当前页面/表单但标“端口离线”；重连需手动恢复转发、手动刷新，不从后台文件变化、完成事件或历史重放自动导航。会话关闭/项目撤销/断开时释放转发；只收起工作台不销毁页面。
 - 远端 BrowserPreview 文件由 helper 有界读取，经本地同一静态能力 URL/CSP 沙箱提供相对资源；不访问远端任意 HTTP，不映射 `file://`，不把文件复制成默认开发镜像。失联显示不可读取，不能用旧缓存假装刷新成功。
+
+**已实现：预览服务与端口（2026-11）**：
+- helper 新增 `ports`（只读 `/proc/net/tcp{,6}` 列出 loopback/通配监听端口；非 Linux 返回不支持）与 `service_start/stop/status`（每项目一个用户启动的预览命令，`$PORT` 注入，日志有界；随 SSH 连接结束而停止）。API：`GET/POST /api/preview-services`、`GET /api/remote/ports`。本地项目同样可用，服务随 App 退出停止，且不继承 `BOTSTEAM_*` 环境变量。预览服务只能由用户在工作台启动，模型不能启动，也不是任务 Run。
+- 远端二进制资源（图片、PDF 等，≤8 MiB）经 `read_chunk` 读取并以与本地相同的 CSP/Content-Type 提供；旧 helper 退回文本读取。PDF 使用 Chromium 内置查看器（仅允许其进入子框架，禁止顶层导航）。
 
 ## 11. 最小数据/API 草案（新增，不是现有接口承诺）
 

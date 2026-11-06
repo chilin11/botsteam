@@ -1,5 +1,20 @@
 # BotsTeam 审查与验证记录
 
+## 2026-11-05：预览、SSH 断线重连、免密登录与稳定本地签名
+
+- **预览**：远端图片/PDF 等二进制（≤8 MiB）可预览；工具行与文件列表有显式“打开预览 / 打开 localhost:PORT”；Markdown 编辑器有“预览”模式；工作台“预览服务”可启动/停止每项目一个开发服务（本地与 SSH），远端监听端口可列出。
+- **SSH 断线**：失败摘要改为 `SSH not connected: <原因>`；任务卡/文件面板「重新连接 SSH · 继续」；任务执行时自动重连（不批准任何新指纹或安装）。
+- **免密登录**：密码主机可设置 App 专用 ed25519 密钥，验证密钥登录后才切换 profile 并删除保存的密码。
+- **签名**：`scripts/make-signing-identity.sh` 生成本机自签名身份，`build-app.sh` 用它签名，designated requirement 绑定证书叶，重建后钥匙串/TCC 授权不再失效（首次切换需再授权一次）。
+- **验证**：`go test -race ./...` 全部通过，含回环 SSH 端到端（密码重连 → 缺密码 409 → 设置免密 → 仅密钥重连 → UI 读取不自动重连、任务自动重连 → 指纹只确认一次）；Node 379/379；`desktop:test`；隔离后端 + Electron 截图核对任务卡与文件面板的重连入口。**未在真实 VPS 上验证免密与自动重连**；未替换已安装 App。
+
+## 2026-11-05：移除 GPT Fast / service_tier 功能
+
+- **原因（已核实）**：用户唯一的 GPT 链路（CPA 代理 → Codex team 账号）无论发送 `fast`/`priority`/`default`，响应的 `service_tier` 都是 `default`（`response.created` 甚至回显 `auto`）；历史 30 次 Fast Run 全部回退。用户决定删除该功能。
+- **现状**：BotsTeam 不再向任何供应商请求注入 `service_tier` 字段（本机与 SSH `control.ts` 均删除注入与档位观测），不再显示闪电按钮、Bot/模型设置中的 Fast 选项或 Run 档位标签；`/api/models/service-tier` 与运行时 `service-tier` 回报端点已删除；Fast Run 的“禁用原生自动重试”特例随之移除，所有 Run 统一使用原生有界重试。
+- **兼容**：不做破坏性迁移。`employees.service_tier` 列保留但不再读写；旧客户端提交的 `service_tier` 字段被忽略；历史 `service_tier_*` 事件保留在库中但不渲染。`models.json` 里旧的 `botsteam.serviceTier` 声明不再被读取。
+- 下文历史记录中的 Fast 内容仅作存档；`docs/design/gpt-fast.md` 已删除。
+
 ## 最新工作区验收：Fast 闪电入口 + Linux VPS SSH
 
 - **交付状态**：已按用户授权构建 App/DMG、备份替换并启动本地 App；本轮源码提交推送后由 GitHub Actions 单独验证。安装脚本未修改正式数据库、Provider 或用户 SSH 配置，实际启动前后全表/配置校验通过。
@@ -15,7 +30,7 @@
 
 ## 先前开发验收：Remote SSH 首个单元 + 逐 Bot GPT Fast（110f8c5）
 
-- 范围：设计见 [remote-ssh.md](design/remote-ssh.md)（第 0 节为实际状态）与 [gpt-fast.md](design/gpt-fast.md)。只开放 `darwin/arm64->darwin/arm64:posix`；Linux/Windows 远端与非 macOS 客户端 fail closed。
+- 范围：设计见 [remote-ssh.md](design/remote-ssh.md)（第 0 节为实际状态）与 gpt-fast.md（已删除）。只开放 `darwin/arm64->darwin/arm64:posix`；Linux/Windows 远端与非 macOS 客户端 fail closed。
 - 本轮收尾修复：后端二次启动因 `known_hosts` 已存在而整体退出（`OpenTrustStore` 把 `IsExist` 当错误返回）——已修并加重启测试，且 SSH 初始化失败改为仅禁用 SSH（API 503），不再拖垮本地项目；首次连接需下载官方 Pi 时口令在下载确认前被清空导致“口令错误”——已修并加前端回归（含反向验证能抓住原缺陷）；创建 Bot 时空 `service_tier` 被拒（REST 测试失败）——创建时空串视为 auto，更新仍严格；远端写入授权资源改为“规范根/相对路径”；连接列表补 `user@host:port`；远端项目授权卡提示“远端 SSH 账号”。
 - UI 交互（内置 Chromium ~1024 宽，深/浅、中/英，真实 sshd + 远端官方 Pi + LAN 假 Provider）：添加入口 → 表单 → 官方 Pi 下载同意 → 指纹核对 → 安装计划 → Provider 投放同意/撤销 → 目录浏览（私有目录祖先被拒）→ 打开项目 → 侧栏地球图标/输入栏 `SSH · 目录` → 远端 Run 两次授权、文件与 diff → Fast 切换（wire `fast`、Run 卡 confirmed）→ 团队模式 Leader Run → 断开 sshd 会话 → 隔离阻止新任务（草稿保留）→ 后端重启后隔离保留 → 重连后就绪页直接“读取清理回执”→ interrupted 并解除。顺带修：对话框滚动/按钮对齐/行内代码块底色断裂、忙碌态、断开后无返回、已存连接不像可点、离线项目只弹错误、重连后文件不刷新、设置角色列表一字一行。
 - 检查：`ssh_e2e.py` 修复后重跑 53 项 failed=[]；Go `-race` store/remotessh/process/piruntime/permissions/core/engine/api 通过，`go vet ./...`、Windows/Linux 交叉 vet、gofmt 干净；前端 `scripts/*.test.cjs` 全绿（新增 `remote-regression`）。凭据扫描：App SQLite/WAL、后端日志、远端 home 与会话历史均无测试密钥/口令。

@@ -41,5 +41,13 @@ final class DraftStore {
             preferences.edit().putString("drafts", drafts.toString()).apply();
         } catch (Exception ignored) { /* Input remains in the live composer. */ }
     }
+    /** Last visible scope per origin (IDs only, no content); cleared together with drafts. */
+    JSONObject lastView(String origin) {
+        try { return new JSONObject(preferences.getString("view:" + key(origin, "", ""), "{}")); }
+        catch (Exception error) { return new JSONObject(); }
+    }
+    void setLastView(String origin, JSONObject view) {
+        preferences.edit().putString("view:" + key(origin, "", ""), view == null ? "{}" : view.toString()).apply();
+    }
     void clear() { while (drafts.keys().hasNext()) drafts.remove(drafts.keys().next()); preferences.edit().clear().apply(); }
 }

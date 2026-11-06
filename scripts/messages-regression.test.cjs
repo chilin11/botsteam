@@ -167,3 +167,49 @@ test('Loop iteration projection accepts user-selected counts beyond three and an
  const p=create();p.ingest(ev(1,'run_starting','r',''));p.ingest(ev(2,'loop_round','r',JSON.stringify({round:7,max_rounds:3})));assert.equal(p.project([task]).find(r=>r.kind==='reply').loopRound,undefined);
  const source=fs.readFileSync(require('node:path').join(__dirname,'../web/messages.js'),'utf8');assert.match(source,/loop\.max \? `\/\$\{loop\.max\}` : ""/);assert.doesNotMatch(source,/max_rounds<=3/);
 });
+
+const imageEvent=(id,run_id,imageID,time=id)=>ev(id,'image_generated',run_id,JSON.stringify({id:imageID,task_id:task.id,run_id,url:`/api/tasks/${task.id}/images/${imageID}`,file_name:`${imageID}.png`,mime_type:'image/png',provider_id:'CPA',model_id:'gpt-image-2.6-sunburst',width:1024,height:768}),time);
+const IMAGE='image_'+'a'.repeat(32);
+test('image placeholder follows only the observed open GenerateImages call, then the real image',()=>{
+ const p=create(),reply=(t=task)=>p.project([t]).find(row=>row.kind==='reply');
+ p.ingest(ev(1,'run_starting','run1',''));
+ p.ingest(ev(2,'tool_execution_start','run1',JSON.stringify({toolCallId:'read-call',toolName:'read'})));
+ assert.equal(reply().pendingImages.length,0,'other tools never create a placeholder');
+ const start=ev(3,'tool_execution_start','run1',JSON.stringify({toolCallId:'img|fc_1',toolName:'GenerateImages',args:{prompt:'never shown'}}));
+ p.ingest(start);p.ingest(start);
+ let row=reply();assert.equal(row.pendingImages.length,1,'replay does not duplicate');assert.equal(row.pendingImages[0].id,'img|fc_1');
+ assert.equal(JSON.stringify(row.pendingImages).includes('never shown'),false,'no prompt in placeholder data');
+ assert.equal(reply({...task,status:'completed'}).pendingImages.length,0,'stale terminal task snapshot hides it');
+ p.ingest(imageEvent(4,'run1',IMAGE));p.ingest(ev(5,'tool_execution_end','run1',JSON.stringify({toolCallId:'img|fc_1',toolName:'GenerateImages',isError:false})));
+ row=reply();assert.equal(row.pendingImages.length,0);assert.equal(row.images.length,1);assert.equal(row.images[0].id,IMAGE);
+ p.ingest(ev(6,'tool_execution_start','run1',JSON.stringify({toolCallId:'img2',toolName:'GenerateImages'})));
+ p.ingest(ev(7,'tool_execution_end','run1',JSON.stringify({toolCallId:'img2',toolName:'GenerateImages',isError:true})));
+ assert.equal(reply().pendingImages.length,0,'failed generation leaves no placeholder');
+ p.ingest(ev(8,'tool_execution_start','run1',JSON.stringify({toolCallId:'img3',toolName:'GenerateImages'})));assert.equal(reply().pendingImages.length,1);
+ p.ingest(ev(9,'task_cancelled','run1',JSON.stringify({summary:'Stopped'})));assert.equal(reply().pendingImages.length,0,'stop clears it');
+ const older=create();older.ingest(ev(1,'run_starting','old',''));older.ingest(ev(2,'tool_execution_start','old',JSON.stringify({toolCallId:'x',toolName:'GenerateImages'})));older.ingest(ev(3,'text_delta','old','said'));older.ingest(ev(4,'run_starting','new',''));
+ assert.equal(older.project([task]).find(r=>r.runID==='old').pendingImages.length,0,'only the latest Run shows a placeholder');
+});
+test('gallery renders a stable placeholder node and swaps it for the image card',()=>{
+ class El{constructor(tag){this.tagName=tag;this.children=[];this.dataset={};this.attributes={};this.style={setProperty(){}};this.parent=null;this.hidden=false;this.textContent='';}
+  set className(v){this._cls=v;}get className(){return this._cls||'';}
+  append(...n){for(const x of n)this.appendChild(x);}appendChild(x){x.parent?.children.splice(x.parent.children.indexOf(x),1);x.parent=this;this.children.push(x);return x;}
+  insertBefore(x,ref){x.parent?.children.splice(x.parent.children.indexOf(x),1);x.parent=this;const i=ref?this.children.indexOf(ref):-1;if(i<0)this.children.push(x);else this.children.splice(i,0,x);return x;}
+  remove(){if(this.parent){this.parent.children.splice(this.parent.children.indexOf(this),1);this.parent=null;}}
+  setAttribute(k,v){this.attributes[k]=v;}addEventListener(){}
+  find(cls){if(this.className.split(' ').includes(cls))return this;for(const c of this.children){const f=c.find?.(cls);if(f)return f;}return null;}
+  text(){return this.textContent+this.children.map(c=>c.text?.()||'').join('');}}
+ const c={window:{},document:{createElement:tag=>new El(tag)}};vm.createContext(c);vm.runInContext(fs.readFileSync(require('node:path').join(__dirname,'../web/messages.js'),'utf8'),c);
+ const ui=new c.window.BotsTeamConversationUI(),ref={card:new El('article'),authorInfo:new El('div'),typingCursor:{style:{}},lastActivityLabel:new El('span')};
+ const base={kind:'reply',task,runID:'run1',images:[],activity:null};
+ ui.update(ref,{...base,pendingImages:[{id:'img|fc_1',at:'t'}]},false);
+ const gallery=ref.card.find('imagegen-gallery');assert.ok(gallery);assert.equal(gallery.hidden,false);
+ const pending=gallery.children[0];assert.ok(pending.className.includes('imagegen-pending'));
+ assert.equal(pending.find('imagegen-thumbnail').dataset.state,'generating');assert.match(pending.text(),/正在生成图片/);
+ ui.update(ref,{...base,pendingImages:[{id:'img|fc_1',at:'t'}]},true);
+ assert.equal(gallery.children[0],pending,'same node across renders');assert.match(pending.text(),/Generating image/);
+ const image={id:IMAGE,task_id:task.id,run_id:'run1',url:`/api/tasks/${task.id}/images/${IMAGE}`,file_name:`${IMAGE}.png`,mime_type:'image/png',provider_id:'CPA',model_id:'gpt-image-2.6-sunburst',width:1024,height:768};
+ ui.update(ref,{...base,images:[image],pendingImages:[]},true);
+ assert.equal(gallery.children.length,1);assert.equal(gallery.children[0].className.includes('imagegen-pending'),false);assert.equal(gallery.children[0].find('imagegen-thumbnail').dataset.state,'loading');
+ ui.update(ref,{...base,images:[],pendingImages:[]},true);assert.equal(gallery.hidden,true);
+});

@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const root = path.resolve(__dirname, '..');
 class Element {
-  constructor(tag = 'div') { this.tagName = tag; this.children = []; this.value = ''; this.style = {}; this.dataset = {}; this.attrs = {}; this.listeners = {}; this.disabled = false; const classes = new Set(); this.classList = { toggle: (key, on) => on ? classes.add(key) : classes.delete(key), contains: key => classes.has(key) }; }
+  constructor(tag = 'div') { this.tagName = tag; this.children = []; this.value = ''; this.style = {}; this.dataset = {}; this.attrs = {}; this.listeners = {}; this.disabled = false; const classes = new Set(); this.classList = { add:key=>classes.add(key), remove:key=>classes.delete(key), toggle: (key, on) => on ? classes.add(key) : classes.delete(key), contains: key => classes.has(key) }; }
   appendChild(child) { this.children.push(child); return child; }
   append(...children) { this.children.push(...children); }
   replaceChildren(...children) { this.children = children; this._text = ''; }
@@ -17,10 +17,11 @@ class Element {
 }
 function fixture() {
   const elements = new Map(), requests = [], storage = new Map();
-  const document = { documentElement: { dataset: {} }, createElement: tag => new Element(tag), getElementById(id) { if (!elements.has(id)) elements.set(id, new Element()); return elements.get(id); } };
+  const document = { documentElement: new Element(), createElement: tag => new Element(tag), getElementById(id) { if (!elements.has(id)) elements.set(id, new Element()); return elements.get(id); } };
   let handler = async (url) => ({ ok: true, json: async () => url === '/api/providers' ? [] : { ok: true, models: [] } });
-  const context = { window: {}, document, URL, localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) }, confirm: () => true };
+  const context = { window: {addEventListener(){}}, document, URL, localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) }, confirm: () => true, getComputedStyle:()=>({}), requestAnimationFrame:()=>0, cancelAnimationFrame(){} };
   vm.createContext(context);
+  vm.runInContext(fs.readFileSync(path.join(root, 'web/theme.js'), 'utf8'), context);
   vm.runInContext(fs.readFileSync(path.join(root, 'web/provider-presets.js'), 'utf8'), context);
   vm.runInContext(fs.readFileSync(path.join(root, 'web/settings.js'), 'utf8'), context);
   const controller = new context.window.BotsTeamSettings({ api: (url, options) => { requests.push({ url, options }); return handler(url, options); }, language: () => 'en', onProviders() {}, onLanguage() {}, openKnowledge() {}, openPlugins() {} });
@@ -33,7 +34,7 @@ test('editing a saved provider never puts its masked key into the input or stora
   assert.equal(f.document.getElementById('prov-key-input').value, '');
   assert.equal(f.document.getElementById('prov-id-input').disabled, true);
   assert.equal(f.controller.draft().api, 'openai-responses');
-  assert.equal(f.storage.size, 1); assert.equal(f.storage.get('botsteam_theme'), 'dark');
+  assert.equal(f.storage.size, 0, 'theme bootstrap reads saved preferences without rewriting storage');
   assert.match(f.document.getElementById('prov-key-input').placeholder, /leave blank/);
 });
 test('switching providers refreshes the visible protocol and never changes another provider', async () => {
@@ -236,40 +237,278 @@ test('late catalog metadata for a previous endpoint is ignored',async()=>{
   f.document.getElementById('prov-url-input').value='https://different.example/v1';resolve({ok:true,json:async()=>({defaults:{one:{contextWindow:1000000,source:'models.dev'}}})});
   await new Promise(done=>setImmediate(done));assert.equal(f.controller.draft().models[0].botsteam,undefined);
 });
-test('skills panel renders rich cards with collapsible body and supports authoring drawer', async () => {
+const skillMetadata = { id: 's1', project_id: 'proj-sample', employee_id: 'bot_operator', name: 'gui-automation', revision: 2, description: 'Desk observation and clicks', body: '' };
+const response = (data, status = 200) => ({ ok: status >= 200 && status < 300, status, json: async () => data });
+const nonJSON = status => ({ ok: status >= 200 && status < 300, status, json: async () => { throw new SyntaxError('Unexpected token < in secret proxy HTML'); } });
+function deferred() { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; }
+function skillFixture() {
   const f = fixture();
-  f.controller.options.project = () => ({ id: 'proj-sample' });
-  f.controller.options.employees = () => [
-    { id: 'bot_operator', name: '桌面操作员', role: 'operator' },
-    { id: 'bot_leader', name: 'Leader', role: 'leader' }
-  ];
-  f.setHandler(async url => {
-    if (url.startsWith('/api/skills')) {
-      return {
-        ok: true,
-        json: async () => [
-          { id: 's1', project_id: 'proj-sample', employee_id: 'bot_operator', name: 'gui-automation', revision: 2, description: 'Desk observation and clicks', body: 'Step 1: observe\nStep 2: act' }
-          ,{ id: 'builtin_computer_use', project_id: '', employee_id: '', name: 'computer-use', revision: 1, builtin: true, description: 'Computer Use desktop GUI automation', body: '# Computer Use' }
-        ]
-      };
-    }
-    return { ok: true, json: async () => [] };
-  });
+  f.project = 'proj-sample';
+  f.employees = [{ id: 'bot_operator', name: '桌面操作员' }, { id: 'bot_leader', name: 'Leader' }];
+  f.controller.options.project = () => f.project ? { id: f.project } : null;
+  f.controller.options.employees = () => f.employees;
+  f.list = f.document.getElementById('settings-skills-list');
+  f.form = f.document.getElementById('skill-editor-form');
+  f.drawer = f.document.getElementById('skill-editor-drawer');
+  f.feedback = f.document.getElementById('skill-save-feedback');
+  f.button = new Element('button');
+  f.form.querySelector = selector => selector === 'button[type="submit"]' ? f.button : null;
+  f.field = key => f.document.getElementById({ name: 'skill-name-input', description: 'skill-desc-input', body: 'skill-body-input', employee_id: 'skill-employee-select' }[key]);
+  f.fill = () => {
+    f.field('name').value = ' gui-automation ';
+    f.field('description').value = ' Desk observation and clicks ';
+    f.field('body').value = ' \nStep 1: observe\n  Step 2: <act>\n ';
+    f.field('employee_id').value = 'bot_leader';
+    f.drawer.open = true;
+  };
+  f.submit = () => f.form.listeners.submit({ preventDefault() {} });
+  f.setHandler(async () => response([skillMetadata]));
+  return f;
+}
+const skillPreview = card => card.children.find(child => child.tagName === 'pre');
+const skillToggle = card => card.children.find(child => child.tagName === 'button');
+const createdSkill = () => response({ ...skillMetadata, employee_id: 'bot_leader', body: 'Step 1: observe\n  Step 2: <act>', active: true }, 201);
+
+test('skills cards use metadata, lazy private instructions and static built-in instructions', async () => {
+  const f = skillFixture(), body = 'Step 1: observe\nStep 2: <script>act</script>';
+  f.setHandler(async url => response(url.startsWith('/api/skills?') ? [skillMetadata,
+    { id: 'builtin_computer_use', name: 'computer-use', revision: 1, builtin: true, description: 'Computer Use desktop GUI automation', body: '# Computer Use' }
+  ] : { ...skillMetadata, body }));
   await f.controller.loadSkills();
-  const list = f.document.getElementById('settings-skills-list');
-  assert.equal(list.children.length, 2);
-  const builtin = list.children[1];
-  assert.match(builtin.textContent, /computer-use/);
-  assert.match(builtin.textContent, /Built-in|内置/);
-  assert.doesNotMatch(builtin.textContent, /r1 ·/, 'built-in skills are not owned by one member');
-  const card = list.children[0];
+  assert.equal(f.requests.length, 1, 'metadata load must not eagerly fetch bodies');
+  assert.equal(f.list.children.length, 2);
+  const [card, builtin] = f.list.children;
   assert.match(card.textContent, /gui-automation/);
   assert.match(card.textContent, /桌面操作员/);
   assert.match(card.textContent, /Desk observation and clicks/);
-  assert.match(card.textContent, /Step 1: observe/);
-  const empSelect = f.document.getElementById('skill-employee-select');
-  assert.equal(empSelect.children.length, 2);
-  assert.equal(empSelect.children[0].value, 'bot_operator');
+  assert.equal(skillPreview(card).textContent, '');
+  assert.equal(skillPreview(card).hidden, true);
+  await skillToggle(card).listeners.click();
+  assert.equal(f.requests[1].url, '/api/skills/s1?project_id=proj-sample&employee_id=bot_operator');
+  assert.equal(skillPreview(card).textContent, body);
+  assert.equal(skillPreview(card).children.length, 0, 'instructions are text, never HTML');
+  assert.equal(skillPreview(card).hidden, false);
+  await skillToggle(card).listeners.click();
+  assert.equal(skillPreview(card).hidden, true);
+  await skillToggle(card).listeners.click();
+  assert.equal(skillPreview(card).hidden, false);
+  assert.equal(f.requests.length, 2, 'successful private details are cached per card');
+  assert.match(builtin.textContent, /computer-use/);
+  assert.match(builtin.textContent, /Built-in/);
+  assert.doesNotMatch(builtin.textContent, /r1 ·/);
+  await skillToggle(builtin).listeners.click();
+  assert.equal(skillPreview(builtin).hidden, false);
+  assert.equal(skillPreview(builtin).textContent, '# Computer Use');
+  assert.equal(f.requests.length, 2, 'built-in preview needs no extra request');
+  assert.equal(f.field('employee_id').children.length, 2);
+});
+
+test('same-project skills refresh renders only the newest response without duplicate cards', async () => {
+  const f = skillFixture(), old = deferred(), latest = deferred();
+  f.setHandler(() => f.requests.length === 1 ? old.promise : latest.promise);
+  const first = f.controller.loadSkills(), second = f.controller.loadSkills();
+  latest.resolve(response([{ ...skillMetadata, name: 'latest-skill' }])); await second;
+  old.resolve(response([{ ...skillMetadata, name: 'stale-skill' }])); await first;
+  assert.equal(f.list.children.length, 1);
+  assert.match(f.list.textContent, /latest-skill/);
+  assert.doesNotMatch(f.list.textContent, /stale-skill/);
+});
+
+test('A-B-A project loads reject both earlier projects and the earlier A generation', async () => {
+  const f = skillFixture(), pending = [deferred(), deferred(), deferred()];
+  f.setHandler(() => pending[f.requests.length - 1].promise);
+  const firstA = f.controller.loadSkills();
+  f.project = 'project-b'; const b = f.controller.loadSkills();
+  f.project = 'proj-sample'; const lastA = f.controller.loadSkills();
+  pending[2].resolve(response([{ ...skillMetadata, name: 'current-a' }])); await lastA;
+  pending[1].resolve(response([{ ...skillMetadata, name: 'stale-b' }])); await b;
+  pending[0].resolve(response([{ ...skillMetadata, name: 'stale-a' }])); await firstA;
+  assert.equal(f.list.children.length, 1);
+  assert.match(f.list.textContent, /current-a/);
+  assert.doesNotMatch(f.list.textContent, /stale-/);
+});
+
+test('late skills list errors cannot overwrite a newer successful refresh', async () => {
+  const f = skillFixture(), old = deferred();
+  f.setHandler(() => f.requests.length === 1 ? old.promise : Promise.resolve(response([skillMetadata])));
+  const first = f.controller.loadSkills(); await f.controller.loadSkills();
+  old.resolve(nonJSON(502)); await first;
+  assert.equal(f.list.children.length, 1);
+  assert.doesNotMatch(f.list.textContent, /502|secret proxy/);
+});
+
+test('skills refresh preserves the selected Bot, and a removed owner never silently becomes the first Bot', async () => {
+  const f = skillFixture(); await f.controller.loadSkills();
+  f.field('employee_id').value = 'bot_leader';
+  await f.controller.loadSkills(); await f.controller.loadSkills();
+  assert.equal(f.field('employee_id').value, 'bot_leader');
+  assert.equal(f.field('employee_id').children.length, 2);
+  f.employees = [f.employees[0]];
+  await f.controller.loadSkills(); await f.controller.loadSkills();
+  assert.equal(f.field('employee_id').value, '');
+});
+
+test('private skill detail requests encode IDs and ignore duplicate clicks while loading', async () => {
+  const f = skillFixture(), pending = deferred(), metadata = { ...skillMetadata, id: 'skill /?#', employee_id: 'bot &/?' };
+  f.project = 'project &/?';
+  f.setHandler(url => url.startsWith('/api/skills?') ? Promise.resolve(response([metadata])) : pending.promise);
+  await f.controller.loadSkills();
+  const toggle = skillToggle(f.list.children[0]), first = toggle.listeners.click();
+  await toggle.listeners.click();
+  assert.equal(toggle.disabled, true);
+  assert.equal(f.requests.length, 2);
+  assert.equal(f.requests[1].url, `/api/skills/${encodeURIComponent(metadata.id)}?project_id=${encodeURIComponent(f.project)}&employee_id=${encodeURIComponent(metadata.employee_id)}`);
+  pending.resolve(response({ ...metadata, body: '' })); await first;
+  assert.equal(toggle.disabled, false);
+  assert.equal(skillPreview(f.list.children[0]).hidden, false, 'an empty valid body is still viewable');
+  await toggle.listeners.click();
+  assert.equal(f.requests.length, 2, 'an empty body is cached too');
+});
+
+for (const [label, failure] of [
+  ['HTTP JSON', response({ error: 'Wrong owner' }, 404)], ['HTTP non-JSON', nonJSON(503)], ['successful non-JSON', nonJSON(200)],
+  ['error object', response({ error: 'Not a skill' })], ['wrong skill ID', response({ ...skillMetadata, id: 'other', body: 'wrong' })],
+  ['non-string body', response({ ...skillMetadata, body: 12 })], ['null', response(null)], ['array', response([])], ['string', response('not a skill')]
+]) test(`private skill preview rejects ${label} and permits retry`, async () => {
+  const f = skillFixture(); let attempts = 0;
+  f.setHandler(async url => url.startsWith('/api/skills?') ? response([skillMetadata]) : ++attempts === 1 ? failure : response({ ...skillMetadata, body: 'retry instructions' }));
+  await f.controller.loadSkills();
+  const card = f.list.children[0], toggle = skillToggle(card), preview = skillPreview(card);
+  await toggle.listeners.click();
+  assert.equal(toggle.disabled, false);
+  assert.equal(preview.hidden, false);
+  assert.match(preview.textContent, /HTTP|Invalid skill detail/);
+  assert.doesNotMatch(preview.textContent, /secret proxy/);
+  assert.match(toggle.textContent, /Retry/);
+  await toggle.listeners.click();
+  assert.equal(preview.hidden, false);
+  assert.equal(preview.textContent, 'retry instructions');
+  assert.equal(attempts, 2);
+});
+
+for (const change of ['refresh', 'project', 'A-B-A']) test(`late private details do not render after ${change}`, async () => {
+  const f = skillFixture(), pending = deferred();
+  f.setHandler(url => url.startsWith('/api/skills?') ? Promise.resolve(response([skillMetadata])) : pending.promise);
+  await f.controller.loadSkills();
+  const oldPreview = skillPreview(f.list.children[0]), load = skillToggle(f.list.children[0]).listeners.click();
+  if (change !== 'refresh') f.project = 'project-b';
+  await f.controller.loadSkills();
+  if (change === 'A-B-A') { f.project = 'proj-sample'; await f.controller.loadSkills(); }
+  pending.resolve(response({ ...skillMetadata, body: 'STALE SECRET' })); await load;
+  assert.equal(oldPreview.textContent, '');
+  assert.equal(oldPreview.hidden, true);
+  assert.doesNotMatch(f.list.textContent, /STALE SECRET/);
+});
+
+test('late private detail errors do not appear in a newer list generation', async () => {
+  const f = skillFixture(), pending = deferred();
+  f.setHandler(url => url.startsWith('/api/skills?') ? Promise.resolve(response([skillMetadata])) : pending.promise);
+  await f.controller.loadSkills();
+  const oldPreview = skillPreview(f.list.children[0]), load = skillToggle(f.list.children[0]).listeners.click();
+  await f.controller.loadSkills(); pending.resolve(nonJSON(502)); await load;
+  assert.equal(oldPreview.textContent, '');
+  assert.doesNotMatch(f.list.textContent, /502/);
+});
+
+test('skill create has one submit handler, one in-flight request, a narrow payload and immediate close', async () => {
+  const f = skillFixture(), pending = deferred(); f.fill();
+  f.setHandler((url, options) => options?.method === 'POST' ? pending.promise : Promise.resolve(response([skillMetadata])));
+  const first = f.submit(); await f.submit();
+  assert.equal(f.button.disabled, true);
+  assert.equal(f.requests.length, 1);
+  assert.equal(f.requests[0].url, '/api/skills');
+  assert.deepEqual(JSON.parse(JSON.stringify(f.requests[0].options.body)), { project_id: 'proj-sample', employee_id: 'bot_leader', name: 'gui-automation', description: 'Desk observation and clicks', body: 'Step 1: observe\n  Step 2: <act>' });
+  pending.resolve(createdSkill()); await first;
+  assert.equal(f.button.disabled, false);
+  assert.equal(f.drawer.open, false);
+  for (const key of ['name', 'description', 'body']) assert.equal(f.field(key).value, '');
+  assert.match(f.feedback.textContent, /Skill saved/);
+  assert.equal(f.requests.filter(request => request.options?.method === 'POST').length, 1);
+  assert.equal(f.field('employee_id').value, 'bot_leader');
+  f.drawer.open = true;
+  await new Promise(done => setImmediate(done));
+  assert.equal(f.drawer.open, true, 'no delayed close may stomp a reopened drawer');
+  const app = fs.readFileSync(path.join(root, 'web/app.js'), 'utf8');
+  assert.doesNotMatch(app, /getElementById\("skill-editor-form"\).*addEventListener\("submit"/);
+  assert.match(app, /getElementById\("btn-cancel-skill"\)/, 'keep the existing cancel behavior');
+});
+
+for (const [label, failure, status] of [['non-JSON failure', nonJSON(502), 502], ['name conflict', response({ error: 'Skill already exists' }, 409), 409]]) test(`skill create ${label} retains the draft and displays HTTP status`, async () => {
+  const f = skillFixture(); f.fill(); const before = JSON.stringify(f.controller.skillDraft());
+  f.setHandler(async () => failure); await f.submit();
+  assert.equal(JSON.stringify(f.controller.skillDraft()), before);
+  assert.equal(f.drawer.open, true);
+  assert.equal(f.button.disabled, false);
+  assert.match(f.feedback.textContent, new RegExp(`HTTP ${status}`));
+  assert.doesNotMatch(f.feedback.textContent, /secret proxy|Skill saved/);
+  f.setHandler(async (url, options) => options?.method === 'POST' ? createdSkill() : response([]));
+  await f.submit(); assert.equal(f.drawer.open, false, 'a failed save remains retryable');
+});
+
+for (const key of ['name', 'description', 'body', 'employee_id']) test(`late skill save success preserves a changed ${key}`, async () => {
+  const f = skillFixture(), pending = deferred(); f.fill(); f.setHandler(() => pending.promise);
+  const save = f.submit(), feedback = f.feedback.textContent;
+  f.field(key).value = 'new draft value';
+  const draft = JSON.stringify(f.controller.skillDraft());
+  pending.resolve(createdSkill()); await save;
+  assert.equal(JSON.stringify(f.controller.skillDraft()), draft);
+  assert.equal(f.drawer.open, true);
+  assert.equal(f.feedback.textContent, feedback);
+  assert.equal(f.button.disabled, false);
+  assert.equal(f.requests.length, 1, 'stale completion does not refresh or mutate the editor');
+});
+
+test('draft edit epochs invalidate a save even if the user restores the original text', async () => {
+  const f = skillFixture(), pending = deferred(); f.fill(); f.setHandler(() => pending.promise);
+  const before = JSON.stringify(f.controller.skillDraft()), save = f.submit();
+  f.form.listeners.input(); f.form.listeners.change();
+  pending.resolve(createdSkill()); await save;
+  assert.equal(JSON.stringify(f.controller.skillDraft()), before);
+  assert.equal(f.drawer.open, true);
+  assert.doesNotMatch(f.feedback.textContent, /Skill saved/);
+});
+
+for (const change of ['project', 'A-B-A']) test(`late skill save completion is invalid after ${change}`, async () => {
+  const f = skillFixture(), pending = deferred(); f.fill();
+  f.setHandler((url, options) => options?.method === 'POST' ? pending.promise : Promise.resolve(response([])));
+  const before = JSON.stringify(f.controller.skillDraft()), save = f.submit(), feedback = f.feedback.textContent;
+  f.project = 'project-b'; await f.controller.loadSkills();
+  if (change === 'A-B-A') { f.project = 'proj-sample'; await f.controller.loadSkills(); }
+  pending.resolve(createdSkill()); await save;
+  assert.equal(JSON.stringify(f.controller.skillDraft()), before);
+  assert.equal(f.drawer.open, true);
+  assert.equal(f.feedback.textContent, feedback);
+  assert.equal(f.button.disabled, false);
+});
+
+test('late save errors leave edited draft feedback alone and missing querySelector is supported', async () => {
+  const f = skillFixture(), pending = deferred(); f.fill(); delete f.form.querySelector;
+  f.setHandler(() => pending.promise); const save = f.submit();
+  f.field('body').value = 'new instructions'; f.feedback.textContent = 'New feedback';
+  pending.resolve(nonJSON(503)); await save;
+  assert.equal(f.field('body').value, 'new instructions');
+  assert.equal(f.feedback.textContent, 'New feedback');
+  assert.equal(f.controller.skillSaving, false);
+});
+
+test('ordinary same-project list refresh does not invalidate an unchanged pending skill draft', async () => {
+  const f = skillFixture(), pending = deferred(); f.fill();
+  f.setHandler((url, options) => options?.method === 'POST' ? pending.promise : Promise.resolve(response([skillMetadata])));
+  const save = f.submit(); await f.controller.loadSkills();
+  pending.resolve(createdSkill()); await save;
+  assert.equal(f.drawer.open, false);
+  assert.equal(f.field('name').value, '');
+  assert.match(f.feedback.textContent, /Skill saved/);
+});
+
+test('late skill save success never overwrites newer feedback even with an unchanged draft', async () => {
+  const f = skillFixture(), pending = deferred(); f.fill(); f.setHandler(() => pending.promise);
+  const before = JSON.stringify(f.controller.skillDraft()), save = f.submit();
+  f.feedback.textContent = 'New editor feedback'; pending.resolve(createdSkill()); await save;
+  assert.equal(f.feedback.textContent, 'New editor feedback');
+  assert.equal(JSON.stringify(f.controller.skillDraft()), before);
+  assert.equal(f.drawer.open, true);
+  assert.equal(f.button.disabled, false);
 });
 
 test('Delete is offered only for saved providers and the save bar marks unsaved drafts', () => {
@@ -288,7 +527,7 @@ test('Delete is offered only for saved providers and the save bar marks unsaved 
 test('Remote SSH has its own managed settings tab and closes UI without closing connections', () => {
   const f = fixture(), calls = [];
   f.controller.remoteSSH = { mountManager: el => calls.push(['mount', el]), hideManager: () => calls.push(['hide']) };
-  f.controller.remoteAccess = { load: () => calls.push(['mobile']), hide() {} };
+  f.controller.remoteAccess = { load: () => calls.push(['mobile']), hide() {}, leave() {} };
   f.controller.selectTab('remote-ssh');
   assert.equal(f.controller.tab, 'remote-ssh');
   assert.equal(f.document.getElementById('pane-remote-ssh').style.display, 'block');

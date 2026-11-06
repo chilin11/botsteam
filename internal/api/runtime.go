@@ -102,6 +102,8 @@ func (s *Server) extraRoutes() {
 		_, _ = s.store.RecordEvent(r.Context(), "", "", "plugin_enable", string(audit))
 		writeJSON(w, 200, map[string]bool{"ok": true})
 	})
+	s.mux.HandleFunc("POST /api/skills", s.handleCreateSkill)
+	s.mux.HandleFunc("GET /api/skills/{id}", s.handleSkillDetail)
 	s.mux.HandleFunc("GET /api/skills", func(w http.ResponseWriter, r *http.Request) {
 		projectID := r.URL.Query().Get("project_id")
 		if projectID == "" {
@@ -135,8 +137,6 @@ func (s *Server) serveRuntime(w http.ResponseWriter, r *http.Request, run permis
 			return
 		}
 		s.serveRuntimeFile(ctx, w, r, run)
-	case "/api/runtime/service-tier":
-		s.serveServiceTier(w, r.WithContext(ctx), run)
 	case "/api/runtime/model-observation":
 		s.serveModelObservation(w, r.WithContext(ctx), run)
 	case "/api/runtime/browser":
@@ -225,6 +225,10 @@ func (s *Server) serveRuntime(w http.ResponseWriter, r *http.Request, run permis
 			writeError(w, 403, "tool category is disabled for this role")
 			return
 		}
+		if req.Name == "GenerateImages" {
+			s.serveGenerateImages(ctx, w, r, run, req.CallID, req.Args)
+			return
+		}
 		var result any
 		if s.runtimeIsSSH(ctx, run) {
 			switch req.Name {
@@ -275,6 +279,10 @@ func (s *Server) serveRuntime(w http.ResponseWriter, r *http.Request, run permis
 				return
 			}
 			writeJSON(w, 200, map[string]any{"ok": true, "path": args.Path, "status": "preview_requested", "note": "File exists; preview requested in the workbench. This is not visual verification."})
+			return
+		}
+		if req.Name == "grep" || req.Name == "find" || req.Name == "ls" {
+			s.serveSearchTool(ctx, w, run, req.Name, req.Args)
 			return
 		}
 		if req.Name == "todo_write" {
@@ -474,9 +482,6 @@ func (s *Server) handleSSEEvents(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 }
-
-// Kept separate to make resource strings safe for terminal/UI audit logs.
-func trimText(s string) string { return strings.TrimSpace(s) }
 
 // serveComputerUse asks the broker for every desktop observation/control call;
 // persistent project grants apply, otherwise the user approves in the workbench.

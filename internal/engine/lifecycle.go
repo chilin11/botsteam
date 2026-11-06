@@ -4,7 +4,6 @@ import (
 	"botsteam/internal/core"
 	"botsteam/internal/piruntime"
 	"botsteam/internal/store"
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -16,8 +15,8 @@ import (
 	"time"
 )
 
-// maxRunThinkingBytes bounds persisted reasoning text per Run.
-const maxRunThinkingBytes = 256 * 1024
+// yieldGrace bounds how long a yielding Leader may finish its current turn.
+var yieldGrace = 15 * time.Second
 
 func (e *Engine) execute(j *job) (result error) {
 	// Load on a fresh context so even cancellation before the goroutine starts is durable.
@@ -44,6 +43,7 @@ func (e *Engine) execute(j *job) (result error) {
 		reason := ""
 		if result != nil {
 			reason = result.Error()
+			summary = offlineOr(result, reason, summary)
 			if errors.Is(result, errDependencyInterrupted) {
 				summary = "Not executed: upstream was interrupted by the user"
 			} else if errors.Is(result, errDependencyFailed) {
@@ -91,7 +91,7 @@ func (e *Engine) execute(j *job) (result error) {
 		if emp == nil {
 			return fmt.Errorf("employee %s not found", t.AssignedEmployeeID)
 		}
-		emp, getErr = e.ResolveEmployeeModel(j.ctx, p, emp)
+		emp, getErr = e.resolveTaskEmployeeModel(j.ctx, p, emp, t)
 		if getErr != nil {
 			return getErr
 		}
@@ -304,30 +304,25 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 	}
 	prompt.full += loopSuffix
 	nextMarker := nextSessionMarker(t, plan, teamSHA, rulesSHA, promptCacheKey(emp, prompt.system), prompt.workflows != nil)
-	serviceTier, err := piruntime.ResolveServiceTier(e.opts.AgentDir, emp.ProviderID, emp.ModelID, emp.ServiceTier)
-	if err != nil {
-		return fmt.Errorf("service tier: %w", err)
-	}
 	systemHash, taskHash := sha256.Sum256([]byte(prompt.system)), sha256.Sum256([]byte(prompt.full))
 	instructionRefs := append([]instructionSnapshot(nil), prompt.instructions...)
 	for i := range instructionRefs {
 		instructionRefs[i].Content = ""
 	}
 	input, _ := json.Marshal(struct {
-		Version       int                           `json:"version"`
-		TaskID        string                        `json:"task_id"`
-		InputVersion  int                           `json:"input_version"`
-		References    []core.InputReference         `json:"references"`
-		ContextBytes  int                           `json:"context_bytes"`
-		SystemSHA256  string                        `json:"system_sha256"`
-		TaskSHA256    string                        `json:"task_sha256"`
-		Instructions  []instructionSnapshot         `json:"instruction_snapshots"`
-		ServiceTier   piruntime.ServiceTierSnapshot `json:"service_tier"`
-		SessionMode   string                        `json:"session_mode"`
-		SessionReason string                        `json:"session_reason"`
-		WorkItemID    string                        `json:"work_item_id"`
-		PromptBytes   int                           `json:"prompt_bytes"`
-	}{2, t.ID, t.InputVersion, refs, len(prompt.context), fmt.Sprintf("%x", systemHash[:]), fmt.Sprintf("%x", taskHash[:]), instructionRefs, serviceTier, plan.mode(), plan.reason, plan.workItemID, len(prompt.full)})
+		Version       int                   `json:"version"`
+		TaskID        string                `json:"task_id"`
+		InputVersion  int                   `json:"input_version"`
+		References    []core.InputReference `json:"references"`
+		ContextBytes  int                   `json:"context_bytes"`
+		SystemSHA256  string                `json:"system_sha256"`
+		TaskSHA256    string                `json:"task_sha256"`
+		Instructions  []instructionSnapshot `json:"instruction_snapshots"`
+		SessionMode   string                `json:"session_mode"`
+		SessionReason string                `json:"session_reason"`
+		WorkItemID    string                `json:"work_item_id"`
+		PromptBytes   int                   `json:"prompt_bytes"`
+	}{2, t.ID, t.InputVersion, refs, len(prompt.context), fmt.Sprintf("%x", systemHash[:]), fmt.Sprintf("%x", taskHash[:]), instructionRefs, plan.mode(), plan.reason, plan.workItemID, len(prompt.full)})
 	run := &core.Run{ID: runID, TaskID: t.ID, EmployeeID: emp.ID, ModelID: emp.ModelID, ThinkingLevel: emp.ThinkingLevel, Status: core.RunStarting, InputPrompt: string(input)}
 	e.mu.Lock()
 	if j.ctx.Err() != nil {
@@ -345,11 +340,6 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 		return err
 	}
 	defer e.cancelRunQuestions(t.ID, runID)
-	endServiceTier, err := e.beginServiceTierRun(j.ctx, t.ID, runID, serviceTier)
-	if err != nil {
-		return err
-	}
-	defer endServiceTier()
 	var client *piruntime.Client
 	var setup RunSetup
 	var finishEvents func() (string, error)
@@ -469,7 +459,7 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 		if result != nil || cleanupErr != nil {
 			status, rs = core.TaskFailed, core.RunFailed
 			reason = fmt.Sprint(errors.Join(result, cleanupErr))
-			summary = store.BoundText("Execution failed: "+reason, 8192)
+			summary = offlineOr(result, reason, store.BoundText("Execution failed: "+reason, 8192))
 		}
 		if j.ctx.Err() != nil {
 			status, rs = core.TaskCancelled, core.RunAborted
@@ -514,7 +504,6 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 	for k, v := range setup.Env {
 		env[k] = v
 	}
-	serviceTierEnv(env, serviceTier, emp.ProviderID, emp.ModelID)
 	// Stable per-member cache key: runs share the cached tools+system prefix.
 	env["BOTSTEAM_CACHE_KEY"] = promptCacheKey(emp, prompt.system)
 	// Gateways route one conversation to one backend by this hyphenated header
@@ -539,7 +528,8 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 		}
 	}
 	config := piruntime.Config{PiPath: e.opts.PiPath, WorkDir: root, AgentDir: e.opts.AgentDir, SystemPrompt: prompt.system, ExtensionPath: setup.ExtensionPath, Env: env, MCPSnapshot: setup.MCPSnapshot, ProviderID: emp.ProviderID, ModelID: emp.ModelID, ThinkingLevel: thinking, AutoCompaction: &emp.AutoCompact, SessionDir: plan.dir, SessionID: plan.id, SessionFile: sessionFile}
-	config.TransientRetry = serviceTier.Preference != "fast"
+	// Native Pi retries transient model failures within this Run; it never replays tools.
+	config.TransientRetry = true
 	if setup.WorkDir != "" {
 		config.WorkDir = setup.WorkDir
 		config.SessionFile = plan.file
@@ -582,11 +572,6 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 	startedAt := time.Now()
 	if err = e.emit(j.ctx, t.ID, runID, "run_starting", emp.ID); err != nil {
 		return err
-	}
-	// Native Pi retries transient model failures within this Run. It does not
-	// restart the task or replay completed tools. Fast keeps its no-retry policy.
-	if err = client.ConfigureServiceTierRetry(j.ctx, serviceTier); err != nil {
-		return fmt.Errorf("disable Fast automatic retry: %w", err)
 	}
 	effective, err := client.ConfirmStartup(j.ctx)
 	if err != nil {
@@ -710,212 +695,6 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 		}
 	}
 	return nil
-}
-
-// The pump owns WIP text. Its closure joins the goroutine before reading it; deltas
-// never feed finalText. The run subscription is reliable so persisted tool events and
-// observed changed_files are complete; SQLite events are the replayable history.
-// yieldGrace bounds how long a yielding Leader may finish its current turn.
-var yieldGrace = 15 * time.Second
-
-func (e *Engine) streamEvents(client *piruntime.Client, taskID, runID string, emp *core.Employee, observed *observedChanges) (func() (string, error), func(), func(context.Context, int, int) error) {
-	ch := make(chan piruntime.EventRecord, 256)
-	client.SubscribeEventsReliable(ch)
-	done := make(chan struct{})
-	roundAck := make(chan error, 1)
-	statsCtx, stopStats := context.WithCancel(context.Background())
-	statsRequests := make(chan struct{}, 1)
-	statsDone := make(chan struct{})
-	stopRefresh := func() { stopStats(); <-statsDone }
-	go func() {
-		defer close(statsDone)
-		for {
-			select {
-			case <-statsCtx.Done():
-				return
-			case <-statsRequests:
-			}
-			timer := time.NewTimer(100 * time.Millisecond)
-			select {
-			case <-statsCtx.Done():
-				timer.Stop()
-				return
-			case <-timer.C:
-			}
-			// One worker owns all refresh/compaction RPCs. Burst requests collapse.
-			select {
-			case <-statsRequests:
-			default:
-			}
-			ctx, cancel := context.WithTimeout(statsCtx, 4*time.Second)
-			e.refreshRunStats(ctx, client, taskID, runID, emp)
-			cancel()
-		}
-	}()
-	var wip, pending, thinking strings.Builder
-	thought := 0 // bounded per Run; reasoning is shown in the member trace only
-	var streamErr error
-	go func() {
-		defer close(done)
-		ticker := time.NewTicker(32 * time.Millisecond)
-		defer ticker.Stop()
-		first := true
-		var messageIndex int
-		messageOpen := false
-		emit := func(kind, payload string) {
-			ctx, cancel := e.cleanupContext()
-			streamErr = errors.Join(streamErr, e.emit(ctx, taskID, runID, kind, payload))
-			cancel()
-		}
-		flushThinking := func() {
-			if thinking.Len() > 0 {
-				emit("thinking_delta", thinking.String())
-				thinking.Reset()
-			}
-		}
-		flush := func() {
-			flushThinking()
-			if pending.Len() > 0 {
-				emit("text_delta", pending.String())
-				pending.Reset()
-			}
-		}
-		defer flush()
-		for {
-			select {
-			case <-ticker.C:
-				flush()
-			case rec, ok := <-ch:
-				if !ok {
-					return
-				}
-				if rec.Type == "botsteam_internal_loop_round" {
-					flush()
-					emit("loop_round", string(rec.Data))
-					roundAck <- streamErr
-					continue
-				}
-				if rec.Type == "message_update" {
-					// Partial-message updates repeat the whole message; decode only
-					// visible text and reasoning deltas.
-					if !bytes.Contains(rec.Raw, []byte(`"text_delta"`)) && !bytes.Contains(rec.Raw, []byte(`"thinking_delta"`)) {
-						continue
-					}
-					var update struct {
-						AssistantMessageEvent struct {
-							Type  string `json:"type"`
-							Delta string `json:"delta"`
-						} `json:"assistantMessageEvent"`
-					}
-					if json.Unmarshal(rec.Raw, &update) != nil {
-						continue
-					}
-					if update.AssistantMessageEvent.Type == "thinking_delta" {
-						// Never part of WIP, handoff or the final reply.
-						if delta := update.AssistantMessageEvent.Delta; thought < maxRunThinkingBytes && delta != "" {
-							if pending.Len() > 0 {
-								flush() // keep text/thinking order in durable replay
-							}
-							delta = store.BoundText(delta, maxRunThinkingBytes-thought)
-							thought += len(delta)
-							thinking.WriteString(delta)
-							if first || thinking.Len() >= 4096 {
-								flushThinking()
-								first = false
-							}
-						}
-					} else if update.AssistantMessageEvent.Type == "text_delta" {
-						flushThinking()
-						text := update.AssistantMessageEvent.Delta
-						if wip.Len() < 7800 {
-							wip.WriteString(store.BoundText(text, 7800-wip.Len()))
-						}
-						pending.WriteString(text)
-						if first || pending.Len() >= 4096 {
-							flush()
-							first = false
-						}
-					}
-				} else {
-					flush() // Preserve text/tool/settle ordering in durable replay.
-					if rec.Type == "message_start" || rec.Type == "message_end" {
-						// Pi repeats full content on message_end. Persist only a local
-						// Run-scoped ordinal, never raw messages, prompts or duplicate text.
-						var boundary struct {
-							Message struct {
-								Role string `json:"role"`
-							} `json:"message"`
-						}
-						if json.Unmarshal(rec.Raw, &boundary) == nil && boundary.Message.Role == "assistant" {
-							if rec.Type == "message_start" || !messageOpen {
-								messageIndex++
-								messageOpen = true
-							}
-							emit("assistant_"+rec.Type, fmt.Sprintf(`{"index":%d}`, messageIndex))
-							if rec.Type == "message_end" {
-								messageOpen = false
-							}
-						}
-					}
-					if rec.Type == "tool_execution_start" || rec.Type == "tool_execution_end" {
-						observed.record(rec.Type, rec.Raw)
-						emit(rec.Type, toolEventPayload(rec.Raw))
-						if rec.Type == "tool_execution_end" {
-							select {
-							case statsRequests <- struct{}{}:
-							default:
-							}
-						}
-					}
-				}
-			}
-		}
-	}()
-	return func() (string, error) {
-			stopStats()
-			client.UnsubscribeEvents(ch)
-			close(ch)
-			<-done
-			stopRefresh()
-			return wip.String(), streamErr
-		}, stopRefresh, func(ctx context.Context, round, max int) error {
-			payload, _ := json.Marshal(map[string]int{"round": round, "max_rounds": max})
-			// Enqueue on the same reliable stream as Pi records so progress cannot
-			// overtake the previous round's text or tool events during replay.
-			select {
-			case ch <- piruntime.EventRecord{Type: "botsteam_internal_loop_round", Data: payload}:
-			case <-ctx.Done():
-				return ctx.Err()
-			}
-			select {
-			case err := <-roundAck:
-				return err
-			case <-ctx.Done():
-				return ctx.Err()
-			}
-		}
-}
-
-func (e *Engine) refreshRunStats(ctx context.Context, client *piruntime.Client, taskID, runID string, emp *core.Employee) {
-	stats, err := client.GetSessionStats(ctx)
-	if err != nil || stats == nil {
-		return
-	}
-	threshold := 75
-	if emp != nil && emp.CompactThreshold > 0 {
-		threshold = emp.CompactThreshold
-	}
-	if emp != nil && emp.AutoCompact && stats.ContextUsage != nil && stats.ContextUsage.Percent != nil && *stats.ContextUsage.Percent >= float64(threshold) {
-		if result, err := client.Compact(ctx, "Auto-compact context due to threshold limit"); err == nil && result != nil {
-			if raw, err := json.Marshal(result); err == nil {
-				_ = e.emit(ctx, taskID, runID, "context_compacted", string(raw))
-			}
-			if fresh, err := client.GetSessionStats(ctx); err == nil && fresh != nil {
-				stats = fresh
-			}
-		}
-	}
-	e.emitRunUsage(ctx, taskID, runID, stats, false)
 }
 
 var errDependencyFailed = errors.New("upstream dependency did not complete")

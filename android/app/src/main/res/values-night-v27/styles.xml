@@ -2,6 +2,6 @@
 <resources>
     <style name="AppTheme" parent="AppTheme.Base">
         <item name="android:windowLightNavigationBar">false</item>
-        <item name="android:navigationBarColor">#111317</item>
+        <item name="android:navigationBarColor">#1B1C1E</item>
     </style>
 </resources>

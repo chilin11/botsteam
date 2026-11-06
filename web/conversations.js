@@ -11,6 +11,43 @@
     reset() { this.sequence++; this.navigation++; this.list = []; this.archived = []; this.loopConversations.clear(); this.selected = ""; this.scope = this.o.project()?.id || ""; this.showArchived = false; this.editing = ""; this.editDrafts.clear(); }
     current() { return this.loopConversations.get(this.selected) || this.list.find(item => item.id === this.selected) || null; }
     title(item) { return item?.title || this.text("新对话", "New conversation"); }
+    modelSelection(employeeID) { return this.scope === this.o.project()?.id ? this.current()?.model_overrides?.[employeeID] : undefined; }
+    modelEmployee(employee) {
+      const model = employee && this.modelSelection(employee.id);
+      return model ? { ...employee, provider_id: model.provider_id, model_id: model.model_id, thinking_level: model.thinking_level } : employee;
+    }
+    async saveModel(employeeID, selection) {
+      const project = this.o.project();
+      if (!project || this.busy) throw new Error(this.text("会话配置正在保存，请稍后重试。", "Conversation settings are busy; retry after saving."));
+      const scope = project.id, navigation = this.navigation;
+      if (this.current()?.loop_id || this.current()?.archived) throw new Error(this.text("此会话不能更改模型。", "This conversation cannot change its model."));
+      this.busy = true;
+      try {
+        let item = this.current();
+        if (!this.selected) {
+          item = await this.request("/api/conversations", { project_id: scope });
+          if (this.o.project()?.id !== scope || navigation !== this.navigation) return false;
+          if (!item?.id || item.project_id !== scope) throw new Error("Conversation result mismatch");
+          this.sequence++; this.list = [item, ...this.list.filter(value => value.id !== item.id)];
+          this.selected = item.id; this.remember(); this.o.onSelect(item.id, { adoptDraft: true });
+        }
+        if (!item || item.project_id !== scope) throw new Error(this.text("会话尚未载入，请刷新重试。", "Conversation is not loaded; refresh to retry."));
+        const revision = item.model_revision || 0;
+        const updated = await this.request(`/api/conversations/${encodeURIComponent(item.id)}/model`, { project_id: scope, employee_id: employeeID, revision, selection });
+        const saved = updated?.model_overrides?.[employeeID];
+        if (updated?.id !== item.id || updated.project_id !== scope || updated.model_revision !== revision + 1 || (selection ? !saved || saved.provider_id !== selection.provider_id || saved.model_id !== selection.model_id || saved.thinking_level !== selection.thinking_level : !!saved)) throw new Error("Conversation model result mismatch");
+        if (this.o.project()?.id !== scope) return false;
+        this.sequence++; // In-flight old list reads cannot undo the acknowledged model.
+        this.list = this.list.map(value => value.id === item.id && (value.model_revision || 0) <= updated.model_revision ? updated : value);
+        return this.selected === item.id && navigation === this.navigation;
+      } catch (error) {
+        if (this.o.project()?.id === scope && navigation === this.navigation) await this.load();
+        throw error;
+      } finally {
+        this.busy = false;
+        if (this.o.project()?.id === scope) this.o.rerender?.();
+      }
+    }
     remember() { if (this.loopConversations.has(this.selected)) return; try { if (this.scope) { if (this.selected) localStorage.setItem(storageKey(this.scope), this.selected); else localStorage.removeItem?.(storageKey(this.scope)); } } catch { /* preference only */ } }
     selectLoop(job) {
       if (!job.id || !job.conversation_id || job.project_id !== this.o.project()?.id) return false;
@@ -26,7 +63,7 @@
       this.selected = this.list.find(item => item.id === saved)?.id || this.list[0]?.id || "";
       this.remember(); this.o.onSelect(this.selected);
     }
-    async load(preferred = "") {
+    async load(preferred = "", selection = {}) {
       const project = this.o.project(); if (!project) return;
       if (this.scope !== project.id) this.reset();
       const sequence = ++this.sequence, scope = project.id;
@@ -44,7 +81,7 @@
         this.list = list; this.archived = archived;
         let saved = ""; try { saved = localStorage.getItem(storageKey(scope)) || ""; } catch { /* ignore */ }
         const next = preferred && list.some(item => item.id === preferred) ? preferred : this.loopConversations.has(this.selected) ? this.selected : [this.selected, saved].find(id => id && list.some(item => item.id === id)) || list[0]?.id || "";
-        if (next !== this.selected) { this.selected = next; this.remember(); this.o.onSelect(next); }
+        if (next !== this.selected) { this.selected = next; this.remember(); this.o.onSelect(next, selection); }
         else this.o.rerender?.(); // titles/order may change without a selection change
       } catch (error) { if (sequence === this.sequence) this.o.notice(error.message, true); }
     }

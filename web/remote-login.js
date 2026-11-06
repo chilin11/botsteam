@@ -3,7 +3,11 @@
   const form = document.getElementById("remote-login-form"), token = document.getElementById("remote-login-token"), show = document.getElementById("remote-login-show"), submit = document.getElementById("remote-login-submit"), feedback = document.getElementById("remote-login-feedback");
   document.getElementById("remote-origin").textContent = location.origin;
   show.addEventListener("click", () => { token.type = token.type === "password" ? "text" : "password"; show.textContent = token.type === "text" ? "隐藏" : "显示"; show.setAttribute("aria-pressed", String(token.type === "text")); });
-  if (location.protocol !== "https:") { feedback.textContent = "远程连接必须使用 HTTPS，请检查反代地址。"; submit.disabled = true; }
+  // Direct LAN (http://<private IPv4>) admits only paired devices; the shared Token never crosses cleartext.
+  const privateIPv4 = host => { const p = host.split("."); if (p.length !== 4 || !p.every(x => /^(0|[1-9]\d{0,2})$/.test(x) && +x <= 255)) return false; const [a, b] = p.map(Number); return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127); };
+  const lan = location.protocol === "http:" && privateIPv4(location.hostname);
+  if (lan) { feedback.textContent = "局域网直连只支持扫码配对：请在电脑「设置 → 远程访问 → 连接手机」生成二维码后扫描。"; submit.disabled = true; }
+  else if (location.protocol !== "https:") { feedback.textContent = "远程连接必须使用 HTTPS，请检查反代地址。"; submit.disabled = true; }
   form.addEventListener("submit", async event => {
     event.preventDefault();
     if (submit.disabled || location.protocol !== "https:") return;

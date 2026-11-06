@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">BotsTeam</string>
+    <string name="app_name" translatable="false">BotsTeam</string>
+    <string name="close">Close</string>
 </resources>

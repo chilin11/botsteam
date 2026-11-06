@@ -49,5 +49,54 @@
     input.style.height = `${height}px`;
     input.style.overflowY = input.scrollHeight > 200 ? "auto" : "hidden";
   }
-  window.BotsTeamChatState = {Drafts, readView, rememberView, resizeInput};
+  // Accepted inputs only, scoped like drafts; never a second model transcript.
+  class InputHistory {
+    constructor(storage) {
+      this.storage = storage; this.buckets = new Map(); this.reset();
+      try {
+        const raw = storage.getItem("botsteam_input_history");
+        if (!raw || raw.length > MAX_BYTES) return;
+        const saved = JSON.parse(raw);
+        if (saved?.version !== 1 || !Array.isArray(saved.buckets)) return;
+        for (const pair of saved.buckets.slice(-20)) {
+          if (!Array.isArray(pair) || typeof pair[0] !== "string" || pair[0].length > 500 || !Array.isArray(pair[1])) continue;
+          this.buckets.set(pair[0], pair[1].filter(text => typeof text === "string" && text.trim() && text.length <= 16384).slice(-50));
+        }
+      } catch { /* optional local history */ }
+    }
+    reset() { this.scope = null; this.index = -1; this.draft = ""; this.value = null; }
+    record(scope, text) {
+      if (!scope || typeof text !== "string" || !text.trim() || text.length > 16384) return;
+      const entries = this.buckets.get(scope) || [];
+      if (entries.at(-1) !== text) entries.push(text);
+      this.buckets.delete(scope); this.buckets.set(scope, entries.slice(-50));
+      while (this.buckets.size > 20) this.buckets.delete(this.buckets.keys().next().value);
+      while (JSON.stringify([...this.buckets]).length > MAX_BYTES - 64) {
+        const key = this.buckets.keys().next().value, oldest = this.buckets.get(key);
+        oldest.shift(); if (!oldest.length) this.buckets.delete(key);
+      }
+      this.persist(); if (this.scope === scope) this.reset();
+    }
+    persist() {
+      try { this.storage.setItem("botsteam_input_history", JSON.stringify({version:1,buckets:[...this.buckets]})); } catch { /* sending never depends on storage */ }
+    }
+    keydown(event, input, scope) {
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.ctrlKey || event.metaKey || event.shiftKey || input.disabled || input.readOnly || !scope) return false;
+      if (!["ArrowUp", "ArrowDown"].includes(event.key)) return false;
+      if (scope !== this.scope || (this.index >= 0 && input.value !== this.value)) this.reset();
+      const entries = this.buckets.get(scope) || [], up = event.key === "ArrowUp";
+      if (!entries.length || (!event.altKey && (this.index < 0 ? !!input.value || !up : input.selectionStart !== input.selectionEnd || (up ? input.selectionStart !== 0 : input.selectionEnd !== input.value.length)))) return false;
+      if (this.index < 0) { if (!up) return false; this.scope = scope; this.draft = input.value; this.index = entries.length; }
+      this.index = Math.max(0, Math.min(entries.length, this.index + (up ? -1 : 1)));
+      input.value = this.index === entries.length ? this.draft : entries[this.index]; this.value = input.value;
+      input.setSelectionRange?.(up ? 0 : input.value.length, up ? 0 : input.value.length);
+      if (this.index === entries.length) this.reset();
+      event.preventDefault(); return true;
+    }
+    forget(scope, prefix = false) {
+      for (const key of this.buckets.keys()) if (prefix ? key.startsWith(scope) : key === scope) this.buckets.delete(key);
+      this.reset(); this.persist();
+    }
+  }
+  window.BotsTeamChatState = {Drafts, InputHistory, readView, rememberView, resizeInput};
 })();

@@ -3,6 +3,7 @@ package api
 import (
 	"botsteam/internal/browserhost"
 	"botsteam/internal/computeruse"
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
@@ -34,11 +35,16 @@ type Services struct {
 	Remote        *RemoteService
 
 	RemoteAccess *remoteaccess.Manager
+	// ListenAddr is the backend listen address; LAN pairing needs a non-loopback bind.
+	ListenAddr string
 }
 
 func (s *Server) ConfigureServices(services Services) {
 	if services.Browser == nil {
 		services.Browser = s.services.Browser
+	}
+	if services.Remote != nil {
+		services.Remote.autoReconnect = func(ctx context.Context, authority string) error { return s.reconnectAuthority(ctx, authority, false) }
 	}
 	s.services = services
 }

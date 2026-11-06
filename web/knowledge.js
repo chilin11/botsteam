@@ -7,8 +7,9 @@
   };
   const el = (tag, className, text) => { const node = document.createElement(tag); if (className) node.className = className; if (text !== undefined) node.textContent = text; return node; };
   window.BotsTeamKnowledge = class {
-    constructor(api, project, employees, language) {
+    constructor(api, project, employees, language, employeeName) {
       this.api = api; this.project = project; this.employees = employees; this.language = language;
+      this.employeeName = employee => (employeeName && employeeName(employee)) || employee.name;
       this.offset = 0; this.generation = 0; this.replacement = null; this.bucketValue = "project";
     }
     text(key) { return (labels[this.language()] || labels.zh)[key] || key; }
@@ -27,7 +28,7 @@
       root.appendChild(el("p", "knowledge-hint", this.text("hint")));
       const toolbar = el("div", "knowledge-toolbar");
       this.bucket = el("select", "grok-select"); this.bucket.setAttribute("aria-label", this.text("project"));
-      for (const [value, title] of [["project", this.text("project")], ["global", this.text("global")], ...this.employees().map(e => [e.id, `${e.name} · ${this.text("personal")}`])]) {
+      for (const [value, title] of [["project", this.text("project")], ["global", this.text("global")], ...this.employees().map(e => [e.id, `${this.employeeName(e)} · ${this.text("personal")}`])]) {
         const option = el("option", "", title); option.value = value; this.bucket.appendChild(option);
       }
       this.bucket.value = this.bucketValue;
@@ -94,7 +95,7 @@
       const role = this.employees().find(e => e.id === memory.employee_id);
       const convMeta = memory.conversation_id ? ` · ${this.text("conv")}: ${memory.conversation_id}` : "";
       const accessMeta = (memory.access_count || 0) > 0 ? ` · ${this.text("access")}: ${memory.access_count}` : "";
-      card.appendChild(el("p", "knowledge-meta", `${memory.scope}${role ? " / " + role.name : ""} · ${memory.kind} · r${memory.revision} · ${this.text("source")}: ${memory.source || "legacy"}${memory.source_task_id ? " / " + memory.source_task_id : ""}${convMeta}${accessMeta}`));
+      card.appendChild(el("p", "knowledge-meta", `${memory.scope}${role ? " / " + this.employeeName(role) : ""} · ${memory.kind} · r${memory.revision} · ${this.text("source")}: ${memory.source || "legacy"}${memory.source_task_id ? " / " + memory.source_task_id : ""}${convMeta}${accessMeta}`));
       card.appendChild(el("p", "knowledge-content", memory.content));
       if (memory.evidence) card.appendChild(el("p", "knowledge-meta", memory.evidence));
       if (memory.replaces_id) card.appendChild(el("p", "knowledge-meta", `↳ ${memory.replaces_id}`));
@@ -140,7 +141,7 @@
         if (this.project()?.id !== projectID) return;
         view.replaceChildren();
         if (!skills.length) view.textContent = this.text("skillsEmpty");
-        for (const skill of skills) { const role = this.employees().find(e => e.id === skill.employee_id); view.appendChild(el("p", "knowledge-meta", `${skill.name} · r${skill.revision} · ${role?.name || skill.employee_id}: ${skill.description}`)); }
+        for (const skill of skills) { const role = this.employees().find(e => e.id === skill.employee_id); view.appendChild(el("p", "knowledge-meta", `${skill.name} · r${skill.revision} · ${role ? this.employeeName(role) : skill.employee_id}: ${skill.description}`)); }
       } catch (error) { if (this.project()?.id === projectID) view.textContent = this.text("failure") + error.message; }
     }
   };

@@ -5,10 +5,7 @@ import (
 	"botsteam/internal/remotessh"
 	"context"
 	"errors"
-	"fmt"
-	"mime"
 	"net/http"
-	"path"
 	"strings"
 )
 
@@ -157,7 +154,11 @@ func (s *Server) serveRemotePreviewURL(w http.ResponseWriter, r *http.Request) b
 		return true
 	}
 	defer io.Close()
-	if _, err = io.Read(r.Context(), name); err != nil {
+	if err = remotePreviewSize(r.Context(), io, name); err != nil {
+		if errors.Is(err, errPreviewTooLarge) {
+			writeError(w, 400, err.Error())
+			return true
+		}
 		remoteError(w, err)
 		return true
 	}
@@ -179,47 +180,14 @@ func (s *Server) serveRemotePreviewAsset(w http.ResponseWriter, r *http.Request,
 		return true
 	}
 	defer io.Close()
-	snapshot, err := io.Read(r.Context(), name)
+	data, err := readRemotePreview(r.Context(), io, name)
 	if err != nil {
-		http.Error(w, "remote text asset unavailable", 404)
+		http.Error(w, "remote preview asset unavailable", 404)
 		return true
 	}
-	w.Header().Del("X-Frame-Options")
-	w.Header().Set("Content-Security-Policy", "sandbox allow-scripts; default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' data: blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'")
-	typ := mime.TypeByExtension(strings.ToLower(path.Ext(name)))
-	if typ == "" {
-		typ = "text/plain; charset=utf-8"
-	}
-	w.Header().Set("Content-Type", typ)
-	w.Header().Set("Content-Length", fmt.Sprint(len(snapshot.Content)))
-	_, _ = w.Write([]byte(snapshot.Content))
+	setPreviewHeaders(w, name, int64(len(data)))
+	_, _ = w.Write(data)
 	return true
-}
-
-func remoteTextPath(ref *core.WorkspaceRef, value string) (string, error) {
-	if ref == nil || value == "" || len(value) > 8192 || strings.ContainsAny(value, "\x00\r\n") {
-		return "", remotessh.ErrEscape
-	}
-	// This is protocol-relative component validation, not local filepath logic.
-	if ref.OS == "windows" {
-		value = strings.ReplaceAll(value, `\`, "/")
-	}
-	root := strings.TrimRight(strings.ReplaceAll(ref.CanonicalRoot, `\`, "/"), "/")
-	if strings.HasPrefix(value, root+"/") {
-		value = strings.TrimPrefix(value, root+"/")
-	}
-	if strings.HasPrefix(value, "/") || strings.Contains(value, ":") || strings.Contains(value, `\`) {
-		return "", remotessh.ErrEscape
-	}
-	for _, part := range strings.Split(value, "/") {
-		if part == "" || part == "." || part == ".." {
-			return "", remotessh.ErrEscape
-		}
-	}
-	if blockedPath(value) {
-		return "", errors.New("protected remote path")
-	}
-	return value, nil
 }
 
 // serveRemoteDiff compares the remote working file with the remote Git HEAD blob

@@ -69,7 +69,7 @@ jobs:
           BOTSTEAM_PI_PATH="$PWD/resources/pi-engine/pi" go test -count=1 -race ./...
           go vet ./...
   native-ssh-client:
-    name: Native SSH Client — limited CGO=0 check (${{ matrix.os }})
+    name: Native SSH Client — limited CGO-disabled check (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -87,8 +87,6 @@ jobs:
         run: go build ./...
       - name: Verify Native Trust, ACL and Workspace Reads
         run: go test -count=1 -v ./internal/remotessh ./internal/safefile
-      - name: Verify GPT Fast Model and Transport Matching
-        run: go test -count=1 ./internal/piruntime -run ServiceTier
 
   build-macos:
     name: Build macOS App & DMG

@@ -78,12 +78,13 @@
         return;
       }
       const count = data.bots.length, total = data.tokens ? `${this.number(data.tokens.total)} Tokens` : this.text("用量未知", "Usage unknown");
-      entry.meta.textContent = `${total} · ${count} Bot${count === 1 ? "" : "s"}${data.complete ? "" : this.text(" · 不完整", " · incomplete")}`;
+      const members = data.main_employee_id ? this.text(`主会话${count > 1 ? ` + ${count - 1} 子 Bot` : ""}`, `Main chat${count > 1 ? ` + ${count - 1} sub-Bot${count === 2 ? "" : "s"}` : ""}`) : `${count} Bot${count === 1 ? "" : "s"}`;
+      entry.meta.textContent = `${total} · ${members}${data.complete ? "" : this.text(" · 不完整", " · incomplete")}`;
       entry.meta.title = data.tokens ? `${this.exact(data.tokens.total)} Tokens` : "";
       entry.el.dataset.complete = String(data.complete);
       const table = node("table", "turn-usage-table"), head = node("thead", ""), headings = node("tr", ""), body = node("tbody", "");
       const columns = [["input", "输入", "Input"], ["output", "输出", "Output"], ["cache_read", "缓存读", "Cache read"], ["cache_write", "缓存写", "Cache write"], ["total", "合计", "Total"]];
-      for (const label of [this.text("成员 / 模型 · Runs", "Bot / model · Runs"), ...columns.map(([, zh, en]) => this.text(zh, en))]) {
+      for (const label of [this.text("会话 / 模型 · 执行阶段", "Chat / model · executions"), ...columns.map(([, zh, en]) => this.text(zh, en))]) {
         const cell = node("th", "", label); cell.scope = "col"; headings.appendChild(cell);
       }
       head.appendChild(headings); table.append(head, body);
@@ -91,8 +92,18 @@
       for (const bot of data.bots) {
         const row = node("tr", "turn-usage-bot"), identity = node("th", "turn-usage-identity"); identity.scope = "row";
         const known = bot.known_runs > 0 || bot.runs === 0, uncertain = bot.missing_runs || bot.partial_runs;
-        identity.appendChild(node("strong", "", this.o.name(bot.employee_id) || bot.employee_id));
-        identity.appendChild(node("span", "turn-usage-model", `${(bot.models || []).join(" · ") || this.text("无模型调用", "No model calls")} · ${bot.runs} Run${bot.runs === 1 ? "" : "s"}`));
+        const main = bot.employee_id === data.main_employee_id;
+        identity.appendChild(node("strong", "", `${main ? this.text("主会话 · ", "Main chat · ") : ""}${this.o.name(bot.employee_id) || bot.employee_id}`));
+        const runs = main ? this.text(`${bot.runs} 个执行阶段`, `${bot.runs} execution phase${bot.runs === 1 ? "" : "s"}`) : `${bot.runs} Run${bot.runs === 1 ? "" : "s"}`;
+        const model = node("span", "turn-usage-model", `${(bot.models || []).join(" · ") || this.text("无模型调用", "No model calls")} · ${runs}`);
+        model.title = this.text("执行阶段是进程运行次数，不是新会话数；Leader 派工后恢复主会话也会增加一次。", "Executions count process runs, not new conversations. Resuming the Leader after delegation adds a phase, not a sub-Bot.");
+        identity.appendChild(model);
+        if (main) {
+          const context = data.main_context;
+          const line = node("span", "turn-usage-context", `${this.text("本轮结束 Context", "Context at turn end")} · ${this.number(context?.tokens)} / ${this.number(context?.contextWindow)}`);
+          line.title = this.text("主会话的最后快照，不含子 Bot，不是多次请求的累计量；后续消息会继续改变底栏 Context。", "Last main-chat snapshot, excluding sub-Bots and repeated requests. Later turns continue to change the composer Context meter.");
+          identity.appendChild(line);
+        }
         if (uncertain) {
           const note = node("span", "turn-usage-uncertain", this.text(`${known ? "小计" : "未知"} · ${bot.missing_runs || 0} 未知 / ${bot.partial_runs || 0} 过程采样`, `${known ? "Subtotal" : "Unknown"} · ${bot.missing_runs || 0} unknown / ${bot.partial_runs || 0} partial`));
           note.title = this.text("未知/旧版 Run 未计入；过程采样并非最终用量。", "Unknown/legacy runs excluded; partial samples are not final usage.");
@@ -105,8 +116,8 @@
         label.scope = "row"; row.appendChild(label); appendCounts(row, data.tokens); foot.appendChild(row); table.appendChild(foot);
       }
       const scroller = node("div", "turn-usage-table-scroll"); scroller.tabIndex = 0; scroller.appendChild(table);
-      const note = node("p", "turn-usage-note", this.text("Tokens · 非上下文占用或账单", "Tokens · not context occupancy or billing"));
-      note.title = this.text("K=1,000 · M=1,000,000 · B=1,000,000,000；悬停数字查看原值。每个 Run 只取最后用量；续聊扣除前轮基线，缓存读写单列。小计不含未知 Run，过程采样并非最终值。", "K=1,000 · M=1,000,000 · B=1,000,000,000; hover counts for exact values. Last usage per Run; continuations exclude earlier baselines, cache reads/writes separate. Subtotals exclude unknown runs; partial samples are not final.");
+      const note = node("p", "turn-usage-note", this.text("Tokens 是本轮所有模型请求的累计量（含缓存读写），不是当前上下文占用或账单。Context 只显示主会话在本轮结束时的快照。", "Tokens accumulate all model requests this turn (including cache reads/writes), not context occupancy or billing. Context is the main-chat snapshot at turn end."));
+      note.title = this.text("K=1,000 · M=1,000,000 · B=1,000,000,000；悬停数字查看原值。每个 Run 只取最后用量；续聊扣除前轮基线，同一上下文在多次模型请求中可被重复读取。小计不含未知 Run，过程采样并非最终值。", "K=1,000 · M=1,000,000 · B=1,000,000,000; hover for exact values. Last usage per Run; continuations exclude earlier baselines. The same context can be read across many model requests. Subtotals exclude unknown runs; partial samples are not final.");
       entry.body.replaceChildren(scroller, note);
     }
     // Preserve the single-chat DOM structure; append exactly once after its real root.

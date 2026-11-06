@@ -38,6 +38,13 @@ func providerErrorHint(raw string) string {
 		kind = ""
 	}
 	message = strings.ToLower(message)
+	// A fixed diagnosis, not a raw upstream echo: image complexity is distinct
+	// from the selected chat model's reasoning effort and must never inherit it.
+	for _, level := range []string{"xhigh", "max", "minimal", "off"} {
+		if strings.Contains(message, "complexity '"+level+"' is not supported for this image model") {
+			return "provider image parameter error: unsupported image complexity " + level + "; image levels are low/medium/high, independent of chat reasoning"
+		}
+	}
 	cause := ""
 	switch {
 	case strings.Contains(message, "connection reset by peer"), strings.Contains(message, "econnreset"):

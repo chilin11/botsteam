@@ -96,7 +96,7 @@ final class ChatState {
             if (!string(task, "parent_id").isEmpty() || !belongs(task, conversation, bot, direct)) continue;
             String taskId = string(task, "id");
             String request = string(task, "description"); if (request.isEmpty()) request = string(task, "title");
-            out.add(new Message("user:" + taskId, taskId, "", true, request, "", "", null));
+            out.add(new Message("user:" + taskId, taskId, "", true, request, "", "", null).at(string(task, "created_at")));
             List<Run> turn = new ArrayList<>();
             for (Run run : runs.values()) if (root(run.task).equals(taskId)) turn.add(run);
             turn.sort(Comparator.comparingLong(run -> run.firstId));
@@ -107,7 +107,8 @@ final class ChatState {
                 String text = run.reply.isEmpty() ? run.text.toString() : run.reply;
                 if (text.isEmpty() && !run.summary.isEmpty()) text = run.summary;
                 if (text.isEmpty() && terminal(status) && run.tools.isEmpty() && run.thinking.length() == 0) continue;
-                out.add(new Message(run.key, run.task, run.id, false, text, string(owner, "assigned_employee_id"), status, run));
+                out.add(new Message(run.key, run.task, run.id, false, text, string(owner, "assigned_employee_id"), status, run)
+                        .member(!run.task.equals(taskId)).at(string(owner, "created_at")));
             }
             for (JSONObject member : ordered) {
                 String id = string(member, "id");
@@ -115,7 +116,8 @@ final class ChatState {
                 boolean exists = false;
                 for (Run run : turn) if (run.task.equals(id)) { exists = true; break; }
                 if (!exists) out.add(new Message("task:" + id, id, string(member, "run_id"), false,
-                        string(member, "result_summary"), string(member, "assigned_employee_id"), string(member, "status"), null));
+                        string(member, "result_summary"), string(member, "assigned_employee_id"), string(member, "status"), null)
+                        .member(!id.equals(taskId)).at(string(member, "created_at")));
             }
         }
         return out;
@@ -137,6 +139,10 @@ final class ChatState {
         final String key, task, runId, text, employee, status;
         final boolean user;
         final Run run;
+        boolean member;
+        String time = "";
+        Message member(boolean value) { member = value; return this; }
+        Message at(String value) { time = value; return this; }
         Message(String key, String task, String runId, boolean user, String text, String employee, String status, Run run) {
             this.key = key; this.task = task; this.runId = runId; this.user = user; this.text = text;
             this.employee = employee; this.status = status; this.run = run;
