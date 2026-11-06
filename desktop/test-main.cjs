@@ -204,6 +204,8 @@ app.whenReady().then(async () => {
   assert(image.image_base64.length <= 1.4 * 1024 * 1024);
   assert.equal(Buffer.from(image.image_base64, 'base64').readUInt16BE(0), 0xffd8);
   assert(!nativeImage.createFromBuffer(Buffer.from(image.image_base64, 'base64')).isEmpty());
+  assert.equal(host.backing.isVisible(), false); assert.equal(host.visibleScope, A);
+  assert.equal(BrowserWindow.getFocusedWindow(), beforeFocus);
   for (const expression of ['Promise.resolve("x".repeat(70000))', '"汉😀\\\"\\n".repeat(20000)']) {
     const long = await cmd(B, 'evaluate', { expression });
     assert.equal(long.value.truncated, true); assert(Buffer.byteLength(JSON.stringify(long), 'utf8') <= 65536);

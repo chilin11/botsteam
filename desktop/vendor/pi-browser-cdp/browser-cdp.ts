@@ -248,11 +248,17 @@ export class BrowserCdp {
       );
       clip = { x: 0, y: 0, width, height, scale };
     }
-    const result = (await wc.debugger.sendCommand("Page.captureScreenshot", {
+    const capture = wc.debugger.sendCommand("Page.captureScreenshot", {
       format: "jpeg",
       quality: 70,
       ...(clip ? { clip, captureBeyondViewport: true } : {}),
-    })) as { data?: string };
+    });
+    // A hidden Windows WebContentsView may have no active compositor surface.
+    // Electron's native capture raises the capturer count for the same frame
+    // without showing/focusing its BrowserWindow. Queue both readbacks together;
+    // retain the bounded full-page CDP image, not the native viewport image.
+    const wake = process.platform === "win32" ? wc.capturePage(undefined, { stayAwake: true }) : undefined;
+    const [result] = (await Promise.all([capture, wake])) as [{ data?: string }, unknown];
     if (typeof result?.data !== "string" || !result.data) {
       throw new Error("screenshot produced no data");
     }
