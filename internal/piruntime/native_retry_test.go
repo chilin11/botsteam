@@ -32,7 +32,7 @@ func TestBundledPiNativeTransientRetry(t *testing.T) {
 		wantSuccess               bool
 	}{
 		{"recover after three resets", "recover", 5, 3, true},
-		{"stop after three retries", "exhausted", 5, 3, false},
+		{"stop after ten rate limits", "exhausted", 12, 10, false},
 		{"authentication is not retried", "auth", 2, 0, false},
 		{"insufficient quota is not retried", "quota", 2, 0, false},
 		{"cancel during backoff", "cancel", 2, 1, false},
@@ -76,6 +76,12 @@ func TestBundledPiNativeTransientRetry(t *testing.T) {
 				n := int(requests.Add(1))
 				if n > 1 && !bytes.Contains(raw, []byte("fixture executed once")) {
 					t.Error("successful tool result was lost on model retry")
+				}
+				if n > 1 && tc.mode == "exhausted" {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(429)
+					fmt.Fprint(w, `{"type":"error","error":{"type":"rate_limit_error","message":"account temporarily rate limited"}}`)
+					return
 				}
 				if n > 2 && bytes.Contains(raw, []byte("incomplete-generation")) {
 					t.Error("incomplete failed response was reused on retry")
@@ -137,7 +143,7 @@ func TestBundledPiNativeTransientRetry(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer client.Close()
-			ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 			defer cancel()
 			if err = client.Start(ctx); err != nil {
 				t.Fatal(err)
@@ -164,7 +170,8 @@ func TestBundledPiNativeTransientRetry(t *testing.T) {
 						Max     int `json:"maxAttempts"`
 						Delay   int `json:"delayMs"`
 					}
-					if json.Unmarshal(e.Raw, &retry) != nil || retry.Attempt != retries || retry.Max != 3 || retry.Delay != 2000<<(retries-1) {
+					wantDelay := 2000 << min(retries-1, 2)
+					if json.Unmarshal(e.Raw, &retry) != nil || retry.Attempt != retries || retry.Max != 10 || retry.Delay != wantDelay {
 						t.Fatalf("unexpected native retry %s", e.Raw)
 					}
 					if tc.mode == "cancel" {
@@ -188,8 +195,8 @@ func TestBundledPiNativeTransientRetry(t *testing.T) {
 			if !tc.wantSuccess && (finalErr == nil || text != "") {
 				t.Fatalf("failure became success: %q %v", text, finalErr)
 			}
-			if tc.mode == "exhausted" && !strings.Contains(finalErr.Error(), "upstream connection reset by peer") {
-				t.Fatalf("lost provider cause: %v", finalErr)
+			if tc.mode == "exhausted" && !strings.Contains(finalErr.Error(), "rate limit (HTTP 429)") {
+				t.Fatalf("lost rate limit cause: %v", finalErr)
 			}
 			if got := int(requests.Load()); got != tc.wantRequests || retries != tc.wantRetries || toolCalls.Load() != 1 {
 				t.Fatalf("requests=%d retries=%d tools=%d; want %d/%d/1", got, retries, toolCalls.Load(), tc.wantRequests, tc.wantRetries)

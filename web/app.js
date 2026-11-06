@@ -686,6 +686,69 @@
   }
 
   function draftKey(projectID = currentProject?.id, view = currentView, conversation = currentConversationId) { return `${projectID || ""}:${view.type === "bot" ? `bot:${view.id}` : `project:${conversation || ""}`}`; }
+  // The DOM is shared by all chats; its scroll position belongs to the last
+  // rendered scope, not necessarily the scope already selected by navigation.
+  const timelinePositions = new Map();
+  let timelineScope = null, timelinePosition = null, timelineExpectedTop = 0, timelineObserver = null;
+  function timelineKey() { return JSON.stringify([currentProject?.id || "", currentView.type, currentView.type === "bot" ? currentView.id : currentConversationId]); }
+  function timelineAtBottom(timeline) { return timeline.scrollHeight - timeline.scrollTop - timeline.clientHeight <= 2; }
+  function timelineScrolled() {
+    const timeline = document.getElementById("chat-timeline");
+    if (!timelinePosition || Math.abs(timeline.scrollTop - timelineExpectedTop) < 1) return;
+    timelinePosition.bottom = timelineAtBottom(timeline);
+    timelinePosition.top = timeline.scrollTop; timelinePosition.pending = false;
+    timelineExpectedTop = timeline.scrollTop;
+    if (timelinePosition.bottom) document.getElementById("btn-new-messages").hidden = true;
+  }
+  function timelineUserIntent() {
+    if (!timelinePosition) return;
+    const timeline = document.getElementById("chat-timeline");
+    timelinePosition.bottom = false; timelinePosition.pending = false; timelinePosition.top = timeline.scrollTop;
+    timelineExpectedTop = timeline.scrollTop;
+  }
+  function applyTimelinePosition(timeline) {
+    if (!timelinePosition) return;
+    // A scroll can precede its scroll event. Never overwrite that newer input.
+    if (Math.abs(timeline.scrollTop - timelineExpectedTop) >= 1) timelineScrolled();
+    if (timelinePosition.bottom) timeline.scrollTop = timeline.scrollHeight;
+    else if (timelinePosition.pending) {
+      timeline.scrollTop = timelinePosition.top;
+      if (timeline.scrollTop >= timelinePosition.top - 1) timelinePosition.pending = false;
+    } else timeline.scrollTop = timelinePosition.top;
+    timelineExpectedTop = timeline.scrollTop;
+  }
+  function beginTimelineRender(timeline) {
+    const key = timelineKey();
+    if (timelineScope !== key) {
+      if (timelinePosition) timelineScrolled();
+      timelineScope = key;
+      timelinePosition = timelinePositions.get(key) || {bottom:true, top:0, pending:false};
+      timelinePositions.set(key, timelinePosition);
+      if (!timelinePosition.bottom) timelinePosition.pending = true;
+      timelineExpectedTop = timeline.scrollTop;
+      lastTimelineIDs.clear();
+      document.getElementById("btn-new-messages").hidden = true;
+    } else timelineScrolled();
+  }
+  function observeTimeline(timeline) {
+    if (typeof ResizeObserver === "undefined") return;
+    if (!timelineObserver) timelineObserver = new ResizeObserver(() => applyTimelinePosition(timeline));
+    timelineObserver.disconnect(); timelineObserver.observe(timeline);
+    for (const child of timeline.children) timelineObserver.observe(child);
+  }
+  function setupTimelineScroll() {
+    const timeline = document.getElementById("chat-timeline");
+    timeline.addEventListener("scroll", timelineScrolled);
+    timeline.addEventListener("wheel", event => { if (event.deltaY < 0) timelineUserIntent(); }, {passive:true});
+    timeline.addEventListener("touchstart", timelineUserIntent, {passive:true});
+    timeline.addEventListener("pointerdown", event => { if (event.target === timeline) timelineUserIntent(); });
+    timeline.addEventListener("keydown", event => { if (["ArrowUp", "PageUp", "Home"].includes(event.key)) timelineUserIntent(); });
+    document.getElementById("btn-new-messages").addEventListener("click", () => {
+      if (timelinePosition) { timelinePosition.bottom = true; timelinePosition.pending = false; }
+      timeline.scrollTop = timeline.scrollHeight; timelineExpectedTop = timeline.scrollTop;
+      document.getElementById("btn-new-messages").hidden = true;
+    });
+  }
   function browserContext() {
     return { project_id: currentProject?.id || "", conversation_id: currentView.type === "project" ? currentConversationId : undefined, employee_id: currentView.type === "bot" ? currentView.id : undefined, task_id: currentView.type === "project" && !currentConversationId ? lastLoadedTasks.filter(task => !task.parent_id && taskInCurrentView(task)).at(-1)?.id : undefined };
   }
@@ -740,7 +803,7 @@
   function isSingleBotChat() {
     if (currentView.type === "bot") return true;
     if (!currentConversationId || conversationTarget() === "team") return false;
-    return !lastLoadedTasks.some(task => !task.parent_id && task.conversation_id === currentConversationId && task.mode !== "direct");
+    return !lastLoadedTasks.some(task => !task.parent_id && task.conversation_id === currentConversationId && task.mode !== "direct" && ["pending","running"].includes(task.status));
   }
 
   function saveComposerDraft() {
@@ -1662,12 +1725,16 @@
     const icon = document.getElementById("action-btn-icon");
     const label = document.getElementById("action-btn-label");
     if (!btn || !icon || !label) return;
-    if (isLoopConversation()) { btn.disabled = true; label.textContent = currentLang === "en" ? "Loop conversation" : "Loop 专属会话"; document.getElementById("btn-stop-current").hidden = true; document.getElementById("team-control-bar").hidden = true; document.getElementById("dispatcher-hint-text").textContent = currentLang === "en" ? "Manage or stop this plan in Loop plans" : "在 Loop 计划中管理或停止此计划"; return; }
+    if (isLoopConversation()) { btn.disabled = true; label.textContent = currentLang === "en" ? "Loop conversation" : "Loop 专属会话"; document.getElementById("btn-stop-current").hidden = true; document.getElementById("btn-steer").hidden = true; document.getElementById("team-control-bar").hidden = true; document.getElementById("dispatcher-hint-text").textContent = currentLang === "en" ? "Manage or stop this plan in Loop plans" : "在 Loop 计划中管理或停止此计划"; return; }
 
     const single = isSingleBotChat(), isRunning = activeTaskIDs.size > 0;
     const teamBusy = !single && isRunning, waitingMembers = teamBusy && lastLoadedTasks.some(task => taskInCurrentView(task) && task.phase === "waiting_children" && ["pending","running"].includes(task.status));
     const waitingCleanup = teamBusy && lastLoadedTasks.some(task => taskInCurrentView(task) && cleanupPendingTask(task));
-    const hasText = !!document.getElementById("chat-input-text").value.trim(), stopOnly = isRunning && (teamBusy || !hasText);
+    const hasText = !!document.getElementById("chat-input-text").value.trim(), stopOnly = isRunning && !hasText;
+    const steerButton = document.getElementById("btn-steer");
+    steerButton.hidden = !single || !isRunning; steerButton.disabled = !hasText || !currentProject || dispatchBusy || workspaceAttachBusy || historyMutationBusy() || mainContext?.isBusy();
+    steerButton.textContent = currentLang === "en" ? "Steer now" : "立即引导";
+    steerButton.title = currentLang === "en" ? "Send into the current run (queued until delivered)" : "发往当前运行（送达前为排队状态）";
     btn.disabled = !currentProject || dispatchBusy || workspaceAttachBusy || historyMutationBusy() || mainContext?.isBusy() || (!isRunning && !hasText);
     btn.setAttribute("aria-busy", String(dispatchBusy));
     const stop = document.getElementById("btn-stop-current");
@@ -1676,7 +1743,7 @@
     document.getElementById("team-control-bar").hidden = single || activeTaskIDs.size === 0;
     document.getElementById("btn-stop-team").disabled = !currentProject || dispatchBusy || activeTaskIDs.size === 0;
     document.getElementById("team-active-count").textContent = activeTaskIDs.size ? `${activeTaskIDs.size} ${currentLang === "en" ? "unfinished tasks" : "项任务未结束"}` : "";
-    document.getElementById("dispatcher-hint-text").textContent = waitingCleanup ? (currentLang === "en" ? "Execution interrupted · cleanup unconfirmed; check SSH recovery" : "执行已中断 · 清理待核验；请检查 SSH 恢复") : teamBusy ? (currentLang === "en" ? `${waitingMembers ? "Leader waiting for members" : "Team working"} · square stops this conversation and its Bots` : `${waitingMembers ? "Leader 等待成员中" : "团队执行中"} · 方形按钮停止此对话及子 Bot`) : isRunning ? (currentLang === "en" ? "Enter to queue · square to stop" : "Enter 排队 · 方形按钮停止") : (currentLang === "en" ? "Enter to send · Shift+Enter for newline" : "Enter 发送 · Shift+Enter 换行");
+    document.getElementById("dispatcher-hint-text").textContent = waitingCleanup ? (currentLang === "en" ? "Execution interrupted · cleanup unconfirmed; check SSH recovery" : "执行已中断 · 清理待核验；请检查 SSH 恢复") : teamBusy ? (currentLang === "en" ? `${waitingMembers ? "Leader waiting for members" : "Team working"} · Enter to steer · square to stop` : `${waitingMembers ? "Leader 等待成员中" : "团队执行中"} · Enter 引导 · 方形按钮停止`) : isRunning ? (currentLang === "en" ? "Enter to queue · Steer now to guide · square to stop" : "Enter 排队追问 · 立即引导 · 方形按钮停止") : (currentLang === "en" ? "Enter to send · Shift+Enter for newline" : "Enter 发送 · Shift+Enter 换行");
     btn.classList.toggle("btn-stop", stopOnly);
     btn.classList.toggle("btn-send", !stopOnly);
     if (stopOnly) {
@@ -1687,18 +1754,49 @@
     } else {
       btn.className = "grok-action-btn btn-send";
       mountIcon(icon, "arrow-up", 19);
-      label.textContent = isRunning ? (currentLang === "en" ? "Queue follow-up" : "排队追问") : t("send");
-      btn.title = isRunning ? (currentLang === "en" ? "Send after the current response; does not interrupt it" : "在当前回复后发送，不打断正在进行的任务") : t("sendTip");
+      label.textContent = isRunning ? (single ? (currentLang === "en" ? "Queue follow-up" : "排队追问") : (currentLang === "en" ? "Steer now" : "立即引导")) : t("send");
+      btn.title = isRunning ? (single ? (currentLang === "en" ? "Send after the current response; does not interrupt it" : "在当前回复后发送，不打断正在进行的任务") : steerButton.title) : t("sendTip");
     }
   }
 
   async function handleSendOrStop() {
     if (dispatchBusy || isLoopConversation()) return;
-    if (activeTaskIDs.size > 0 && (!isSingleBotChat() || !document.getElementById("chat-input-text").value.trim())) {
+    if (activeTaskIDs.size > 0 && !document.getElementById("chat-input-text").value.trim()) {
       await stopCurrentTasks();
+    } else if (activeTaskIDs.size > 0 && !isSingleBotChat()) {
+      await submitSteer();
     } else {
       await submitCurrentTask();
     }
+  }
+
+  function currentSteerRoot() {
+    if (!currentProject || isLoopConversation()) return null;
+    const roots=lastLoadedTasks.filter(task => task.project_id === currentProject.id && taskInCurrentView(task) && !task.parent_id && !task.loop_id && ["pending","running"].includes(task.status))
+      .sort((a,b) => (Date.parse(a.created_at)||0)-(Date.parse(b.created_at)||0) || String(a.id).localeCompare(String(b.id)));
+    return roots.find(task => task.phase === "waiting_children" || task.status === "running") || roots[0] || null;
+  }
+
+  async function submitSteer() {
+    const input=document.getElementById("chat-input-text"), draft=input.value, message=draft.trim();
+    if (!message || !currentProject || dispatchBusy || workspaceAttachBusy || historyMutationBusy() || mainContext?.isBusy() || isLoopConversation()) return;
+    if (/^\/(?:[a-z-]+(?:\s|$)|$)/i.test(message)) return submitCurrentTask();
+    const projectID=currentProject.id, scope=draftKey(), navigation=chatNavigation, root=currentSteerRoot();
+    composerDrafts.set(scope,draft);
+    if(!root){showNotice(currentLang === "en" ? "No unfinished root task in this conversation; draft kept." : "当前会话没有未结束的根任务；草稿已保留。",true);return;}
+    dispatchBusy=true;updateSendStopButton();
+    try {
+      const response=await apiFetch(`/api/tasks/${encodeURIComponent(root.id)}/steer`,{method:"POST",body:{message,expected_run_id:root.run_id||""}});
+      const data=await response.json();
+      if(!response.ok)throw new Error(data.error||`HTTP ${response.status}`);
+      if(!data || typeof data.id!=="string" || !data.id || data.status!=="queued")throw new Error("Invalid steer receipt");
+      if(projectID===currentProject?.id && scope===draftKey() && navigation===chatNavigation) {
+        if(input.value===draft){input.value="";window.BotsTeamChatState?.resizeInput(input);}
+        if(composerDrafts.get(scope)===draft)composerDrafts.delete(scope);
+        composerHistory?.record(scope,draft);
+      }
+    } catch(error) {if(projectID===currentProject?.id && scope===draftKey() && navigation===chatNavigation)showNotice(t("sendError")+error.message,true);}
+    finally {dispatchBusy=false;updateSendStopButton();}
   }
 
   async function stopCurrentTasks() {
@@ -2122,14 +2220,18 @@
 
   function renderTimeline(tasks) {
     const timeline=document.getElementById("chat-timeline"),hero=timeline.firstElementChild;
-    const atBottom=timeline.scrollHeight-timeline.scrollTop-timeline.clientHeight<80, oldTop=timeline.scrollTop;
+    beginTimelineRender(timeline);
     const single = isSingleBotChat();
     timeline.dataset.view = single ? "bot" : currentView.type;
     const tasksByID=new Map(tasks.map(task=>[task.id,task]));
     const entries=messageProjection ? messageProjection.project(tasks) : tasks.filter(task=>task.title!=="[Pivot] User requested task stop.").flatMap(task=>[...(!task.parent_id?[{id:`user:${task.id}`,kind:"user",task}]:[]),...(taskStreams[task.id]?.plans||[]).map((event,index)=>({id:`plan:${task.id}:${index}`,kind:"plan",plan:event.plan,task})),{id:`reply:${task.id}:legacy`,kind:"reply",task,status:task.status,text:task.result_summary||taskStreams[task.id]?.text||"",latest:true}]);
     const nodes=entries.map(entry=>{
       const task=entry.task;let node=messageNodes.get(entry.id);
-      if(entry.kind==="user") { if(!node)node=createUserMessage(task);node.firstElementChild.textContent=t("you"); }
+      if(entry.kind==="user" || entry.kind==="steer") {
+        if(!node)node=createUserMessage(entry.kind==="steer"?{...task,description:entry.text}:task);
+        node.firstElementChild.textContent=t("you");
+        if(entry.kind==="steer") { if(!node._steerStatus){node._steerStatus=document.createElement("small");node._steerStatus.setAttribute("role","status");node.appendChild(node._steerStatus);} node._steerStatus.textContent=({queued:currentLang==="en"?"Queued · not yet delivered":"已排队 · 尚未送达",delivered:currentLang==="en"?"Delivered to Bot context":"已送达 Bot 上下文",failed:currentLang==="en"?"Delivery unconfirmed":"送达未确认"})[entry.status]||""; }
+      }
       else if(entry.kind==="plan") { const pipeline=teamPipeline();if(!node)node=pipeline?pipeline.create():document.createElement("section");pipeline?.update(node,entry.plan,tasksByID,currentLang==="en"); }
       else {
         let ref=messageRefs.get(entry.id);
@@ -2222,9 +2324,11 @@
     else timeline.replaceChildren(...desired);
     const newIDs=new Set(entries.map(entry=>entry.id)),hasNew=[...newIDs].some(id=>!lastTimelineIDs.has(id));lastTimelineIDs=newIDs;
     if(hero)hero.style.display=tasks.length?"none":"";
-    if(atBottom)timeline.scrollTop=timeline.scrollHeight;else timeline.scrollTop=oldTop;
-    if(hasNew&&!atBottom)document.getElementById("btn-new-messages").hidden=false;
-    if(atBottom)document.getElementById("btn-new-messages").hidden=true;
+    // Ignore DOM-induced clamping while rebuilding; restore the saved intent.
+    timelineExpectedTop = timeline.scrollTop;
+    applyTimelinePosition(timeline); observeTimeline(timeline);
+    if(hasNew&&!timelinePosition.bottom)document.getElementById("btn-new-messages").hidden=false;
+    if(timelinePosition.bottom)document.getElementById("btn-new-messages").hidden=true;
     updateTeamRail(tasks);
     updateSendStopButton();
     workbench?.syncBrowserContext?.();
@@ -2546,10 +2650,11 @@
 
   function handleStreamEvent(ev, replay = false) {
     const stream = taskStreams[ev.task_id] || (taskStreams[ev.task_id] = { text: "", lastID: 0 });
-    if (ev.id && ev.id <= stream.lastID) return;
-    stream.lastID = ev.id || stream.lastID;
+    const steerEvent=["steer_queued","steer_delivered","steer_failed"].includes(ev.type);
+    if (ev.id && ev.id <= stream.lastID && !steerEvent) return;
+    if (!steerEvent) stream.lastID = Math.max(stream.lastID,ev.id || 0);
     messageProjection?.ingest(ev);
-    activityProjection?.ingest(ev);
+    if (!steerEvent) activityProjection?.ingest(ev);
     if(ev.type.startsWith("permission_"))pollPermissions();
     questionInbox?.event(ev,replay);
     if (ev.type === "team_plan") {
@@ -2563,7 +2668,7 @@
     if(ev.type==="text_delta"){clearTimeout(presenceTimer);presenceTimer=setTimeout(()=>scheduleTimelineRender(),1650);}
     if (stream.text.length > 1024 * 1024) stream.text = stream.text.slice(-900000);
     const taskRefs = taskCards[ev.task_id];
-    if(taskRefs && ev.run_id && ev.type!=="image_generated")taskRefs.runID=ev.run_id;
+    if(taskRefs && ev.run_id && ev.type!=="image_generated" && !ev.type.startsWith("steer_"))taskRefs.runID=ev.run_id;
     if(ev.type==="task_phase"&&taskRefs){try{taskRefs.phase=JSON.parse(ev.payload).phase;updateTaskActions(taskRefs);}catch{}}
     const record=lastLoadedTasks.find(task=>task.id===ev.task_id);
     if(record && ev.type==="task_phase"){try{record.phase=JSON.parse(ev.payload).phase;}catch{}}
@@ -2600,7 +2705,7 @@
     let mutatesFiles=false;
     if(ev.type==="tool_execution_end"){try{mutatesFiles=["write","edit","bash"].includes(JSON.parse(ev.payload).toolName);}catch{}}
     if(terminal||mutatesFiles)scheduleWorkspaceRefresh();
-    if(["image_generated","run_starting","run_ready","text_delta","assistant_message_start","assistant_message_end","team_plan","todo_update","tool_execution_start","tool_execution_end","task_phase","loop_round","remote_execution","remote_cleanup_confirmed","remote_cleanup_external"].includes(ev.type)||ev.type.startsWith("permission_")||ev.type.startsWith("question_")||terminal)scheduleTimelineRender();
+    if(["auto_retry_start","auto_retry_end","steer_queued","steer_delivered","steer_failed","image_generated","run_starting","run_ready","text_delta","assistant_message_start","assistant_message_end","team_plan","todo_update","tool_execution_start","tool_execution_end","task_phase","loop_round","remote_execution","remote_cleanup_confirmed","remote_cleanup_external"].includes(ev.type)||ev.type.startsWith("permission_")||ev.type.startsWith("question_")||terminal)scheduleTimelineRender();
   }
 
   // --- Workspace Files & Editor (Retained IDE Experience) ---
@@ -2804,7 +2909,7 @@
     if (currentProject && !isLoopConversation() && composerHistory?.keydown(event, document.getElementById("chat-input-text"), draftKey())) { saveComposerDraft(); return; }
     if (event.key === "Enter" && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
       event.preventDefault();
-      if (document.getElementById("chat-input-text").value.trim()) submitCurrentTask();
+      if (document.getElementById("chat-input-text").value.trim()) { if(activeTaskIDs.size && !isSingleBotChat()) submitSteer(); else submitCurrentTask(); }
     }
   }
 
@@ -2933,8 +3038,7 @@
     });
     composerControls.init();
     document.getElementById("btn-stop-team").addEventListener("click",stopCurrentTasks);
-    document.getElementById("btn-new-messages").addEventListener("click",()=>{const timeline=document.getElementById("chat-timeline");timeline.scrollTop=timeline.scrollHeight;document.getElementById("btn-new-messages").hidden=true;});
-    document.getElementById("chat-timeline").addEventListener("scroll",()=>{const timeline=document.getElementById("chat-timeline");if(timeline.scrollHeight-timeline.scrollTop-timeline.clientHeight<80)document.getElementById("btn-new-messages").hidden=true;});
+    setupTimelineScroll();
     document.getElementById("btn-close-retry").addEventListener("click",()=>hideModal("retry-task-modal"));
     document.getElementById("btn-new-loop").addEventListener("click", openLoopTask);
     document.getElementById("btn-sidebar-workflows").addEventListener("click", () => { const manager = getWorkflows(); if (!manager) return; manager.mount(document.getElementById("workflows-settings-root")); manager.load(); showModal("workflows-modal"); });
@@ -3111,6 +3215,7 @@
 
     // Unified Send / Stop Action Button
     document.getElementById("btn-send-stop").addEventListener("click", handleSendOrStop);
+    document.getElementById("btn-steer").addEventListener("click", submitSteer);
     document.getElementById("chat-input-text").addEventListener("input", () => { composerHistory?.reset(); saveComposerDraft(); });
     document.getElementById("btn-stop-current").addEventListener("click", stopCurrentTasks);
     window.addEventListener("pagehide", () => { if (currentProject) composerDrafts.set(draftKey(), document.getElementById("chat-input-text").value); composerDrafts.flush?.(); });

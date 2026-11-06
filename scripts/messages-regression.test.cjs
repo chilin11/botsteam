@@ -213,3 +213,43 @@ test('gallery renders a stable placeholder node and swaps it for the image card'
  assert.equal(gallery.children.length,1);assert.equal(gallery.children[0].className.includes('imagegen-pending'),false);assert.equal(gallery.children[0].find('imagegen-thumbnail').dataset.state,'loading');
  ui.update(ref,{...base,images:[],pendingImages:[]},true);assert.equal(gallery.hidden,true);
 });
+
+test('steer events replay by id and split the real run around the user message',()=>{
+ const p=create(), events=[ev(1,'run_starting','r',''),ev(2,'text_delta','r','Before'),ev(3,'steer_queued','r',JSON.stringify({id:'s1',message:'Change direction'})),ev(4,'text_delta','r','After'),ev(5,'steer_delivered','r',JSON.stringify({id:'s1'}))];
+ for(const event of events){p.ingest(event);p.ingest(event);}
+ const rows=p.project([task]);assert.deepEqual(Array.from(rows,r=>r.kind==='reply'?r.text:r.kind==='steer'?`${r.text}:${r.status}`:r.kind),['user','Before','Change direction:delivered','After']);
+ const replay=create();for(const event of events)replay.ingest(event);assert.equal(JSON.stringify(replay.project([task]).map(r=>[r.id,r.kind,r.text,r.status])),JSON.stringify(rows.map(r=>[r.id,r.kind,r.text,r.status])));
+});
+test('out-of-order status receipts never duplicate or regress a steer',()=>{
+ const p=create();p.ingest(ev(7,'steer_failed','r',JSON.stringify({id:'s'})));p.ingest(ev(6,'steer_delivered','r',JSON.stringify({id:'s'})));p.ingest(ev(3,'steer_queued','r',JSON.stringify({id:'s',message:'Keep'})));p.ingest(ev(3,'steer_queued','r',JSON.stringify({id:'s',message:'Keep'})));
+ const rows=p.project([task]).filter(r=>r.kind==='steer');assert.equal(rows.length,1);assert.equal(rows[0].text,'Keep');assert.equal(rows[0].status,'failed');
+});
+test('steer status arriving early does not discard older real assistant events',()=>{
+ const p=create();p.ingest(ev(8,'steer_delivered','r',JSON.stringify({id:'s'})));p.ingest(ev(1,'run_starting','r',''));p.ingest(ev(2,'text_delta','r','Actual answer'));p.ingest(ev(3,'steer_queued','r',JSON.stringify({id:'s',message:'Guide'})));
+ const rows=p.project([task]);assert.equal(rows.filter(r=>r.kind==='steer').length,1);assert.equal(rows.find(r=>r.kind==='steer').status,'delivered');assert.match(rows.filter(r=>r.kind==='reply').map(r=>r.text).join(''),/Actual answer/);
+});
+test('a late queued steer cannot duplicate the final assistant message',()=>{
+ const p=create();for(const event of [ev(1,'run_starting','r',''),ev(2,'text_delta','r','I will check.'),ev(3,'tool_execution_start','r',JSON.stringify({toolCallId:'x'})),ev(4,'tool_execution_end','r',JSON.stringify({toolCallId:'x'})),ev(5,'text_delta','r','The result is '),ev(6,'steer_queued','r',JSON.stringify({id:'s',message:'Guide'})),ev(7,'text_delta','r','42.'),ev(8,'task_completed','r',JSON.stringify({reply:'The result is 42.'})),ev(9,'steer_failed','r',JSON.stringify({id:'s'}))])p.ingest(event);
+ const rows=p.project([{...task,status:'completed'}]);assert.equal(rows.filter(r=>r.kind==='reply').map(r=>r.text).join(''),'I will check.The result is 42.');assert.equal(rows.find(r=>r.kind==='steer').status,'failed');
+});
+
+test('actual native retry events show 429 attempt and clear on settlement',()=>{
+ const p=create();p.ingest(ev(1,'run_starting','r',''));p.ingest(ev(2,'auto_retry_start','r',JSON.stringify({attempt:3,max_attempts:10,delay_ms:8000,category:'rate_limit'})));
+ let run=p.state(task.id).runs.get('r'),state=p.response(task,run);assert.equal(state.kind,'retry');assert.equal(state.attempt,3);assert.equal(state.max,10);assert.equal(state.category,'rate_limit');
+ p.ingest(ev(3,'auto_retry_end','r',JSON.stringify({attempt:3,success:true})));assert.notEqual(p.response(task,run).kind,'retry');
+ p.ingest(ev(4,'auto_retry_start','r',JSON.stringify({attempt:11,max_attempts:10,delay_ms:8,category:'rate_limit'})));assert.notEqual(p.response(task,run).kind,'retry');
+});
+test('failed task renders its actual failure once even when reply is empty',()=>{
+ const p=create();p.ingest(ev(1,'run_starting','r',''));p.ingest(ev(2,'text_delta','r','Working'));
+ p.ingest(ev(3,'task_failed','r',JSON.stringify({summary:'Execution failed: provider rate limit (HTTP 429)',reply:''})));
+ const row=p.project([{...task,status:'failed'}]).find(r=>r.kind==='reply');assert.equal(row.text,'Execution failed: provider rate limit (HTTP 429)');assert.equal(row.speech.map(s=>s.text).join(''),'WorkingExecution failed: provider rate limit (HTTP 429)');
+});
+
+test('failure is a separate complete speech block across steer and replay',()=>{
+ const events=[ev(1,'text_delta','r','Working'),ev(2,'steer_queued','r',JSON.stringify({id:'s',message:'Guide'})),ev(3,'text_delta','r',' more'),ev(4,'task_failed','r',JSON.stringify({summary:'Execution failed: provider rate limit (HTTP 429)',reply:''}))];
+ for(const p of [create(),create()]){for(const event of events){p.ingest(event);p.ingest(event);}const rows=Array.from(p.project([{...task,status:'failed'}]));const speech=rows.filter(r=>r.kind==='reply').flatMap(r=>Array.from(r.speech,b=>b.text));assert.deepEqual(speech,['Working',' more','Execution failed: provider rate limit (HTTP 429)']);}
+});
+test('quota-category retry remains visible only when an actual Pi event reports it',()=>{
+ const p=create();p.ingest(ev(1,'auto_retry_start','r',JSON.stringify({attempt:1,max_attempts:10,delay_ms:2000,category:'quota'})));assert.equal(p.project([task]).find(r=>r.kind==='reply').activity.category,'quota');
+ p.ingest(ev(2,'task_failed','r',JSON.stringify({summary:'quota'})));assert.equal(p.project([{...task,status:'failed'}]).find(r=>r.kind==='reply').activity,null);
+});

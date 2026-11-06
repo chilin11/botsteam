@@ -265,6 +265,14 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 	} else {
 		plan = e.planSession(j.ctx, t, emp)
 	}
+	namespace := ""
+	if remote {
+		namespace = "ssh-"
+	}
+	plan, err = e.prepareMainHandover(j.ctx, t, p, emp, plan, namespace)
+	if err != nil {
+		return err
+	}
 	retainSession := false // an unknown remote process may still append to its history
 	if plan.release != nil {
 		defer func() {
@@ -303,6 +311,12 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 		return err
 	}
 	prompt.full += loopSuffix
+	if t.ParentID == "" {
+		prompt.full, err = e.appendQueuedSteers(j.ctx, t.ID, runID, prompt.full)
+		if err != nil {
+			return err
+		}
+	}
 	nextMarker := nextSessionMarker(t, plan, teamSHA, rulesSHA, promptCacheKey(emp, prompt.system), prompt.workflows != nil)
 	systemHash, taskHash := sha256.Sum256([]byte(prompt.system)), sha256.Sum256([]byte(prompt.full))
 	instructionRefs := append([]instructionSnapshot(nil), prompt.instructions...)
@@ -355,6 +369,7 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 	}
 	// All terminal writes use a timeout created HERE, after the attempt has ended.
 	defer func() {
+		e.blockSteers(j)
 		// Fence decisions before process teardown or terminal persistence begins.
 		e.cancelRunQuestions(t.ID, runID)
 		if stopRefresh != nil {
@@ -407,6 +422,9 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 			wip, streamErr = finishEvents()
 			cleanupErr = errors.Join(cleanupErr, streamErr)
 		}
+		// Only a clean yielded Run can safely retry a steer that Pi never
+		// emitted as a user message. Terminal/unknown outcomes remain unconfirmed.
+		cleanupErr = errors.Join(cleanupErr, e.finishAttemptSteers(cleanup, t.ID, runID, yielded && j.ctx.Err() == nil && cleanupErr == nil && !remoteUnknown))
 		// Acceptance is not consumption. Commit only after a settled turn and
 		// confirmed process/event cleanup; cancellation never moves the cursor.
 		if prompted && usageSettled && cleanupErr == nil && !remoteUnknown && j.ctx.Err() == nil && (result == nil || yielded) {
@@ -588,6 +606,7 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 		return err
 	}
 	e.setPhase(j, "running")
+	e.enableSteers(j)
 	baseline := "not_needed"
 	if plan.kind == sessionNewTurn || plan.kind == sessionDelegated {
 		baseline = "unknown"

@@ -28,7 +28,7 @@ func TestTransientRetrySnapshotIsBoundedAndPrivate(t *testing.T) {
 		t.Fatal(err)
 	}
 	retry := settings["retry"].(map[string]any)
-	for key, want := range map[string]any{"enabled": true, "maxRetries": float64(3), "baseDelayMs": float64(2000), "maxAgentDelayMs": float64(8000), "keep": true} {
+	for key, want := range map[string]any{"enabled": true, "maxRetries": float64(10), "baseDelayMs": float64(2000), "maxAgentDelayMs": float64(8000), "keep": true} {
 		if retry[key] != want {
 			t.Fatalf("retry.%s=%v; want %v", key, retry[key], want)
 		}

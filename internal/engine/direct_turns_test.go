@@ -157,3 +157,48 @@ func TestDirectFollowupOrderIsScopedToConversation(t *testing.T) {
 		t.Fatalf("legacy scope: %v %v", ids, err)
 	}
 }
+
+func TestProjectDirectTurnWaitsForEarlierTeamAndCleanup(t *testing.T) {
+	ctx := context.Background()
+	s, err := store.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	p := &core.Project{ID: "workspace", RootPath: t.TempDir(), Mode: core.ModeLeader}
+	if err := s.UpsertProject(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	c, err := s.CreateConversation(ctx, p.ID, "handover")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := s.CreateConversation(ctx, p.ID, "other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := time.Now().UTC().Add(-time.Minute)
+	create := func(id, conv string, mode core.ExecutionMode, bot string, offset time.Duration) *core.Task {
+		task := &core.Task{ID: id, ProjectID: p.ID, ConversationID: conv, AssignedEmployeeID: bot, Mode: mode, Channel: core.ChannelProject, Title: id, CreatedAt: base.Add(offset)}
+		if err := s.CreateTask(ctx, task); err != nil {
+			t.Fatal(err)
+		}
+		return task
+	}
+	team := create("team", c.ID, core.ModeLeader, "bot_leader", 0)
+	create("other-team", other.ID, core.ModeLeader, "bot_leader", time.Second)
+	next := create("next", c.ID, core.ModeDirect, "bot_frontend", 2*time.Second)
+	assertPrior := func(live []string, want bool) {
+		t.Helper()
+		ids, err := s.EarlierDirectTurns(ctx, next, live)
+		if err != nil || (want && (len(ids) != 1 || ids[0] != team.ID)) || (!want && len(ids) != 0) {
+			t.Fatalf("prior=%v err=%v want team=%v", ids, err, want)
+		}
+	}
+	assertPrior(nil, true)
+	if err := s.UpdateTaskStatus(ctx, team.ID, core.TaskCompleted); err != nil {
+		t.Fatal(err)
+	}
+	assertPrior([]string{team.ID}, true)
+	assertPrior(nil, false)
+}

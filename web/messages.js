@@ -30,6 +30,7 @@
   const interrupted = type => ["tool_execution_start","tool_execution_end","question_pending","question_answered","question_cancelled","permission_requested","permission_pending","permission_granted","permission_denied","team_plan"].includes(type);
   function speech(run,text,continued) {
     let blocks=(run.segments||[]).map(segment=>({...segment,text:run.text.slice(segment.start,segment.end)}));
+    if(run.terminal && run.status==="failed") { if(text)blocks.push({id:`${run.id}:failure`,start:run.text.length,time:run.endedAt,text,final:true}); return blocks.filter(block=>block.text).map((block,index)=>({...block,continuation:continued||index>0})); }
     if(text!==run.text){
       const last=blocks.at(-1);
       if(text.startsWith(run.text)&&last){last.text+=text.slice(run.text.length);}
@@ -49,12 +50,24 @@
   class Messages {
     constructor() { this.clear(); }
     clear() { this.states = new Map(); }
-    state(id) { if (!this.states.has(id)) this.states.set(id, {lastID:0, runs:new Map(), plans:new Map(), imageIDs:new Set()}); return this.states.get(id); }
+    state(id) { if (!this.states.has(id)) this.states.set(id, {lastID:0, runs:new Map(), plans:new Map(), imageIDs:new Set(), steers:new Map(), steerEvents:new Set()}); return this.states.get(id); }
     ingest(event) {
       const state = this.state(event.task_id);
+      const data=parse(event.payload);
+      if (["steer_queued","steer_delivered","steer_failed"].includes(event.type)) {
+        if (typeof data.id !== "string" || !data.id || (event.type === "steer_queued" && typeof data.message !== "string")) return false;
+        if (event.id && state.steerEvents.has(event.id)) return false;
+        if (event.id) state.steerEvents.add(event.id);
+        let steer=state.steers.get(data.id);
+        if(!steer){steer={id:`steer:${event.task_id}:${data.id}`,kind:"steer",status:"queued",statusID:0};state.steers.set(data.id,steer);}
+        if(event.type==="steer_queued" && !steer.time){
+          const run=state.runs.get(event.run_id || "legacy") || [...state.runs.values()].at(-1);
+          Object.assign(steer,{text:data.message,time:event.created_at,eventID:event.id,runKey:run?.id,textAt:run?.text.length||0});
+        } else if(event.type!=="steer_queued" && (!steer.statusID || (event.id||0)>steer.statusID)) {steer.status=event.type.slice(6);steer.statusID=event.id||0;}
+        return true;
+      }
       if (event.id && event.id <= state.lastID) return false;
       state.lastID = event.id || state.lastID;
-      const data=parse(event.payload);
       const image = event.type === "image_generated" ? generatedImage(data, event) : null;
       if (event.type === "image_generated" && (!image || state.imageIDs.has(image.id))) return true;
       if (event.type === "team_plan") {
@@ -65,7 +78,7 @@
         if (Array.isArray(data.tasks) && data.tasks.length <= 9 && data.tasks.every(work => work && typeof work.title === "string" && (!work.depends_on || Array.isArray(work.depends_on)))) state.plans.set(event.id, {id:`plan:${event.id}`,kind:"plan",plan:data,time:event.created_at,eventID:event.id,ownerKey,textAt:owner?owner.text.length:0});
         if(owner&&!owner.messageOpen)owner.speechBreak=true;
       }
-      if (!["image_generated","run_starting","run_ready","text_delta","thinking_delta","assistant_message_start","assistant_message_end","task_phase","tool_execution_start","tool_execution_end","loop_round","task_completed","task_failed","task_cancelled","task_interrupted"].includes(event.type)&&!event.type.startsWith("permission_")&&!event.type.startsWith("question_")) return true;
+      if (!["auto_retry_start","auto_retry_end","image_generated","run_starting","run_ready","text_delta","thinking_delta","assistant_message_start","assistant_message_end","task_phase","tool_execution_start","tool_execution_end","loop_round","task_completed","task_failed","task_cancelled","task_interrupted"].includes(event.type)&&!event.type.startsWith("permission_")&&!event.type.startsWith("question_")) return true;
       const key = image?.run_id || event.run_id || "legacy";
       let run = state.runs.get(key);
       if(!run&&event.type==="tool_execution_end")return true;
@@ -74,6 +87,8 @@
       run.lastAt=event.created_at;run.lastEventID=event.id;
       if(event.type==="run_starting")run.phase="starting";
       if(event.type==="run_ready")run.phase="responding";
+      if(event.type==="auto_retry_start" && Number.isInteger(data.attempt) && Number.isInteger(data.max_attempts) && data.attempt>=1 && data.attempt<=data.max_attempts && data.max_attempts<=100 && Number.isInteger(data.delay_ms) && data.delay_ms>=0 && data.delay_ms<=3600000 && ["rate_limit","network","overloaded","quota","unknown"].includes(data.category))run.retry={attempt:data.attempt,max:data.max_attempts,delay:data.delay_ms,category:data.category};
+      if(event.type==="auto_retry_end")run.retry=null;
       if(event.type==="loop_round" && Number.isSafeInteger(data.round) && Number.isSafeInteger(data.max_rounds) && data.round>=1 && (data.max_rounds===0 || data.round<=data.max_rounds))run.loopRound={round:data.round,max:data.max_rounds};
       messageBoundary(run,event,data);
       if(!run.messageOpen&&(interrupted(event.type)||event.type.startsWith("permission_")||event.type==="task_phase"&&data.phase==="waiting_children"))run.speechBreak=true;
@@ -97,7 +112,7 @@
       else if(event.type==="question_answered"||event.type==="question_cancelled")run.questions.delete(data.id||event.id);
       if(event.type==="task_phase"&&data.phase==="waiting_children"){run.tools.clear();run.pendingImages.clear();}
       if(event.type==="remote_execution"&&data.state==="unknown"){run.phase="cleanup_unknown";run.tools.clear();run.approvals.clear();run.questions.clear();run.pendingImages.clear();}
-      if (["task_completed","task_failed","task_cancelled","task_interrupted"].includes(event.type)) { run.status=event.type.slice(5); run.summary=data.summary || ""; run.finalText=typeof data.reply==="string"?data.reply:undefined; run.terminal=true;run.endedAt=event.created_at;run.endEventID=event.id;run.tools.clear();run.approvals.clear();run.questions.clear();run.pendingImages.clear(); }
+      if (["task_completed","task_failed","task_cancelled","task_interrupted"].includes(event.type)) { run.status=event.type.slice(5); run.summary=data.summary || ""; run.finalText=event.type==="task_failed" ? run.summary : typeof data.reply==="string"?data.reply:undefined; run.terminal=true;run.endedAt=event.created_at;run.endEventID=event.id;run.tools.clear();run.approvals.clear();run.questions.clear();run.pendingImages.clear(); }
       return true;
     }
     response(task,run,latest=true,now=Date.now()) {
@@ -107,6 +122,7 @@
       if(task.control?.dispatch_paused)return {kind:"dispatch_paused"};
       if(run?.approvals?.size||task.phase==="waiting_approval")return {kind:"waiting_approval"};
       if(run?.questions?.size||task.phase==="waiting_input")return {kind:"waiting_input"};
+      if(run?.retry)return {kind:"retry",...run.retry};
       if(["waiting_children","waiting_dependency","conversation_queue","workspace_queue","run_slot_queue","queued"].includes(run?.phase||task.phase))return {kind:run?.phase||task.phase};
       if(run?.tools?.size)return {kind:"tool",tool:[...run.tools.values()].at(-1)};
       if(run?.phase==="typing"&&now-(run.textAt||0)>=0&&now-run.textAt<1600)return {kind:"typing"};
@@ -125,6 +141,7 @@
         if (task.title === "[Pivot] User requested task stop.") continue;
         const state=this.state(task.id);
         if (!task.parent_id) entries.push({id:`user:${task.id}`,kind:"user",task,time:task.created_at,eventID:0});
+        if (!task.parent_id) for(const steer of state.steers.values()) if(steer.time) entries.push({...steer,task});
         // A plan belongs to the Leader Run that created it: delegate_tasks persists
         // team_plan inside that Run, so the owner is the last Run whose first event
         // precedes the plan. The pipeline renders as part of that message; plans
@@ -160,7 +177,19 @@
             if (terminal(status) || status==="settled") {entry.orderAt=Date.parse(run.endedAt || (latest&&terminal(task.status)?task.updated_at:"") || run.lastAt || run.time)||0;entry.orderSeq=run.endEventID||run.lastEventID||run.eventID||0;}
             else {entry.orderAt=Infinity;entry.orderRank=rank.has(task.id)?rank.get(task.id):Number.MAX_SAFE_INTEGER;}
           }
-          entries.push(entry);
+          const cuts=!task.parent_id?[...state.steers.values()].filter(s=>s.time&&s.runKey===run.id).sort((a,b)=>a.eventID-b.eventID):[];
+          if(!cuts.length) entries.push(entry);
+          else {
+            let from=0, previous=null;
+            for(const cut of [...cuts,null]) {
+              const to=cut?cut.textAt:Infinity, part=speechRange(blocks,from,to), lastPart=!cut;
+              const partPlans=plans.filter(plan=>(!previous||plan.eventID>previous.eventID)&&(!cut||plan.eventID<cut.eventID));
+              const anchor=partPlans.find(plan=>Number.isInteger(plan.textAt)&&state.runs.get(plan.ownerKey)===run);
+              const partPlanAt=anchor&&part.some(block=>block.start+block.text.length>anchor.textAt)?anchor.textAt:undefined;
+              if(part.length || lastPart || partPlans.length) entries.push({...entry,id:previous?`${run.id}:after:${previous.id}`:entry.id,time:previous?.time||entry.time,eventID:previous?(previous.eventID||0)+0.5:entry.eventID,text:part.map(b=>b.text).join(""),speech:part,latest:lastPart&&entry.latest,activity:lastPart?entry.activity:null,plans:partPlans,planAt:partPlanAt,images:lastPart?entry.images:[],pendingImages:lastPart?entry.pendingImages:[],thinking:previous?"":entry.thinking});
+              if(cut){from=cut.textAt;previous=cut;}
+            }
+          }
         }
       }
       const time=e=>Date.parse(e.time)||0,at=e=>e.orderAt??time(e),cmp=(x,y)=>x===y?0:x<y?-1:1;
@@ -264,7 +293,8 @@
       labels.waiting_input=["等待你的选择","Waiting for your choice"];
       labels.cleanup_unknown=["已中断 · 清理待核验","Interrupted · cleanup unconfirmed"];
       labels.waiting_cleanup=["等待远端清理","Waiting for remote cleanup"];
-      const label=speechOnly && ["tool", "responding"].includes(state.kind) ? (english ? "Working" : "执行中") : state.kind==="tool"?(window.BotsTeamActivity?.describe({name:state.tool,args:{}},english).title||(english?"Using tool":"正在使用工具")):(labels[state.kind]||labels.responding)[english?1:0];
+      const retryReasons={rate_limit:["服务商限流 (429)","Provider rate limit (429)"],network:["网络中断","Network error"],overloaded:["服务暂时繁忙","Provider unavailable"],quota:["服务商额度或账单限制","Provider quota or billing limit"],unknown:["请求暂时失败","Temporary request failure"]};
+      const label=state.kind==="retry" ? `${(retryReasons[state.category]||retryReasons.unknown)[english?1:0]} · ${english?"Retry":"重试"} ${state.attempt}/${state.max} · ${Math.ceil(state.delay/1000)}s` : speechOnly && ["tool", "responding"].includes(state.kind) ? (english ? "Working" : "执行中") : state.kind==="tool"?(window.BotsTeamActivity?.describe({name:state.tool,args:{}},english).title||(english?"Using tool":"正在使用工具")):(labels[state.kind]||labels.responding)[english?1:0];
       const loop = entry.loopRound; const displayLabel = loop ? `Loop ${loop.round}${loop.max ? `/${loop.max}` : ""} · ${label}` : label;
       if(ref.presenceLabel.textContent!==displayLabel)ref.presenceLabel.textContent=displayLabel;ref.presence.dataset.state=state.kind;
       if(speechOnly)ref.presenceTime.hidden=true;

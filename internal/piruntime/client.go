@@ -82,6 +82,7 @@ type Client struct {
 	resultMu    sync.Mutex
 	changed     chan struct{}
 	prompted    bool
+	accepted    bool
 	settled     bool
 	terminal    bool
 	finalText   string
@@ -692,6 +693,7 @@ func (c *Client) Prompt(ctx context.Context, message string) (string, error) {
 		return "", errors.New("Pi already has an unsettled prompt")
 	}
 	c.prompted, c.settled, c.terminal = true, false, false
+	c.accepted = false
 	c.finalText, c.finalErr = "", nil
 	c.notifyResultLocked()
 	c.resultMu.Unlock()
@@ -714,8 +716,12 @@ func (c *Client) Prompt(ctx context.Context, message string) (string, error) {
 		c.resultMu.Unlock()
 		return data.Disposition, err
 	}
+	c.resultMu.Lock()
+	c.accepted = true
+	c.resultMu.Unlock()
 	return "accepted", nil // normalized internal disposition across supported Pi builds
 }
+
 
 func (c *Client) Abort(ctx context.Context) error {
 	_, err := c.Call(ctx, "abort", nil)

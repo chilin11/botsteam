@@ -114,6 +114,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("DELETE /api/conversations/{id}", s.handleDeleteConversation)
 	s.mux.HandleFunc("POST /api/conversations/{id}/model", s.handleConversationModel)
 	s.mux.HandleFunc("POST /api/tasks/{id}/cancel", s.handleCancelTask)
+	s.mux.HandleFunc("POST /api/tasks/{id}/steer", s.handleSteerTask)
 	s.mux.HandleFunc("POST /api/direct/stop", s.handleDirectStop)
 	s.mux.HandleFunc("POST /api/tasks/{id}/retry", s.handleRetryTask)
 	s.mux.HandleFunc("POST /api/tasks/{id}/delegate", s.handleDelegateSubtask)

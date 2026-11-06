@@ -26,6 +26,7 @@ type scheduledModelRequest struct {
 		Role    string          `json:"role"`
 		Content json.RawMessage `json:"content"`
 	} `json:"messages"`
+	Tools json.RawMessage `json:"tools"`
 }
 
 func (m scheduledModelRequest) text() (system, user, last string) {

@@ -784,6 +784,10 @@ input[type="range"] { width: 100%; margin: 8px 0; accent-color: var(--text-muted
 .chat-user-author { color: var(--text-muted); font-size: 11px; }
 [data-view="bot"] .chat-user-message { align-self: flex-end; width: 87%; }
 [data-view="bot"] .chat-user-bubble { background: var(--bg-active); border-radius: 15px 15px 5px 15px; }
+/* Keep direct-chat bubbles, usage and composer in one centered column when
+   the workbench opens or closes; team-room layout remains unchanged. */
+.chat-scroll-container[data-view="bot"] { padding-inline: max(clamp(12px, 3vw, 28px), calc((100% - 800px) / 2)); }
+.chat-column:has(> .chat-scroll-container[data-view="bot"]) > .dispatcher-island-wrapper { padding-inline: max(clamp(12px, 3vw, 28px), calc((100% - 800px) / 2)); }
 .task-message-actions, .task-recovery-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 5px 10px; margin-top: 4px; }
 .task-message-button { min-height: 26px; padding: 3px 5px; border-radius: 5px; border: 0; font-size: 11px; line-height: 1.5; color: var(--text-muted); }
 .task-message-button:hover { color: var(--text-main); background: var(--bg-hover); }
@@ -1728,6 +1732,8 @@ button { transition: background-color var(--duration-fast) ease-out, border-colo
 .composer-inbox { display: flex; flex-direction: column; gap: 8px; min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; padding: 2px; margin-bottom: 8px; }
 .composer-inbox:not(:has(.question-stack:not([hidden]), .todo-dock:not([hidden]), .composer-approvals.active)) { display: none; }
 .composer-inbox > .question-stack { flex: 1 1 auto; min-height: 110px; }
-.composer-inbox > .todo-dock { flex: 0 2 auto; min-height: 36px; max-height: 20vh; overflow: auto; margin-bottom: 0; }
+.composer-inbox > .todo-dock:not([hidden]) { display: flex; flex-direction: column; flex: 0 2 auto; min-height: 36px; max-height: 20vh; overflow: hidden; margin-bottom: 0; }
+.composer-inbox > .todo-dock .todo-dock-header { flex: 0 0 auto; }
+.composer-inbox > .todo-dock .todo-dock-list:not([hidden]) { flex: 1 1 auto; min-height: 0; }
 .composer-inbox > .composer-approvals { flex: 0 2 auto; min-height: 96px; margin-bottom: 0; }
 .question-header { flex-wrap: wrap; }

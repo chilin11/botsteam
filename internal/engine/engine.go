@@ -63,6 +63,9 @@ type job struct {
 	runID, phase      string
 	questionsClosed   bool           // guarded by Engine.mu; closed before attempt teardown
 	loopAdmission     *loopAdmission // interval's non-blocking first execution reservation
+	steerMu           sync.Mutex     // fences RPC sends against attempt teardown
+	steerWorker       bool           // guarded by Engine.mu
+	steerBlocked      bool           // guarded by Engine.mu
 }
 type Engine struct {
 	store              *store.Store
@@ -108,6 +111,9 @@ func NewEngine(s *store.Store, opts Options) *Engine {
 	defer cancel()
 	e.initErr = s.RecoverInterruptedRuns(ctx)
 	if e.initErr == nil {
+		e.initErr = s.FailRecoveredSteers(ctx)
+	}
+	if e.initErr == nil {
 		e.initErr = e.restoreRemoteReservations(ctx)
 	}
 	if e.initErr == nil {
@@ -128,6 +134,9 @@ func (e *Engine) newJobLocked(parent context.Context, t *core.Task) *job {
 }
 func (e *Engine) run(j *job) {
 	err := e.execute(j)
+	cleanup, stop := e.cleanupContext()
+	err = errors.Join(err, e.failOutstandingSteers(cleanup, j.taskID))
+	stop()
 	e.releaseLoopAdmission(j)
 	e.mu.Lock()
 	j.err = err

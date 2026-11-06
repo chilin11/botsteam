@@ -141,6 +141,14 @@ func (e *Engine) streamEvents(client *piruntime.Client, taskID, runID string, em
 					}
 				} else {
 					flush() // Preserve text/tool/settle ordering in durable replay.
+					if rec.Type == "auto_retry_start" || rec.Type == "auto_retry_end" {
+						if payload, ok := retryEventPayload(rec.Type, rec.Raw); ok {
+							emit(rec.Type, payload)
+						}
+					}
+					if rec.Type == "message_end" {
+						streamErr = errors.Join(streamErr, e.observeSteer(taskID, runID, rec.Raw))
+					}
 					if rec.Type == "message_start" || rec.Type == "message_end" {
 						// Pi repeats full content on message_end. Persist only a local
 						// Run-scoped ordinal, never raw messages, prompts or duplicate text.

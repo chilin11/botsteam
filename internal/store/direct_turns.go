@@ -7,17 +7,17 @@ import (
 	"botsteam/internal/core"
 )
 
-// EarlierDirectTurns reads durable admission order, not a competing in-memory
-// queue. The live IDs include terminal tasks whose process cleanup is unfinished.
+// EarlierDirectTurns reads durable root-turn order, including team roots in a
+// project conversation. Terminal tasks remain fences until cleanup finishes.
 func (s *Store) EarlierDirectTurns(ctx context.Context, task *core.Task, liveIDs []string) ([]string, error) {
-	if task == nil || task.Mode != core.ModeDirect || task.ParentID != "" {
+	if task == nil || task.ParentID != "" || (task.Channel == core.ChannelDirect && task.Mode != core.ModeDirect) {
 		return nil, nil
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	query := `SELECT p.id FROM tasks p JOIN tasks c ON c.id=?
-		WHERE p.project_id=c.project_id AND p.channel=c.channel AND p.parent_id='' AND p.mode='direct'
-		AND ((c.channel='direct' AND p.assigned_employee_id=c.assigned_employee_id)
+		WHERE p.project_id=c.project_id AND p.channel=c.channel AND p.parent_id=''
+		AND ((c.channel='direct' AND p.mode='direct' AND p.assigned_employee_id=c.assigned_employee_id)
 		OR (c.channel='project' AND c.conversation_id<>'' AND p.conversation_id=c.conversation_id))
 		AND (p.created_at<c.created_at OR (p.created_at=c.created_at AND p.id<c.id))
 		AND (p.status IN ('pending','running')`

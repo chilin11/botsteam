@@ -11,6 +11,26 @@ import (
 // Provider errors can echo credentials, request bodies or URLs. Return only
 // allowlisted error kinds and fixed transport diagnoses, never the raw payload.
 // The original Pi error remains in its private session for local investigation.
+// RetryCategory exposes fixed, non-sensitive diagnoses; it never returns provider text.
+func RetryCategory(raw string) string {
+	if len(raw) == 0 || len(raw) > 16*1024 {
+		return "unknown"
+	}
+	lower := strings.ToLower(raw)
+	switch {
+	case strings.Contains(lower, "insufficient_quota"), strings.Contains(lower, "available balance"), strings.Contains(lower, "billing"), strings.Contains(lower, "out of budget"):
+		return "quota"
+	case strings.Contains(lower, "429"), strings.Contains(lower, "rate_limit"), strings.Contains(lower, "rate limit"), strings.Contains(lower, "too many requests"):
+		return "rate_limit"
+	case strings.Contains(lower, "connection reset"), strings.Contains(lower, "econnreset"), strings.Contains(lower, "connection refused"), strings.Contains(lower, "econnrefused"), strings.Contains(lower, "socket hang up"), strings.Contains(lower, "unexpected eof"), strings.Contains(lower, "timeout"), strings.Contains(lower, "timed out"), strings.Contains(lower, "connection error"):
+		return "network"
+	case strings.Contains(lower, "overloaded"), strings.Contains(lower, "server_busy"), strings.Contains(lower, "503"), strings.Contains(lower, "502"), strings.Contains(lower, "504"):
+		return "overloaded"
+	default:
+		return "unknown"
+	}
+}
+
 func providerErrorHint(raw string) string {
 	if raw == "" || len(raw) > 16*1024 {
 		return ""
@@ -36,6 +56,16 @@ func providerErrorHint(raw string) string {
 		kind = "provider " + kind
 	default:
 		kind = ""
+	}
+	if kind == "" {
+		switch RetryCategory(raw) {
+		case "rate_limit":
+			kind = "provider rate limit (HTTP 429)"
+		case "quota":
+			kind = "provider quota or billing limit"
+		case "overloaded":
+			kind = "provider temporarily unavailable"
+		}
 	}
 	message = strings.ToLower(message)
 	// A fixed diagnosis, not a raw upstream echo: image complexity is distinct
@@ -84,6 +114,7 @@ func assistantText(raw json.RawMessage) (text string, assistant bool, err error)
 			if hint := providerErrorHint(m.ErrorMessage); hint != "" {
 				return "", true, fmt.Errorf("Pi assistant stopped: error (%s)", hint)
 			}
+			return "", true, errors.New("Pi assistant stopped: model request failed (provider did not return a recognized error; check provider configuration and logs)")
 		}
 		return "", true, fmt.Errorf("Pi assistant stopped: %s", m.StopReason)
 	}
