@@ -392,12 +392,33 @@ func TestReplacementApprovalRejectsChangedOriginal(t *testing.T) {
 	if err := s.SaveMemory(ctx, old); err != nil {
 		t.Fatal(err)
 	}
+	// Force the equal-tick case on every OS, not just a coarse Windows clock.
+	if _, err := s.db.Exec(`UPDATE memories SET updated_at=? WHERE id=?`, proposal.CreatedAt, old.ID); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := s.ReviewMemory(ctx, proposal.ID, proposal.ProjectID, proposal.Revision, core.VerificationValidated, ""); !errors.Is(err, ErrMemoryConflict) {
 		t.Fatalf("replacement clobbered newer original: %v", err)
 	}
 	latest, _ := s.GetMemory(ctx, old.ID)
 	if latest.Verification != core.VerificationValidated || latest.Content != old.Content {
 		t.Fatal("failed replacement changed old fact")
+	}
+}
+
+func TestReplacementApprovalAcceptsUnchangedOriginalWithEqualTimes(t *testing.T) {
+	s, _ := memoryStore(t)
+	ctx := context.Background()
+	old := putMemory(t, s, core.MemoryEntry{Scope: core.ScopeProject, ProjectID: "proj_botsteam", Content: "needle port 8000", Verification: core.VerificationValidated})
+	proposal := putMemory(t, s, core.MemoryEntry{Scope: old.Scope, ProjectID: old.ProjectID, Content: "needle port 9000", ReplacesID: old.ID})
+	if _, err := s.db.Exec(`UPDATE memories SET updated_at=? WHERE id=?`, proposal.CreatedAt, old.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ReviewMemory(ctx, proposal.ID, proposal.ProjectID, proposal.Revision, core.VerificationValidated, ""); err != nil {
+		t.Fatalf("unchanged target must not conflict just because timestamps tie: %v", err)
+	}
+	latest, err := s.GetMemory(ctx, old.ID)
+	if err != nil || latest.Verification != core.VerificationStale {
+		t.Fatalf("original was not archived: %+v %v", latest, err)
 	}
 }
 

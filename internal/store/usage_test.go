@@ -28,6 +28,10 @@ func TestTurnUsageUsesLatestRunSnapshotsAndRealAncestry(t *testing.T) {
 	create("child", "turn", "bot_frontend")
 	create("nested", "child", "bot_reviewer")
 	create("other", "", "bot_frontend")
+	// Coarse clocks can tie task creation times; aggregation order is not ancestry.
+	if _, err := s.db.Exec(`UPDATE tasks SET created_at=(SELECT created_at FROM tasks WHERE id='turn')`); err != nil {
+		t.Fatal(err)
+	}
 	run := func(id, task, employee, effective string) {
 		t.Helper()
 		if err := s.CreateRun(ctx, &core.Run{ID: id, TaskID: task, EmployeeID: employee, ModelID: "configured", EffectiveModel: effective, Status: core.RunStarting}); err != nil {
@@ -94,10 +98,15 @@ func TestTurnUsageUsesLatestRunSnapshotsAndRealAncestry(t *testing.T) {
 	if !u.Ready || u.Complete || u.KnownRuns != 3 || u.MissingRuns != 1 || u.PartialRuns != 1 || len(u.Bots) != 3 || u.Tokens == nil || *u.Tokens != (core.TokenUsage{Input: 9, Output: 18, CacheRead: 27, CacheWrite: 36, Total: 90}) {
 		t.Fatalf("wrong usage: %+v", u)
 	}
-	if u.Bots[0].Runs != 2 || u.Bots[0].Tokens.Total != 50 || fmt.Sprint(u.Bots[0].Models) != "[actual-model old-model]" {
-		t.Fatalf("not grouped by actual run models: %+v", u.Bots[0])
+	bots := make(map[string]core.BotUsage)
+	for _, bot := range u.Bots {
+		bots[bot.EmployeeID] = bot
 	}
-	if u.Bots[1].PartialRuns != 1 || u.Bots[2].KnownRuns != 0 || u.Bots[2].MissingRuns != 1 {
+	leader := bots["bot_leader"]
+	if leader.Runs != 2 || leader.Tokens.Total != 50 || fmt.Sprint(leader.Models) != "[actual-model old-model]" {
+		t.Fatalf("not grouped by actual run models: %+v", leader)
+	}
+	if bots["bot_frontend"].PartialRuns != 1 || bots["bot_reviewer"].KnownRuns != 0 || bots["bot_reviewer"].MissingRuns != 1 {
 		t.Fatalf("missing/partial diagnostics: %+v", u.Bots)
 	}
 	if _, err := s.TurnUsage(ctx, "child"); !errors.Is(err, ErrUsageRootRequired) {

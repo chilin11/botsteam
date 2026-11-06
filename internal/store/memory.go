@@ -279,8 +279,32 @@ func saveMemoryTx(ctx context.Context, tx *sql.Tx, m *core.MemoryEntry) error {
 		// Optional later user confirmation must not try to archive it again.
 		alreadyReplaced := old != nil && old.Source == "bot" && old.Verification == core.VerificationRecorded && old.ReplacesID == replaced.ID
 		if botReplacement || (!alreadyReplaced && m.Verification == core.VerificationValidated && (old == nil || old.Verification != core.VerificationValidated)) {
-			if replaced.UpdatedAt.After(m.CreatedAt) {
-				return ErrMemoryConflict
+			if old != nil {
+				// Pin the target revision, not wall-clock ordering: Windows can
+				// record several writes in one clock tick, and clocks can move back.
+				var raw string
+				err := tx.QueryRowContext(ctx, `SELECT snapshot_json FROM memory_revisions WHERE memory_id=? AND revision=1`, old.ID).Scan(&raw)
+				if err != nil && !errors.Is(err, sql.ErrNoRows) {
+					return err
+				}
+				var pin struct {
+					ReplacesID       string `json:"replaces_id"`
+					ReplacesRevision int    `json:"replaces_revision"`
+				}
+				if err == nil {
+					if err = json.Unmarshal([]byte(raw), &pin); err != nil {
+						return err
+					}
+				}
+				if pin.ReplacesRevision > 0 {
+					if pin.ReplacesID != replaced.ID || pin.ReplacesRevision != replaced.Revision {
+						return ErrMemoryConflict
+					}
+				} else if !replaced.UpdatedAt.Before(m.CreatedAt) {
+					// Legacy proposals lack a revision pin. Ambiguous equal times
+					// must fail closed rather than clobber a possibly newer fact.
+					return ErrMemoryConflict
+				}
 			}
 			if replaced.Verification == core.VerificationStale || replaced.Verification == core.VerificationRejected {
 				return ErrMemoryConflict
@@ -309,7 +333,18 @@ func saveMemoryTx(ctx context.Context, tx *sql.Tx, m *core.MemoryEntry) error {
 }
 
 func snapshotMemoryTx(ctx context.Context, tx *sql.Tx, m *core.MemoryEntry) error {
-	data, err := json.Marshal(m)
+	// Snapshot-only metadata avoids a schema change and keeps the target pin
+	// immutable even when the proposal is edited or reviewed later.
+	snapshot := struct {
+		*core.MemoryEntry
+		ReplacesRevision int `json:"replaces_revision,omitempty"`
+	}{MemoryEntry: m}
+	if m.ReplacesID != "" {
+		if err := tx.QueryRowContext(ctx, `SELECT revision FROM memories WHERE id=?`, m.ReplacesID).Scan(&snapshot.ReplacesRevision); err != nil {
+			return err
+		}
+	}
+	data, err := json.Marshal(snapshot)
 	if err != nil {
 		return err
 	}
