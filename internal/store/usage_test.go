@@ -28,10 +28,6 @@ func TestTurnUsageUsesLatestRunSnapshotsAndRealAncestry(t *testing.T) {
 	create("child", "turn", "bot_frontend")
 	create("nested", "child", "bot_reviewer")
 	create("other", "", "bot_frontend")
-	// Coarse clocks can tie task creation times; aggregation order is not ancestry.
-	if _, err := s.db.Exec(`UPDATE tasks SET created_at=(SELECT created_at FROM tasks WHERE id='turn')`); err != nil {
-		t.Fatal(err)
-	}
 	run := func(id, task, employee, effective string) {
 		t.Helper()
 		if err := s.CreateRun(ctx, &core.Run{ID: id, TaskID: task, EmployeeID: employee, ModelID: "configured", EffectiveModel: effective, Status: core.RunStarting}); err != nil {
@@ -53,6 +49,10 @@ func TestTurnUsageUsesLatestRunSnapshotsAndRealAncestry(t *testing.T) {
 	}
 	run("resume", "turn", "bot_leader", "actual-model")
 	snapshot("turn", "resume", 3, true)
+	// Coarse clocks on Windows can tie run started_at; rowid tie-breaker retains chronological insertion.
+	if _, err := s.db.Exec(`UPDATE runs SET started_at=(SELECT started_at FROM runs WHERE id='yield') WHERE id='resume'`); err != nil {
+		t.Fatal(err)
+	}
 	// Wrong event.task_id must not poison the last valid snapshot for this run.
 	snapshot("other", "resume", 10000, true)
 	run("worker", "child", "bot_frontend", "worker-model")
