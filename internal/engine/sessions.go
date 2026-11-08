@@ -69,7 +69,7 @@ func nextSessionMarker(t *core.Task, plan sessionPlan, teamSHA, rulesSHA, config
 	return next
 }
 
-// sessionRetention bounds how long an idle chat session is kept on disk.
+// sessionRetention bounds idle member/legacy caches, never a root chat's history.
 var sessionRetention = 7 * 24 * time.Hour
 
 // This is a local reuse ceiling, not a guarantee of a provider cache hit.
@@ -281,8 +281,8 @@ func (p sessionPlan) writeMarker(m sessionMarker) error {
 	return os.Rename(file.Name(), filepath.Join(p.dir, markerFile))
 }
 
-// pruneSessions runs at startup: task-scoped sessions of finished tasks and chat
-// sessions idle longer than sessionRetention are removed.
+// pruneSessions runs at startup: finished task-private and idle member caches
+// are removed. Root chat history survives Stop and arbitrary idle periods.
 func (e *Engine) pruneSessions(ctx context.Context) {
 	if e.opts.SessionDir == "" {
 		return
@@ -295,6 +295,10 @@ func (e *Engine) pruneSessions(ctx context.Context) {
 		name := entry.Name()
 		if !entry.IsDir() || !safeSessionName(name) {
 			continue
+		}
+		chatName := strings.TrimPrefix(name, "ssh-")
+		if strings.HasPrefix(chatName, "c-") || strings.HasPrefix(chatName, "d-") {
+			continue // a conversation is durable history, not an expiring cache
 		}
 		dir := filepath.Join(e.opts.SessionDir, name)
 		if taskID, ok := strings.CutPrefix(name, "t-"); ok {

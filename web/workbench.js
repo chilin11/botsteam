@@ -582,11 +582,24 @@
       if (this.tab !== "member") this.select("member");
       else await this.renderMember(taskID);
     }
+    mainScope(task) {
+      if(!task || task.parent_id || task.kind || !task.project_id)return "";
+      const channel=task.channel||"project",chat=channel==="direct"?task.assigned_employee_id:task.conversation_id;
+      return chat?JSON.stringify(["main",task.project_id,channel,chat]):"";
+    }
+    mainTasks(task) {
+      const scope=this.mainScope(task);
+      if(!scope)return [task];
+      const tasks=new Map([...(this.options.tasks?.()||[]),task].filter(item=>this.mainScope(item)===scope).map(item=>[item.id,item]));
+      return [...tasks.values()].sort((a,b)=>String(a.created_at||"").localeCompare(String(b.created_at||""))||a.id.localeCompare(b.id));
+    }
     renderTrace(task) {
       const view=this.memberView;if(!view||view.taskID!==task.id)return;
       const scroller=this.el("workbench-member-container")?.parentElement,top=scroller?.scrollTop||0;
       const follow=!view.fresh && !!scroller && scroller.scrollHeight-top-scroller.clientHeight<60;
-      (this.options.activity?.() || this.activity)?.renderTask(view.trace,task.id,{...this.messageOptions(),status:["cleanup_unknown","waiting_cleanup"].includes(task.phase)?"interrupted":task.status,phase:task.phase});
+      const activity=this.options.activity?.()||this.activity,options=this.messageOptions();
+      if(this.mainScope(task))activity?.renderConversation(view.trace,this.mainTasks(task),options);
+      else activity?.renderTask(view.trace,task.id,{...options,status:["cleanup_unknown","waiting_cleanup"].includes(task.phase)?"interrupted":task.status,phase:task.phase});
       if(scroller)scroller.scrollTop=view.fresh?0:follow?scroller.scrollHeight:top;
       view.fresh=false;
     }
@@ -608,6 +621,8 @@
         container.replaceChildren();
         return;
       }
+      const mainScope=this.mainScope(task),scope=mainScope||task.id;
+      if(mainScope){task=this.mainTasks(task).at(-1);this.inspectedTaskID=taskID=task.id;}
       if (empty) empty.hidden = true;
       const english = this.options.language() === "en";
       const emp = this.options.employee?.(task.assigned_employee_id);
@@ -628,7 +643,7 @@
       const cleanup=["cleanup_unknown","waiting_cleanup"].includes(task.phase);
       const statusBadge = node("span", `card-status-badge badge-${cleanup?"interrupted":task.status}`, this.statusText(task.status, english, task.phase));
       nameRow.appendChild(statusBadge);
-      const title = node("h3", "member-inspector-title", task.kind === "review" ? this.text("自动审查本轮改动", "Auto review of changes") : task.title);
+      const title = node("h3", "member-inspector-title", mainScope ? this.text("主会话", "Main chat") : task.kind === "review" ? this.text("自动审查本轮改动", "Auto review of changes") : task.title);
       meta.append(nameRow, title);
       hero.append(avatarWrap, meta);
       root.appendChild(hero);
@@ -661,10 +676,10 @@
       briefCard.appendChild(briefBody);
       // The header already carries an identical brief; keep unique instructions
       // and acceptance visible without repeating the user's short request.
-      if (acceptance || planWork?.assessment || brief?.trim() !== title.textContent.trim()) root.appendChild(briefCard);
+      if (acceptance || planWork?.assessment || (!mainScope && brief?.trim() !== title.textContent.trim())) root.appendChild(briefCard);
 
       // Continuous IDE-style transcript, no disclosures and no nested output scrollers.
-      const traceCard=node("section","member-inspector-card member-transcript-card"),trace=node("div","member-transcript");
+      const traceCard=node("section","member-inspector-card member-transcript-card"),trace=this.memberView?.scope===scope?this.memberView.trace:node("div","member-transcript");
       traceCard.append(node("h4","member-inspector-card-title",this.text("执行现场","Execution stream")),trace);
       root.appendChild(traceCard);
 
@@ -719,14 +734,16 @@
       }
 
       container.replaceChildren(root);
-      this.memberView={stamp,taskID,trace,fresh:this.memberView?.taskID!==taskID};
+      this.memberView={stamp,taskID,scope,trace,fresh:this.memberView?.scope!==scope};
       this.renderTrace(task);
     }
-    // Task-scoped activity comes from the same durable event projection as chat.
+    // Main roots share one inspected chat; members remain strictly task-scoped.
     refreshMember(taskID) {
-      if (this.tab !== "member" || this.inspectedTaskID !== taskID) return;
+      if (this.tab !== "member" || !this.inspectedTaskID) return;
+      const scope=this.memberView?.scope,task=this.options.task?.(taskID);
+      if(taskID!==this.inspectedTaskID && (!task || !this.mainScope(task) || this.mainScope(task)!==scope))return;
       if(this._memberUpdateTimer)return;
-      this._memberUpdateTimer = setTimeout(() => { this._memberUpdateTimer=null;if (this.tab === "member" && this.inspectedTaskID === taskID) this.renderMember(taskID); }, 50);
+      this._memberUpdateTimer = setTimeout(() => { this._memberUpdateTimer=null;if (this.tab === "member" && this.memberView?.scope===scope && this.inspectedTaskID) this.renderMember(this.inspectedTaskID); }, 50);
     }
     event(event, employeeName, replay = false) {
       // The App ingests its shared projection once. Only standalone Workbenches

@@ -83,6 +83,30 @@ test('two member replies stay inline beneath their pipeline, without a folded te
   assert.equal(turn.children.some(node=>node.tagName==='details'),false);
 });
 
+test('chronological segments preserve task ownership, DOM identity and exactly one footer per root', () => {
+  class Element {
+    constructor() { this.children=[];this.dataset={};this.classList={add(){}}; }
+    insertBefore(child,before) { child.remove();const index=this.children.indexOf(before);this.children.splice(index<0?this.children.length:index,0,child);child.parent=this; }
+    remove() { if(this.parent)this.parent.children=this.parent.children.filter(child=>child!==this);this.parent=null; }
+  }
+  const c={window:{},document:{createElement:()=>new Element()}};vm.createContext(c);vm.runInContext(fs.readFileSync(require('node:path').join(__dirname,'../web/messages.js'),'utf8'),c);
+  const ui=new c.window.BotsTeamConversationUI(),a={...task},b={...a,id:'second',created_at:'2026-01-01T00:00:03Z'},child={...a,id:'child',parent_id:a.id};
+  const entries=[{id:'user:a',kind:'user',task:a},{id:'reply:a',kind:'reply',task:a},{id:'user:b',kind:'user',task:b},{id:'steer:a',kind:'steer',task:a},{id:'reply:child',kind:'reply',task:child}];
+  const nodes=entries.map(entry=>Object.assign(new Element(),{id:entry.id})),footers=new Map(),calls=[];
+  ui.footer=(group,latest)=>{calls.push([group.id,latest]);if(!footers.has(group.id))footers.set(group.id,Object.assign(new Element(),{id:`footer:${group.id}`}));return footers.get(group.id);};
+  const tasks=[a,b,child],render=()=>Array.from(ui.layout(entries,nodes,tasks,'scope',true)),ids=turns=>turns.map(turn=>turn.children.map(node=>node.id));
+  const first=render();
+  assert.deepEqual(first.map(turn=>turn.dataset.conversationId),[a.id,b.id,a.id]);
+  assert.deepEqual(ids(first),[['user:a','reply:a'],['user:b',`footer:${b.id}`],['steer:a','reply:child',`footer:${a.id}`]]);
+  assert.deepEqual(calls,[[b.id,false],[a.id,true]]);
+  calls.length=0;const replay=render();assert.ok(replay.every((turn,index)=>turn===first[index]));assert.deepEqual(ids(replay),ids(first));assert.deepEqual(calls,[[b.id,false],[a.id,true]]);
+  const d={...b,id:'third',created_at:'2026-01-01T00:00:09Z'};tasks.push(d);entries.push({id:'user:d',kind:'user',task:d},{id:'steer:a:2',kind:'steer',task:a});nodes.push(Object.assign(new Element(),{id:'user:d'}),Object.assign(new Element(),{id:'steer:a:2'}));
+  calls.length=0;const extended=render();assert.ok(first.every((turn,index)=>turn===extended[index]));
+  assert.deepEqual(ids(extended),[['user:a','reply:a'],['user:b',`footer:${b.id}`],['steer:a','reply:child'],['user:d','footer:third'],['steer:a:2',`footer:${a.id}`]]);
+  assert.equal(extended.flatMap(turn=>turn.children).filter(node=>node===footers.get(a.id)).length,1);
+  assert.deepEqual(calls,[[b.id,false],['third',false],[a.id,true]]);
+});
+
 test('authoritative final reply survives bounded summaries, replay and stale snapshots without mixing runs',()=>{
  const final='BEGIN完整原文🙂\n'+'结果与限制。'.repeat(10000)+'\nEND_FINAL';
  const events=[ev(1,'run_starting','run1',''),ev(2,'text_delta','run1','Unverified preview'),ev(3,'task_completed','run1',JSON.stringify({summary:'Bounded handoff\n[bounded]',reply:final}))];
@@ -99,19 +123,18 @@ test('live reply retains both ends of text longer than the former 40000 characte
  assert.equal(p.project([task]).find(row=>row.kind==='reply').text,text);
 });
 test('Leader thinking is kept per Run for the conversation, never mixed into its words',()=>{const p=create();p.ingest(ev(1,'run_starting','run1',''));p.ingest(ev(2,'thinking_delta','run1','**Plan**\nCheck build first'));let row=p.project([task]).find(r=>r.kind==='reply');assert.equal(row.thinking,'**Plan**\nCheck build first');assert.equal(row.lastStream,'thinking');assert.equal(row.text,'');p.ingest(ev(3,'text_delta','run1','I will check the build.'));row=p.project([task]).find(r=>r.kind==='reply');assert.equal(row.text,'I will check the build.');assert.equal(row.lastStream,'text');assert.doesNotMatch(row.text,/Plan/);});
-test('member replies follow processing order: delivered first by delivery time, unfinished after in pipeline order',()=>{
-  const p=create(),at=(id,task_id,type,run_id,payload,time)=>({id,task_id,type,run_id,payload,created_at:`2026-01-01T00:00:${String(time).padStart(2,'0')}Z`});
-  const root={...task,status:'running'},kid=(id,extra={})=>({id,parent_id:root.id,title:id,mode:'direct',status:'running',created_at:'2026-01-01T00:00:03Z',...extra});
-  const plan={summary:'x',tasks:[{key:'a',task_id:'A',title:'A'},{key:'b',task_id:'B',title:'B'},{key:'r',task_id:'R',title:'Review',kind:'review',depends_on:['a','b']}]};
-  p.ingest(at(1,'leader','run_starting','L1','',1));p.ingest(at(2,'leader','text_delta','L1','Splitting the work.',2));p.ingest(at(3,'leader','team_plan','',JSON.stringify(plan),3));
-  p.ingest(at(4,'B','run_starting','rb','',4));p.ingest(at(5,'A','run_starting','ra','',4));
-  let rows=p.project([root,kid('A'),kid('B'),kid('R',{status:'pending'})]);
-  assert.deepEqual(Array.from(rows,r=>r.kind==='reply'?r.task.id:r.kind),['user','leader','A','B','R'],'unfinished members keep pipeline order, not start order');
-  p.ingest(at(6,'B','task_completed','rb',JSON.stringify({summary:'B done'}),10));p.ingest(at(7,'A','task_completed','ra',JSON.stringify({summary:'A done'}),20));
-  p.ingest(at(8,'R','run_starting','rr','',21));p.ingest(at(9,'R','task_completed','rr',JSON.stringify({summary:'APPROVE'}),30));
-  p.ingest(at(10,'leader','run_starting','L2','',30));p.ingest(at(11,'leader','text_delta','L2','All done.',31));
-  rows=p.project([root,kid('A',{status:'completed'}),kid('B',{status:'completed'}),kid('R',{status:'completed'})]);
-  assert.deepEqual(Array.from(rows,r=>r.kind==='reply'?`${r.task.id}:${r.runID}`:r.kind),['user','leader:L1','B:rb','A:ra','R:rr','leader:L2'],'delivered members by delivery time, Leader summary after them');
+test('member replies appear in first-speech order and never move on completion or replay',()=>{
+  const events=[],p=create(),add=(id,task_id,type,run_id,payload,time=id)=>{const e={id,task_id,type,run_id,payload,created_at:`2026-01-01T00:00:${String(time).padStart(2,'0')}Z`};events.push(e);p.ingest(e);};
+  const root={...task},kid=id=>({id,parent_id:root.id,title:id,mode:'direct',status:'running',created_at:'2026-01-01T00:00:03Z'}),tasks=[root,kid('A'),kid('B')];
+  const visible=projection=>Array.from(projection.project(tasks)).filter(row=>row.kind==='reply'&&row.text.trim()).map(row=>row.task.id);
+  add(1,'leader','text_delta','L','Plan.');add(2,'A','run_starting','ra','');add(3,'B','run_starting','rb','');
+  assert.deepEqual(visible(p),['leader'],'starting a Bot does not produce speech');
+  add(4,'B','text_delta','rb','B speaks first.',5);add(5,'A','text_delta','ra','A speaks second.',5);
+  assert.deepEqual(visible(p),['leader','B','A'],'same-time speech follows event order, not task or Run start order');
+  add(6,'A','task_completed','ra',JSON.stringify({summary:'A final',reply:'A final'}),10);
+  add(7,'B','task_completed','rb',JSON.stringify({summary:'B final',reply:'B final'}),20);
+  assert.deepEqual(visible(p),['leader','B','A'],'finishing first does not move A above B');
+  const replay=create();events.forEach(event=>replay.ingest(event));assert.deepEqual(visible(replay),visible(p));
 });
 test('the pipeline sits where the Leader delegated: words after the plan in the same Run follow it',()=>{
   const p=create();p.ingest(ev(1,'run_starting','run1',''));p.ingest(ev(2,'text_delta','run1','Opening.'));p.ingest(ev(3,'team_plan','',JSON.stringify({summary:'s',tasks:[{title:'Page'}]})));p.ingest(ev(4,'text_delta','run1',' Then more.'));

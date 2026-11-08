@@ -288,7 +288,7 @@ test('sidebar views filter bot-specific ongoing conversations while project view
   f.switchView({ type: 'project', id: 'A' });
   f.filterAndRenderTimeline(all);
   const timeline = f.document.getElementById('chat-timeline');
-  assert.equal(timeline.children.length,3); // hero + two actual conversation turns
+  assert.deepEqual([...new Set(timeline.children.map(node=>node.dataset.conversationId).filter(Boolean))].sort(),['t1','t2']); // chronological segments retain both real task owners
   assert.equal(descendants(timeline).filter(node=>node.className==='chat-user-message').length,2);
   assert.equal(descendants(timeline).filter(node=>node.dataset.messageId).length,2);
 
@@ -838,7 +838,7 @@ test('the pipeline is part of the Leader message that created it, below its word
   assert.ok(turn.children.indexOf(card) < turn.children.findIndex(node => node.dataset?.taskId==='child-page'), 'member replies follow the Leader message');
 });
 
-test('Leader words after delegating resume below its pipeline; member replies carry their pipeline step', () => {
+test('Leader words retain their pipeline; silent members do not show stage or waiting placeholders', () => {
   const f = fixture(); f.setEmployees([{id:'bot',name:'Lead',role:'leader'},{id:'bot_frontend',name:'Frontend Fixture'}]);
   const plan = {summary:'Build', tasks:[{key:'page',task_id:'child-page',assigned_employee_id:'bot_frontend',title:'Real page',acceptance:'Read actual file'}]};
   const at = n => `2026-01-01T00:00:0${n}Z`, root = {...task('running'), mode:'leader', channel:'project', created_at:at(0)};
@@ -855,8 +855,8 @@ test('Leader words after delegating resume below its pipeline; member replies ca
   assert.match(body.textContent, /I will split the work\./); assert.doesNotMatch(body.textContent, /Waiting for the page/);
   assert.match(tail.textContent, /Waiting for the page\./);
   const member = descendants(timeline).find(node => node.dataset?.taskId==='child-page' && String(node.className).startsWith('chat-card '));
-  const step = descendants(member).find(node => node.className==='chat-step-tag');
-  assert.ok(step && !step.hidden); assert.match(step.textContent, /^(第 1 步|Step 1)$/);
+  assert.equal(member.hidden,true);
+  assert.equal(descendants(member).some(node=>node.className==='chat-step-tag'),false);
 });
 
 function mainContextFixture() {
@@ -1285,3 +1285,50 @@ async function scrollChromiumRegression() {
   } catch (error) {failed=true;console.error(error.stack || error);}
   finally {win?.destroy();server.closeAllConnections();server.close();app.exit(failed?1:0);}
 }
+
+test('team and both single-Bot views show only real speech with no default execution details', async () => {
+  for(const view of ['team','project-bot','bot']) {
+    const f=fixture(),timeline=f.document.getElementById('chat-timeline');
+    if(view==='bot')await f.switchView({type:'bot',id:'bot'});else f.selectConversation('one');
+    const root={...task('running'),project_id:f.project().id,conversation_id:'one',channel:view==='bot'?'direct':'project',mode:view==='team'?'leader':'direct',run_id:'run'};
+    f.filterAndRenderTimeline([root]);let ref=f.refs().task;assert.equal(ref.card.hidden,true,view+' has no unspoken placeholder');assert.equal(ref.details.hidden,true);assert.equal(ref.actions.hidden,true);
+    const event=(id,type,payload)=>({id,type,task_id:'task',run_id:'run',payload:typeof payload==='string'?payload:JSON.stringify(payload),created_at:`2026-01-01T00:00:0${id}Z`});
+    f.handleStreamEvent(event(1,'thinking_delta','private plan'));f.handleStreamEvent(event(2,'tool_execution_start',{toolCallId:'read',toolName:'read'}));
+    ref=f.refs().task;assert.equal(ref.card.hidden,true,'thinking/tools do not impersonate speech');
+    f.handleStreamEvent(event(3,'text_delta','Actual spoken reply'));ref=f.refs().task;assert.equal(ref.card.hidden,false);assert.equal(ref.card.dataset.side,'left');assert.equal(ref.details.hidden,true);assert.equal(ref.actions.hidden,true);
+    f.handleStreamEvent(event(4,'task_completed',{reply:'Actual spoken reply',summary:'done'}));assert.equal(ref.card.hidden,false);assert.equal(ref.details.hidden,true);
+    assert.equal(ref.sumTextNode.textContent,'Actual spoken reply');
+  }
+});
+
+test('unspoken member retries are visible as a notice without a Bot identity placeholder', () => {
+  const f=fixture(),root={...task('running'),mode:'leader',project_id:'A',channel:'project',conversation_id:''},child={...root,id:'child',parent_id:'task',mode:'direct',assigned_employee_id:'architect'};
+  f.filterAndRenderTimeline([root,child]);let ref=f.refs().child;assert.equal(ref.card.hidden,true);
+  f.handleStreamEvent({id:1,task_id:'child',run_id:'r',type:'auto_retry_start',payload:JSON.stringify({attempt:2,max_attempts:10,delay_ms:4000,category:'rate_limit'})});
+  ref=f.refs().child;
+  assert.equal(ref.card.hidden,true);assert.equal(ref.presence.classList.contains('chat-retry-notice'),true);assert.notEqual(ref.presence.parentElement,ref.authorInfo);assert.match(ref.presence.textContent,/Retry 2\/10/);
+  f.handleStreamEvent({id:2,task_id:'child',run_id:'r',type:'auto_retry_end',payload:JSON.stringify({success:true,attempt:2})});
+  f.handleStreamEvent({id:3,task_id:'child',run_id:'r',type:'text_delta',payload:'Architecture diagnosis.',created_at:'2026-01-01T00:00:03Z'});
+  assert.equal(ref.card.hidden,false);assert.equal(ref.card.dataset.side,'left');assert.equal(ref.presence.parentElement,ref.authorInfo);assert.equal(ref.presence.classList.contains('chat-retry-notice'),false);
+});
+
+test('steer for an older active turn is appended after the newest queued user message', async () => {
+  for(const view of ['team','project-bot','bot']) {
+    const f=fixture(),at=n=>`2026-01-01T00:00:${String(n).padStart(2,'0')}Z`;
+    if(view==='bot')await f.switchView({type:'bot',id:'bot'});else f.selectConversation('one');
+    const root={...task('running'),project_id:f.project().id,channel:view==='bot'?'direct':'project',conversation_id:'one',mode:view==='team'?'leader':'direct',created_at:at(0),description:'Original request'};
+    const queued={...root,id:'queued',status:'pending',created_at:at(3),description:'Queued follow-up'};
+    f.filterAndRenderTimeline([root,queued]);
+    const event=(id,type,payload)=>({id,type,task_id:'task',run_id:'r',payload:typeof payload==='string'?payload:JSON.stringify(payload),created_at:at(id)});
+    const order=()=>descendants(f.document.getElementById('chat-timeline')).filter(node=>node.className==='chat-user-message'||String(node.className).startsWith('chat-card ')&&!node.hidden).map(node=>node.className==='chat-user-message'?node.children[1].textContent:descendants(node).find(child=>child.className==='message-markdown').textContent);
+    const sent=[event(1,'text_delta','Earlier reply'),event(4,'steer_queued',{id:'s',message:'Newest steer'})];
+    sent.forEach(e=>f.handleStreamEvent(e));
+    assert.deepEqual(order(),['Original request','Earlier reply','Queued follow-up','Newest steer'],view);
+    const findSteer=()=>descendants(f.document.getElementById('chat-timeline')).find(node=>node.className==='chat-user-message'&&node.children[1].textContent==='Newest steer'),steer=findSteer();assert.ok(steer);
+    f.handleStreamEvent(event(5,'steer_delivered',{id:'s'}));assert.deepEqual(order(),['Original request','Earlier reply','Queued follow-up','Newest steer']);
+    f.handleStreamEvent(event(6,'text_delta','New response'));assert.deepEqual(order(),['Original request','Earlier reply','Queued follow-up','Newest steer','New response']);
+    sent.forEach(e=>f.handleStreamEvent(e,true));f.filterAndRenderTimeline([root,queued]);
+    assert.deepEqual(order(),['Original request','Earlier reply','Queued follow-up','Newest steer','New response']);
+    assert.equal(findSteer(),steer,'replay preserves the original steer DOM node');
+  }
+});

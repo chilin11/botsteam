@@ -107,8 +107,8 @@
       const summary = el("span", "pipeline-summary", String(plan.summary || "")), progress = el("span", "pipeline-progress");
       const track = el("div", "pipeline-track"), bar = el("i", "");
       const list = el("ol", "pipeline-stages"), nodes = new Map(), toggle = el("button", "pipeline-toggle");
-      // Expanded by default: user immediately sees the entire pipeline & progress.
-      if (root._expanded === undefined) root._expanded = true;
+      // Details are opt-in in every chat; rebuilding preserves the user's choice.
+      if (root._expanded === undefined) root._expanded = false;
       list.id = `pipeline-${String(plan.plan_id || model.columns.flat()[0]?.task_id || "plan").replace(/[^\w-]/g, "_")}`;
       const sync = () => { list.hidden = !root._expanded; toggle.textContent = root._expanded ? pick(english, "收起", "Collapse") : pick(english, "展开流水线", "Show pipeline"); toggle.setAttribute("aria-expanded", String(!!root._expanded)); };
       toggle.type = "button"; toggle.setAttribute("aria-controls", list.id);

@@ -37,17 +37,17 @@ test('malformed cyclic plans render without looping', () => {
   assert.equal(P.stages(cyclic).flat().length, 2);
 });
 
-test('pipeline board defaults to expanded so steps are visible immediately', () => {
+test('pipeline details default to collapsed and preserve explicit expansion on updates', () => {
   const doc = {
     createElement: tag => {
       const children = [];
       return {
-        tagName: tag, className: '', attributes: {}, dataset: {}, style: {}, children,
+        tagName: tag, className: '', attributes: {}, dataset: {}, style: {}, children, listeners: {},
         setAttribute(k, v) { this.attributes[k] = v; },
         append(...nodes) { children.push(...nodes); },
         appendChild(node) { children.push(node); return node; },
         replaceChildren(...nodes) { children.length = 0; children.push(...nodes); },
-        addEventListener() {}
+        addEventListener(k,fn) { this.listeners[k]=fn; }
       };
     }
   };
@@ -55,9 +55,12 @@ test('pipeline board defaults to expanded so steps are visible immediately', () 
   const ui = new pipeline.UI({ employee: id => ({ id }), name: id => id, avatar: () => {}, focus: () => {} });
   const root = ui.create();
   ui.update(root, plan, new Map(), true);
-  assert.equal(root._expanded, true);
+  assert.equal(root._expanded, false);
   const list = root.children.find(c => c.className === 'pipeline-stages');
-  assert.equal(list.hidden, false);
+  assert.equal(list.hidden, true);
+  const toggle=root.children[0].children.find(child=>child.className==='pipeline-toggle');toggle.listeners.click();
+  assert.equal(list.hidden,false);ui.update(root,plan,new Map(),false);assert.equal(root._expanded,true);
+  assert.equal(root.children.find(c=>c.className==='pipeline-stages').hidden,false);
 });
 
 test('pipeline steps only inspect; no step-scoped stop controls are built', () => {

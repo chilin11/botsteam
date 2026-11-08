@@ -6,6 +6,16 @@ Go remains the sole scheduling and permission authority, SQLite remains the dura
 
 A session reuse decision is not proof of a provider cache hit. Cache reads/writes are still supplied by Pi's normalized usage. Final per-turn totals still use each Run's final run-scoped snapshot with continuation baselines; diagnostic events never contribute to those totals.
 
+## Main chat survives Stop
+
+Within one project conversation, Leader and the selected main Bot retain the main chat history across root tasks. A standalone Direct Bot retains its own project/Bot chat. Stop cancels the current execution (and its selected stop scope), not the conversation: it does not erase the JSONL, clear Context, or automatically resume stopped work. A subsequent user request starts a new task/Run while loading the existing native Pi history.
+
+Root `c-` / `d-` histories, including local SSH `ssh-c-` / `ssh-d-`, do not expire through startup's idle-cache cleanup. The seven-day cleanup applies only to member/legacy caches; the one-hour member reuse ceiling is unchanged. Explicit new conversations remain isolated. Retained conversation history does not mean infinite model context: the configured model capacity and Pi's normal native compaction still apply.
+
+The explicitly opened right inspector presents a root chat as one continuous execution stream, appending its root tasks chronologically and retaining previous rows, tool expansion and reading position. Project/channel/conversation boundaries are enforced; standalone Direct histories are also bound to the Bot. Member inspection stays task-scoped and never includes a teammate's private execution stream. This display aggregation does not share mutable Pi sessions between Bots or change delivery/stop authority.
+
+`TestBundledMainChatSurvivesStopAndNewTask` checks the shipped Pi with a loopback provider and isolated database for team, project-single-Bot and standalone Direct scopes: an actual tool-wait Stop, the same history file, prior user/assistant content in the next model request, a known native baseline and no old-work replay.
+
 ## Remote history must be verified on its host
 
 A remote session has a local private checkpoint but its JSONL stays on the SSH host. Local JSONL absence must not turn a checkpointed remote session into a fresh prompt. A matching checkpoint selects a **candidate**, not proof of history.

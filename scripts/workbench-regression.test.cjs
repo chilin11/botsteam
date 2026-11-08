@@ -669,3 +669,26 @@ test('code copy preserves literal source, awaits clipboard, retries failures and
     f.context.navigator.clipboard.writeText=async text=>{writes.push(text);};await button.listeners.click();assert.equal(button.textContent,'Copied');
   }
 });
+
+test('stopped main chats keep a continuous inspector across new tasks without mixing members or conversations', async () => {
+  for(const [channel,mode] of [['project','leader'],['project','direct'],['direct','direct']]) {
+    const f=fixture(),old={id:'old',project_id:'A',conversation_id:'chat',channel,mode,assigned_employee_id:'main',title:'First request',description:'First request',status:'running',created_at:'2026-01-01T00:00:00Z'};
+    const next={...old,id:'next',title:'New request',description:'New request',created_at:'2026-01-01T00:01:00Z'},child={...old,id:'child',parent_id:'old',assigned_employee_id:'worker'};
+    const tasks=[old,child,{...old,id:'foreign',project_id:'B'},{...old,id:'other',conversation_id:'other',assigned_employee_id:'other'}];
+    Object.assign(f.options,{tasks:()=>tasks,task:id=>tasks.find(task=>task.id===id)});
+    const w=f.workbench();w.reset(f.options.project());w.tab='member';
+    const event=(id,task_id,type,payload)=>w.event({id,task_id,run_id:task_id+'-run',type,payload:typeof payload==='string'?payload:JSON.stringify(payload)});
+    event(1,'old','text_delta','Before stopping.');event(2,'old','tool_execution_start',{toolName:'read',toolCallId:'read',args:{path:'before.js'}});
+    event(3,'child','text_delta','Private member work.');event(4,'foreign','text_delta','Foreign project work.');event(5,'other','text_delta','Other chat work.');
+    await w.inspectMember('old');const trace=w.memberView.trace;
+    old.status='cancelled';event(6,'old','task_cancelled',{});tasks.push(next);event(7,'next','text_delta','After stopping, same main chat.');
+    await w.renderMember(w.inspectedTaskID);
+    assert.equal(w.memberView.trace,trace,'new tasks retain the main inspector DOM');assert.equal(w.inspectedTaskID,'next','the existing main inspector follows the latest root');
+    assert.match(trace.textContent,/Before stopping\..*After stopping, same main chat\./s);assert.doesNotMatch(trace.textContent,/Private member|Foreign project|Other chat/);
+    const before=descendants(trace).find(node=>node.className==='activity-heading');before.listeners.click();
+    await w.inspectMember('next');assert.equal(w.memberView.trace,trace);assert.equal(descendants(trace).find(node=>node.className==='activity-heading').attributes['aria-expanded'],'true');
+    event(8,'next','text_delta',' Continued live.');await new Promise(resolve=>setTimeout(resolve,70));assert.match(trace.textContent,/Continued live\./);
+    await w.inspectMember('child');assert.doesNotMatch(w.memberView.trace.textContent,/Before stopping|After stopping/);assert.match(w.memberView.trace.textContent,/Private member work\./);
+    clearTimeout(w._memberUpdateTimer);
+  }
+});

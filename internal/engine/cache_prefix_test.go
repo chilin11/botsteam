@@ -276,10 +276,14 @@ func TestPruneSessionsUsesLatestCheckpointAndHistoryActivity(t *testing.T) {
 		name, marker     string
 		freshJSONL, keep bool
 	}{
-		{"c-recent-marker", `{"updated_at":"` + time.Now().UTC().Format(time.RFC3339Nano) + `"}`, false, true},
-		{"d-recent-jsonl", `{"updated_at":"` + old.UTC().Format(time.RFC3339) + `"}`, true, true},
+		{"w-recent-marker", `{"updated_at":"` + time.Now().UTC().Format(time.RFC3339Nano) + `"}`, false, true},
+		{"ssh-w-recent-jsonl", `{"updated_at":"` + old.UTC().Format(time.RFC3339) + `"}`, true, true},
+		{"c-main-idle", `{"updated_at":"` + old.UTC().Format(time.RFC3339) + `"}`, false, true},
+		{"d-main-idle", `{"updated_at":"` + old.UTC().Format(time.RFC3339) + `"}`, false, true},
+		{"ssh-c-main-idle", `{"updated_at":"` + old.UTC().Format(time.RFC3339) + `"}`, false, true},
+		{"ssh-d-main-idle", `{"updated_at":"` + old.UTC().Format(time.RFC3339) + `"}`, false, true},
 		{"w-idle", `{"updated_at":"` + old.UTC().Format(time.RFC3339) + `"}`, false, false},
-		{"c-malformed", `{broken`, false, true},
+		{"w-malformed", `{broken`, false, true},
 		{"w-legacy", `{"task_id":"old-format"}`, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -93,7 +93,7 @@
       messageBoundary(run,event,data);
       if(!run.messageOpen&&(interrupted(event.type)||event.type.startsWith("permission_")||event.type==="task_phase"&&data.phase==="waiting_children"))run.speechBreak=true;
       if (event.type === "text_delta") {
-        if(event.payload){let segment=run.segments.at(-1);if(!segment||run.speechBreak){segment={id:`${run.id}:speech:${event.id||run.segments.length}`,start:run.text.length,end:run.text.length,time:event.created_at,messageIndex:run.messageIndex};run.segments.push(segment);}run.text+=event.payload;segment.end=run.text.length;run.speechBreak=false;}
+        if(event.payload){let segment=run.segments.at(-1);if(!segment||run.speechBreak){segment={id:`${run.id}:speech:${event.id||run.segments.length}`,eventID:event.id,start:run.text.length,end:run.text.length,time:event.created_at,messageIndex:run.messageIndex};run.segments.push(segment);}run.text+=event.payload;segment.end=run.text.length;run.speechBreak=false;}
         run.phase="typing";run.textAt=Date.parse(event.created_at)||0;run.lastStream="text";
       }
       if (event.type === "thinking_delta") {run.thinking=(run.thinking||"")+event.payload;run.thinkingVersion=(run.thinkingVersion||0)+1;run.lastStream="thinking";}
@@ -130,13 +130,7 @@
       return {kind:run?.phase==="starting"?"starting":"responding"};
     }
     project(tasks) {
-      const entries=[],rank=new Map();
-      // Pipeline position of every planned member task: unfinished members are
-      // listed in this order (reviews last) until they deliver.
-      for (const task of tasks) for (const plan of this.state(task.id).plans.values()) {
-        const works=(plan.plan.tasks||[]).filter(work=>work&&work.task_id),ordered=[...works.filter(work=>work.kind!=="review"),...works.filter(work=>work.kind==="review")];
-        ordered.forEach((work,index)=>{if(!rank.has(work.task_id))rank.set(work.task_id,index);});
-      }
+      const entries=[];
       for (const task of tasks) {
         if (task.title === "[Pivot] User requested task stop.") continue;
         const state=this.state(task.id);
@@ -171,11 +165,11 @@
           const planAt=anchor&&blocks.some(block=>block.start+block.text.length>anchor.textAt)?anchor.textAt:undefined;
           const pendingImages=latest&&!run.terminal&&!terminal(status)?[...(run.pendingImages?.values()||[])]:[];
           const entry={...run,images:[...(run.images?.values() || [])],pendingImages,kind:"reply",task,latest,status,text,speech:blocks,activity,plans,planAt,runID:run.runID || (latest?task.run_id:"") || ""};
-          // Member replies follow processing order: delivered replies by when they
-          // were delivered, unfinished ones after them in pipeline order.
+          // First actual speech fixes a member's place; completion cannot move it
+          // and an unspoken dependency never reserves a visible slot.
           if (task.parent_id) {
-            if (terminal(status) || status==="settled") {entry.orderAt=Date.parse(run.endedAt || (latest&&terminal(task.status)?task.updated_at:"") || run.lastAt || run.time)||0;entry.orderSeq=run.endEventID||run.lastEventID||run.eventID||0;}
-            else {entry.orderAt=Infinity;entry.orderRank=rank.has(task.id)?rank.get(task.id):Number.MAX_SAFE_INTEGER;}
+            entry.orderAt=Date.parse(blocks[0]?.time || run.endedAt || (latest&&terminal(task.status)?task.updated_at:"") || run.time || task.created_at)||0;
+            entry.orderSeq=blocks[0]?.eventID || run.eventID || 0;
           }
           const cuts=!task.parent_id?[...state.steers.values()].filter(s=>s.time&&s.runKey===run.id).sort((a,b)=>a.eventID-b.eventID):[];
           if(!cuts.length) entries.push(entry);
@@ -193,7 +187,7 @@
         }
       }
       const time=e=>Date.parse(e.time)||0,at=e=>e.orderAt??time(e),cmp=(x,y)=>x===y?0:x<y?-1:1;
-      entries.sort((a,b)=>cmp(at(a),at(b))||cmp(a.orderRank||0,b.orderRank||0)||cmp(time(a),time(b))||cmp(a.orderSeq??(a.eventID||0),b.orderSeq??(b.eventID||0))||(a.kind==="user"?-1:b.kind==="user"?1:a.id.localeCompare(b.id)));
+      entries.sort((a,b)=>cmp(at(a),at(b))||cmp(a.orderSeq??(a.eventID||0),b.orderSeq??(b.eventID||0))||cmp(time(a),time(b))||(a.kind==="user"?-1:b.kind==="user"?1:a.id.localeCompare(b.id)));
       return entries;
     }
     // Group by actual ancestry, never by Bot identity or proximity in time.
@@ -303,14 +297,19 @@
       if(this.scope!==scope){this.scope=scope;this.turns.clear();this.calls.clear();}
       const projection=new Messages(),groups=projection.group(entries,tasks),rendered=new Map(entries.map((entry,index)=>[entry.id,nodes[index]]));
       const latestTeam=[...groups].reverse().find(group=>group.children.length)?.id;
-      return groups.map(group=>{
-        let turn=this.turns.get(group.id);if(!turn){turn=node("section","conversation-turn");turn.dataset.conversationId=group.id;this.turns.set(group.id,turn);}
+      const owners=new Map(groups.flatMap(group=>group.entries.map(entry=>[entry.id,group]))),segments=[];
+      // Task ownership must not pull a newly sent steer back above a newer turn.
+      // Split only the visual wrapper when chronological entries change owners.
+      for(const entry of entries){const group=owners.get(entry.id),last=segments.at(-1);if(last?.group===group)last.entries.push(entry);else segments.push({group,entries:[entry]});}
+      return segments.map(segment=>{
+        const group=segment.group,key=`${group.id}:${segment.entries[0].id}`;
+        let turn=this.turns.get(key);if(!turn){turn=node("section","conversation-turn");turn.dataset.conversationId=group.id;this.turns.set(key,turn);}
         const children=new Set(group.children.map(task=>task.id));
         // Pipelines normally live inside the Leader message that created them;
         // only legacy plans without a known Run sit right after the user message.
-        const ordered=[...group.entries.filter(e=>e.kind==="user"),...group.entries.filter(e=>e.kind==="plan"),...group.entries.filter(e=>e.kind!=="user"&&e.kind!=="plan")];
+        const ordered=[...segment.entries.filter(e=>e.kind==="user"),...segment.entries.filter(e=>e.kind==="plan"),...segment.entries.filter(e=>e.kind!=="user"&&e.kind!=="plan")];
         const items=ordered.map(entry=>{const child=rendered.get(entry.id);if(child&&children.has(entry.task.id))child.classList.add("team-member-call");return child;}).filter(Boolean);
-        const footer=this.footer?.(group,group.id===latestTeam,english);if(footer)items.push(...(Array.isArray(footer)?footer:[footer]));
+        const footer=segment.entries.at(-1)===group.entries.at(-1)?this.footer?.(group,group.id===latestTeam,english):null;if(footer)items.push(...(Array.isArray(footer)?footer:[footer]));
         reconcile(turn,items);return turn;
       });
     }

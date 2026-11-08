@@ -207,24 +207,46 @@ func (e *Engine) streamEvents(client *piruntime.Client, taskID, runID string, em
 		}
 }
 
+// refreshRunStats only REPORTS usage while a turn is in flight. It must never
+// compact here: Pi's compact first aborts the agent, which would kill the model
+// request that follows the tool result and fail the Run ("aborted"). Mid-turn
+// overflow is left to Pi's native auto-compaction; the configured threshold is
+// applied by compactBeforePrompt at the next turn boundary.
 func (e *Engine) refreshRunStats(ctx context.Context, client *piruntime.Client, taskID, runID string, emp *core.Employee) {
 	stats, err := client.GetSessionStats(ctx)
 	if err != nil || stats == nil {
 		return
 	}
-	threshold := 75
-	if emp != nil && emp.CompactThreshold > 0 {
-		threshold = emp.CompactThreshold
-	}
-	if emp != nil && emp.AutoCompact && stats.ContextUsage != nil && stats.ContextUsage.Percent != nil && *stats.ContextUsage.Percent >= float64(threshold) {
-		if result, err := client.Compact(ctx, "Auto-compact context due to threshold limit"); err == nil && result != nil {
-			if raw, err := json.Marshal(result); err == nil {
-				_ = e.emit(ctx, taskID, runID, "context_compacted", string(raw))
-			}
-			if fresh, err := client.GetSessionStats(ctx); err == nil && fresh != nil {
-				stats = fresh
-			}
-		}
-	}
 	e.emitRunUsage(ctx, taskID, runID, stats, false)
+}
+
+func compactThreshold(emp *core.Employee) float64 {
+	if emp != nil && emp.CompactThreshold > 0 {
+		return float64(emp.CompactThreshold)
+	}
+	return 75
+}
+
+// compactBeforePrompt applies the Bot's auto-compact threshold to a resumed
+// session while NO prompt is in flight, so Pi's abort-then-compact cannot cut
+// off work. Failure is reported but does not fail the turn: Pi's native
+// overflow compaction still protects the request.
+func (e *Engine) compactBeforePrompt(ctx context.Context, client *piruntime.Client, taskID, runID string, emp *core.Employee) {
+	if emp == nil || !emp.AutoCompact {
+		return
+	}
+	stats, err := client.GetSessionStats(ctx)
+	if err != nil || stats == nil || stats.ContextUsage == nil || stats.ContextUsage.Percent == nil || *stats.ContextUsage.Percent < compactThreshold(emp) {
+		return
+	}
+	result, err := client.Compact(ctx, "Auto-compact context due to threshold limit")
+	if err != nil || result == nil {
+		if ctx.Err() == nil {
+			_ = e.emit(ctx, taskID, runID, "session_warning", `{"code":"auto_compaction_failed"}`)
+		}
+		return
+	}
+	if raw, err := json.Marshal(result); err == nil {
+		_ = e.emit(ctx, taskID, runID, "context_compacted", string(raw))
+	}
 }

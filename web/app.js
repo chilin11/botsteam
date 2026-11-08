@@ -2245,42 +2245,23 @@
         if(entry.latest)taskCards[task.id]=ref;
         const member=employees.find(e=>e.id===task.assigned_employee_id);
         if(member&&ref.namedAs!==`${member.id}:${member.name}:${member.role}`){ref.namedAs=`${member.id}:${member.name}:${member.role}`;ref.nameNode.textContent=employeeDisplayName(member);mountBotAvatar(ref.avatarNode,member,24);}
-        node.dataset.messageId=entry.id;node.dataset.taskId=task.id;node.dataset.side=single||task.mode==="leader"||employees.find(e=>e.id===task.assigned_employee_id)?.role==="leader"?"left":"right";
-        const speechOnly = !single && currentView.type === "project";
+        node.dataset.messageId=entry.id;node.dataset.taskId=task.id;node.dataset.side="left";
         const plans = Array.isArray(entry.plans) ? entry.plans : [];
         // In the team view the pipeline sits inside the Leader's words, at the
         // point where it delegated: opening text, pipeline, then what followed.
         const words=entry.speech||[{id:entry.id,start:0,text:entry.text,time:entry.time}],range=window.BotsTeamMessageProjection?.speechRange;
-        const split=speechOnly&&plans.length&&Number.isInteger(entry.planAt)&&range?{headSpeech:range(words,0,entry.planAt),tailSpeech:range(words,entry.planAt)}:null;
+        const split=plans.length&&Number.isInteger(entry.planAt)&&range?{headSpeech:range(words,0,entry.planAt),tailSpeech:range(words,entry.planAt)}:null;
         if(split){split.head=split.headSpeech.map(block=>block.text).join("");split.tail=split.tailSpeech.map(block=>block.text).join("");}
         ref.speech=split?split.headSpeech:words;
         ref.lastSummary=entry.text;
         applyTaskState(ref,entry.status,entry.text);
         if(!entry.text)renderMessageBody(ref,stoppedText(ref,entry.text));
         if(!entry.text&&["pending","running"].includes(entry.status))renderMessageBody(ref, "");
-        // Member replies carry their pipeline stage so processing order reads at a glance.
-        const stage = speechOnly && task.parent_id && window.BotsTeamPipeline?.stageLabel ? plansFor(task.parent_id).map(plan => window.BotsTeamPipeline.stageLabel(plan, task.id, currentLang === "en")).find(Boolean) || "" : "";
-        if (stage || ref.stepTag) {
-          if (!ref.stepTag) { ref.stepTag = document.createElement("span"); ref.stepTag.className = "chat-step-tag"; ref.authorInfo.insertBefore(ref.stepTag, ref.authorInfo.children[1] || null); }
-          ref.stepTag.textContent = stage; ref.stepTag.hidden = !stage;
-        }
-        conversationUI?.update(ref,entry,currentLang==="en",speechOnly);
-        ref.card.classList.toggle("speech-only",speechOnly);
-        // No process, metadata or duplicate stop controls below a team reply.
-        ref.actions.hidden = speechOnly;
-        ref.details.hidden = speechOnly;
-        // A working Leader may call tools before saying anything; keep its
-        // presence visible (avatar + state) instead of hiding the whole card.
-        // The Leader is the user's conversation partner: its reasoning for each Run
-        // sits above that Run's words as one collapsed line (open for the full text).
-        const leaderThought = speechOnly && task.mode === "leader" && !task.parent_id && entry.thinking ? entry.thinking : "";
-        if (leaderThought && window.BotsTeamActivity?.renderThinking) {
-          if (!ref.thinkingRow) { ref.thinkingRow = document.createElement("div"); ref.thinkingRow.className = "activity-row activity-thinking chat-thinking"; ref.card.insertBefore(ref.thinkingRow, ref.card.children[1] || null); }
-          const streaming = !!entry.activity && entry.lastStream === "thinking";
-          const version = `${entry.thinkingVersion}:${streaming}:${currentLang}`;
-          if (ref.thinkingRow._version !== version) { window.BotsTeamActivity.renderThinking(ref.thinkingRow, {text: leaderThought}, {english: currentLang === "en", streaming}); ref.thinkingRow._version = version; }
-        }
-        if (ref.thinkingRow) ref.thinkingRow.hidden = !leaderThought;
+        // Team and single-Bot chats share the same speech-only transcript.
+        // Execution details are opened explicitly through the Bot/side inspector.
+        conversationUI?.update(ref,entry,currentLang==="en",true);
+        ref.card.classList.add("speech-only");
+        ref.actions.hidden = ref.details.hidden = true;
         // The Leader's plan is part of the message that created it: its pipeline
         // sits right under that Run's words, not pinned to the top of the turn.
         if (plans.length || ref.planSlot) {
@@ -2304,19 +2285,15 @@
         }
         // Long member replies stay in the conversation but read as a preview;
         // the Leader's words and Bot chats are never clamped.
-        setReplyClamp(ref, speechOnly && !!task.parent_id);
-        const statusOnly = speechOnly && !entry.text && !!entry.activity;
-        ref.card.classList.toggle("status-only", statusOnly);
-        ref.card.classList.toggle("thought-only", speechOnly && !entry.text && !entry.activity && !!leaderThought);
-        ref.card.classList.toggle("plan-only", speechOnly && !entry.text && !!plans.length);
+        setReplyClamp(ref, !single && !!task.parent_id);
+        const hasContent = words.some(block=>String(block.text||"").trim()) || entry.images?.length || entry.pendingImages?.length;
+        ref.card.classList.toggle("plan-only", !hasContent && !!plans.length);
         ref.card.classList.toggle("plan-first", !!split && !split.head);
-        ref.card.hidden = speechOnly && !entry.text && !entry.activity && !leaderThought && !plans.length && !entry.images?.length;
-        if(!speechOnly){
-          if(ref.details.dataset.userToggled!=="true")ref.details.hidden=false;
-          ref.detailsHeader.setAttribute("aria-expanded",String(!ref.details.hidden));
-          ref.detailsHeader.textContent=t(ref.details.hidden ? "expandDetails" : "collapseDetails");
-          if(!ref.details.hidden)renderActivity(ref);
-        }
+        ref.card.hidden = !hasContent && !plans.length;
+        // A real retry must stay visible, but is a status notice, not a Bot utterance.
+        const retryNotice = ref.card.hidden && entry.activity?.kind === "retry" && ref.presence;
+        if(ref.presence){ref.presence.classList.toggle("chat-retry-notice",!!retryNotice);if(!retryNotice && ref.presence.parentElement!==ref.authorInfo)ref.authorInfo.appendChild(ref.presence);}
+        if(retryNotice)node=ref.presence;
       }
       messageNodes.set(entry.id,node);return node;
     });
@@ -2549,8 +2526,7 @@
     const details = document.createElement("section");
     details.className = "bot-details";
     details.id = `details-${encodeURIComponent(messageID)}`;
-    const isSubtask = !!task.parent_id;
-    details.hidden = !isSubtask;
+    details.hidden = true;
     const summaryHeader = document.createElement("button");
     summaryHeader.type = "button";
     summaryHeader.className = "task-message-button details-toggle";
@@ -3000,7 +2976,7 @@
       download: path => downloadRemote(path),
       recoverRemote: () => openBotSettings("remote-ssh"),
       browserContext, activity: () => activityProjection,
-      task: (id) => lastLoadedTasks.find(t => t.id === id) || taskCards[id]?.currentTask,
+      task: (id) => lastLoadedTasks.find(t => t.id === id) || taskCards[id]?.currentTask, tasks: () => lastLoadedTasks.filter(taskInCurrentView),
       employee: (id) => employees.find(e => e.id === id),
       employeeDisplayName: (emp) => employeeDisplayName(emp),
       delivery: () => deliveryUI,

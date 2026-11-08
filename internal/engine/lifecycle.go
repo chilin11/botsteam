@@ -606,6 +606,14 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 		return err
 	}
 	e.setPhase(j, "running")
+	if plan.kind == sessionNewTurn || plan.kind == sessionDelegated {
+		// Threshold compaction only at the turn boundary, before any prompt is in
+		// flight and before the usage baseline, never from the in-turn refresher.
+		e.compactBeforePrompt(j.ctx, client, t.ID, runID, emp)
+		if j.ctx.Err() != nil {
+			return j.ctx.Err()
+		}
+	}
 	e.enableSteers(j)
 	baseline := "not_needed"
 	if plan.kind == sessionNewTurn || plan.kind == sessionDelegated {

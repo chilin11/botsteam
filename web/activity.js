@@ -365,6 +365,19 @@
       }
       for(const [id,body]of views)if(!ids.includes(id)){body.remove();views.delete(id);}
     }
+    renderConversation(container,tasks,options={}){
+      const views=container._turnViews ||= new Map(),desired=[];
+      for(const task of tasks){
+        let view=views.get(task.id);
+        if(!view){const el=node("section","member-chat-turn"),request=node("div","member-chat-request message-markdown"),body=node("div","member-chat-trace");el.dataset.taskId=task.id;el.append(request,body);view={el,request,body};views.set(task.id,view);}
+        const text=task.description||task.title||"",stamp=JSON.stringify([text,options.english,options.version]);
+        if(view.stamp!==stamp){if(window.BotsTeamMessages?.render)window.BotsTeamMessages.render(view.request,text,options);else view.request.textContent=text;view.stamp=stamp;}
+        this.renderTask(view.body,task.id,{...options,status:["cleanup_unknown","waiting_cleanup"].includes(task.phase)?"interrupted":task.status,phase:task.phase});
+        desired.push(view.el);
+      }
+      for(let i=0;i<desired.length;i++)if(container.children[i]!==desired[i])container.insertBefore(desired[i],container.children[i]||null);
+      for(const [id,view]of views)if(!tasks.some(task=>task.id===id)){view.el.remove();views.delete(id);}
+    }
   }
   window.BotsTeamActivity=Object.freeze({Projection,merge,describe,renderTool,renderThinking,redact,handoff,diagnosticLines});
 })();

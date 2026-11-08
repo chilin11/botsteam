@@ -77,7 +77,7 @@ func (e *Engine) GetTaskSessionStats(ctx context.Context, taskID string) (*pirun
 
 func (e *Engine) CompactTask(ctx context.Context, taskID, instructions string) (res *piruntime.CompactResult, result error) {
 	e.mu.Lock()
-	t, p, emp, plan, err := e.idleContextLocked(ctx, taskID)
+	t, p, emp, plan, workDir, err := e.idleContextLocked(ctx, taskID)
 	if err != nil {
 		e.mu.Unlock()
 		return nil, err
@@ -123,7 +123,12 @@ func (e *Engine) CompactTask(ctx context.Context, taskID, instructions string) (
 	}()
 
 	root := p.RootPath
-	if core.IsDirectorylessProject(p) {
+	remote := remoteProject(p)
+	if remote {
+		// SSH chats keep Pi and its JSONL LOCAL in a private CWD. Compaction is a
+		// local summarization only: no SSH tools, connection or Run authority.
+		root = workDir
+	} else if core.IsDirectorylessProject(p) {
 		if temporaryRoot, err = os.MkdirTemp("", "botsteam-compact-"); err != nil {
 			return nil, err
 		}
@@ -137,7 +142,7 @@ func (e *Engine) CompactTask(ctx context.Context, taskID, instructions string) (
 			return nil, err
 		}
 	}
-	if e.opts.PrepareRun != nil {
+	if e.opts.PrepareRun != nil && !remote {
 		runtimeProject := *p
 		runtimeProject.RootPath = root
 		// Host-only setup/cleanup, NOT a Run: no persisted execution, prompt,
@@ -147,7 +152,7 @@ func (e *Engine) CompactTask(ctx context.Context, taskID, instructions string) (
 			return nil, fmt.Errorf("prepare compaction: %w", err)
 		}
 	}
-	if core.IsDirectorylessProject(p) {
+	if core.IsDirectorylessProject(p) || remote {
 		setup.MCPSnapshot = nil
 	}
 	leading := emp.Role == "leader" && t.Mode == core.ModeLeader && core.AllowsToolCapability(emp.ToolCapabilities, "planning")
@@ -213,9 +218,9 @@ func (e *Engine) CompactTask(ctx context.Context, taskID, instructions string) (
 
 // Caller owns mu: admission checks and installation of the maintenance fence are
 // atomic with ALL job registrations, including queued turns and terminal cleanup.
-func (e *Engine) idleContextLocked(ctx context.Context, id string) (*core.Task, *core.Project, *core.Employee, sessionPlan, error) {
-	fail := func(err error) (*core.Task, *core.Project, *core.Employee, sessionPlan, error) {
-		return nil, nil, nil, sessionPlan{}, err
+func (e *Engine) idleContextLocked(ctx context.Context, id string) (*core.Task, *core.Project, *core.Employee, sessionPlan, string, error) {
+	fail := func(err error) (*core.Task, *core.Project, *core.Employee, sessionPlan, string, error) {
+		return nil, nil, nil, sessionPlan{}, "", err
 	}
 	if e.closed {
 		return fail(ErrClosed)
@@ -263,9 +268,7 @@ func (e *Engine) idleContextLocked(ctx context.Context, id string) (*core.Task, 
 	if p == nil {
 		return fail(ErrContextUnavailable)
 	}
-	if remoteProject(p) {
-		return fail(fmt.Errorf("%w for remote SSH sessions; no local fallback", ErrContextUnsupported))
-	}
+	remote := remoteProject(p)
 	emp, err := e.store.GetEmployee(ctx, t.AssignedEmployeeID)
 	if err != nil {
 		return fail(err)
@@ -277,7 +280,12 @@ func (e *Engine) idleContextLocked(ctx context.Context, id string) (*core.Task, 
 	if err != nil {
 		return fail(fmt.Errorf("%w: %v", ErrContextUnavailable, err))
 	}
-	plan := e.planSession(ctx, t, emp)
+	var plan sessionPlan
+	if remote {
+		plan = e.planLocalSSHSession(ctx, t, emp) // same local ssh- history the Runs use
+	} else {
+		plan = e.planSession(ctx, t, emp)
+	}
 	if plan.taskScope || plan.file == "" || plan.marker.TaskID != t.ID {
 		return fail(fmt.Errorf("%w: no current session for this Bot/provider/model", ErrContextUnavailable))
 	}
@@ -293,11 +301,33 @@ func (e *Engine) idleContextLocked(ctx context.Context, id string) (*core.Task, 
 	if !valid {
 		return fail(fmt.Errorf("%w: session identity mismatch", ErrContextUnavailable))
 	}
-	if !core.IsDirectorylessProject(p) {
+	workDir := ""
+	switch {
+	case remote:
+		if !privateSSHAgentCwd(identity.Cwd, p.ID) {
+			return fail(fmt.Errorf("%w: session workspace changed", ErrContextUnavailable))
+		}
+		workDir = filepath.Clean(identity.Cwd)
+	case !core.IsDirectorylessProject(p):
 		root, rootErr := filepath.EvalSymlinks(p.RootPath)
 		if rootErr != nil || filepath.Clean(identity.Cwd) != filepath.Clean(root) {
 			return fail(fmt.Errorf("%w: session workspace changed", ErrContextUnavailable))
 		}
 	}
-	return t, p, emp, plan, nil
+	return t, p, emp, plan, workDir, nil
+}
+
+// privateSSHAgentCwd accepts only the host-created private local CWD of this
+// SSH project (<data>/ssh-agent-cwd/<project>, 0700, not a link). It is never
+// the remote root, and compaction never reaches the SSH host.
+func privateSSHAgentCwd(cwd, projectID string) bool {
+	if cwd == "" || !filepath.IsAbs(cwd) {
+		return false
+	}
+	clean := filepath.Clean(cwd)
+	if filepath.Base(clean) != projectID || filepath.Base(filepath.Dir(clean)) != "ssh-agent-cwd" {
+		return false
+	}
+	st, err := os.Lstat(clean)
+	return err == nil && st.IsDir() && st.Mode()&os.ModeSymlink == 0 && st.Mode().Perm()&0077 == 0
 }
