@@ -324,7 +324,7 @@ func (c *Client) supervise() {
 	}
 	c.cancel()
 	_ = c.stdin.Close() // also interrupts a blocked command write
-	stopTimeout := 2500 * time.Millisecond
+	stopTimeout := 6 * time.Second
 	if c.transport != nil {
 		stopTimeout = 10 * time.Second // network round trip + remote group stop + fenced receipt
 	}
@@ -879,7 +879,7 @@ func (c *Client) Close() error {
 	c.mu.Unlock()
 	if started {
 		c.requestStop()
-		wait := 3 * time.Second
+		wait := 6 * time.Second
 		if c.cfg.TransportFactory != nil {
 			wait = 12 * time.Second
 		}

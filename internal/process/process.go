@@ -56,7 +56,7 @@ stopping:
 	if err := s.native.terminate(); err != nil {
 		s.cleanupErr = ErrCleanupUnknown
 	}
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(5 * time.Second)
 	for {
 		empty, err := s.native.empty()
 		if err != nil {
