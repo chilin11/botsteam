@@ -40,9 +40,7 @@ func (n *nativeSupervisor) terminate() error {
 		}
 		return err
 	}
-	if err := signal(syscall.SIGTERM); err != nil {
-		return err
-	}
+	_ = signal(syscall.SIGTERM)
 	if empty, e := n.empty(); e == nil && empty {
 		return nil
 	}

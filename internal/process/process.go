@@ -53,9 +53,7 @@ func (s *Supervisor) monitor() {
 stopping:
 	// Leader remains unreaped through the final group signal on Unix. Windows
 	// created it suspended and assigned its kill-on-close Job before resuming.
-	if err := s.native.terminate(); err != nil {
-		s.cleanupErr = ErrCleanupUnknown
-	}
+	_ = s.native.terminate()
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		empty, err := s.native.empty()
@@ -64,6 +62,7 @@ stopping:
 			break
 		}
 		if empty {
+			s.cleanupErr = nil
 			break
 		}
 		if time.Now().After(deadline) {
