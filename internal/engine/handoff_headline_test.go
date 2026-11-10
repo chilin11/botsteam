@@ -37,8 +37,8 @@ func TestReplyHeadline(t *testing.T) {
 // does not recap members the team chat already shows.
 func TestHeadlinePolicyContract(t *testing.T) {
 	for _, rule := range []string{
-		"the team chat shows only its opening sentence beside your name",
-		"Open the final reply with one plain sentence in the user's language (no Markdown, heading or label; at most 120 characters)",
+		"Your final reply is shared with the Leader and teammates",
+		"Open it with one plain sentence in the user's language (no Markdown, heading or label; at most 120 characters)",
 		"after ESCALATION_REQUIRED: that sentence names the unresolved decision on the same line; after a review verdict line it goes on the next line",
 	} {
 		if !strings.Contains(basePolicy, rule) {

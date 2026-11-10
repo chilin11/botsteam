@@ -289,10 +289,13 @@ func TestBundledLeaderResumesSameSessionWithStableCacheKey(t *testing.T) {
 	if !has(first.tools, "delegate_task") || !has(first.tools, "team_list") {
 		t.Fatalf("leader tools %v", first.tools)
 	}
-	for _, n := range []string{"delegate_task", "delegate_tasks", "team_list", "task_result"} {
+	for _, n := range []string{"delegate_task", "delegate_tasks", "team_list"} {
 		if has(worker[0].tools, n) {
 			t.Fatalf("member received Leader-only tool %s", n)
 		}
+	}
+	if !has(first.tools, "task_result") || !has(worker[0].tools, "task_result") {
+		t.Fatal("Leader and member must both be able to retrieve full teammate replies")
 	}
 	entries, _ := os.ReadDir(sessions)
 	if len(entries) != 3 || !strings.HasPrefix(entries[0].Name(), "c-") || !strings.HasPrefix(entries[1].Name(), "w-") || !strings.HasPrefix(entries[2].Name(), "w-") {

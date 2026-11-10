@@ -698,7 +698,7 @@ test('a team member opens as conclusion, files, verification and open items; bri
   const task={id:'m1',parent_id:'root',project_id:'A',assigned_employee_id:'fe',status:'failed',title:'Orders page',description:'Build the page',acceptance:'Renders 422',result_summary:'## Report\nFull member reply text.',created_at:'2026-01-01T00:00:00Z',updated_at:'2026-01-01T00:03:12Z'};
   f.setAPI(async url=>url==='/api/tasks/m1'?response({id:'m1',project_id:'A',handoff:{summary:'Added **max_rows** check.',changed_files:['/work/A/web/Orders.tsx','web/Orders.tsx','web/api.go'],test_evidence:'Engine observed 2 writes.',unresolved_issues:'- pagination'}}):response({}));
   const delivery=new f.context.window.BotsTeamDelivery({...f.options,open(){}}),cont=[],retry=[];
-  const w=new f.context.window.BotsTeamWorkbench({...f.options,task:()=>task,employee:()=>({id:'fe',name:'Frontend',role:'frontend'}),delivery:()=>delivery,continue:id=>cont.push(id),retry:id=>retry.push(id)});w.init();
+  const w=new f.context.window.BotsTeamWorkbench({...f.options,task:()=>task,reply:()=>task.result_summary,employee:()=>({id:'fe',name:'Frontend',role:'frontend'}),delivery:()=>delivery,continue:id=>cont.push(id),retry:id=>retry.push(id)});w.init();
   const settle=async()=>{for(let i=0;i<6;i++)await new Promise(resolve=>setImmediate(resolve));};
   await w.inspectMember('m1');await settle();
   const view=()=>f.el('workbench-member-container').children[0],text=view().textContent,at=label=>text.indexOf(label);
@@ -709,7 +709,7 @@ test('a team member opens as conclusion, files, verification and open items; bri
   const diff=descendants(view()).filter(el=>el.className==='text-btn member-handoff-diff');assert.equal(diff.length,2,'changed files are de-duplicated');
   diff[0].listeners.click();assert.deepEqual(f.notices.at(-1),['source','web/Orders.tsx']);
   const folds=()=>descendants(view()).filter(el=>el.tagName==='details');
-  assert.deepEqual(folds().map(el=>[el.className,!!el.open]),[['member-fold member-fold-brief',false],['member-fold member-fold-reply',false],['member-fold member-fold-trace',false]],'a settled member starts with every fold closed');
+  assert.deepEqual(folds().map(el=>[el.className,!!el.open]),[['member-fold member-fold-brief',false],['member-fold member-fold-reply',true],['member-fold member-fold-trace',false]],'a settled member opens the full reply, not a bounded conclusion');
   folds()[1].open=true;folds()[1].listeners.toggle();
   task.result_summary='## Report\nFull member reply text, revised.';await w.renderMember('m1');await settle();
   assert.equal(folds()[1].open,true,'a fold the user opened stays open across re-renders');
@@ -718,11 +718,19 @@ test('a team member opens as conclusion, files, verification and open items; bri
   assert.equal(folds().find(el=>el.className==='member-fold member-fold-trace').open,true,'a working member opens on its execution');
 });
 
-test('member detail shows the handoff headline once: not again when the reply already opens with it',()=>{
+test('member detail shows one short conclusion, not another copy of the bounded summary',()=>{
   const f=fixture();for(const file of ['pipeline.js','team-block.js','member-detail.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'../web',file),'utf8'),f.context);
   const D=f.context.window.BotsTeamMemberDetail,ctx={task:{id:'m1',result_summary:''},english:true,renderMessage:(el,text)=>{el.textContent=text;},localPath:p=>p,openDiff(){}};
   const render=handoff=>{const box=f.context.document.createElement('div');D.renderHandoff(box,handoff,'',ctx);return descendants(box).filter(el=>el.className==='member-handoff-headline').map(el=>el.textContent);};
-  assert.deepEqual(render({headline:'Added the max_rows check.',summary:'Added the **max_rows** check.\n\nDetails follow.'}),[],'the summary already opens with it');
-  assert.deepEqual(render({headline:'No defects in the delivered changes.',summary:'APPROVE\nNo defects in the delivered changes.'}),[],'a verdict line before it still counts as repeated');
+  assert.deepEqual(render({headline:'Added the max_rows check.',summary:'Added the **max_rows** check.\n\nDetails follow.'}),['Added the max_rows check.']);
+  assert.deepEqual(render({headline:'No defects in the delivered changes.',summary:'APPROVE\nNo defects in the delivered changes.'}),['No defects in the delivered changes.']);
   assert.deepEqual(render({headline:'Orders page returns 422 on oversize input.',summary:'## Report\nSee files.'}),['Orders page returns 422 on oversize input.']);
+});
+
+test('member detail never advertises a bounded legacy summary as a full reply',()=>{
+  const f=fixture();vm.runInContext(fs.readFileSync(path.join(__dirname,'../web/member-detail.js'),'utf8'),f.context);
+  const root=f.context.document.createElement('div'),summary='Saved text\n[bounded]';
+  f.context.window.BotsTeamMemberDetail.render(root,{task:{status:'completed',result_summary:summary},english:true,renderMessage:(el,text)=>{el.textContent=text;},open:{},trace:f.context.document.createElement('div')});
+  assert.match(root.textContent,/Saved summary · not the full reply/);assert.doesNotMatch(root.textContent,/Full reply|\[bounded\]/);
+  assert.equal(descendants(root).find(el=>el.className==='member-fold member-fold-reply').open,true);
 });

@@ -24,7 +24,7 @@ import (
 // compaction and BrowserPreview are never offered remotely.
 func remoteToolNames(t *core.Task, emp *core.Employee, remoteOS string) []string {
 	caps := emp.ToolCapabilities
-	tools := []string{"todo_write", "ask_user", "memory_search", "memory_save", "memory_forget", "task_history", "skill_save", "skill_list", "skill_read", "GenerateImages"}
+	tools := []string{"todo_write", "ask_user", "memory_search", "memory_save", "memory_forget", "task_history", "task_result", "skill_save", "skill_list", "skill_read", "GenerateImages"}
 	if core.AllowsToolCapability(caps, "files") {
 		tools = append(tools, "read", "write", "edit", "ls", "grep", "find")
 	}
@@ -39,7 +39,7 @@ func remoteToolNames(t *core.Task, emp *core.Employee, remoteOS string) []string
 		tools = append(tools, "Browser", "preview_file")
 	}
 	if emp.Role == "leader" && t.Mode == core.ModeLeader && t.ParentID == "" && core.AllowsToolCapability(caps, "planning") {
-		tools = append(tools, "team_list", "delegate_tasks", "delegate_task", "task_result", "workflow_list", "workflow_run")
+		tools = append(tools, "team_list", "delegate_tasks", "delegate_task", "workflow_list", "workflow_run")
 	}
 	return tools
 }

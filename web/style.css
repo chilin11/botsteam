@@ -201,6 +201,7 @@ a { color: var(--accent-cyan); text-underline-offset: 3px; }
 .context-bar-right { display: flex; align-items: center; flex-shrink: 0; gap: 16px; }
 .context-pill { font-size: 12px; color: var(--text-dim); }
 .chat-scroll-container { flex: 1; display: flex; flex-direction: column; align-items: stretch; gap: 28px; min-height: 0; overflow: auto; padding: 16px max(28px, calc((100% - 800px) / 2)) 32px; scrollbar-width: thin; scroll-padding-block: 24px; }
+.chat-scroll-container { scroll-behavior: auto; overflow-anchor: none; }
 .grok-hero-card { width: 100%; max-width: 540px; margin: auto; padding: 28px 0 48px; text-align: center; }
 .hero-mark { color: var(--text-main); margin-bottom: 24px; }
 .hero-title { font-size: clamp(23px, 2.4vw, 30px); line-height: 1.4; letter-spacing: -.7px; font-weight: 500; }
@@ -1012,6 +1013,11 @@ button.activity-thinking-heading { display: grid; grid-template-columns: 13px mi
 .typing-cursor{animation:response-cursor 1s steps(2,end) infinite}
 .chat-send-receipt{font-size:11px;color:var(--text-muted);padding:5px 2px;align-self:flex-start}
 .member-reply-preview{margin:0;color:var(--text-muted);font-size:12px;line-height:1.6;overflow-wrap:anywhere}
+.chat-response-state[data-busy="true"] .response-dots i { animation: response-breathe 1.2s ease-in-out infinite; }
+.chat-response-state[data-busy="true"] .response-label { background: linear-gradient(110deg, var(--text-dim) 20%, var(--text-main) 45%, var(--text-dim) 70%); background-size: 240% 100%; background-clip: text; -webkit-background-clip: text; color: transparent; animation: response-shimmer 2.4s linear infinite; }
+@keyframes response-shimmer { from { background-position: 180% 0; } to { background-position: -80% 0; } }
+@media (prefers-reduced-motion: reduce) { .chat-response-state[data-busy="true"] .response-label { background: none; color: var(--text-muted); animation: none; } }
+.chat-send-receipt { display: flex; flex-direction: column; gap: 20px; width: 100%; min-width: 0; }
 @keyframes response-breathe{0%,80%,100%{opacity:.3;transform:translateY(0)}40%{opacity:1;transform:translateY(-2px)}}
 @keyframes response-cursor{50%{opacity:0}}
 @media(prefers-reduced-motion:reduce){.response-dots i,.typing-cursor{animation:none!important}}
@@ -1512,12 +1518,11 @@ button { transition: background-color var(--duration-fast) ease-out, border-colo
 .chat-retry-notice { align-self: flex-start; padding: 6px 0; }
 /* The team block is part of the Leader message that created it: it continues the
    Leader's text rail, between its opening words and anything said afterwards. */
-.chat-card-pipelines { margin: 0 0 0 14px; padding: 8px 0 6px 22px; min-width: 0; border-left: 2px solid color-mix(in srgb, var(--bot-tint, var(--border-medium)) 34%, transparent); }
-.chat-card.is-running .chat-card-pipelines { border-left-color: color-mix(in srgb, var(--bot-tint, var(--border-medium)) 70%, transparent); }
+.chat-card-pipelines { margin: 0; padding: 10px 0 6px; min-width: 0; border: 0; }
 .chat-card-pipelines[hidden] { display: none; }
 .chat-card-pipelines .team-block { margin: 0 0 8px; }
 .chat-card-pipelines .team-block:last-child { margin-bottom: 0; }
-@media (max-width: 640px) { .chat-card-pipelines { margin-left: 6px; padding-left: 12px; } }
+@media (max-width: 640px) { .chat-card-pipelines { margin: 0; padding-inline: 0; } }
 /* Leader words resume below the team block when it kept talking after delegating. */
 .chat-card .chat-plan-tail { padding-top: 6px; }
 .chat-card .chat-plan-tail[hidden], .chat-card.speech-only.plan-first .chat-summary-box:not(.chat-plan-tail) { display: none; }

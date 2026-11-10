@@ -574,6 +574,7 @@
   // bottom. Only scrolls during user input (pointer held, wheel, touch, keys)
   // change that; layout scrolls may re-pin to the bottom but are never pulled
   // back to a saved offset (that fought scrollbar drags and caused flicker).
+  let pendingSendReceipt = null;
   let timelineScope = null, timelinePosition = null, timelineExpectedTop = 0, timelineObserver = null, timelinePointer = false, timelineActiveUntil = 0;
   function timelineKey() { return JSON.stringify([currentProject?.id || "", currentView.type, currentView.type === "bot" ? currentView.id : currentConversationId]); }
   function timelineAtBottom(timeline) { return timeline.scrollHeight - timeline.scrollTop - timeline.clientHeight <= 2; }
@@ -594,15 +595,17 @@
   }
   function applyTimelinePosition(timeline) {
     if (!timelinePosition?.bottom) return;
-    timeline.scrollTop = timeline.scrollHeight; timelineExpectedTop = timeline.scrollTop;
+    if (timeline.scrollTo) timeline.scrollTo({top:timeline.scrollHeight, behavior:"instant"}); else timeline.scrollTop = timeline.scrollHeight;
+    timelineExpectedTop = timeline.scrollTop;
   }
   function beginTimelineRender(timeline) {
     const key = timelineKey();
     if (timelineScope !== key) {
-      timelineScope = key; timelinePosition = {bottom:true};
+      timelineScope = key; timelinePosition = {bottom:true, initial:true}; timelinePointer = false; timelineActiveUntil = 0;
       lastTimelineIDs.clear();
       document.getElementById("btn-new-messages").hidden = true;
     } else timelineScrolled();
+    return timelinePosition.initial;
   }
   function observeTimeline(timeline) {
     if (typeof ResizeObserver === "undefined") return;
@@ -1124,7 +1127,7 @@
     const hasText = !!document.getElementById("chat-input-text").value.trim(), stopOnly = isRunning && !hasText;
     const steerButton = document.getElementById("btn-steer");
     steerButton.hidden = !single || !isRunning; steerButton.disabled = !hasText || !currentProject || dispatchBusy || workspaceAttachBusy || historyMutationBusy() || mainContext?.isBusy();
-    steerButton.textContent = currentLang === "en" ? "Steer now" : "立即引导";
+    steerButton.textContent = currentLang === "en" ? "Guide" : "补充";
     steerButton.title = currentLang === "en" ? "Send into the current run (queued until delivered)" : "发往当前运行（送达前为排队状态）";
     btn.disabled = !currentProject || dispatchBusy || workspaceAttachBusy || historyMutationBusy() || (!teamBusy && mainContext?.isBusy()) || (!isRunning && !hasText);
     btn.setAttribute("aria-busy", String(dispatchBusy));
@@ -1134,12 +1137,12 @@
     stop.hidden = !isRunning || stopOnly || teamBusy; stop.disabled = dispatchBusy || workspaceAttachBusy;
     stop.title = currentLang === "en" ? "Stop this chat, including queued follow-ups" : "停止此会话（含排队中的追问）"; stop.setAttribute("aria-label", stop.title);
     const input = document.getElementById("chat-input-text");
-    if (currentProject) input.placeholder = teamBusy ? (currentLang === "en" ? "Add a note to steer this turn…" : "补充一句，引导这一轮…") : t(single ? "directPlaceholder" : "inputPlaceholder");
+    if (currentProject) input.placeholder = teamBusy ? (currentLang === "en" ? "Add a note…" : "补充说明…") : t(single ? "directPlaceholder" : "inputPlaceholder");
     // Design: during a team turn the steering hint is always visible, not only a title.
     document.getElementById("dispatcher-hint-text").classList.toggle("is-steering", teamBusy && !waitingCleanup);
-    document.getElementById("dispatcher-hint-text").textContent = waitingCleanup ? (currentLang === "en" ? "Execution interrupted · cleanup unconfirmed; check SSH recovery" : "执行已中断 · 清理待核验；请检查 SSH 恢复") : teamBusy ? (currentLang === "en" ? "Enter steers this turn" : "Enter 引导这一轮") : isRunning ? (currentLang === "en" ? "Enter to queue · Steer now to guide · square to stop" : "Enter 排队追问 · 立即引导 · 方形按钮停止") : (currentLang === "en" ? "Enter to send · Shift+Enter for newline" : "Enter 发送 · Shift+Enter 换行");
+    document.getElementById("dispatcher-hint-text").textContent = waitingCleanup ? (currentLang === "en" ? "Cleanup unconfirmed · check SSH" : "清理待核验 · 检查 SSH") : teamBusy ? (currentLang === "en" ? "Enter to guide" : "Enter 补充") : isRunning ? (currentLang === "en" ? "Enter to queue" : "Enter 排队") : (currentLang === "en" ? "Enter to send" : "Enter 发送");
     if (stopOnly || teamBusy) {
-      btn.className = teamBusy ? "grok-action-btn btn-stop btn-stop-turn" : "grok-action-btn btn-stop";
+      btn.className = "grok-action-btn btn-stop";
       mountIcon(icon, "square", teamBusy ? 12 : 16);
       label.textContent = teamBusy ? (currentLang === "en" ? "Stop turn" : "停止整轮") : t("stop");
       btn.title = teamBusy ? (currentLang === "en" ? "Stop this conversation, including all child Bots; keep the draft" : "停止此对话的整轮任务，包括全部子 Bot；保留草稿") : t("stopTip");
@@ -1237,7 +1240,10 @@
     const botSubmission = currentView.type === "bot", conversationID = botSubmission ? "" : currentConversationId;
     dispatchBusy = true;
     updateSendStopButton();
-    const sendReceipt = conversationUI?.sending(document.getElementById("chat-timeline"), currentLang === "en");
+    const replying = employees.find(member => member.id === (target === "team" ? project.leader_employee_id : target)) || (target === "team" ? getLeaderEmployee() : null);
+    const timeline = document.getElementById("chat-timeline"), sendReceipt = conversationUI?.sending(timeline, currentLang === "en", {text:desc,name:replying?employeeDisplayName(replying):target,avatar:node=>mountBotAvatar(node,replying,24)});
+    pendingSendReceipt = {node:sendReceipt,scope:draftID,navigation};
+    if(timelinePosition)timelinePosition.bottom=true; applyTimelinePosition(timeline);
     try {
       const response = await apiFetch("/api/tasks", {
         method: "POST", body: {
@@ -1251,6 +1257,7 @@
         throw new Error(error.error || `HTTP ${response.status}`);
       }
       const created = typeof response.json === "function" ? await response.json() : null;
+      pendingSendReceipt = null; sendReceipt?.remove?.();
       composerHistory?.record(created?.conversation_id && !botSubmission ? draftKey(project.id, {type:"project"}, created.conversation_id) : draftID, draft);
       if (created?.conversation_id && project.id === currentProject?.id && !botSubmission && navigation === chatNavigation) conversationsUI?.load(created.conversation_id === conversationID ? "" : created.conversation_id, {adoptDraft:!conversationID});
       if (created?.id && created.project_id === currentProject?.id && !lastLoadedTasks.some(task=>task.id===created.id)) { lastLoadedTasks.push(created); filterAndRenderTimeline(); }
@@ -1264,7 +1271,7 @@
         if (window.BotsTeamWorkspace?.isRemote(project)) sshRecover()?.sendError(error.message, document.getElementById("workspace-notice-text"));
       }
     }
-    finally { sendReceipt?.remove?.(); dispatchBusy = false; updateSendStopButton(); }
+    finally { pendingSendReceipt = null; sendReceipt?.remove?.(); dispatchBusy = false; updateSendStopButton(); }
   }
 
   // --- Timeline & Context Compaction ---
@@ -1364,7 +1371,7 @@
   function renderTodoDock(filtered) {
     if (!todoDock || !window.BotsTeamTodos) return;
     const lists = new Map(filtered.filter(task => taskStreams[task.id]?.todos).map(task => [task.id, taskStreams[task.id].todos]));
-    todoDock.render(isSingleBotChat() ? window.BotsTeamTodos.select(filtered, lists) : null);
+    todoDock.render(window.BotsTeamTodos.select(filtered, lists));
   }
 
   function taskInCurrentView(task) {
@@ -1424,14 +1431,14 @@
     } else target.textContent = text;
   }
 
-  function createUserMessage(task) {
+  function createUserMessage(task, animate = true) {
     const message = document.createElement("div"), author = document.createElement("span"), body = document.createElement("div");
     message.className = "chat-user-message"; message.dataset.taskId = task.id;
     author.className = "chat-user-author"; author.textContent = t("you");
     body.className = "chat-user-bubble";
     const raw = task.description || task.title;
     body.textContent = raw.includes("\n\nUser continued:\n") ? raw.split("\n\nUser continued:\n").slice(1).join("\n\nUser continued:\n") : raw;
-    message.append(author, body); window.BotsTeamMotion?.enter(message, "user"); return message;
+    message.append(author, body); if(animate)window.BotsTeamMotion?.enter(message, "user"); return message;
   }
 
   function stoppedText(ref, text) {
@@ -1562,13 +1569,14 @@
     updateTaskActions(ref);
   }
 
-  // One row per Bot, inside the Leader message that delegated (team-block.js).
+  // A single shared team conversation at the Leader's delegation point.
   function teamBlock() {
     if (!teamBlockUI && typeof window !== "undefined" && window.BotsTeamTeamBlock) teamBlockUI = new window.BotsTeamTeamBlock.UI({
       employee: id => employees.find(member => member.id === id), name: employeeDisplayName, avatar: (container, emp, size) => mountBotAvatar(container, emp, size),
       focus: focusTask, refresh: scheduleTimelineRender, interrupt: interruptBot, interrupting: (rootID,employeeID) => interruptingBots.has(`${rootID}\0${employeeID}`),
       continue: id => { const ref = taskRef(id); if (ref) continueTask(ref); }, retry: id => { const ref = taskRef(id); if (ref) openRetry(ref); },
       run: id => messageProjection ? [...messageProjection.state(id).runs.values()].at(-1) || null : null, todos: id => taskStreams[id]?.todos, reply: finalReply, capability: id => pendingCapabilities.get(id) || "",
+      render: (target,text) => renderMarkdownInto(target,"teamMessageStamp",target,text), version: () => fileRenderVersion,
       handoff: (task, fetch) => deliveryUI?.peek(task, fetch ? scheduleTimelineRender : null), path: path => window.BotsTeamMessages?.localPath(path, window.BotsTeamWorkspace.root(currentProject) || "") || path
     });
     return teamBlockUI;
@@ -1577,10 +1585,10 @@
   // The Run's authoritative final reply (the task's result_summary is a bounded copy).
   function finalReply(taskID) {
     const runs = messageProjection ? [...messageProjection.state(taskID).runs.values()] : [];
-    return runs.reverse().find(run => run.terminal && typeof run.finalText === "string")?.finalText;
+    return runs.reverse().find(run => run.terminal && typeof run.savedReply === "string")?.savedReply;
   }
-  // One team block per turn: it sits where the Leader first delegated and merges
-  // every later plan of the same turn, so a Bot keeps one row and one stop.
+  // One shared team conversation at the first delegation point of each turn.
+  // Later plans merge here; member replies are not duplicated in the timeline.
   // Later plans render nothing (null) at their own dispatch point.
   function teamBoard(plan, node, rootID, view) {
     const block = teamBlock(), plans = plansFor(rootID);
@@ -1603,7 +1611,7 @@
 
   function renderTimeline(tasks) {
     const timeline=document.getElementById("chat-timeline"),hero=timeline.firstElementChild;
-    beginTimelineRender(timeline);
+    const entering = beginTimelineRender(timeline);
     const single = isSingleBotChat();
     timeline.dataset.view = single ? "bot" : currentView.type;
     const tasksByID=new Map(tasks.map(task=>[task.id,task]));
@@ -1615,14 +1623,14 @@
     const nodes=entries.map(entry=>{
       const task=entry.task;let node=messageNodes.get(entry.id);
       if(entry.kind==="user" || entry.kind==="steer") {
-        if(!node)node=createUserMessage(entry.kind==="steer"?{...task,description:entry.text}:task);
+        if(!node)node=createUserMessage(entry.kind==="steer"?{...task,description:entry.text}:task,!entering&&["pending","running"].includes(task.status));
         node.firstElementChild.textContent=t("you");
         if(entry.kind==="steer") { if(!node._steerStatus){node._steerStatus=document.createElement("small");node._steerStatus.setAttribute("role","status");node.appendChild(node._steerStatus);} node._steerStatus.textContent=({queued:currentLang==="en"?"Queued · not yet delivered":"已排队 · 尚未送达",delivered:currentLang==="en"?"Delivered to Bot context":"已送达 Bot 上下文",failed:currentLang==="en"?"Delivery unconfirmed":"送达未确认"})[entry.status]||""; }
       }
       else if(entry.kind==="plan") node=teamBoard(entry,node,task.id,teamView)||mergedPlanNode(node);
       else {
         let ref=messageRefs.get(entry.id);
-        if(!ref){node=createChatCard(task,entry.id);ref=taskCards[task.id];messageRefs.set(entry.id,ref);}else node=ref.card;
+        if(!ref){node=createChatCard(task,entry.id,!entering&&entry.latest&&["pending","running"].includes(entry.status));ref=taskCards[task.id];messageRefs.set(entry.id,ref);}else node=ref.card;
         ref.latest=entry.latest;ref.control=task.control;ref.phase=task.phase;ref.runID=entry.runID||task.run_id||"";
         ref.currentTask = task;
         if (ref.delivery && !entry.latest) ref.delivery.hidden = true;
@@ -1642,8 +1650,8 @@
         applyTaskState(ref,entry.status,entry.text);
         if(!entry.text)renderMessageBody(ref,stoppedText(ref,entry.text));
         if(!entry.text&&["pending","running"].includes(entry.status))renderMessageBody(ref, "");
-        // Team and single-Bot chats share the same speech-only transcript.
-        // Execution details are opened explicitly through the Bot/side inspector.
+        // Keep the main Bot visible from receipt through real work and speech.
+        // Full tool/thinking content still belongs in the explicit inspector.
         conversationUI?.update(ref,entry,currentLang==="en",true);
         ref.card.classList.add("speech-only");
         ref.actions.hidden = ref.details.hidden = true;
@@ -1665,13 +1673,10 @@
           if (split?.tail) ref.typingCursor.style.display = "none";
         }
         const hasContent = words.some(block=>String(block.text||"").trim()) || entry.images?.length || entry.pendingImages?.length;
-        ref.card.classList.toggle("plan-only", !hasContent && boardCount > 0);
+        const mainPresence = !task.parent_id && !!entry.activity;
+        ref.card.classList.toggle("plan-only", !hasContent && boardCount > 0 && !mainPresence);
         ref.card.classList.toggle("plan-first", !!split && !split.head);
-        ref.card.hidden = !hasContent && !boardCount;
-        // A real retry must stay visible, but is a status notice, not a Bot utterance.
-        const retryNotice = ref.card.hidden && entry.activity?.kind === "retry" && ref.presence;
-        if(ref.presence){ref.presence.classList.toggle("chat-retry-notice",!!retryNotice);if(!retryNotice && ref.presence.parentElement!==ref.authorInfo)ref.authorInfo.appendChild(ref.presence);}
-        if(retryNotice)node=ref.presence;
+        ref.card.hidden = !hasContent && !boardCount && !mainPresence;
       }
       messageNodes.set(entry.id,node);return node;
     });
@@ -1680,13 +1685,15 @@
     // earlier team turn of this conversation, already shown as a team-block row.
     const placed = grouped ? nodes : nodes.map((node,index)=>entries[index].kind==="reply"&&tasksByID.has(entries[index].task.parent_id)?null:node);
     const layout = grouped ? conversationUI.layout(entries,nodes,tasks,currentProject?.id||"",currentLang==="en") : turnUsageUI && messageProjection ? turnUsageUI.layout(messageProjection.group(entries,tasks),entries,placed) : placed;
-    const desired=[hero,...layout].filter(Boolean);
+    const receipt = pendingSendReceipt?.scope===draftKey() && pendingSendReceipt.navigation===chatNavigation ? pendingSendReceipt.node : null;
+    const desired=[hero,...layout,receipt].filter(Boolean);
     if(timeline.insertBefore){for(let i=0;i<desired.length;i++){if(timeline.children[i]!==desired[i])timeline.insertBefore(desired[i],timeline.children[i]||null);}const keep=new Set(desired);for(const child of Array.from(timeline.children))if(!keep.has(child))child.remove();}
     else timeline.replaceChildren(...desired);
     const newIDs=new Set(entries.map(entry=>entry.id)),hasNew=[...newIDs].some(id=>!lastTimelineIDs.has(id));lastTimelineIDs=newIDs;
     if(hero)hero.style.display=tasks.length?"none":"";
     // Ignore DOM-induced clamping while rebuilding; restore the saved intent.
     timelineExpectedTop = timeline.scrollTop;
+    if(tasks.length)timelinePosition.initial=false;
     applyTimelinePosition(timeline); observeTimeline(timeline);
     if(hasNew&&!timelinePosition.bottom)document.getElementById("btn-new-messages").hidden=false;
     if(timelinePosition.bottom)document.getElementById("btn-new-messages").hidden=true;
@@ -1730,14 +1737,14 @@
     finally { button.disabled = false; }
   }
 
-  function createChatCard(task, messageID = task.id) {
+  function createChatCard(task, messageID = task.id, animate = true) {
     const card = document.createElement("div");
     const emp = employees.find(e => e.id === task.assigned_employee_id);
     const role = emp ? emp.role : "backend";
     const isRunning = task.status === "running";
     card.className = `chat-card ${role}` + (isRunning ? " is-running" : "");
     card.id = `chat-card-${encodeURIComponent(messageID)}`;
-    window.BotsTeamMotion?.enter(card);
+    if(animate)window.BotsTeamMotion?.enter(card);
     card.tabIndex=-1;
 
     const header = document.createElement("div");
@@ -2022,7 +2029,7 @@
     let mutatesFiles=false;
     if(ev.type==="tool_execution_end"){try{mutatesFiles=["write","edit","bash"].includes(JSON.parse(ev.payload).toolName);}catch{}}
     if(terminal||mutatesFiles)scheduleWorkspaceRefresh();
-    if(["auto_retry_start","auto_retry_end","steer_queued","steer_delivered","steer_failed","image_generated","run_starting","run_ready","text_delta","assistant_message_start","assistant_message_end","team_plan","todo_update","tool_execution_start","tool_execution_end","task_phase","loop_round","remote_execution","remote_cleanup_confirmed","remote_cleanup_external"].includes(ev.type)||ev.type.startsWith("permission_")||ev.type.startsWith("question_")||terminal)scheduleTimelineRender();
+    if(["auto_retry_start","auto_retry_end","steer_queued","steer_delivered","steer_failed","image_generated","run_starting","run_ready","text_delta","thinking_delta","assistant_message_start","assistant_message_end","team_plan","todo_update","tool_execution_start","tool_execution_end","task_phase","loop_round","remote_execution","remote_cleanup_confirmed","remote_cleanup_external"].includes(ev.type)||ev.type.startsWith("permission_")||ev.type.startsWith("question_")||terminal)scheduleTimelineRender();
   }
 
   // --- Workspace Files & Editor (Retained IDE Experience) ---

@@ -46,7 +46,7 @@ These rules apply to every Bot. Later sections add memory rules, Leader rules (t
 
 ## Delegated tasks (a task with a parent)
 - Do the assigned brief within its scope and meet its acceptance criteria. Never claim an incomplete task is done.
-- Your final reply goes to the Leader and to your detail view; the team chat shows only its opening sentence beside your name. Open the final reply with one plain sentence in the user's language (no Markdown, heading or label; at most 120 characters) stating the outcome, then give the details. A required marker stays first: after ESCALATION_REQUIRED: that sentence names the unresolved decision on the same line; after a review verdict line it goes on the next line.
+- Your final reply is shared with the Leader and teammates. Open it with one plain sentence in the user's language (no Markdown, heading or label; at most 120 characters) stating the outcome, then give the details. A required marker stays first: after ESCALATION_REQUIRED: that sentence names the unresolved decision on the same line; after a review verdict line it goes on the next line.
 - If a concrete capability bottleneck remains after the assigned scope and a focused check/fix attempt, stop with the first line ESCALATION_REQUIRED: followed by the exact unresolved decision or failing check, the approach tried, changed paths and check evidence. Permission/auth/network/rate-limit failures, missing tools, pending dependencies and user interruption are not capability escalation. For user-resolvable prerequisites follow the ask_user rule above; user interruption remains authoritative.
 - If assessment.escalates_task_id is set, continue the persisted upstream_handoff changes and reuse unchanged checks; do not restart or escalate again.
 - Your capability level is a user-configured hint, not a restriction on file types or permission to lower quality.
@@ -60,6 +60,7 @@ These rules apply to every Bot. Later sections add memory rules, Leader rules (t
 - Project rule snapshots in the task message are this run's selected rules; deliberate user edits apply to later runs.
 - Do not rewrite AGENTS.md, AGENTS.override.md, SYSTEM.md, APPEND_SYSTEM.md, CLAUDE.md, SKILL.md or runtime/config files as a side effect of work. If a task needs instruction-file changes, report the needed change for the user to make.
 - conversation_recap lists earlier turns of this conversation for continuity (persisted reports, not verified). Use task_result or task_history for details instead of asking the user to repeat them.
+- Dependency and handoff summaries are bounded previews, not the full reply. When omitted/truncated details matter, use task_result for the source task ID and read reply pages via next_reply_offset until reply_complete before acting on that missing scope. No saved final reply is different from an empty successful result; do not infer missing conclusions or ask the user to repeat an accessible teammate reply.
 
 `
 

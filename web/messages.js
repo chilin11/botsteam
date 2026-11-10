@@ -114,19 +114,21 @@
       else if(event.type==="question_answered"||event.type==="question_cancelled")run.questions.delete(data.id||event.id);
       if(event.type==="task_phase"&&data.phase==="waiting_children"){run.tools.clear();run.pendingImages.clear();}
       if(event.type==="remote_execution"&&data.state==="unknown"){run.phase="cleanup_unknown";run.tools.clear();run.approvals.clear();run.questions.clear();run.pendingImages.clear();}
-      if (["task_completed","task_failed","task_cancelled","task_interrupted"].includes(event.type)) { run.status=event.type.slice(5); run.summary=data.summary || ""; run.finalText=event.type==="task_failed" ? run.summary : typeof data.reply==="string"?data.reply:undefined; run.terminal=true;run.endedAt=event.created_at;run.endEventID=event.id;run.tools.clear();run.approvals.clear();run.questions.clear();run.pendingImages.clear(); }
+      if (["task_completed","task_failed","task_cancelled","task_interrupted"].includes(event.type)) { run.status=event.type.slice(5); run.summary=data.summary || ""; run.savedReply=typeof data.reply==="string" && (event.type!=="task_failed" || data.reply) ? data.reply : undefined; run.finalText=event.type==="task_failed" ? run.summary : run.savedReply; run.terminal=true;run.endedAt=event.created_at;run.endEventID=event.id;run.tools.clear();run.approvals.clear();run.questions.clear();run.pendingImages.clear(); }
       return true;
     }
     response(task,run,latest=true,now=Date.now()) {
       if(!latest||run?.terminal||terminal(task.status))return null;
       if(["cleanup_unknown","waiting_cleanup"].includes(task.phase))return {kind:task.phase};
       if(run?.phase==="cleanup_unknown")return {kind:"cleanup_unknown"};
+      if(task.control?.user_interrupted)return {kind:"stopping"};
       if(task.control?.dispatch_paused)return {kind:"dispatch_paused"};
       if(run?.approvals?.size||task.phase==="waiting_approval")return {kind:"waiting_approval"};
       if(run?.questions?.size||task.phase==="waiting_input")return {kind:"waiting_input"};
       if(run?.retry)return {kind:"retry",...run.retry};
       if(["waiting_children","waiting_dependency","conversation_queue","workspace_queue","run_slot_queue","queued"].includes(run?.phase||task.phase))return {kind:run?.phase||task.phase};
       if(run?.tools?.size)return {kind:"tool",tool:[...run.tools.values()].at(-1)};
+      if(run?.lastStream==="thinking" && run.thinking)return {kind:"thinking"};
       if(run?.phase==="typing"&&now-(run.textAt||0)>=0&&now-run.textAt<1600)return {kind:"typing"};
       if(task.status==="pending")return {kind:"queued"};
       return {kind:run?.phase==="starting"?"starting":"responding"};
@@ -274,7 +276,7 @@
         const dots=node("span","response-dots");dots.setAttribute("aria-hidden","true");for(let i=0;i<3;i++)dots.appendChild(node("i",""));
         ref.presenceLabel=node("span","response-label");ref.presenceTime=node("time","response-last-time");ref.presence.append(dots,ref.presenceLabel,ref.presenceTime);ref.authorInfo.appendChild(ref.presence);
       }
-      const state=entry.activity;ref.presence.hidden=!state;ref.typingCursor.style.display=state?.kind==="typing"&&entry.text?"inline-block":"none";
+      const state=entry.activity;ref.presence.hidden=!state;if(!state)ref.presence.dataset.busy="false";ref.typingCursor.style.display=state?.kind==="typing"&&entry.text?"inline-block":"none";
       // Main team conversation is speech-only. Full replies stay inline; tools and
       // context live in the right-side IDE view, never inside a disclosure here.
       const last=entry.lastActivity,view=last&&window.BotsTeamActivity?.describe({name:last.tool,args:{},ended:last.ended,error:last.error},english,entry.status);
@@ -285,14 +287,16 @@
       if(!state && entry.loopRound) { ref.presence.hidden=false; ref.presenceTime.hidden=true; const loop=entry.loopRound, summary=entry.summary||entry.task?.result_summary||""; let outcome=english?"stopped or incomplete; not verified":"已停止或未完成，未验证"; if(entry.status==="completed")outcome=english?"model-reported, not independently verified":"模型报告结果，未独立验证"; else if(summary.includes("round limit"))outcome=english?"round limit reached; not verified":"达到轮次上限，未验证"; else if(summary.includes("Loop blocked"))outcome=english?"blocked; not verified":"遇到阻碍，未验证"; ref.presenceLabel.textContent=`Loop ${loop.round}${loop.max ? `/${loop.max}` : ""} · ${outcome}`; ref.presence.dataset.state="settled"; return; }
       if(!state)return;
       const labels={typing:["正在回复","Replying"],responding:["等待响应","Waiting for response"],starting:["正在启动","Starting"],queued:["已收到 · 等待执行","Received · queued"],waiting_children:["等待本轮成员交付","Waiting for this turn’s members"],waiting_dependency:["等待前置交付","Waiting for dependency"],workspace_queue:["等待工作区","Waiting for workspace"],run_slot_queue:["等待空闲执行位","Waiting for a run slot"],waiting_approval:["等待你的授权","Waiting for your approval"],dispatch_paused:["自动派工已暂停","Auto-dispatch paused"]};
+      labels.thinking=["思考中", "Thinking"]; labels.stopping=["正在停止", "Stopping"];
       labels.conversation_queue = ["等待前一条回复", "Waiting for the previous response"];
       labels.waiting_input=["等待你的选择","Waiting for your choice"];
       labels.cleanup_unknown=["已中断 · 清理待核验","Interrupted · cleanup unconfirmed"];
       labels.waiting_cleanup=["等待远端清理","Waiting for remote cleanup"];
       const retryReasons={rate_limit:["服务商限流 (429)","Provider rate limit (429)"],network:["网络中断","Network error"],overloaded:["服务暂时繁忙","Provider unavailable"],quota:["服务商额度或账单限制","Provider quota or billing limit"],unknown:["请求暂时失败","Temporary request failure"]};
-      const label=state.kind==="retry" ? `${(retryReasons[state.category]||retryReasons.unknown)[english?1:0]} · ${english?"Retry":"重试"} ${state.attempt}/${state.max} · ${Math.ceil(state.delay/1000)}s` : speechOnly && ["tool", "responding"].includes(state.kind) ? (english ? "Working" : "执行中") : state.kind==="tool"?(window.BotsTeamActivity?.describe({name:state.tool,args:{}},english).title||(english?"Using tool":"正在使用工具")):(labels[state.kind]||labels.responding)[english?1:0];
+      const label=state.kind==="retry" ? `${(retryReasons[state.category]||retryReasons.unknown)[english?1:0]} · ${english?"Retry":"重试"} ${state.attempt}/${state.max} · ${Math.ceil(state.delay/1000)}s` : state.kind==="tool" ? (window.BotsTeamTeamBlock?.actionText(entry,english) || window.BotsTeamActivity?.describe({name:state.tool,args:{}},english).title || (english?"Using tool":"正在使用工具")) : (labels[state.kind]||labels.responding)[english?1:0];
       const loop = entry.loopRound; const displayLabel = loop ? `Loop ${loop.round}${loop.max ? `/${loop.max}` : ""} · ${label}` : label;
       if(ref.presenceLabel.textContent!==displayLabel)ref.presenceLabel.textContent=displayLabel;ref.presence.dataset.state=state.kind;
+      ref.presence.dataset.busy=String(["typing","thinking","responding","starting","tool","queued","waiting_children","conversation_queue","workspace_queue","run_slot_queue"].includes(state.kind));
       if(speechOnly)ref.presenceTime.hidden=true;
     }
     layout(entries,nodes,tasks,scope,english=false){
@@ -319,7 +323,16 @@
         reconcile(turn,items);return items.length?turn:null;
       }).filter(Boolean);
     }
-    sending(timeline,english=false){const receipt=node("div","chat-send-receipt",english?"Sending message…":"正在发送消息…");receipt.setAttribute("role","status");timeline.appendChild(receipt);return receipt;}
+    sending(timeline,english=false,options={}) {
+      const receipt=node("div","chat-send-receipt"), user=node("div","chat-user-message"), author=node("span","chat-user-author",english?"You":"你"), bubble=node("div","chat-user-bubble",options.text||"");
+      user.append(author,bubble);
+      const bot=node("div","chat-card speech-only status-only"), header=node("div","chat-card-header"), who=node("div","chat-author"), avatar=node("span","chat-avatar"), info=node("div","chat-author-info"), name=node("span","chat-author-name",options.name||"Bot");
+      options.avatar?.(avatar);
+      const status=node("div","chat-response-state"), label=node("span","response-label",english?"Sending message…":"正在发送消息…");
+      status.setAttribute("role","status");status.dataset.state="sending";status.dataset.busy="true";
+      const dots=node("span","response-dots");dots.setAttribute("aria-hidden","true");for(let i=0;i<3;i++)dots.appendChild(node("i",""));
+      status.append(dots,label);info.append(name,status);who.append(avatar,info);header.appendChild(who);bot.appendChild(header);receipt.append(user,bot);timeline.appendChild(receipt);return receipt;
+    }
   }
   // Presentation only: markers never enter raw text, copy or final reply data.
   function renderSpeech(container,blocks,options={}) {

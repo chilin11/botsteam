@@ -266,8 +266,8 @@ test('legacy candidate UI is not recalled or promoted and offers only optional r
 test('active team: Enter steers with a draft; the main button always stops the whole turn', async () => {
   const f=fixture(), input=f.document.getElementById('chat-input-text'), btn=f.document.getElementById('btn-send-stop'), label=f.document.getElementById('action-btn-label');
   f.filterAndRenderTimeline([{...task('running'),project_id:'A',phase:'waiting_children',created_at:'2026-01-01T00:00:00Z'}]);
-  assert.equal(btn.className,'grok-action-btn btn-stop btn-stop-turn');assert.equal(label.textContent,'Stop turn');
-  assert.equal(f.document.getElementById('dispatcher-hint-text').textContent,'Enter steers this turn');assert.equal(input.placeholder,'Add a note to steer this turn…');
+  assert.equal(btn.className,'grok-action-btn btn-stop');assert.equal(label.textContent,'Stop turn');
+  assert.equal(f.document.getElementById('dispatcher-hint-text').textContent,'Enter to guide');assert.equal(input.placeholder,'Add a note…');
   assert.equal(f.document.getElementById('dispatcher-hint-text').classList.contains('is-steering'),true,'the steering hint is always visible during a team turn, not hidden by the compact composer CSS');
   f.handleComposerKeydown({key:'Enter',preventDefault(){}});assert.equal(f.taskWrites.length,0);
   await f.handleSendOrStop();assert.equal(f.taskWrites[0].url,'/api/team/stop');
@@ -487,7 +487,7 @@ test('legacy conversation keeps replies at their created positions instead of mo
   const turn=f.document.getElementById('chat-timeline').children[1],rows=turn.children;
   assert.equal(rows.length,2);assert.equal(rows[0].className,'chat-user-message');assert.equal(rows[1].dataset.taskId,'leader');
   const block=descendants(rows[1]).find(node=>node.className==='team-block');
-  assert.ok(block,'a legacy child without a persisted plan still has its row');assert.equal(descendants(block).filter(node=>node.className==='team-row').length,1);
+  assert.ok(block,'a legacy child without a persisted plan still joins the team conversation');assert.equal(descendants(block).filter(node=>node.className==='team-chat-message').length,1);
 });
 
 test('legacy stop-only Pivot remains in storage but is omitted from the conversation', () => {
@@ -502,7 +502,7 @@ test('late context stats cannot revive a cancelled ring', () => {
   assert.match(f.refs().task.sumTextNode.textContent, /Stopped · incomplete \/ unverified/);
 });
 
-test('persisted team plan renders once as a team block; the reviewer visibly waits, then rows update in place', () => {
+test('persisted team plan renders once as a shared conversation; waiting members become genuine replies in place', () => {
   const f = fixture(); f.setEmployees([{id:'bot_frontend',name:'Frontend Fixture'},{id:'bot_reviewer',name:'Reviewer Fixture'}]);
   const plan = {summary:'Build and review', tasks:[{key:'page',task_id:'child-page',assigned_employee_id:'bot_frontend',title:'Real page',acceptance:'Read actual file'},{key:'review_gate',task_id:'child-review',assigned_employee_id:'bot_reviewer',title:'Review',acceptance:'Report findings',depends_on:['page'],kind:'review'}]};
   const event = {id:9,task_id:'task',type:'team_plan',payload:JSON.stringify(plan),created_at:'2026-01-01T00:00:01Z'};
@@ -513,13 +513,13 @@ test('persisted team plan renders once as a team block; the reviewer visibly wai
   const cards = descendants(f.document.getElementById('chat-timeline')).filter(node => node.className==='team-block');
   assert.equal(cards.length,1); const board = cards[0];
   assert.match(board.textContent,/Team/); assert.match(board.textContent,/Frontend Fixture/); assert.match(board.textContent,/Waiting for Frontend Fixture/); assert.match(board.textContent,/0 \/ 2 done/);
-  const rows = descendants(board).filter(node => node.className==='team-row');
+  const rows = descendants(board).filter(node => node.className==='team-chat-message');
   assert.equal(rows.length,2); assert.equal(rows[0].dataset.state,'running'); assert.equal(rows[1].dataset.state,'waiting');
-  assert.equal(descendants(f.document.getElementById('chat-timeline')).some(node=>node.dataset?.taskId==='child-page'&&String(node.className).startsWith('chat-card ')),false,'members are rows, not timeline cards');
+  assert.equal(descendants(f.document.getElementById('chat-timeline')).some(node=>node.dataset?.taskId==='child-page'&&String(node.className).startsWith('chat-card ')),false,'members speak in the team conversation, not duplicated timeline cards');
   f.renderTimeline([root, child('child-page','completed'), child('child-review','completed',{assigned_employee_id:'bot_reviewer',result_summary:'APPROVE\nNo defects.'})]);
   const again = descendants(f.document.getElementById('chat-timeline')).filter(node => node.className==='team-block');
-  assert.equal(again[0], board); assert.deepEqual(descendants(board).filter(node => node.className==='team-row'),rows); assert.equal(rows[0].dataset.state,'done'); assert.equal(rows[1].dataset.state,'approved');
-  assert.match(board.textContent,/2 \/ 2 done/); assert.match(rows[1].textContent,/Approved · No defects/);
+  assert.equal(again[0], board); assert.deepEqual(descendants(board).filter(node => node.className==='team-chat-message'),rows); assert.equal(rows[0].dataset.state,'done'); assert.equal(rows[1].dataset.state,'approved');
+  assert.match(board.textContent,/2 \/ 2 done/); assert.match(rows[1].textContent,/Approved/); assert.match(rows[1].textContent,/No defects/);
 });
 
 test('one team block per turn: a later plan merges into it, and an older settled turn folds once a newer request exists', () => {
@@ -533,8 +533,8 @@ test('one team block per turn: a later plan merges into it, and an older settled
   f.renderTimeline([root, ...members]);
   const blocks = () => descendants(f.document.getElementById('chat-timeline')).filter(node => node.className==='team-block');
   assert.equal(blocks().length, 1, 'the later plan does not open a second block');
-  const rows = descendants(blocks()[0]).filter(node => node.className==='team-row');
-  assert.equal(rows.length, 2); assert.match(rows[0].textContent, /2 tasks/); assert.equal(descendants(rows[0]).filter(node => node.className==='team-row-stop' && !node.hidden).length, 1);
+  const rows = descendants(blocks()[0]).filter(node => node.className==='team-chat-message');
+  assert.equal(rows.length, 3, 'each task can contribute once, even when a Bot has more work'); assert.equal(descendants(blocks()[0]).filter(node => node.className==='team-chat-stop' && !node.hidden).length, 1);
   const settled = [{...root}, ...members.map(member => ({...member, status:'completed'}))];
   f.renderTimeline(settled); assert.equal(blocks()[0].dataset.collapsed, 'false', 'the newest turn stays open');
   f.renderTimeline([...settled, {...task('running'), id:'next', channel:'project', created_at:'2026-01-01T00:01:00Z'}]);
@@ -622,9 +622,9 @@ test('one Bot stop cancels all its unfinished steps in this turn, never another 
   const timeline = f.document.getElementById('chat-timeline'), blocks = descendants(timeline).filter(node => node.className === 'team-block');
   const turn = blocks.find(block => /Backend Fixture/.test(block.textContent)), other = blocks.find(block => block !== turn);
   assert.equal(blocks.length, 2); assert.match(turn.textContent, /Frontend Fixture/); assert.match(other.textContent, /Frontend Fixture/);
-  const stops = descendants(turn).filter(node => node.className === 'team-row-stop');
-  assert.equal(stops.length, 2,'one stop per Bot in this turn, not one per step');assert.equal(stops[0].hidden,false);assert.equal(stops[0].getAttribute('aria-label'),'Stop Frontend Fixture');
-  assert.equal(descendants(turn).filter(node => node.className === 'team-row')[0].textContent.includes('3 tasks'),true,'three Frontend tasks share one row');
+  const stops = descendants(turn).filter(node => node.className === 'team-chat-stop' && !node.hidden);
+  assert.equal(stops.length, 2,'one stop per Bot in this turn, not one per task');assert.equal(stops[0].getAttribute('aria-label'),'Stop Frontend Fixture in this turn');
+  assert.equal(descendants(turn).filter(node => node.className === 'team-chat-message' && ['fe','fe-next','fe-done'].includes(node.dataset.taskId)).length,3,'separate assignments retain their own message identity');
   await stops[0].listeners.click({stopPropagation(){}});
   assert.deepEqual(f.cancelWrites.map(write=>write.url).sort(),['/api/tasks/fe-next/cancel','/api/tasks/fe/cancel']);
   assert.equal(f.cancelWrites.find(write=>write.url==='/api/tasks/fe/cancel').body.expected_run_id,'run-fe');assert.equal(f.cancelWrites.find(write=>write.url==='/api/tasks/fe-next/cancel').body.expected_run_id,'');
@@ -886,7 +886,7 @@ test('Leader words retain their team block; members never show cards, stage tags
   assert.match(tail.textContent, /Waiting for the page\./);
   assert.equal(descendants(timeline).some(node => node.dataset?.taskId==='child-page' && String(node.className).startsWith('chat-card ')),false,'no member card in the timeline');
   assert.equal(descendants(timeline).some(node=>node.className==='chat-step-tag'),false);
-  assert.equal(descendants(board).filter(node=>node.className==='team-row').length,1);
+  assert.equal(descendants(board).filter(node=>node.className==='team-chat-message').length,1);
 });
 
 function mainContextFixture() {
@@ -1281,7 +1281,9 @@ async function scrollChromiumRegression() {
     // No dispatchEvent('scroll'): these are asynchronous native Chromium events.
     await js(`window.t=document.getElementById('chat-timeline');window.nativeScrolls=0;window.nativeWheels=0;t.addEventListener('scroll',e=>{if(e.isTrusted)nativeScrolls++;});t.addEventListener('wheel',e=>{if(e.isTrusted)nativeWheels++;});scrollTest.init();`);
     await go('A','one'); await bottom('A one initially bottom');
-    await js(`scrollTest.select('two')`); await bottom('A two initially bottom');
+    const opening = await js(`new Promise(resolve=>{scrollTest.select('two');const samples=[];let left=16;function frame(){samples.push({gap:t.scrollHeight-t.clientHeight-t.scrollTop,entering:t.querySelectorAll('.motion-enter').length});if(--left)requestAnimationFrame(frame);else resolve(samples);}requestAnimationFrame(frame);})`);
+    assert.ok(opening.every(sample=>Math.abs(sample.gap)<2 && sample.entering===0),`history must open at the bottom without an animated pass: ${JSON.stringify(opening)}`);
+    await bottom('A two initially bottom');
     await go('B','one'); await bottom('B initially bottom');
     const bTop = await wheel(-260); assert.ok(bTop>0 && bTop<(await position()).max-50);
     await go('A','two'); await bottom('A two restored via conversations.load');
@@ -1320,31 +1322,34 @@ async function scrollChromiumRegression() {
   finally {win?.destroy();server.closeAllConnections();server.close();app.exit(failed?1:0);}
 }
 
-test('team and both single-Bot views show only real speech with no default execution details', async () => {
+test('team and both single-Bot views show the main Bot immediately, without default execution details', async () => {
   for(const view of ['team','project-bot','bot']) {
     const f=fixture(),timeline=f.document.getElementById('chat-timeline');
     if(view==='bot')await f.switchView({type:'bot',id:'bot'});else f.selectConversation('one');
     const root={...task('running'),project_id:f.project().id,conversation_id:'one',channel:view==='bot'?'direct':'project',mode:view==='team'?'leader':'direct',run_id:'run'};
-    f.filterAndRenderTimeline([root]);let ref=f.refs().task;assert.equal(ref.card.hidden,true,view+' has no unspoken placeholder');assert.equal(ref.details.hidden,true);assert.equal(ref.actions.hidden,true);
+    f.filterAndRenderTimeline([root]);let ref=f.refs().task;assert.equal(ref.card.hidden,false,view+' shows the responding Bot before speech');assert.equal(ref.details.hidden,true);assert.equal(ref.actions.hidden,true);
     const event=(id,type,payload)=>({id,type,task_id:'task',run_id:'run',payload:typeof payload==='string'?payload:JSON.stringify(payload),created_at:`2026-01-01T00:00:0${id}Z`});
-    f.handleStreamEvent(event(1,'thinking_delta','private plan'));f.handleStreamEvent(event(2,'tool_execution_start',{toolCallId:'read',toolName:'read'}));
-    ref=f.refs().task;assert.equal(ref.card.hidden,true,'thinking/tools do not impersonate speech');
+    f.handleStreamEvent(event(1,'thinking_delta','private plan'));ref=f.refs().task;assert.equal(ref.card.hidden,false);assert.equal(ref.presenceLabel.textContent,'Thinking');assert.equal(ref.presence.dataset.busy,'true');
+    f.handleStreamEvent(event(2,'tool_execution_start',{toolCallId:'read',toolName:'read',args:{path:'src/main.js'}}));
+    ref=f.refs().task;assert.equal(ref.card.hidden,false);assert.match(ref.presenceLabel.textContent,/Read.*src\/main.js/);assert.doesNotMatch(ref.sumTextNode.textContent,/private plan/);
     f.handleStreamEvent(event(3,'text_delta','Actual spoken reply'));ref=f.refs().task;assert.equal(ref.card.hidden,false);assert.equal(ref.card.dataset.side,'left');assert.equal(ref.details.hidden,true);assert.equal(ref.actions.hidden,true);
     f.handleStreamEvent(event(4,'task_completed',{reply:'Actual spoken reply',summary:'done'}));assert.equal(ref.card.hidden,false);assert.equal(ref.details.hidden,true);
     assert.equal(ref.sumTextNode.textContent,'Actual spoken reply');
   }
 });
 
-test('member retries and speech stay in the member row, never as timeline notices or cards', async () => {
+test('member retries and speech stay in the team conversation, never as duplicate timeline notices or cards', async () => {
   const f=fixture(),root={...task('running'),mode:'leader',project_id:'A',channel:'project',conversation_id:''},child={...root,id:'child',parent_id:'task',mode:'direct',assigned_employee_id:'architect',status:'running'};
-  const timeline=f.document.getElementById('chat-timeline'),row=()=>descendants(timeline).find(node=>node.className==='team-row');
+  const timeline=f.document.getElementById('chat-timeline'),row=()=>descendants(timeline).find(node=>node.className==='team-chat-message');
   f.filterAndRenderTimeline([root,child]);assert.equal(row().dataset.state,'running');
   f.handleStreamEvent({id:1,task_id:'child',run_id:'r',type:'auto_retry_start',payload:JSON.stringify({attempt:2,max_attempts:10,delay_ms:4000,category:'rate_limit'})});
   await f.flushTimers(500);assert.match(row().textContent,/Provider rate limit · Retry 2\/10/,'applied within the 500ms row throttle');
   assert.equal(descendants(timeline).some(node=>node.classList?.contains?.('chat-retry-notice')),false,'no separate retry notice in the timeline');
   f.handleStreamEvent({id:2,task_id:'child',run_id:'r',type:'auto_retry_end',payload:JSON.stringify({success:true,attempt:2})});
   f.handleStreamEvent({id:3,task_id:'child',run_id:'r',type:'text_delta',payload:'Architecture diagnosis.',created_at:'2026-01-01T00:00:03Z'});
-  assert.doesNotMatch(timeline.textContent,/Architecture diagnosis/,'member speech lives in the member detail');
+  const replies=descendants(timeline).filter(node=>String(node.className).split(' ').includes('team-chat-reply')&&!node.hidden);
+  assert.equal(replies.filter(node=>node.textContent==='Architecture diagnosis.').length,1,'member speaks once in the shared team conversation');
+  assert.equal(descendants(timeline).some(node=>node.dataset?.taskId==='child'&&String(node.className).startsWith('chat-card ')),false,'no duplicate member message');
 });
 
 test('steer for an older active turn is appended after the newest queued user message', async () => {
@@ -1355,7 +1360,7 @@ test('steer for an older active turn is appended after the newest queued user me
     const queued={...root,id:'queued',status:'pending',created_at:at(3),description:'Queued follow-up'};
     f.filterAndRenderTimeline([root,queued]);
     const event=(id,type,payload)=>({id,type,task_id:'task',run_id:'r',payload:typeof payload==='string'?payload:JSON.stringify(payload),created_at:at(id)});
-    const order=()=>descendants(f.document.getElementById('chat-timeline')).filter(node=>node.className==='chat-user-message'||String(node.className).startsWith('chat-card ')&&!node.hidden).map(node=>node.className==='chat-user-message'?node.children[1].textContent:descendants(node).find(child=>child.className==='message-markdown').textContent);
+    const order=()=>descendants(f.document.getElementById('chat-timeline')).filter(node=>node.className==='chat-user-message'||String(node.className).startsWith('chat-card ')&&!node.hidden).map(node=>node.className==='chat-user-message'?node.children[1].textContent:descendants(node).find(child=>child.className==='message-markdown').textContent).filter(Boolean);
     const sent=[event(1,'text_delta','Earlier reply'),event(4,'steer_queued',{id:'s',message:'Newest steer'})];
     sent.forEach(e=>f.handleStreamEvent(e));
     assert.deepEqual(order(),['Original request','Earlier reply','Queued follow-up','Newest steer'],view);
@@ -1366,4 +1371,24 @@ test('steer for an older active turn is appended after the newest queued user me
     assert.deepEqual(order(),['Original request','Earlier reply','Queued follow-up','Newest steer','New response']);
     assert.equal(findSteer(),steer,'replay preserves the original steer DOM node');
   }
+});
+
+test('send receipt immediately names the main Bot, survives rerenders, and leaves no duplicate after ACK', async()=>{
+  const f=fixture(),timeline=f.document.getElementById('chat-timeline');
+  f.setEmployees([{id:'bot',name:'Leader',role:'leader'}]);
+  let finish;f.setTaskResponse(()=>new Promise(resolve=>{finish=resolve;}));
+  f.document.getElementById('chat-input-text').value='New request';const sending=f.submitCurrentTask();
+  const receipt=()=>descendants(timeline).filter(node=>node.className==='chat-send-receipt');
+  assert.equal(receipt().length,1);assert.match(receipt()[0].textContent,/New request.*Leader.*Sending message/);
+  f.filterAndRenderTimeline([]);assert.equal(receipt().length,1,'unrelated renders cannot erase the immediate receipt');
+  finish({ok:true,json:async()=>({...task('pending'),project_id:'A',mode:'leader',channel:'project'})});await sending;
+  assert.equal(receipt().length,0);assert.equal(f.refs().task.card.hidden,false);assert.match(f.refs().task.presenceLabel.textContent,/queued/);
+});
+
+test('a pending send receipt and late ACK cannot appear in another project',async()=>{
+  const f=fixture(),timeline=f.document.getElementById('chat-timeline');let finish;
+  f.setTaskResponse(()=>new Promise(resolve=>{finish=resolve;}));f.document.getElementById('chat-input-text').value='Private A request';
+  const sending=f.submitCurrentTask();f.switchProject('B');f.document.getElementById('chat-input-text').value='B draft';
+  finish({ok:true,json:async()=>({...task('pending'),project_id:'A',mode:'leader'})});await sending;
+  assert.doesNotMatch(timeline.textContent,/Private A request/);assert.equal(f.document.getElementById('chat-input-text').value,'B draft');
 });

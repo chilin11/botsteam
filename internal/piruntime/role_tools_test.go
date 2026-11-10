@@ -29,6 +29,7 @@ func TestBundledPiRoleCapabilitiesFilterNativeAndExtensionSchemas(t *testing.T) 
 		{"none", "[]", false, false, false, false, false},
 		{"files", `["files"]`, true, false, false, false, false},
 		{"browser", `["browser"]`, false, false, true, false, false},
+		{"member", `["files"]`, true, false, false, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			received := make(chan map[string]bool, 4)
@@ -66,9 +67,13 @@ func TestBundledPiRoleCapabilitiesFilterNativeAndExtensionSchemas(t *testing.T) 
 			if err := os.WriteFile(filepath.Join(agent, "models.json"), models, 0600); err != nil {
 				t.Fatal(err)
 			}
+			toolset := "leader"
+			if tc.name == "member" {
+				toolset = "member"
+			}
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
-			client, err := piruntime.NewClient(piruntime.Config{PiPath: pi, WorkDir: dir, AgentDir: agent, SystemPrompt: "fixed local fixture", ExtensionPath: extension, ProviderID: "p", ModelID: "m", ThinkingLevel: "off", Env: map[string]string{"PI_OFFLINE": "1", "PI_TELEMETRY": "0", "BOTSTEAM_BRIDGE_URL": "http://127.0.0.1:1/api/runtime", "BOTSTEAM_RUN_TOKEN": "fixture", "BOTSTEAM_TOOLSET": "leader", "BOTSTEAM_TOOL_CAPABILITIES": tc.caps}})
+			client, err := piruntime.NewClient(piruntime.Config{PiPath: pi, WorkDir: dir, AgentDir: agent, SystemPrompt: "fixed local fixture", ExtensionPath: extension, ProviderID: "p", ModelID: "m", ThinkingLevel: "off", Env: map[string]string{"PI_OFFLINE": "1", "PI_TELEMETRY": "0", "BOTSTEAM_BRIDGE_URL": "http://127.0.0.1:1/api/runtime", "BOTSTEAM_RUN_TOKEN": "fixture", "BOTSTEAM_TOOLSET": toolset, "BOTSTEAM_TOOL_CAPABILITIES": tc.caps}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -88,7 +93,7 @@ func TestBundledPiRoleCapabilitiesFilterNativeAndExtensionSchemas(t *testing.T) 
 			case <-ctx.Done():
 				t.Fatal("no model request observed")
 			}
-			for name, want := range map[string]bool{"read": tc.files, "edit": tc.files, "write": tc.files, "grep": tc.files, "find": tc.files, "ls": tc.files, "bash": tc.shell, "Browser": tc.browser, "BrowserPreview": tc.browser, "computer_screenshot": tc.computer, "computer_action": tc.computer, "delegate_tasks": tc.planning, "team_list": tc.planning, "memory_search": true, "skill_read": true, "todo_write": true} {
+			for name, want := range map[string]bool{"read": tc.files, "edit": tc.files, "write": tc.files, "grep": tc.files, "find": tc.files, "ls": tc.files, "bash": tc.shell, "Browser": tc.browser, "BrowserPreview": tc.browser, "computer_screenshot": tc.computer, "computer_action": tc.computer, "delegate_tasks": tc.planning, "team_list": tc.planning, "task_result": true, "memory_search": true, "skill_read": true, "todo_write": true} {
 				if names[name] != want {
 					t.Errorf("tool %s available=%t, want %t", name, names[name], want)
 				}

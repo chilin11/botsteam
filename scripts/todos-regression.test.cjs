@@ -68,22 +68,23 @@ test('collapsed header names the owning Bot with its own progress; expanding lis
   assert.doesNotMatch(source,/innerHTML|insertAdjacentHTML/);
 });
 
-test('unchanged renders keep the DOM (focus); a new turn collapses; several Bots never mix progress',()=>{
+test('each Bot has its own stable header, progress and independent expansion; new turns reset',()=>{
   const el=new Element('section');const dock=new T.TodoDock(el,{language:()=>'en',name:id=>names[id]});
   const groups=[{task:{id:'r',assigned_employee_id:'bot_leader'},todos:[todo('plan','completed')]},{task:{id:'c',assigned_employee_id:'bot_frontend'},todos:[todo('page','in_progress')]}];
-  dock.render({rootID:'r',groups});const header=find(el,'todo-dock-header')[0];
-  assert.equal(find(el,'todo-dock-owner')[0].textContent,'Frontend','header follows the Bot doing the current step');
-  assert.equal(find(el,'todo-dock-label')[0].textContent,'0/1 done','progress is that Bot\'s own, not a sum across Bots');
-  assert.equal(find(el,'todo-dock-current')[0].textContent,'page');
-  assert.equal(find(el,'todo-dock-others')[0].textContent,'+1 Bot');
+  dock.render({rootID:'r',groups:[groups[0]]});find(el,'todo-dock-header')[0].listeners.click();
+  dock.render({rootID:'r',groups});const headers=find(el,'todo-dock-header');
+  assert.deepEqual(find(el,'todo-dock-owner').map(n=>n.textContent),['Leader','Frontend']);
+  assert.deepEqual(find(el,'todo-dock-label').map(n=>n.textContent),['1/1 done','0/1 done']);
+  assert.equal(headers[0].attributes['aria-expanded'],'true','Leader keeps its open checklist when a member arrives');
+  assert.equal(headers[1].attributes['aria-expanded'],'false');
+  assert.notEqual(headers[0].attributes['aria-controls'],headers[1].attributes['aria-controls']);
+  headers[1].listeners.click();
+  assert.deepEqual(find(el,'todo-dock-list').map(n=>n.hidden),[false,false]);
   dock.render({rootID:'r',groups:JSON.parse(JSON.stringify(groups))});
-  assert.equal(find(el,'todo-dock-header')[0],header,'same content does not rebuild');
-  header.listeners.click();
-  assert.deepEqual(find(el,'todo-dock-group').map(g=>g.textContent),['Leader · 1/1','Frontend · 0/1']);
+  assert.equal(find(el,'todo-dock-header')[0],headers[0]);
   dock.render({rootID:'next',groups:[{task:{id:'next',assigned_employee_id:'bot_leader'},todos:[todo('a','completed'),todo('b','cancelled')]}]});
-  assert.equal(find(el,'todo-dock-list')[0].hidden,true,'a new turn starts collapsed');
+  assert.equal(find(el,'todo-dock-list')[0].hidden,true);
   assert.equal(find(el,'todo-dock-label')[0].textContent,'1/1 done');
-  assert.equal(find(el,'todo-dock-symbol')[0].textContent,'✓');
   dock.render(null);assert.equal(el.hidden,true);
 });
 

@@ -1,4 +1,4 @@
-// Team block: one row per Bot per plan (design: docs/design/team-turn-interaction.md).
+// Team conversation: one genuine reply per task, without diagram/member modes.
 const fs = require('node:fs'), vm = require('node:vm'), path = require('node:path'), assert = require('node:assert/strict'), { test } = require('node:test');
 
 class Element {
@@ -21,7 +21,7 @@ function load() {
   const timers = [];
   const c = { window: {}, document: { createElement: tag => new Element(tag) }, Date, setTimeout: (fn, ms) => { const t = { fn, ms }; timers.push(t); return t; }, clearTimeout: t => { const i = timers.indexOf(t); if (i >= 0) timers.splice(i, 1); } };
   vm.createContext(c);
-  for (const file of ['activity.js', 'pipeline.js', 'team-block.js']) vm.runInContext(fs.readFileSync(path.join(__dirname, '../web', file), 'utf8'), c);
+  for (const file of ['activity.js', 'pipeline.js', 'todos.js', 'team-block.js']) vm.runInContext(fs.readFileSync(path.join(__dirname, '../web', file), 'utf8'), c);
   return { B: c.window.BotsTeamTeamBlock, timers };
 }
 const { B } = load();
@@ -118,95 +118,85 @@ function ui(extra = {}) {
   const { B: Block, timers } = load(), calls = { focus: [], stop: [], cont: [], retry: [], handoff: [] };
   const block = new Block.UI({ employee: id => ({ id }), name: emp => nameOf(emp.id), avatar() {}, focus: id => calls.focus.push(id),
     interrupt: (root, emp) => { calls.stop.push([root, emp]); }, interrupting: () => false, continue: id => calls.cont.push(id), retry: id => calls.retry.push(id),
-    handoff: (task, fetch) => { calls.handoff.push([task.id, fetch]); return extra.handoff?.(task); }, run: id => extra.runs?.[id] || null, refresh() {} });
+    handoff: (task, fetch) => { calls.handoff.push([task.id, fetch]); return extra.handoff?.(task); }, run: id => extra.runs?.[id] || null, reply: id => extra.replies?.[id], refresh() {} });
   return { block, calls, timers };
 }
 const render = (block, root, tasks, extra = {}) => block.update(root, { plan, tasksByID: byID(tasks), rootID: 'root', latest: true, english: true, ...extra });
 
-test('rows are stable: a state change rewrites only its own row; stop is per Bot with a readable label', async () => {
-  const { block, calls } = ui(), root = block.create();
-  render(block, root, [child('c-fe', 'fe', { status: 'running' }), child('c-be', 'be'), child('c-rv', 'rv')]);
-  const rows = find(root, 'team-row'), beText = find(rows[1], 'team-row-text')[0];
-  assert.equal(rows.length, 3); assert.deepEqual(rows.map(row => row.dataset.state), ['running', 'queued', 'waiting']);
-  const stops = rows.map(row => find(row, 'team-row-stop')[0]);
-  assert.deepEqual(stops.map(stop => stop.hidden), [false, false, false]);
-  assert.equal(stops[0].getAttribute('aria-label'), 'Stop Frontend');
-  render(block, root, [child('c-fe', 'fe', { status: 'completed', result_summary: 'Page done.' }), child('c-be', 'be'), child('c-rv', 'rv')]);
-  const again = find(root, 'team-row');
-  assert.ok(again.every((row, i) => row === rows[i]), 'no row is rebuilt or reordered');
-  assert.equal(find(again[1], 'team-row-text')[0], beText); assert.equal(again[0].dataset.state, 'done');
-  assert.equal(stops[0].hidden, true, 'a settled Bot has no stop');
-  assert.ok(find(root, 'team-row-actions').every(actions => actions.hidden), 'only a failed row grows');
-  await stops[1].listeners.click({ stopPropagation() {} });
-  assert.deepEqual(calls.stop, [['root', 'be']]);
-  find(again[2], 'team-row-main')[0].listeners.click(); assert.deepEqual(calls.focus, ['c-rv']);
-  assert.match(find(again[2], 'team-row-main')[0].getAttribute('aria-label'), /^Reviewer · Waiting · /);
+test('one shared conversation: pending members stay compact, speech promotes the same node, inspect and stop are separate', async () => {
+  const runs={}, {block,calls}=ui({runs}),root=block.create(),tasks=[child('c-fe','fe',{status:'running'}),child('c-be','be'),child('c-rv','rv')];
+  render(block,root,tasks);
+  assert.equal(root._refs.messages.children.length,0);assert.equal(root._refs.pending.children.length,3);
+  const first=root._messages.get('c-fe').li;
+  runs['c-fe']={text:'I am updating the page.',time:'2026-01-01T00:00:02Z',tools:new Map(),lastStream:'text'};
+  render(block,root,tasks);assert.equal(root._refs.messages.children[0],first);assert.equal(root._refs.pending.children.length,2);
+  assert.equal(find(first,'team-chat-reply')[0].textContent,runs['c-fe'].text,'the first actual words appear immediately');
+  find(first,'team-chat-name')[0].listeners.click();assert.deepEqual(calls.focus,['c-fe']);
+  await find(first,'team-chat-stop')[0].listeners.click();assert.deepEqual(calls.stop,[['root','fe']]);assert.equal(calls.focus.length,1);
+  assert.equal(find(root,'pipeline-diagram').length,0);assert.equal(find(root,'team-block-modes').length,0);
 });
 
-test('a failed row offers continue and reassign; a continued task does not', () => {
-  const { block, calls } = ui(), root = block.create();
-  render(block, root, [child('c-fe', 'fe', { status: 'failed', result_summary: 'Timed out.' }), child('c-be', 'be', { status: 'completed' })]);
-  const actions = find(root, 'team-row-actions');
-  assert.equal(actions[0].hidden, false); assert.equal(actions[1].hidden, true);
-  assert.match(actions[0].textContent, /Let it continue.*Reassign…/);
-  find(actions[0], 'team-row-resume')[0].listeners.click(); find(actions[0], 'team-row-reassign')[0].listeners.click();
-  assert.deepEqual([calls.cont, calls.retry], [['c-fe'], ['c-fe']]);
-  render(block, root, [child('c-fe', 'fe', { status: 'failed', result_summary: 'Timed out.', control: { replacement_task_id: 'next' } }), child('c-be', 'be', { status: 'completed' })]);
-  assert.equal(find(root, 'team-row-actions')[0].hidden, true);
+test('the full final reply stays available in place, with no 360-character cut and no duplicated summary',()=>{
+  const full='Complete analysis.\n'+('Detailed finding.\n'.repeat(600))+'J4_BODY_LIMIT\nFINAL_DECISION',replies={'c-fe':full};
+  const {block}=ui({replies}),root=block.create(),tasks=[child('c-fe','fe',{status:'completed',result_summary:'Clipped summary\n[bounded]'})];
+  render(block,root,tasks);const item=root._messages.get('c-fe');
+  assert.equal(item.reply.textContent,full);assert.equal(item.source.hidden,true);assert.equal(item.expand.hidden,false);assert.equal(item.li.dataset.expanded,'false');
+  item.expand.listeners.click();assert.equal(item.li.dataset.expanded,'true');assert.equal(item.expand.getAttribute('aria-expanded'),'true');
+  render(block,root,tasks);assert.equal(root._messages.get('c-fe'),item);assert.equal(item.li.dataset.expanded,'true');
+  assert.equal(find(root,'team-chat-reply').filter(node=>node.textContent===full).length,1);
+  assert.doesNotMatch(item.reply.textContent,/Clipped summary|\[bounded\]/);
 });
 
-test('an approval row names the capability it waits for and keeps its stop', () => {
-  const { block } = ui(), root = block.create();
-  block.o.capability = id => id === 'c-be' ? 'Run a shell command' : '';
-  render(block, root, [child('c-fe', 'fe', { status: 'running' }), child('c-be', 'be', { status: 'running', phase: 'waiting_approval' }), child('c-rv', 'rv')]);
-  const row = find(root, 'team-row')[1], text = find(row, 'team-row-text')[0];
-  assert.equal(row.dataset.state, 'approval'); assert.equal(text.textContent, 'Awaiting approval · Run a shell command'); assert.equal(text.dataset.tone, 'amber');
-  assert.equal(find(row, 'team-row-stop')[0].hidden, false);
-  block.o.capability = () => '';
-  render(block, root, [child('c-fe', 'fe', { status: 'running' }), child('c-be', 'be', { status: 'running', phase: 'waiting_approval' }), child('c-rv', 'rv')]);
-  assert.equal(text.textContent, 'Awaiting approval', 'without a loaded request the label stays generic');
+test('members keep first-speech order even when the later speaker completes first',()=>{
+  const runs={'c-be':{text:'Backend speaking first.',segments:[{time:'2026-01-01T00:00:02Z',eventID:10}]}};
+  const {block}=ui({runs}),root=block.create(),tasks=[child('c-fe','fe',{status:'running'}),child('c-be','be',{status:'running'}),child('c-rv','rv')];
+  render(block,root,tasks);const backend=root._refs.messages.children[0];
+  runs['c-fe']={text:'Frontend speaking second.',segments:[{time:'2026-01-01T00:00:03Z',eventID:20}]};render(block,root,tasks);
+  assert.deepEqual(root._refs.messages.children.map(n=>n.dataset.taskId),['c-be','c-fe']);
+  render(block,root,[{...tasks[0],status:'completed'},tasks[1],tasks[2]]);
+  assert.equal(root._refs.messages.children[0],backend);assert.deepEqual(root._refs.messages.children.map(n=>n.dataset.taskId),['c-be','c-fe']);
 });
 
-test('older settled turns fold to one line without requesting deliveries; manual expansion is kept', () => {
-  const { block, calls } = ui({ handoff: task => ({ changed_files: [`${task.id}.go`] }) }), root = block.create();
-  const settled = [child('c-fe', 'fe', { status: 'completed' }), child('c-be', 'be', { status: 'completed' }), child('c-rv', 'rv', { status: 'completed', result_summary: 'APPROVE' })];
-  render(block, root, settled, { latest: false });
-  assert.equal(root.dataset.collapsed, 'true'); assert.equal(find(root, 'team-block-body')[0].hidden, true);
-  assert.match(find(root, 'team-block-summary')[0].textContent, /Team\s+3 members all done · 3 files/);
-  assert.ok(calls.handoff.every(([, fetch]) => fetch === false), 'collapsed blocks only read the cache');
-  find(root, 'team-block-summary')[0].listeners.click();
-  render(block, root, settled, { latest: false });
-  assert.equal(root.dataset.collapsed, 'false'); assert.equal(find(root, 'team-block-fold')[0].hidden, false);
-  find(root, 'team-block-fold')[0].listeners.click(); render(block, root, settled, { latest: false });
-  assert.equal(root.dataset.collapsed, 'true');
-  render(block, root, settled, { latest: true });
-  assert.equal(root.dataset.collapsed, 'false', 'the latest turn is always open'); assert.equal(find(root, 'team-block-fold')[0].hidden, true);
+test('a Bot can post several tasks but has only one stop for its unfinished work in this turn',async()=>{
+  const first={tasks:[{key:'one',task_id:'one',assigned_employee_id:'fe'}]},later={tasks:[{key:'two',task_id:'two',assigned_employee_id:'fe'}]};
+  const runs={one:{text:'First assignment done.'},two:{text:'Second assignment in progress.'}},{block,calls}=ui({runs}),root=block.create();
+  block.update(root,{plans:[first,later],tasksByID:byID([child('one','fe',{status:'completed'}),child('two','fe',{status:'running'})]),rootID:'root',latest:true,english:true});
+  assert.equal(root._refs.messages.children.length,2);const stops=find(root,'team-chat-stop').filter(n=>!n.hidden);assert.equal(stops.length,1);
+  await stops[0].listeners.click();assert.deepEqual(calls.stop,[['root','fe']]);
 });
 
-test('the live action text of one row changes at most every 500ms', () => {
-  const runs = { 'c-fe': { tools: new Map([['a', 'read']]), lastActivity: { tool: 'read', ended: false, args: { path: 'a.js' } } } };
-  const { block, timers } = ui({ runs }), root = block.create(), tasks = [child('c-fe', 'fe', { status: 'running' })];
-  render(block, root, tasks); const text = () => find(root, 'team-row-text')[0].textContent;
-  assert.equal(text(), 'Read · a.js');
-  runs['c-fe'] = { tools: new Map([['b', 'read']]), lastActivity: { tool: 'read', ended: false, args: { path: 'b.js' } } };
-  render(block, root, tasks); assert.equal(text(), 'Read · a.js', 'throttled'); assert.equal(timers.length, 1);
-  timers.shift().fn(); assert.equal(text(), 'Read · b.js');
-  assert.match(find(root, 'team-row-main')[0].getAttribute('aria-label'), /Read · b\.js$/, 'the accessible name follows the throttled text');
+test('failure decisions and approval context remain available without extra reply cards',()=>{
+  const {block,calls}=ui(),root=block.create();block.o.capability=()=> 'Run a shell command';
+  const tasks=[child('c-fe','fe',{status:'failed',result_summary:'Provider failed.'}),child('c-be','be',{status:'running',phase:'waiting_approval'}),child('c-rv','rv')];
+  render(block,root,tasks);const failed=root._messages.get('c-fe'),approval=root._messages.get('c-be');
+  assert.equal(failed.actions.hidden,false);failed.resume.listeners.click();failed.reassign.listeners.click();assert.deepEqual([calls.cont,calls.retry],[['c-fe'],['c-fe']]);
+  assert.match(approval.status.textContent,/Awaiting approval · Run a shell command/);assert.equal(approval.stop.hidden,false);
+  render(block,root,[{...tasks[0],control:{replacement_task_id:'new'}},tasks[1],tasks[2]]);assert.equal(failed.actions.hidden,true);
 });
 
-test('one turn with several plans is still one row per Bot with one stop scope', () => {
-  const first = { tasks: [{ key: 'fe', task_id: 'p1-fe', assigned_employee_id: 'fe' }, { key: 'be', task_id: 'p1-be', assigned_employee_id: 'be' }] };
-  const later = { tasks: [{ key: 'fe', task_id: 'p2-fe', assigned_employee_id: 'fe' }, { key: 'rv', task_id: 'p2-rv', assigned_employee_id: 'rv', depends_on: ['fe'] }] };
-  const direct = child('d-fe', 'fe', { status: 'running', dependency_task_ids: [] }), waits = child('d-db', 'db', { dependency_task_ids: ['p2-fe'] });
-  const tasks = byID([child('p1-fe', 'fe', { status: 'completed' }), child('p1-be', 'be', { status: 'completed' }), child('p2-fe', 'fe', { status: 'running' }), child('p2-rv', 'rv'), direct, waits]);
-  const rows = json(B.model([first, later], tasks, nameOf, true, [direct, waits]));
-  assert.deepEqual(rows.map(row => row.name), ['Frontend', 'Backend', 'Reviewer', 'DB expert'], 'repeated keys across plans do not collide');
-  assert.equal(rows[0].count, 3); assert.deepEqual(rows[0].liveTaskIDs, ['p2-fe', 'd-fe']);
-  assert.equal(rows[2].label, 'Waiting for Frontend', 'each plan keeps its own dependency keys');
-  assert.equal(rows[3].label, 'Waiting for Frontend', 'an unplanned child keeps its real dependency');
-  const { block } = ui(), root = block.create();
-  block.update(root, { plans: [first, later], tasksByID: tasks, extra: [direct, waits], rootID: 'root', latest: true, english: true });
-  assert.equal(find(root, 'team-row').length, 4); assert.equal(find(root, 'team-row-stop').filter(stop => !stop.hidden).length, 3);
+test('live reply updates are throttled, keep expansion, and apply the final reply immediately',()=>{
+  const runs={'c-fe':{text:'First words.',tools:new Map()}},replies={}, {block,timers}=ui({runs,replies}),root=block.create(),tasks=[child('c-fe','fe',{status:'running'})];
+  render(block,root,tasks);const item=root._messages.get('c-fe');item.expand.listeners.click();
+  runs['c-fe'].text='More actual words.';render(block,root,tasks);assert.equal(item.reply.textContent,'First words.');assert.equal(timers.length,1);
+  timers.shift().fn();assert.equal(item.reply.textContent,'More actual words.');assert.equal(item.li.dataset.expanded,'true');
+  replies['c-fe']='Final complete reply.';render(block,root,[{...tasks[0],status:'completed'}]);assert.equal(item.reply.textContent,'Final complete reply.');
+});
+
+test('older settled turns fold once and read only cached deliveries; the latest turn stays open',()=>{
+  const {block,calls}=ui({handoff:task=>({changed_files:[task.id+'.go']})}),root=block.create();
+  const tasks=[child('c-fe','fe',{status:'completed'}),child('c-be','be',{status:'completed'}),child('c-rv','rv',{status:'completed',result_summary:'APPROVE'})];
+  render(block,root,tasks,{latest:false});assert.equal(root.dataset.collapsed,'true');assert.ok(calls.handoff.every(([,fetch])=>fetch===false));
+  assert.match(find(root,'team-block-summary')[0].textContent,/Team\s+3 members all done · 3 files/);
+  find(root,'team-block-summary')[0].listeners.click();render(block,root,tasks,{latest:false});assert.equal(root.dataset.collapsed,'false');
+  find(root,'team-block-fold')[0].listeners.click();render(block,root,tasks,{latest:false});assert.equal(root.dataset.collapsed,'true');
+  render(block,root,tasks);assert.equal(root.dataset.collapsed,'false');assert.equal(root._refs.fold.hidden,true);
+});
+
+test('legacy summary is explicitly labelled and never advertised as the full reply',()=>{
+  const replies={}, {block}=ui({replies}),root=block.create(),tasks=[child('c-fe','fe',{status:'completed',result_summary:'x'.repeat(500)+'\n[bounded]'})];
+  render(block,root,tasks);const item=root._messages.get('c-fe');assert.equal(item.source.hidden,false);assert.match(item.source.textContent,/not the full reply/);assert.equal(item.expand.textContent,'Expand summary');
+  assert.doesNotMatch(item.reply.textContent,/\[bounded\]/);assert.ok(tasks[0].result_summary.endsWith('[bounded]'),'the persisted source is never rewritten');
+  replies['c-fe']='Complete reply restored.';render(block,root,tasks);assert.equal(item.source.hidden,true);assert.equal(item.reply.textContent,replies['c-fe']);
 });
 
 test('a planned task whose snapshot has not arrived is not counted as done', () => {
@@ -228,4 +218,19 @@ test('settled rows prefer the full final reply and keep the whole sentence in th
   const content = B.rowContent(done, { reply: long }, true);
   assert.equal(content.text.length, 80); assert.ok(content.text.endsWith('…'));
   assert.equal(content.full, long.split('. ')[0], 'title/aria carry the untruncated conclusion');
+});
+
+test('terminal-only replies sort by actual delivery and partial stream is not advertised as complete',()=>{
+  const runs={'c-fe':{time:'2026-01-01T00:00:01Z',endedAt:'2026-01-01T00:00:05Z',savedReply:'Frontend delivery.'},'c-be':{text:'Earlier backend speech.',segments:[{time:'2026-01-01T00:00:03Z',eventID:3}]}};
+  const {block}=ui({runs}),root=block.create();
+  const tasks=[child('c-fe','fe',{status:'completed'}),child('c-be','be',{status:'running'})];
+  render(block,root,tasks);assert.deepEqual(root._refs.messages.children.map(n=>n.dataset.taskId),['c-be','c-fe']);
+  const backend=root._messages.get('c-be');assert.equal(backend.source.hidden,true);
+  render(block,root,[tasks[0],{...tasks[1],status:'cancelled'}]);assert.equal(backend.source.hidden,false);assert.match(backend.source.textContent,/not a final reply/);assert.equal(backend.expand.textContent,'Read message');
+});
+
+test('failure diagnostics are visible instead of stale speech and never labelled as full replies',()=>{
+  const runs={'c-fe':{text:'Working on the page.',summary:'Execution failed: provider quota limit.',finalText:'Execution failed: provider quota limit.'}};
+  const {block}=ui({runs}),root=block.create();render(block,root,[child('c-fe','fe',{status:'failed'})]);
+  const item=root._messages.get('c-fe');assert.equal(item.reply.textContent,runs['c-fe'].summary);assert.equal(item.source.hidden,false);assert.equal(item.actions.hidden,false);
 });

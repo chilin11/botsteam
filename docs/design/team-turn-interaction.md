@@ -1,6 +1,29 @@
-# 团队轮次交互：一个 Bot，一行
+# 团队轮次交互：单一团队群聊与完整回复
 
-状态：已实施。第一阶段（第 9 节步骤 1–7，前端）：`web/team-block.js`、`web/member-detail.js`、`web/team-block.css`；第二阶段（第 8 节）：`handoff.headline` 与提示词，实际做法见第 8 节。回归见 `scripts/team-block-regression.test.cjs`、`internal/engine/handoff_headline_test.go`、`internal/store/handoff_headline_test.go`。视觉稿见 Design 画布「BotsTeam 团队轮次交互设计」（执行中 / 已结束 / 失败与需要你 / 成员详情四个画板）。
+状态：已实施于源码；本次未打包或替换正式 App。以下“最新交互”优先于后面的历史行式方案。
+
+## 最新交互：群聊，不再提供依赖图／成员双视图
+
+- 每轮只有一个团队对话，位于 Leader 首次派工处；后续计划与未入计划成员合入同一对话。
+- 成员按首次真实发言顺序展示头像、名字、任务简述、真实状态和 Markdown 正文；任务完成不会按交付时间重排已有发言。同 Bot 的不同任务可各自发言，每项只显示一次，不另复制到主消息流卡片。
+- 无发言的成员保持紧凑状态项，不伪造聊天内容。等待依赖用“等待 某某”表达，不画阶段连线、不再切“依赖图／成员”。
+- 长回复在原处“展开全文”，只视觉折叠，不截掉正文；优先使用终态事件里的真实 `reply`。只保存摘要的旧记录标“交付摘要 · 非完整回复”，未完成过程文字不冒充最终回复。
+- 点成员名字看详情；停止是独立图标，同一 Bot 本轮仅一个停止入口，作用于该 Bot 本轮所有未结束任务，失败仍有继续／改派。
+- 成员详情仅保留一句结论，不重复整份摘要；终态默认打开实际完整回复。没有真实完整回复时明确标“仅保存摘要 · 非完整回复”。
+- Leader／单 Bot 从发送中就立即可见；接收后显示真实排队、思考、工具、等待成员或重试状态，用轻量动效反馈存活，不显示虚构进度。
+- 输入区发送／停止只用图标（无障碍名称与悬停说明保留）；团队运行提示缩为“Enter 补充”，单聊运行提示“Enter 排队”，显式 Guide 入口为“补充”。
+- 发送栏上方恢复 Leader 与各成员各自的 todo list，独立进度与独立展开，不合计或隐藏到单个“另 N 个 Bot”头里；仅投影真实 todo_update。
+- 切项目／会话／Bot 直接瞬时定位最新位置，不播放历史消息的入场位移动画；用户主动上滚后仍停止贴底跟随。
+
+### Bot 读取完整回复
+
+- 历史问题不是保存丢失：终态事件已存全文，但旧 `task_result` 只返回有界 `result_summary` / handoff，且成员工具集不可调用。数据库有原文不等于模型可读。
+- Leader、成员与直接聊天 Bot 均可调用 `task_result`。同项目、channel、conversation 内可按 task ID 取终态事件的原始 `reply`，跨会话不开放新全文字段；实际父任务才可读原始 brief 和用户决策。旧有项目历史有界元数据合同保持。
+- `reply_offset` / `reply_limit` 按 Unicode 字符计，默认 6000、最大 8000；按 `next_reply_offset` 继续，直到 `reply_complete=true`。同时返回来源、原事件／Run、总字符／字节数；没有保存的最终回复时明确 `reply_available=false` 与原因，不能用摘要或流式片段伪造全文。
+- 自动交接仍保持原有上下文预算；提示词要求摘要截断、缺少尾部或需要细节时按需读取全文，不把每人的全部回复重复自动塞进所有模型上下文。
+- 验证：`internal/engine/task_result_test.go`、`internal/piruntime/role_tools_test.go`；前端 `scripts/team-block-regression.test.cjs`、`scripts/web-regression.test.cjs`、`scripts/workbench-regression.test.cjs`。仅隔离 DB／本地假上游，无正式数据修复或付费调用。
+
+## 历史方案（以下仅保留沿革，不作为当前验收）
 
 ## 1. 问题
 

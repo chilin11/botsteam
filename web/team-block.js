@@ -1,7 +1,5 @@
-// Team block: one row per Bot for one Leader plan, replacing the pipeline board,
-// member reply cards and the member rail. A row has a fixed height and its
-// content is replaced in place; only a failed row grows (it needs a decision).
-// Status comes from durable tasks; the current action from the message projection.
+// One team conversation per turn. Replies are rendered once, in speech order;
+// planned-but-unspoken work stays a compact status line, never invented speech.
 (function () {
   "use strict";
   const terminal = status => ["completed", "failed", "cancelled", "interrupted"].includes(status);
@@ -9,7 +7,6 @@
   const SETTLED_OK = ["done", "approved", "skipped"];
   const THROTTLE_MS = 500;
 
-  // ---- Text helpers (pure) ----
   function plainText(markdown) {
     return String(markdown || "")
       .replace(/```[\s\S]*?(?:```|$)/g, "\n")
@@ -24,10 +21,7 @@
       .replace(/(^|[^\w])_(?=\S)([^_\n]*?\S)_(?!\w)/g, "$1$2")
       .replace(/[ \t]+/g, " ");
   }
-  // First sentence of Markdown, without markup. Boundaries: 。！？ always,
-  // .!? only before whitespace/end (so "Orders.tsx" or "v1.2" stay whole).
   function firstSentence(text, max = 80) {
-    // Headings are titles, not conclusions: skip them unless nothing else is said.
     const lines = String(text || "").split("\n"), body = lines.filter(line => !/^\s{0,3}#{1,6}\s/.test(line));
     const line = plainText(body.some(part => part.trim()) ? body.join("\n") : text).split("\n").map(part => part.trim()).find(Boolean) || "";
     const match = line.match(/^.*?(?:[。！？]|[.!?](?=\s|$))/);
@@ -41,7 +35,6 @@
     return items.length || (lines.length ? 1 : 0);
   }
   const fileCount = handoff => new Set((handoff?.changed_files || []).filter(Boolean)).size;
-  // Conclusion source order: handoff headline (phase 2), handoff summary, final reply.
   const conclusion = (handoff, reply, max = 80) => firstSentence(handoff?.headline, max) || firstSentence(handoff?.summary, max) || firstSentence(reply, max);
   function duration(ms, english) {
     if (!Number.isFinite(ms) || ms < 0) return "";
@@ -50,8 +43,6 @@
     return h ? `${h} 小时 ${m} 分` : m ? `${m} 分 ${sec} 秒` : `${sec} 秒`;
   }
   const retryReasons = {rate_limit:["服务商限流","Provider rate limit"],network:["网络中断","Network error"],overloaded:["服务暂时繁忙","Provider busy"],quota:["服务商额度限制","Provider quota limit"],unknown:["请求暂时失败","Temporary failure"]};
-
-  // "{category} · {object}" for the Run's open tool, else thinking/writing.
   function actionText(run, english, options = {}) {
     if (run?.retry) return `${(retryReasons[run.retry.category] || retryReasons.unknown)[english ? 1 : 0]} · ${pick(english, "重试", "Retry")} ${run.retry.attempt}/${run.retry.max}`;
     if (run?.phase === "starting") return pick(english, "启动中", "Starting");
@@ -60,7 +51,6 @@
     if (open) {
       const current = last && !last.ended ? last : {tool: [...run.tools.values()].at(-1), args: {}};
       const args = current.args || {}, title = (describe && describe({name: current.tool, args: {}}, english).title) || current.tool || pick(english, "调用工具", "Tool");
-      // Same redaction as the execution trace: a command may carry KEY=secret.
       const redact = window.BotsTeamActivity?.redact || (value => String(value)), object = args.path ? redact(options.path ? options.path(args.path) : args.path)
         : args.command ? redact(String(args.command).split("\n")[0].trim()).slice(0, 40) : "";
       text = object ? `${title} · ${object}` : title;
@@ -73,31 +63,27 @@
     return text;
   }
 
-  // ---- Model (pure) ----
-  // Children of the root that no plan names: legacy or direct delegations still
-  // belong to the turn, so they appear in its block instead of vanishing.
   function extras(plans, children) {
     const named = new Set((plans || []).flatMap(plan => (plan?.tasks || []).map(work => work.task_id).filter(Boolean)));
     return (children || []).filter(task => !named.has(task.id));
   }
-  // One row per Bot per turn. A turn may hold several plans (the Leader resumed
-  // and delegated again) plus unplanned children; a Bot given several tasks in
-  // them stays one row whose stop targets all of its unfinished tasks in this
-  // turn, never another turn's. Each plan keeps its own dependency keys.
-  function model(plans, tasksByID, nameOf, english = false, extraTasks = []) {
-    const pipeline = window.BotsTeamPipeline, rows = new Map(), seen = new Set(), nodes = [];
-    for (const plan of (Array.isArray(plans) ? plans : [plans]).filter(Boolean))
+  function taskNodes(plans, tasksByID, nameOf, english, extraTasks = []) {
+    const pipeline = window.BotsTeamPipeline, seen = new Set(), nodes = [];
+    for (const [index, plan] of (Array.isArray(plans) ? plans : [plans]).filter(Boolean).entries()) {
       for (const node of pipeline.view(plan, tasksByID, nameOf, english).nodes.values()) {
-        const id = node.work.task_id;
-        if (id && seen.has(id)) continue;
-        if (id) seen.add(id);
-        nodes.push(node);
+        const id = node.work.task_id || `plan:${index}:${node.work.key}`;
+        if (!seen.has(id)) { seen.add(id); nodes.push({...node, id}); }
       }
-    // Unplanned children keep their real dependencies (task IDs act as keys).
-    const unplanned = extraTasks.filter(task => !seen.has(task.id)), works = unplanned.map(task => ({key: task.id, task_id: task.id, assigned_employee_id: task.assigned_employee_id, depends_on: task.dependency_task_ids || [], kind: task.kind}));
+    }
+    const unplanned = extraTasks.filter(task => !seen.has(task.id)), works = unplanned.map(task => ({key: task.id, task_id: task.id, title: task.title, assigned_employee_id: task.assigned_employee_id, depends_on: task.dependency_task_ids || [], kind: task.kind}));
     const lookup = {tasks: [...works, ...[...tasksByID.values()].filter(task => !unplanned.includes(task)).map(task => ({key: task.id, task_id: task.id, assigned_employee_id: task.assigned_employee_id}))]};
-    for (const work of works) nodes.push({work, ...pipeline.nodeState(work, tasksByID.get(work.task_id), lookup, tasksByID, nameOf, english)});
-    for (const node of nodes) {
+    for (const work of works) nodes.push({id: work.task_id, work, ...pipeline.nodeState(work, tasksByID.get(work.task_id), lookup, tasksByID, nameOf, english)});
+    return nodes;
+  }
+  // Aggregate only counts and per-Bot stop ownership, never the reply bodies.
+  function model(plans, tasksByID, nameOf, english = false, extraTasks = []) {
+    const rows = new Map();
+    for (const node of taskNodes(plans, tasksByID, nameOf, english, extraTasks)) {
       const task = tasksByID.get(node.work.task_id), employeeID = task?.assigned_employee_id || node.work.assigned_employee_id || "";
       if (!rows.has(employeeID)) rows.set(employeeID, []);
       rows.get(employeeID).push({work: node.work, task, node});
@@ -106,16 +92,12 @@
       const live = items.filter(item => item.task && !terminal(item.task.status));
       const active = live.find(item => item.task.status === "running" && !item.task.control?.user_interrupted) || live[0];
       const issue = items.find(item => ["failed", "changes", "blocked", "stopped"].includes(item.node.state));
-      const current = active || issue || items[items.length - 1];
-      const stopping = live.length > 0 && live.every(item => item.task.control?.user_interrupted);
+      const current = active || issue || items[items.length - 1], stopping = live.length > 0 && live.every(item => item.task.control?.user_interrupted);
       return {employeeID, name: nameOf(employeeID), task: current.task || null, work: current.work, taskID: current.task?.id || current.work.task_id || "",
         taskIDs: items.map(item => item.task?.id || item.work.task_id).filter(Boolean), liveTaskIDs: live.map(item => item.task.id),
-        // A planned task whose snapshot has not arrived yet is neither live nor finished.
         live: live.length > 0, known: items.every(item => item.task), count: items.length, state: stopping ? "stopping" : current.node.state, label: current.node.label};
     });
   }
-  // Text, tone and trailing meta for one row. info: {run, handoff, reply, todos, path}.
-  // info.reply is the Run's authoritative final reply; result_summary is its bounded copy.
   function rowContent(row, info = {}, english = false) {
     const task = row.task || {}, reply = String(info.reply ?? task.result_summary ?? ""), handoff = info.handoff || null, meta = [];
     if (row.count > 1) meta.push({kind: "count", text: pick(english, `${row.count} 项`, `${row.count} tasks`)});
@@ -137,16 +119,11 @@
       case "failed": text = firstSentence(reply) || row.label; tone = "rose"; break;
       default: break;
     }
-    if (SETTLED_OK.includes(row.state) && handoff) {
-      const files = fileCount(handoff);
-      meta.push({kind: "files", text: pick(english, `${files} 个文件`, `${files} file${files === 1 ? "" : "s"}`)});
-    }
-    // The row shows one bounded sentence; its title/accessible name carry the whole one.
+    if (SETTLED_OK.includes(row.state) && handoff) { const files = fileCount(handoff); meta.push({kind: "files", text: pick(english, `${files} 个文件`, `${files} file${files === 1 ? "" : "s"}`)}); }
     const full = row.state === "done" ? conclusion(handoff, reply, 0) || text : row.state === "failed" ? firstSentence(reply, 0) || text : text;
     return {text, full, tone, meta};
   }
   function summary(rows, english, times = {}) {
-    // Finished means every task of the row is loaded and terminal, never "not found yet".
     const total = rows.length, settled = rows.filter(row => !row.live && row.known !== false).length;
     const failed = rows.filter(row => row.state === "failed").length, waiting = rows.filter(row => row.state === "approval").length;
     const allSettled = total > 0 && settled === total, allOk = allSettled && rows.every(row => SETTLED_OK.includes(row.state));
@@ -157,63 +134,65 @@
     return {total, settled, failed, waiting, allSettled, allOk, progress, tone: issues.length ? "rose" : ""};
   }
 
-  // ---- DOM ----
   const el = (tag, cls, text) => { const node = document.createElement(tag); node.className = cls; if (text !== undefined) node.textContent = text; return node; };
   const setText = (node, text) => { if (node.textContent !== text) node.textContent = text; };
-  const glyphs = {done: "✓", approved: "✓", skipped: "✓", changes: "!", failed: "×", blocked: "–", stopped: "–"};
-  const stateWords = {queued:["排队","Queued"],waiting:["等待","Waiting"],running:["执行中","Working"],approval:["等待授权","Needs approval"],done:["已完成","Done"],approved:["审查通过","Approved"],skipped:["已跳过","Skipped"],changes:["需要修改","Changes requested"],failed:["失败","Failed"],blocked:["未执行","Not run"],stopped:["已停止","Stopped"],stopping:["停止中","Stopping"]};
+  const reconcile = (parent, desired) => { for (let i = 0; i < desired.length; i++) if (parent.children[i] !== desired[i]) parent.insertBefore(desired[i], parent.children[i] || null); for (const node of Array.from(parent.children)) if (!desired.includes(node)) node.remove(); };
 
   class UI {
-    // options: employee(id), name(emp), avatar(container, emp, size), focus(taskID),
-    // interrupt(rootID, employeeID), interrupting(rootID, employeeID), continue(taskID),
-    // retry(taskID), run(taskID), handoff(task, fetch), todos(taskID), capability(taskID), path(path).
     constructor(options) { this.o = options; }
     nameOf(id) { const emp = this.o.employee(id); return emp ? this.o.name(emp) : id; }
-    create() { const root = el("section", "team-block"); root.setAttribute("aria-label", "Team"); return root; }
-    // input: {plans (all plans of this turn) | plan, tasksByID, extra, rootID, latest, startedAt, english}
+    create() { const root = el("section", "team-block"); root.setAttribute("aria-label", "Team conversation"); return root; }
     update(root, input) {
-      const english = !!input.english, plans = (input.plans || [input.plan]).filter(Boolean), plan = plans.findLast(item => item.workflow) || plans.at(-1) || {};
-      const rows = model(plans, input.tasksByID, id => this.nameOf(id), english, input.extra || []);
+      const english = !!input.english, plans = (input.plans || [input.plan]).filter(Boolean), name = id => this.nameOf(id);
+      const rows = model(plans, input.tasksByID, name, english, input.extra || []);
       const tasks = rows.flatMap(row => row.taskIDs.map(id => input.tasksByID.get(id)).filter(Boolean));
-      const end = Math.max(0, ...tasks.map(task => Date.parse(task.updated_at) || 0));
-      const view = summary(rows, english, {start: Date.parse(input.startedAt) || Math.min(...tasks.map(task => Date.parse(task.created_at) || Infinity)), end});
-      // Older settled turns fold to one line; the latest turn is always open.
+      const view = summary(rows, english, {start: Date.parse(input.startedAt) || Math.min(...tasks.map(task => Date.parse(task.created_at) || Infinity)), end: Math.max(0, ...tasks.map(task => Date.parse(task.updated_at) || 0))});
       const collapsed = !input.latest && view.allSettled && root._expanded !== true;
       root._ctx = {rootID: input.rootID, english}; root.dataset.collapsed = String(collapsed);
-      root.setAttribute("aria-label", pick(english, "团队", "Team"));
+      root._openReplies ||= new Map(); root._speechOrder ||= new Map();
       if (!root._refs || root._refs.english !== english) this.build(root, english);
-      const refs = root._refs, flow = plan.workflow;
-      setText(refs.title, flow?.name ? pick(english, `工作流 · ${flow.name}`, `Workflow · ${flow.name}`) : pick(english, "团队", "Team"));
-      refs.round.hidden = !(flow?.round > 0); if (flow?.round > 0) setText(refs.round, pick(english, `第 ${flow.round}/${flow.max_rounds} 轮`, `Round ${flow.round}/${flow.max_rounds}`));
+      const refs = root._refs, flow = plans.findLast(plan => plan.workflow)?.workflow;
+      setText(refs.title, flow?.name ? pick(english, `协作 · ${flow.name}`, `Team · ${flow.name}`) : pick(english, "团队协作", "Team conversation"));
+      refs.round.hidden = !(flow?.round > 0); if (flow?.round > 0) setText(refs.round, `${flow.round}/${flow.max_rounds}`);
       setText(refs.progress, view.progress); refs.progress.dataset.tone = view.tone;
-      refs.bar.style.width = `${view.total ? Math.round(view.settled / view.total * 100) : 0}%`;
       refs.fold.hidden = !!input.latest || !view.allSettled;
-      refs.body.hidden = collapsed; refs.summary.hidden = !collapsed;
-      // Collapsed rows are not rendered, so they never request deliveries.
+      refs.body.hidden = collapsed; refs.summary.hidden = !collapsed; refs.summary.setAttribute("aria-expanded", String(!collapsed));
+      root.setAttribute("aria-label", pick(english, "团队对话", "Team conversation"));
       if (collapsed) { this.renderSummary(root, rows, view, english, input.tasksByID); return rows; }
-      const desired = rows.map(row => this.renderRow(root, row, english));
-      for (let i = 0; i < desired.length; i++) if (refs.list.children[i] !== desired[i]) refs.list.insertBefore(desired[i], refs.list.children[i] || null);
-      for (const [key, item] of root._rows) if (!desired.includes(item.li)) { clearTimeout(item.timer); item.li.remove(); root._rows.delete(key); }
+      root._stopOwners = new Map(rows.filter(row => row.live).map(row => [row.employeeID, row.taskID]));
+      const spoken = [], pending = [], keep = new Set();
+      for (const node of taskNodes(plans, input.tasksByID, name, english, input.extra || [])) {
+        const task = input.tasksByID.get(node.work.task_id), run = this.o.run?.(node.work.task_id);
+        const final = this.o.reply?.(node.work.task_id) ?? run?.savedReply;
+        const isFinal = terminal(task?.status) && typeof final === "string";
+        const diagnostic = task?.status === "failed" ? run?.summary || task?.result_summary : "";
+        const raw = String(isFinal ? final : diagnostic || run?.text || (terminal(task?.status) ? task.result_summary || "" : ""));
+        const source = isFinal ? "reply" : diagnostic ? "summary" : run?.text ? "stream" : "summary";
+        let item = root._messages.get(node.id);
+        if (!item) { item = this.buildMessage(root, node.id); root._messages.set(node.id, item); }
+        keep.add(node.id);
+        this.renderMessage(root, item, {node, task, run, raw, source, english});
+        if (raw.trim()) {
+          if (!root._speechOrder.has(node.id)) root._speechOrder.set(node.id, {at: Date.parse(run?.segments?.[0]?.time || (terminal(task?.status) ? run?.endedAt : "") || run?.time || task?.created_at) || 0, seq: run?.segments?.[0]?.eventID || run?.endEventID || run?.eventID || 0, index: root._speechOrder.size});
+          spoken.push(item);
+        } else pending.push(item);
+      }
+      spoken.sort((a, b) => { const x = root._speechOrder.get(a.id), y = root._speechOrder.get(b.id); return x.at - y.at || x.seq - y.seq || x.index - y.index; });
+      reconcile(refs.messages, spoken.map(item => item.li)); reconcile(refs.pending, pending.map(item => item.li)); refs.pending.hidden = !pending.length;
+      for (const [id, item] of root._messages) if (!keep.has(id)) { clearTimeout(item.timer); item.li.remove(); root._messages.delete(id); }
       return rows;
     }
     build(root, english) {
-      const head = el("header", "team-block-head"), title = el("span", "team-block-title"), round = el("span", "team-block-round"), progress = el("span", "team-block-progress");
-      const fold = el("button", "team-block-fold", pick(english, "收起", "Collapse")); fold.type = "button";
-      fold.addEventListener("click", () => { root._expanded = false; this.o.refresh?.(); });
-      progress.setAttribute("role", "status"); head.append(title, round, progress, fold);
-      const track = el("div", "team-block-track"), bar = el("i", ""); track.setAttribute("aria-hidden", "true"); track.appendChild(bar);
-      const list = el("ul", "team-block-rows"), body = el("div", "team-block-body"); body.append(head, track, list);
-      const summaryButton = el("button", "team-block-summary"); summaryButton.type = "button";
-      const mark = el("span", "team-block-summary-mark"), label = el("span", "team-block-summary-text"), more = el("span", "team-block-summary-more", pick(english, "展开", "Expand"));
-      mark.setAttribute("aria-hidden", "true"); summaryButton.append(mark, label, more); summaryButton.setAttribute("aria-expanded", "false");
-      summaryButton.addEventListener("click", () => { root._expanded = true; this.o.refresh?.(); });
-      for (const item of root._rows?.values() || []) clearTimeout(item.timer);
-      root.replaceChildren(summaryButton, body);
-      root._rows = new Map(); root._refs = {english, title, round, progress, fold, bar, list, body, summary: summaryButton, mark, label};
+      for (const item of root._messages?.values() || []) clearTimeout(item.timer);
+      const head = el("header", "team-block-head"), title = el("span", "team-block-title"), round = el("span", "team-block-round"), progress = el("span", "team-block-progress"), fold = el("button", "team-block-fold", pick(english, "收起", "Collapse"));
+      fold.type = "button"; fold.addEventListener("click", () => { root._expanded = false; this.o.refresh?.(); }); progress.setAttribute("role", "status"); head.append(title, round, progress, fold);
+      const messages = el("ol", "team-chat-messages"), pending = el("ul", "team-chat-pending"), body = el("div", "team-block-body"); body.append(head, messages, pending);
+      const summary = el("button", "team-block-summary"), mark = el("span", "team-block-summary-mark"), label = el("span", "team-block-summary-text"), more = el("span", "team-block-summary-more", pick(english, "展开", "Expand"));
+      summary.type = "button"; mark.setAttribute("aria-hidden", "true"); summary.append(mark, label, more); summary.addEventListener("click", () => { root._expanded = true; this.o.refresh?.(); });
+      root.replaceChildren(summary, body); root._messages = new Map(); root._refs = {english, title, round, progress, fold, body, messages, pending, summary, mark, label};
     }
     renderSummary(root, rows, view, english, tasksByID) {
-      const refs = root._refs, files = new Set();
-      let known = true;
+      const files = new Set(); let known = true;
       for (const row of rows) for (const id of row.taskIDs) {
         const task = tasksByID.get(id), handoff = task ? this.o.handoff?.(task, false) : null;
         if (handoff === undefined) known = false;
@@ -222,82 +201,63 @@
       const people = pick(english, `${view.total} 位成员`, `${view.total} member${view.total === 1 ? "" : "s"}`);
       let text = view.allOk ? `${people}${pick(english, "全部完成", " all done")}` : `${people} · ${view.progress}`;
       if (known && files.size) text += pick(english, ` · ${files.size} 个文件`, ` · ${files.size} file${files.size === 1 ? "" : "s"}`);
-      setText(refs.mark, view.allOk ? "✓" : "!"); refs.summary.dataset.tone = view.allOk ? "" : "rose";
-      setText(refs.label, `${pick(english, "团队", "Team")}  ${text}`);
+      setText(root._refs.mark, view.allOk ? "✓" : "!"); root._refs.summary.dataset.tone = view.allOk ? "" : "rose";
+      setText(root._refs.label, `${pick(english, "团队", "Team")}  ${text}`);
     }
-    renderRow(root, row, english) {
-      let item = root._rows.get(row.employeeID);
-      if (!item) { item = this.buildRow(root, row.employeeID); root._rows.set(row.employeeID, item); }
-      item.row = row;
-      const li = item.li, state = row.state;
-      const info = {run: state === "running" ? this.o.run?.(row.taskID) : null, handoff: row.task && terminal(row.task.status) ? this.o.handoff?.(row.task, true) : null,
-        reply: row.task && terminal(row.task.status) ? this.o.reply?.(row.taskID) ?? undefined : undefined,
-        todos: state === "running" ? this.o.todos?.(row.taskID) : null, capability: state === "approval" ? this.o.capability?.(row.taskID) || "" : "", path: this.o.path};
-      const content = rowContent(row, info, english);
-      if (li.dataset.state !== state) {
-        li.dataset.state = state;
-        item.icon.replaceChildren(); item.icon.textContent = "";
-        if (state === "approval" && window.BotsTeamAppearance) window.BotsTeamAppearance.mountIcon(item.icon, "shield", 13);
-        else if (glyphs[state]) item.icon.textContent = glyphs[state];
-      }
-      const emp = this.o.employee(row.employeeID), avatarKey = `${row.employeeID}:${emp?.avatar || ""}:${emp?.role || ""}`;
-      if (item.avatarKey !== avatarKey) { item.avatarKey = avatarKey; this.o.avatar(item.avatar, emp || {id: row.employeeID}, 24); }
-      setText(item.name, row.name); item.name.title = row.name;
-      item.text.dataset.tone = content.tone;
-      // Live action text changes at most every 500ms per row; others apply at once.
-      const now = Date.now(), throttle = state === "running" && item.state === "running" && now - (item.textAt || 0) < THROTTLE_MS;
-      item.state = state;
-      if (throttle) {
-        item.pending = content.text;
-        if (!item.timer) item.timer = setTimeout(() => { item.timer = null; if (item.pending !== undefined) { this.applyText(item, item.pending); item.pending = undefined; } }, THROTTLE_MS);
-      } else { clearTimeout(item.timer); item.timer = null; item.pending = undefined; this.applyText(item, content.text); }
-      const metaText = content.meta.map(part => part.text).join(" · "), metaKey = content.meta.map(part => `${part.kind}:${part.text}`).join("|");
-      if (item.metaKey !== metaKey) { item.metaKey = metaKey; item.meta.replaceChildren(...content.meta.map(part => el("span", `team-row-meta-${part.kind}`, part.text))); }
-      item.meta.hidden = !metaText;
-      item.word = (stateWords[state] || stateWords.queued)[english ? 1 : 0]; item.metaText = metaText; item.full = content.full;
-      this.label(item);
-      // Stop: only while this Bot has unfinished tasks in this turn.
-      const ctx = root._ctx, busy = state === "stopping" || !!this.o.interrupting?.(ctx.rootID, row.employeeID);
-      item.stop.hidden = !row.live; item.stop.disabled = busy;
-      const stopLabel = busy ? pick(english, `正在停止 ${row.name}`, `Stopping ${row.name}`) : pick(english, `停止 ${row.name}`, `Stop ${row.name}`);
-      item.stop.title = stopLabel; item.stop.setAttribute("aria-label", stopLabel); item.stop.setAttribute("aria-busy", String(busy));
-      // Failure is the only state that adds a second line: it needs a decision.
-      const actionable = state === "failed" && !!row.task && !row.task.control?.replacement_task_id && !!(this.o.continue || this.o.retry);
-      item.actions.hidden = !actionable;
-      if (actionable) { setText(item.resume, pick(english, "让它继续", "Let it continue")); setText(item.reassign, pick(english, "改派…", "Reassign…")); }
-      return li;
+    renderMessage(root, item, content) {
+      const {node, task, run, raw, source, english} = content, employeeID = task?.assigned_employee_id || node.work.assigned_employee_id || "", emp = this.o.employee(employeeID), name = this.nameOf(employeeID);
+      item.taskID = node.work.task_id; item.employeeID = employeeID; item.content = content;
+      item.li.dataset.taskId = item.taskID || node.id; item.li.dataset.state = node.state; item.li.dataset.spoken = String(!!raw.trim());
+      const avatarKey = `${employeeID}:${emp?.avatar || ""}:${emp?.role || ""}`;
+      if (item.avatarKey !== avatarKey) { item.avatarKey = avatarKey; this.o.avatar(item.avatar, emp || {id: employeeID}, 24); }
+      setText(item.name, name); item.name.title = pick(english, `查看 ${name} 的任务详情`, `Inspect ${name}'s task`);
+      setText(item.task, task?.title || node.work.title || ""); item.task.title = item.task.textContent;
+      let status = node.state === "running" ? actionText(run, english, {path: this.o.path}) : node.label;
+      if (node.state === "approval") { const capability = this.o.capability?.(item.taskID); if (capability) status += ` · ${capability}`; }
+      setText(item.status, status); item.status.title = status;
+      const busy = node.state === "stopping" || !!this.o.interrupting?.(root._ctx.rootID, employeeID);
+      item.stop.hidden = root._stopOwners.get(employeeID) !== item.taskID; item.stop.disabled = busy;
+      const stopLabel = pick(english, `${busy ? "正在停止" : "停止"}本轮 ${name}`, `${busy ? "Stopping" : "Stop"} ${name} in this turn`); item.stop.title = stopLabel; item.stop.setAttribute("aria-label", stopLabel);
+      const actionable = node.state === "failed" && !!task && !task.control?.replacement_task_id && !!(this.o.continue || this.o.retry);
+      item.actions.hidden = !actionable; setText(item.resume, pick(english, "继续", "Continue")); setText(item.reassign, pick(english, "改派…", "Reassign…"));
+      const key = JSON.stringify([raw, source, terminal(task?.status), english, this.o.version?.()]);
+      if (key === item.replyKey) { clearTimeout(item.timer); item.timer = null; item.pending = null; return; }
+      content.key = key;
+      if (node.state === "running" && item.replyRaw?.trim() && Date.now() - (item.replyAt || 0) < THROTTLE_MS) {
+        item.pending = content;
+        if (!item.timer) item.timer = setTimeout(() => { item.timer = null; if (item.pending) { this.applyReply(root, item, item.pending); item.pending = null; } }, THROTTLE_MS);
+      } else { clearTimeout(item.timer); item.timer = null; item.pending = null; this.applyReply(root, item, content); }
     }
-    // The visible text may land later (throttle), so title and accessible name follow it.
-    applyText(item, text) { setText(item.text, text); item.textAt = Date.now(); this.label(item); }
-    label(item) {
-      const text = item.state === "running" ? item.text.textContent : item.full || item.text.textContent, name = item.row?.name || "";
-      item.main.title = `${name}\n${text}`;
-      if (item.word) item.main.setAttribute("aria-label", `${name} · ${item.word} · ${text}${item.metaText ? ` · ${item.metaText}` : ""}`);
+    applyReply(root, item, content) {
+      const {raw, source, english} = content, text = source === "summary" ? raw.replace(/\n\[bounded\]$/, "") : raw;
+      item.replyKey = content.key; item.replyRaw = raw; item.replyAt = Date.now(); item.reply.hidden = !text.trim();
+      if (this.o.render) this.o.render(item.reply, text); else setText(item.reply, text);
+      item.source.hidden = !raw.trim() || source === "reply" || source === "stream" && !terminal(content.task?.status);
+      setText(item.source, source === "summary" ? pick(english, "交付摘要 · 非完整回复", "Delivery summary · not the full reply") : pick(english, "过程发言 · 非最终回复", "Earlier speech · not a final reply"));
+      item.li.dataset.foldable = String(text.length > 360 || text.split("\n").length > 6);
+      item.expand.hidden = item.li.dataset.foldable !== "true";
+      this.setExpanded(root, item);
     }
-    buildRow(root, employeeID) {
-      const li = el("li", "team-row"), main = el("button", "team-row-main"), icon = el("span", "team-row-icon"), avatar = el("span", "team-row-avatar");
-      const name = el("span", "team-row-name"), text = el("span", "team-row-text"), meta = el("span", "team-row-meta");
-      icon.setAttribute("aria-hidden", "true"); main.type = "button"; li.dataset.employeeId = employeeID;
-      const item = {li, main, icon, avatar, name, text, meta};
-      main.addEventListener("click", () => this.o.focus(item.row?.taskID));
-      main.append(icon, avatar, name, text, meta);
-      const stop = el("button", "team-row-stop"), square = el("span", "team-row-stop-icon"); stop.type = "button";
-      if (window.BotsTeamAppearance) window.BotsTeamAppearance.mountIcon(square, "square", 12); else square.textContent = "■";
-      square.setAttribute("aria-hidden", "true"); stop.appendChild(square);
-      stop.addEventListener("click", event => {
-        event?.stopPropagation?.(); if (stop.disabled) return; stop.disabled = true;
-        const ctx = root._ctx;
-        return Promise.resolve(this.o.interrupt?.(ctx.rootID, employeeID)).finally(() => { stop.disabled = item.row?.state === "stopping" || !!this.o.interrupting?.(ctx.rootID, employeeID); });
+    setExpanded(root, item) {
+      const open = root._openReplies.get(item.id) === true, english = root._ctx.english;
+      item.li.dataset.expanded = String(open); item.expand.setAttribute("aria-expanded", String(open));
+      const source = item.content?.source;
+      setText(item.expand, open ? pick(english, "收起", "Collapse") : source === "summary" ? pick(english, "展开摘要", "Expand summary") : source === "reply" ? pick(english, "展开全文", "Read full reply") : pick(english, "展开发言", "Read message"));
+    }
+    buildMessage(root, id) {
+      const li = el("li", "team-chat-message"), avatar = el("span", "team-chat-avatar"), content = el("div", "team-chat-content"), head = el("div", "team-chat-head"), name = el("button", "team-chat-name"), status = el("span", "team-chat-status"), task = el("div", "team-chat-task"), source = el("div", "team-chat-source"), reply = el("div", "team-chat-reply message-markdown"), expand = el("button", "team-chat-expand"), stop = el("button", "team-chat-stop", "■");
+      name.type = expand.type = stop.type = "button";
+      const item = {id, li, avatar, head, name, status, task, source, reply, expand, stop};
+      name.addEventListener("click", () => { if (item.taskID) this.o.focus?.(item.taskID); });
+      expand.addEventListener("click", () => { root._openReplies.set(id, root._openReplies.get(id) !== true); this.setExpanded(root, item); });
+      stop.addEventListener("click", () => {
+        if (stop.disabled) return; stop.disabled = true;
+        return Promise.resolve(this.o.interrupt?.(root._ctx.rootID, item.employeeID)).finally(() => { stop.disabled = !!this.o.interrupting?.(root._ctx.rootID, item.employeeID); });
       });
-      const actions = el("div", "team-row-actions"), resume = el("button", "text-btn team-row-resume"), reassign = el("button", "text-btn team-row-reassign");
-      resume.type = reassign.type = "button"; actions.hidden = true; actions.append(resume, reassign);
-      resume.addEventListener("click", () => this.o.continue?.(item.row?.taskID));
-      reassign.addEventListener("click", () => this.o.retry?.(item.row?.taskID));
-      li.append(main, stop, actions);
-      Object.assign(item, {stop, actions, resume, reassign});
-      return item;
+      const actions = el("div", "team-chat-actions"), resume = el("button", "text-btn"), reassign = el("button", "text-btn"); resume.type = reassign.type = "button"; actions.hidden = true; actions.append(resume, reassign);
+      resume.addEventListener("click", () => this.o.continue?.(item.taskID)); reassign.addEventListener("click", () => this.o.retry?.(item.taskID));
+      head.append(name, status, stop); content.append(head, task, source, reply, expand, actions); li.append(avatar, content); Object.assign(item, {actions, resume, reassign}); return item;
     }
   }
-
   window.BotsTeamTeamBlock = Object.freeze({model, extras, rowContent, summary, actionText, firstSentence, plainText, issueCount, duration, UI});
 })();

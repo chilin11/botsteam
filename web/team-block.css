@@ -1,66 +1,52 @@
-/* Team block: one fixed-height row per Bot inside the Leader message.
-   Only the running row animates; only a failed row grows (its decision line). */
-.team-block { width: 100%; max-width: 760px; min-width: 0; padding: 10px 6px 6px 12px; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--bg-card); font-size: 12.5px; line-height: 1.45; }
-.team-block-body[hidden], .team-block-summary[hidden], .team-block-round[hidden], .team-block-fold[hidden] { display: none; }
-.team-block-head { display: flex; align-items: baseline; gap: 8px; min-width: 0; padding-right: 6px; }
-.team-block-title { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; color: var(--text-main); }
-.team-block-round { flex: 0 0 auto; color: var(--text-muted); font-size: 11px; }
-.team-block-progress { flex: 0 0 auto; margin-left: auto; color: var(--text-muted); font-size: 11.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* A single team conversation: genuine replies, compact pending work, no board. */
+.team-block { width: 100%; max-width: 760px; min-width: 0; padding: 0; border: 0; background: transparent; font-size: 13px; line-height: 1.6; }
+.team-block-body[hidden], .team-block-summary[hidden], .team-block-round[hidden], .team-block-fold[hidden], .team-chat-pending[hidden], .team-chat-reply[hidden], .team-chat-source[hidden], .team-chat-stop[hidden], .team-chat-expand[hidden], .team-chat-actions[hidden] { display: none; }
+.team-block-head { display: flex; align-items: center; gap: 9px; min-width: 0; padding: 5px 0 8px; border-bottom: 1px solid var(--border-subtle); }
+.team-block-title { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-muted); font-size: 11.5px; font-weight: 500; }
+.team-block-round { color: var(--text-dim); font-size: 10.5px; }
+.team-block-progress { flex: 0 0 auto; margin-left: auto; color: var(--text-dim); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .team-block-progress[data-tone="rose"] { color: var(--accent-rose); }
-.team-block-fold { flex: 0 0 auto; min-height: 24px; padding: 0 6px; border: 0; background: none; color: var(--text-dim); font-size: 11px; cursor: pointer; }
+.team-block-fold { flex: 0 0 auto; min-height: 26px; padding: 0 5px; border: 0; background: none; color: var(--text-dim); font-size: 11px; cursor: pointer; }
 .team-block-fold:hover { color: var(--text-main); }
-.team-block-track { height: 2px; margin: 8px 6px 4px 0; border-radius: 2px; background: var(--border-subtle); overflow: hidden; }
-.team-block-track > i { display: block; height: 100%; width: 0; background: var(--accent-emerald); transition: width var(--duration-enter) ease; }
-.team-block-rows { list-style: none; margin: 0; padding: 0; }
-
-.team-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; min-width: 0; }
-.team-row-main { display: grid; grid-template-columns: 16px 24px 84px minmax(0, 1fr) auto; align-items: center; column-gap: 10px; min-width: 0; min-height: 44px; padding: 0 6px 0 2px; border: 0; border-radius: var(--radius-sm, 6px); background: none; color: var(--text-main); font: inherit; text-align: left; cursor: pointer; }
-.team-row-main:hover { background: var(--bg-hover); }
-.team-row-main:focus-visible, .team-row-stop:focus-visible, .team-block-summary:focus-visible, .team-row-actions button:focus-visible { outline: 2px solid var(--border-focus); outline-offset: -2px; }
-.team-row-avatar { display: inline-flex; width: 24px; height: 24px; }
-.team-row-avatar svg, .team-row-avatar .bot-avatar-svg { width: 24px; height: 24px; }
-.team-row-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
-.team-row-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-muted); }
-.team-row-text[data-tone="amber"] { color: var(--accent-amber); }
-.team-row[data-state="failed"] .team-row-text { color: var(--text-main); }
-.team-row-meta { color: var(--text-dim); font-size: 11.5px; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.team-row-meta[hidden] { display: none; }
-.team-row-meta > span + span::before { content: " · "; }
-
-/* Status icon: shape carries the state as well as color. */
-.team-row-icon { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; font-size: 13px; font-weight: 700; line-height: 1; color: var(--text-dim); }
-.team-row-icon svg { width: 13px; height: 13px; }
-.team-row:is([data-state="queued"], [data-state="waiting"]) .team-row-icon::before { content: ""; width: 9px; height: 9px; border: 1.5px solid var(--text-dim); border-radius: 50%; box-sizing: border-box; }
-.team-row:is([data-state="running"], [data-state="stopping"]) .team-row-icon::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--text-dim); }
-.team-row[data-state="running"] .team-row-icon::before { background: var(--accent-emerald); animation: team-row-breathe 1.6s ease-in-out infinite; }
-.team-row:is([data-state="done"], [data-state="approved"], [data-state="skipped"]) .team-row-icon { color: var(--accent-emerald); }
-.team-row:is([data-state="approval"], [data-state="changes"]) .team-row-icon { color: var(--accent-amber); }
-.team-row[data-state="failed"] .team-row-icon { color: var(--accent-rose); }
-@keyframes team-row-breathe { 50% { opacity: .35; transform: scale(.8); } }
-
-/* Per-Bot stop: a 44px target, only while this Bot has unfinished work here. */
-.team-row-stop { display: inline-flex; align-items: center; justify-content: center; width: 44px; height: 44px; padding: 0; border: 0; border-radius: var(--radius-sm, 6px); background: none; color: var(--text-dim); cursor: pointer; }
-.team-row-stop[hidden] { display: none; }
-.team-row-stop-icon { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border: 1px solid var(--border-medium); border-radius: 6px; }
-.team-row-stop-icon svg { width: 10px; height: 10px; }
-.team-row-stop:hover:not(:disabled) { color: var(--accent-rose); }
-.team-row-stop:hover:not(:disabled) .team-row-stop-icon { border-color: var(--accent-rose); }
-.team-row-stop:disabled { opacity: .45; cursor: default; }
-
-/* Failed rows only: a decision line aligned with the row text. */
-.team-row-actions { grid-column: 1 / -1; display: flex; gap: 14px; padding: 0 0 8px calc(2px + 16px + 10px + 24px + 10px + 84px + 10px); }
-.team-row-actions[hidden] { display: none; }
-.team-row-actions button { min-height: 28px; padding: 0; border: 0; background: none; color: var(--text-main); font-size: 12px; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
-.team-row-actions button:hover { color: var(--accent-cyan, var(--text-main)); }
-
-/* Older settled turns: one line, expandable. */
-.team-block[data-collapsed="true"] { padding: 0; border-style: dashed; background: transparent; }
-.team-block-summary { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; min-height: 40px; padding: 0 12px; border: 0; border-radius: inherit; background: none; color: var(--text-muted); font: inherit; text-align: left; cursor: pointer; }
-.team-block-summary:hover { background: var(--bg-hover); color: var(--text-main); }
-.team-block-summary-mark { flex: 0 0 16px; text-align: center; font-weight: 700; color: var(--accent-emerald); }
+.team-chat-messages, .team-chat-pending { list-style: none; padding: 0; margin: 14px 0 0; display: flex; flex-direction: column; gap: 18px; }
+.team-chat-message { display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 10px; min-width: 0; }
+.team-chat-avatar { display: inline-flex; width: 24px; height: 24px; margin-top: 3px; }
+.team-chat-avatar svg, .team-chat-avatar .bot-avatar-svg { width: 24px; height: 24px; }
+.team-chat-content { min-width: 0; }
+.team-chat-head { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 28px; }
+.team-chat-name { flex: 0 1 auto; min-width: 0; max-width: 48%; padding: 0; border: 0; background: none; color: var(--text-main); font: 600 12.5px/1.5 var(--font-sans); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; cursor: pointer; }
+.team-chat-name:hover { text-decoration: underline; text-underline-offset: 3px; }
+.team-chat-status { flex: 1 1 70px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-dim); font-size: 11px; }
+.team-chat-message[data-state="running"] .team-chat-status::before { content: ""; display: inline-block; width: 5px; height: 5px; border-radius: 50%; margin-right: 6px; background: var(--accent-emerald); animation: team-chat-breathe 1.6s ease-in-out infinite; }
+.team-chat-message:is([data-state="approval"], [data-state="changes"]) .team-chat-status { color: var(--accent-amber); }
+.team-chat-message[data-state="failed"] .team-chat-status { color: var(--accent-rose); }
+.team-chat-task { margin: 0 0 6px; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--text-dim); font-size: 11px; }
+.team-chat-source { color: var(--accent-amber); font-size: 10.5px; margin: 3px 0; }
+.team-chat-reply { min-width: 0; max-width: 100%; padding: 10px 12px; border: 1px solid var(--border-subtle); border-radius: 0 12px 12px; background: color-mix(in srgb, var(--bg-card) 75%, transparent); color: var(--text-main); font-size: 13px; line-height: 1.7; overflow-wrap: anywhere; user-select: text; }
+.team-chat-reply > :first-child { margin-top: 0; }
+.team-chat-reply > :last-child { margin-bottom: 0; }
+.team-chat-message[data-foldable="true"][data-expanded="false"] .team-chat-reply { max-height: 180px; overflow: hidden; mask-image: linear-gradient(#000 0, #000 144px, transparent 180px); }
+.team-chat-expand { min-height: 30px; padding: 3px 0; border: 0; background: none; color: var(--text-muted); font: 11.5px var(--font-sans); cursor: pointer; }
+.team-chat-expand:hover { color: var(--text-main); text-decoration: underline; text-underline-offset: 3px; }
+.team-chat-stop { flex: 0 0 28px; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--text-dim); font-size: 9px; cursor: pointer; }
+.team-chat-stop:hover:not(:disabled) { color: var(--accent-rose); background: var(--bg-hover); }
+.team-chat-stop:disabled { opacity: .4; cursor: default; }
+.team-chat-name:focus-visible, .team-chat-expand:focus-visible, .team-chat-stop:focus-visible, .team-block-summary:focus-visible, .team-block-fold:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; border-radius: 4px; }
+.team-chat-pending { margin-top: 10px; padding-top: 6px; border-top: 1px dashed var(--border-subtle); gap: 3px; }
+.team-chat-pending .team-chat-message { align-items: center; }
+.team-chat-pending .team-chat-task { display: none; }
+.team-chat-pending .team-chat-avatar { opacity: .65; margin-top: 0; }
+.team-chat-pending .team-chat-name { color: var(--text-muted); font-size: 11.5px; }
+.team-chat-actions { display: flex; gap: 14px; padding-top: 4px; }
+.team-chat-actions button { min-height: 28px; padding: 0; border: 0; background: none; color: var(--text-main); font: 12px var(--font-sans); cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+.team-block-summary { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; min-height: 36px; padding: 0; border: 0; border-radius: 5px; background: none; color: var(--text-muted); font: inherit; text-align: left; cursor: pointer; }
+.team-block-summary:hover { background: var(--bg-hover); }
+.team-block-summary-mark { flex: 0 0 16px; text-align: center; color: var(--accent-emerald); }
 .team-block-summary[data-tone="rose"] .team-block-summary-mark { color: var(--accent-rose); }
-.team-block-summary-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; }
-.team-block-summary-more { flex: 0 0 auto; color: var(--text-dim); font-size: 11px; }
+.team-block-summary-text { flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 12px; }
+.team-block-summary-more { color: var(--text-dim); font-size: 11px; }
+@keyframes team-chat-breathe { 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) { .team-chat-message .team-chat-status::before { animation: none; } }
 
 /* Settled-turn footer: one line of small links under the Leader's summary. */
 .turn-footer { display: flex; flex-direction: column; min-width: 0; margin: 2px 0 12px; }
@@ -76,21 +62,15 @@
 .turn-footer > details > summary { display: none; }
 .turn-footer > details > :is(.turn-changes-body, .turn-usage-body) { padding-top: 10px; }
 
-/* Composer during a team turn: the stop is a labelled pill, never a morphing icon. */
+/* Compact composer: icons carry send/stop, text stays available to assistive tech. */
 .dispatcher-right-actions .dispatcher-hint-text.is-steering { display: inline; white-space: nowrap; }
-.grok-action-btn.btn-stop-turn { width: auto; padding: 0 12px 0 10px; gap: 6px; border-radius: 999px; }
-.grok-action-btn.btn-stop-turn .action-btn-label { position: static; width: auto; height: auto; margin: 0; overflow: visible; clip-path: none; white-space: nowrap; font-size: 12px; font-weight: 600; }
 
-@media (max-width: 480px) {
-  .team-row-main { grid-template-columns: 16px 24px 64px minmax(0, 1fr) auto; column-gap: 8px; }
-  .team-row-meta-files { display: none; }
-  .team-row-actions { padding-left: calc(2px + 16px + 8px + 24px + 8px + 64px + 8px); }
-}
-@media (prefers-reduced-motion: reduce) {
-  .team-row[data-state="running"] .team-row-icon::before { animation: none; }
-  .team-block-track > i { transition: none; }
-}
 
+/* Each Bot owns a separate checklist; no team-wide aggregate or hidden members. */
+.todo-dock.is-multi { max-height: min(240px, 28vh); overflow: auto; scrollbar-width: thin; }
+.todo-dock-bot + .todo-dock-bot { border-top: 1px solid var(--border-subtle); }
+.todo-dock-bot .todo-dock-header { min-height: 34px; }
+.todo-dock-bot .todo-dock-list { max-height: 180px; }
 /* Member detail (workbench): conclusion first, then files, verification, open items;
    the brief, full reply and execution stream are folds. */
 .member-inspector-duration { color: var(--text-dim); font-size: 11px; font-variant-numeric: tabular-nums; }

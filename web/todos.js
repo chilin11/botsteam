@@ -44,16 +44,18 @@
     return groups.length ? { rootID: latest.id, groups } : null;
   }
 
+  let nextDockID = 0;
   class TodoDock {
     // options: language(), name(employeeID) -> display name
-    constructor(container, options) { this.el = container; this.o = options; this.expanded = false; this.rootID = ""; }
+    constructor(container, options) { this.el = container; this.o = options; this.expanded = false; this.rootID = ""; this.listID = `todo-dock-list-${++nextDockID}`; }
     text(zh, en) { return this.o.language() === "en" ? en : zh; }
     statusLabel(status) {
       return { pending: this.text("待办", "Pending"), in_progress: this.text("进行中", "In progress"), completed: this.text("已完成", "Completed"), cancelled: this.text("已取消", "Cancelled") }[status];
     }
     render(selection) {
       const el = this.el; if (!el) return;
-      if (!selection) { el.hidden = true; el.replaceChildren(); this.signature = ""; return; }
+      if (!selection) { el.hidden = true; el.replaceChildren(); el.classList.toggle("is-multi", false); this.signature = ""; this.docks?.clear(); return; }
+      if (selection.groups.length > 1 || this.docks?.size) { this.renderGroups(selection); return; }
       if (selection.rootID !== this.rootID) { this.rootID = selection.rootID; this.expanded = false; }
       // Timeline renders are frequent; rebuild only when what the dock shows changed (keeps focus).
       const signature = JSON.stringify([this.o.language(), this.expanded, selection.groups.map(group => [group.task.id, group.task.assigned_employee_id, this.o.name(group.task.assigned_employee_id), group.todos])]);
@@ -61,7 +63,7 @@
       const oldHeader = el.querySelector?.(".todo-dock-header");
       const restoreFocus = oldHeader && document.activeElement === oldHeader;
       const scrollTop = this.expanded ? el.querySelector?.(".todo-dock-list")?.scrollTop || 0 : 0;
-      this.signature = signature;
+      this.signature = signature; this.taskID = selection.groups[0]?.task.id;
       // Every checklist belongs to one Bot: the collapsed header shows that Bot and
       // its own progress (never a sum across Bots); expanding lists each Bot apart.
       const owner = group => this.o.name(group.task.assigned_employee_id) || group.task.title || "";
@@ -73,7 +75,7 @@
       el.style?.setProperty?.("--todo-progress", String(p.total ? p.completed / p.total : 0));
       el.classList.toggle("is-expanded", this.expanded);
       const header = node("button", "todo-dock-header"); header.type = "button";
-      header.setAttribute("aria-expanded", String(this.expanded)); header.setAttribute("aria-controls", "todo-dock-list");
+      header.setAttribute("aria-expanded", String(this.expanded)); header.setAttribute("aria-controls", this.listID);
       header.title = this.expanded ? this.text("收起清单", "Collapse checklist") : this.text("展开清单", "Expand checklist");
       const symbol = node("span", "todo-dock-symbol" + (p.finished ? " is-done" : ""), p.allCancelled ? "⊘" : p.finished ? "✓" : "◐"); symbol.setAttribute("aria-hidden", "true");
       const who = node("span", "todo-dock-owner", owner(focus)); who.title = this.text(`${owner(focus)} 的清单`, `${owner(focus)}'s checklist`);
@@ -88,7 +90,7 @@
       header.appendChild(chevron);
       header.addEventListener("click", () => { this.expanded = !this.expanded; this.render(selection); this.el.querySelector?.(".todo-dock-header")?.focus?.(); });
       el.appendChild(header);
-      const list = node("div", "todo-dock-list"); list.id = "todo-dock-list"; list.hidden = !this.expanded; list.setAttribute("role", "list");
+      const list = node("div", "todo-dock-list"); list.id = this.listID; list.hidden = !this.expanded; list.setAttribute("role", "list");
       for (const group of selection.groups) {
         const gp = progress(group.todos);
         list.appendChild(node("div", "todo-dock-group", `${owner(group)} · ${gp.completed}/${gp.total}`));
@@ -103,6 +105,18 @@
       el.appendChild(list);
       if (this.expanded) list.scrollTop = scrollTop;
       if (restoreFocus) header.focus();
+    }
+    renderGroups(selection) {
+      // Independent Bot headers: progress and expand state are never aggregated.
+      this.docks ||= new Map(); this.el.hidden = false; this.el.classList.toggle("is-multi", true);
+      const desired = [];
+      for (const group of selection.groups) {
+        let dock = this.docks.get(group.task.id);
+        if (!dock) { dock = new TodoDock(node("section", "todo-dock-bot"), this.o); if(group.task.id===this.taskID){dock.rootID=this.rootID;dock.expanded=this.expanded;} this.docks.set(group.task.id, dock); }
+        dock.render({rootID:selection.rootID,groups:[group]}); desired.push(dock.el);
+      }
+      if (this.el.children.length !== desired.length || desired.some((child,index) => this.el.children[index] !== child)) this.el.replaceChildren(...desired);
+      for (const [id,dock] of this.docks) if (!desired.includes(dock.el)) this.docks.delete(id);
     }
   }
 

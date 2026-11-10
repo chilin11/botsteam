@@ -1,6 +1,5 @@
-// Member detail (workbench "member" tab) for one team member task: conclusion,
-// changed files, verification and open items from its handoff; the brief, the
-// full reply and the execution stream sit in folds below.
+// Member detail: a concise conclusion plus structured delivery evidence. The
+// authoritative full reply is separate from a legacy bounded summary.
 (function () {
   "use strict";
   const terminal = status => ["completed", "failed", "cancelled", "interrupted"].includes(status);
@@ -8,22 +7,17 @@
 
   // ctx: {task, reply, english, renderMessage(el, markdown), localPath(path, root), openDiff(path)}
   // ctx.reply is the Run's full final reply; task.result_summary is its bounded copy.
-  const fullReply = ctx => String(ctx.reply ?? ctx.task.result_summary ?? "");
+  const fullReply = ctx => String(ctx.reply ?? ctx.task.result_summary ?? "").replace(/\n\[bounded\]$/, "");
   function renderHandoff(box, handoff, rootPath, ctx) {
     const T = (zh, en) => ctx.english ? en : zh, task = ctx.task;
     box.replaceChildren();
     const section = (kind, title) => { const card = node("section", `member-inspector-card member-handoff-${kind}`); card.appendChild(node("h4", "member-inspector-card-title", title)); box.appendChild(card); return card; };
     const markdown = (card, text) => { const body = node("div", "member-inspector-body message-markdown"); ctx.renderMessage(body, text); card.appendChild(body); };
     const conclusion = section("conclusion", T("结论", "Conclusion"));
-    const headline = String(handoff?.headline || "").trim(), summary = String(handoff?.summary || "").trim();
-    // Members open their reply with the headline, so the summary usually repeats it.
-    const plain = window.BotsTeamTeamBlock?.plainText || (text => text), repeated = headline && plain(summary).replace(/\s+/g, " ").includes(headline.replace(/…$/, "").replace(/\s+/g, " "));
-    if (headline && !repeated) conclusion.appendChild(node("p", "member-handoff-headline", headline));
-    if (summary) markdown(conclusion, summary);
-    if (!headline && !summary) {
-      const fallback = window.BotsTeamTeamBlock?.firstSentence(fullReply(ctx), 0) || "";
-      conclusion.appendChild(node("p", "member-inspector-body", fallback || T("此任务尚无持久化交付。", "No persisted delivery is available for this task.")));
-    }
+    const headline = String(handoff?.headline || "").trim();
+    const first = window.BotsTeamTeamBlock?.firstSentence;
+    const text = headline || first?.(ctx.reply ?? handoff?.summary ?? task.result_summary, 120) || "";
+    conclusion.appendChild(node("p", "member-handoff-headline", text || T("此任务尚无持久化交付。", "No persisted delivery is available for this task.")));
     if (!handoff) return;
     const files = [...new Set((handoff.changed_files || []).map(path => ctx.localPath(path, rootPath)).filter(Boolean))];
     if (files.length) {
@@ -86,7 +80,8 @@
     const reply = fullReply(ctx);
     if (reply.trim()) {
       const body = node("div", "member-inspector-body message-markdown"); ctx.renderMessage(body, reply);
-      folds.appendChild(fold("reply", T("完整回复", "Full reply"), body, ctx).box);
+      const label = typeof ctx.reply === "string" ? T("完整回复", "Full reply") : T("仅保存摘要 · 非完整回复", "Saved summary · not the full reply");
+      folds.appendChild(fold("reply", label, body, ctx, terminal(task.status)).box);
     }
     // While the member still works, its execution is what you came to see.
     const trace = fold("trace", T("执行过程", "Execution"), ctx.trace, ctx, !terminal(task.status));
