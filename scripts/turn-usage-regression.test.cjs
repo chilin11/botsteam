@@ -90,3 +90,25 @@ test('missing main context stays unknown instead of reusing cumulative token cou
   const f=fixture();f.setAPI(async()=>({ok:true,json:async()=>data('root',{main_employee_id:'fe',main_context:{tokens:null,contextWindow:700000}})}));
   const card=f.ui.card(group());await tick();assert.match(card.textContent,/Context at turn end · — \/ 700K/);
 });
+test('a usage card shown as a group-chat footer link gets its summary back in a single-chat layout',async()=>{
+  // Real parent semantics: footer links move the card's live title/meta nodes.
+  class Node {
+    constructor(tag){this.tagName=tag;this.className='';this.children=[];this.dataset={};this.listeners={};this.attributes={};this._text='';this.hidden=false;this.parent=null;}
+    set textContent(v){this._text=String(v);for(const c of this.children)c.parent=null;this.children=[];} get textContent(){return this._text+this.children.map(el=>el.textContent).join('');}
+    appendChild(el){el.remove();this.children.push(el);el.parent=this;return el;} append(...items){items.forEach(el=>this.appendChild(el));}
+    insertBefore(el,before){el.remove();const i=this.children.indexOf(before);this.children.splice(i<0?this.children.length:i,0,el);el.parent=this;return el;}
+    remove(){if(this.parent)this.parent.children=this.parent.children.filter(c=>c!==this);this.parent=null;}
+    replaceChildren(...items){this._text='';for(const c of this.children)c.parent=null;this.children=[];this.append(...items);}
+    setAttribute(k,v){this.attributes[k]=String(v);} addEventListener(k,fn){this.listeners[k]=fn;}
+  }
+  const c={window:{},document:{createElement:tag=>new Node(tag)},setTimeout:()=>0,clearTimeout:()=>{}};vm.createContext(c);
+  for(const file of ['turn-usage.js','turn-changes.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'../web',file),'utf8'),c);
+  const ui=new c.window.BotsTeamTurnUsage({api:async()=>({ok:true,json:async()=>data()}),project:()=>({id:'A'}),scope:()=>'A:project',language:()=>'en',name:()=>'Frontend'});
+  const g=group(),card=ui.card(g);await tick();const summary=card.children[0];
+  assert.match(summary.textContent,/237 Tokens/);
+  const footer=c.window.BotsTeamTurnChanges.footer(g,[card]),link=footer.children[0].children[0];
+  assert.equal(summary.children.length,0);assert.match(link.textContent,/237 Tokens/,'the footer link shows the live usage line');
+  const layout=ui.layout([g],g.entries,[new Node('user'),new Node('reply')]);
+  assert.equal(layout[2],card);assert.match(card.children[0].textContent,/237 Tokens/,'back in a single-chat view the card has its summary again');
+  c.window.BotsTeamTurnChanges.footer(g,[card]);assert.match(link.textContent,/237 Tokens/);assert.equal(summary.children.length,0);
+});

@@ -8,7 +8,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -111,7 +110,7 @@ func TestDiffNeverRunsRepoConfiguredProgramsOrGlobs(t *testing.T) {
 func TestDiffRejectsSpecialFilesAndBoundsSize(t *testing.T) {
 	dir := repo(t)
 	fifo := filepath.Join(dir, "pipe")
-	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+	if err := makeFifoForTest(fifo); err != nil {
 		t.Skip(err)
 	}
 	done := make(chan error, 1)

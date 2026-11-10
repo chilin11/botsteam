@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -17,12 +18,16 @@ import (
 
 var ErrConversationNotFound = errors.New("conversation not found")
 
-const conversationColumns = `c.id,c.project_id,c.title,c.title_source,c.archived,c.created_at,c.updated_at,COALESCE((SELECT j.id FROM loop_jobs j WHERE j.conversation_id=c.id),'')`
+const conversationColumns = `c.id,c.project_id,c.title,c.title_source,c.archived,c.created_at,c.updated_at,COALESCE((SELECT j.id FROM loop_jobs j WHERE j.conversation_id=c.id),''),COALESCE((SELECT m.models_json FROM conversation_model_settings m WHERE m.conversation_id=c.id),'{}'),COALESCE((SELECT m.revision FROM conversation_model_settings m WHERE m.conversation_id=c.id),0)`
 
 func scanConversation(row scanner) (*core.Conversation, error) {
 	var c core.Conversation
 	var archived int
-	err := row.Scan(&c.ID, &c.ProjectID, &c.Title, &c.TitleSource, &archived, &c.CreatedAt, &c.UpdatedAt, &c.LoopID, &c.TurnCount, &c.ActiveCount)
+	var models string
+	err := row.Scan(&c.ID, &c.ProjectID, &c.Title, &c.TitleSource, &archived, &c.CreatedAt, &c.UpdatedAt, &c.LoopID, &models, &c.ModelRevision, &c.TurnCount, &c.ActiveCount)
+	if err == nil {
+		err = json.Unmarshal([]byte(models), &c.ModelOverrides)
+	}
 	c.Archived = archived != 0
 	return &c, err
 }
@@ -226,7 +231,7 @@ func (s *Store) CreateConversation(ctx context.Context, projectID, title string)
 		return nil, errors.Join(errors.New("project not found"), err)
 	}
 	var id string
-	err = tx.QueryRowContext(ctx, `SELECT c.id FROM conversations c WHERE c.project_id=? AND c.archived=0 AND c.title_source='default' AND c.title='' AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.conversation_id=c.id) ORDER BY c.updated_at DESC LIMIT 1`, projectID).Scan(&id)
+	err = tx.QueryRowContext(ctx, `SELECT c.id FROM conversations c WHERE c.project_id=? AND c.archived=0 AND c.title_source='default' AND c.title='' AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.conversation_id=c.id) AND NOT EXISTS (SELECT 1 FROM conversation_model_settings m WHERE m.conversation_id=c.id AND m.models_json<>'{}') ORDER BY c.updated_at DESC LIMIT 1`, projectID).Scan(&id)
 	now := time.Now().UTC()
 	switch {
 	case errors.Is(err, sql.ErrNoRows):

@@ -29,6 +29,7 @@
       this.root.replaceChildren();
       const bar=node("div","mcp-toolbar"),heading=node("p","permission-project-root",window.BotsTeamWorkspace.root(this.options.project())||this.text("先选择项目","Select a project first"));
       bar.append(this.button(this.text("添加服务","Add server"),()=>{if(!this.canLeave())return;this.selected="";this.edit({id:"",type:"stdio",enabled:false});}),this.button(this.text("重新加载","Reload"),()=>{if(!this.canLeave())return;this.loaded=false;this.load();}));
+      bar.append(this.button(this.text("导入配置","Import config"),()=>this.interchange(false)),this.button(this.text("导出配置（无密钥）","Export config (no secrets)"),()=>this.interchange(true)));
       this.list=node("div","mcp-server-list");this.form=node("div","mcp-detail");this.message=node("p","settings-feedback");this.message.setAttribute("role","status");this.root.append(heading,bar,this.list,this.form,this.message);this.renderList();
       const selected=this.config.servers.find(server=>server.id===this.selected);if(selected)this.edit(copy(selected));
     }
@@ -74,6 +75,29 @@
       actions.append(save,test);
       if(this.selected)actions.append(this.button(this.text("删除","Delete"),()=>this.remove(),"grok-btn grok-btn-danger"));
       this.form.append(id.wrap,transports,sections.stdio,sections.http,enabled,node("p","field-hint",this.text("仅支持字面量配置，不执行 !command / ${变量}。密钥请放私密字段，勿放参数或 URL。移除字段可删除密钥；留空保留。","Literal configuration only: no !command / ${variables}. Keep credentials in private fields, not arguments or URL. Remove a field to delete its secret; blank keeps it.")),actions);setType(type);this.renderList();
+    }
+    interchange(exporting){
+      if(this.busy||!this.loaded||!this.canLeave())return;
+      const interop=window.BotsTeamMCPInterop;if(!interop){this.feedback(this.text("配置转换模块未加载","Configuration converter is unavailable"));return;}
+      this.selected="";this.dirty=false;this.form.replaceChildren();this.readDraft=null;
+      const hint=node("p","field-hint",exporting?this.text("导出全部服务，不含启用状态；env/headers 值全部清空，须在目标工具重新填写。参数和 URL 是原值，分享前仍应检查。","Exports all servers without enable state; env/header values are empty. Re-enter them in the target client. Arguments and URLs are unchanged: inspect before sharing."):this.text("支持 Claude/Cursor mcpServers、VS Code servers、OpenCode mcp 的 JSON。不会读取其他应用配置、安装或连接服务。密钥只在明确保存后进入现有私密配置；不要分享含密钥的 JSON。","Accepts Claude/Cursor mcpServers, VS Code servers and OpenCode mcp JSON. No other app files are read; no install or connection. Secrets enter private storage only after Save; never share secret-bearing JSON."));
+      const input=this.field("mcp-interchange-json",this.text("MCP 配置 JSON","MCP configuration JSON"),exporting?interop.exportConfig(this.config.servers):"","textarea");input.input.rows=9;input.input.readOnly=exporting;
+      const summary=node("pre","field-hint"),actions=node("div","mcp-actions");
+      if(exporting){
+        actions.append(this.button("Claude / Cursor",()=>{input.input.value=interop.exportConfig(this.config.servers);}),this.button("VS Code",()=>{input.input.value=interop.exportConfig(this.config.servers,"servers");}));
+      }else{
+        let preview=null;const save=this.button(this.text("保存导入项（全部禁用）","Save imported servers (all disabled)"),async()=>{
+          if(!preview||this.busy||this.projectID!==this.options.project()?.id)return;
+          if(!confirm(this.text("仅新增预览中的服务且全部禁用，不覆盖已有服务，不会连接。命令以宿主账号执行而非沙箱，启用前请核对来源。保存？","Add only previewed servers, all disabled, without overwriting or connecting? Commands run as your OS account, not a sandbox; inspect their source before enabling.")))return;
+          await this.persist([...this.config.servers,...preview.servers]);
+        },"grok-btn grok-btn-primary");save.disabled=true;
+        actions.append(this.button(this.text("预览导入","Preview import"),()=>{
+          try{preview=interop.parse(input.input.value,this.config.servers);summary.textContent=`${preview.format}\n${this.text("可新增","Can add")}: ${preview.servers.length}\n${preview.servers.map(server=>`${server.id} · ${server.type} · ${this.text("禁用","disabled")}`).join("\n")}\n${preview.warnings.join("\n")}`;save.disabled=!preview.servers.length;}
+          catch(error){preview=null;save.disabled=true;summary.textContent=error.message;}
+        }),save);
+        input.input.addEventListener("input",()=>{preview=null;save.disabled=true;summary.textContent="";});
+      }
+      this.form.append(hint,input.wrap,summary,actions);this.renderList();
     }
     async persist(servers){
       const id=this.projectID,sequence=++this.sequence;this.busy=true;this.root.querySelectorAll("input,textarea,button").forEach(el=>{el.disabled=true;});

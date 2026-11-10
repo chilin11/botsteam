@@ -32,7 +32,36 @@
 #remote-login-submit { width: 100%; margin-top: 16px; background: #d8c39d; border-color: #d8c39d; color: #25221d; font-weight: 650; }
 #remote-login-feedback { min-height: 1.65em; color: #edbfae; font-size: 13px; }
 .remote-login-card small { color: #8f97a2; display: block; font-size: 11px; }
-@media (max-width: 460px) { .remote-login-page { padding: 16px; } .remote-login-card { padding: 24px; } .remote-access-card { padding: 14px; } .remote-token-row { flex-wrap: wrap; } .remote-token-row input { flex-basis: 100%; } }
+.remote-pairing { display: grid; gap: 10px; margin: 6px 0 4px; padding: 14px; border: 1px solid var(--border-subtle); border-radius: 12px; background: var(--bg-elevated, var(--bg-surface)); }
+.remote-pairing-title { margin: 0; color: var(--text-main); font-size: 13px; font-weight: 650; }
+.remote-pairing > button { justify-self: start; }
+.remote-pairing-panel { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 16px; }
+.remote-pairing-panel[hidden] { display: none; }
+.remote-pairing-qr { flex: none; width: 216px; padding: 6px; border-radius: 10px; background: #ffffff; line-height: 0; }
+.remote-pairing-qr svg { display: block; width: 100%; height: auto; }
+.remote-pairing-side { display: grid; gap: 6px; min-width: 200px; flex: 1; }
+.remote-pairing-routes { display: inline-flex; justify-self: start; gap: 2px; padding: 2px; border: 1px solid var(--border-subtle); border-radius: 9px; }
+.remote-pairing-routes[hidden] { display: none; }
+.remote-pairing-routes .grok-btn { border: 0; min-height: 28px; padding: 3px 12px; background: transparent; }
+.remote-pairing-routes .grok-btn[aria-pressed="true"] { background: var(--bg-active, rgba(127,127,127,.18)); color: var(--text-main); }
+.remote-pairing-origin { margin: 0; color: var(--text-muted); font: 12px/1.5 var(--font-mono); overflow-wrap: anywhere; }
+.remote-pairing-code { font: 600 26px/1.2 var(--font-mono); letter-spacing: .16em; color: var(--text-main); }
+.remote-pairing-steps { margin: 4px 0 0; padding-left: 18px; color: var(--text-muted); font-size: 12px; line-height: 1.7; }
+.remote-device-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.remote-device-row { display: flex; align-items: center; gap: 12px; padding: 8px 0; border-top: 1px solid var(--border-subtle); }
+.remote-device-row:first-child { border-top: 0; }
+.remote-device-info { display: grid; min-width: 0; flex: 1; }
+.remote-device-name { color: var(--text-main); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.remote-device-meta, .remote-device-empty { color: var(--text-muted); font-size: 12px; }
+.remote-device-row button { flex: none; }
+.remote-pair-actions { display: grid; gap: 10px; margin: 20px 0 6px; }
+.remote-pair-button { display: flex; align-items: center; justify-content: center; box-sizing: border-box; width: 100%; min-height: 46px; border-radius: 10px; border: 1px solid #444b55; background: #282d34; color: #eef0f4; font: inherit; font-weight: 600; text-decoration: none; cursor: pointer; }
+.remote-pair-button.is-primary { background: #d8c39d; border-color: #d8c39d; color: #25221d; }
+.remote-pair-button[hidden] { display: none; }
+.remote-pair-button:disabled { opacity: .55; cursor: wait; }
+.remote-pair-button:focus-visible { outline: 2px solid #d8c39d; outline-offset: 2px; }
+#remote-pair-feedback { min-height: 1.65em; color: #edbfae; font-size: 13px; }
+@media (max-width: 460px) { .remote-login-page { padding: 16px; } .remote-login-card { padding: 24px; } .remote-access-card { padding: 14px; } .remote-token-row { flex-wrap: wrap; } .remote-token-row input { flex-basis: 100%; } .remote-pairing-qr { width: 100%; max-width: 260px; } }
 
 /* The same workbench becomes a full-width drawer on a phone, not a second UI. */
 @media (max-width: 640px) {

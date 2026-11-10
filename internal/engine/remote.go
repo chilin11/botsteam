@@ -19,6 +19,22 @@ type RemoteWorkspaceOpener func(context.Context, *core.WorkspaceRef) (remotessh.
 
 func remoteProject(p *core.Project) bool { return p != nil && p.Workspace.IsRemote() }
 
+// RemoteOfflineSummaryPrefix starts every task summary for work that could not
+// reach its SSH host; the UI keys its "Reconnect" action on it.
+const RemoteOfflineSummaryPrefix = "SSH not connected"
+
+func remoteOfflineSummary(reason string) string {
+	return store.BoundText(RemoteOfflineSummaryPrefix+": "+reason+". Reconnect the SSH host, then continue; this request did not finish.", 2048)
+}
+
+// offlineOr names an unreachable SSH host as the cause instead of fallback.
+func offlineOr(result error, reason, fallback string) string {
+	if errors.Is(result, remotessh.ErrOffline) {
+		return remoteOfflineSummary(reason)
+	}
+	return fallback
+}
+
 func (e *Engine) remoteWorkspace(ctx context.Context, p *core.Project) (remotessh.WorkspaceIO, error) {
 	if !remoteProject(p) || e.opts.RemoteWorkspace == nil {
 		return nil, errors.New("remote workspace service unavailable; no local fallback")

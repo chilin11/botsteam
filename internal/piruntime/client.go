@@ -12,16 +12,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 )
 
-const (
-	defaultTimeout = 30 * time.Second
-	maxRecordBytes = 8 * 1024 * 1024
-)
+const defaultTimeout, compactTimeout, maxRecordBytes = 30 * time.Second, 5 * time.Minute, 8 * 1024 * 1024
 
 // safeBuffer acknowledges the complete write while retaining at most max bytes.
 type safeBuffer struct {
@@ -82,6 +80,7 @@ type Client struct {
 	resultMu    sync.Mutex
 	changed     chan struct{}
 	prompted    bool
+	accepted    bool
 	settled     bool
 	terminal    bool
 	finalText   string
@@ -325,7 +324,7 @@ func (c *Client) supervise() {
 	}
 	c.cancel()
 	_ = c.stdin.Close() // also interrupts a blocked command write
-	stopTimeout := 2500 * time.Millisecond
+	stopTimeout := 6 * time.Second
 	if c.transport != nil {
 		stopTimeout = 10 * time.Second // network round trip + remote group stop + fenced receipt
 	}
@@ -515,8 +514,12 @@ func (c *Client) SendRaw(record any) error {
 	return c.send(ctx, record)
 }
 
-func (c *Client) Call(ctx context.Context, cmdType string, extra map[string]any) (*EventRecord, error) {
-	ctx, cancel := context.WithTimeout(ctx, c.cfg.CommandTimeout)
+func (c *Client) Call(ctx context.Context, cmdType string, extra map[string]any, timeouts ...time.Duration) (*EventRecord, error) {
+	timeout := c.cfg.CommandTimeout
+	if len(timeouts) > 0 && timeouts[0] > 0 {
+		timeout = timeouts[0]
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	id := fmt.Sprintf("req_%d", atomic.AddUint64(&c.seq, 1))
 	ch := make(chan *EventRecord, 1)
@@ -557,7 +560,7 @@ func (c *Client) GetState(ctx context.Context) (*State, error) {
 		return nil, err
 	}
 	var s State
-	if json.Unmarshal(r.Data, &s) != nil {
+	if err = json.Unmarshal(r.Data, &s); err != nil {
 		return nil, errors.New("invalid Pi state response")
 	}
 	return &s, nil
@@ -570,7 +573,7 @@ func (c *Client) GetAvailableModels(ctx context.Context) ([]ModelInfo, error) {
 	var data struct {
 		Models []ModelInfo `json:"models"`
 	}
-	if json.Unmarshal(r.Data, &data) != nil {
+	if err = json.Unmarshal(r.Data, &data); err != nil {
 		return nil, errors.New("invalid Pi models response")
 	}
 	return data.Models, nil
@@ -620,7 +623,8 @@ func (c *Client) Compact(ctx context.Context, customInstructions ...string) (*Co
 	if len(customInstructions) > 0 && customInstructions[0] != "" {
 		extra["customInstructions"] = customInstructions[0]
 	}
-	r, err := c.Call(ctx, "compact", extra)
+	timeout := max(c.cfg.CommandTimeout, compactTimeout)
+	r, err := c.Call(ctx, "compact", extra, timeout)
 	if err != nil {
 		return nil, err
 	}
@@ -652,13 +656,7 @@ func (c *Client) SetModelAndThinking(ctx context.Context, provider, modelID, thi
 	if level == "" {
 		level = "off"
 	}
-	found := false
-	for _, l := range levels {
-		if l == level {
-			found = true
-		}
-	}
-	if !found && len(levels) > 0 {
+	if !slices.Contains(levels, level) && len(levels) > 0 {
 		level = levels[0]
 	}
 	if _, err := c.Call(ctx, "set_thinking_level", map[string]any{"level": level}); err != nil {
@@ -692,6 +690,7 @@ func (c *Client) Prompt(ctx context.Context, message string) (string, error) {
 		return "", errors.New("Pi already has an unsettled prompt")
 	}
 	c.prompted, c.settled, c.terminal = true, false, false
+	c.accepted = false
 	c.finalText, c.finalErr = "", nil
 	c.notifyResultLocked()
 	c.resultMu.Unlock()
@@ -714,6 +713,9 @@ func (c *Client) Prompt(ctx context.Context, message string) (string, error) {
 		c.resultMu.Unlock()
 		return data.Disposition, err
 	}
+	c.resultMu.Lock()
+	c.accepted = true
+	c.resultMu.Unlock()
 	return "accepted", nil // normalized internal disposition across supported Pi builds
 }
 
@@ -877,7 +879,7 @@ func (c *Client) Close() error {
 	c.mu.Unlock()
 	if started {
 		c.requestStop()
-		wait := 3 * time.Second
+		wait := 6 * time.Second
 		if c.cfg.TransportFactory != nil {
 			wait = 12 * time.Second
 		}

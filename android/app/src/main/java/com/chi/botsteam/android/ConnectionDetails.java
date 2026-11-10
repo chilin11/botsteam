@@ -23,7 +23,8 @@ final class ConnectionDetails {
         String[] lines = text.substring(start, end).split("\n", -1);
         if (lines.length != 3 || !HEADER.equals(lines[0]) || lines[1].length() > MAX_ORIGIN_LENGTH
                 || !lines[1].equals(lines[1].trim()) || !lines[2].matches("bt_[0-9a-f]{64}")) throw invalid();
-        try { return new ConnectionDetails(SecurityRules.origin(lines[1]), lines[2]); }
+        // The shared Token never travels over cleartext LAN; that route is pairing-only.
+        try { String origin = SecurityRules.origin(lines[1]); if (SecurityRules.isLan(origin)) throw invalid(); return new ConnectionDetails(origin, lines[2]); }
         catch (IllegalArgumentException ignored) { throw invalid(); }
     }
 

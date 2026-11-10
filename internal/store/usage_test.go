@@ -49,6 +49,10 @@ func TestTurnUsageUsesLatestRunSnapshotsAndRealAncestry(t *testing.T) {
 	}
 	run("resume", "turn", "bot_leader", "actual-model")
 	snapshot("turn", "resume", 3, true)
+	// Coarse clocks on Windows can tie run started_at; rowid tie-breaker retains chronological insertion.
+	if _, err := s.db.Exec(`UPDATE runs SET started_at=(SELECT started_at FROM runs WHERE id='yield') WHERE id='resume'`); err != nil {
+		t.Fatal(err)
+	}
 	// Wrong event.task_id must not poison the last valid snapshot for this run.
 	snapshot("other", "resume", 10000, true)
 	run("worker", "child", "bot_frontend", "worker-model")
@@ -94,13 +98,18 @@ func TestTurnUsageUsesLatestRunSnapshotsAndRealAncestry(t *testing.T) {
 	if !u.Ready || u.Complete || u.KnownRuns != 3 || u.MissingRuns != 1 || u.PartialRuns != 1 || len(u.Bots) != 3 || u.Tokens == nil || *u.Tokens != (core.TokenUsage{Input: 9, Output: 18, CacheRead: 27, CacheWrite: 36, Total: 90}) {
 		t.Fatalf("wrong usage: %+v", u)
 	}
-	if u.Bots[0].Runs != 2 || u.Bots[0].Tokens.Total != 50 || fmt.Sprint(u.Bots[0].Models) != "[actual-model old-model]" {
-		t.Fatalf("not grouped by actual run models: %+v", u.Bots[0])
+	bots := make(map[string]core.BotUsage)
+	for _, bot := range u.Bots {
+		bots[bot.EmployeeID] = bot
+	}
+	leader := bots["bot_leader"]
+	if leader.Runs != 2 || leader.Tokens.Total != 50 || fmt.Sprint(leader.Models) != "[actual-model old-model]" {
+		t.Fatalf("not grouped by actual run models: %+v", leader)
 	}
 	if u.MainEmployeeID != "bot_leader" || u.MainContext == nil || *u.MainContext.Tokens != 300 || *u.MainContext.ContextWindow != 700000 {
 		t.Fatalf("main chat must use the last root snapshot, not child context or summed usage: %+v", u)
 	}
-	if u.Bots[1].PartialRuns != 1 || u.Bots[2].KnownRuns != 0 || u.Bots[2].MissingRuns != 1 {
+	if bots["bot_frontend"].PartialRuns != 1 || bots["bot_reviewer"].KnownRuns != 0 || bots["bot_reviewer"].MissingRuns != 1 {
 		t.Fatalf("missing/partial diagnostics: %+v", u.Bots)
 	}
 	if _, err := s.TurnUsage(ctx, "child"); !errors.Is(err, ErrUsageRootRequired) {

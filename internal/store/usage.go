@@ -80,7 +80,7 @@ func (s *Store) TurnUsage(ctx context.Context, id string) (*core.TurnUsage, erro
 	 SELECT e.run_id,e.payload,ROW_NUMBER() OVER (PARTITION BY e.run_id ORDER BY e.id DESC) AS n
 	 FROM events e JOIN runs r ON r.id=e.run_id AND r.task_id=e.task_id JOIN tree ON tree.id=r.task_id WHERE e.type='context_usage'
 ) SELECT r.task_id,r.employee_id,CASE WHEN r.effective_model<>'' THEN r.effective_model ELSE r.model_id END,r.status,r.finished_at,COALESCE(l.payload,'')
-	FROM runs r JOIN tree ON tree.id=r.task_id LEFT JOIN latest l ON l.run_id=r.id AND l.n=1 ORDER BY r.started_at,r.id`
+	FROM runs r JOIN tree ON tree.id=r.task_id LEFT JOIN latest l ON l.run_id=r.id AND l.n=1 ORDER BY r.started_at,r.rowid`
 	rows, err = tx.QueryContext(ctx, query, id, id)
 	if err != nil {
 		return nil, err

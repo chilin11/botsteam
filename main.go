@@ -61,7 +61,12 @@ func run() error {
 	remoteAssetsFlag := flag.String("remote-assets", getEnvOrDefault("BOTSTEAM_REMOTE_ASSETS", ""), "Generated SSH helper assets directory (manifest.json)")
 	concurrency := flag.Int("concurrency", 4, "Maximum concurrent Pi runs")
 	openFlag := flag.Bool("open", false, "Open authenticated workbench in browser")
+	parentEOF := flag.Bool("shutdown-on-stdin-eof", false, "Desktop host only: drain workers when the private parent stdin pipe closes")
 	flag.Parse()
+	var parentClosed <-chan struct{}
+	if *parentEOF {
+		parentClosed = parentShutdown(os.Stdin)
+	}
 	addr, err := listenAddress(*addrFlag)
 	if err != nil {
 		return err
@@ -151,6 +156,13 @@ func run() error {
 	if err = broker.LoadPolicies(filepath.Join(dataDir, "permissions.json")); err != nil {
 		return fmt.Errorf("permission policies: %w", err)
 	}
+	if executable, exeErr := os.Executable(); exeErr == nil {
+		if installErr := plugins.InstallBundled(filepath.Join(filepath.Dir(executable), "plugins"), filepath.Join(dataDir, "plugins")); installErr != nil {
+			log.Printf("bundled plugin installation skipped: %v", installErr)
+		}
+	} else {
+		log.Printf("bundled plugin location unavailable: %v", exeErr)
+	}
 	pluginManager, err := plugins.New(filepath.Join(dataDir, "plugins"), broker)
 	if err != nil {
 		return err
@@ -183,7 +195,9 @@ func run() error {
 			piPath = resolved
 		}
 	}
-	eng := engine.NewEngine(db, engine.Options{PiPath: piPath, AgentDir: agentDir, MaxConcurrentRuns: *concurrency, SessionDir: filepath.Join(dataDir, "sessions"), RemoteWorkspace: remote.Workspace,
+	eng := engine.NewEngine(db, engine.Options{PiPath: piPath, AgentDir: agentDir, MaxConcurrentRuns: *concurrency, SessionDir: filepath.Join(dataDir, "sessions"), RemoteWorkspace: func(ctx context.Context, w *core.WorkspaceRef) (remotessh.WorkspaceIO, error) {
+		return remote.Workspace(api.WithReconnect(ctx), w)
+	},
 		PrepareRun: func(ctx context.Context, task *core.Task, project *core.Project, employee *core.Employee, runID string) (engine.RunSetup, error) {
 			if project.Workspace.IsRemote() {
 				srv := apiServer.Load()
@@ -231,7 +245,7 @@ func run() error {
 		return err
 	}
 	srv := api.NewServer(db, eng, webFS, workspace)
-	srv.ConfigureServices(api.Services{Permissions: broker, Plugins: pluginManager, DataDir: dataDir, MCP: mcpManager, PiPath: piPath, ExtensionPath: extensionPath, Computer: computeruse.New(), Browser: browser, Remote: remote, RemoteAccess: remoteAccess})
+	srv.ConfigureServices(api.Services{Permissions: broker, Plugins: pluginManager, DataDir: dataDir, MCP: mcpManager, PiPath: piPath, ExtensionPath: extensionPath, Computer: computeruse.New(), Browser: browser, Remote: remote, RemoteAccess: remoteAccess, ListenAddr: addr})
 	apiServer.Store(srv)
 	httpServer := &http.Server{Handler: srv, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second}
 	serverError := make(chan error, 1)
@@ -246,6 +260,7 @@ func run() error {
 	defer stop()
 	select {
 	case <-signalCtx.Done():
+	case <-parentClosed:
 	case err = <-serverError:
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			return err
@@ -255,6 +270,7 @@ func run() error {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	taskErr := eng.Close(shutdownCtx)
+	_ = api.StopPreviewServices(shutdownCtx) // user-started local dev servers end with the backend
 	httpErr := httpServer.Shutdown(shutdownCtx)
 	if taskErr != nil {
 		return fmt.Errorf("tasks did not drain: %w", taskErr)

@@ -6,10 +6,10 @@ import (
 	"botsteam/internal/core"
 )
 
-// Follow-ups remain normal durable tasks. Wait for every earlier turn and its
-// actual cleanup; cancelling an intermediate queued turn cannot skip the first.
+// Root turns serialize within one conversation through actual cleanup; child
+// tasks remain parallel and direct Bot chats keep their own scope.
 func (e *Engine) waitDirectTurn(ctx context.Context, task *core.Task, waiting func()) error {
-	if task.Mode != core.ModeDirect || task.ParentID != "" {
+	if task.ParentID != "" || (task.Channel == core.ChannelDirect && task.Mode != core.ModeDirect) {
 		return nil
 	}
 	for {

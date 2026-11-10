@@ -52,7 +52,7 @@ var envName = regexp.MustCompile(`^[A-Z_][A-Z0-9_]{0,127}$`)
 var sessionName = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 
 // Only these nonsecret, Run-scoped identifiers reach the pinned extension.
-var hookEnv = map[string]string{"cache_key": "BOTSTEAM_CACHE_KEY", "session_affinity": "BOTSTEAM_SESSION_AFFINITY", "service_tier": "BOTSTEAM_SERVICE_TIER", "service_tier_provider": "BOTSTEAM_SERVICE_TIER_PROVIDER", "service_tier_model": "BOTSTEAM_SERVICE_TIER_MODEL", "toolset": "BOTSTEAM_TOOLSET"}
+var hookEnv = map[string]string{"cache_key": "BOTSTEAM_CACHE_KEY", "session_affinity": "BOTSTEAM_SESSION_AFFINITY", "toolset": "BOTSTEAM_TOOLSET"}
 
 func isolatedEnv(dir string, extra map[string]string) []string {
 	env := map[string]string{"PATH": "/usr/bin:/bin", "HOME": dir, "USERPROFILE": dir, "TMPDIR": dir, "TMP": dir, "TEMP": dir, "PI_CODING_AGENT_DIR": dir, "NO_COLOR": "1", "TERM": "dumb", "LANG": "C.UTF-8"}

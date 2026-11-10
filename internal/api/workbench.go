@@ -5,9 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"io"
-	"mime"
 	"net/http"
 	"net/url"
 	"os"
@@ -21,6 +19,7 @@ func (s *Server) workbenchRoutes() {
 	s.mux.HandleFunc("GET /api/permission-policy", s.handlePermissionPolicy)
 	s.mux.HandleFunc("POST /api/permission-policy", s.handlePermissionPolicy)
 	s.mux.HandleFunc("GET /api/preview", s.handlePreviewURL)
+	s.previewServiceRoutes()
 }
 func (s *Server) handlePermissionPolicy(w http.ResponseWriter, r *http.Request) {
 	projectID := r.URL.Query().Get("project_id")
@@ -94,7 +93,7 @@ func (s *Server) handlePreviewURL(w http.ResponseWriter, r *http.Request) {
 	}
 	defer f.Close()
 	st, err := f.Stat()
-	if err != nil || !st.Mode().IsRegular() || st.Size() > 8<<20 {
+	if err != nil || !st.Mode().IsRegular() || st.Size() > previewMaxBytes {
 		writeError(w, 400, "preview requires a regular file <=8 MiB")
 		return
 	}
@@ -139,17 +138,10 @@ func (s *Server) handlePreviewAsset(w http.ResponseWriter, r *http.Request) {
 	}
 	defer f.Close()
 	st, err := f.Stat()
-	if err != nil || !st.Mode().IsRegular() || st.Size() > 8<<20 {
+	if err != nil || !st.Mode().IsRegular() || st.Size() > previewMaxBytes {
 		http.Error(w, "preview file unavailable", 400)
 		return
 	}
-	w.Header().Del("X-Frame-Options")
-	w.Header().Set("Content-Security-Policy", "sandbox allow-scripts; default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' data: blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'")
-	contentType := mime.TypeByExtension(strings.ToLower(filepath.Ext(name)))
-	if contentType == "" {
-		contentType = "text/plain; charset=utf-8"
-	}
-	w.Header().Set("Content-Type", contentType)
-	w.Header().Set("Content-Length", fmt.Sprint(st.Size()))
-	_, _ = io.Copy(w, io.LimitReader(f, 8<<20))
+	setPreviewHeaders(w, name, st.Size())
+	_, _ = io.Copy(w, io.LimitReader(f, previewMaxBytes))
 }

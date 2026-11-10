@@ -203,7 +203,7 @@ type StartRequest struct {
 	ExtensionSHA256 string            `json:"extension_sha256"`
 	AllowedTools    []string          `json:"allowed_tools"`
 	// Hooks carries only allowlisted, nonsecret Run identifiers (cache key,
-	// session affinity, frozen service tier); the helper maps them to fixed env.
+	// session affinity, toolset); the helper maps them to fixed env.
 	Hooks map[string]string `json:"hooks,omitempty"`
 	// SessionKey/SessionID select private remote Pi history in the stable helper
 	// base. SessionMustExist fails closed instead of resuming an empty history.

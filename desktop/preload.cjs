@@ -16,6 +16,8 @@ if (process.isMainFrame) {
     browserPanel: { postMessage: value => ipcRenderer.invoke('botsteam:browser-panel', value) },
     webLinkMenu: { postMessage: value => ipcRenderer.invoke('botsteam:web-link-menu', value) },
     openWebExternal: { postMessage: value => ipcRenderer.invoke('botsteam:open-web-external', value) },
+    fileLinkMenu: { postMessage: value => ipcRenderer.invoke('botsteam:file-link-menu', value) },
+    fileAction: { postMessage: value => ipcRenderer.invoke('botsteam:file-action', value) },
   } });
   ipcRenderer.on('botsteam:browser-state', (_event, state) => {
     // Structured arguments, not interpolated JavaScript or HTML.

@@ -73,4 +73,23 @@ public class SecurityRulesTest {
         assertEquals("report_.pdf", SecurityRules.safeFilename("report\n.pdf"));
         assertEquals(120, SecurityRules.safeFilename("a".repeat(200)).length());
     }
+
+    @Test public void lanOriginsArePrivateIPv4Only() {
+        assertEquals("http://192.168.1.5:8099", SecurityRules.origin("http://192.168.1.5:8099/"));
+        assertEquals("http://10.0.0.2", SecurityRules.origin("HTTP://10.0.0.2:80"));
+        assertEquals("http://100.101.102.103:8099", SecurityRules.origin("http://100.101.102.103:8099"));
+        assertTrue(SecurityRules.isLan(SecurityRules.origin("http://172.16.0.9:8099")));
+        assertFalse(SecurityRules.isLan(SecurityRules.origin("https://192.168.1.5:8443")));
+        for (String bad : new String[]{"http://8.8.8.8:8099", "http://127.0.0.1:8099", "http://bots.local:8099", "http://192.168.1.5.nip.io",
+                "http://172.32.0.1", "http://100.128.0.1", "http://192.168.01.5", "http://[fd00::1]:8099", "http://user@192.168.1.5",
+                "http://192.168.1.5:8099/api", "http://192.168.1.5:0", "http://192.168.1.5:"}) {
+            try { SecurityRules.origin(bad); fail("accepted " + bad); } catch (IllegalArgumentException expected) { }
+        }
+        assertFalse(SecurityRules.sameOrigin("http://192.168.1.5:8099", "https://192.168.1.5:8099/api/x"));
+        assertTrue(SecurityRules.sameOrigin("http://192.168.1.5:8099", "http://192.168.1.5:8099/api/x"));
+        String lanCookie = SecurityRules.SESSION_COOKIE + "=v; HttpOnly; SameSite=Strict; Path=/; Max-Age=60";
+        assertFalse(SecurityRules.validSessionCookie(lanCookie));
+        assertTrue(SecurityRules.validSessionCookie(lanCookie, false));
+        assertFalse(SecurityRules.externalHttps("http://192.168.1.5:8099"));
+    }
 }

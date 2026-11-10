@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 )
 
-// Pi is the sole retry owner: three additional model attempts at 2/4/8 seconds.
+// Pi is the sole retry owner: ten additional attempts at 2/4/8s, capped at 8s.
 // Disable inner provider retries so they cannot multiply the native attempt cap.
 // Only the run-owned snapshot is changed; credentials and global settings stay put.
 func snapshotTransientRetry(dir string) error {
@@ -28,7 +28,7 @@ func snapshotTransientRetry(dir string) error {
 	if raw := retry["provider"]; len(raw) > 0 && (json.Unmarshal(raw, &provider) != nil || provider == nil) {
 		return errors.New("invalid private Pi provider retry policy")
 	}
-	for key, value := range map[string]any{"enabled": true, "maxRetries": 3, "baseDelayMs": 2000, "maxAgentDelayMs": 8000} {
+	for key, value := range map[string]any{"enabled": true, "maxRetries": 10, "baseDelayMs": 2000, "maxAgentDelayMs": 8000} {
 		retry[key], _ = json.Marshal(value)
 	}
 	provider["maxRetries"] = json.RawMessage("0")

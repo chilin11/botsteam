@@ -1,0 +1,45 @@
+package engine
+
+import (
+	"context"
+
+	"botsteam/internal/core"
+)
+
+func employeeWithModel(emp *core.Employee, selection core.ModelSelection) *core.Employee {
+	resolved := *emp
+	resolved.ProviderID = selection.ProviderID
+	resolved.ModelID = selection.ModelID
+	resolved.ThinkingLevel = selection.ThinkingLevel
+	return &resolved
+}
+
+func (e *Engine) resolveTaskEmployeeModel(ctx context.Context, project *core.Project, emp *core.Employee, task *core.Task) (*core.Employee, error) {
+	if task.ParentID == "" && task.Channel == core.ChannelProject && task.ConversationID != "" {
+		selection, err := e.store.TaskModelSelection(ctx, task.ID)
+		if err != nil {
+			return nil, err
+		}
+		if selection != nil {
+			return employeeWithModel(emp, *selection), nil
+		}
+	}
+	return e.ResolveEmployeeModel(ctx, project, emp)
+}
+
+// Idle context operations follow the current chat selection, so selecting a new
+// model cannot accidentally compact a different model's previous Pi session.
+func (e *Engine) resolveConversationEmployeeModel(ctx context.Context, project *core.Project, emp *core.Employee, conversationID string) (*core.Employee, error) {
+	if conversationID != "" && project != nil {
+		conversation, err := e.store.GetConversation(ctx, conversationID)
+		if err != nil {
+			return nil, err
+		}
+		if conversation != nil && conversation.ProjectID == project.ID {
+			if selection, ok := conversation.ModelOverrides[emp.ID]; ok {
+				return employeeWithModel(emp, selection), nil
+			}
+		}
+	}
+	return e.ResolveEmployeeModel(ctx, project, emp)
+}

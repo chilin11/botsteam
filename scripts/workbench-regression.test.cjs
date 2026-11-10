@@ -37,7 +37,7 @@ test('safe Markdown keeps file buttons and native web links; left-click remains 
   f.context.window.BotsTeamMessages.render(container, '<img src=x onerror=alert(1)>\n[page](./index.html)\n[missing](gone.html)\n[external](https://x)\n```html\n<script>bad()</script>\n```',
     { root: '/work/A', files: new Set(['index.html']), open: p => opens.push(p), openUrl: u => webUrls.push(u), openUrlMenu:u=>menus.push(u) });
   assert.equal(descendants(container).some(el => ['img', 'script'].includes(el.tagName)), false);
-  const buttons = descendants(container).filter(el => el.tagName === 'button'),links=descendants(container).filter(el=>el.tagName==='a');
+  const buttons = descendants(container).filter(el => el.tagName === 'button' && /message-file-link/.test(el.className)),links=descendants(container).filter(el=>el.tagName==='a');
   assert.equal(buttons.length, 2);assert.equal(links.length,1);buttons[0].listeners.click();assert.deepEqual(opens, ['index.html']);assert.match(buttons[1].className, /is-missing/);
   let prevented=0;links[0].listeners.click({preventDefault(){prevented++;}});assert.deepEqual(webUrls,['https://x']);assert.equal(prevented,1);assert.equal(links[0].href,'https://x');
   assert.deepEqual(menus,[]);links[0].listeners.contextmenu({preventDefault(){prevented++;}});assert.deepEqual(menus,['https://x']);assert.equal(webUrls.length,1,'right click never opens the workbench');assert.equal(prevented,2);
@@ -557,10 +557,172 @@ test('SSH build artifact paths render explicit downloads without text reads or t
   f.setProject({id:'other',root_path:'/other'});buttons[0].listeners.click();assert.equal(downloads.length,4,'stale project download is ignored');
 });
 
+for (const fallback of [false, true]) test(`SSH code block artifacts keep literal code and offer scoped downloads (${fallback ? 'fallback' : 'marked'})`, () => {
+  const f=fixture(),root='/home/chi/workspace/skislope',relative='app/build/outputs/apk/debug/app-debug.apk',full=root+'/'+relative,downloads=[];
+  let chat='one';
+  f.setProject({id:'R',workspace:{kind:'ssh',canonical_root:root}});f.options.download=p=>downloads.push(p);f.options.browserContext=()=>({conversation_id:chat});
+  if(fallback){f.context.marked=undefined;f.context.window.marked=undefined;}
+  const w=f.workbench();w.reset(f.options.project());w.setFiles([]);
+  const render=(text,english=false)=>{const el=new Element();f.context.window.BotsTeamMessages.render(el,text,w.messageOptions(english));return el;};
+  const buttons=el=>descendants(el).filter(child=>child.className?.includes('message-download-link'));
+  const formats=[`\`\`\`\n${full}\n\`\`\``,`\`\`\`text\n${full}\n\`\`\``,`\`\`\`sh\n${relative}\n\`\`\``];
+  if(!fallback)formats.push(`    ${full}`,`~~~text\n${full}\n~~~`);
+  for(const text of formats){
+    const el=render(text),links=buttons(el),pre=descendants(el).find(child=>child.tagName==='pre');
+    assert.equal(links.length,1,text);assert.equal(links[0].textContent,'↓ 下载');assert.equal(links[0].dataset.artifactPath,relative);
+    assert.equal(pre.textContent.trim(),text.includes(full)?full:relative,'download labels never alter the code');
+    assert.equal(descendants(pre).some(child=>child.tagName==='button'),false);
+    links[0].listeners.click();assert.equal(downloads.at(-1),relative);
+  }
+  const before=downloads.length,multi=render(`\`\`\`text\n${full}\n./${relative}\nrelease/app.aab\n\`\`\``,true);
+  assert.deepEqual(buttons(multi).map(button=>button.dataset.artifactPath),[relative,'release/app.aab'],'equivalent paths are offered once per block');
+  assert.match(buttons(multi)[0].textContent,/Download/);assert.equal(downloads.length,before,'rendering never downloads automatically');
+  const unsafe=['/outside/app.apk',root+'-other/app.apk','../app.apk','%2e%2e/app.apk','javascript:app.apk','https://example.com/app.apk',
+    `scp chi@192.168.1.201:${full} .`,`cp source.apk ${relative}`,'echo app.apk','const file = "app.apk";','<script>app.apk</script>'];
+  for(const line of unsafe){
+    const el=render(`\`\`\`sh\n${line}\n\`\`\``);
+    assert.equal(buttons(el).length,0,line);assert.equal(descendants(el).find(child=>child.tagName==='pre').textContent.trim(),line);
+  }
+  const stale=buttons(multi)[0];chat='two';stale.listeners.click();assert.equal(downloads.length,before,'old chat buttons cannot download');
+  chat='one';f.setProject({id:'other',workspace:{kind:'ssh',canonical_root:root}});stale.listeners.click();assert.equal(downloads.length,before,'old project buttons cannot download');
+  f.setProject({id:'local',root_path:root});w.reset(f.options.project());assert.equal(buttons(render(`\`\`\`\n${full}\n\`\`\``)).length,0,'local code remains literal');
+  assert.equal(f.requests.length,0,'rendering and mocked clicks never read binary files as text');
+});
+
+test('download buttons await the real callback and display pending and failed status without duplicating a code path', async () => {
+  const f=fixture(),container=new Element();let resolve,count=0;
+  f.setProject({id:'R',workspace:{kind:'ssh',canonical_root:'/srv/app'}});
+  f.options.download=()=>{count++;return new Promise(done=>{resolve=done;});};
+  const w=f.workbench();w.reset(f.options.project());
+  f.context.window.BotsTeamMessages.render(container,'```text\n/srv/app/out/app.apk\n```',w.messageOptions(false));
+  const button=descendants(container).find(el=>el.className?.includes('message-download-link'));
+  assert.equal(container.textContent.split('/srv/app/out/app.apk').length,2,'the path is shown only in the code block');
+  const pending=button.listeners.click();assert.equal(button.disabled,true);assert.match(button.textContent,/检查中/);
+  button.listeners.click();assert.equal(count,1,'double click never starts another check');
+  resolve({error:'SSH 未连接，请重新连接。'});await pending;
+  assert.equal(button.disabled,false);assert.equal(button.textContent,'↓ 下载');
+  const status=descendants(container).find(el=>el.className==='message-download-status');
+  assert.equal(status.hidden,false);assert.match(status.textContent,/SSH 未连接/);
+  const retry=button.listeners.click();resolve({status:'started'});await retry;
+  assert.equal(status.hidden,true,'retry clears the prior failure');assert.equal(count,2);
+});
+
 test('local artifacts retain file behavior and SSH download callbacks are scoped to the current chat', () => {
   const f=fixture(),downloads=[],container=new Element();let chat='one';f.options.download=p=>downloads.push(p);f.options.browserContext=()=>({conversation_id:chat});
   const w=f.workbench();w.reset(f.options.project());f.context.window.BotsTeamMessages.render(container,'`/work/A/app.apk`',w.messageOptions());
   assert.equal(descendants(container).filter(el=>el.className?.includes('message-download-link')).length,0);
   f.setProject({id:'R',workspace:{kind:'ssh',canonical_root:'/srv/app'}});w.reset(f.options.project());f.context.window.BotsTeamMessages.render(container,'[APK](/srv/app/app.apk)',w.messageOptions());
   const button=descendants(container).find(el=>el.className?.includes('message-download-link'));chat='two';button.listeners.click();assert.deepEqual(downloads,[]);
+});
+test('code spans and plain-text paths link only exact project files and expose the file menu',()=>{
+  const f=fixture(),container=new Element(),opens=[],menus=[];
+  const files=new Set(['src/app.js','docs/guide.md','README.md','build/app.apk']);
+  f.context.window.BotsTeamMessages.render(container,'Edited `src/app.js:12`, `notes` and `src/other.js`. See docs/guide.md, /work/A/README.md。 Not lib/missing.js or foo.bar, nor docs/guide.mdx.',
+    {root:'/work/A',files,open:p=>opens.push(p),fileMenu:p=>menus.push(p)});
+  const buttons=descendants(container).filter(el=>el.tagName==='button');
+  assert.deepEqual(buttons.map(b=>b.dataset.artifactPath),['src/app.js','docs/guide.md','README.md']);
+  assert.equal(buttons[0].children[0].tagName,'code');assert.equal(buttons[0].textContent,'src/app.js:12');
+  assert.equal(buttons[2].textContent,'/work/A/README.md');
+  assert.ok(descendants(container).some(el=>el.tagName==='code'&&el.textContent==='src/other.js'),'unknown code spans stay code');
+  assert.match(container.textContent,/Not lib\/missing\.js or foo\.bar, nor docs\/guide\.mdx\./);
+  buttons[1].listeners.click();let prevented=0;buttons[0].listeners.contextmenu({preventDefault(){prevented++;}});
+  assert.deepEqual(opens,['docs/guide.md']);assert.deepEqual(menus,['src/app.js']);assert.equal(prevented,1);
+  const unknown=new Element();f.context.window.BotsTeamMessages.render(unknown,'`src/app.js` docs/guide.md',{root:'/work/A',files:null,open:()=>{}});
+  assert.equal(descendants(unknown).filter(el=>el.tagName==='button').length,0,'without a loaded file list nothing is guessed');
+  const md=new Element();f.context.window.BotsTeamMessages.render(md,'[guide](docs/guide.md) [gone](gone.md)',{root:'/work/A',files,open:()=>{},fileMenu:p=>menus.push(p)});
+  const [linked,missing]=descendants(md).filter(el=>el.tagName==='button');linked.listeners.contextmenu({preventDefault(){}});
+  assert.equal(missing.listeners.contextmenu,undefined,'missing files get no OS actions');assert.deepEqual(menus,['src/app.js','docs/guide.md']);
+});
+test('file menu previews, copies, and asks the desktop host to reveal or open only project-relative paths',async()=>{
+  const plain=v=>JSON.parse(JSON.stringify(v)),f=fixture(),w=f.workbench(),choices=[],actions=[],copied=[];
+  f.context.window.webkit={messageHandlers:{fileLinkMenu:{postMessage:async value=>{actions.push(['menu',value]);return {action:choices.shift()};}},fileAction:{postMessage:async value=>{actions.push(['action',value]);if(value.action==='open'&&value.path==='run.sh')throw new Error("Error invoking remote method 'botsteam:file-action': Error: executable or script files can only be shown in Finder");return {ok:true,name:value.path.split('/').at(-1)};}}}};
+  f.context.navigator={clipboard:{writeText:async text=>copied.push(text)}};
+  w.reset(f.options.project());w.setFiles(['docs/guide.md','run.sh','index.html']);
+  choices.push('reveal','open','copy-full','copy-relative','cancel');
+  for(let i=0;i<5;i++)await w.openFileMenu('/work/A/docs/guide.md');
+  assert.deepEqual(plain(actions.filter(a=>a[0]==='action').map(a=>a[1])),[{project_id:'A',path:'docs/guide.md',action:'reveal',remote:false},{project_id:'A',path:'docs/guide.md',action:'open',remote:false}]);
+  assert.deepEqual(plain(actions[0][1]),{remote:false,language:'en'});
+  assert.deepEqual(copied,['/work/A/docs/guide.md','docs/guide.md']);
+  choices.push('open');await w.openFileMenu('run.sh');assert.match(f.notices.at(-1)[0],/can only be shown in Finder, not opened/);assert.equal(f.notices.at(-1)[1],true);
+  const before=actions.length;await w.openFileMenu('../etc/passwd');await w.openFileMenu('https://x/a');assert.equal(actions.length,before,'invalid targets never reach the host');
+  choices.push('preview');await w.openFileMenu('index.html');assert.ok(f.requests.some(r=>r.url.includes('/api/preview?project_id=A&path=index.html')));
+  f.setProject({id:'remote',workspace:{kind:'ssh',canonical_root:'/srv/app'}});w.reset(f.options.project());
+  choices.push('reveal');await w.openFileMenu('/srv/app/out/report.pdf');
+  assert.deepEqual(plain(actions.at(-1)),['action',{project_id:'remote',path:'out/report.pdf',action:'reveal',remote:true}]);assert.deepEqual(plain(actions.at(-2)[1]),{remote:true,language:'en'});
+  assert.match(f.notices.at(-2)[0],/Downloading out\/report\.pdf from the SSH host/);assert.match(f.notices.at(-1)[0],/Downloaded to this computer: report\.pdf/);
+  let release;f.context.window.webkit.messageHandlers.fileLinkMenu.postMessage=()=>new Promise(r=>{release=r;});
+  const late=w.openFileMenu('out/report.pdf');f.setProject({id:'B',root_path:'/work/B'});release({action:'open'});await late;
+  assert.equal(actions.at(-1)[1].path,'out/report.pdf');assert.equal(actions.filter(a=>a[0]==='action').length,4,'a menu answered after a project switch does nothing');
+});
+test('code copy preserves literal source, awaits clipboard, retries failures and works without the lexer', async()=>{
+  for (const fallback of [false,true]) {
+    const f=fixture(),container=new Element(),writes=[];let resolve;
+    if(fallback) f.context.marked=undefined;
+    f.context.navigator={clipboard:{writeText:text=>{writes.push(text);return new Promise(done=>{resolve=done;});}}};
+    const source='<script>literal & 雪</script>\n  indented';
+    f.context.window.BotsTeamMessages.render(container,'```html\n'+source+'\n```',{english:true});
+    const button=descendants(container).find(el=>el.className==='message-code-copy'),code=descendants(container).find(el=>el.tagName==='pre').children[0];
+    assert.ok(button);const pending=button.listeners.click();assert.equal(button.disabled,true);assert.equal(button.textContent,'Copy code');
+    await button.listeners.click();assert.equal(writes.length,1);assert.equal(writes[0],code.textContent);assert.equal(writes[0].trimEnd(),source);
+    resolve();await pending;assert.equal(button.textContent,'Copied');assert.equal(button.disabled,false);
+    f.context.navigator.clipboard.writeText=async()=>{throw new Error('denied');};await button.listeners.click();assert.equal(button.textContent,'Copy failed · retry');assert.equal(button.disabled,false);
+    f.context.navigator.clipboard.writeText=async text=>{writes.push(text);};await button.listeners.click();assert.equal(button.textContent,'Copied');
+  }
+});
+
+test('stopped main chats keep a continuous inspector across new tasks without mixing members or conversations', async () => {
+  for(const [channel,mode] of [['project','leader'],['project','direct'],['direct','direct']]) {
+    const f=fixture(),old={id:'old',project_id:'A',conversation_id:'chat',channel,mode,assigned_employee_id:'main',title:'First request',description:'First request',status:'running',created_at:'2026-01-01T00:00:00Z'};
+    const next={...old,id:'next',title:'New request',description:'New request',created_at:'2026-01-01T00:01:00Z'},child={...old,id:'child',parent_id:'old',assigned_employee_id:'worker'};
+    const tasks=[old,child,{...old,id:'foreign',project_id:'B'},{...old,id:'other',conversation_id:'other',assigned_employee_id:'other'}];
+    Object.assign(f.options,{tasks:()=>tasks,task:id=>tasks.find(task=>task.id===id)});
+    const w=f.workbench();w.reset(f.options.project());w.tab='member';
+    const event=(id,task_id,type,payload)=>w.event({id,task_id,run_id:task_id+'-run',type,payload:typeof payload==='string'?payload:JSON.stringify(payload)});
+    event(1,'old','text_delta','Before stopping.');event(2,'old','tool_execution_start',{toolName:'read',toolCallId:'read',args:{path:'before.js'}});
+    event(3,'child','text_delta','Private member work.');event(4,'foreign','text_delta','Foreign project work.');event(5,'other','text_delta','Other chat work.');
+    await w.inspectMember('old');const trace=w.memberView.trace;
+    old.status='cancelled';event(6,'old','task_cancelled',{});tasks.push(next);event(7,'next','text_delta','After stopping, same main chat.');
+    await w.renderMember(w.inspectedTaskID);
+    assert.equal(w.memberView.trace,trace,'new tasks retain the main inspector DOM');assert.equal(w.inspectedTaskID,'next','the existing main inspector follows the latest root');
+    assert.match(trace.textContent,/Before stopping\..*After stopping, same main chat\./s);assert.doesNotMatch(trace.textContent,/Private member|Foreign project|Other chat/);
+    const before=descendants(trace).find(node=>node.className==='activity-heading');before.listeners.click();
+    await w.inspectMember('next');assert.equal(w.memberView.trace,trace);assert.equal(descendants(trace).find(node=>node.className==='activity-heading').attributes['aria-expanded'],'true');
+    event(8,'next','text_delta',' Continued live.');await new Promise(resolve=>setTimeout(resolve,70));assert.match(trace.textContent,/Continued live\./);
+    await w.inspectMember('child');assert.doesNotMatch(w.memberView.trace.textContent,/Before stopping|After stopping/);assert.match(w.memberView.trace.textContent,/Private member work\./);
+    clearTimeout(w._memberUpdateTimer);
+  }
+});
+
+test('a team member opens as conclusion, files, verification and open items; brief, reply and execution are folds',async()=>{
+  const f=fixture();for(const file of ['pipeline.js','team-block.js','member-detail.js','delivery.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'../web',file),'utf8'),f.context);
+  const task={id:'m1',parent_id:'root',project_id:'A',assigned_employee_id:'fe',status:'failed',title:'Orders page',description:'Build the page',acceptance:'Renders 422',result_summary:'## Report\nFull member reply text.',created_at:'2026-01-01T00:00:00Z',updated_at:'2026-01-01T00:03:12Z'};
+  f.setAPI(async url=>url==='/api/tasks/m1'?response({id:'m1',project_id:'A',handoff:{summary:'Added **max_rows** check.',changed_files:['/work/A/web/Orders.tsx','web/Orders.tsx','web/api.go'],test_evidence:'Engine observed 2 writes.',unresolved_issues:'- pagination'}}):response({}));
+  const delivery=new f.context.window.BotsTeamDelivery({...f.options,open(){}}),cont=[],retry=[];
+  const w=new f.context.window.BotsTeamWorkbench({...f.options,task:()=>task,employee:()=>({id:'fe',name:'Frontend',role:'frontend'}),delivery:()=>delivery,continue:id=>cont.push(id),retry:id=>retry.push(id)});w.init();
+  const settle=async()=>{for(let i=0;i<6;i++)await new Promise(resolve=>setImmediate(resolve));};
+  await w.inspectMember('m1');await settle();
+  const view=()=>f.el('workbench-member-container').children[0],text=view().textContent,at=label=>text.indexOf(label);
+  const order=['Let it continue','Conclusion','Changed files · 2','Verification','Open items','Task brief','Full reply','Execution · 0 steps'];
+  assert.ok(order.every(label=>at(label)>=0),text);
+  assert.deepEqual([...order].sort((a,b)=>at(a)-at(b)),order,'decision under the header, then handoff sections, then folds');
+  assert.match(text,/From tool records/);assert.match(text,/3m 12s/);assert.match(text,/Reassign…/);
+  const diff=descendants(view()).filter(el=>el.className==='text-btn member-handoff-diff');assert.equal(diff.length,2,'changed files are de-duplicated');
+  diff[0].listeners.click();assert.deepEqual(f.notices.at(-1),['source','web/Orders.tsx']);
+  const folds=()=>descendants(view()).filter(el=>el.tagName==='details');
+  assert.deepEqual(folds().map(el=>[el.className,!!el.open]),[['member-fold member-fold-brief',false],['member-fold member-fold-reply',false],['member-fold member-fold-trace',false]],'a settled member starts with every fold closed');
+  folds()[1].open=true;folds()[1].listeners.toggle();
+  task.result_summary='## Report\nFull member reply text, revised.';await w.renderMember('m1');await settle();
+  assert.equal(folds()[1].open,true,'a fold the user opened stays open across re-renders');
+  descendants(view()).find(el=>el.tagName==='button'&&el.textContent==='Let it continue').listeners.click();assert.deepEqual(cont,['m1']);
+  task.status='running';task.updated_at='2026-01-01T00:04:00Z';await w.renderMember('m1');
+  assert.equal(folds().find(el=>el.className==='member-fold member-fold-trace').open,true,'a working member opens on its execution');
+});
+
+test('member detail shows the handoff headline once: not again when the reply already opens with it',()=>{
+  const f=fixture();for(const file of ['pipeline.js','team-block.js','member-detail.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'../web',file),'utf8'),f.context);
+  const D=f.context.window.BotsTeamMemberDetail,ctx={task:{id:'m1',result_summary:''},english:true,renderMessage:(el,text)=>{el.textContent=text;},localPath:p=>p,openDiff(){}};
+  const render=handoff=>{const box=f.context.document.createElement('div');D.renderHandoff(box,handoff,'',ctx);return descendants(box).filter(el=>el.className==='member-handoff-headline').map(el=>el.textContent);};
+  assert.deepEqual(render({headline:'Added the max_rows check.',summary:'Added the **max_rows** check.\n\nDetails follow.'}),[],'the summary already opens with it');
+  assert.deepEqual(render({headline:'No defects in the delivered changes.',summary:'APPROVE\nNo defects in the delivered changes.'}),[],'a verdict line before it still counts as repeated');
+  assert.deepEqual(render({headline:'Orders page returns 422 on oversize input.',summary:'## Report\nSee files.'}),['Orders page returns 422 on oversize input.']);
 });

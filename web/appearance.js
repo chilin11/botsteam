@@ -40,7 +40,11 @@
     chat: ["M4 5h16v11H9l-5 4V5Z"],
     pencil: ["m15 5 4 4", "M4 20l1-5L16 4l4 4L9 19l-5 1Z"],
     archive: ["M3 4h18v4H3z", "M5 8v12h14V8", "M10 12h4"],
-    download: ["M12 4v11", "m7 10 5 5 5-5", "M5 20h14"]
+    download: ["M12 4v11", "m7 10 5 5 5-5", "M5 20h14"],
+    copy: ["M9 9h11v11H9z", "M5 15H4V4h11v1"],
+    layers: ["m12 3 9 5-9 5-9-5 9-5Z", "m3 12 9 5 9-5", "m3 16 9 5 9-5"],
+    puzzle: ["M10 3h4v3h4a1 1 0 0 1 1 1v4h2v4h-2v5a1 1 0 0 1-1 1h-5v-2h-4v2H5a1 1 0 0 1-1-1v-5H2v-4h2V7a1 1 0 0 1 1-1h5V3Z"],
+    server: ["M4 4h16v6H4z", "M4 14h16v6H4z", "M8 7h.01", "M8 17h.01"]
   };
   const aliases = { send: "arrowUp", square: "stop", "arrow-up": "arrowUp", "arrow-right": "arrowRight", "chevron-down": "chevronDown", "eye-off": "eyeOff", x: "close", knowledge: "book", plugins: "plug", providers: "plug", appearance: "palette", team: "bot", files: "folder", menu: "sidebar", delete: "trash", attach: "plus" };
   function node(tag, attrs = {}) {

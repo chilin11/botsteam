@@ -16,7 +16,7 @@ public class ConnectionDetailsTest {
     @Test public void rejectsExtraFieldsAndUnsafeOriginsWithoutSecrets() {
         for (String origin : new String[]{"http://example.com", "https://secret@example.com", "https://example.com/api",
                 "https://example.com//", "https://example.com?token=secret", "https://example.com#secret", "https://example.com:0",
-                "https://example.com:65536", "https://example.com\\@evil.com", " https://example.com", "https://exam\u202eple.com"}) reject(text(origin, TOKEN));
+                "https://example.com:65536", "https://example.com\\@evil.com", "http://192.168.1.5:8099", " https://example.com", "https://exam\u202eple.com"}) reject(text(origin, TOKEN));
         for (String bad : new String[]{null, "", text("https://example.com", TOKEN) + "\nsecret", text("https://example.com", TOKEN) + "\n\nsecret",
                 text("https://example.com", TOKEN).replace("\n", "\r"), "\t" + text("https://example.com", TOKEN),
                 text("https://example.com", TOKEN) + "\u0000", text("https://example.com", TOKEN).replace("-1\n", "-2\n"),

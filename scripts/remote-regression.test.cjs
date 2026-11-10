@@ -261,6 +261,9 @@ test('saved host connects without a folder; a later project picker reuses it and
   assert.match(text(remote.body), /Saved local identity file: \/keys\/build/);
   assert.equal(field(remote, 'credential').required, false);
   assert.ok(button(remote, 'Edit host settings'));
+  assert.equal(field(remote, 'credential').disabled, true);
+  button(remote, 'Use different credentials').fire('click');
+  assert.equal(field(remote, 'credential').disabled, false);
   field(remote, 'credential').value = 'optional-passphrase';
   const form = walk(remote.body).find(el => el.tagName === 'FORM'); form.fire('submit'); form.fire('submit'); await flush();
   const connects = calls.filter(c => c.url === '/api/ssh/connections' && c.method === 'POST');
@@ -554,4 +557,28 @@ test('closing reconnect view stops follow-up checks and ignores the late respons
   remote.makeDialog('SSH');remote.renderStatus(ready);for(let i=0;i<4;i++)await tick();
   remote.close(false);finish();for(let i=0;i<4;i++)await tick();
   assert.equal(calls.filter(c=>c.method==='POST').length,1);assert.equal(remote.dialog,null);
+});
+
+test('reconnect defaults to the vault and ignores residual input unless explicitly overridden', async () => {
+  for (const auth_method of ['key','password']) {
+    const window=load(), calls=[], profile=savedHost({auth_method});
+    const remote=new window.BotsTeamRemote({language:()=> 'en',api:async(url,options={})=>{calls.push({url,...options});return response({id:'attempt',stage:'error',reason:'fixture'});}});
+    remote.reconnect(profile); const input=field(remote,'credential');
+    assert.equal(input.disabled,true); assert.equal(input.closest('label').hidden,true);
+    input.value='residual-login-password'; walk(remote.body).find(el=>el.tagName==='FORM').fire('submit'); await flush();
+    assert.equal(calls[0].body.credential,''); assert.equal(input.value,'');
+    remote.reconnect(profile); button(remote,'Use different credentials').fire('click');
+    field(remote,'credential').value='intentional-credential'; walk(remote.body).find(el=>el.tagName==='FORM').fire('submit'); await flush();
+    assert.equal(calls[1].body.credential,'intentional-credential');
+    remote.reconnect(profile); button(remote,'Use different credentials').fire('click');field(remote,'credential').value='discard';button(remote,'Use saved credentials').fire('click');
+    assert.equal(field(remote,'credential').value,'');assert.equal(field(remote,'credential').disabled,true);remote.close(false);
+  }
+});
+
+test('helper packaging omits UI commit metadata but still verifies actual helper bytes', () => {
+  const build=fs.readFileSync(path.join(__dirname,'../cmd/remote-assets/main.go'),'utf8');
+  assert.match(build,/"-trimpath", "-buildvcs=false"/);
+  assert.match(build,/sha256\.Sum256\(b\)/);
+  const install=fs.readFileSync(path.join(__dirname,'../internal/remotessh/install.go'),'utf8');
+  assert.match(install,/releaseReusable\(ctx, sf, remote/);assert.match(install,/stale installation consent/);
 });

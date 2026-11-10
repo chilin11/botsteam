@@ -123,7 +123,8 @@
     // Preserve the single-chat DOM structure; append exactly once after its real root.
     layout(groups, entries, nodes) {
       const after = new Map();
-      for (const group of groups) { const card = this.card(group); if (card && group.entries.length) after.set(group.entries.at(-1).id, card); }
+      // A card last shown as a group-chat footer link gets its summary back.
+      for (const group of groups) { const card = window.BotsTeamTurnChanges?.restore ? window.BotsTeamTurnChanges.restore(this.card(group)) : this.card(group); if (card && group.entries.length) after.set(group.entries.at(-1).id, card); }
       return nodes.flatMap((el, index) => after.has(entries[index].id) ? [el, after.get(entries[index].id)] : [el]);
     }
   }

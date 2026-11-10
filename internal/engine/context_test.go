@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -49,7 +50,7 @@ func TestContextPiHelper(t *testing.T) {
 			_ = f.Close()
 		}
 	}
-	trace(map[string]any{"launch": true, "file": file, "id": id, "system": os.Getenv("BOTSTEAM_SYSTEM_PROMPT"), "caps": os.Getenv("BOTSTEAM_TOOL_CAPABILITIES"), "toolset": os.Getenv("BOTSTEAM_TOOLSET"), "affinity": os.Getenv("BOTSTEAM_SESSION_AFFINITY"), "cache": os.Getenv("BOTSTEAM_CACHE_KEY")})
+	trace(map[string]any{"launch": true, "file": file, "id": id, "cwd": mustCWD(), "system": os.Getenv("BOTSTEAM_SYSTEM_PROMPT"), "caps": os.Getenv("BOTSTEAM_TOOL_CAPABILITIES"), "toolset": os.Getenv("BOTSTEAM_TOOLSET"), "affinity": os.Getenv("BOTSTEAM_SESSION_AFFINITY"), "cache": os.Getenv("BOTSTEAM_CACHE_KEY")})
 	appendEntry := func(kind string) {
 		f, _ := os.OpenFile(file, os.O_APPEND|os.O_WRONLY, 0600)
 		if f != nil {
@@ -60,7 +61,16 @@ func TestContextPiHelper(t *testing.T) {
 	model := map[string]any{"id": "offline-model", "provider": "offline"}
 	thinking := "off"
 	auto := false
-	send := func(v any) { _ = json.NewEncoder(os.Stdout).Encode(v) }
+	var out sync.Mutex
+	send := func(v any) { out.Lock(); defer out.Unlock(); _ = json.NewEncoder(os.Stdout).Encode(v) }
+	// Like real Pi, compact() first aborts an in-flight agent turn.
+	var turnMu sync.Mutex
+	var inflight chan struct{}
+	toolTurn := os.Getenv("BOTSTEAM_CONTEXT_TOOL_TURN") == "1"
+	fullTokens := 8000
+	if raw := os.Getenv("BOTSTEAM_CONTEXT_TOKENS"); raw != "" {
+		_, _ = fmt.Sscan(raw, &fullTokens)
+	}
 	scanner := bufio.NewScanner(os.Stdin)
 	scanner.Buffer(make([]byte, 4096), 1024*1024)
 	for scanner.Scan() {
@@ -86,6 +96,13 @@ func TestContextPiHelper(t *testing.T) {
 			appendEntry("message")
 			data = map[string]any{"disposition": "accepted"}
 		case "compact":
+			turnMu.Lock()
+			if inflight != nil {
+				close(inflight)
+				inflight = nil
+				trace(map[string]any{"compact_during_turn": true})
+			}
+			turnMu.Unlock()
 			if barrier := os.Getenv("BOTSTEAM_CONTEXT_BARRIER"); barrier != "" {
 				_ = os.WriteFile(barrier+".entered", []byte("entered"), 0600)
 				for {
@@ -99,14 +116,33 @@ func TestContextPiHelper(t *testing.T) {
 			data = map[string]any{"summary": "retained history summary", "firstKeptEntryId": "entry-1", "tokensBefore": 8000, "estimatedTokensAfter": 800}
 		case "get_session_stats":
 			raw, _ := os.ReadFile(file)
-			contextTokens := 8000
+			contextTokens := fullTokens
 			if bytes.Contains(raw, []byte(`"compaction"`)) {
 				contextTokens = 800
 			}
 			data = map[string]any{"sessionId": id, "tokens": map[string]int{"input": 900000, "output": 100, "cacheRead": 200, "cacheWrite": 0, "total": 900300}, "contextUsage": map[string]any{"tokens": contextTokens, "contextWindow": 100000, "percent": float64(contextTokens) / 1000}}
 		}
 		send(map[string]any{"id": req["id"], "type": "response", "command": req["type"], "success": true, "data": data})
-		if req["type"] == "prompt" {
+		if req["type"] == "prompt" && toolTurn {
+			abort := make(chan struct{})
+			turnMu.Lock()
+			inflight = abort
+			turnMu.Unlock()
+			go func() {
+				send(map[string]any{"type": "tool_execution_start", "toolCallId": "call-1", "toolName": "read", "args": map[string]any{"path": "a.txt"}})
+				send(map[string]any{"type": "tool_execution_end", "toolCallId": "call-1", "toolName": "read", "result": map[string]any{"content": []any{}}, "isError": false})
+				select {
+				case <-abort:
+					send(map[string]any{"type": "agent_end", "messages": []any{map[string]any{"role": "assistant", "stopReason": "aborted", "errorMessage": "Request aborted", "content": []any{}}}})
+				case <-time.After(600 * time.Millisecond):
+					turnMu.Lock()
+					inflight = nil
+					turnMu.Unlock()
+					send(map[string]any{"type": "agent_end", "messages": []any{map[string]any{"role": "assistant", "stopReason": "stop", "content": []any{map[string]any{"type": "text", "text": "fixture done"}}}}})
+				}
+				send(map[string]any{"type": "agent_settled"})
+			}()
+		} else if req["type"] == "prompt" {
 			send(map[string]any{"type": "agent_end", "messages": []any{map[string]any{"role": "assistant", "stopReason": "stop", "content": []any{map[string]any{"type": "text", "text": "fixture done"}}}}})
 			send(map[string]any{"type": "agent_settled"})
 		}
@@ -283,6 +319,10 @@ func TestContextIdleCompactionPreservesSessionAndAccounting(t *testing.T) {
 			}
 			if len(launches) != 3 || compactCalls != 1 {
 				t.Fatalf("launches=%d compact RPCs=%d", len(launches), compactCalls)
+			}
+			if kind == "directoryless" {
+				delete(launches[1], "cwd") // each directoryless process uses a fresh private temp CWD
+				delete(launches[2], "cwd")
 			}
 			if !reflect.DeepEqual(launches[1], launches[2]) {
 				t.Fatalf("resumed runtime/cache semantics changed: %v / %v", launches[1], launches[2])
@@ -541,5 +581,142 @@ func TestContextCompactionUsesCurrentRoleAndTools(t *testing.T) {
 	}
 	if !reflect.DeepEqual(compactLaunch, continuationLaunch) {
 		t.Fatalf("compaction and normal continuation used different settings: %v / %v", compactLaunch, continuationLaunch)
+	}
+}
+
+// Regression (conv stuck at ~80%): a Bot over its auto-compact threshold must
+// never compact while a turn is in flight, because Pi's compact aborts the model
+// request that follows a tool result and fails the Run as "aborted". The next
+// resumed turn compacts at the boundary, before its prompt and usage baseline.
+func TestThresholdCompactionRunsBetweenTurnsNotMidTurn(t *testing.T) {
+	t.Setenv("BOTSTEAM_CONTEXT_TOKENS", "90000")
+	t.Setenv("BOTSTEAM_CONTEXT_TOOL_TURN", "1")
+	ctx := context.Background()
+	e, s, trace := contextFixture(t, nil)
+	emp, err := s.GetEmployee(ctx, "bot_frontend")
+	if err != nil || emp == nil {
+		t.Fatal(err)
+	}
+	emp.AutoCompact, emp.CompactThreshold = true, 80
+	if err = s.UpsertEmployee(ctx, emp); err != nil {
+		t.Fatal(err)
+	}
+	req := SubmitTaskRequest{ProjectID: "proj_botsteam", AssignedEmployeeID: "bot_frontend", Mode: core.ModeDirect, Title: "Long running work"}
+	first := contextTurn(t, e, s, req) // previously failed: aborted by mid-turn compact
+	req.ConversationID, req.Title = first.ConversationID, "Continue the work"
+	second := contextTurn(t, e, s, req)
+	launches, compacts, prompted := 0, 0, false
+	for _, row := range contextTrace(t, trace) {
+		if row["compact_during_turn"] == true {
+			t.Fatal("compacted while a turn was in flight")
+		}
+		if row["launch"] == true {
+			launches++
+			prompted = false
+		}
+		switch row["type"] {
+		case "prompt":
+			prompted = true
+		case "compact":
+			compacts++
+			if launches != 2 || prompted {
+				t.Fatalf("threshold compaction must precede the resumed turn's prompt (launch=%d prompted=%v)", launches, prompted)
+			}
+		}
+	}
+	if launches != 2 || compacts != 1 {
+		t.Fatalf("launches=%d compacts=%d", launches, compacts)
+	}
+	run, err := s.GetLatestRunByTask(ctx, second.ID)
+	if err != nil || run == nil {
+		t.Fatal(err)
+	}
+	events, _ := s.ListEvents(ctx, second.ID, 0, 200)
+	compacted, session := -1, -1
+	for i, ev := range events {
+		if ev.Type == "context_compacted" && ev.RunID == run.ID {
+			compacted = i
+		}
+		if ev.Type == "session_context" {
+			session = i
+		}
+	}
+	if compacted < 0 || session < compacted {
+		t.Fatalf("compaction event %d must precede session_context %d", compacted, session)
+	}
+	stats, err := e.GetTaskSessionStats(ctx, second.ID)
+	if err != nil || stats.ContextUsage == nil || *stats.ContextUsage.Tokens != 800 {
+		t.Fatalf("post-compaction context: %+v %v", stats, err)
+	}
+}
+
+// SSH chats keep Pi and its JSONL locally, so idle /compact works without any
+// SSH run setup, connection or remote fallback, in the private local CWD only.
+func TestContextIdleCompactionSupportsLocalSSHHistory(t *testing.T) {
+	ctx := context.Background()
+	e, s, trace := contextFixture(t, func(context.Context, *core.Task, *core.Project, *core.Employee, string) (RunSetup, error) {
+		return RunSetup{}, errors.New("SSH run setup must not be used for idle compaction")
+	})
+	remote := &core.Project{ID: "proj_ssh_context", Name: "Remote", Mode: core.ModeDirect, DefaultEmployeeID: "bot_frontend", LeaderEmployeeID: "bot_leader", SettingsJSON: "{}", Workspace: &core.WorkspaceRef{Kind: core.WorkspaceSSH, AuthorityID: "fixture", CanonicalRoot: "/srv/fixture", RootIdentity: "device:inode", OS: "linux", Arch: "amd64", PathFlavor: "posix"}}
+	if err := s.UpsertProject(ctx, remote); err != nil {
+		t.Fatal(err)
+	}
+	task := &core.Task{ID: "ssh-context-root", ProjectID: remote.ID, AssignedEmployeeID: "bot_frontend", Mode: core.ModeDirect, Channel: core.ChannelDirect, Title: "Remote chat"}
+	if err := s.CreateTask(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpdateTaskStatus(ctx, task.ID, core.TaskCompleted); err != nil {
+		t.Fatal(err)
+	}
+	task, _ = s.GetTask(ctx, task.ID)
+	emp, _ := s.GetEmployee(ctx, task.AssignedEmployeeID)
+	emp, err := e.resolveConversationEmployeeModel(ctx, remote, emp, task.ConversationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := e.planLocalSSHSession(ctx, task, emp)
+	cwd := filepath.Join(t.TempDir(), "ssh-agent-cwd", remote.ID)
+	if err = os.MkdirAll(cwd, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.MkdirAll(plan.dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	header, _ := json.Marshal(map[string]any{"type": "session", "id": plan.id, "cwd": cwd, "version": 3})
+	file := filepath.Join(plan.dir, "history_"+plan.id+".jsonl")
+	original := append(append(header, '\n'), []byte("{\"type\":\"message\"}\n")...)
+	if err = os.WriteFile(file, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = plan.writeMarker(sessionMarker{TaskID: task.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Chmod(cwd, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = e.CompactTask(ctx, task.ID, ""); !errors.Is(err, ErrContextUnavailable) {
+		t.Fatalf("shared CWD must be refused: %v", err)
+	}
+	if err = os.Chmod(cwd, 0700); err != nil {
+		t.Fatal(err)
+	}
+	res, err := e.CompactTask(ctx, task.ID, "")
+	if err != nil || res == nil {
+		t.Fatalf("ssh compact: %+v %v", res, err)
+	}
+	after, _ := os.ReadFile(file)
+	if !bytes.HasPrefix(after, original) || !bytes.Contains(after, []byte(`"compaction"`)) {
+		t.Fatal("ssh compaction destroyed or missed the local history")
+	}
+	var launch map[string]any
+	for _, row := range contextTrace(t, trace) {
+		if row["launch"] == true {
+			launch = row
+		}
+	}
+	want, _ := filepath.EvalSymlinks(cwd)
+	got, _ := filepath.EvalSymlinks(fmt.Sprint(launch["cwd"]))
+	if launch == nil || got != want || launch["file"] != file {
+		t.Fatalf("compaction launched outside the private SSH agent CWD: %v", launch)
 	}
 }

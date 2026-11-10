@@ -28,7 +28,7 @@ func (n *nativeSupervisor) start(cmd *exec.Cmd) error {
 		n.close()
 		return err
 	}
-	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_SUSPENDED | windows.CREATE_UNICODE_ENVIRONMENT}
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_SUSPENDED | windows.CREATE_UNICODE_ENVIRONMENT | windows.CREATE_NO_WINDOW}
 	cmd.WaitDelay = time.Second
 	if err = cmd.Start(); err != nil {
 		n.close()

@@ -55,6 +55,7 @@ public final class SmokeTestRunner extends Instrumentation {
     private static final Object LOCK = new Object();
     private static final List<JSONObject> requests = new ArrayList<>(), events = new ArrayList<>(), tasks = new ArrayList<>();
     private static volatile boolean permission, question, failWrite, revoked;
+    private static volatile boolean directStopConflict;
     private static volatile boolean oversizedEvents;
     private static volatile int streamStatus;
     private static volatile String failHomePath = "";
@@ -138,10 +139,11 @@ public final class SmokeTestRunner extends Instrumentation {
             await(() -> count("/api/tasks", "POST") == 3);
             JSONObject direct = lastPost("/api/tasks").getJSONObject("body");
             check(direct.getString("channel").equals("direct") && direct.getString("assigned_employee_id").equals("bot_frontend") && !direct.has("conversation_id"), "Direct chat contract");
+            standaloneDirectStop();
             invoke("goBack"); await(() -> findInDrawer("Native project") != null && field("drawerOpen", Boolean.class)); Thread.sleep(300); capture("10-sidebar-direct");
             onMain(() -> check(field("drawerFromBack", Boolean.class), "Back did not open sidebar"));
             onMain(() -> check(!containsClass(activity.getWindow().getDecorView(), "android.webkit.WebView"), "WebView appeared after navigation"));
-            restorationAndLateAttach(); oversizedStream();
+            conversationDirectStop(); restorationAndLateAttach(); oversizedStream();
             JSONObject summary = obj("ok", true, "sdk", android.os.Build.VERSION.SDK_INT, "native_views", true, "requests", requests.size(), "paid_model_calls", 0,
                     "checks", "Keystore, transport/CSRF/redirects, SSE cancel+replay+terminal limit, native Markdown, task/run projection, drafts, double-send, approvals, questions, fenced stop, lost-write handling, keyboard, files/diff, Bot/project navigation, clear/login+destroy races, initialization retry, target restoration, late attach navigation");
             try (FileOutputStream output = new FileOutputStream(new File(evidence, "result.json"))) { output.write(summary.toString(2).getBytes(StandardCharsets.UTF_8)); }
@@ -398,6 +400,73 @@ public final class SmokeTestRunner extends Instrumentation {
         check(client.getObject("/api/session").getBoolean("remote"), "Cancelling SSE closed the whole session"); client.close();
         boolean closed = false; try { client.getObject("/api/session"); } catch (IOException expected) { closed = true; } check(closed, "Closed client reopened");
     }
+    private void standaloneDirectStop() throws Exception {
+        synchronized (LOCK) {
+            tasks.add(task("direct_queued", "direct_fixture", "", "direct", "pending", "Queued Direct turn"));
+            tasks.add(task("direct_other_bot", "direct_fixture", "", "direct", "running", "Other Bot"));
+            tasks.get(tasks.size() - 1).put("assigned_employee_id", "bot_leader");
+            tasks.add(task("direct_loop", "direct_fixture", "", "direct", "running", "Loop must survive"));
+            tasks.get(tasks.size() - 1).put("loop", obj("enabled", true));
+            tasks.add(task("direct_team", "direct_fixture", "other", "project", "running", "Team must survive"));
+        }
+        onMain(() -> invokeWith("refreshScope", new Class<?>[]{boolean.class}, true));
+        await(() -> field("chat", ChatState.class).tasks.containsKey("direct_queued") && !field("refreshing", Boolean.class));
+        int before = count("/api/direct/stop", "POST"); directStopConflict = true;
+        onMain(() -> {
+            TextView stop = field("stopButton", TextView.class); stop.performClick();
+            check(!stop.isEnabled(), "Stop button did not become busy"); stop.performClick();
+        });
+        await(() -> allText().contains("Not retried") && "cancelled".equals(ChatState.string(field("chat", ChatState.class).tasks.get("direct_queued"), "status")));
+        drainWork();
+        check(count("/api/direct/stop", "POST") == before + 1, "Direct stop conflict was replayed or multi-task stop fanned out");
+        JSONObject body = lastPost("/api/direct/stop").getJSONObject("body");
+        check(body.length() == 2 && body.getString("project_id").equals("direct_fixture")
+                && body.getString("assigned_employee_id").equals("bot_frontend") && !body.has("conversation_id"), "Standalone Direct stop widened its scope");
+        onMain(() -> {
+            check(!field("pendingActions", java.util.Set.class).contains("stop") && field("stopButton", TextView.class).isEnabled(), "Conflict left Stop busy");
+            check("cancelled".equals(ChatState.string(field("chat", ChatState.class).tasks.get("task_current3"), "status")), "Conflict did not refresh the running target");
+        });
+        synchronized (LOCK) {
+            for (String id : new String[]{"direct_other_bot", "direct_loop", "direct_team"}) check(fixtureTask(id).optString("status").equals("running"), "Direct stop mixed scopes: " + id);
+            for (JSONObject request : requests) check(!request.optString("path").endsWith("/cancel"), "Direct stop fell back to per-task cancel");
+        }
+    }
+
+    private void conversationDirectStop() throws Exception {
+        synchronized (LOCK) {
+            JSONObject first = task("conv_direct_a", "proj_native", "conv_b", "project", "running", "First Bot turn");
+            first.put("mode", "direct").put("assigned_employee_id", "bot_frontend"); tasks.add(first);
+            JSONObject switched = task("conv_direct_b", "proj_native", "conv_b", "project", "pending", "Switched Bot turn");
+            switched.put("mode", "direct").put("assigned_employee_id", "bot_leader"); tasks.add(switched);
+        }
+        clickInDrawer("Second conversation");
+        await(() -> field("chat", ChatState.class).tasks.containsKey("conv_direct_b"));
+        onMain(() -> {
+            try {
+                Field bot = MainActivity.class.getDeclaredField("botId"), team = MainActivity.class.getDeclaredField("team");
+                bot.setAccessible(true); team.setAccessible(true); bot.set(activity, "bot_frontend"); team.set(activity, false);
+                invokeNow("updateComposer");
+            } catch (Exception error) { throw new RuntimeException(error); }
+        });
+        int teamStops = count("/api/team/stop", "POST"), directStops = count("/api/direct/stop", "POST");
+        onMain(() -> field("stopButton", TextView.class).performClick());
+        await(() -> count("/api/direct/stop", "POST") == directStops + 1 && field("chat", ChatState.class).active("conv_b", "bot_frontend", false).isEmpty());
+        JSONObject body = lastPost("/api/direct/stop").getJSONObject("body");
+        check(body.getString("project_id").equals("proj_native") && body.getString("conversation_id").equals("conv_b")
+                && body.getString("assigned_employee_id").equals("bot_frontend"), "Conversation Direct stop fence missing");
+        check(count("/api/team/stop", "POST") == teamStops, "Direct-only conversation used team stop");
+        synchronized (LOCK) {
+            check(fixtureTask("conv_direct_a").getString("status").equals("cancelled") && fixtureTask("conv_direct_b").getString("status").equals("cancelled"), "Bot change escaped conversation stop");
+            check(fixtureTask("task_current2").getString("status").equals("running"), "Direct stop touched another conversation");
+        }
+        openDrawer();
+    }
+
+    private static JSONObject fixtureTask(String id) {
+        for (JSONObject task : tasks) if (id.equals(task.optString("id"))) return task;
+        throw new AssertionError("Missing fixture task " + id);
+    }
+
     private void geometry() throws Exception {
         onMain(() -> {
             Rect rect = new Rect(); View send = field("sendButton", View.class), root = field("root", View.class);
@@ -510,6 +579,24 @@ public final class SmokeTestRunner extends Instrumentation {
                         check(body.optString("conversation_id").equals("conv_a"), "Team stop widened its scope");
                         for (JSONObject task : tasks) if (!ChatState.terminal(task.optString("status"))) { try { task.put("status", "cancelled"); } catch (Exception ignored) {} event(task.optString("id"), "run_current", "task_cancelled", obj("status", "cancelled", "summary", "Stopped from phone").toString()); }
                         value = obj("ok", true); break;
+                    case "/api/direct/stop":
+                        check(getRequestMethod().equals("POST"), "Direct stop must be one POST");
+                        check(!body.optString("project_id").isEmpty() && !body.optString("assigned_employee_id").isEmpty(), "Direct stop required scope missing");
+                        String stopProject = body.optString("project_id"), stopConversation = body.optString("conversation_id");
+                        JSONArray stopped = new JSONArray();
+                        for (JSONObject task : tasks) {
+                            boolean sameProject = stopProject.equals(task.optString("project_id"));
+                            boolean root = task.optString("parent_id").isEmpty() && task.optString("mode").equals("direct") && task.isNull("loop");
+                            boolean scope = stopConversation.isEmpty() ? task.optString("channel").equals("direct") && task.optString("assigned_employee_id").equals(body.optString("assigned_employee_id"))
+                                    : stopConversation.equals(task.optString("conversation_id"));
+                            if (sameProject && root && scope && !ChatState.terminal(task.optString("status"))) {
+                                try { task.put("status", "cancelled"); } catch (Exception impossible) { throw new AssertionError(impossible); }
+                                stopped.put(task.optString("id"));
+                            }
+                        }
+                        // No terminal SSE event: Android must read back state even after a 409.
+                        status = directStopConflict ? 409 : 200; directStopConflict = false;
+                        value = obj("ok", status == 200, "task_ids", stopped, "error", status == 409 ? "cleanup incomplete" : ""); break;
                     case "/api/files": value = new JSONArray().put("README.md").put("src/main.go"); break;
                     case "/api/file": value = obj("path", "README.md", "content", "# Native file contents\n\nThis content came from the file API.\n", "version", "fixture"); break;
                     case "/api/diff": value = obj("path", "README.md", "diff", "@@ -0,0 +1 @@\n+native diff line", "baseline", "git_head", "additions", 1, "deletions", 0); break;

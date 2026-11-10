@@ -141,6 +141,26 @@
       path, error:call.error, active:!call.ended && ["running","pending"].includes(status)};
   }
   const node = (tag, cls, value) => { const el=document.createElement(tag); el.className=cls; if(value !== undefined)el.textContent=value; return el; };
+  // Explicit preview shortcuts for real, finished results: a requested preview,
+  // a written previewable file, or a loopback dev-server URL in Shell output.
+  // They only offer a click; nothing navigates automatically.
+  function toolActions(call,view,options){
+    const kit=window.BotsTeamPreviewKit;
+    if(!kit||!call.ended||view.error)return null;
+    const en=options.english, buttons=[];
+    const make=(label,title,onClick,data)=>{const b=node("button","activity-action",label);b.type="button";b.title=title;Object.assign(b.dataset,data);b.addEventListener("click",event=>{event.stopPropagation();onClick();});buttons.push(b);};
+    const path=view.path&&window.BotsTeamMessages?.localPath(view.path,options.root);
+    const kind=path?kit.previewKind(path):"";
+    if(path&&options.open&&(["preview_file","BrowserPreview"].includes(call.name)||view.changed&&kind)){
+      const label=kind==="markdown"?(en?"Preview Markdown":"预览 Markdown"):(en?"Open preview":"打开预览");
+      make(label,path,()=>options.open(path),{previewPath:path});
+    }
+    if(view.isShell&&options.openUrl&&call.summary){
+      for(const url of kit.localUrls(redact(call.summary)))make((en?"Open ":"打开 ")+kit.portLabel(url),url,()=>options.openUrl(url),{previewUrl:url});
+    }
+    if(!buttons.length)return null;
+    const row=node("div","activity-actions");row.append(...buttons);return row;
+  }
   // The action and real target stay visible in one compact row. Full identifying
   // arguments are available on hover/expand; file bodies and patches stay private.
   function renderTool(container, call, options = {}) {
@@ -169,6 +189,8 @@
     }
     container.replaceChildren(header);
     container.classList.toggle("is-error",view.error); container.classList.toggle("is-active",view.active); container.classList.toggle("is-open",open);
+    const actions=toolActions(call,view,options);
+    if(actions)container.appendChild(actions);
     if(!open)return;
     const en=options.english, args=call.args||{}, parameters=node("dl","activity-parameters");
     const field=(zh,label,value,linkPath="")=>{
@@ -342,6 +364,19 @@
         this.render(body,taskID,id,{...options,continued:ids.indexOf(id)>0,live:id===ids.at(-1)});
       }
       for(const [id,body]of views)if(!ids.includes(id)){body.remove();views.delete(id);}
+    }
+    renderConversation(container,tasks,options={}){
+      const views=container._turnViews ||= new Map(),desired=[];
+      for(const task of tasks){
+        let view=views.get(task.id);
+        if(!view){const el=node("section","member-chat-turn"),request=node("div","member-chat-request message-markdown"),body=node("div","member-chat-trace");el.dataset.taskId=task.id;el.append(request,body);view={el,request,body};views.set(task.id,view);}
+        const text=task.description||task.title||"",stamp=JSON.stringify([text,options.english,options.version]);
+        if(view.stamp!==stamp){if(window.BotsTeamMessages?.render)window.BotsTeamMessages.render(view.request,text,options);else view.request.textContent=text;view.stamp=stamp;}
+        this.renderTask(view.body,task.id,{...options,status:["cleanup_unknown","waiting_cleanup"].includes(task.phase)?"interrupted":task.status,phase:task.phase});
+        desired.push(view.el);
+      }
+      for(let i=0;i<desired.length;i++)if(container.children[i]!==desired[i])container.insertBefore(desired[i],container.children[i]||null);
+      for(const [id,view]of views)if(!tasks.some(task=>task.id===id)){view.el.remove();views.delete(id);}
     }
   }
   window.BotsTeamActivity=Object.freeze({Projection,merge,describe,renderTool,renderThinking,redact,handoff,diagnosticLines});

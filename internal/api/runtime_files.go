@@ -117,6 +117,10 @@ func (s *Server) serveRuntimeFile(ctx context.Context, w http.ResponseWriter, r 
 			return
 		}
 	}
+	if req.Name != "read" {
+		unlock := lockLocalFile(run.Root, name)
+		defer unlock()
+	}
 	root, err := os.OpenRoot(run.Root)
 	if err != nil {
 		writeError(w, 400, "cannot open project root")

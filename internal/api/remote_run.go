@@ -24,7 +24,7 @@ import (
 // compaction and BrowserPreview are never offered remotely.
 func remoteToolNames(t *core.Task, emp *core.Employee, remoteOS string) []string {
 	caps := emp.ToolCapabilities
-	tools := []string{"todo_write", "ask_user", "memory_search", "memory_save", "memory_forget", "task_history", "skill_save", "skill_list", "skill_read"}
+	tools := []string{"todo_write", "ask_user", "memory_search", "memory_save", "memory_forget", "task_history", "skill_save", "skill_list", "skill_read", "GenerateImages"}
 	if core.AllowsToolCapability(caps, "files") {
 		tools = append(tools, "read", "write", "edit", "ls", "grep", "find")
 	}
@@ -45,7 +45,7 @@ func remoteToolNames(t *core.Task, emp *core.Employee, remoteOS string) []string
 }
 
 // hookFromEnv copies only allowlisted, nonsecret Run identifiers.
-var remoteHookEnv = map[string]string{"BOTSTEAM_CACHE_KEY": "cache_key", "BOTSTEAM_SESSION_AFFINITY": "session_affinity", "BOTSTEAM_SERVICE_TIER": "service_tier", "BOTSTEAM_SERVICE_TIER_PROVIDER": "service_tier_provider", "BOTSTEAM_SERVICE_TIER_MODEL": "service_tier_model"}
+var remoteHookEnv = map[string]string{"BOTSTEAM_CACHE_KEY": "cache_key", "BOTSTEAM_SESSION_AFFINITY": "session_affinity"}
 
 // PrepareRemoteRun keeps Pi, model requests, credentials and history LOCAL.
 // Only explicit root-confined file operations and approved commands cross SSH.
@@ -55,7 +55,7 @@ func (s *Server) PrepareRemoteRun(ctx context.Context, task *core.Task, project 
 		return engine.RunSetup{}, errors.New("remote tools unavailable; no local fallback")
 	}
 	target := project.Workspace
-	connection, status, err := svc.Connection(target.AuthorityID)
+	connection, status, err := svc.ensure(WithReconnect(ctx), target.AuthorityID)
 	if err != nil {
 		return engine.RunSetup{}, fmt.Errorf("SSH host for this project is not connected: %w", err)
 	}

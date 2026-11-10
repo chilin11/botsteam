@@ -2,8 +2,8 @@
 (function () {
   "use strict";
   const labels = {
-    zh: { project: "当前项目（含角色经验）", global: "通用事实（所有 Bot 可见）", personal: "跨项目岗位经验", all: "所有状态", recorded: "Bot 已记录（未独立验证）", candidate: "旧候选（不召回）", validated: "用户或独立确认（见依据）", rejected: "已拒绝", stale: "已归档", search: "搜索标题/内容", refresh: "检索 / 刷新", hint: "Bot 按需自主记录与检索，无需你确认或管理。已记录不代表独立验证；任务完成和模型自报的测试也不是验证。下方管理为可选功能。通用事实跨项目共享，请勿包含项目隐私或密钥。", add: "用户管理（可选）：新增 / 修正已确认事实", title: "标题", content: "事实内容（最多 2000 字符）", evidence: "确认依据（可选，不要包含密钥）", kind: "类型，例如 lesson / rule", save: "保存用户确认的事实", reset: "取消修正", archive: "归档停用", correct: "用户修正（可选）", revisions: "查看修订", empty: "此范围暂无匹配记忆。", loading: "加载中…", failure: "操作失败：", prev: "上一页", next: "下一页", source: "来源", role: "角色", saved: "已保存。Bot 按需检索已记录或已确认事实，无需审核。", replacing: "正在修正", history: "修订", skillsEmpty: "当前项目暂无技能。", conv: "来源对话", access: "采纳" },
-    en: { project: "Current project (all roles)", global: "Generic facts (all bots)", personal: "Cross-project role facts", all: "All statuses", recorded: "Bot-recorded (not independently verified)", candidate: "Legacy candidate (not recalled)", validated: "User or independently confirmed (see evidence)", rejected: "Rejected", stale: "Archived", search: "Search title / content", refresh: "Search / Refresh", hint: "Bots autonomously record and retrieve relevant facts on demand; you never need to approve or manage memory. Recorded does not mean independently verified, and task completion or model-reported tests are not verification. Management below is optional. Generic facts are shared across projects: exclude private facts and credentials.", add: "Optional user management: add / correct a confirmed fact", title: "Title", content: "Fact (up to 2000 characters)", evidence: "Confirmation evidence (optional, no secrets)", kind: "Kind, e.g. lesson / rule", save: "Save user-confirmed fact", reset: "Cancel correction", archive: "Archive", correct: "Optional user correction", revisions: "View revision", empty: "No matching memories in this scope.", loading: "Loading…", failure: "Operation failed: ", prev: "Previous", next: "Next", source: "Source", role: "Role", saved: "Saved. Bots retrieve recorded or confirmed facts on demand; no review is needed.", replacing: "Correcting", history: "Revision", skillsEmpty: "No project skills.", conv: "Thread", access: "Recalls" }
+    zh: { project: "当前项目（含角色经验）", global: "通用事实（所有 Bot 可见）", personal: "跨项目岗位经验", all: "所有状态", recorded: "Bot 已记录（未独立验证）", candidate: "旧候选（不召回）", validated: "用户或独立确认（见依据）", rejected: "已拒绝", stale: "已归档", search: "搜索标题/内容", refresh: "检索 / 刷新", hint: "Bot 按需自主记录与检索，无需你确认或管理。已记录不代表独立验证；任务完成和模型自报的测试也不是验证。下方管理为可选功能。通用事实跨项目共享，请勿包含项目隐私或密钥。", add: "用户管理（可选）：新增 / 修正已确认事实", title: "标题", content: "事实内容（最多 2000 字符）", evidence: "确认依据（可选，不要包含密钥）", kind: "类型，例如 lesson / rule", save: "保存用户确认的事实", reset: "取消修正", archive: "归档停用", correct: "用户修正（可选）", revisions: "查看修订", empty: "此范围暂无匹配记忆。", loading: "加载中…", failure: "操作失败：", prev: "上一页", next: "下一页", source: "来源", role: "角色", saved: "已保存。Bot 按需检索已记录或已确认事实，无需审核。", replacing: "正在修正", history: "修订", conv: "来源对话", access: "采纳" },
+    en: { project: "Current project (all roles)", global: "Generic facts (all bots)", personal: "Cross-project role facts", all: "All statuses", recorded: "Bot-recorded (not independently verified)", candidate: "Legacy candidate (not recalled)", validated: "User or independently confirmed (see evidence)", rejected: "Rejected", stale: "Archived", search: "Search title / content", refresh: "Search / Refresh", hint: "Bots autonomously record and retrieve relevant facts on demand; you never need to approve or manage memory. Recorded does not mean independently verified, and task completion or model-reported tests are not verification. Management below is optional. Generic facts are shared across projects: exclude private facts and credentials.", add: "Optional user management: add / correct a confirmed fact", title: "Title", content: "Fact (up to 2000 characters)", evidence: "Confirmation evidence (optional, no secrets)", kind: "Kind, e.g. lesson / rule", save: "Save user-confirmed fact", reset: "Cancel correction", archive: "Archive", correct: "Optional user correction", revisions: "View revision", empty: "No matching memories in this scope.", loading: "Loading…", failure: "Operation failed: ", prev: "Previous", next: "Next", source: "Source", role: "Role", saved: "Saved. Bots retrieve recorded or confirmed facts on demand; no review is needed.", replacing: "Correcting", history: "Revision", conv: "Thread", access: "Recalls" }
   };
   const el = (tag, className, text) => { const node = document.createElement(tag); if (className) node.className = className; if (text !== undefined) node.textContent = text; return node; };
   window.BotsTeamKnowledge = class {
@@ -70,7 +70,7 @@
     async refresh() {
       if (!this.project()) return;
       if (this.rootProject !== this.project().id || this.builtLanguage !== this.language()) { this.build(); this.builtLanguage = this.language(); }
-      await Promise.all([this.load(), this.loadSkills()]);
+      await this.load();
     }
     async load() {
       const generation = ++this.generation, projectID = this.project().id;
@@ -133,16 +133,6 @@
         this.clearForm(); this.offset = 0; await this.load(); this.feedback.textContent = this.text("saved");
       } catch (error) { if (generation === this.generation) this.feedback.textContent = this.text("failure") + error.message; }
       finally { this.save.disabled = false; }
-    }
-    async loadSkills() {
-      const projectID = this.project().id, view = document.getElementById("skills-list-view");
-      try {
-        const skills = await this.json(`/api/skills?project_id=${encodeURIComponent(projectID)}`);
-        if (this.project()?.id !== projectID) return;
-        view.replaceChildren();
-        if (!skills.length) view.textContent = this.text("skillsEmpty");
-        for (const skill of skills) { const role = this.employees().find(e => e.id === skill.employee_id); view.appendChild(el("p", "knowledge-meta", `${skill.name} · r${skill.revision} · ${role ? this.employeeName(role) : skill.employee_id}: ${skill.description}`)); }
-      } catch (error) { if (this.project()?.id === projectID) view.textContent = this.text("failure") + error.message; }
     }
   };
 })();

@@ -53,11 +53,14 @@
     }
     render(selection) {
       const el = this.el; if (!el) return;
-      if (!selection) { el.hidden = true; el.replaceChildren(); this.rootID = ""; this.signature = ""; return; }
+      if (!selection) { el.hidden = true; el.replaceChildren(); this.signature = ""; return; }
       if (selection.rootID !== this.rootID) { this.rootID = selection.rootID; this.expanded = false; }
       // Timeline renders are frequent; rebuild only when what the dock shows changed (keeps focus).
       const signature = JSON.stringify([this.o.language(), this.expanded, selection.groups.map(group => [group.task.id, group.task.assigned_employee_id, this.o.name(group.task.assigned_employee_id), group.todos])]);
       if (signature === this.signature && !el.hidden) return;
+      const oldHeader = el.querySelector?.(".todo-dock-header");
+      const restoreFocus = oldHeader && document.activeElement === oldHeader;
+      const scrollTop = this.expanded ? el.querySelector?.(".todo-dock-list")?.scrollTop || 0 : 0;
       this.signature = signature;
       // Every checklist belongs to one Bot: the collapsed header shows that Bot and
       // its own progress (never a sum across Bots); expanding lists each Bot apart.
@@ -98,6 +101,8 @@
         }
       }
       el.appendChild(list);
+      if (this.expanded) list.scrollTop = scrollTop;
+      if (restoreFocus) header.focus();
     }
   }
 

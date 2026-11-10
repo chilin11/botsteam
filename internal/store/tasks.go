@@ -69,7 +69,7 @@ func (s *Store) GetTask(ctx context.Context, id string) (*core.Task, error) {
 	}
 	var h core.HandoffContract
 	var files string
-	err = s.db.QueryRowContext(ctx, `SELECT task_id,source_employee_id,commit_sha,summary,api_spec,changed_files_json,test_evidence,unresolved_issues,revision,created_at FROM handoffs WHERE task_id=?`, id).Scan(&h.SourceTaskID, &h.SourceEmployeeID, &h.CommitSHA, &h.Summary, &h.APISpec, &files, &h.TestEvidence, &h.UnresolvedIssues, &h.Revision, &h.CreatedAt)
+	err = s.db.QueryRowContext(ctx, `SELECT task_id,source_employee_id,commit_sha,summary,headline,api_spec,changed_files_json,test_evidence,unresolved_issues,revision,created_at FROM handoffs WHERE task_id=?`, id).Scan(&h.SourceTaskID, &h.SourceEmployeeID, &h.CommitSHA, &h.Summary, &h.Headline, &h.APISpec, &files, &h.TestEvidence, &h.UnresolvedIssues, &h.Revision, &h.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return t, nil
 	}
@@ -136,7 +136,7 @@ func (s *Store) UpdateTaskStatus(ctx context.Context, id string, status core.Tas
 	return err
 }
 func validateHandoff(h *core.HandoffContract) error {
-	if len(h.Summary) > 8192 || len(h.APISpec) > 4096 || len(h.TestEvidence) > 2048 || len(h.UnresolvedIssues) > 2048 || len(h.ChangedFiles) > 64 || len(h.CommitSHA) > 128 {
+	if len(h.Summary) > 8192 || utf8.RuneCountInString(h.Headline) > 120 || strings.ContainsAny(h.Headline, "\r\n") || len(h.APISpec) > 4096 || len(h.TestEvidence) > 2048 || len(h.UnresolvedIssues) > 2048 || len(h.ChangedFiles) > 64 || len(h.CommitSHA) > 128 {
 		return errors.New("handoff exceeds bounded field limits")
 	}
 	for _, f := range h.ChangedFiles {
@@ -162,7 +162,7 @@ func saveHandoffTx(ctx context.Context, tx *sql.Tx, h *core.HandoffContract) err
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO handoffs(task_id,source_employee_id,commit_sha,summary,api_spec,changed_files_json,test_evidence,unresolved_issues,revision,created_at) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(task_id) DO UPDATE SET source_employee_id=excluded.source_employee_id,commit_sha=excluded.commit_sha,summary=excluded.summary,api_spec=excluded.api_spec,changed_files_json=excluded.changed_files_json,test_evidence=excluded.test_evidence,unresolved_issues=excluded.unresolved_issues,revision=excluded.revision,created_at=excluded.created_at`, h.SourceTaskID, h.SourceEmployeeID, h.CommitSHA, h.Summary, h.APISpec, string(files), h.TestEvidence, h.UnresolvedIssues, h.Revision, h.CreatedAt)
+	_, err = tx.ExecContext(ctx, `INSERT INTO handoffs(task_id,source_employee_id,commit_sha,summary,headline,api_spec,changed_files_json,test_evidence,unresolved_issues,revision,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(task_id) DO UPDATE SET source_employee_id=excluded.source_employee_id,commit_sha=excluded.commit_sha,summary=excluded.summary,headline=excluded.headline,api_spec=excluded.api_spec,changed_files_json=excluded.changed_files_json,test_evidence=excluded.test_evidence,unresolved_issues=excluded.unresolved_issues,revision=excluded.revision,created_at=excluded.created_at`, h.SourceTaskID, h.SourceEmployeeID, h.CommitSHA, h.Summary, h.Headline, h.APISpec, string(files), h.TestEvidence, h.UnresolvedIssues, h.Revision, h.CreatedAt)
 	return err
 }
 func (s *Store) SaveHandoff(ctx context.Context, h *core.HandoffContract) error {

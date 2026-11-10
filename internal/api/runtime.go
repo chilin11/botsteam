@@ -102,6 +102,8 @@ func (s *Server) extraRoutes() {
 		_, _ = s.store.RecordEvent(r.Context(), "", "", "plugin_enable", string(audit))
 		writeJSON(w, 200, map[string]bool{"ok": true})
 	})
+	s.mux.HandleFunc("POST /api/skills", s.handleCreateSkill)
+	s.mux.HandleFunc("GET /api/skills/{id}", s.handleSkillDetail)
 	s.mux.HandleFunc("GET /api/skills", func(w http.ResponseWriter, r *http.Request) {
 		projectID := r.URL.Query().Get("project_id")
 		if projectID == "" {
@@ -135,8 +137,6 @@ func (s *Server) serveRuntime(w http.ResponseWriter, r *http.Request, run permis
 			return
 		}
 		s.serveRuntimeFile(ctx, w, r, run)
-	case "/api/runtime/service-tier":
-		s.serveServiceTier(w, r.WithContext(ctx), run)
 	case "/api/runtime/model-observation":
 		s.serveModelObservation(w, r.WithContext(ctx), run)
 	case "/api/runtime/browser":
@@ -223,6 +223,10 @@ func (s *Server) serveRuntime(w http.ResponseWriter, r *http.Request, run permis
 		}
 		if !run.AllowsTool(req.Name) {
 			writeError(w, 403, "tool category is disabled for this role")
+			return
+		}
+		if req.Name == "GenerateImages" {
+			s.serveGenerateImages(ctx, w, r, run, req.CallID, req.Args)
 			return
 		}
 		var result any

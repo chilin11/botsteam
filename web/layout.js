@@ -21,7 +21,6 @@
       if (typeof ResizeObserver !== "undefined") {
         const vp = document.querySelector(".app-viewport"); if (vp) new ResizeObserver(() => { this.apply(); this.applySidebar(); }).observe(vp);
         const sb = document.getElementById("app-sidebar"); if (sb) new ResizeObserver(() => this.apply()).observe(sb);
-        const tr = document.getElementById("team-rail"); if (tr) new ResizeObserver(() => this.apply()).observe(tr);
       }
       window.addEventListener("resize", () => { this.apply(); this.applySidebar(); });
       this.apply();
@@ -151,9 +150,7 @@
     bounds() {
       const total = document.querySelector(".app-viewport")?.getBoundingClientRect().width || window.innerWidth;
       const sidebar = document.getElementById("app-sidebar")?.getBoundingClientRect().width || 252;
-      const rail = document.getElementById("team-rail");
-      const railWidth = !rail || rail.hidden ? 0 : window.innerWidth >= 1600 && rail.dataset.collapsed !== "true" ? 236 : 88;
-      return { min: 280, max: Math.max(280, Math.min(1000, total - sidebar - railWidth - 320)) };
+      return { min: 280, max: Math.max(280, Math.min(1000, total - sidebar - 320)) };
     }
     resize(width) { const { min, max } = this.bounds(); this.preferred = Math.round(Math.max(min, Math.min(max, width))); this.apply(); }
     apply() {

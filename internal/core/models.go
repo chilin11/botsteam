@@ -69,7 +69,6 @@ type Employee struct {
 	ProviderID       string    `json:"provider_id"`    // provider name in Pi models.json or CPA gateway
 	ModelID          string    `json:"model_id"`       // model identifier
 	ThinkingLevel    string    `json:"thinking_level"` // off, minimal, low, medium, high, xhigh, max
-	ServiceTier      string    `json:"service_tier"`   // auto (legacy/provider), default (explicit standard), fast; future Runs only
 	Instructions     string    `json:"instructions"`   // system prompt guidance
 	AutoCompact      bool      `json:"auto_compact"`
 	CompactThreshold int       `json:"compact_threshold"`
@@ -99,6 +98,7 @@ type HandoffContract struct {
 	SourceEmployeeID string    `json:"source_employee_id"`
 	CommitSHA        string    `json:"commit_sha,omitempty"`
 	Summary          string    `json:"summary"`
+	Headline         string    `json:"headline,omitempty"`          // one plain sentence (<=120 runes) from a member's settled reply
 	APISpec          string    `json:"api_spec,omitempty"`          // endpoints, payload structures, status codes
 	ChangedFiles     []string  `json:"changed_files,omitempty"`     // paths mutated
 	TestEvidence     string    `json:"test_evidence,omitempty"`     // test run summary
@@ -109,16 +109,18 @@ type HandoffContract struct {
 
 // Conversation is one project-chat thread. A project owns many; tasks reference one.
 type Conversation struct {
-	ID          string    `json:"id"`
-	ProjectID   string    `json:"project_id"`
-	LoopID      string    `json:"loop_id,omitempty"`
-	Title       string    `json:"title"`
-	TitleSource string    `json:"title_source"` // "default" (from the first message) or "manual"
-	Archived    bool      `json:"archived"`
-	TurnCount   int       `json:"turn_count"`   // root requests in this conversation
-	ActiveCount int       `json:"active_count"` // pending/running tasks, including members
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	ID             string                    `json:"id"`
+	ProjectID      string                    `json:"project_id"`
+	LoopID         string                    `json:"loop_id,omitempty"`
+	Title          string                    `json:"title"`
+	TitleSource    string                    `json:"title_source"` // "default" (from the first message) or "manual"
+	Archived       bool                      `json:"archived"`
+	ModelOverrides map[string]ModelSelection `json:"model_overrides,omitempty"`
+	ModelRevision  int                       `json:"model_revision"`
+	TurnCount      int                       `json:"turn_count"`   // root requests in this conversation
+	ActiveCount    int                       `json:"active_count"` // pending/running tasks, including members
+	CreatedAt      time.Time                 `json:"created_at"`
+	UpdatedAt      time.Time                 `json:"updated_at"`
 }
 
 const TitleSourceDefault = "default"

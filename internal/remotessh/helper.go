@@ -33,7 +33,8 @@ type helperServer struct {
 	runs              map[string]*helperRun
 	toolRuns          map[string]*helperToolRun
 	heartbeat         time.Time
-	sudoPath          string // test fixture override; never accepted from a protocol request
+	sudoPath          string          // test fixture override; never accepted from a protocol request
+	services          PreviewServices // user-started preview services; die with this connection
 }
 
 // ServeHelper serves exactly one bounded SSH stdio connection. No daemon,
@@ -131,6 +132,11 @@ cleanup:
 		done()
 		result = errors.Join(result, e)
 	}
+	// Preview services are user-started, not task Runs: stop them with the
+	// connection. Their outcome does not gate task cleanup receipts.
+	services, servicesDone := context.WithTimeout(context.Background(), 4*time.Second)
+	_ = s.services.StopAll(services)
+	servicesDone()
 	s.mu.Lock()
 	for _, w := range s.workspaces {
 		w.Close()
@@ -244,6 +250,14 @@ func (s *helperServer) handle(ctx context.Context, f frame) (json.RawMessage, er
 			return nil, err
 		}
 		return marshal(out)
+	case "ports":
+		ports, err := listListeningPorts()
+		if err != nil {
+			return nil, err
+		}
+		return marshal(ports)
+	case "service_start", "service_stop", "service_status":
+		return s.previewService(ctx, f.Kind, f.Body)
 	case "browse":
 		var req struct {
 			Path string `json:"path"`

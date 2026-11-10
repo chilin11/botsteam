@@ -36,3 +36,9 @@ test('main context shows only the ring until hover or focus, without explanatory
   const f=fixture();f.ui.ingest('first',{contextUsage:{tokens:25000,contextWindow:100000}});
   assert.equal(f.el('main-context-percent').textContent,'25%');assert.equal(f.el('main-context-tokens').textContent,'25.0K / 100.0K');assert.equal(f.el('main-context-tokens').title,undefined);
 });
+test('Stop ends execution but preserves main Context while the next task starts',()=>{
+  const f=fixture();f.ui.ingest('first',{sessionId:'same-main',contextUsage:{tokens:25000,contextWindow:100000}});
+  f.state.tasks[0].status='cancelled';f.ui.refresh();assert.equal(f.el('main-context-percent').textContent,'25%');
+  f.next('after-stop');assert.equal(f.el('main-context-percent').textContent,'25%');
+  f.ui.ingest('after-stop',{sessionId:'same-main',contextUsage:{tokens:28000,contextWindow:100000}});assert.equal(f.el('main-context-percent').textContent,'28%');
+});

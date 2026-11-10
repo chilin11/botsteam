@@ -7,7 +7,7 @@
   const thinkingLabel = (level, english) => (english ? { off: "Off", minimal: "Minimal", low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "max" } : { off: "关闭", minimal: "极低", low: "低", medium: "中", high: "高", xhigh: "超高", max: "max" })[level] || level;
   // Verified against the bundled Pi via RPC without a prompt/model request.
   // These are custom-model fallbacks, not vendor capability claims.
-  const settingsTabs=["providers","bots","skills","plugins","mcp","permissions","remote-ssh","remote-access","appearance"];
+  const settingsTabs=["providers","bots","image-generation","skills","plugins","mcp","permissions","remote-ssh","remote-access","appearance"];
   const piDefaults = Object.freeze({contextWindow:128000, maxTokens:16384, reasoning:false});
   // App preference: undeclared reasoning starts enabled; an explicit false is authoritative.
   const reasoningEnabled = model => !!model && model.reasoning !== false;
@@ -23,50 +23,6 @@
     if (text !== undefined) el.textContent = text;
     return el;
   };
-  const isGPTFamily = id => /^(?:[^/\\\s]+\/)*gpt-[^/\\\s]+$/i.test(id || "");
-  const serviceTierCapability = (model, api) => {
-    const protocol=model && Object.hasOwn(model,"api")?model.api:api, eligible=!!model && isGPTFamily(model.id) && ["openai-completions","openai-responses"].includes(protocol);
-    if (!eligible) return { eligible: false, supported: false, wire: "", state: "unsupported" };
-    const declared=model?.botsteam?.serviceTier;
-    if (declared?.mode === "standard") return { eligible: true, supported: false, wire: "", state: "standard-only" };
-    const wire = declared?.mode === "priority" ? "priority" : "fast";
-    const state = declared?.verification === "user-tested" ? "user-tested" : "available";
-    return { eligible: true, supported: true, wire, state };
-  };
-  const tierWarning = english => english ? "Fast requests may cost extra; the provider may ignore or fall back. Only this Bot's subsequent Runs; model and reasoning stay unchanged." : "Fast 请求可能额外收费，是否加速由服务商决定，也可能回退。仅此 Bot 的后续 Run 生效，不换模型、不改推理、不传给队友。";
-  const tierStateLabel=(cap,en)=>({unsupported:en?"Fast unavailable for this model/protocol":"当前模型或协议不支持 Fast",unverified:en?"Fast unavailable until the protocol is configured":"配置协议后才能请求 Fast","standard-only":en?"Fast disabled for this model":"此模型已禁用 Fast",available:en?"Fast can be requested; provider decides the actual tier":"可请求 Fast，实际档位由服务商决定","user-tested":en?"Gateway marked tested by you":"此网关已由用户标记为测试过"})[cap.state]||(en?"Fast unavailable":"Fast 不可用");
-  const renderBotTier=(model,api,english,value,busy=false)=>{
-    let select=document.getElementById("cfg-service-tier");
-    if(!select){
-      const group=node("div","grok-form-group service-tier-settings"),label=node("label","","GPT Fast"),hint=node("p","field-hint");
-      select=node("select","grok-select");select.id="cfg-service-tier";label.htmlFor=select.id;hint.id="cfg-service-tier-hint";select.setAttribute("aria-describedby",hint.id);group.append(label,select,hint);
-      document.getElementById("cfg-model-context-tip").parentElement.appendChild(group);
-    }
-    const previous=value===undefined?select.value:value,cap=serviceTierCapability(model,api);select.replaceChildren();
-    for(const [key,zh,en]of[["default","关闭 · 普通","Off · Standard"],["fast","开启 · Fast 请求","On · request Fast"]]){const option=node("option","",english?en:zh);option.value=key;option.disabled=key==="fast"&&!cap.supported;select.appendChild(option);}
-    select.value=previous==="fast"&&cap.supported?"fast":"default";select.disabled=busy;
-    document.getElementById("cfg-service-tier-hint").textContent=`${tierStateLabel(cap,english)}${english?". ":"。"}${tierWarning(english)}`;
-    return select;
-  };
-  // Retain bounded legacy observations, but display only the Run's frozen request mode.
-  const ingestTier=(runs,event)=>{
-    if(!event.run_id)return;runs ||= {};
-    let data;try{data=JSON.parse(event.payload);}catch{return runs;}
-    const run=runs[event.run_id] ||= {config:null,calls:{}};
-    if(event.type==="service_tier_config")run.config=data;
-    else if(Number.isInteger(data.call)&&data.call>=1&&data.call<=129&&["requested","confirmed","fallback","unknown"].includes(data.phase))run.calls[data.call]=data;
-    return runs;
-  };
-  const tierRunLabel=(run,english)=>{
-    if(!run?.config)return "";
-    // Old Auto omitted the override and could inherit Fast. Only an explicit
-    // frozen wire or legacy explicit preference can name a historical request.
-    const config=run.config,requested=config.wire||(["fast","default"].includes(config.preference)?config.preference:"");
-    if(!requested)return "";
-    const fast=isGPTFamily(config.model_id)&&["fast","priority"].includes(requested)&&config.capability?.eligible!==false;
-    return fast?(english?"Fast requested":"Fast 请求"):(english?"Standard":"普通");
-  };
-  window.BotsTeamServiceTier=Object.freeze({isGPTFamily,capability:serviceTierCapability,warning:tierWarning,stateLabel:tierStateLabel,renderBot:renderBotTier,ingest:ingestTier,runLabel:tierRunLabel});
   class Settings {
     constructor(options) {
       this.options = options;
@@ -83,13 +39,19 @@
       this.loaded = false;
       this.sequence = 0;
       this.tab = "providers";
+      this.skillsEpoch = 0;
+      this.skillProjectEpoch = 0;
+      this.skillDraftEpoch = 0;
+      this.skillSaving = false;
     }
     // The save bar shows an unsaved marker whenever the provider draft differs.
-    get dirty() { return !!this._dirty; }
+    get dirty() { return !!this._dirty || !!this.imageGeneration?.dirty; }
     set dirty(value) {
       this._dirty = !!value;
       if (typeof document !== "undefined") document.querySelector?.("#pane-providers .settings-save-bar")?.classList.toggle("is-dirty", this._dirty);
     }
+    get busy() { return !!this._busy || !!this.imageGeneration?.busy; }
+    set busy(value) { this._busy = !!value; }
     el(id) { return document.getElementById(id); }
     setChoice(id, value) {
       if (window.BotsTeamChoices) window.BotsTeamChoices.setValue(id, value);
@@ -109,6 +71,10 @@
       return data;
     }
     init() {
+      if (window.BotsTeamImageGeneration) {
+        this.imageGeneration = new window.BotsTeamImageGeneration({api:this.options.api, language:this.options.language, openProviders:() => { if (this.selectTab("providers")) this.el("tab-btn-providers").focus(); }});
+        this.imageGeneration.mount(this.el("image-generation-settings"));
+      }
       if (window.BotsTeamRemoteAccess) this.remoteAccess = new window.BotsTeamRemoteAccess({api: this.options.api, language: this.options.language});
       if (window.BotsTeamRemote) this.remoteSSH = new window.BotsTeamRemote({
         api: this.options.api, language: this.options.language, notice: this.options.notice,
@@ -131,8 +97,7 @@
           if (!offset && event.key !== "Home" && event.key !== "End") return;
           event.preventDefault();
           const next = event.key === "Home" ? tabs[0] : event.key === "End" ? tabs.at(-1) : tabs[(tabs.indexOf(tab) + offset + tabs.length) % tabs.length];
-          this.selectTab(next);
-          this.el(`tab-btn-${next}`).focus();
+          if (this.selectTab(next)) this.el(`tab-btn-${next}`).focus();
         });
       });
       this.el("btn-provider-new").addEventListener("click", () => this.edit(null));
@@ -155,8 +120,9 @@
       this.el("prov-model-add-input").addEventListener("keydown", event => {
         if (event.key === "Enter" && !event.isComposing && event.keyCode !== 229) { event.preventDefault(); this.addModel(); }
       });
-      this.el("btn-settings-knowledge").addEventListener("click", this.options.openKnowledge);
-      this.el("btn-settings-plugins").addEventListener("click", this.options.openPlugins);
+      const skillForm = this.el("skill-editor-form");
+      skillForm?.addEventListener("submit", event => { event.preventDefault(); return this.saveSkill(); });
+      for (const event of ["input", "change"]) skillForm?.addEventListener(event, () => { this.skillDraftEpoch++; });
       this.el("appearance-language").value = this.options.language();
       this.el("appearance-language").addEventListener("change", event => this.options.onLanguage(event.target.value));
       this.el("appearance-theme").value = window.BotsTeamTheme.preference();
@@ -199,8 +165,13 @@
       window.BotsTeamTheme.apply(value);
     }
     selectTab(tab) {
-      if (this.busy || this.options.roleBusy?.()) return;
-      if (tab !== "remote-access") this.remoteAccess?.hide();
+      if (this.busy || this.options.roleBusy?.()) return false;
+      tab = settingsTabs.includes(tab) ? tab : "providers";
+      if (this.tab === "image-generation" && tab !== this.tab) {
+        if (this.imageGeneration && !this.imageGeneration.canDiscard()) return false;
+        this.imageGeneration?.hide();
+      }
+      if (tab !== "remote-access") this.remoteAccess?.leave();
       if (tab !== "remote-ssh") this.remoteSSH?.hideManager();
       this.tab = settingsTabs.includes(tab) ? tab : "providers";
       settingsTabs.forEach(key => {
@@ -213,15 +184,20 @@
         this.el(`pane-${key}`).style.display = active ? "block" : "none";
       });
       this.el("pane-providers").parentElement?.scrollTo(0, 0);
+      // "Applies to subsequent tasks" is only true of providers and roles.
+      const nextTaskHint = this.el("settings-next-task-hint");
+      if (nextTaskHint?.style) nextTaskHint.style.visibility = ["providers", "bots"].includes(this.tab) ? "" : "hidden";
       if (this.tab === "permissions") this.options.onPermissions?.();
-      if(this.tab==="skills")this.loadSkills();
+      if(this.tab==="skills"){this.loadSkills();this.options.onSkills?.();}
       if(this.tab==="plugins")this.options.onPlugins?.();
       if(this.tab==="mcp")this.options.onMCP?.();
       if(this.tab==="remote-access")this.remoteAccess?.load();
       if(this.tab==="remote-ssh")this.remoteSSH?.mountManager(this.el("remote-ssh-settings"));
+      if(this.tab==="image-generation")this.imageGeneration?.show();
+      return true;
     }
     // Call only after the app's unsaved-settings guard permits closing.
-    hide() { this.remoteSSH?.hideManager(); this.remoteAccess?.hide(); }
+    hide() { this.remoteSSH?.hideManager(); this.remoteAccess?.leave(); this.imageGeneration?.hide(); }
     async load() {
       const sequence = ++this.sequence;
       try {
@@ -233,7 +209,7 @@
         this.renderProviders();
         if (!this.loaded) {
           // A slow initial load must not erase a draft typed in the meantime.
-          if (!this.dirty) this.edit(this.providers[0] || null, true);
+          if (!this._dirty) this.edit(this.providers[0] || null, true);
           this.loaded = true;
         }
       } catch (error) {
@@ -241,7 +217,7 @@
       }
     }
     canDiscard() {
-      return !this.dirty || confirm(this.text("放弃尚未保存的服务商修改？", "Discard unsaved provider changes?"));
+      return !this.busy && (!this._dirty || confirm(this.text("放弃尚未保存的服务商修改？", "Discard unsaved provider changes?"))) && (!this.imageGeneration || this.imageGeneration.canDiscard());
     }
     edit(provider, force = false) {
       if (this.busy || (!force && !this.canDiscard())) return false;
@@ -371,12 +347,6 @@
         label.append(radio,node("span","",level?thinkingLabel(level,english):this.text("跟随角色","Keep role value")));defaults.appendChild(label);
       }
       parent.appendChild(defaults);
-      const tierCap=serviceTierCapability(model,this.el("prov-api-select").value),tierGroup=node("div","service-tier-settings"),tierLabel=node("label","",this.text("GPT Fast 请求档位（网关覆盖）","GPT Fast request tier (gateway override)")),tierSelect=node("select","grok-select");
-      tierSelect.dataset.modelField="serviceTier";tierSelect.disabled=this.busy||!tierCap.eligible;tierLabel.appendChild(tierSelect);
-      for(const[value,zh,en]of[["","默认 · 允许请求 Fast (service_tier=fast)","Default · allow Fast requests (service_tier=fast)"],["standard","仅标准档 · 禁用 Fast","Standard only · Fast disabled"],["priority","网关需要 service_tier=priority","Custom gateway: service_tier=priority"],["fast","显式指定 service_tier=fast","Explicit service_tier=fast"]]){const option=node("option","",this.text(zh,en));option.value=value;tierSelect.appendChild(option);}
-      tierSelect.value=model.botsteam?.serviceTier?.mode||"";
-      tierSelect.addEventListener("change",()=>{const current=this.catalog.find(item=>item.id===model.id),app={...current.botsteam};if(tierSelect.value)app.serviceTier={mode:tierSelect.value,...(current.botsteam?.serviceTier?.mode===tierSelect.value&&current.botsteam.serviceTier.verification==="user-tested"?{verification:"user-tested"}:{})};else delete app.serviceTier;this.updateModel(model.id,{botsteam:app});});
-      tierGroup.append(tierLabel,node("p","field-hint",this.text("gpt-* 或带 Provider 前缀的 …/gpt-*，使用 Responses/Chat 协议即可请求；不自动开启 Bot 的 Fast。Fast 仅代表请求，不保证实际加速。保存不会发送模型请求。", "gpt-* and provider-prefixed …/gpt-* with Responses/Chat may request Fast; Bots are not auto-enabled. A Fast request does not guarantee acceleration. Saving sends no model request.")));parent.appendChild(tierGroup);
       if(reasoningEnabled(model)){
         const group=node("fieldset","model-thinking-levels");group.appendChild(node("legend","",this.text("支持的推理等级","Supported reasoning levels")));
         for(const level of thinkingLevels){
@@ -542,27 +512,86 @@
       try{const status=await this.json("/api/models/catalog/refresh",{method:"POST",body:{}});this.renderCatalogStatus(status);await this.fillCatalogDefaults();await this.load();this.feedback(this.text("公开资料已刷新，手动值未变；新任务采用自动值。","Catalog refreshed; manual values unchanged. Future runs use automatic values."));}
       catch(error){this.feedback(error.message,true);}finally{this.setBusy(false);}
     }
+    syncSkillProject() {
+      const id = this.options.project?.()?.id || "";
+      if (id !== this.skillProjectId) { this.skillProjectId = id; this.skillProjectEpoch++; }
+      return id;
+    }
+    async skillJSON(url, options) {
+      const res = await this.options.api(url, options);
+      let data;
+      try { data = await res.json(); }
+      catch { throw new Error(res.ok ? `Invalid JSON response (HTTP ${res.status}).` : `HTTP ${res.status}: ${this.text("请求失败，请重试。", "Request failed. Please retry.")}`); }
+      if (!res.ok) throw new Error(`HTTP ${res.status}${typeof data?.error === "string" ? `: ${data.error}` : ""}`);
+      return data;
+    }
+    skillDraft() {
+      return {
+        employee_id: this.el("skill-employee-select")?.value || "",
+        name: this.el("skill-name-input").value,
+        description: this.el("skill-desc-input").value,
+        body: this.el("skill-body-input").value
+      };
+    }
+    async saveSkill() {
+      if (this.skillSaving) return;
+      const id = this.syncSkillProject(), feedback = this.el("skill-save-feedback");
+      if (!id) { if (feedback) feedback.textContent = this.text("请先选择项目。", "Select a project first."); return; }
+      const draft = this.skillDraft(), body = Object.fromEntries(Object.entries(draft).map(([key, value]) => [key, value.trim()]));
+      if (Object.values(body).some(value => !value)) { if (feedback) feedback.textContent = this.text("请选择成员并填写技能名称、说明和正文。", "Select a Bot and enter a name, description and instructions."); return; }
+      const projectEpoch = this.skillProjectEpoch, draftEpoch = this.skillDraftEpoch;
+      const drawer = this.el("skill-editor-drawer"), wasOpen = drawer?.open;
+      const button = this.el("skill-editor-form")?.querySelector?.('button[type="submit"]');
+      const pending = this.text("正在保存技能…", "Saving skill…");
+      const current = () => id === this.options.project?.()?.id && projectEpoch === this.skillProjectEpoch
+        && draftEpoch === this.skillDraftEpoch && JSON.stringify(draft) === JSON.stringify(this.skillDraft())
+        && drawer?.open === wasOpen && (!feedback || feedback.textContent === pending);
+      this.skillSaving = true;
+      if (button) button.disabled = true;
+      if (feedback) feedback.textContent = pending;
+      try {
+        const skill = await this.skillJSON("/api/skills", { method: "POST", body: { project_id: id, ...body } });
+        if (!skill || typeof skill.id !== "string" || !skill.id || skill.name !== body.name || typeof skill.body !== "string") throw new Error(this.text("技能保存响应无效，请刷新列表确认。", "Invalid skill response. Refresh the list to confirm."));
+        if (!current()) return;
+        for (const field of ["skill-name-input", "skill-desc-input", "skill-body-input"]) this.el(field).value = "";
+        if (feedback) feedback.textContent = this.text("技能已保存。", "Skill saved.");
+        if (drawer) drawer.open = false;
+        this.loadSkills();
+      } catch (error) {
+        if (current() && feedback) feedback.textContent = error.message;
+      } finally {
+        this.skillSaving = false;
+        if (button) button.disabled = false;
+      }
+    }
     async loadSkills() {
-      const id = this.options.project?.()?.id, view = this.el("settings-skills-list");
+      const previousProject = this.skillProjectId, id = this.syncSkillProject();
+      const epoch = ++this.skillsEpoch, view = this.el("settings-skills-list");
+      const current = () => epoch === this.skillsEpoch && id === this.options.project?.()?.id;
       if (!view) return;
-      view.replaceChildren();
-      const empSelect = this.el("skill-employee-select");
+      if (previousProject !== id) view.replaceChildren();
+      const empSelect = this.el("skill-employee-select"), employees = this.options.employees?.() || [];
       if (empSelect) {
+        const selected = empSelect.value, initialized = empSelect.children.length > 0;
         empSelect.replaceChildren();
-        (this.options.employees?.() || []).forEach(emp => {
+        employees.forEach(emp => {
           const opt = document.createElement("option");
           opt.value = emp.id;
           opt.textContent = this.options.employeeName?.(emp) || emp.name;
           empSelect.appendChild(opt);
         });
+        // A removed owner must require an explicit choice, not silently become the first Bot.
+        empSelect.value = employees.some(emp => emp.id === selected) ? selected : initialized ? "" : (employees[0]?.id || "");
       }
       if (!id) {
         view.textContent = this.text("先选择项目", "Select a project first");
         return;
       }
       try {
-        const skills = await this.json(`/api/skills?project_id=${encodeURIComponent(id)}`);
-        if (id !== this.options.project?.()?.id) return;
+        const skills = await this.skillJSON(`/api/skills?project_id=${encodeURIComponent(id)}`);
+        if (!current()) return;
+        if (!Array.isArray(skills)) throw new Error(this.text("技能列表响应无效。", "Invalid skills list response."));
+        view.replaceChildren();
         if (!skills.length) {
           view.textContent = this.text(
             "暂无项目技能。成员可按需学习和保存工程规范，不会自动注入完整技能库。",
@@ -571,7 +600,8 @@
           return;
         }
         for (const skill of skills) {
-          const member = this.options.employees?.().find(item => item.id === skill.employee_id);
+          if (!skill || typeof skill.id !== "string" || !skill.id || typeof skill.name !== "string" || !skill.name) continue;
+          const member = employees.find(item => item.id === skill.employee_id);
           const card = node("article", "skill-card");
           const top = node("div", "skill-card-top");
           const title = node("strong", "skill-card-title", skill.name);
@@ -579,27 +609,48 @@
           if (skill.builtin) { card.className += " is-builtin"; title.appendChild(node("span", "skill-builtin-badge", this.text("内置", "Built-in"))); }
           top.append(title, meta);
           const builtinDescriptions = {
+            builtin_imagegen: ["使用默认图像生成配置创建图片，并在对话中查看与下载。实际生成可能产生服务商费用。", "Create images using the default image generation configuration, then view and download them in the conversation. Actual generation may incur provider charges."],
             builtin_computer_use: ["截屏观察并操作 macOS 应用：点击、拖拽、滚动、输入、按键和打开应用。", "Observe and operate macOS apps with screenshots: click, drag, scroll, type, press keys and open apps."],
             builtin_browser_use: ["会话隔离的后台 Chromium：导航、无障碍快照、点击与填写、网页截图、JavaScript 与控制台。", "Session-isolated background Chromium: navigate, accessibility snapshots, click and fill, page screenshots, JavaScript and console."]
           };
-          const localized = skill.builtin && builtinDescriptions[skill.id];
+          const localized = skill.builtin && (builtinDescriptions[skill.id] || (skill.name === "imagegen" ? builtinDescriptions.builtin_imagegen : null));
           const desc = node("p", "skill-card-desc", localized ? this.text(...localized) : skill.description);
           card.append(top, desc);
-          if (skill.body) {
-            const preview = node("pre", "skill-card-body-preview", skill.body);
-            preview.hidden = true;
-            const toggle = node("button", "text-btn", this.text("展开指令正文 ↓", "View instructions ↓"));
-            toggle.type = "button";
-            toggle.addEventListener("click", () => {
-              preview.hidden = !preview.hidden;
-              toggle.textContent = preview.hidden ? this.text("展开指令正文 ↓", "View instructions ↓") : this.text("收起指令正文 ↑", "Collapse instructions ↑");
-            });
-            card.append(toggle, preview);
-          }
+          const preview = node("pre", "skill-card-body-preview");
+          preview.hidden = true;
+          let loaded = !!skill.builtin && typeof skill.body === "string", loading = false;
+          if (loaded) preview.textContent = skill.body;
+          const toggle = node("button", "text-btn", this.text("展开指令正文 ↓", "View instructions ↓"));
+          toggle.type = "button";
+          toggle.addEventListener("click", async () => {
+            if (loading || !current()) return;
+            if (!loaded) {
+              loading = true;
+              toggle.disabled = true;
+              try {
+                const detail = await this.skillJSON(`/api/skills/${encodeURIComponent(skill.id)}?project_id=${encodeURIComponent(id)}&employee_id=${encodeURIComponent(skill.employee_id || "")}`);
+                if (!current()) return;
+                if (!detail || typeof detail !== "object" || Array.isArray(detail) || detail.id !== skill.id || typeof detail.body !== "string") throw new Error(this.text("技能正文响应无效，请重试。", "Invalid skill detail response. Please retry."));
+                preview.textContent = detail.body;
+                preview.hidden = true;
+                loaded = true;
+              } catch (error) {
+                if (current()) {
+                  preview.textContent = error.message;
+                  preview.hidden = false;
+                  toggle.textContent = this.text("重试加载正文 ↓", "Retry instructions ↓");
+                }
+                return;
+              } finally { loading = false; toggle.disabled = false; }
+            }
+            preview.hidden = !preview.hidden;
+            toggle.textContent = preview.hidden ? this.text("展开指令正文 ↓", "View instructions ↓") : this.text("收起指令正文 ↑", "Collapse instructions ↑");
+          });
+          card.append(toggle, preview);
           view.appendChild(card);
         }
       } catch (error) {
-        if (id === this.options.project?.()?.id) view.textContent = error.message;
+        if (current()) view.textContent = error.message;
       }
     }
     async remove() {

@@ -9,19 +9,11 @@
   let currentProject = null;
   let employees = [];
   let availableModels = [];
-  let currentFile = "";
-  let currentFileVersion = "";
-  let currentFileProject = "";
-  let currentFileContent = "";
-  let fileOpenSequence = 0;
-  let currentEditorMode = "source";
-  let currentFileMissing = false; // deleted from the working tree: diff only, nothing to save
-  let diffSequence = 0;
+  let fileEditor = null;
   let taskLoadSequence = 0;
   let taskLoadFailureProject = "";
   let knowledgeManager = null;
   let taskStreams = {};
-  let editingBotId = null; // null represents "new bot" mode
   let activeTaskIDs = new Set();
   let taskCards = {}; // taskID -> DOM element references
   let eventSource = null;
@@ -37,130 +29,39 @@
   let lastLoadedTasks = [];
   let sidebarSearchQuery = "";
   let configuredProviders = [];
-  let settingsManager = null;
+  let settingsManager = null, roles = null;
   let projectManager = null;
   let fileListSequence = 0;
   let dispatchBusy = false;
-  let fileSaveBusy = false;
   const composerDrafts = window.BotsTeamChatState ? new window.BotsTeamChatState.Drafts(localStorage) : new Map();
+  const composerHistory = window.BotsTeamChatState?.InputHistory ? new window.BotsTeamChatState.InputHistory(localStorage) : null;
   const restoredView = window.BotsTeamChatState?.readView(localStorage);
   let viewSwitchSequence = 0, workspaceAttachBusy = false;
+  let chatNavigation = 0;
   const conversationTargets = new Map();
   try { const saved = JSON.parse(localStorage.getItem("botsteam_conversation_targets") || "{}"); if (saved && typeof saved === "object" && !Array.isArray(saved)) for (const [conversation, bot] of Object.entries(saved).slice(-200)) if (typeof bot === "string") conversationTargets.set(conversation, bot); } catch { /* ignore invalid preferences */ }
   let workbench = null;
   const messageProjection = typeof window !== "undefined" && window.BotsTeamMessageProjection ? new window.BotsTeamMessageProjection() : null;
   const activityProjection = typeof window !== "undefined" && window.BotsTeamActivity ? new window.BotsTeamActivity.Projection() : null;
   const conversationUI = typeof window !== "undefined" && window.BotsTeamConversationUI ? new window.BotsTeamConversationUI() : null;
-  let pipelineUI = null, teamRail = null;
+  let teamBlockUI = null;
   let presenceTimer = null;
   const approvalCards = new Map(), resolvingPermissions = new Set();
+  // task_id -> label of its pending permission, shown in that member's team-block row.
+  let pendingCapabilities = new Map();
   let permissionPollSequence = 0, taskRefreshTimer = null, timelineRenderPending = false, fileRenderVersion = 0;
   const messageNodes = new Map(), messageRefs = new Map(), interruptingTasks = new Set(), interruptingBots = new Set();
   let retryTask = null, retryBusy = false, lastTimelineIDs = new Set();
   let permissionsManager = null;
   let mcpManager = null;
-  let composerControls = null, mainContext = null, botFastManager = null;
+  let composerControls = null, mainContext = null;
   let workspaceRefreshTimer = null;
-  // --- Bilingual Localization (i18n) ---\n
+  // --- Bilingual localization: copy lives in i18n.js ---
   let currentLang = localStorage.getItem("botsteam_lang") || (navigator.language.startsWith("zh") ? "zh" : "en");
 
-  const i18n = {
-    zh: {
-      brandTag: "本地工作空间", runsRunning: "个任务运行中", files: "文件", knowledge: "记忆与技能", plugins: "插件", settings: "设置", langSwitch: "EN",
-      sidebarProjects: "项目", sidebarBots: "你的团队", dispatchTarget: "交给", send: "发送", stop: "停止", sendTip: "发送 · Enter", stopTip: "停止当前任务", teamOption: "团队 · Leader",
-      projectMode: "团队协作", botDirectChat: "直接对话", botSub: "此项目中的任务与对话", newProject: "新建项目", newProjectPrompt: "项目名称：",
-      heroTitle: "想一起做点什么？", heroSubtitle: "从一个想法开始，与你的 AI 团队一起完成。", heroDesc: "选择一位 Bot 直接开始，或交给 Leader 协调团队。",
-      heroFeat1: "设计一个界面", heroFeat2: "梳理项目结构", heroFeat3: "排查一个问题", heroFeat4: "审查代码",
-      drawerTitle: "工作区文件", editorSource: "代码", editorDiff: "改动对比", save: "保存", download: "下载", saved: "已保存", codePlaceholder: "// 编辑文件…", assignBot: "交给", pivotBtn: "停止并重排", soloBtn: "独立执行", teamBtn: "团队执行", inputPlaceholder: "描述你的想法，或交给团队一个任务…",
-      approvalTitle: "需要你的授权", approvalTip: "此操作使用你的系统账号执行，并非沙箱。", allowOnce: "仅允许这一次", deny: "拒绝",
-      contextLabel: "上下文", compactBtn: "压缩上下文", compacting: "压缩中…", compacted: "已压缩", compactFail: "压缩失败", expandDetails: "展开详情", collapseDetails: "收起详情", replyExpand: "展开全文", replyCollapse: "收起",
-      cfgTitle: "设置", cfgSwitchBot: "选择角色", addBot: "添加角色", cfgAvatar: "角色形象", cfgName: "名称", cfgRole: "职责", cfgProvider: "服务商", cfgModel: "模型", syncLeaderModel: "与 Leader 一致", cfgThinking: "思考深度", cfgAutoCompact: "自动压缩上下文", cfgAutoCompactTip: "达到阈值后使用 Pi 原生压缩，保留任务所需信息。", cfgCompactThreshold: "压缩阈值", cfgInstructions: "角色指令", done: "完成", saveApply: "保存角色",
-      pluginsTitle: "插件", pluginsTip: "从 .botsteam/plugins/ 发现本地插件。启用后，敏感操作仍需单次授权。", pluginName: "名称", pluginDesc: "说明", pluginDigest: "指纹", pluginStatus: "状态", pluginReload: "重新扫描", pluginClose: "关闭", pluginEnable: "启用", pluginDisable: "停用",
-      knowledgeTitle: "记忆与技能", skillsLabel: "项目技能", skillsEmpty: "暂无项目技能。", memoriesLabel: "项目记忆", memoriesEmpty: "暂无项目记忆。", botWorking: "运行中", statusRunning: "进行中", status_running: "进行中", status_completed: "已完成", status_failed: "失败", status_aborted: "已中止", status_cancelled: "已取消", status_interrupted: "已打断", status_pending: "等待中"
-    },
-    en: {
-      brandTag: "Local workspace", runsRunning: "tasks running", files: "Files", knowledge: "Memory & skills", plugins: "Plugins", settings: "Settings", langSwitch: "中",
-      sidebarProjects: "Projects", sidebarBots: "Your team", dispatchTarget: "Assign to", send: "Send", stop: "Stop", sendTip: "Send · Enter", stopTip: "Stop current tasks", teamOption: "Team · Leader",
-      projectMode: "Team workspace", botDirectChat: "Direct conversation", botSub: "Tasks and conversations in this project", newProject: "New project", newProjectPrompt: "Project name:",
-      heroTitle: "What shall we build?", heroSubtitle: "Start with an idea. Make it happen with your AI team.", heroDesc: "Talk directly to a bot, or let Leader coordinate your team.",
-      heroFeat1: "Design an interface", heroFeat2: "Explore a codebase", heroFeat3: "Investigate a bug", heroFeat4: "Review code",
-      drawerTitle: "Workspace files", editorSource: "Source", editorDiff: "Diff", save: "Save", download: "Download", saved: "Saved", codePlaceholder: "// Edit file…", assignBot: "Assign to", pivotBtn: "Stop & replan", soloBtn: "Solo run", teamBtn: "Team run", inputPlaceholder: "Share an idea, or give your team a task…",
-      approvalTitle: "Your approval is needed", approvalTip: "This runs with your system account, not inside a sandbox.", allowOnce: "Allow once", deny: "Deny",
-      contextLabel: "Context", compactBtn: "Compact context", compacting: "Compacting…", compacted: "Compacted", compactFail: "Compaction failed", expandDetails: "Expand for details", collapseDetails: "Collapse details", replyExpand: "Show full reply", replyCollapse: "Show less",
-      cfgTitle: "Settings", cfgSwitchBot: "Select a role", addBot: "Add role", cfgAvatar: "Persona", cfgName: "Name", cfgRole: "Role", cfgProvider: "Provider", cfgModel: "Model", syncLeaderModel: "Match Leader", cfgThinking: "Thinking depth", cfgAutoCompact: "Auto-compact context", cfgAutoCompactTip: "Use Pi native compaction at the threshold, retaining essential task context.", cfgCompactThreshold: "Compaction threshold", cfgInstructions: "Role instructions", done: "Done", saveApply: "Save role",
-      pluginsTitle: "Plugins", pluginsTip: "Local plugins are discovered in .botsteam/plugins/. Sensitive operations still require single-use approval.", pluginName: "Name", pluginDesc: "Description", pluginDigest: "Fingerprint", pluginStatus: "Status", pluginReload: "Rescan", pluginClose: "Close", pluginEnable: "Enable", pluginDisable: "Disable",
-      knowledgeTitle: "Memory & skills", skillsLabel: "Project skills", skillsEmpty: "No project skills yet.", memoriesLabel: "Project memories", memoriesEmpty: "No project memories yet.", botWorking: "Working", statusRunning: "In progress", status_running: "In progress", status_completed: "Completed", status_failed: "Failed", status_aborted: "Aborted", status_cancelled: "Cancelled", status_interrupted: "Interrupted", status_pending: "Pending"
-    }
-  };
-  Object.assign(i18n.zh, {
-    taskInputLabel: "消息或任务目标", composerNote: "重要操作会先请求授权。请检查 AI 的输出。",
-    settingsRemoteAccess: "远程访问", remoteAccessDescription: "本地无需登录；手机使用 HTTPS 地址与 Token 连接同一个工作台。",
-    settingsProviders: "服务商", settingsBots: "模型与角色", settingsSkills: "Skills", workflowsNav: "工作流", settingsAppearance: "外观",
-    providersDescription: "连接模型服务，再为团队分配可用模型。", providersSaved: "已保存", providerPreset: "服务预设", providerCustom: "自定义", providerID: "服务商标识", providerProtocol: "API 协议",
-    providerKeyHint: "密钥仅存于本机配置。编辑已有连接时，留空保留原密钥。", providerModels: "可用模型", providerFetchModels: "获取模型", providerAddModel: "添加", delete: "删除",
-    botsDescription: "选择成员的模型、思考深度和工作指令。", avatarAutomatic: "统一机器人形象，随角色自动匹配。",
-    skillsDescription: "项目技能按需读取，成员自动学习保存；不自动注入完整技能库。", knowledgeDescription: "记忆按需检索；自动记录不代表已独立验证。", pluginsDescription: "管理本地插件的启用状态、指纹与权限。", manage: "管理", mcpDescription:"明确配置的项目服务，支持 stdio 与 Streamable HTTP。不自动安装或加载项目 .pi/mcp.json，暂不支持 OAuth。",
-    imageGeneration: "图像生成", imageUnavailableDescription: "尚未接入图像模型，不会生成演示结果。", notConnected: "尚未接入",
-    appearanceDescription: "让工作区适合你的习惯。", appearanceTheme: "主题", appearanceThemeHint: "选择浅色、深色，或跟随系统。", appearanceLanguage: "语言", appearanceLanguageHint: "工作区的显示语言。", themeDark: "深色", themeLight: "浅色", themeSystem: "跟随系统", settingsNextTaskHint: "服务商与角色变更仅用于后续任务。"
-  });
-  Object.assign(i18n.en, {
-    taskInputLabel: "Message or task goal", composerNote: "Important operations require approval. Check AI-generated output.",
-    settingsRemoteAccess: "Remote access", remoteAccessDescription: "Local access stays password-free; connect your phone with an HTTPS URL and Token.",
-    settingsProviders: "Providers", settingsBots: "Models & roles", settingsSkills: "Skills", workflowsNav: "Workflows", settingsAppearance: "Appearance",
-    providersDescription: "Connect a model service, then assign models to your team.", providersSaved: "Saved", providerPreset: "Service preset", providerCustom: "Custom", providerID: "Provider ID", providerProtocol: "API protocol",
-    providerKeyHint: "Keys stay in local configuration. Leave blank to keep an existing key.", providerModels: "Available models", providerFetchModels: "Fetch models", providerAddModel: "Add", delete: "Delete",
-    botsDescription: "Choose each member's model, thinking depth and working instructions.", avatarAutomatic: "A consistent robot persona, matched automatically to the role.",
-    skillsDescription: "Project skills are learned, saved and loaded on demand, not injected as a full catalog.", knowledgeDescription: "Memories are recalled on demand. Automatic records are not independently verified.", pluginsDescription: "Manage native plugin enablement, fingerprints and permissions.", manage: "Manage", mcpDescription:"Explicit project servers: stdio and Streamable HTTP. No auto-installation or implicit project .pi/mcp.json. OAuth is not included yet.",
-    imageGeneration: "Image generation", imageUnavailableDescription: "No image model is connected. No demo results are generated.", notConnected: "Not connected",
-    appearanceDescription: "Make the workspace feel right for you.", appearanceTheme: "Theme", appearanceThemeHint: "Choose light, dark, or match your system.", appearanceLanguage: "Language", appearanceLanguageHint: "The workspace display language.", themeDark: "Dark", themeLight: "Light", themeSystem: "System", settingsNextTaskHint: "Provider and role changes apply to subsequent tasks."
-  });
-  Object.assign(i18n.zh, {
-    openLocalFolder: "打开本地文件夹", openProject: "打开项目", localFolderPath: "本地文件夹路径", cancel: "取消",
-    folderBrowserHint: "浏览器不能读取本地文件夹的绝对路径。请填写本机路径，或使用桌面 App 的系统文件夹选择器。文件不会上传或复制。",
-    folderNameHint: "使用文件夹名称作为项目名；已添加的文件夹会直接打开。", chooseFolderTitle: "从本地项目开始", chooseFolderDescription: "打开一个本地文件夹，或在系统选择器中新建文件夹。团队将在这里读取文件和完成任务。",
-    chooseFolderFirst: "先打开本地文件夹，再开始对话…", noProjects: "还没有项目，点击 + 打开文件夹。", noMatches: "没有匹配结果", searchPlaceholder: "搜索项目或成员", ready: "就绪",
-    projectLoadError: "无法加载项目：", filesLoadError: "无法加载文件：", sendError: "发送失败，草稿已保留：", stopError: "停止失败：", saveError: "保存失败，修改已保留：", fileOpenError: "无法打开文件：", unsaved: "未保存"
-  });
-  Object.assign(i18n.en, {
-    openLocalFolder: "Open local folder", openProject: "Open project", localFolderPath: "Local folder path", cancel: "Cancel",
-    folderBrowserHint: "Browsers cannot provide an absolute local folder path. Enter a path on this computer, or use the desktop app's system folder picker. Files are not uploaded or copied.",
-    folderNameHint: "The folder name becomes the project name. Existing folders open without duplicates.", chooseFolderTitle: "Start with a local project", chooseFolderDescription: "Open a local folder, or create one in the system picker. Your team will read files and work in that folder.",
-    chooseFolderFirst: "Open a local folder to start a conversation…", noProjects: "No projects yet. Click + to open a folder.", noMatches: "No matching results", searchPlaceholder: "Search projects or team", ready: "Ready",
-    projectLoadError: "Could not load projects: ", filesLoadError: "Could not load files: ", sendError: "Send failed; your draft was kept: ", stopError: "Could not stop tasks: ", saveError: "Save failed; your edits were kept: ", fileOpenError: "Could not open file: ", unsaved: "Unsaved"
-  });
-
-  Object.assign(i18n.zh, {
-    teamOption: "团队协作 · 自动分工", directGroup: "成员直聊", directShort: "直聊", teamModeHint: "由当前项目的主管协调团队，不是额外的 Leader。", directModeHint: "只交给选中的成员，不进行团队委派。",
-    heroDesc: "交给团队自动分工，或选择一位成员直接处理。", syncLeaderModel: "与主管一致", providerAuth: "认证方式", authAnthropic: "Anthropic 标准 · x-api-key", authBearer: "兼容网关 · Bearer",
-    selectAll: "全选", selectNone: "全不选", invertSelection: "反选", selectionFilterHint: "仅作用于当前搜索结果", modelConfigNote: "只保存勾选模型。新获取的模型默认不勾选；可单独设置上下文和思考等级，实际支持以 Pi 回读为准。",
-    botModelDefaultNote: "选择模型时使用其默认思考等级；当前角色可以单独调整，已有角色不会被模型设置自动覆盖。", roleLeader: "团队主管", roleArchitect: "架构师", roleBackend: "后端工程师", roleFrontend: "前端工程师", roleReviewer: "代码审查", roleOperator: "桌面操作员 · Computer Use", usageUnavailable: "等待上下文统计", unknownWindow: "窗口未指定", status_waiting_approval: "等待授权", status_delegating: "委派中",
-    teamRoles: "团队成员", duplicateRole: "复制", deleteRole: "删除", skillsAndMemory: "技能与记忆", skillsMemoryDesc: "项目技能与工程经验按需检索与激活，支持自主沉淀与主动修正。", addSkill: "新建技能", skillEditorTitle: "编写项目技能", skillName: "技能名称", skillEmployee: "归属成员", skillDesc: "简短说明", skillBody: "技能正文与指引", roleCapabilities: "工具与能力分配", capFiles: "代码与文件", capShell: "终端命令", capBrowser: "内置浏览器", capComputer: "桌面自动化 (Computer Use)", capReview: "代码审查门", capPlanning: "统筹与派发"
-  });
-  Object.assign(i18n.en, {
-    teamOption: "Team collaboration · Auto-delegate", directGroup: "Direct conversation", directShort: "Direct", teamModeHint: "The project's team lead coordinates the team. This is not a second Leader.", directModeHint: "Only the selected member handles this task, without team delegation.",
-    heroDesc: "Let the team delegate work, or choose a member to handle it directly.", syncLeaderModel: "Match team lead", providerAuth: "Authentication", authAnthropic: "Anthropic standard · x-api-key", authBearer: "Compatible gateway · Bearer",
-    selectAll: "Select all", selectNone: "Select none", invertSelection: "Invert selection", selectionFilterHint: "Applies to current search results", modelConfigNote: "Only selected models are saved. Newly fetched models stay unselected. Configure each model's context and thinking levels; Pi runtime readback remains authoritative.",
-    botModelDefaultNote: "Selecting a model applies its default thinking level. Each role can override it; existing roles are not changed automatically.", roleLeader: "Team lead", roleArchitect: "Architect", roleBackend: "Backend engineer", roleFrontend: "Frontend engineer", roleReviewer: "Code reviewer", roleOperator: "Computer Use Operator", usageUnavailable: "Context usage not available yet", unknownWindow: "window unspecified", status_waiting_approval: "Awaiting approval", status_delegating: "Delegating",
-    teamRoles: "Subagents & Roles", duplicateRole: "Duplicate", deleteRole: "Delete", skillsAndMemory: "Skills & Memory", skillsMemoryDesc: "Project skills and long-term memory indexed on demand, with self-learning and user review.", addSkill: "New Skill", skillEditorTitle: "Author Project Skill", skillName: "Skill name", skillEmployee: "Assigned member", skillDesc: "Description", skillBody: "Skill instructions and body", roleCapabilities: "Tool capabilities", capFiles: "Files & Code", capShell: "Terminal & Shell", capBrowser: "Browser", capComputer: "Computer Use", capReview: "Review Gate", capPlanning: "Lead & Delegate"
-  });
-  Object.assign(i18n.zh, { workbench: "工作台", inspectDetails: "在工作台查看", inspectDetailsHint: "在右侧工作台查看任务目标、验收标准与执行工具", settingsPermissions: "权限", permissionsDescription: "为当前项目设置持续授权，避免每次点击 Allow once。随时可以撤销。", permissionPreset: "授权预设", permissionCustom: "自定义权限", permissionAsk: "全部逐次询问", permissionFiles: "允许项目文件写入", permissionTrusted: "信任项目 · 文件、终端、已启用工具", permissionWarning: "应用授权不是系统沙箱。终端/插件使用你的系统账号。授权只用于此项目并保存在本机，直到撤销；不会安装或启用未接入的工具。", revokePermissions: "撤销全部授权", savePermissions: "保存项目权限", allowProject: "此项目始终允许", stopped: "已停止", you: "你", projectMode: "项目群聊", composerNote: "成员在同一个项目中协作 · 可在权限设置中持续授权", pluginsDescription: "手动启用本地插件；按项目权限执行。", pluginsTip: "从 .botsteam/plugins/ 发现本地插件。执行能力由项目权限管理。" });
-  Object.assign(i18n.en, { workbench: "Workbench", inspectDetails: "Inspect", inspectDetailsHint: "Inspect task brief, acceptance and tools in workbench", settingsPermissions: "Permissions", permissionsDescription: "Grant capabilities for this project instead of approving each call. Revoke at any time.", permissionPreset: "Permission preset", permissionCustom: "Custom capabilities", permissionAsk: "Ask for every call", permissionFiles: "Allow project file writes", permissionTrusted: "Trust project · files, shell, enabled tools", permissionWarning: "App authorization is not an OS sandbox. Shell/plugins use your OS account. Grants are local to this project until revoked; they do not install or enable disconnected tools.", revokePermissions: "Revoke all grants", savePermissions: "Save project permissions", allowProject: "Always allow for project", stopped: "Stopped", you: "You", projectMode: "Project group chat", composerNote: "A shared project with your team · manage persistent grants in Permissions", pluginsDescription: "Enable local plugins explicitly; project permissions apply.", pluginsTip: "Plugins are discovered in .botsteam/plugins/. Project permission settings govern execution." });
-  Object.assign(i18n.zh, { botWorkspace: "工作区", chooseBotWorkspace: "选择文件夹", directComposerNote: "独立单聊 · 未添加工作目录 · 添加后会话归入该项目", directPlaceholder: "给这位 Bot 发消息或安排任务…" });
-  Object.assign(i18n.en, { botWorkspace: "Workspace", chooseBotWorkspace: "Choose folder", directComposerNote: "Direct chat · no workspace · add a folder to move this conversation into the project", directPlaceholder: "Message this Bot or assign a task…" });
-  Object.assign(i18n.zh, {cfgLevel:"级别",levelPrincipal:"专家",levelSenior:"高级",levelMid:"中级",levelJunior:"初级",roleFullstack:"全栈工程师",roleQA:"测试工程师",delegationHint:"Leader 按职责、级别和角色指令第一段分派任务，第一段请写清专长。团队有「代码审查」成员时，Leader 会为较复杂或有风险的改动在实现完成后排入审查（小改动不审查）；上游没有改动则跳过，不消耗 token。"});
-  Object.assign(i18n.en, {cfgLevel:"Level",levelPrincipal:"Principal",levelSenior:"Senior",levelMid:"Mid",levelJunior:"Junior",roleFullstack:"Full-stack engineer",roleQA:"QA engineer",delegationHint:"The Leader assigns work by role, level and the first paragraph of these instructions, so state the specialty there. With a Code reviewer on the team, the Leader queues a review after implementation for non-trivial or risky changes (not for small edits); it is skipped at no token cost when nothing changed."});
-  Object.assign(i18n.zh, {stopTeam:"停止团队",newMessages:"有新消息 ↓",interruptTask:"停止",interrupting:"停止中…",continueNew:"继续（新请求）",adjustRetry:"调整 / 改派",retryNote:"新请求将检查当前文件和未验证的 WIP，不会撤销已写入的文件。",retryInstructions:"补充要求",stoppedUnverified:"已停止 · 未完成 / 未验证",blockedUpstream:"未执行：上游被用户打断",dispatchPaused:"自动派工已暂停 · 等待你明确继续",phase_waiting_dependency:"等待依赖",phase_workspace_queue:"工作区排队",phase_run_slot_queue:"等待执行位",phase_waiting_children:"等待成员",phase_running:"执行中",phase_starting:"启动中",phase_queued:"排队中",phase_waiting_approval:"等待授权"});
-  Object.assign(i18n.en, {stopTeam:"Stop team",newMessages:"New messages ↓",interruptTask:"Stop",interrupting:"Stopping…",continueNew:"Continue (new request)",adjustRetry:"Adjust / reassign",retryNote:"A new request checks current files and unverified WIP. It does not undo existing writes.",retryInstructions:"Additional instructions",stoppedUnverified:"Stopped · incomplete / unverified",blockedUpstream:"Not executed: upstream interrupted by user",dispatchPaused:"Auto-dispatch paused · explicit continuation required",phase_waiting_dependency:"Waiting for dependency",phase_workspace_queue:"Workspace queue",phase_run_slot_queue:"Waiting for a run slot",phase_waiting_children:"Waiting for members",phase_running:"Working",phase_starting:"Starting",phase_queued:"Queued",phase_waiting_approval:"Awaiting approval"});
-  Object.assign(i18n.zh,{phase_waiting_input:"等待选择",status_waiting_input:"等待选择"});
-  Object.assign(i18n.en,{phase_waiting_input:"Waiting for your choice",status_waiting_input:"Waiting for your choice"});
-  Object.assign(i18n.zh, {phase_conversation_queue:"等待前一条回复"});
-  Object.assign(i18n.en, {phase_conversation_queue:"Waiting for the previous response"});
-  Object.assign(i18n.zh,{phase_cleanup_unknown:"已中断 · 清理待核验",phase_waiting_cleanup:"等待远端清理"});
-  Object.assign(i18n.en,{phase_cleanup_unknown:"Interrupted · cleanup unconfirmed",phase_waiting_cleanup:"Waiting for remote cleanup"});
+  const i18n = window.BotsTeamI18n;
   const cleanupPendingTask = task => ["cleanup_unknown","waiting_cleanup"].includes(task?.phase);
   let statusCleanupPending = 0;
-  Object.assign(i18n.zh, {loopTasks:"Loop 计划"});
-  Object.assign(i18n.en, {loopTasks:"Loop plans"});
   function t(key) {
     const dict = i18n[currentLang] || i18n.zh;
     return dict[key] || key;
@@ -177,11 +78,6 @@
     });
     window.BotsTeamLocalize?.apply(document, currentLang);
 
-    const langLabel = document.getElementById("lang-label");
-    if (langLabel) {
-      langLabel.textContent = dict.langSwitch;
-    }
-
     const input = document.getElementById("chat-input-text");
     if (input) {
       input.placeholder = dict.inputPlaceholder;
@@ -197,16 +93,11 @@
     openProjectButton.title = t("openProject");
     openProjectButton.setAttribute("aria-label", t("openProject"));
     updateWorkspaceUI();
-    const teamStop = document.getElementById("btn-stop-team");
-    teamStop.title = t("stopTeam");
-    teamStop.setAttribute("aria-label", t("stopTeam"));
     if (typeof window !== "undefined") {
       const languageBridge = window.webkit?.messageHandlers?.setAppLanguage;
       if (languageBridge) Promise.resolve(languageBridge.postMessage({ language: currentLang })).catch(() => {});
     }
-    renderAssignSelect();
-    renderBotSwitcher(false);
-    updateModelContextTip();
+    roleEditor().localize();
 
     Object.keys(taskCards).forEach(taskId => {
       const tc = taskCards[taskId];
@@ -237,6 +128,7 @@
       settingsManager.renderProtocolHint();
       settingsManager.renderProviders();
       settingsManager.renderModels();
+      settingsManager.imageGeneration?.localize();
       if (settingsManager.tab === "permissions") permissionsManager?.localize();
     }
     workbench?.localize();
@@ -244,12 +136,11 @@
     window.BotsTeamChoices?.refreshAll(); composerControls?.refresh();
     if (lastLoadedTasks.length) filterAndRenderTimeline();
   }
-
   function setLanguage(language) {
     currentLang = language === "en" ? "en" : "zh";
     localStorage.setItem("botsteam_lang", currentLang);
     applyI18n();
-    if (document.getElementById("knowledge-modal").classList.contains("active")) loadKnowledgeList();
+    if (memoryViewOpen()) loadKnowledgeList();
   }
 
   const SVG_NS = "http://www.w3.org/2000/svg";
@@ -288,11 +179,8 @@
     else container.appendChild(svgEl("svg", { viewBox: "0 0 48 48", width: size, height: size, "aria-hidden": "true" }));
   }
 
-  function roleLabel(role) {
-    const zh = { leader: "团队主管", architect: "架构师", backend: "后端工程师", frontend: "前端工程师", fullstack: "全栈工程师", qa: "测试工程师", reviewer: "代码审查" };
-    const en = { leader: "Team lead", architect: "Architect", backend: "Backend engineer", frontend: "Frontend engineer", fullstack: "Full-stack engineer", qa: "QA engineer", reviewer: "Code reviewer" };
-    return (currentLang === "en" ? en : zh)[role] || role;
-  }
+  const ROLE_KEYS = { leader: "roleLeader", architect: "roleArchitect", backend: "roleBackend", frontend: "roleFrontend", fullstack: "roleFullstack", qa: "roleQA", reviewer: "roleReviewer", operator: "roleOperator" };
+  function roleLabel(role) { return ROLE_KEYS[role] ? t(ROLE_KEYS[role]) : role; }
 
   function employeeDisplayName(employee) {
     if (!employee) return "";
@@ -370,7 +258,6 @@
     const hasWorkspace = hasProject && !isDirectoryless();
     const input = document.getElementById("chat-input-text");
     input.disabled = !hasProject || workspaceAttachBusy || historyMutationBusy() || isLoopConversation();
-    document.getElementById("code-content").readOnly = !!projectManager?.deleting.has(currentProject?.id);
     input.placeholder = t(hasProject ? (isSingleBotChat() ? "directPlaceholder" : "inputPlaceholder") : "chooseFolderFirst");
     ["btn-context-files", "btn-attach-files", "btn-sidebar-knowledge"].forEach(id => {
       document.getElementById(id).disabled = !hasWorkspace;
@@ -389,7 +276,7 @@
     renderHeroTeam();
     updateContextBarUI();
     updateSendStopButton();
-    updateEditorState();
+    getFileEditor().updateState();
     if (permissionsManager && permissionsManager.projectID !== (currentProject?.id || "")) permissionsManager.load();
     composerControls?.refresh();
     window.BotsTeamChatState?.resizeInput(input);
@@ -498,16 +385,6 @@
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
       projects = Array.isArray(data) ? data.filter(project => !projectManager?.removed.has(project.id)) : [];
-      const legacySelect = document.getElementById("project-select");
-      if (legacySelect) {
-        legacySelect.replaceChildren();
-        projects.forEach(p => {
-          const opt = document.createElement("option");
-          opt.value = p.id;
-          opt.textContent = projectDisplayName(p);
-          legacySelect.appendChild(opt);
-        });
-      }
       renderSidebarProjects();
       if (!currentProject && navigation === viewSwitchSequence) {
         if (restoredView?.type === "bot" && navigation === 0) {
@@ -525,7 +402,7 @@
 
   function canDeleteProject(project) {
     if (project.id !== currentProject?.id) return true;
-    if (dispatchBusy || retryBusy || workspaceAttachBusy || loopsManager?.busy || conversationsUI?.busy || mcpManager?.dirty || mcpManager?.busy || (currentFile && document.getElementById("code-content").value !== currentFileContent)) {
+    if (dispatchBusy || retryBusy || workspaceAttachBusy || loopsManager?.busy || conversationsUI?.busy || mcpManager?.dirty || mcpManager?.busy || getFileEditor().hasUnsavedChanges()) {
       showNotice(currentLang === "en" ? "Save pending file/settings edits and finish current changes before deleting this project." : "请先保存文件／设置修改，并完成当前操作后再删除项目。", true); return false;
     }
     return true;
@@ -543,6 +420,7 @@
     }
     for (const key of [...composerDrafts.keys()]) if (key.startsWith(`${project.id}:`)) composerDrafts.delete(key);
     composerDrafts.flush?.();
+    composerHistory?.forget(`${project.id}:`, true);
     localStorage.removeItem?.(`botsteam_conversation:${project.id}`);
     localStorage.removeItem?.(`botsteam_dev_url_${project.id}`);
     if (localStorage.getItem("botsteam_project") === project.id) localStorage.removeItem?.("botsteam_project");
@@ -680,9 +558,8 @@
         switchView({ type: "bot", id: emp.id }).then(changed => { if (changed) focusComposer(); });
       });
 
-      list.appendChild(botFastManager?.wrap(item, emp) || item);
+      list.appendChild(item);
     });
-    botFastManager?.refresh();
   }
 
   function isEmployeeRunning(empId) {
@@ -693,12 +570,70 @@
   }
 
   function draftKey(projectID = currentProject?.id, view = currentView, conversation = currentConversationId) { return `${projectID || ""}:${view.type === "bot" ? `bot:${view.id}` : `project:${conversation || ""}`}`; }
+  // Every chat opens at its latest message and follows new output while at the
+  // bottom. Only scrolls during user input (pointer held, wheel, touch, keys)
+  // change that; layout scrolls may re-pin to the bottom but are never pulled
+  // back to a saved offset (that fought scrollbar drags and caused flicker).
+  let timelineScope = null, timelinePosition = null, timelineExpectedTop = 0, timelineObserver = null, timelinePointer = false, timelineActiveUntil = 0;
+  function timelineKey() { return JSON.stringify([currentProject?.id || "", currentView.type, currentView.type === "bot" ? currentView.id : currentConversationId]); }
+  function timelineAtBottom(timeline) { return timeline.scrollHeight - timeline.scrollTop - timeline.clientHeight <= 2; }
+  function markTimelineInput() { timelineActiveUntil = Date.now() + 250; }
+  function timelineScrolled() {
+    const timeline = document.getElementById("chat-timeline");
+    if (!timelinePosition || Math.abs(timeline.scrollTop - timelineExpectedTop) < 1) return;
+    if (!timelinePointer && Date.now() >= timelineActiveUntil) { timelineExpectedTop = timeline.scrollTop; applyTimelinePosition(timeline); return; }
+    markTimelineInput(); timelinePosition.bottom = timelineAtBottom(timeline); timelineExpectedTop = timeline.scrollTop;
+    if (timelinePosition.bottom) document.getElementById("btn-new-messages").hidden = true;
+  }
+  function leaveTimeline() { timelineScope = null; }
+  // An upward gesture stops following at once, even before its scroll event.
+  function timelineUserIntent() {
+    markTimelineInput();
+    const timeline = document.getElementById("chat-timeline");
+    if (timelinePosition && timeline.scrollHeight - timeline.clientHeight > 2) timelinePosition.bottom = false;
+  }
+  function applyTimelinePosition(timeline) {
+    if (!timelinePosition?.bottom) return;
+    timeline.scrollTop = timeline.scrollHeight; timelineExpectedTop = timeline.scrollTop;
+  }
+  function beginTimelineRender(timeline) {
+    const key = timelineKey();
+    if (timelineScope !== key) {
+      timelineScope = key; timelinePosition = {bottom:true};
+      lastTimelineIDs.clear();
+      document.getElementById("btn-new-messages").hidden = true;
+    } else timelineScrolled();
+  }
+  function observeTimeline(timeline) {
+    if (typeof ResizeObserver === "undefined") return;
+    if (!timelineObserver) timelineObserver = new ResizeObserver(() => applyTimelinePosition(timeline));
+    timelineObserver.disconnect(); timelineObserver.observe(timeline);
+    for (const child of timeline.children) timelineObserver.observe(child);
+  }
+  function setupTimelineScroll() {
+    const timeline = document.getElementById("chat-timeline"), release = () => { if (timelinePointer) { timelinePointer = false; markTimelineInput(); } };
+    timeline.addEventListener("scroll", timelineScrolled);
+    timeline.addEventListener("wheel", event => { markTimelineInput(); if (event.deltaY < 0) timelineUserIntent(); }, {passive:true});
+    for (const name of ["touchstart", "touchmove"]) timeline.addEventListener(name, markTimelineInput, {passive:true});
+    // Scrollbar drags and text-selection autoscroll keep the pointer held.
+    timeline.addEventListener("pointerdown", () => { timelinePointer = true; markTimelineInput(); });
+    for (const name of ["pointerup", "pointercancel", "blur"]) window.addEventListener?.(name, release);
+    timeline.addEventListener("keydown", event => {
+      if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(event.key)) markTimelineInput();
+      if (["ArrowUp", "PageUp", "Home"].includes(event.key)) timelineUserIntent();
+    });
+    document.getElementById("btn-new-messages").addEventListener("click", () => {
+      if (timelinePosition) timelinePosition.bottom = true;
+      applyTimelinePosition(timeline); document.getElementById("btn-new-messages").hidden = true;
+    });
+  }
   function browserContext() {
     return { project_id: currentProject?.id || "", conversation_id: currentView.type === "project" ? currentConversationId : undefined, employee_id: currentView.type === "bot" ? currentView.id : undefined, task_id: currentView.type === "project" && !currentConversationId ? lastLoadedTasks.filter(task => !task.parent_id && taskInCurrentView(task)).at(-1)?.id : undefined };
   }
 
   function conversationRemoved(id, projectID) {
     composerDrafts.delete(draftKey(projectID, {type:"project"}, id)); composerDrafts.flush?.();
+    composerHistory?.forget(draftKey(projectID, {type:"project"}, id));
     conversationTargets.delete(id);
     try { localStorage.setItem("botsteam_conversation_targets", JSON.stringify(Object.fromEntries(conversationTargets))); } catch { /* local preference only */ }
     if (currentProject?.id !== projectID) return;
@@ -709,10 +644,15 @@
   }
 
   // Selecting a conversation keeps each thread's unsent draft separate.
-  function selectConversation(id) {
+  function selectConversation(id, { adoptDraft = false } = {}) {
+    leaveTimeline();
+    chatNavigation++;
+    composerHistory?.reset();
     const composer = document.getElementById("chat-input-text");
+    const sourceKey = draftKey(), adopt = adoptDraft && currentView.type === "project" && !currentConversationId;
     if (currentProject && currentView.type === "project") composerDrafts.set(draftKey(), composer.value);
     currentConversationId = id || "";
+    if (adopt && sourceKey !== draftKey() && !composerDrafts.has(draftKey())) { composerDrafts.set(draftKey(), composer.value); composerDrafts.delete(sourceKey); }
     if (currentView.type === "project") composer.value = isLoopConversation() ? "" : composerDrafts.get(draftKey()) || "";
     renderConversationRail(); syncTargetPickerWithView(); filterAndRenderTimeline(lastLoadedTasks); updateWorkspaceUI();
     window.BotsTeamChatState?.resizeInput(composer);
@@ -724,7 +664,7 @@
     const live = new Set(lastLoadedTasks.filter(task => ["pending", "running"].includes(task.status) && !cleanupPendingTask(task) && task.conversation_id).map(task => task.conversation_id));
     const cleanup = new Set(lastLoadedTasks.filter(task => cleanupPendingTask(task) && task.conversation_id).map(task => task.conversation_id));
     conversationsUI.render(conversationRail, live, cleanup);
-    updateContextBarUI();
+    updateContextBarUI(); composerControls?.refresh();
   }
 
   function rememberConversationTarget(id, bot) {
@@ -742,7 +682,7 @@
   function isSingleBotChat() {
     if (currentView.type === "bot") return true;
     if (!currentConversationId || conversationTarget() === "team") return false;
-    return !lastLoadedTasks.some(task => !task.parent_id && task.conversation_id === currentConversationId && task.mode !== "direct");
+    return !lastLoadedTasks.some(task => !task.parent_id && task.conversation_id === currentConversationId && task.mode !== "direct" && ["pending","running"].includes(task.status));
   }
 
   function saveComposerDraft() {
@@ -759,6 +699,9 @@
   }
 
   function setView(view) {
+    leaveTimeline();
+    chatNavigation++;
+    composerHistory?.reset();
     const composer = document.getElementById("chat-input-text");
     if (currentProject) composerDrafts.set(draftKey(), composer.value);
     currentView = view;
@@ -791,7 +734,7 @@
 
   function canLeaveProject() {
     if (mcpManager && !mcpManager.canLeave()) return false;
-    return !currentFile || document.getElementById("code-content").value === currentFileContent || confirm(currentLang === "zh" ? "有未保存的文件修改，丢弃并切换项目？" : "Discard unsaved edits and switch project?");
+    return getFileEditor().canLeave();
   }
 
   async function changeBotWorkspace(projectID) {
@@ -845,14 +788,7 @@
 
   function syncTargetPickerWithView() {
     const targetSelect = document.getElementById("dispatch-target-select");
-    const legacySelect = document.getElementById("assign-bot-select");
-
-    if (currentView.type === "bot") {
-      if (targetSelect) targetSelect.value = currentView.id;
-      if (legacySelect) legacySelect.value = currentView.id;
-    } else {
-      if (targetSelect) targetSelect.value = conversationTarget();
-    }
+    if (targetSelect) targetSelect.value = currentView.type === "bot" ? currentView.id : conversationTarget();
     composerControls?.refresh();
   }
 
@@ -865,6 +801,8 @@
   }
 
   function activateProject(next, view, deleted = false) {
+    chatNavigation++;
+    composerHistory?.reset();
     if (next && next.id === currentProject?.id) {
       currentProject = next;
       // Bot clicks never inherit or remember a project directory.
@@ -874,6 +812,7 @@
       return true;
     }
     if (!deleted && !canLeaveProject()) return false;
+    leaveTimeline();
     const composer = document.getElementById("chat-input-text");
     if (currentProject && !deleted) composerDrafts.set(draftKey(), composer.value);
     composer.value = next ? composerDrafts.get(draftKey(next.id, view, "")) || "" : "";
@@ -886,22 +825,14 @@
     window.BotsTeamChatState?.rememberView(localStorage, view);
     if (view.type === "project") { if (next) localStorage.setItem?.("botsteam_project", next.id); else localStorage.removeItem?.("botsteam_project"); }
 
-    const legacySelect = document.getElementById("project-select");
-    if (legacySelect) legacySelect.value = next?.id || "";
-
-    fileOpenSequence++;
-    currentFile = currentFileVersion = currentFileProject = currentFileContent = "";
-    currentFileMissing = false;
+    getFileEditor().reset();
     fileListSequence++;
     taskLoadSequence++;
     lastLoadedTasks = [];
-    document.getElementById("code-content").value = "";
-    document.getElementById("editor-current-path").textContent = "";
-    document.getElementById("editor-pane").style.display = "none";
     taskCards = {};
     activeTaskIDs.clear();
     knowledgeManager?.reset();
-    if (document.getElementById("knowledge-modal").classList.contains("active")) loadKnowledgeList();
+    if (memoryViewOpen()) loadKnowledgeList();
     taskStreams = {};
     activityProjection?.clear(); approvalCards.clear(); permissionPollSequence++;
     questionInbox?.reset();
@@ -981,6 +912,8 @@
     const banner=document.getElementById("approval-banner"),inbox=document.getElementById("approval-inbox");
     const pending=(Array.isArray(reqs)?reqs:[]).filter(req=>req.status==="pending" && req.project_id===currentProject?.id),keep=new Set(pending.map(req=>req.id));
     for(const [id,ref]of approvalCards)if(!keep.has(id)){ref.card.remove();approvalCards.delete(id);}
+    const capabilities=new Map(pending.filter(req=>req.task_id).map(req=>[req.task_id,capabilityLabel(req.capability)]));
+    if([...capabilities].join("\n")!==[...pendingCapabilities].join("\n")){pendingCapabilities=capabilities;scheduleTimelineRender();}
     banner.classList.toggle("active",pending.length>0);
     // Remote projects execute as the SSH account on that host, not this Mac's account.
     const tip=banner.querySelector(".approval-tip");
@@ -1033,27 +966,13 @@
       const data=await res.json();if(projectID!==(currentProject?.id||""))return;
       if(!res.ok||!Array.isArray(data))return; // keep the last valid roster on API errors
       employees=data;
-      renderAssignSelect();
       renderTargetPicker();
       renderSidebarBots();
       updateWorkspaceUI(); // hero title/lineup and composer use the roster
-      renderBotSwitcher();
+      roleEditor().renderList();
       composerControls?.refresh();
       filterAndRenderTimeline(); // names/avatars of cards rendered before the roster arrived
     } catch (e) {}
-  }
-
-  function renderAssignSelect() {
-    const select = document.getElementById("assign-bot-select");
-    if (!select) return;
-    select.replaceChildren();
-
-    employees.forEach(emp => {
-      const opt = document.createElement("option");
-      opt.value = emp.id;
-      opt.textContent = employeeDisplayName(emp);
-      select.appendChild(opt);
-    });
   }
 
   function renderTargetPicker() {
@@ -1092,152 +1011,16 @@
 
   }
 
-  function roleTitle(role) {
-    const map = {
-      leader: t("roleLeader"), architect: t("roleArchitect"), backend: t("roleBackend"),
-      frontend: t("roleFrontend"), fullstack: t("roleFullstack"), qa: t("roleQA"),
-      reviewer: t("roleReviewer"), operator: t("roleOperator")
-    };
-    return map[role] || role;
-  }
-  function levelTitle(lvl) {
-    const map = { principal: t("levelPrincipal"), senior: t("levelSenior"), mid: t("levelMid"), junior: t("levelJunior") };
-    return map[lvl] || lvl;
-  }
-  // Keep legacy/custom roles intact instead of silently blanking the select.
-  function setRoleSelect(role) {
-    const select = document.getElementById("cfg-role");
-    if (role && !Array.from(select.options || []).some(option => option.value === role)) {
-      const option = document.createElement("option");
-      option.value = role; option.textContent = roleTitle(role); option.dataset.legacy = "true";
-      select.appendChild(option);
-    }
-    select.value = role;
-  }
-  const roleCapabilityKeys = ["files", "shell", "browser", "computer", "review", "planning"];
-  let roleBaseline = "", roleNewDraft = false, roleSaving = false;
-  const roleDisabledControls = new Map();
-  function selectedRoleCapabilities() {
-    return Array.from(document.querySelectorAll("#role-capabilities-chips input:checked"), input => input.value);
-  }
-  function roleFormSnapshot() {
-    return JSON.stringify([...["cfg-name", "cfg-role", "cfg-level", "cfg-avatar-input", "cfg-provider", "cfg-model", "cfg-thinking", "cfg-service-tier", "cfg-instructions", "cfg-compact-threshold"].map(id => document.getElementById(id)?.value || ""), document.getElementById("cfg-auto-compact")?.checked, selectedRoleCapabilities()]);
-  }
-  function roleHasChanges() { return roleNewDraft || !!roleBaseline && roleBaseline !== roleFormSnapshot(); }
-  function canDiscardRole() {
-    return !roleSaving && (!roleHasChanges() || confirm(currentLang === "en" ? "Discard unsaved role changes?" : "放弃尚未保存的角色修改？"));
-  }
-  function roleDraftChanged() {
-    const dirty = roleHasChanges();
-    document.querySelector("#pane-bots .settings-save-bar")?.classList.toggle("is-dirty", dirty);
-    if (!roleSaving) document.getElementById("bot-save-feedback").textContent = dirty ? (currentLang === "en" ? "Unsaved changes" : "有未保存的修改") : "";
-  }
-  function markRoleLoaded(isNew = false) {
-    roleNewDraft = isNew;
-    roleBaseline = roleFormSnapshot();
-    document.getElementById("role-editing-label").textContent = document.getElementById("cfg-name").value;
-    roleDraftChanged();
-  }
-  function setRoleBusy(busy) {
-    roleSaving = busy;
-    const pane = document.getElementById("pane-bots");
-    pane.setAttribute("aria-busy", String(busy));
-    if (busy) pane.querySelectorAll("input, select, textarea, button").forEach(el => { roleDisabledControls.set(el, el.disabled); el.disabled = true; });
-    else { roleDisabledControls.forEach((disabled, el) => { el.disabled = disabled; }); roleDisabledControls.clear(); }
-    window.BotsTeamChoices?.refreshAll();
-    renderRolesCardsList();
-    // Controls rebuilt while busy (model options, capability chips) were never captured above.
-    if (!busy) {
-      renderRoleModelPicker();
-      document.querySelectorAll("#role-capabilities-chips input").forEach(input => { input.disabled = false; });
-    }
-  }
-  // One-shot confirmation pulse; restarts cleanly on repeated saves.
-  function flashSaved(el) {
-    if (!el) return;
-    el.classList.remove("is-flash");
-    void el.offsetWidth;
-    el.classList.add("is-flash");
-  }
-  function selectRole(botId) {
-    if (botId && botId === editingBotId) return !roleSaving;
-    if (!canDiscardRole()) {
-      document.getElementById("cfg-bot-switcher").value = editingBotId || "";
-      return false;
-    }
-    loadBotConfigIntoForm(botId);
-    return true;
-  }
-  function renderRoleCapabilities(value) {
-    const container = document.getElementById("role-capabilities-chips");
-    if (!container) return;
-    const selected = new Set(Array.isArray(value) ? value : roleCapabilityKeys);
-    container.replaceChildren();
-    for (const key of roleCapabilityKeys) {
-      const chip = document.createElement("label"), input = document.createElement("input"), label = document.createElement("span");
-      chip.className = "role-cap-chip";
-      input.type = "checkbox"; input.value = key; input.checked = selected.has(key); input.disabled = roleSaving;
-      label.textContent = t(`cap${key[0].toUpperCase()}${key.slice(1)}`);
-      input.addEventListener("change", roleDraftChanged);
-      chip.append(input, label); container.appendChild(chip);
-    }
-    document.getElementById("role-capabilities-hint").textContent = currentLang === "en" ? "Future runs only; project permissions are separate. Planning requires the actual Leader's team root task. Review controls automatic review eligibility." : "仅后续 Run 生效，项目授权独立。统筹仅真实 Leader 的团队根任务可用；审查控制自动审查资格。";
-  }
-  function renderRolesCardsList() {
-    const list = document.getElementById("roles-cards-list");
-    if (!list) return;
-    list.replaceChildren();
-    employees.forEach(emp => {
-      const card = document.createElement("button");
-      card.type = "button"; card.disabled = roleSaving;
-      card.className = "role-nav-card" + (emp.id === editingBotId ? " active" : "");
-      card.dataset.employeeId = emp.id;
-      card.setAttribute("aria-pressed", String(emp.id === editingBotId));
-      card.setAttribute("aria-label", employeeDisplayName(emp));
-      const avatarBox = document.createElement("div");
-      avatarBox.className = "avatar-preview-box";
-      mountBotAvatar(avatarBox, emp, 26);
-      // One compact row per member: name, duty · level, and the model it runs on,
-      // so the whole team's setup can be scanned without opening each role.
-      const info = document.createElement("div");
-      info.className = "role-nav-card-info";
-      const name = document.createElement("div");
-      name.className = "role-nav-card-name";
-      name.textContent = employeeDisplayName(emp);
-      const sub = document.createElement("div");
-      sub.className = "role-nav-card-sub";
-      sub.textContent = `${roleTitle(emp.role)} · ${levelTitle(emp.task_level || "senior")}`;
-      const model = document.createElement("div");
-      model.className = "role-nav-card-model";
-      const thinking = emp.thinking_level && window.BotsTeamModelCapabilities ? window.BotsTeamModelCapabilities.label(emp.thinking_level, currentLang === "en") : "";
-      model.textContent = [emp.model_id || (currentLang === "en" ? "No model" : "未选模型"), thinking].filter(Boolean).join(" · ");
-      card.title = `${name.textContent}\n${sub.textContent}\n${emp.provider_id ? `${emp.provider_id} / ` : ""}${model.textContent}`;
-      info.append(name, sub, model);
-      card.append(avatarBox, info);
-      card.addEventListener("click", () => selectRole(emp.id));
-      list.appendChild(card);
+  // The role editor (Settings → Models & roles) lives in roles.js; the roster stays here.
+  function roleEditor() {
+    if (!roles) roles = new window.BotsTeamRoles({
+      api: apiFetch, language: () => currentLang, translate: t,
+      employees: () => employees, setEmployees: list => { employees = list; }, reloadEmployees: loadEmployees,
+      providers: () => configuredProviders, models: () => availableModels, leader: getLeaderEmployee,
+      employeeName: employeeDisplayName, roleName: roleLabel, avatar: mountBotAvatar,
+      resolveModel, formatTokens, onModelsChanged: () => composerControls?.refresh()
     });
-  }
-  function renderBotSwitcher(refreshForm = true) {
-    const preserveDraft = roleSaving || roleHasChanges();
-    const switcher = document.getElementById("cfg-bot-switcher");
-    if (switcher) {
-      switcher.replaceChildren();
-      employees.forEach(emp => {
-        const opt = document.createElement("option");
-        opt.value = emp.id;
-        opt.textContent = employeeDisplayName(emp);
-        switcher.appendChild(opt);
-      });
-    }
-    if (employees.length > 0) {
-      if (!preserveDraft && (!editingBotId || !employees.some(e => e.id === editingBotId))) {
-        editingBotId = employees[0].id;
-      }
-      if (switcher) switcher.value = editingBotId;
-    }
-    renderRolesCardsList();
-    if (refreshForm && editingBotId && !preserveDraft) loadBotConfigIntoForm(editingBotId);
+    return roles;
   }
 
   async function loadAvailableModels() {
@@ -1245,7 +1028,7 @@
       const res = await apiFetch("/api/models");
       const data = await res.json();
       if (res.ok) availableModels = data.models || [];
-      updateModelSuggestions();
+      roleEditor().refreshModels();
     } catch (e) { /* Manual model IDs remain usable when enumeration is unavailable. */ }
   }
 
@@ -1257,39 +1040,6 @@
     if (stored && (Object.prototype.hasOwnProperty.call(stored,"reasoning") || stored.thinkingLevelMap)) delete merged.supportedThinkingLevels;
     return merged;
   }
-  function selectedRoleModel() { return resolveModel(document.getElementById("cfg-provider").value,document.getElementById("cfg-model").value.trim()); }
-
-  function declaredThinkingLevels(model) {
-    if (model?.supportedThinkingLevels) return model.supportedThinkingLevels;
-    if (model && typeof window !== "undefined" && window.BotsTeamModelCapabilities) return window.BotsTeamModelCapabilities.supported(model);
-    return ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
-  }
-
-  function updateModelContextTip(applyDefault = false, savedThinking) {
-    const tip = document.getElementById("cfg-model-context-tip"), model = selectedRoleModel();
-    const select = document.getElementById("cfg-thinking"), previous = savedThinking ?? (select.value || "off");
-    const supported = declaredThinkingLevels(model);
-    const defaultLevel = window.BotsTeamModelCapabilities?.defaultThinking(model) || model?.botsteam?.thinkingLevel || model?.defaultThinkingLevel || "";
-    const preferred = applyDefault ? (defaultLevel || (supported.includes(previous) ? previous : supported[0])) : previous;
-    select.replaceChildren();
-    for (const level of supported) {
-      const option = document.createElement("option"); option.value = level;
-      option.textContent = typeof window !== "undefined" && window.BotsTeamModelCapabilities ? window.BotsTeamModelCapabilities.label(level, currentLang === "en") : level;
-      select.appendChild(option);
-    }
-    if (preferred && !supported.includes(preferred)) {
-      const option = document.createElement("option"); option.value = preferred; option.disabled = true;
-      option.textContent = `${preferred} · ${currentLang === "en" ? "not supported by this model" : "不在此模型支持列表中"}`; select.appendChild(option);
-    }
-    select.value = preferred || "off";
-    const effective = model && window.BotsTeamModelCapabilities ? window.BotsTeamModelCapabilities.effective(model) : model;
-    const context = effective?.contextWindow ? `${formatTokens(effective.contextWindow)} tokens` : t("unknownWindow");
-    const output = effective?.maxTokens ? ` · ${currentLang === "en" ? "Max output" : "最大输出"} ${formatTokens(effective.maxTokens)}` : "";
-    const source = model && !model.contextWindow ? (currentLang === "en" ? " · Pi custom-model default" : " · Pi 自定义模型默认") : "";
-    tip.textContent = `${t("contextLabel")} · ${context}${output}${source}`;
-    window.BotsTeamChoices?.refresh("cfg-thinking");
-  }
-
   async function openProjectFromPicker(project, target) {
     const index = projects.findIndex(item => item.id === project.id);
     if (index === -1) projects.unshift(project); else projects[index] = project;
@@ -1307,10 +1057,10 @@
     if (!settingsManager) {
       settingsManager = new window.BotsTeamSettings({
         api: apiFetch, language: () => currentLang, project:()=>currentProject, employees:()=>employees, employeeName: employeeDisplayName,
-        roleBusy: () => roleSaving,
+        roleBusy: () => roleEditor().saving,
         notice: showNotice,
         onRemoteProjectOpen: async (project, target) => {
-          if (roleSaving || settingsManager?.busy || permissionsManager?.busy || !canDiscardRole() || !settingsManager.canDiscard()) return false;
+          if (roleEditor().saving || settingsManager?.busy || permissionsManager?.busy || !roleEditor().canDiscard() || !settingsManager.canDiscard()) return false;
           const opened = await openProjectFromPicker(project, target);
           if (opened !== false) hideModal("bot-config-modal", true);
           return opened;
@@ -1318,16 +1068,17 @@
         onRemoteReady: () => { if (window.BotsTeamWorkspace?.isRemote(currentProject)) loadFiles(); },
         onProviders: providers => {
           configuredProviders = providers;
-          renderProviderSelect();
-          updateModelSuggestions();
+          roleEditor().renderProviders();
+          roleEditor().refreshModels();
           loadAvailableModels();
           renderSidebarBots(); composerControls?.refresh();
         },
         onLanguage: setLanguage,
         onPermissions: () => permissionsManager?.load(),
         onMCP:()=>mcpManager?.load(),
-        openKnowledge: () => { loadKnowledgeList(); showModal("knowledge-modal"); },
-        openPlugins: () => { loadPluginsList(); showModal("plugins-modal"); }
+        onPlugins: loadPluginsList,
+        // The memory sub-view may have been left selected under another project.
+        onSkills: () => { if (skillsView === "memory") loadKnowledgeList(); }
       });
       settingsManager.init();
     }
@@ -1336,323 +1087,13 @@
 
   async function loadProviders() { return getSettings().load(); }
 
-  function renderProviderSelect(selected) {
-    const select = document.getElementById("cfg-provider");
-    const previous = selected || select.value;
-    const ids = new Set(configuredProviders.map(provider => provider.id));
-    employees.forEach(employee => { if (employee.provider_id) ids.add(employee.provider_id); });
-    if (previous) ids.add(previous);
-    select.replaceChildren();
-    for (const id of ids) {
-      const option = document.createElement("option");
-      option.value = id;
-      option.textContent = id;
-      select.appendChild(option);
-    }
-    select.value = previous || configuredProviders[0]?.id || "";
-    window.BotsTeamChoices?.refresh("cfg-provider");
-  }
-
-  function roleProviderModels() {
-    const provider = document.getElementById("cfg-provider").value;
-    const all = availableModels.filter(model => model.provider === provider);
-    for (const model of configuredProviders.find(item => item.id === provider)?.models || []) {
-      const index = all.findIndex(item => item.id === model.id);
-      if (index < 0) all.push({ ...model, provider }); else all[index] = { ...all[index], ...model };
-    }
-    return all;
-  }
-  function renderRoleServiceTier(value) {
-    const api=configuredProviders.find(p=>p.id===document.getElementById("cfg-provider").value)?.api;
-    const model=selectedRoleModel() || {id:document.getElementById("cfg-model").value.trim()};
-    window.BotsTeamServiceTier?.renderBot(model,api,currentLang==="en",value,roleSaving);
-  }
-  function renderRoleModelPicker() {
-    const list = document.getElementById("role-model-options"), selected = document.getElementById("cfg-model").value.trim();
-    const provider = document.getElementById("cfg-provider").value, all = roleProviderModels();
-    const model = all.find(item => item.id === selected), summary = document.getElementById("role-model-selected");
-    summary.textContent = selected ? `${model?.name && model.name !== selected ? model.name + " · " : ""}${selected}${model ? "" : (currentLang === "en" ? " · manual / unlisted" : " · 手动 / 未列出")}` : (currentLang === "en" ? `Browse models · ${provider || "No provider"}` : `浏览模型 · ${provider || "未选服务商"}`);
-    renderRoleServiceTier();
-    const query = document.getElementById("role-model-search").value.trim().toLowerCase();
-    const filtered = all.filter(item => `${item.name || ""} ${item.id}`.toLowerCase().includes(query));
-    list.replaceChildren();
-    for (const item of filtered) {
-      const button = document.createElement("button"), name = document.createElement("span"), id = document.createElement("small");
-      button.type = "button"; button.className = "role-model-option"; button.disabled = roleSaving;
-      button.setAttribute("aria-pressed", String(item.id === selected));
-      name.textContent = item.name || item.id; id.textContent = item.id;
-      button.append(name, id);
-      button.addEventListener("click", () => {
-        if (roleSaving) return;
-        document.getElementById("cfg-model").value = item.id;
-        document.getElementById("role-model-picker").open = false;
-        updateModelSuggestions(); roleDraftChanged(); summary.focus();
-      });
-      list.appendChild(button);
-    }
-    if (!filtered.length) {
-      const empty = document.createElement("p"); empty.className = "settings-empty";
-      empty.textContent = currentLang === "en" ? "No matching enabled models. Enter an exact model ID below, or configure this provider." : "无匹配的已启用模型。可在下方手动输入 ID，或配置此服务商。";
-      list.appendChild(empty);
-    }
-  }
-  function changeRoleProvider() {
-    // Keep only a model actually listed by the new provider. Manual IDs must
-    // be explicitly entered again; never mutate another role's configuration.
-    const input = document.getElementById("cfg-model");
-    if (!roleProviderModels().some(model => model.id === input.value.trim())) input.value = "";
-    document.getElementById("role-model-search").value = "";
-    updateModelSuggestions(); roleDraftChanged();
-  }
-  function updateModelSuggestions() {
-    renderRoleModelPicker();
-    updateModelContextTip();
-    window.BotsTeamChoices?.refreshAll(); composerControls?.refresh();
-  }
-
-  function tryRenderAssetCard(container, text) {
-    if (!container || !text) return;
-    if (typeof container.querySelector === "function" && container.querySelector(".chat-rich-asset-card")) return;
-    if (Array.from(container.children || []).some(c => c.className === "chat-rich-asset-card")) return;
-    const match = text.match(/(?:assets\/|generated_asset_)[^\s"'`)]+\.(?:svg|png|jpg|pdf)/i);
-    if (match) {
-      const filePath = match[0];
-      const isSvg = filePath.endsWith(".svg");
-      const card = document.createElement("div");
-      card.className = "chat-rich-asset-card";
-
-      const left = document.createElement("div");
-      left.className = "asset-card-left";
-
-      const icon = document.createElement("span");
-      icon.className = "asset-card-icon";
-      mountIcon(icon, isSvg ? "image" : "file", 20);
-
-      const details = document.createElement("div");
-      details.className = "asset-card-details";
-
-      const title = document.createElement("div");
-      title.className = "asset-card-title";
-      title.textContent = filePath.split("/").pop();
-
-      const meta = document.createElement("div");
-      meta.className = "asset-card-meta";
-      meta.textContent = isSvg ? "SVG" : filePath.split(".").pop().toUpperCase();
-
-      details.appendChild(title);
-      details.appendChild(meta);
-      left.appendChild(icon);
-      left.appendChild(details);
-
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "asset-card-action-btn";
-      btn.textContent = currentLang === "en" ? "View" : "查看";
-      btn.addEventListener("click", () => {
-        const drawer = document.getElementById("files-drawer");
-        if (!drawer.classList.contains("open")) toggleFilesDrawer();
-        openFile(filePath);
-      });
-
-      card.appendChild(left);
-      card.appendChild(btn);
-      container.appendChild(card);
-    }
-  }
-
   function openBotSettings(targetTab = "providers", botID = "") {
-    if (roleSaving || settingsManager?.busy) return;
-    if (document.getElementById("bot-config-modal").classList.contains("active") && !canDiscardRole()) return;
-    if (botID && employees.some(employee => employee.id === botID)) editingBotId = botID;
-    if (employees.length > 0 && !editingBotId) editingBotId = employees[0].id;
-    loadBotConfigIntoForm(editingBotId);
-    getSettings().selectTab(targetTab);
+    if (roleEditor().saving || settingsManager?.busy) return;
+    if (document.getElementById("bot-config-modal").classList.contains("active") && !roleEditor().canDiscard()) return;
+    roleEditor().open(botID);
+    if (!getSettings().selectTab(targetTab)) return;
     loadProviders();
     showModal("bot-config-modal");
-  }
-
-  function loadBotConfigIntoForm(botId) {
-    document.getElementById("role-model-search").value = "";
-    document.getElementById("role-model-picker").open = false;
-    const heading = document.getElementById("role-display-heading");
-    const badge = document.getElementById("role-display-badge");
-    const delBtn = document.getElementById("btn-delete-bot");
-    if (!botId) {
-      editingBotId = null;
-      const leader = getLeaderEmployee();
-      if (heading) heading.textContent = currentLang === "en" ? "Custom Specialist" : "定制工程师";
-      if (badge) badge.textContent = currentLang === "en" ? "Unsaved draft" : "未保存的草稿";
-      if (delBtn) delBtn.style.display = "none";
-      document.getElementById("cfg-name").value = currentLang === "en" ? "Custom Specialist" : "定制工程师";
-      document.getElementById("cfg-role").value = "backend";
-      document.getElementById("cfg-level").value = "mid";
-      document.getElementById("cfg-avatar-input").value = "🤖";
-      mountBotAvatar(document.getElementById("avatar-preview"), { role: "backend" }, 52);
-      document.getElementById("btn-sync-leader-model").hidden = false;
-      renderProviderSelect(leader?.provider_id || configuredProviders[0]?.id || "");
-      document.getElementById("cfg-model").value = leader?.model_id || "";
-      updateModelContextTip(false, leader?.thinking_level || "off");
-      renderRoleServiceTier("auto"); // a new Bot never inherits the Leader's paid preference
-      document.getElementById("cfg-auto-compact").checked = true;
-      document.getElementById("cfg-compact-threshold").value = 75;
-      document.getElementById("cfg-threshold-val").textContent = "75%";
-      document.getElementById("cfg-instructions").value = "";
-      renderRoleCapabilities(null);
-      updateModelSuggestions();
-      markRoleLoaded(true);
-      const list = document.getElementById("roles-cards-list");
-      if (list) Array.from(list.children || []).forEach(el => el.classList.remove("active"));
-      return;
-    }
-    const emp = employees.find(e => e.id === botId);
-    if (!emp) return;
-    editingBotId = botId;
-    if (heading) heading.textContent = emp.name;
-    if (badge) badge.textContent = `${roleTitle(emp.role)} · ${levelTitle(emp.task_level || "senior")}`;
-    if (delBtn) delBtn.style.display = (emp.role === "leader" || emp.id === "bot_leader") ? "none" : "inline-flex";
-    document.getElementById("btn-sync-leader-model").hidden = emp.id === getLeaderEmployee()?.id;
-    document.getElementById("cfg-name").value = emp.name;
-    setRoleSelect(emp.role);
-    document.getElementById("cfg-level").value = emp.task_level || "senior";
-    document.getElementById("cfg-avatar-input").value = emp.avatar || "🤖";
-    mountBotAvatar(document.getElementById("avatar-preview"), emp, 52);
-    renderProviderSelect(emp.provider_id || "");
-    document.getElementById("cfg-model").value = emp.model_id || "";
-    updateModelContextTip(false, emp.thinking_level || "off");
-    renderRoleServiceTier(emp.service_tier||"auto");
-    document.getElementById("cfg-auto-compact").checked = emp.auto_compact !== false;
-    document.getElementById("cfg-compact-threshold").value = emp.compact_threshold || 75;
-    document.getElementById("cfg-threshold-val").textContent = `${emp.compact_threshold || 75}%`;
-    document.getElementById("cfg-instructions").value = emp.instructions || "";
-    const switcher = document.getElementById("cfg-bot-switcher");
-    if (switcher) switcher.value = botId;
-    renderRoleCapabilities(emp.tool_capabilities);
-    updateModelSuggestions();
-    markRoleLoaded();
-    const list = document.getElementById("roles-cards-list");
-    if (list) {
-      Array.from(list.children || []).forEach(el => {
-        el.classList.toggle("active", el.dataset?.employeeId === emp.id);
-      });
-    }
-  }
-  function duplicateCurrentBot() {
-    if (!canDiscardRole()) return;
-    const source = editingBotId ? employees.find(e => e.id === editingBotId) : null;
-    loadBotConfigIntoForm(null);
-    if (source) {
-      document.getElementById("cfg-name").value = `${source.name} (${currentLang === "en" ? "Copy" : "副本"})`;
-      setRoleSelect(source.role);
-      document.getElementById("cfg-level").value = source.task_level || "senior";
-      document.getElementById("cfg-avatar-input").value = source.avatar || "🤖";
-      mountBotAvatar(document.getElementById("avatar-preview"), source, 52);
-      renderProviderSelect(source.provider_id || "");
-      document.getElementById("cfg-model").value = source.model_id || "";
-      updateModelContextTip(false, source.thinking_level || "off");
-      renderRoleServiceTier("auto"); // cloning role/model is not consent to paid Fast
-      document.getElementById("cfg-auto-compact").checked = source.auto_compact !== false;
-      document.getElementById("cfg-compact-threshold").value = source.compact_threshold || 75;
-      document.getElementById("cfg-threshold-val").textContent = `${source.compact_threshold || 75}%`;
-      document.getElementById("cfg-instructions").value = source.instructions || "";
-      renderRoleCapabilities(source.tool_capabilities);
-    }
-    const heading = document.getElementById("role-display-heading");
-    const badge = document.getElementById("role-display-badge");
-    if (heading) heading.textContent = currentLang === "en" ? "New Custom Role" : "定制新角色";
-    if (badge) badge.textContent = currentLang === "en" ? "Derived copy" : "衍生副本";
-    updateModelSuggestions(); markRoleLoaded(true);
-  }
-  async function deleteCurrentBot() {
-    if (roleSaving || !editingBotId || !canDiscardRole()) return;
-    const emp = employees.find(e => e.id === editingBotId);
-    if (!emp || emp.role === "leader" || emp.id === "bot_leader") return;
-    if (!confirm(currentLang === "en" ? `Delete role "${emp.name}"?` : `确定删除角色「${emp.name}」？`)) return;
-    const targetID = editingBotId;
-    setRoleBusy(true);
-    try {
-      const res = await apiFetch(`/api/employees/${encodeURIComponent(targetID)}`, { method: "DELETE" });
-      if (!res.ok) {
-        const data = await res.json();
-        throw new Error(data.error || `HTTP ${res.status}`);
-      }
-      editingBotId = employees.find(e => e.id !== targetID)?.id || null;
-      await loadEmployees();
-      loadBotConfigIntoForm(editingBotId);
-    } catch (err) {
-      alert((currentLang === "en" ? "Delete failed: " : "删除失败：") + err.message);
-    } finally { setRoleBusy(false); }
-  }
-
-  async function saveBotConfiguration() {
-    if (roleSaving) return;
-    const targetID = editingBotId;
-    const name = document.getElementById("cfg-name").value.trim();
-    const role = document.getElementById("cfg-role").value;
-    const level = document.getElementById("cfg-level").value || "mid";
-    const avatar = document.getElementById("cfg-avatar-input").value.trim() || "🤖";
-    const provider = document.getElementById("cfg-provider").value.trim();
-    const model = document.getElementById("cfg-model").value.trim();
-    const thinking = document.getElementById("cfg-thinking").value;
-    const autoCompact = document.getElementById("cfg-auto-compact").checked;
-    const threshold = parseInt(document.getElementById("cfg-compact-threshold").value, 10) || 75;
-    const instructions = document.getElementById("cfg-instructions").value.trim();
-
-    const button = document.getElementById("btn-save-bot-cfg");
-    let feedback = document.getElementById("bot-save-feedback");
-    if (!feedback) {
-      feedback = document.createElement("p");
-      feedback.id = "bot-save-feedback";
-      feedback.className = "settings-feedback";
-      feedback.setAttribute("role", "status");
-      button.parentNode.prepend(feedback);
-    }
-    if (!name || !provider || !model) {
-      feedback.textContent = currentLang === "en" ? "Name, provider and model are required." : "请填写名称、服务商和模型。";
-      return;
-    }
-    if (selectedRoleModel() && !declaredThinkingLevels(selectedRoleModel()).includes(thinking)) {
-      feedback.textContent = currentLang === "en" ? "Choose a thinking level supported by this model, or update the model's capabilities first." : "请选择此模型支持的思考等级，或先在服务商中配置模型能力。";
-      return;
-    }
-    setRoleBusy(true);
-    feedback.textContent = currentLang === "en" ? "Saving…" : "正在保存…";
-
-    const payload = {
-      name: name,
-      role: role,
-      task_level: level,
-      avatar: avatar,
-      provider_id: provider,
-      model_id: model,
-      thinking_level: thinking,
-      service_tier: document.getElementById("cfg-service-tier")?.value || "auto",
-      instructions: instructions,
-      auto_compact: autoCompact,
-      compact_threshold: threshold,
-      tool_capabilities: selectedRoleCapabilities()
-    };
-
-    let saved = false;
-    try {
-      const res = await apiFetch(targetID ? `/api/employees/${encodeURIComponent(targetID)}` : "/api/employees", {
-        method: "POST", body: payload
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
-      editingBotId = targetID || data.id;
-      const savedRole = {...payload, id: editingBotId};
-      employees = targetID ? employees.map(emp => emp.id === targetID ? {...emp, ...savedRole} : emp) : [...employees, savedRole];
-      await loadEmployees();
-      saved = true;
-    } catch (error) {
-      feedback.textContent = error.message;
-    } finally { setRoleBusy(false); }
-    if (saved) {
-      // Refresh heading/badge/delete action from the saved role (new roles were "Unsaved draft").
-      loadBotConfigIntoForm(editingBotId);
-      feedback.textContent = currentLang === "en" ? "Saved. Applies to subsequent tasks." : "已保存，用于后续任务。";
-      flashSaved(feedback);
-    }
   }
 
   // --- Task Dispatching (Unified Send / Stop Button) ---
@@ -1662,7 +1103,7 @@
       api: apiFetch, language: () => currentLang, notice: showNotice, onDraft: saveComposerDraft, onBusy: updateSendStopButton,
       state: () => {
         const target = document.getElementById("dispatch-target-select").value || "team";
-        const employee = currentView.type === "bot" ? employees.find(member => member.id === currentView.id) : target === "team" ? employees.find(member => member.id === currentProject?.leader_employee_id) || getLeaderEmployee() : employees.find(member => member.id === target);
+        const employee = composerControls?.employee() || (currentView.type === "bot" ? employees.find(member => member.id === currentView.id) : target === "team" ? employees.find(member => member.id === currentProject?.leader_employee_id) || getLeaderEmployee() : employees.find(member => member.id === target));
         return { scope: draftKey(), enabled: !!currentProject && !isLoopConversation(), tasks: lastLoadedTasks.filter(taskInCurrentView), employee, model: employee ? modelForEmployee(employee) : null, blocked: dispatchBusy || workspaceAttachBusy || isLoopConversation() };
       }
     });
@@ -1675,27 +1116,32 @@
     const icon = document.getElementById("action-btn-icon");
     const label = document.getElementById("action-btn-label");
     if (!btn || !icon || !label) return;
-    if (isLoopConversation()) { btn.disabled = true; label.textContent = currentLang === "en" ? "Loop conversation" : "Loop 专属会话"; document.getElementById("btn-stop-current").hidden = true; document.getElementById("team-control-bar").hidden = true; document.getElementById("dispatcher-hint-text").textContent = currentLang === "en" ? "Manage or stop this plan in Loop plans" : "在 Loop 计划中管理或停止此计划"; return; }
+    if (isLoopConversation()) { document.getElementById("dispatcher-hint-text").classList.remove("is-steering"); btn.disabled = true; label.textContent = currentLang === "en" ? "Loop conversation" : "Loop 专属会话"; document.getElementById("btn-stop-current").hidden = true; document.getElementById("btn-steer").hidden = true; document.getElementById("dispatcher-hint-text").textContent = currentLang === "en" ? "Manage or stop this plan in Loop plans" : "在 Loop 计划中管理或停止此计划"; return; }
 
     const single = isSingleBotChat(), isRunning = activeTaskIDs.size > 0;
-    const teamBusy = !single && isRunning, waitingMembers = teamBusy && lastLoadedTasks.some(task => taskInCurrentView(task) && task.phase === "waiting_children" && ["pending","running"].includes(task.status));
+    const teamBusy = !single && isRunning;
     const waitingCleanup = teamBusy && lastLoadedTasks.some(task => taskInCurrentView(task) && cleanupPendingTask(task));
-    const hasText = !!document.getElementById("chat-input-text").value.trim(), stopOnly = isRunning && (teamBusy || !hasText);
-    btn.disabled = !currentProject || dispatchBusy || workspaceAttachBusy || historyMutationBusy() || mainContext?.isBusy() || (!isRunning && !hasText);
+    const hasText = !!document.getElementById("chat-input-text").value.trim(), stopOnly = isRunning && !hasText;
+    const steerButton = document.getElementById("btn-steer");
+    steerButton.hidden = !single || !isRunning; steerButton.disabled = !hasText || !currentProject || dispatchBusy || workspaceAttachBusy || historyMutationBusy() || mainContext?.isBusy();
+    steerButton.textContent = currentLang === "en" ? "Steer now" : "立即引导";
+    steerButton.title = currentLang === "en" ? "Send into the current run (queued until delivered)" : "发往当前运行（送达前为排队状态）";
+    btn.disabled = !currentProject || dispatchBusy || workspaceAttachBusy || historyMutationBusy() || (!teamBusy && mainContext?.isBusy()) || (!isRunning && !hasText);
     btn.setAttribute("aria-busy", String(dispatchBusy));
     const stop = document.getElementById("btn-stop-current");
-    stop.hidden = !isRunning || stopOnly; stop.disabled = dispatchBusy || workspaceAttachBusy;
+    // A team turn has two stops: the whole turn (main button) and one Bot (its row).
+    // Typing never morphs the main button; Enter sends the text as steering.
+    stop.hidden = !isRunning || stopOnly || teamBusy; stop.disabled = dispatchBusy || workspaceAttachBusy;
     stop.title = currentLang === "en" ? "Stop this chat, including queued follow-ups" : "停止此会话（含排队中的追问）"; stop.setAttribute("aria-label", stop.title);
-    document.getElementById("team-control-bar").hidden = single || activeTaskIDs.size === 0;
-    document.getElementById("btn-stop-team").disabled = !currentProject || dispatchBusy || activeTaskIDs.size === 0;
-    document.getElementById("team-active-count").textContent = activeTaskIDs.size ? `${activeTaskIDs.size} ${currentLang === "en" ? "unfinished tasks" : "项任务未结束"}` : "";
-    document.getElementById("dispatcher-hint-text").textContent = waitingCleanup ? (currentLang === "en" ? "Execution interrupted · cleanup unconfirmed; check SSH recovery" : "执行已中断 · 清理待核验；请检查 SSH 恢复") : teamBusy ? (currentLang === "en" ? `${waitingMembers ? "Leader waiting for members" : "Team working"} · square stops this conversation and its Bots` : `${waitingMembers ? "Leader 等待成员中" : "团队执行中"} · 方形按钮停止此对话及子 Bot`) : isRunning ? (currentLang === "en" ? "Enter to queue · square to stop" : "Enter 排队 · 方形按钮停止") : (currentLang === "en" ? "Enter to send · Shift+Enter for newline" : "Enter 发送 · Shift+Enter 换行");
-    btn.classList.toggle("btn-stop", stopOnly);
-    btn.classList.toggle("btn-send", !stopOnly);
-    if (stopOnly) {
-      btn.className = "grok-action-btn btn-stop";
-      mountIcon(icon, "square", 16);
-      label.textContent = teamBusy ? (currentLang === "en" ? "Stop conversation" : "停止整轮") : t("stop");
+    const input = document.getElementById("chat-input-text");
+    if (currentProject) input.placeholder = teamBusy ? (currentLang === "en" ? "Add a note to steer this turn…" : "补充一句，引导这一轮…") : t(single ? "directPlaceholder" : "inputPlaceholder");
+    // Design: during a team turn the steering hint is always visible, not only a title.
+    document.getElementById("dispatcher-hint-text").classList.toggle("is-steering", teamBusy && !waitingCleanup);
+    document.getElementById("dispatcher-hint-text").textContent = waitingCleanup ? (currentLang === "en" ? "Execution interrupted · cleanup unconfirmed; check SSH recovery" : "执行已中断 · 清理待核验；请检查 SSH 恢复") : teamBusy ? (currentLang === "en" ? "Enter steers this turn" : "Enter 引导这一轮") : isRunning ? (currentLang === "en" ? "Enter to queue · Steer now to guide · square to stop" : "Enter 排队追问 · 立即引导 · 方形按钮停止") : (currentLang === "en" ? "Enter to send · Shift+Enter for newline" : "Enter 发送 · Shift+Enter 换行");
+    if (stopOnly || teamBusy) {
+      btn.className = teamBusy ? "grok-action-btn btn-stop btn-stop-turn" : "grok-action-btn btn-stop";
+      mountIcon(icon, "square", teamBusy ? 12 : 16);
+      label.textContent = teamBusy ? (currentLang === "en" ? "Stop turn" : "停止整轮") : t("stop");
       btn.title = teamBusy ? (currentLang === "en" ? "Stop this conversation, including all child Bots; keep the draft" : "停止此对话的整轮任务，包括全部子 Bot；保留草稿") : t("stopTip");
     } else {
       btn.className = "grok-action-btn btn-send";
@@ -1714,20 +1160,49 @@
     }
   }
 
+  function currentSteerRoot() {
+    if (!currentProject || isLoopConversation()) return null;
+    const roots=lastLoadedTasks.filter(task => task.project_id === currentProject.id && taskInCurrentView(task) && !task.parent_id && !task.loop_id && ["pending","running"].includes(task.status))
+      .sort((a,b) => (Date.parse(a.created_at)||0)-(Date.parse(b.created_at)||0) || String(a.id).localeCompare(String(b.id)));
+    return roots.find(task => task.phase === "waiting_children" || task.status === "running") || roots[0] || null;
+  }
+
+  async function submitSteer() {
+    const input=document.getElementById("chat-input-text"), draft=input.value, message=draft.trim();
+    if (!message || !currentProject || dispatchBusy || workspaceAttachBusy || historyMutationBusy() || mainContext?.isBusy() || isLoopConversation()) return;
+    if (/^\/(?:[a-z-]+(?:\s|$)|$)/i.test(message)) return submitCurrentTask();
+    const projectID=currentProject.id, scope=draftKey(), navigation=chatNavigation, root=currentSteerRoot();
+    composerDrafts.set(scope,draft);
+    if(!root){showNotice(currentLang === "en" ? "No unfinished root task in this conversation; draft kept." : "当前会话没有未结束的根任务；草稿已保留。",true);return;}
+    dispatchBusy=true;updateSendStopButton();
+    try {
+      const response=await apiFetch(`/api/tasks/${encodeURIComponent(root.id)}/steer`,{method:"POST",body:{message,expected_run_id:root.run_id||""}});
+      const data=await response.json();
+      if(!response.ok)throw new Error(data.error||`HTTP ${response.status}`);
+      if(!data || typeof data.id!=="string" || !data.id || data.status!=="queued")throw new Error("Invalid steer receipt");
+      if(projectID===currentProject?.id && scope===draftKey() && navigation===chatNavigation) {
+        if(input.value===draft){input.value="";window.BotsTeamChatState?.resizeInput(input);}
+        if(composerDrafts.get(scope)===draft)composerDrafts.delete(scope);
+        composerHistory?.record(scope,draft);
+      }
+    } catch(error) {if(projectID===currentProject?.id && scope===draftKey() && navigation===chatNavigation)showNotice(t("sendError")+error.message,true);}
+    finally {dispatchBusy=false;updateSendStopButton();}
+  }
+
   async function stopCurrentTasks() {
     if (!currentProject || dispatchBusy || isLoopConversation()) return;
-    const projectID = currentProject.id;
+    const projectID = currentProject.id, scope = draftKey(), single = isSingleBotChat(), employeeID = currentView.type === "bot" ? currentView.id : conversationTarget();
     dispatchBusy = true;
     updateSendStopButton();
     try {
-      const paths = isSingleBotChat() ? [...activeTaskIDs].map(id => `/api/tasks/${encodeURIComponent(id)}/cancel`) : ["/api/team/stop"];
-      for (const path of paths) {
-        const ref = Object.values(taskCards).find(item => path === `/api/tasks/${encodeURIComponent(item.taskId)}/cancel`);
-        const response = await apiFetch(path, { method: "POST", body: path === "/api/team/stop" ? {project_id:projectID,conversation_id:currentConversationId||undefined} : {expected_run_id:ref?.runID || "",reason:"User stopped this direct conversation"} });
-        if (!response.ok) { const data = await response.json(); throw new Error(data.error || `HTTP ${response.status}`); }
+      const response = await apiFetch(single ? "/api/direct/stop" : "/api/team/stop", { method: "POST", body: {project_id:projectID,conversation_id:currentView.type === "project" ? currentConversationId || undefined : undefined,...(single ? {assigned_employee_id:employeeID} : {})} });
+      const data = await response.json();
+      if (!response.ok) {
+        if (single && data.task_ids?.length) { if (scope === draftKey()) showNotice((currentLang === "en" ? "Stop requested; cleanup is incomplete: " : "已请求停止，但清理尚未完成：") + (data.error || `HTTP ${response.status}`), true); return; }
+        throw new Error(data.error || `HTTP ${response.status}`);
       }
-      if (projectID === currentProject?.id) showNotice(t("stopped"));
-    } catch (error) { showNotice(t("stopError") + error.message, true); }
+      if (projectID === currentProject?.id && scope === draftKey()) showNotice(t("stopped"));
+    } catch (error) { if (scope === draftKey()) showNotice(t("stopError") + error.message, true); }
     finally {
       dispatchBusy = false;
       updateSendStopButton();
@@ -1742,7 +1217,7 @@
     const desc = draft.trim();
     if (!desc || !currentProject || dispatchBusy || workspaceAttachBusy || historyMutationBusy() || isLoopConversation()) return;
     const project = currentProject;
-    const draftID = draftKey(project.id);
+    const draftID = draftKey(project.id), navigation = chatNavigation;
     composerDrafts.set(draftID, draft);
     if (/^\/(?:[a-z-]+(?:\s|$)|$)/i.test(desc)) {
       const success = await mainContextUI()?.submit(desc);
@@ -1759,7 +1234,7 @@
     const target = currentView.type === "bot" ? currentView.id : selected;
     // Earlier turns of this conversation reach the Bot as a bounded server-side recap.
     const taskDesc = desc;
-    const conversationID = currentView.type === "bot" ? "" : currentConversationId;
+    const botSubmission = currentView.type === "bot", conversationID = botSubmission ? "" : currentConversationId;
     dispatchBusy = true;
     updateSendStopButton();
     const sendReceipt = conversationUI?.sending(document.getElementById("chat-timeline"), currentLang === "en");
@@ -1776,7 +1251,8 @@
         throw new Error(error.error || `HTTP ${response.status}`);
       }
       const created = typeof response.json === "function" ? await response.json() : null;
-      if (created?.conversation_id && project.id === currentProject?.id) conversationsUI?.load(created.conversation_id === conversationID ? "" : created.conversation_id);
+      composerHistory?.record(created?.conversation_id && !botSubmission ? draftKey(project.id, {type:"project"}, created.conversation_id) : draftID, draft);
+      if (created?.conversation_id && project.id === currentProject?.id && !botSubmission && navigation === chatNavigation) conversationsUI?.load(created.conversation_id === conversationID ? "" : created.conversation_id, {adoptDraft:!conversationID});
       if (created?.id && created.project_id === currentProject?.id && !lastLoadedTasks.some(task=>task.id===created.id)) { lastLoadedTasks.push(created); filterAndRenderTimeline(); }
       if (project.id === currentProject?.id && draftID === draftKey() && input.value === draft) { input.value = ""; window.BotsTeamChatState?.resizeInput(input); }
       if (composerDrafts.get(draftID) === draft) composerDrafts.delete(draftID);
@@ -1785,30 +1261,10 @@
     } catch (error) {
       if (project.id === currentProject?.id && draftID === draftKey()) {
         showNotice(t("sendError") + error.message, true);
-        if (window.BotsTeamWorkspace?.isRemote(project) && /quarantin|remote connection offline|remote cleanup|SSH connection/i.test(error.message)) {
-          const recover = document.createElement("button"); recover.type = "button"; recover.className = "text-btn";
-          recover.textContent = currentLang === "en" ? "Check SSH & execution recovery…" : "检查 SSH 与执行恢复…";
-          recover.addEventListener("click", () => { if (project.id === currentProject?.id) openBotSettings("remote-ssh"); });
-          document.getElementById("workspace-notice-text").appendChild(recover);
-        }
+        if (window.BotsTeamWorkspace?.isRemote(project)) sshRecover()?.sendError(error.message, document.getElementById("workspace-notice-text"));
       }
     }
     finally { sendReceipt?.remove?.(); dispatchBusy = false; updateSendStopButton(); }
-  }
-
-  // Backwards compatible functions for existing tests
-  async function submitSoloTask() {
-    await submitCurrentTask();
-  }
-
-  async function submitTeamTask() {
-    const targetSelect = document.getElementById("dispatch-target-select");
-    if (targetSelect) targetSelect.value = "team";
-    await submitCurrentTask();
-  }
-
-  async function triggerEmergencyPivot() {
-    await stopCurrentTasks();
   }
 
   // --- Timeline & Context Compaction ---
@@ -1908,7 +1364,7 @@
   function renderTodoDock(filtered) {
     if (!todoDock || !window.BotsTeamTodos) return;
     const lists = new Map(filtered.filter(task => taskStreams[task.id]?.todos).map(task => [task.id, taskStreams[task.id].todos]));
-    todoDock.render(window.BotsTeamTodos.select(filtered, lists));
+    todoDock.render(isSingleBotChat() ? window.BotsTeamTodos.select(filtered, lists) : null);
   }
 
   function taskInCurrentView(task) {
@@ -1947,7 +1403,7 @@
   function markdownOptions() {
     const projectID=currentProject?.id;
     const scope=draftKey(),current=()=>projectID===currentProject?.id&&scope===draftKey();
-    return {root:window.BotsTeamWorkspace.root(currentProject)||"",files:workbench?.filesLoaded?workbench.files:null,english:currentLang==="en",version:`${projectID}:${fileRenderVersion}`,open:path=>{if(current())workbench?.openArtifact(path);},download:window.BotsTeamWorkspace.isRemote(currentProject)?path=>{if(current())downloadRemote(path);}:null,openUrl:url=>{if(current())workbench?.navigate(url);}};
+    return {root:window.BotsTeamWorkspace.root(currentProject)||"",files:workbench?.filesLoaded?workbench.files:null,english:currentLang==="en",version:`${projectID}:${fileRenderVersion}`,open:path=>{if(current())workbench?.openArtifact(path);},download:window.BotsTeamWorkspace.isRemote(currentProject)?path=>{if(current())return downloadRemote(path);}:null,openUrl:url=>{if(current())workbench?.navigate(url);}};
   }
   function renderSpeechInto(target,blocks) {
     if(window.BotsTeamMessageProjection?.renderSpeech)window.BotsTeamMessageProjection.renderSpeech(target,blocks,markdownOptions());
@@ -1999,6 +1455,7 @@
     const ref = taskCards[taskID]; if (!ref) return;
     for (let parent=ref.card.parentElement;parent;parent=parent.parentElement) if(parent.classList?.contains("team-call-group"))parent.open=true;
     if (ref.details.hidden) ref.detailsHeader.click ? ref.detailsHeader.click() : (ref.details.hidden=false, renderActivity(ref));
+    timelineUserIntent();
     ref.card.scrollIntoView?.({block:"center",behavior:"smooth"}); ref.card.focus?.();
     ref.card.classList.add("is-located"); clearTimeout(ref.locateTimer); ref.locateTimer=setTimeout(()=>ref.card.classList.remove("is-located"),1400);
   }
@@ -2015,6 +1472,7 @@
     ref.interruptBtn.setAttribute("aria-busy", String(interruptingTasks.has(ref.taskId)));
     ref.continueBtn.hidden = ref.adjustBtn.hidden = !ref.latest || !stopped || !!ref.control?.replacement_task_id || isLoopConversation();
     ref.continueBtn.textContent=t("continueNew"); ref.adjustBtn.textContent=t("adjustRetry");
+    if (ref.sshRow?.update(ref.latest && !live && !ref.control?.replacement_task_id && !isLoopConversation() && !!window.BotsTeamWorkspace?.isRemote(currentProject) && window.BotsTeamSSHRecovery.isOffline(ref.lastSummary || ref.currentTask?.result_summary))) ref.continueBtn.hidden = true;
     ref.recoveryActions.hidden = ref.continueBtn.hidden && ref.adjustBtn.hidden;
     ref.phaseLabel.textContent = cleanupPendingTask(ref.currentTask) ? t(`phase_${ref.phase}`) : ref.control?.dispatch_paused ? t("dispatchPaused") : ref.control?.blocked_by ? t("blockedUpstream") : live && ref.phase ? t(`phase_${ref.phase}`) : "";
     ref.detailsHeader.textContent = t(ref.details.hidden ? "expandDetails" : "collapseDetails");
@@ -2036,10 +1494,10 @@
     if (isLoopConversation()) { openLoopTask(); return; }
     const projectID=currentProject?.id, key=`${rootID}\0${employeeID}`;
     if(!projectID||interruptingBots.has(key))return;
-    const refs=Object.values(taskCards).filter(ref=>ref.latest && ref.currentTask?.project_id===projectID && ref.currentTask?.parent_id===rootID && ref.empId===employeeID && ["running","pending"].includes(ref.status));
-    const targets=refs.map(ref=>({id:ref.taskId,runID:ref.runID||ref.currentTask?.run_id||""}));
+    const own=lastLoadedTasks.filter(task=>task.project_id===projectID && task.parent_id===rootID && task.assigned_employee_id===employeeID && ["running","pending"].includes(task.status));
+    const refs=own.map(task=>taskCards[task.id]).filter(Boolean),targets=own.map(task=>({id:task.id,runID:taskCards[task.id]?.runID||task.run_id||""}));
     if(!targets.length)return;
-    interruptingBots.add(key);
+    interruptingBots.add(key);scheduleTimelineRender();
     for(const ref of refs){interruptingTasks.add(ref.taskId);updateTaskActions(ref);}
     try {
       const results=await Promise.allSettled(targets.map(async target=>{
@@ -2066,6 +1524,7 @@
     for(const employee of employees){const option=document.createElement("option");option.value=employee.id;option.textContent=employeeDisplayName(employee);select.appendChild(option);}
     select.value=ref.empId;document.getElementById("retry-task-instructions").value="";document.getElementById("retry-task-error").textContent="";showModal("retry-task-modal");
   }
+  function sshRecover(){return sshRecover.ui||(sshRecover.ui=window.BotsTeamSSHRecovery?.create({api:apiFetch,english:()=>currentLang==="en",projectID:()=>currentProject?.id,notice:showNotice,openSettings:tab=>openBotSettings(tab),remote:()=>settingsManager?.remoteSSH,onReady:()=>loadFiles()}));}
   async function continueTask(ref, adjusted=false) {
     if(retryBusy || isLoopConversation())return;
     const source=adjusted?retryTask:{id:ref.taskId,projectID:currentProject.id,revision:ref.control?.revision||0};if(!source||source.projectID!==currentProject?.id)return;
@@ -2103,49 +1562,64 @@
     updateTaskActions(ref);
   }
 
-  // Live pipeline from the persisted plan; statuses come from the current task list.
-  function teamPipeline() {
-    if (!pipelineUI && typeof window !== "undefined" && window.BotsTeamPipeline) pipelineUI = new window.BotsTeamPipeline.UI({
-      employee: id => employees.find(member => member.id === id), name: employeeDisplayName,
-      avatar: (container, emp, size) => mountBotAvatar(container, emp, size), focus: focusTask
+  // One row per Bot, inside the Leader message that delegated (team-block.js).
+  function teamBlock() {
+    if (!teamBlockUI && typeof window !== "undefined" && window.BotsTeamTeamBlock) teamBlockUI = new window.BotsTeamTeamBlock.UI({
+      employee: id => employees.find(member => member.id === id), name: employeeDisplayName, avatar: (container, emp, size) => mountBotAvatar(container, emp, size),
+      focus: focusTask, refresh: scheduleTimelineRender, interrupt: interruptBot, interrupting: (rootID,employeeID) => interruptingBots.has(`${rootID}\0${employeeID}`),
+      continue: id => { const ref = taskRef(id); if (ref) continueTask(ref); }, retry: id => { const ref = taskRef(id); if (ref) openRetry(ref); },
+      run: id => messageProjection ? [...messageProjection.state(id).runs.values()].at(-1) || null : null, todos: id => taskStreams[id]?.todos, reply: finalReply, capability: id => pendingCapabilities.get(id) || "",
+      handoff: (task, fetch) => deliveryUI?.peek(task, fetch ? scheduleTimelineRender : null), path: path => window.BotsTeamMessages?.localPath(path, window.BotsTeamWorkspace.root(currentProject) || "") || path
     });
-    return pipelineUI;
+    return teamBlockUI;
   }
-
-  // Codex-style member rail: sub-Bots of the current team turn, beside the chat and
-  // independent of the workbench. Only the project group chat has team members.
+  function taskRef(id) { const task = lastLoadedTasks.find(item => item.id === id); return task ? {taskId:task.id, control:task.control, empId:task.assigned_employee_id} : null; }
+  // The Run's authoritative final reply (the task's result_summary is a bounded copy).
+  function finalReply(taskID) {
+    const runs = messageProjection ? [...messageProjection.state(taskID).runs.values()] : [];
+    return runs.reverse().find(run => run.terminal && typeof run.finalText === "string")?.finalText;
+  }
+  // One team block per turn: it sits where the Leader first delegated and merges
+  // every later plan of the same turn, so a Bot keeps one row and one stop.
+  // Later plans render nothing (null) at their own dispatch point.
+  function teamBoard(plan, node, rootID, view) {
+    const block = teamBlock(), plans = plansFor(rootID);
+    if (block && plans.length > 1 && plans.includes(plan.plan) && plan.plan !== plans[0]) { messageNodes.delete(plan.id); return null; }
+    node = messageNodes.get(`team:${rootID}`) || node;
+    if (!node) node = block ? block.create() : document.createElement("section");
+    block?.update(node, {plans: plans.length ? plans : [plan.plan], tasksByID: view.tasksByID, rootID, latest: rootID === view.latest, startedAt: plan.time, english: currentLang === "en",
+      extra: block ? window.BotsTeamTeamBlock.extras(plans, view.tasks.filter(task => task.parent_id === rootID)) : []});
+    messageNodes.set(`team:${rootID}`, node); return node;
+  }
+  // A later plan merged into its turn's block keeps an empty, hidden timeline slot.
+  function mergedPlanNode(node) {
+    if (node?._mergedPlan) return node;
+    node = document.createElement("div"); node.hidden = true; node._mergedPlan = true; return node;
+  }
   function plansFor(rootID) {
     const plans = messageProjection ? [...messageProjection.state(rootID).plans.values()].map(entry => entry.plan) : (taskStreams[rootID]?.plans || []).map(entry => entry.plan);
     return plans.filter(Boolean);
   }
-  function updateTeamRail(tasks) {
-    if (typeof window === "undefined" || !window.BotsTeamRail || !window.BotsTeamPipeline) return;
-    if (!teamRail) {
-      let collapsed = true;
-      try { collapsed = localStorage.getItem("botsteam_rail_collapsed") !== "0"; } catch { /* default compact */ }
-      teamRail = new window.BotsTeamRail.Rail({ root: document.getElementById("team-rail"), collapsed,
-        employee: id => employees.find(member => member.id === id), name: employeeDisplayName,
-        avatar: (container, emp, size) => mountBotAvatar(container, emp, size), focus: focusTask,
-        activity: taskID => { const ref = taskCards[taskID]; return ref?.presence && !ref.presence.hidden ? ref.presenceLabel?.textContent || "" : ""; },
-        interrupt: interruptBot,
-        interrupting: (rootID,employeeID) => interruptingBots.has(`${rootID}\0${employeeID}`),
-        onCollapse: value => { try { localStorage.setItem("botsteam_rail_collapsed", value ? "1" : "0"); } catch { /* preference only */ } } });
-    }
-    teamRail.update(tasks, plansFor, currentLang === "en", currentView.type === "project" && !!currentProject && !isSingleBotChat());
-    workspaceLayout?.apply();
-  }
 
   function renderTimeline(tasks) {
     const timeline=document.getElementById("chat-timeline"),hero=timeline.firstElementChild;
-    const atBottom=timeline.scrollHeight-timeline.scrollTop-timeline.clientHeight<80, oldTop=timeline.scrollTop;
+    beginTimelineRender(timeline);
     const single = isSingleBotChat();
     timeline.dataset.view = single ? "bot" : currentView.type;
     const tasksByID=new Map(tasks.map(task=>[task.id,task]));
     const entries=messageProjection ? messageProjection.project(tasks) : tasks.filter(task=>task.title!=="[Pivot] User requested task stop.").flatMap(task=>[...(!task.parent_id?[{id:`user:${task.id}`,kind:"user",task}]:[]),...(taskStreams[task.id]?.plans||[]).map((event,index)=>({id:`plan:${task.id}:${index}`,kind:"plan",plan:event.plan,task})),{id:`reply:${task.id}:legacy`,kind:"reply",task,status:task.status,text:task.result_summary||taskStreams[task.id]?.text||"",latest:true}]);
+    // Only the newest turn stays open; older settled team turns fold to one line,
+    // even when the newest request has not delegated (or never will).
+    const parents=new Set(single?[]:tasks.map(task=>task.parent_id).filter(Boolean)),planless=entry=>entry.kind==="reply"&&entry.latest&&!entry.task.parent_id&&parents.has(entry.task.id)&&!plansFor(entry.task.id).length;
+    const teamView={tasks,tasksByID,latest:[...entries].reverse().find(entry=>!entry.task.parent_id)?.task.id};
     const nodes=entries.map(entry=>{
       const task=entry.task;let node=messageNodes.get(entry.id);
-      if(entry.kind==="user") { if(!node)node=createUserMessage(task);node.firstElementChild.textContent=t("you"); }
-      else if(entry.kind==="plan") { const pipeline=teamPipeline();if(!node)node=pipeline?pipeline.create():document.createElement("section");pipeline?.update(node,entry.plan,tasksByID,currentLang==="en"); }
+      if(entry.kind==="user" || entry.kind==="steer") {
+        if(!node)node=createUserMessage(entry.kind==="steer"?{...task,description:entry.text}:task);
+        node.firstElementChild.textContent=t("you");
+        if(entry.kind==="steer") { if(!node._steerStatus){node._steerStatus=document.createElement("small");node._steerStatus.setAttribute("role","status");node.appendChild(node._steerStatus);} node._steerStatus.textContent=({queued:currentLang==="en"?"Queued · not yet delivered":"已排队 · 尚未送达",delivered:currentLang==="en"?"Delivered to Bot context":"已送达 Bot 上下文",failed:currentLang==="en"?"Delivery unconfirmed":"送达未确认"})[entry.status]||""; }
+      }
+      else if(entry.kind==="plan") node=teamBoard(entry,node,task.id,teamView)||mergedPlanNode(node);
       else {
         let ref=messageRefs.get(entry.id);
         if(!ref){node=createChatCard(task,entry.id);ref=taskCards[task.id];messageRefs.set(entry.id,ref);}else node=ref.card;
@@ -2155,54 +1629,31 @@
         if(entry.latest)taskCards[task.id]=ref;
         const member=employees.find(e=>e.id===task.assigned_employee_id);
         if(member&&ref.namedAs!==`${member.id}:${member.name}:${member.role}`){ref.namedAs=`${member.id}:${member.name}:${member.role}`;ref.nameNode.textContent=employeeDisplayName(member);mountBotAvatar(ref.avatarNode,member,24);}
-        node.dataset.messageId=entry.id;node.dataset.taskId=task.id;node.dataset.side=single||task.mode==="leader"||employees.find(e=>e.id===task.assigned_employee_id)?.role==="leader"?"left":"right";
-        const speechOnly = !single && currentView.type === "project";
-        const plans = Array.isArray(entry.plans) ? entry.plans : [];
-        // In the team view the pipeline sits inside the Leader's words, at the
-        // point where it delegated: opening text, pipeline, then what followed.
+        node.dataset.messageId=entry.id;node.dataset.taskId=task.id;node.dataset.side="left";
+        // Children without a persisted plan (legacy/direct delegation) still get a block.
+        const plans = planless(entry) ? [{id:`plan:children:${task.id}`,plan:{tasks:[]},time:task.created_at}] : Array.isArray(entry.plans) ? entry.plans : [];
+        // In the team view the team block sits inside the Leader's words, at the
+        // point where it delegated: opening text, team block, then what followed.
         const words=entry.speech||[{id:entry.id,start:0,text:entry.text,time:entry.time}],range=window.BotsTeamMessageProjection?.speechRange;
-        const split=speechOnly&&plans.length&&Number.isInteger(entry.planAt)&&range?{headSpeech:range(words,0,entry.planAt),tailSpeech:range(words,entry.planAt)}:null;
+        const split=plans.length&&Number.isInteger(entry.planAt)&&range?{headSpeech:range(words,0,entry.planAt),tailSpeech:range(words,entry.planAt)}:null;
         if(split){split.head=split.headSpeech.map(block=>block.text).join("");split.tail=split.tailSpeech.map(block=>block.text).join("");}
         ref.speech=split?split.headSpeech:words;
         ref.lastSummary=entry.text;
         applyTaskState(ref,entry.status,entry.text);
         if(!entry.text)renderMessageBody(ref,stoppedText(ref,entry.text));
-        if(ref.serviceTierStatus){const label=window.BotsTeamServiceTier?.runLabel(taskStreams[task.id]?.tiers?.[ref.runID],currentLang==="en")||"";ref.serviceTierStatus.textContent=label;ref.serviceTierStatus.hidden=!label;ref.serviceTierStatus.title=`Run ${ref.runID}`;}
         if(!entry.text&&["pending","running"].includes(entry.status))renderMessageBody(ref, "");
-        // Member replies carry their pipeline stage so processing order reads at a glance.
-        const stage = speechOnly && task.parent_id && window.BotsTeamPipeline?.stageLabel ? plansFor(task.parent_id).map(plan => window.BotsTeamPipeline.stageLabel(plan, task.id, currentLang === "en")).find(Boolean) || "" : "";
-        if (stage || ref.stepTag) {
-          if (!ref.stepTag) { ref.stepTag = document.createElement("span"); ref.stepTag.className = "chat-step-tag"; ref.authorInfo.insertBefore(ref.stepTag, ref.authorInfo.children[1] || null); }
-          ref.stepTag.textContent = stage; ref.stepTag.hidden = !stage;
-        }
-        conversationUI?.update(ref,entry,currentLang==="en",speechOnly);
-        ref.card.classList.toggle("speech-only",speechOnly);
-        // No process, metadata or duplicate stop controls below a team reply.
-        ref.actions.hidden = speechOnly;
-        ref.details.hidden = speechOnly;
-        // A working Leader may call tools before saying anything; keep its
-        // presence visible (avatar + state) instead of hiding the whole card.
-        // The Leader is the user's conversation partner: its reasoning for each Run
-        // sits above that Run's words as one collapsed line (open for the full text).
-        const leaderThought = speechOnly && task.mode === "leader" && !task.parent_id && entry.thinking ? entry.thinking : "";
-        if (leaderThought && window.BotsTeamActivity?.renderThinking) {
-          if (!ref.thinkingRow) { ref.thinkingRow = document.createElement("div"); ref.thinkingRow.className = "activity-row activity-thinking chat-thinking"; ref.card.insertBefore(ref.thinkingRow, ref.card.children[1] || null); }
-          const streaming = !!entry.activity && entry.lastStream === "thinking";
-          const version = `${entry.thinkingVersion}:${streaming}:${currentLang}`;
-          if (ref.thinkingRow._version !== version) { window.BotsTeamActivity.renderThinking(ref.thinkingRow, {text: leaderThought}, {english: currentLang === "en", streaming}); ref.thinkingRow._version = version; }
-        }
-        if (ref.thinkingRow) ref.thinkingRow.hidden = !leaderThought;
-        // The Leader's plan is part of the message that created it: its pipeline
+        // Team and single-Bot chats share the same speech-only transcript.
+        // Execution details are opened explicitly through the Bot/side inspector.
+        conversationUI?.update(ref,entry,currentLang==="en",true);
+        ref.card.classList.add("speech-only");
+        ref.actions.hidden = ref.details.hidden = true;
+        // The Leader's plan is part of the message that created it: its team block
         // sits right under that Run's words, not pinned to the top of the turn.
+        let boardCount = 0;
         if (plans.length || ref.planSlot) {
           if (!ref.planSlot) { ref.planSlot = document.createElement("div"); ref.planSlot.className = "chat-card-pipelines"; }
           if (ref.planSlot.parentElement !== ref.card) { const at = Array.from(ref.card.children).indexOf(ref.sumContent?.parentElement); ref.card.insertBefore(ref.planSlot, ref.card.children[at >= 0 ? at + 1 : 1] || null); }
-          const pipeline = teamPipeline(), boards = plans.map(plan => {
-            let board = messageNodes.get(plan.id);
-            if (!board) { board = pipeline ? pipeline.create() : document.createElement("section"); messageNodes.set(plan.id, board); }
-            pipeline?.update(board, plan.plan, tasksByID, currentLang === "en");
-            return board;
-          });
+          const boards = plans.map(plan => teamBoard(plan, messageNodes.get(plan.id), task.id, teamView)).filter(Boolean); boardCount = boards.length;
           if (boards.length !== ref.planSlot.children.length || boards.some((board, index) => ref.planSlot.children[index] !== board)) ref.planSlot.replaceChildren(...boards);
           ref.planSlot.hidden = !boards.length;
         }
@@ -2213,75 +1664,35 @@
           ref.planTail.hidden = !split?.tail;
           if (split?.tail) ref.typingCursor.style.display = "none";
         }
-        // Long member replies stay in the conversation but read as a preview;
-        // the Leader's words and Bot chats are never clamped.
-        setReplyClamp(ref, speechOnly && !!task.parent_id);
-        const statusOnly = speechOnly && !entry.text && !!entry.activity;
-        ref.card.classList.toggle("status-only", statusOnly);
-        ref.card.classList.toggle("thought-only", speechOnly && !entry.text && !entry.activity && !!leaderThought);
-        ref.card.classList.toggle("plan-only", speechOnly && !entry.text && !!plans.length);
+        const hasContent = words.some(block=>String(block.text||"").trim()) || entry.images?.length || entry.pendingImages?.length;
+        ref.card.classList.toggle("plan-only", !hasContent && boardCount > 0);
         ref.card.classList.toggle("plan-first", !!split && !split.head);
-        ref.card.hidden = speechOnly && !entry.text && !entry.activity && !leaderThought && !plans.length;
-        if(!speechOnly){
-          if(ref.details.dataset.userToggled!=="true")ref.details.hidden=false;
-          ref.detailsHeader.setAttribute("aria-expanded",String(!ref.details.hidden));
-          ref.detailsHeader.textContent=t(ref.details.hidden ? "expandDetails" : "collapseDetails");
-          if(!ref.details.hidden)renderActivity(ref);
-        }
+        ref.card.hidden = !hasContent && !boardCount;
+        // A real retry must stay visible, but is a status notice, not a Bot utterance.
+        const retryNotice = ref.card.hidden && entry.activity?.kind === "retry" && ref.presence;
+        if(ref.presence){ref.presence.classList.toggle("chat-retry-notice",!!retryNotice);if(!retryNotice && ref.presence.parentElement!==ref.authorInfo)ref.authorInfo.appendChild(ref.presence);}
+        if(retryNotice)node=ref.presence;
       }
       messageNodes.set(entry.id,node);return node;
     });
     const grouped = !single && currentView.type === "project" && conversationUI && timeline.insertBefore;
-    const layout = grouped ? conversationUI.layout(entries,nodes,tasks,currentProject?.id||"",currentLang==="en") : turnUsageUI && messageProjection ? turnUsageUI.layout(messageProjection.group(entries,tasks),entries,nodes) : nodes;
+    // A single-Bot view never delegates, so any member reply here belongs to an
+    // earlier team turn of this conversation, already shown as a team-block row.
+    const placed = grouped ? nodes : nodes.map((node,index)=>entries[index].kind==="reply"&&tasksByID.has(entries[index].task.parent_id)?null:node);
+    const layout = grouped ? conversationUI.layout(entries,nodes,tasks,currentProject?.id||"",currentLang==="en") : turnUsageUI && messageProjection ? turnUsageUI.layout(messageProjection.group(entries,tasks),entries,placed) : placed;
     const desired=[hero,...layout].filter(Boolean);
     if(timeline.insertBefore){for(let i=0;i<desired.length;i++){if(timeline.children[i]!==desired[i])timeline.insertBefore(desired[i],timeline.children[i]||null);}const keep=new Set(desired);for(const child of Array.from(timeline.children))if(!keep.has(child))child.remove();}
     else timeline.replaceChildren(...desired);
     const newIDs=new Set(entries.map(entry=>entry.id)),hasNew=[...newIDs].some(id=>!lastTimelineIDs.has(id));lastTimelineIDs=newIDs;
     if(hero)hero.style.display=tasks.length?"none":"";
-    if(atBottom)timeline.scrollTop=timeline.scrollHeight;else timeline.scrollTop=oldTop;
-    if(hasNew&&!atBottom)document.getElementById("btn-new-messages").hidden=false;
-    if(atBottom)document.getElementById("btn-new-messages").hidden=true;
-    updateTeamRail(tasks);
+    // Ignore DOM-induced clamping while rebuilding; restore the saved intent.
+    timelineExpectedTop = timeline.scrollTop;
+    applyTimelinePosition(timeline); observeTimeline(timeline);
+    if(hasNew&&!timelinePosition.bottom)document.getElementById("btn-new-messages").hidden=false;
+    if(timelinePosition.bottom)document.getElementById("btn-new-messages").hidden=true;
     updateSendStopButton();
     workbench?.syncBrowserContext?.();
     if(workbench?.inspectedTaskID)workbench.refreshMember?.(workbench.inspectedTaskID);
-  }
-
-  // Clamp only real overflow: natural height above CLAMP+SLACK, so a reply is
-  // never hidden for a line or two. ResizeObserver follows streaming and width.
-  const REPLY_CLAMP_PX = 360, REPLY_CLAMP_SLACK = 96;
-  function setReplyClamp(ref, on) {
-    if (!on && !ref.clamp) return;
-    if (!ref.clamp) {
-      const toggle = document.createElement("button"), box = ref.sumContent.parentElement;
-      toggle.type = "button"; toggle.className = "reply-clamp-toggle"; toggle.hidden = true;
-      toggle.setAttribute("aria-controls", ref.sumContent.id || "");
-      toggle.addEventListener("click", () => { ref.clamp.expanded = !ref.clamp.expanded; syncReplyClamp(ref, true); });
-      const at = box ? Array.from(box.children).indexOf(ref.sumContent) : -1;
-      box?.insertBefore(toggle, at >= 0 ? box.children[at + 1] || null : null);
-      ref.clamp = {on: false, expanded: false, overflow: false, toggle};
-      if (typeof ResizeObserver !== "undefined") { ref.clamp.observer = new ResizeObserver(() => measureReplyClamp(ref)); ref.clamp.observer.observe(ref.sumTextNode); }
-    }
-    if (ref.clamp.on !== on) { ref.clamp.on = on; measureReplyClamp(ref); } else syncReplyClamp(ref);
-  }
-  function measureReplyClamp(ref) {
-    const clamp = ref.clamp; if (!clamp) return;
-    clamp.overflow = clamp.on && (ref.sumTextNode.offsetHeight || 0) > REPLY_CLAMP_PX + REPLY_CLAMP_SLACK;
-    syncReplyClamp(ref);
-  }
-  function syncReplyClamp(ref, user = false) {
-    const clamp = ref.clamp, clamped = clamp.overflow && !clamp.expanded;
-    ref.card.classList.toggle("reply-clamped", clamped);
-    ref.card.classList.toggle("reply-expanded", clamp.overflow && clamp.expanded);
-    clamp.toggle.hidden = !clamp.overflow;
-    const label = t(clamp.expanded ? "replyCollapse" : "replyExpand");
-    if (clamp.toggle.textContent !== label) clamp.toggle.textContent = label;
-    clamp.toggle.setAttribute("aria-expanded", String(!!clamp.expanded));
-    // Collapsing a long reply must not strand the reader far below its card.
-    if (user && !clamp.expanded) {
-      const card = ref.card.getBoundingClientRect?.(), view = document.getElementById("chat-timeline")?.getBoundingClientRect?.();
-      if (card && view && card.top < view.top) ref.card.scrollIntoView?.({block: "start"});
-    }
   }
 
   function renderBadgeContent(badge, status) {
@@ -2362,11 +1773,6 @@
 
     author.appendChild(avatarWrap);
     author.appendChild(authorInfo);
-    if (task.parent_id) {
-      author.style.cursor = "pointer";
-      author.title = t("inspectDetailsHint");
-      author.addEventListener("click", () => focusTask(task.id));
-    }
 
     const meta = document.createElement("div");
     meta.className = "chat-meta";
@@ -2404,7 +1810,6 @@
     sumContent.appendChild(typingCursor);
 
     summaryBox.appendChild(sumContent);
-    const serviceTierStatus=document.createElement("p");serviceTierStatus.className="service-tier-run-status";serviceTierStatus.hidden=true;summaryBox.appendChild(serviceTierStatus);
 
     // Context Window Compaction & Usage Section
     const contextBox = document.createElement("div");
@@ -2458,8 +1863,7 @@
     const details = document.createElement("section");
     details.className = "bot-details";
     details.id = `details-${encodeURIComponent(messageID)}`;
-    const isSubtask = !!task.parent_id;
-    details.hidden = !isSubtask;
+    details.hidden = true;
     const summaryHeader = document.createElement("button");
     summaryHeader.type = "button";
     summaryHeader.className = "task-message-button details-toggle";
@@ -2498,13 +1902,12 @@
       const ref=messageRefs.get(messageID)||taskCards[task.id];if(!details.hidden&&ref)renderActivity(ref);
     });
     interruptBtn.addEventListener("click",()=>interruptTask(taskCards[task.id]));continueBtn.addEventListener("click",()=>continueTask(taskCards[task.id]));adjustBtn.addEventListener("click",()=>openRetry(taskCards[task.id]));
-    card.append(header,summaryBox,actions,details);
+    const sshRow=sshRecover()?.row(()=>continueTask(taskCards[task.id]));card.append(header,summaryBox,...(sshRow?[sshRow.el]:[]),actions,details);
 
     taskCards[task.id] = {
       card: card,
-      actions,recoveryActions,phaseLabel,lastActivityLabel,interruptBtn,interruptLabel,continueBtn,adjustBtn,copyBtn,latest:true,runID:task.run_id,control:task.control,phase:task.phase,
+      sshRow,actions,recoveryActions,phaseLabel,lastActivityLabel,interruptBtn,interruptLabel,continueBtn,adjustBtn,copyBtn,latest:true,runID:task.run_id,control:task.control,phase:task.phase,
       details,delivery,currentTask:task,detailsHeader:summaryHeader,authorInfo,nameNode:name,avatarNode:avatar,namedAs:emp?emp.id:"",
-      serviceTierStatus,
       empId: task.assigned_employee_id,
       taskId: task.id,
       channel: task.channel || "project",
@@ -2564,11 +1967,11 @@
 
   function handleStreamEvent(ev, replay = false) {
     const stream = taskStreams[ev.task_id] || (taskStreams[ev.task_id] = { text: "", lastID: 0 });
-    if (ev.id && ev.id <= stream.lastID) return;
-    stream.lastID = ev.id || stream.lastID;
+    const steerEvent=["steer_queued","steer_delivered","steer_failed"].includes(ev.type);
+    if (ev.id && ev.id <= stream.lastID && !steerEvent) return;
+    if (!steerEvent) stream.lastID = Math.max(stream.lastID,ev.id || 0);
     messageProjection?.ingest(ev);
-    activityProjection?.ingest(ev);
-    if(ev.type.startsWith("service_tier_"))stream.tiers=window.BotsTeamServiceTier?.ingest(stream.tiers,ev);
+    if (!steerEvent) activityProjection?.ingest(ev);
     if(ev.type.startsWith("permission_"))pollPermissions();
     questionInbox?.event(ev,replay);
     if (ev.type === "team_plan") {
@@ -2582,7 +1985,7 @@
     if(ev.type==="text_delta"){clearTimeout(presenceTimer);presenceTimer=setTimeout(()=>scheduleTimelineRender(),1650);}
     if (stream.text.length > 1024 * 1024) stream.text = stream.text.slice(-900000);
     const taskRefs = taskCards[ev.task_id];
-    if(taskRefs && ev.run_id)taskRefs.runID=ev.run_id;
+    if(taskRefs && ev.run_id && ev.type!=="image_generated" && !ev.type.startsWith("steer_"))taskRefs.runID=ev.run_id;
     if(ev.type==="task_phase"&&taskRefs){try{taskRefs.phase=JSON.parse(ev.payload).phase;updateTaskActions(taskRefs);}catch{}}
     const record=lastLoadedTasks.find(task=>task.id===ev.task_id);
     if(record && ev.type==="task_phase"){try{record.phase=JSON.parse(ev.payload).phase;}catch{}}
@@ -2619,7 +2022,7 @@
     let mutatesFiles=false;
     if(ev.type==="tool_execution_end"){try{mutatesFiles=["write","edit","bash"].includes(JSON.parse(ev.payload).toolName);}catch{}}
     if(terminal||mutatesFiles)scheduleWorkspaceRefresh();
-    if(["run_starting","run_ready","text_delta","assistant_message_start","assistant_message_end","team_plan","todo_update","tool_execution_start","tool_execution_end","task_phase","loop_round","remote_execution","remote_cleanup_confirmed","remote_cleanup_external"].includes(ev.type)||ev.type.startsWith("permission_")||ev.type.startsWith("question_")||ev.type.startsWith("service_tier_")||terminal)scheduleTimelineRender();
+    if(["auto_retry_start","auto_retry_end","steer_queued","steer_delivered","steer_failed","image_generated","run_starting","run_ready","text_delta","assistant_message_start","assistant_message_end","team_plan","todo_update","tool_execution_start","tool_execution_end","task_phase","loop_round","remote_execution","remote_cleanup_confirmed","remote_cleanup_external"].includes(ev.type)||ev.type.startsWith("permission_")||ev.type.startsWith("question_")||terminal)scheduleTimelineRender();
   }
 
   // --- Workspace Files & Editor (Retained IDE Experience) ---
@@ -2635,7 +2038,7 @@
         // An offline SSH project is a state, not an error: no local fallback, show how to reconnect.
         renderFileList([]);
         const empty = document.querySelector("#file-list .empty-state");
-        if (empty) empty.textContent = currentLang === "en" ? "SSH not connected. Reconnect from the workspace menu → SSH connection & approvals…" : "SSH 未连接。请在工作区菜单「SSH 连接与授权…」中重新连接。";
+        if (empty) { empty.textContent = currentLang === "en" ? "SSH not connected. " : "SSH 未连接。"; const reconnect = sshRecover()?.button("text-btn"); if (reconnect) empty.appendChild(reconnect); }
         return;
       }
       if (!res.ok) throw new Error(files.error || `HTTP ${res.status}`);
@@ -2664,7 +2067,7 @@
       const f = typeof file === "string" ? { path: file, name: file } : file;
       const item = document.createElement("button");
       item.type = "button";
-      item.className = "file-item" + (f.path === currentFile ? " active" : "");
+      item.className = "file-item" + (f.path === getFileEditor().path ? " active" : "");
       item.dataset.filePath = f.path;
       item.title = f.path;
       const icon = document.createElement("span");
@@ -2675,7 +2078,7 @@
       name.textContent = f.name || f.path;
       item.appendChild(icon);
       item.appendChild(name);
-      if (!f.is_dir) item.addEventListener("click", () => openFile(f.path));
+      if (!f.is_dir) item.addEventListener("click", () => workbench ? workbench.openProjectFile(f.path) : openFile(f.path));
       if (remote && !f.is_dir) {
         // SSH files can be copied to this device to test or run them locally.
         const row = document.createElement("div"), download = document.createElement("button");
@@ -2690,136 +2093,22 @@
     });
   }
 
-  function updateEditorState() {
-    const dirty = !!currentFile && document.getElementById("code-content").value !== currentFileContent;
-    document.getElementById("editor-save-status").textContent = dirty ? t("unsaved") : "";
-    const save = document.getElementById("btn-save-file");
-    save.disabled = !currentFile || currentFileMissing || fileSaveBusy;
-    save.setAttribute("aria-busy", String(fileSaveBusy));
-  }
-
-
-  function setEditorMode(mode) {
-    currentEditorMode = mode === "diff" || currentFileMissing ? "diff" : "source";
-    const diff = currentEditorMode === "diff";
-    const btnSource = document.getElementById("btn-editor-mode-source");
-    const btnDiff = document.getElementById("btn-editor-mode-diff");
-    btnDiff?.classList.toggle("active", diff);
-    btnSource?.classList.toggle("active", !diff);
-    if (btnSource) btnSource.disabled = currentFileMissing;
-    document.getElementById("code-content").style.display = diff ? "none" : "block";
-    document.getElementById("diff-viewer").style.display = diff ? "flex" : "none";
-    document.getElementById("btn-save-file").style.display = diff ? "none" : "";
-    if (diff) loadDiff(currentFile);
-    else { diffSequence++; updateEditorState(); }
-  }
-
-  function diffNotice(viewer, text, error = false) {
-    const notice = document.createElement("div");
-    notice.className = "diff-empty-notice" + (error ? " is-error" : "");
-    notice.textContent = text; // server/model-influenced text is never parsed as HTML
-    viewer.replaceChildren(notice);
-  }
-
-  async function loadDiff(filePath) {
-    const viewer = document.getElementById("diff-viewer");
-    if (!viewer || !currentProject || !filePath) return;
-    const projectID = currentProject.id, sequence = ++diffSequence, english = currentLang === "en";
-    const stale = () => sequence !== diffSequence || projectID !== currentProject?.id || filePath !== currentFile || currentEditorMode !== "diff";
-    diffNotice(viewer, english ? "Loading diff…" : "正在读取改动对比…");
-    try {
-      const res = await apiFetch(`/api/diff?project_id=${encodeURIComponent(projectID)}&path=${encodeURIComponent(filePath)}`);
-      const data = await res.json();
-      if (stale()) return;
-      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
-      renderDiffViewer(viewer, data, english);
-    } catch (err) {
-      if (!stale()) diffNotice(viewer, err.message || String(err), true);
-    }
-  }
-
-  function renderDiffViewer(viewer, data, english) {
-    const el = (tag, cls, text) => { const node = document.createElement(tag); node.className = cls; if (text !== undefined) node.textContent = text; return node; };
-    const status = ["modified", "added", "deleted", "unchanged"].includes(data.status) ? data.status : "modified";
-    const labels = { modified: ["已修改", "Modified"], added: ["新增", "Added"], deleted: ["已删除", "Deleted"], unchanged: ["无改动", "Unchanged"] };
-    const metaBar = el("div", "diff-meta-bar"), metaLeft = el("div", "diff-meta-left");
-    const counts = el("span", "diff-counts");
-    counts.append(el("span", "diff-add-count", `+${Number(data.additions) || 0}`), el("span", "diff-del-count", `-${Number(data.deletions) || 0}`));
-    const baseline = el("span", "diff-baseline", data.baseline === "git_head" ? (english ? "vs Git HEAD" : "对比 Git HEAD") : (english ? "No Git baseline" : "无 Git 基线"));
-    metaLeft.append(el("span", `diff-status-pill ${status}`, labels[status][english ? 1 : 0]), counts, baseline);
-    const copyBtn = el("button", "diff-copy-btn", english ? "Copy diff" : "复制 Diff");
-    copyBtn.type = "button";
-    copyBtn.disabled = !data.diff;
-    copyBtn.addEventListener("click", () => {
-      navigator.clipboard?.writeText(data.diff).then(() => {
-        copyBtn.textContent = english ? "Copied" : "已复制";
-        setTimeout(() => { copyBtn.textContent = english ? "Copy diff" : "复制 Diff"; }, 1800);
-      }).catch(() => {});
+  function getFileEditor() {
+    if (!fileEditor) fileEditor = new window.BotsTeamFileEditor({
+      api: apiFetch, project: () => currentProject, language: () => currentLang,
+      translate: t, notice: showNotice, workbench: () => workbench,
+      markdownOptions, download: downloadRemote,
+      readOnly: () => !!projectManager?.deleting.has(currentProject?.id)
     });
-    metaBar.append(metaLeft, copyBtn);
-    const content = el("div", "diff-content");
-    viewer.replaceChildren(metaBar, content);
-    const note = text => content.appendChild(el("div", "diff-empty-notice", text));
-    if (data.truncated) return note(english ? "File or change is too large to display line by line (512 KiB / 2000 edits)." : "文件或改动过大，无法逐行展示（上限 512 KiB / 2000 处编辑）。");
-    if (data.binary) return note(english ? "Binary file changed; no line diff." : "二进制文件有变化，无法逐行对比。");
-    if (status === "unchanged" || !data.diff) return note(english ? "Matches Git HEAD · no uncommitted changes." : "与 Git HEAD 一致 · 没有未提交改动。");
-    let hunk = null;
-    for (const line of String(data.diff).split("\n")) {
-      if (line.startsWith("@@")) {
-        hunk = el("div", "diff-hunk");
-        hunk.appendChild(el("div", "diff-hunk-header", line));
-        content.appendChild(hunk);
-        continue;
-      }
-      if (!hunk || !line) continue;
-      const kind = line[0] === "+" ? "add" : line[0] === "-" ? "del" : "context";
-      const row = el("div", `diff-line ${kind}`);
-      row.append(el("span", "diff-line-gutter", kind === "add" ? "+" : kind === "del" ? "−" : " "), el("span", "diff-line-text", line.slice(1)));
-      hunk.appendChild(row);
-    }
+    return fileEditor;
   }
 
-  async function openFile(filePath, mode = "source") {
-    workbench?.open?.();
-    workbench?.select("files");
-    if (!currentProject || !filePath) return;
-    if (filePath === currentFile) {
-      if (mode && mode !== currentEditorMode) setEditorMode(mode);
-      return;
-    }
-    if (currentFile && !currentFileMissing && document.getElementById("code-content").value !== currentFileContent &&
-        !confirm(currentLang === "en" ? "Discard unsaved edits and open another file?" : "丢弃未保存的修改并打开其他文件？")) return;
-    const reqProject = currentProject.id, reqSeq = ++fileOpenSequence;
-    try {
-      const res = await apiFetch(`/api/file?project_id=${encodeURIComponent(reqProject)}&path=${encodeURIComponent(filePath)}`);
-      const data = await res.json();
-      if (reqSeq !== fileOpenSequence || reqProject !== currentProject?.id) return;
-      // A file deleted this turn has no source, but its removal is still reviewable.
-      const missing = !res.ok && res.status === 404 && mode === "diff";
-      if (!res.ok && !missing) throw new Error(data.error || `HTTP ${res.status}`);
-      currentFile = filePath;
-      currentFileMissing = missing;
-      currentFileVersion = missing ? "" : data.version;
-      currentFileProject = reqProject;
-      currentFileContent = missing ? "" : data.content;
-      document.getElementById("editor-current-path").textContent = filePath;
-      document.getElementById("code-content").value = currentFileContent;
-      document.getElementById("editor-pane").style.display = "flex";
-      document.getElementById("btn-save-file").textContent = t("save");
-      const fileDownload = document.getElementById("btn-download-file");
-      if (fileDownload) fileDownload.hidden = missing || !window.BotsTeamWorkspace?.isRemote(currentProject);
-      document.querySelectorAll("[data-file-path]").forEach(item => item.classList.toggle("active", item.dataset.filePath === filePath));
-      setEditorMode(mode || "source");
-    } catch (error) {
-      if (reqSeq !== fileOpenSequence || reqProject !== currentProject?.id) return;
-      // Binary or large SSH files cannot be edited here; offer to download them instead.
-      if (window.BotsTeamWorkspace?.isRemote(currentProject) && /512 KiB|not UTF-8|oversized/i.test(error.message || "")) {
-        downloadRemote(filePath, false, true);
-        return;
-      }
-      showNotice(t("fileOpenError") + error.message, true);
-    }
-  }
+  // Navigation and desktop quit share one editor-owned dirty/saving contract.
+  function hasUnsavedChanges() { return getFileEditor().hasUnsavedChanges() || roleEditor().saving || roleEditor().hasChanges() || settingsManager?.dirty || settingsManager?.busy || workflowsManager?.dirty || workflowsManager?.busy; }
+  function handleBeforeUnload(event) { if (hasUnsavedChanges()) { event.preventDefault(); event.returnValue = ""; } }
+  window.BotsTeamHasUnsavedChanges = hasUnsavedChanges;
+  function openFile(path, mode = "source") { return getFileEditor().open(path, mode); }
+  function saveCurrentFile() { return getFileEditor().save(); }
 
   // Remote (SSH) files and folders are copied to this device on request. A
   // preflight reports errors in the app and shows exactly what will be saved.
@@ -2829,50 +2118,27 @@
     return n >= 1 << 30 ? `${(n / (1 << 30)).toFixed(1)} GB` : n >= 1 << 20 ? `${(n / (1 << 20)).toFixed(1)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} B`;
   }
   async function downloadRemote(filePath, folder = false, notEditable = false) {
-    if (downloadBusy || !currentProject || !window.BotsTeamWorkspace?.isRemote(currentProject)) return;
+    if (downloadBusy) return {error:currentLang === "en" ? "Another download is being checked." : "正在检查另一个下载，请稍候。"}; if (!currentProject || !window.BotsTeamWorkspace?.isRemote(currentProject)) return;
     const english = currentLang === "en", projectID = currentProject.id, scope = draftKey();
     const query = `project_id=${encodeURIComponent(projectID)}&path=${encodeURIComponent(filePath || "")}${folder ? "&folder=1" : ""}`;
-    downloadBusy = true;
+    downloadBusy = true; showNotice(english ? "Checking download…" : "正在检查下载…");
     try {
-      const res = await apiFetch(`/api/files/download?${query}&check=1`), data = await res.json();
-      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      let res = await apiFetch(`/api/files/download?${query}&check=1`), data = await res.json();
       if (projectID !== currentProject?.id || scope !== draftKey()) return;
+      if (!res.ok && data.error === "remote connection offline" && window.BotsTeamSSHRecovery?.reconnect) { showNotice(english ? "Connecting to SSH…" : "正在连接 SSH…"); const connection = await window.BotsTeamSSHRecovery.reconnect(projectID, {api:apiFetch}); if (projectID !== currentProject?.id || scope !== draftKey()) return; if (connection.status !== "ready") throw new Error(["needs_decision", "needs_credential"].includes(connection.status) ? "SSH not connected" : connection.error || "remote connection offline"); res = await apiFetch(`/api/files/download?${query}&check=1`); data = await res.json(); }
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`); if (projectID !== currentProject?.id || scope !== draftKey()) return;
       const size = formatBytes(data.bytes), what = folder ? (english ? `${data.name} (${data.files} files, ${size})` : `${data.name}（${data.files} 个文件，${size}）`) : `${data.name}（${size}）`;
       const intro = notEditable ? (english ? "This file is binary or too large to edit here.\n\n" : "该文件是二进制或过大，无法在此编辑。\n\n") : "";
       const note = folder ? (english ? "\n\nSecrets (.env, keys, .git) and dependency folders (node_modules, .venv, .gradle…) are not included." : "\n\n不含密钥类文件（.env、密钥、.git）与依赖目录（node_modules、.venv、.gradle 等）。") : "";
       if (!confirm(`${intro}${english ? `Download ${what} from the SSH host to this device?` : `从 SSH 主机下载 ${what} 到本机？`}${note}`)) return;
-      const link = document.createElement("a");
-      link.href = `/api/files/download?${query}`; link.download = data.name || ""; link.rel = "noopener"; link.hidden = true;
-      document.body.appendChild(link); link.click(); link.remove();
-      showNotice(english ? `Downloading ${data.name}…` : `正在下载 ${data.name}…`);
+      const link = document.createElement("a"); link.href = `/api/files/download?${query}`; link.download = data.name || ""; link.rel = "noopener"; link.hidden = true;
+      document.body.appendChild(link); link.click(); link.remove(); showNotice(english ? `Downloading ${data.name}…` : `正在下载 ${data.name}…`); return {status:"started"};
     } catch (error) {
-      if (projectID === currentProject?.id && scope === draftKey()) showNotice((english ? "Download unavailable: " : "无法下载：") + (error.message || String(error)), true);
+      const raw = error.message || String(error), offline = /remote connection offline|SSH not connected|credential storage unavailable/i.test(raw), vault = /Safe Storage|keychain|credential storage unavailable/i.test(raw), message = vault ? (english ? "Saved SSH credentials are unavailable. Check BotsTeam Safe Storage access in Keychain, then reconnect SSH." : "无法读取已保存的 SSH 凭据。请检查钥匙串中的 BotsTeam Safe Storage 访问权限，再重新连接 SSH。") : offline ? (english ? "SSH is not connected. Reconnect SSH, then try downloading again." : "SSH 未连接，请重新连接后再下载。") : raw;
+      if (projectID === currentProject?.id && scope === draftKey()) { showNotice((english ? "Download unavailable: " : "无法下载：") + message, true); if (offline) sshRecover()?.sendError("remote connection offline", document.getElementById("workspace-notice-text")); } return {error:message};
     } finally { downloadBusy = false; }
   }
 
-  async function saveCurrentFile() {
-    if (!currentFile || !currentFileProject || fileSaveBusy) return;
-    const projectID = currentFileProject, path = currentFile, sequence = fileOpenSequence;
-    const editor = document.getElementById("code-content"), content = editor.value, version = currentFileVersion;
-    fileSaveBusy = true;
-    editor.readOnly = true; // a merged result must not overwrite typing that happened during the save
-    updateEditorState();
-    try {
-      // base lets the server merge an Agent's edit to other lines instead of refusing the save.
-      const res = await apiFetch("/api/file", { method: "POST", body: { project_id: projectID, path, content, expected_version: version, base: currentFileContent } });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.conflict ? (currentLang === "en" ? "the file was changed on the same lines meanwhile; copy your edits, then reopen it" : "文件在同一处已被修改，请复制你的修改后重新打开文件") : data.error || `HTTP ${res.status}`);
-      if (sequence !== fileOpenSequence || path !== currentFile || projectID !== currentFileProject) return;
-      currentFileVersion = data.version;
-      currentFileContent = data.merged ? data.content : content;
-      if (data.merged) { editor.value = data.content; showNotice(currentLang === "en" ? "Saved and merged with changes made meanwhile." : "已保存，并合并了期间其他人的修改。"); }
-      if (workbench?.previewPath === path) workbench.previewFile(path, false);
-      const btn = document.getElementById("btn-save-file");
-      btn.textContent = t("saved");
-      setTimeout(() => { if (sequence === fileOpenSequence) btn.textContent = t("save"); }, 2000);
-    } catch (error) { showNotice(t("saveError") + error.message, true); }
-    finally { fileSaveBusy = false; editor.readOnly = !!projectManager?.deleting.has(currentProject?.id); updateEditorState(); }
-  }
 
   // --- Modals & Drawer Management ---
   let workflowsManager = null, loopsManager = null;
@@ -2903,10 +2169,10 @@
   }
 
   function hideModal(id, discardConfirmed = false) {
-    if ((id === "bot-config-modal" && (roleSaving || settingsManager?.busy || (!discardConfirmed && permissionsManager?.busy))) || (id === "workflows-modal" && (workflowsManager?.busy || (!discardConfirmed && workflowsManager && !workflowsManager.canDiscard()))) || (id === "project-folder-modal" && projectManager?.busy)) return;
+    if ((id === "bot-config-modal" && (roleEditor().saving || settingsManager?.busy || (!discardConfirmed && permissionsManager?.busy))) || (id === "workflows-modal" && (workflowsManager?.busy || (!discardConfirmed && workflowsManager && !workflowsManager.canDiscard()))) || (id === "project-folder-modal" && projectManager?.busy)) return;
     if (id === "bot-config-modal") {
-      if (!discardConfirmed && (!canDiscardRole() || (settingsManager && !settingsManager.canDiscard()))) return;
-      roleBaseline = ""; roleNewDraft = false;
+      if (!discardConfirmed && (!roleEditor().canDiscard() || (settingsManager && !settingsManager.canDiscard()))) return;
+      roleEditor().discard();
       settingsManager?.hide();
       if (settingsManager?.dirty) settingsManager.edit(settingsManager.providers.find(provider => provider.id === settingsManager.selected) || null, true);
     }
@@ -2957,9 +2223,10 @@
 
   function handleComposerKeydown(event) {
     if (mainContextUI()?.keydown(event)) return;
+    if (currentProject && !isLoopConversation() && composerHistory?.keydown(event, document.getElementById("chat-input-text"), draftKey())) { saveComposerDraft(); return; }
     if (event.key === "Enter" && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
       event.preventDefault();
-      if (document.getElementById("chat-input-text").value.trim()) submitCurrentTask();
+      if (document.getElementById("chat-input-text").value.trim()) { if(activeTaskIDs.size && !isSingleBotChat()) submitSteer(); else submitCurrentTask(); }
     }
   }
 
@@ -2967,8 +2234,15 @@
     try {
       const res = await apiFetch("/api/plugins");
       const plugins = await res.json();
-      renderPluginsTable(plugins);
-    } catch (e) {}
+      if (!res.ok || !Array.isArray(plugins)) throw new Error(plugins?.error || `HTTP ${res.status}`);
+      pluginFeedback(""); renderPluginsTable(plugins);
+    } catch (error) { pluginFeedback((currentLang === "en" ? "Could not load plugins: " : "无法加载插件：") + error.message); }
+  }
+  // Failures are shown next to the table as well as in the notice bar.
+  function pluginFeedback(message) {
+    const feedback = document.getElementById("plugins-feedback");
+    if (feedback) feedback.textContent = message;
+    if (message) showNotice(message, true);
   }
 
   function renderPluginsTable(plugins) {
@@ -2995,7 +2269,7 @@
       tdName.textContent = p.name || p.id;
 
       const tdDesc = document.createElement("td");
-      tdDesc.textContent = p.description || "";
+      tdDesc.textContent = p.error || p.description || "";
 
       const tdDigest = document.createElement("td");
       tdDigest.style.fontFamily = "var(--font-mono)";
@@ -3005,22 +2279,44 @@
       const tdAction = document.createElement("td");
       const toggleBtn = document.createElement("button");
       toggleBtn.className = "grok-btn " + (p.enabled ? "grok-btn-danger" : "grok-btn-primary");
-      toggleBtn.textContent = p.enabled ? t("pluginDisable") : t("pluginEnable");
+      toggleBtn.textContent = p.enabled ? t("pluginDisable") : t("pluginEnable"); toggleBtn.disabled = !!p.error;
       toggleBtn.addEventListener("click", async () => {
-        await apiFetch(`/api/plugins/${encodeURIComponent(p.id)}/enable`, {
-          method: "POST",
-          body: { enabled: !p.enabled }
-        });
-        loadPluginsList();
+        if (toggleBtn.disabled) return; toggleBtn.disabled = true;
+        try {
+          const res = await apiFetch(`/api/plugins/${encodeURIComponent(p.id)}/enable`, {method:"POST", body:{enabled:!p.enabled}}), result = await res.json();
+          if (!res.ok) throw new Error(result.error || `HTTP ${res.status}`);
+          p.enabled = !p.enabled; toggleBtn.textContent = p.enabled ? t("pluginDisable") : t("pluginEnable"); await loadPluginsList();
+        } catch (error) { pluginFeedback((currentLang === "en" ? "Could not update plugin: " : "无法更改插件：") + error.message); }
+        finally { toggleBtn.disabled = !!p.error; }
       });
 
       tdAction.appendChild(toggleBtn);
-      tr.appendChild(tdName);
-      tr.appendChild(tdDesc);
-      tr.appendChild(tdDigest);
-      tr.appendChild(tdAction);
+      tr.append(tdName, tdDesc, tdDigest, tdAction);
       tbody.appendChild(tr);
     });
+  }
+
+  // Settings → Skills & memory has two sub-views; memory is loaded only while it is shown.
+  let skillsView = "skills";
+  function showSkillsView(view) {
+    skillsView = view === "memory" ? "memory" : "skills";
+    for (const key of ["skills", "memory"]) {
+      const active = key === skillsView, tab = document.getElementById(`btn-subnav-${key}`), pane = document.getElementById(`subpane-${key}-content`);
+      tab?.classList.toggle("active", active); tab?.setAttribute("aria-selected", String(active));
+      if (pane) pane.style.display = active ? "flex" : "none";
+    }
+    if (skillsView === "memory") loadKnowledgeList();
+  }
+  function memoryViewOpen() {
+    return skillsView === "memory" && settingsManager?.tab === "skills" && document.getElementById("bot-config-modal").classList.contains("active");
+  }
+
+  async function reloadPlugins() {
+    try {
+      const res = await apiFetch("/api/plugins/reload", { method: "POST" });
+      if (!res.ok) { const data = await res.json(); throw new Error(data.error || `HTTP ${res.status}`); }
+    } catch (error) { pluginFeedback((currentLang === "en" ? "Could not rescan plugins: " : "无法重新扫描插件：") + error.message); return; }
+    loadPluginsList();
   }
 
   function loadKnowledgeList() {
@@ -3033,15 +2329,6 @@
   // --- Event Listeners Attachment ---
 
   function setupEventListeners() {
-    if (window.BotsTeamBotFast) botFastManager = new window.BotsTeamBotFast({
-      api: apiFetch, employees: () => employees, providers: () => configuredProviders, model: modelForEmployee,
-      language: () => currentLang, name: employeeDisplayName, notice: showNotice,
-      onBusy: () => composerControls?.refresh(),
-      onSaved: saved => {
-        employees = employees.map(employee => employee.id === saved.id ? { ...employee, service_tier: saved.service_tier } : employee);
-        renderSidebarBots(); composerControls?.refresh();
-      }
-    });
     workspaceLayout = new window.BotsTeamLayout(); workspaceLayout.init();
     deliveryUI = new window.BotsTeamDelivery({api:apiFetch,project:()=>currentProject,language:()=>currentLang,open:path=>workbench?.openArtifact(path)});
     if (window.BotsTeamTodos) todoDock = new window.BotsTeamTodos.TodoDock(document.getElementById("todo-dock"), {language:()=>currentLang,name:id=>{const member=employees.find(e=>e.id===id);return member?employeeDisplayName(member):"";}});
@@ -3050,13 +2337,13 @@
     if (window.BotsTeamConversations) conversationsUI = new window.BotsTeamConversations({api:apiFetch,project:()=>isDirectoryless()?null:currentProject,language:()=>currentLang,icon:mountIcon,onSelect:selectConversation,onRemoved:conversationRemoved,onDeleteState:updateWorkspaceUI,notice:showNotice,rerender:renderConversationRail});
     if (window.BotsTeamTurnChanges) turnChangesUI = new window.BotsTeamTurnChanges({api:apiFetch,project:()=>currentProject,language:()=>currentLang,open:(path,mode)=>mode==="diff"?openFile(path,"diff"):workbench?.openArtifact(path),name:id=>{const member=employees.find(e=>e.id===id);return member?employeeDisplayName(member):"";}});
     if (window.BotsTeamTurnUsage) turnUsageUI = new window.BotsTeamTurnUsage({api:apiFetch,project:()=>currentProject,scope:()=>draftKey(),language:()=>currentLang,name:id=>{const member=employees.find(e=>e.id===id);return member?employeeDisplayName(member):"";}});
-    if (conversationUI) conversationUI.footer = (group,latest) => [turnChangesUI?.card(group,latest),turnUsageUI?.card(group)].filter(Boolean);
+    if (conversationUI) conversationUI.footer = (group,latest) => window.BotsTeamTurnChanges.footer(group,[turnChangesUI?.card(group,latest),turnUsageUI?.card(group)]);
     workbench = new window.BotsTeamWorkbench({
       api: apiFetch, project: () => currentProject, language: () => currentLang, refreshFiles: loadFiles, openFile, notice: showNotice, layout: workspaceLayout,
       download: path => downloadRemote(path),
       recoverRemote: () => openBotSettings("remote-ssh"),
       browserContext, activity: () => activityProjection,
-      task: (id) => lastLoadedTasks.find(t => t.id === id) || taskCards[id]?.currentTask,
+      task: (id) => lastLoadedTasks.find(t => t.id === id) || taskCards[id]?.currentTask, tasks: () => lastLoadedTasks.filter(taskInCurrentView),
       employee: (id) => employees.find(e => e.id === id),
       employeeDisplayName: (emp) => employeeDisplayName(emp),
       delivery: () => deliveryUI,
@@ -3071,8 +2358,10 @@
         return null;
       },
       interrupt: (taskID) => { const ref = taskCards[taskID]; if (ref) return ref.currentTask?.parent_id ? interruptBot(ref.currentTask.parent_id,ref.empId) : interruptTask(ref); },
-      continue: (taskID) => { const ref = taskCards[taskID]; if (ref) continueTask(ref); },
-      retry: (taskID) => { const ref = taskCards[taskID]; if (ref) openRetry(ref); }
+      continue: (taskID) => { const ref = taskCards[taskID] || taskRef(taskID); if (ref) continueTask(ref); },
+      retry: (taskID) => { const ref = taskCards[taskID] || taskRef(taskID); if (ref) openRetry(ref); },
+      // Member detail: the Run's full final reply and the member's own checklist.
+      reply: finalReply, todos: taskID => taskStreams[taskID]?.todos
     });
     workbench.init();
     window.workbench = workbench;
@@ -3080,30 +2369,24 @@
     permissionsManager.init();
     if(window.BotsTeamMCP){mcpManager=new window.BotsTeamMCP({api:apiFetch,project:()=>currentProject,language:()=>currentLang});mcpManager.init();}
     composerControls = new window.BotsTeamComposer({
-      project: () => currentProject, projects: () => projects, view: () => currentView, language: () => currentLang,
+      project: () => currentProject, projects: () => projects, view: () => currentView, language: () => currentLang, conversations: () => currentView.type === "project" ? conversationsUI : null,
       employees: () => employees, providers: () => configuredProviders, permissions: () => permissionsManager,
       target: () => document.getElementById("dispatch-target-select").value,
-      employee: () => currentView.type === "bot" ? employees.find(employee => employee.id === currentView.id) : document.getElementById("dispatch-target-select").value === "team" ? getLeaderEmployee() : employees.find(employee => employee.id === document.getElementById("dispatch-target-select").value),
+      employee: () => currentView.type === "bot" ? employees.find(employee => employee.id === currentView.id) : document.getElementById("dispatch-target-select").value === "team" ? employees.find(employee => employee.id === currentProject?.leader_employee_id) || getLeaderEmployee() : employees.find(employee => employee.id === document.getElementById("dispatch-target-select").value),
       employeeName: employee => employee ? employeeDisplayName(employee) : t("teamOption"), projectName: projectDisplayName, model: modelForEmployee,
       setTarget: id => { const select=document.getElementById("dispatch-target-select");select.value=id;select.dispatchEvent(new Event("change",{bubbles:true})); },
       changeWorkspace: async id => currentView.type === "bot" ? changeBotWorkspace(id) : switchProject(id),
       workspaceBusy: () => workspaceAttachBusy,
       addWorkspace: () => projectManager?.open(currentView.type === "bot" ? {...currentView} : undefined), openSettings: openBotSettings, notice: showNotice,
       addRemoteWorkspace: () => projectManager?.openRemote(currentView.type === "bot" ? {...currentView} : undefined),
-      serviceTierBusy: id => !!botFastManager?.isBusy(id),
-      saveServiceTier: (employee, value) => botFastManager.save(employee, value),
       saveModel: async (employee,provider,model,thinking) => {
-        const supported=declaredThinkingLevels(model),same=employee.provider_id===provider&&employee.model_id===model.id;
-        const preferred=thinking || (same&&supported.includes(employee.thinking_level)?employee.thinking_level:window.BotsTeamModelCapabilities.defaultThinking(model));
-        if (!supported.includes(preferred)) throw new Error(currentLang === "en" ? "This reasoning level is not supported by the model." : "此模型不支持该推理等级。");
-        const response=await apiFetch(`/api/employees/${encodeURIComponent(employee.id)}`,{method:"POST",body:{provider_id:provider,model_id:model.id,thinking_level:preferred,auto_compact:employee.auto_compact!==false,compact_threshold:employee.compact_threshold}}),data=await response.json();
+        if(currentView.type==="project"){await conversationsUI.saveModel(employee.id,{provider_id:provider,model_id:model.id,thinking_level:thinking});return;}
+        const response=await apiFetch(`/api/employees/${encodeURIComponent(employee.id)}`,{method:"POST",body:{provider_id:provider,model_id:model.id,thinking_level:thinking,auto_compact:employee.auto_compact!==false,compact_threshold:employee.compact_threshold}}),data=await response.json();
         if(!response.ok)throw new Error(data.error||`HTTP ${response.status}`);await loadEmployees();
-      }
+      }, resetModel: employee => conversationsUI.saveModel(employee.id,null)
     });
     composerControls.init();
-    document.getElementById("btn-stop-team").addEventListener("click",stopCurrentTasks);
-    document.getElementById("btn-new-messages").addEventListener("click",()=>{const timeline=document.getElementById("chat-timeline");timeline.scrollTop=timeline.scrollHeight;document.getElementById("btn-new-messages").hidden=true;});
-    document.getElementById("chat-timeline").addEventListener("scroll",()=>{const timeline=document.getElementById("chat-timeline");if(timeline.scrollHeight-timeline.scrollTop-timeline.clientHeight<80)document.getElementById("btn-new-messages").hidden=true;});
+    setupTimelineScroll();
     document.getElementById("btn-close-retry").addEventListener("click",()=>hideModal("retry-task-modal"));
     document.getElementById("btn-new-loop").addEventListener("click", openLoopTask);
     document.getElementById("btn-sidebar-workflows").addEventListener("click", () => { const manager = getWorkflows(); if (!manager) return; manager.mount(document.getElementById("workflows-settings-root")); manager.load(); showModal("workflows-modal"); });
@@ -3114,23 +2397,15 @@
     document.getElementById("bot-workspace-select").addEventListener("change", event => changeBotWorkspace(event.target.value));
     document.getElementById("btn-bot-workspace-folder").addEventListener("click", () => { composerControls?.close(false); projectManager?.open(currentView.type === "bot" ? {...currentView} : undefined); });
     // Top Bar Actions
-    document.getElementById("btn-toggle-files").addEventListener("click", toggleFilesDrawer);
     document.getElementById("btn-close-files").addEventListener("click", toggleFilesDrawer);
     document.getElementById("btn-context-files")?.addEventListener("click", toggleFilesDrawer);
-    document.getElementById("btn-save-file").addEventListener("click", saveCurrentFile);
-    document.getElementById("btn-download-file")?.addEventListener("click", () => { if (currentFile) downloadRemote(currentFile); });
+    getFileEditor().bind();
     document.getElementById("btn-download-project")?.addEventListener("click", () => downloadRemote("", true));
-    document.getElementById("btn-editor-mode-source")?.addEventListener("click", () => setEditorMode("source"));
-    document.getElementById("btn-editor-mode-diff")?.addEventListener("click", () => setEditorMode("diff"));
-    document.getElementById("code-content").addEventListener("input", updateEditorState);
     document.getElementById("btn-dismiss-notice").addEventListener("click", () => showNotice(""));
     document.addEventListener("keydown", handleWorkspaceKeydown);
     document.querySelectorAll(".grok-modal-overlay").forEach(modal => {
       modal.addEventListener("click", event => { if (event.target === modal) hideModal(modal.id); });
     });
-
-    // Language Toggle
-    document.getElementById("btn-toggle-lang").addEventListener("click", () => setLanguage(currentLang === "zh" ? "en" : "zh"));
 
     // Sidebar Actions
     projectManager = new window.BotsTeamProjects({
@@ -3144,50 +2419,36 @@
     projectManager.init();
 
     document.getElementById("btn-sidebar-cfg-bots").addEventListener("click", () => openBotSettings("bots"));
-    document.getElementById("btn-sidebar-knowledge").addEventListener("click", () => {
-      loadKnowledgeList();
-      showModal("knowledge-modal");
-    });
-    document.getElementById("btn-sidebar-plugins").addEventListener("click", () => {
-      loadPluginsList();
-      showModal("plugins-modal");
-    });
+    // Skills and memory live in one place: Settings → Skills & memory.
+    document.getElementById("btn-sidebar-knowledge").addEventListener("click", () => openBotSettings("skills"));
     document.getElementById("btn-sidebar-settings").addEventListener("click", () => openBotSettings("providers"));
 
     // Settings Modal
-    document.getElementById("btn-open-settings").addEventListener("click", () => openBotSettings("providers"));
     document.getElementById("btn-close-bot-modal").addEventListener("click", () => hideModal("bot-config-modal"));
     document.getElementById("btn-cancel-bot-cfg").addEventListener("click", () => hideModal("bot-config-modal"));
-    document.getElementById("btn-save-bot-cfg").addEventListener("click", saveBotConfiguration);
 
     getSettings();
     window.BotsTeamChoices?.init();
-    document.getElementById("cfg-provider").addEventListener("change", changeRoleProvider);
-    document.getElementById("role-model-search").addEventListener("input", renderRoleModelPicker);
-    for (const event of ["input", "change"]) document.getElementById("pane-bots").addEventListener(event, roleDraftChanged);
-    window.addEventListener("beforeunload", event => { if (roleSaving || roleHasChanges() || settingsManager?.dirty || settingsManager?.busy || workflowsManager?.dirty || workflowsManager?.busy) { event.preventDefault(); event.returnValue = ""; } });
-    document.getElementById("cfg-role").addEventListener("change", () => {
-      mountBotAvatar(document.getElementById("avatar-preview"), { role: document.getElementById("cfg-role").value }, 52);
-    });
+    roleEditor().init();
+    window.addEventListener("beforeunload", handleBeforeUnload);
 
     // Quick Attach Menu
     const attachBtn = document.getElementById("btn-quick-attach");
     const attachMenu = document.getElementById("quick-attach-menu");
     attachBtn?.addEventListener("click", e => {
-      e.stopPropagation();
-      setAttachMenu(attachMenu?.style.display === "none");
+      e.stopPropagation(); // the document handler below would close it again
+      const open = attachMenu?.style.display === "none";
+      if (open) composerControls?.close(false); // one composer overlay at a time
+      setAttachMenu(open);
     });
     document.addEventListener("click", () => {
       setAttachMenu(false);
     });
-    document.getElementById("btn-attach-imagegen")?.addEventListener("click", () => openBotSettings("skills"));
+    document.getElementById("btn-attach-imagegen")?.addEventListener("click", () => { setAttachMenu(false); openBotSettings("image-generation"); });
     document.getElementById("btn-attach-files")?.addEventListener("click", () => {
       workbench?.open(); workbench?.select("files"); loadFiles();
     });
-    document.getElementById("btn-attach-knowledge")?.addEventListener("click", () => {
-      loadKnowledgeList();
-      showModal("knowledge-modal");
-    });
+    document.getElementById("btn-attach-knowledge")?.addEventListener("click", () => { setAttachMenu(false); openBotSettings("skills"); });
 
     // Sidebar Search input
     document.getElementById("sidebar-search-input")?.addEventListener("input", e => {
@@ -3197,37 +2458,8 @@
     });
 
 
-    document.getElementById("cfg-bot-switcher").addEventListener("change", e => {
-      selectRole(e.target.value);
-    });
-
-    document.getElementById("btn-add-new-bot").addEventListener("click", () => {
-      selectRole(null);
-    });
-    document.getElementById("btn-duplicate-bot")?.addEventListener("click", duplicateCurrentBot);
-    document.getElementById("btn-delete-bot")?.addEventListener("click", deleteCurrentBot);
-
-    const subnavSkills = document.getElementById("btn-subnav-skills");
-    const subnavMemory = document.getElementById("btn-subnav-memory");
-    const paneSkillsContent = document.getElementById("subpane-skills-content");
-    const paneMemoryContent = document.getElementById("subpane-memory-content");
-
-    subnavSkills?.addEventListener("click", () => {
-      subnavSkills.classList.add("active"); subnavSkills.setAttribute("aria-selected", "true");
-      subnavMemory?.classList.remove("active"); subnavMemory?.setAttribute("aria-selected", "false");
-      if (paneSkillsContent) paneSkillsContent.style.display = "flex";
-      if (paneMemoryContent) paneMemoryContent.style.display = "none";
-    });
-
-    subnavMemory?.addEventListener("click", () => {
-      subnavMemory.classList.add("active"); subnavMemory.setAttribute("aria-selected", "true");
-      subnavSkills?.classList.remove("active"); subnavSkills?.setAttribute("aria-selected", "false");
-      if (paneSkillsContent) paneSkillsContent.style.display = "none";
-      if (paneMemoryContent) {
-        paneMemoryContent.style.display = "flex";
-        loadKnowledgeList();
-      }
-    });
+    document.getElementById("btn-subnav-skills")?.addEventListener("click", () => showSkillsView("skills"));
+    document.getElementById("btn-subnav-memory")?.addEventListener("click", () => showSkillsView("memory"));
 
     document.getElementById("btn-add-project-skill")?.addEventListener("click", () => {
       const drawer = document.getElementById("skill-editor-drawer");
@@ -3242,82 +2474,15 @@
       if (drawer) drawer.open = false;
     });
 
-    document.getElementById("skill-editor-form")?.addEventListener("submit", async event => {
-      event.preventDefault();
-      const feedback = document.getElementById("skill-save-feedback");
-      if (!currentProject) {
-        if (feedback) feedback.textContent = currentLang === "en" ? "Select a project first." : "请先选择项目。";
-        return;
-      }
-      const name = document.getElementById("skill-name-input").value.trim();
-      const empId = document.getElementById("skill-employee-select")?.value || "";
-      const desc = document.getElementById("skill-desc-input").value.trim();
-      const body = document.getElementById("skill-body-input").value.trim();
-      if (!name || !desc || !body) return;
-      try {
-        const res = await apiFetch("/api/skills", {
-          method: "POST",
-          body: { project_id: currentProject.id, employee_id: empId, name, description: desc, body }
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
-        if (feedback) feedback.textContent = currentLang === "en" ? "Skill saved." : "技能已保存。";
-        document.getElementById("skill-name-input").value = "";
-        document.getElementById("skill-desc-input").value = "";
-        document.getElementById("skill-body-input").value = "";
-        setTimeout(() => {
-          const drawer = document.getElementById("skill-editor-drawer");
-          if (drawer) drawer.open = false;
-          if (feedback) feedback.textContent = "";
-        }, 800);
-        settingsManager?.loadSkills();
-      } catch (err) {
-        if (feedback) feedback.textContent = err.message;
-      }
-    });
 
 
-    document.getElementById("btn-sync-leader-model").addEventListener("click", () => {
-      if (roleSaving) return;
-      const leader = getLeaderEmployee();
-      if (leader) {
-        document.getElementById("cfg-model").value = leader.model_id || "";
-        renderProviderSelect(leader.provider_id || "");
-        updateModelSuggestions();
-        roleDraftChanged();
-      }
-    });
-
-    document.getElementById("cfg-model").addEventListener("input", () => { renderRoleModelPicker(); updateModelContextTip(); });
-    document.getElementById("cfg-model").addEventListener("change", () => updateModelContextTip());
-
-    document.getElementById("cfg-compact-threshold").addEventListener("input", e => {
-      document.getElementById("cfg-threshold-val").textContent = `${e.target.value}%`;
-    });
-
-    // Plugins Modal
-    document.getElementById("btn-open-plugins").addEventListener("click", () => {
-      loadPluginsList();
-      showModal("plugins-modal");
-    });
-    document.getElementById("btn-close-plugins").addEventListener("click", () => hideModal("plugins-modal"));
-    document.getElementById("btn-close-plugins-x").addEventListener("click", () => hideModal("plugins-modal"));
-    document.getElementById("btn-reload-plugins").addEventListener("click", async () => {
-      await apiFetch("/api/plugins/reload", { method: "POST" });
-      loadPluginsList();
-    });
-
-    // Knowledge Modal
-    document.getElementById("btn-open-knowledge").addEventListener("click", () => {
-      loadKnowledgeList();
-      showModal("knowledge-modal");
-    });
-    document.getElementById("btn-close-knowledge").addEventListener("click", () => hideModal("knowledge-modal"));
-    document.getElementById("btn-close-knowledge-x").addEventListener("click", () => hideModal("knowledge-modal"));
+    // Plugins (Settings → Plugins)
+    document.getElementById("btn-reload-plugins").addEventListener("click", reloadPlugins);
 
     // Unified Send / Stop Action Button
     document.getElementById("btn-send-stop").addEventListener("click", handleSendOrStop);
-    document.getElementById("chat-input-text").addEventListener("input", saveComposerDraft);
+    document.getElementById("btn-steer").addEventListener("click", submitSteer);
+    document.getElementById("chat-input-text").addEventListener("input", () => { composerHistory?.reset(); saveComposerDraft(); });
     document.getElementById("btn-stop-current").addEventListener("click", stopCurrentTasks);
     window.addEventListener("pagehide", () => { if (currentProject) composerDrafts.set(draftKey(), document.getElementById("chat-input-text").value); composerDrafts.flush?.(); });
     document.getElementById("dispatch-target-select").addEventListener("change", event => {
@@ -3328,11 +2493,6 @@
 
     // Enter key dispatching
     document.getElementById("chat-input-text").addEventListener("keydown", handleComposerKeydown);
-
-    // Hidden backward-compatibility elements listeners
-    document.getElementById("btn-solo-dispatch")?.addEventListener("click", submitSoloTask);
-    document.getElementById("btn-team-dispatch")?.addEventListener("click", submitTeamTask);
-    document.getElementById("btn-emergency-pivot")?.addEventListener("click", triggerEmergencyPivot);
   }
 
   // --- Self Bootstrapping ---

@@ -13,15 +13,22 @@ const { desktopAddresses, copyRemoteAccessToken, copyRemoteConnection } = requir
 const { SSHVault } = require('./ssh-vault.cjs');
 const { CredentialBridge } = require('./credential-bridge.cjs');
 const { webLinkMenu, openWebExternal } = require('./external-links.cjs');
+const { fileLinkMenu, fileAction } = require('./file-actions.cjs');
 
-// Downloads come only from the app's own remote-workspace download endpoint.
+// Downloads are limited to explicit workspace files and persisted generated images.
 function downloadAllowed(url, baseURL) {
-  try { const target = new URL(url); return target.origin === new URL(baseURL).origin && target.pathname === '/api/files/download'; } catch { return false; }
+  try {
+    const target = new URL(url);
+    if (target.origin !== new URL(baseURL).origin || target.username || target.password) return false;
+    return target.pathname === '/api/files/download' || target.searchParams.get('download') === '1' && /^\/api\/tasks\/[A-Za-z0-9_-]{1,128}\/images\/image_[a-f0-9]{32}$/.test(target.pathname);
+  } catch { return false; }
 }
 
 app.setName('BotsTeam');
 const isolated = !!process.env.BOTSTEAM_DATA_HOME;
-const legacy = app.isPackaged ? path.resolve(path.dirname(process.execPath), '../../..') : path.resolve(__dirname, '..');
+const legacy = app.isPackaged
+  ? (process.platform === 'darwin' ? path.resolve(path.dirname(process.execPath), '../../..') : null)
+  : path.resolve(__dirname, '..');
 function chooseDataHome() {
   if (isolated) return path.resolve(process.env.BOTSTEAM_DATA_HOME);
   if (process.platform === 'darwin') {
@@ -30,7 +37,7 @@ function chooseDataHome() {
       if (path.isAbsolute(saved) && fs.statSync(path.join(saved, 'botsteam.db')).isFile()) return saved;
     } catch { /* No valid legacy preference. Never copy an active database. */ }
   }
-  if (fs.existsSync(path.join(legacy, 'botsteam.db'))) return legacy;
+  if (legacy && fs.existsSync(path.join(legacy, 'botsteam.db'))) return legacy;
   return path.join(app.getPath('appData'), 'BotsTeam');
 }
 const dataHome = chooseDataHome();
@@ -65,8 +72,9 @@ function menu(language) {
   prefs.language = en ? 'en' : 'zh';
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     { label: 'BotsTeam', submenu: [{ role: 'about', label: en ? 'About BotsTeam' : '关于 BotsTeam' }, { type: 'separator' },
-      { role: 'hide', label: en ? 'Hide BotsTeam' : '隐藏 BotsTeam' }, { role: 'hideOthers', label: en ? 'Hide Others' : '隐藏其他' },
-      { role: 'unhide', label: en ? 'Show All' : '显示全部' }, { type: 'separator' }, { role: 'quit', label: en ? 'Quit BotsTeam' : '退出 BotsTeam' }] },
+      ...(process.platform === 'darwin' ? [{ role: 'hide', label: en ? 'Hide BotsTeam' : '隐藏 BotsTeam' },
+        { role: 'hideOthers', label: en ? 'Hide Others' : '隐藏其他' }, { role: 'unhide', label: en ? 'Show All' : '显示全部' }, { type: 'separator' }] : []),
+      { role: 'quit', label: en ? 'Quit BotsTeam' : '退出 BotsTeam' }] },
     { label: en ? 'Edit' : '编辑', submenu: [
       { role: 'undo', label: en ? 'Undo' : '撤销' }, { role: 'redo', label: en ? 'Redo' : '重做' }, { type: 'separator' },
       { role: 'cut', label: en ? 'Cut' : '剪切' }, { role: 'copy', label: en ? 'Copy' : '复制' },
@@ -87,12 +95,15 @@ function startBackend() {
   const root = path.resolve(__dirname, '..');
   const suffix = process.platform === 'win32' ? '.exe' : '';
   const binary = app.isPackaged ? path.join(process.resourcesPath, `BotsTeam-backend${suffix}`) : path.join(root, `build/BotsTeam-backend${suffix}`);
-  const pi = app.isPackaged ? path.join(process.resourcesPath, `pi-engine/pi${suffix}`) : path.join(root, `resources/pi-engine/pi${suffix}`);
+  const pi = app.isPackaged ? path.join(process.resourcesPath, `pi-engine/pi${suffix}`)
+    : path.join(root, process.platform === 'win32' ? `build/pi-engine-windows-${process.arch}/pi.exe` : 'resources/pi-engine/pi');
   const workspace = dataHome === legacy ? legacy : path.join(dataHome, 'Workspace');
   fs.mkdirSync(workspace, { recursive: true });
   backend = spawn(binary, [`-addr=${address}`, '-open=false', `-db=${path.join(dataHome, 'botsteam.db')}`,
-    `-data-dir=${path.join(dataHome, '.botsteam')}`, `-workspace=${workspace}`, `-pi=${pi}`], {
-    cwd: dataHome, env: { ...process.env, ...userShellEnv(), BOTSTEAM_BROWSER_HOST_TOKEN: hostToken }, stdio: ['ignore', 'ignore', 'ignore'],
+    `-data-dir=${path.join(dataHome, '.botsteam')}`, `-workspace=${workspace}`, `-pi=${pi}`,
+    ...(process.platform === 'win32' ? ['-shutdown-on-stdin-eof'] : [])], {
+    cwd: dataHome, env: { ...process.env, ...userShellEnv(), BOTSTEAM_BROWSER_HOST_TOKEN: hostToken },
+    windowsHide: true, stdio: [process.platform === 'win32' ? 'pipe' : 'ignore', 'ignore', 'ignore'],
   });
   backend.on('error', () => fail('Could not launch the bundled backend. Build the application first.'));
   backend.on('exit', () => { if (!quitting) fail('Backend exited. Check the listen port and data directory. No existing data was replaced.'); });
@@ -126,7 +137,7 @@ async function createWindow() {
   const light = prefs.theme === 'light' || (prefs.theme === 'system' && !nativeTheme.shouldUseDarkColors);
   win = new BrowserWindow({
     width: 1200, height: 820, ...safeBounds, minWidth: 860, minHeight: 580,
-    show: false, title: 'BotsTeam', backgroundColor: light ? '#e9e8e4' : '#1b1c1e',
+    show: false, title: 'BotsTeam', backgroundColor: light ? '#dcdde1' : '#1b1c1e',
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false,
       partition: 'persist:app-ui', webSecurity: true, navigateOnDragDrop: false, safeDialogs: true },
@@ -146,7 +157,7 @@ async function createWindow() {
   const uiSession = win.webContents.session;
   uiSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
   uiSession.setPermissionCheckHandler(() => false);
-  // Only explicit remote-workspace downloads are allowed. No save path is preset,
+  // Only explicit workspace/generated-image downloads are allowed. No save path is preset,
   // so the user picks the location in the native Save dialog.
   uiSession.on('will-download', (event, item) => {
     if (!downloadAllowed(item.getURL(), baseURL)) { event.preventDefault(); return; }
@@ -154,7 +165,7 @@ async function createWindow() {
       if (state === 'cancelled' || !Notification.isSupported()) return;
       const en = prefs.language === 'en', name = path.basename(item.getSavePath() || item.getFilename());
       const note = new Notification(state === 'completed'
-        ? { title: en ? 'Download complete' : '下载完成', body: en ? `${name} · click to show in Finder` : `${name} · 点击在 Finder 中显示` }
+        ? { title: en ? 'Download complete' : '下载完成', body: en ? `${name} · click to show in ${process.platform === 'darwin' ? 'Finder' : 'folder'}` : `${name} · 点击在${process.platform === 'darwin' ? ' Finder ' : '文件夹'}中显示` }
         : { title: en ? 'Download failed' : '下载失败', body: en ? `${name} did not finish; the remote file may have changed or the connection dropped.` : `${name} 未完成：远端文件可能已变化或连接中断。` });
       if (state === 'completed') note.on('click', () => shell.showItemInFolder(item.getSavePath()));
       note.show();
@@ -178,7 +189,7 @@ async function createWindow() {
   ipc('botsteam:set-language', value => { menu(value?.language); savePreferences(); return { ok: true }; });
   ipc('botsteam:set-theme', value => {
     if (!['dark', 'light', 'system'].includes(value?.theme) || !['dark', 'light'].includes(value?.resolved)) throw new Error('Invalid theme');
-    win.setBackgroundColor(value.resolved === 'light' ? '#e9e8e4' : '#1b1c1e');
+    win.setBackgroundColor(value.resolved === 'light' ? '#dcdde1' : '#1b1c1e');
     if (prefs.theme !== value.theme) { prefs.theme = value.theme; savePreferences(); }
     return { ok: true };
   });
@@ -208,7 +219,10 @@ async function createWindow() {
   });
   ipc('botsteam:web-link-menu', value => webLinkMenu({ Menu, window: win, url: value?.url, language: value?.language }));
   ipc('botsteam:open-web-external', value => openWebExternal(shell, value?.url));
+  ipc('botsteam:file-link-menu', value => fileLinkMenu({ Menu, window: win, language: value?.language, remote: value?.remote === true }));
+  ipc('botsteam:file-action', value => fileAction({ bridge, shell, value }));
   menu(prefs.language);
+  win.webContents.on('will-prevent-unload', event => { if (shutdown.ready || confirmDiscardChanges()) event.preventDefault(); });
   win.on('close', event => {
     savePreferences();
     if (!shutdown.ready) { event.preventDefault(); app.quit(); }
@@ -241,8 +255,23 @@ else {
   app.on('second-instance', () => { if (!quitting && win && !win.isDestroyed()) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); } });
   app.whenReady().then(createWindow).catch(error => fail(error.message));
 }
+function confirmDiscardChanges() {
+  const en = prefs.language === 'en';
+  return dialog.showMessageBoxSync(win, { type: 'warning', buttons: en ? ['Keep editing', 'Discard and leave'] : ['继续编辑', '丢弃并离开'], defaultId: 0, cancelId: 0,
+    message: en ? 'Unsaved changes or a save in progress' : '有未保存的修改或正在保存的内容', detail: en ? 'Leaving may discard these changes. Cancel to keep the app and its backend running.' : '离开可能丢失这些修改。取消后应用和后端会保持运行。' }) === 1;
+}
 const shutdown = gracefulQuit({
   app, getBackend: () => backend,
+  canQuit: async () => {
+    if (!win || win.isDestroyed()) return true;
+    let dirty = true;
+    try { dirty = await win.webContents.executeJavaScript('Boolean(window.BotsTeamHasUnsavedChanges?.())'); } catch { /* Ask rather than discard an unreadable editor. */ }
+    if (!dirty) return true;
+    return confirmDiscardChanges();
+  },
+  // Windows SIGTERM is abrupt termination. EOF on our private pipe lets Go drain
+  // its workers first; a crashed host also closes the pipe automatically.
+  requestStop: process.platform === 'win32' ? child => child.stdin.end() : undefined,
   prepare: () => {
     quitting = true;
     savePreferences();

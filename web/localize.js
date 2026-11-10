@@ -32,6 +32,20 @@
     }
   }
 
+  // Opt-in static text written as "中文 / English" (data-i18n-pair). Never applied to
+  // arbitrary nodes: user and model text may legitimately contain " / ".
+  function pairs(root, lang) {
+    root.querySelectorAll("[data-i18n-pair]").forEach(el => {
+      const saved = el.getAttribute("data-i18n-pair"), current = el.textContent;
+      const savedParts = saved && bilingual.exec(saved);
+      const source = savedParts && (current === savedParts[1] || current === savedParts[2]) ? saved : current;
+      const parts = bilingual.exec(source);
+      if (!parts) return; // a script has since written its own text
+      el.setAttribute("data-i18n-pair", source);
+      el.textContent = lang === "en" ? parts[2] : parts[1];
+    });
+  }
+
   window.BotsTeamLocalize = {
     presetName(employee, lang) {
       const preset = employee && presets[employee.id];
@@ -39,6 +53,7 @@
     },
     apply(root, lang) {
       attributes(root, lang);
+      pairs(root, lang);
       const skillBody = root.getElementById?.("skill-body-input");
       if (skillBody) skillBody.placeholder = lang === "en" ? "## When to use\n...\n## Guidelines\n..." : "## 何时使用\n...\n## 要点\n...";
     }

@@ -54,37 +54,107 @@
   const ENTITIES = {amp:"&",lt:"<",gt:">",quot:"\"","#39":"'","#x27":"'",nbsp:"\u00a0"};
   const decode = value => String(value || "").replace(/&(amp|lt|gt|quot|#39|#x27|nbsp);/g, (_, name) => ENTITIES[name]);
   const downloadableArtifact = path => /\.(?:apk|aab|ipa|dmg|exe|msi|zip|7z|jar|deb|rpm|tgz|tar(?:\.gz|\.xz)?)$/i.test(path || "");
+  // A code span or plain-text token becomes a file link only when it names an
+  // existing project file exactly (optionally with :line[:column]); prose that
+  // merely looks like a path stays text.
+  function fileReference(raw, options) {
+    if (!options.files?.size || typeof raw !== "string" || !raw || raw.length > 4096 || !/[./]/.test(raw)) return null;
+    const value = raw.trim(), stripped = value.match(/^(.+?):\d+(?::\d+)?$/)?.[1];
+    for (const candidate of stripped ? [value, stripped] : [value]) {
+      const path = localPath(candidate, options.root);
+      if (path && options.files.has(path)) return path;
+    }
+    return null;
+  }
+  // Right-click opens the desktop file menu (preview / Finder / default app / copy path).
+  function attachFileMenu(button, path, options) {
+    const owner = window.workbench, ownerProject = owner?.options?.project?.()?.id, ownerScope = JSON.stringify(owner?.options?.browserContext?.() || {});
+    button.addEventListener("contextmenu", event => {
+      const openMenu = options.fileMenu || (window.webkit?.messageHandlers?.fileLinkMenu && owner?.openFileMenu ? value => owner.openFileMenu(value) : null);
+      if (!openMenu) return;
+      event.preventDefault();
+      if (button.isConnected === false || (owner && !options.fileMenu && (ownerProject !== owner.options.project()?.id || ownerScope !== JSON.stringify(owner.options.browserContext?.() || {})))) return;
+      openMenu(path);
+    });
+  }
+  function fileButton(parent, label, path, options, code = false) {
+    const exists = !options.files || options.files.has(path);
+    const button = node("button", "message-file-link" + (exists ? "" : " is-missing"));
+    if (code) button.appendChild(node("code", "", label)); else button.textContent = label;
+    button.type = "button"; button.dataset.artifactPath = path;
+    button.title = exists ? path : (options.english ? `File not found: ${path}` : `文件未找到：${path}`);
+    button.addEventListener("click", () => options.open?.(path));
+    if (exists) attachFileMenu(button, path, options);
+    parent.appendChild(button);
+  }
+  function fileText(parent, text, options) {
+    if (!options.files?.size) { parent.appendChild(node("span", "", text)); return; }
+    const pattern = /[^\s`<>"'()[\]{}，。；：、！？（）《》“”‘’「」]+/g;
+    let match, offset = 0;
+    while ((match = pattern.exec(text))) {
+      const token = match[0].replace(/[.,;:!?]+$/, ""), path = fileReference(token, options);
+      if (!path) continue;
+      if (match.index > offset) parent.appendChild(node("span", "", text.slice(offset, match.index)));
+      fileButton(parent, token, path, options);
+      offset = match.index + token.length;
+    }
+    if (offset < text.length) parent.appendChild(node("span", "", text.slice(offset)));
+  }
+  function codeSpan(parent, text, options) {
+    if (artifactButton(parent, text, text, options, true)) return;
+    const path = fileReference(text, options);
+    if (path) fileButton(parent, text, path, options, true); else parent.appendChild(node("code", "", text));
+  }
   function artifactButton(parent, label, href, options, code = false) {
     const path = localPath(href, options.root);
     if (!path || !downloadableArtifact(path) || !options.download) return false;
     const button = node("button", "message-file-link message-download-link");
     button.type = "button"; button.dataset.artifactPath = path;
     button.title = options.english ? `Download from SSH to this device: ${path}` : `从 SSH 主机下载到本机：${path}`;
-    button.append(node(code ? "code" : "span", "", label), node("span", "message-download-label", options.english ? " ↓ Download" : " ↓ 下载"));
-    button.addEventListener("click", () => { if (button.isConnected !== false) options.download(path); });
-    parent.appendChild(button); return true;
+    if (label) button.appendChild(node(code ? "code" : "span", "", label));
+    const caption = node("span", "message-download-label", `${label ? " " : ""}↓ ${options.english ? "Download" : "下载"}`);
+    const status = node("span", "message-download-status"); status.hidden = true; status.setAttribute("role", "status");
+    button.appendChild(caption);
+    button.addEventListener("click", async () => {
+      if (button.isConnected === false || button.disabled) return;
+      button.disabled = true; button.setAttribute("aria-busy", "true"); status.hidden = true;
+      const idle = caption.textContent; caption.textContent = options.english ? "Checking…" : "检查中…";
+      try {
+        const result = await options.download(path);
+        if (result?.error) { status.textContent = result.error; status.hidden = false; }
+      } catch (error) { status.textContent = error.message || String(error); status.hidden = false; }
+      finally { button.disabled = false; button.setAttribute("aria-busy", "false"); caption.textContent = idle; }
+    });
+    attachFileMenu(button, path, options);
+    parent.append(button, status); return true;
   }
   function artifactText(parent, text, options) {
-    if (!options.download) { parent.appendChild(node("span", "", text)); return; }
+    if (!options.download) { fileText(parent, text, options); return; }
     const pattern = /[^\s`<>"'()[\]，。；：]+?\.(?:apk|aab|ipa|dmg|exe|msi|zip|7z|jar|deb|rpm|tgz|tar(?:\.gz|\.xz)?)(?=$|[\s，。；,.;:!?）)\]])/gi;
     let match, offset = 0;
     while ((match = pattern.exec(text))) {
-      if (match.index > offset) parent.appendChild(node("span", "", text.slice(offset, match.index)));
-      if (!artifactButton(parent, match[0], match[0], options)) parent.appendChild(node("span", "", match[0]));
+      if (match.index > offset) fileText(parent, text.slice(offset, match.index), options);
+      if (!artifactButton(parent, match[0], match[0], options)) fileText(parent, match[0], options);
       offset = pattern.lastIndex;
     }
-    if (offset < text.length) parent.appendChild(node("span", "", text.slice(offset)));
+    if (offset < text.length) fileText(parent, text.slice(offset), options);
+  }
+  function codeDownloads(parent, text, options) {
+    if (!options.download) return;
+    const seen = new Set();
+    // Only standalone path lines, never shell commands or source expressions.
+    // Keep the pre/code text untouched so copying code still gives the original.
+    for (const line of text.split("\n")) {
+      const value = line.trim(), path = localPath(value, options.root);
+      if (!path || /[\s`"'<>|;&$(){}]/.test(value) || seen.has(path)) continue;
+      const actions = node("p");
+      if (artifactButton(actions, "", value, options)) { parent.appendChild(actions); seen.add(path); }
+    }
   }
   function linkButton(parent, label, href, options) {
     if (artifactButton(parent, label, href, options)) return;
     const path = localPath(href, options.root);
-    if (path) {
-      const exists = !options.files || options.files.has(path);
-      const button = node("button", "message-file-link" + (exists ? "" : " is-missing"), label);
-      button.type = "button"; button.dataset.artifactPath = path;
-      button.title = exists ? path : (options.english ? `File not found: ${path}` : `文件未找到：${path}`);
-      button.addEventListener("click", () => options.open?.(path)); parent.appendChild(button); return;
-    }
+    if (path) { fileButton(parent, label, path, options); return; }
     if (isWebUrl(href)) {
       const url = href.trim(), button = node("a", "message-file-link message-web-link", label);
       button.href = url; button.rel = "noopener noreferrer"; button.dataset.webUrl = url; button.title = label === url ? url : `${label} · ${url}`;
@@ -106,7 +176,7 @@
     for (const token of tokens || []) {
       switch (token.type) {
         case "strong": case "em": case "del": { const el = node(token.type === "del" ? "del" : token.type === "em" ? "em" : "strong"); renderInline(el, token.tokens, options); parent.appendChild(el); break; }
-        case "codespan": { const text=decode(token.text); if(!artifactButton(parent,text,text,options,true))parent.appendChild(node("code","",text)); break; }
+        case "codespan": codeSpan(parent, decode(token.text), options); break;
         case "br": parent.appendChild(node("br")); break;
         case "link": {
           const label = decode(token.text), href = String(token.href || "");
@@ -125,13 +195,32 @@
       }
     }
   }
+  function codeCopy(parent, code, options) {
+    const bar = node("div", "message-code-toolbar"), button = node("button", "message-code-copy", options.english ? "Copy code" : "复制代码");
+    button.type = "button"; button.setAttribute("aria-live", "polite");
+    button.addEventListener("click", async () => {
+      if (button.disabled || button.isConnected === false) return;
+      button.disabled = true;
+      try {
+        if (!navigator.clipboard?.writeText) throw new Error("Clipboard unavailable");
+        await navigator.clipboard.writeText(code.textContent);
+        button.textContent = options.english ? "Copied" : "已复制";
+      } catch { button.textContent = options.english ? "Copy failed · retry" : "复制失败 · 重试"; }
+      finally { button.disabled = false; }
+    });
+    bar.appendChild(button); parent.appendChild(bar);
+  }
   function renderBlocks(parent, tokens, options) {
     for (const token of tokens || []) {
       switch (token.type) {
         case "space": case "def": break;
         case "paragraph": { const p = node("p"); renderInline(p, token.tokens, options); parent.appendChild(p); break; }
         case "heading": { const h = node(token.depth <= 1 ? "h3" : token.depth === 2 ? "h4" : "h5"); renderInline(h, token.tokens, options); parent.appendChild(h); break; }
-        case "code": { const pre = node("pre", "message-code"), code = node("code", "", String(token.text || "")); if (token.lang) pre.dataset.lang = String(token.lang).split(/\s/)[0]; pre.appendChild(code); parent.appendChild(pre); break; }
+        case "code": {
+          const text = String(token.text || ""), pre = node("pre", "message-code"), code = node("code", "", text);
+          if (token.lang) pre.dataset.lang = String(token.lang).split(/\s/)[0];
+          codeCopy(parent, code, options); pre.appendChild(code); parent.appendChild(pre); codeDownloads(parent, text, options); break;
+        }
         case "blockquote": { const quote = node("blockquote"); renderBlocks(quote, token.tokens, options); parent.appendChild(quote); break; }
         case "hr": parent.appendChild(node("hr")); break;
         case "list": {
@@ -181,7 +270,7 @@
         if (match.index > offset) artifactText(parent, value.slice(offset, match.index), options);
         if (match[1]) linkButton(parent, match[1], match[2], options);
         else if (match[3]) linkButton(parent, match[3].trim(), match[3].trim(), options);
-        else if (match[4]) { if(!artifactButton(parent,match[4],match[4],options,true))parent.appendChild(node("code","",match[4])); }
+        else if (match[4]) codeSpan(parent, match[4], options);
         else parent.appendChild(node("strong", "", match[5]));
         offset = pattern.lastIndex;
       }
@@ -191,7 +280,7 @@
     for (const line of lines) {
       if (/^\s*```/.test(line)) {
         list = null;
-        if (code) { code = null; } else { const pre = node("pre", "message-code"); code = node("code"); pre.appendChild(code); container.appendChild(pre); }
+        if (code) { codeDownloads(container, code.textContent, options); code = null; } else { const pre = node("pre", "message-code"); code = node("code"); codeCopy(container, code, options); pre.appendChild(code); container.appendChild(pre); }
         continue;
       }
       if (code) { code.textContent += line + "\n"; continue; }
@@ -202,6 +291,7 @@
       const heading = line.match(/^#{1,6}\s+(.+)/), paragraph = node(heading ? "h4" : "p");
       inline(paragraph, heading ? heading[1] : line); container.appendChild(paragraph);
     }
+    if (code) codeDownloads(container, code.textContent, options);
   }
   class Workbench {
     constructor(options) { this.options = options; this.sequence = 0; this.projectID = ""; this.files = new Set(); this.filesLoaded = false; this.previewPath = ""; this.tab = "preview"; this.inspectedTaskID = null; this.activity = options.activity ? null : (window.BotsTeamActivity ? new window.BotsTeamActivity.Projection() : null); }
@@ -210,7 +300,7 @@
     messageOptions(english=this.options.language()==="en") {
       const projectID=this.options.project()?.id;
       const project=this.options.project(), scope=JSON.stringify(this.options.browserContext?.()||{}), current=()=>projectID===this.options.project()?.id&&scope===JSON.stringify(this.options.browserContext?.()||{});
-      return {english,root:window.BotsTeamWorkspace.root(project),files:this.filesLoaded?this.files:null,version:`${projectID}:${this.filesVersion||0}`,open:path=>{if(current())this.openArtifact(path);},download:window.BotsTeamWorkspace.isRemote(project)&&this.options.download?path=>{if(current())this.options.download(path);}:null,openUrl:url=>{if(current())this.navigate(url);}};
+      return {english,root:window.BotsTeamWorkspace.root(project),files:this.filesLoaded?this.files:null,version:`${projectID}:${this.filesVersion||0}`,open:path=>{if(current())this.openArtifact(path);},download:window.BotsTeamWorkspace.isRemote(project)&&this.options.download?path=>{if(current())return this.options.download(path);}:null,openUrl:url=>{if(current())this.navigate(url);}};
     }
     init() {
       if (window.BotsTeamNativeBrowser?.supported()) {
@@ -230,6 +320,10 @@
         if (input) this.navigate(input.value);
       });
       this.el("btn-preview-source")?.addEventListener("click", () => { if (this.previewPath) { this.select("files"); this.options.openFile(this.previewPath); } });
+      if (window.BotsTeamPreviewServices && this.el("preview-services")) {
+        this.services = new window.BotsTeamPreviewServices({ api: this.options.api, project: () => this.options.project(), isRemote: project => !!window.BotsTeamWorkspace?.isRemote(project), text: (zh, en) => this.text(zh, en), files: () => this.filesLoaded ? this.files : null, navigate: url => this.navigate(url), notice: (message, error) => this.options.notice(message, error), onLayout: () => this.nativeBrowser?.schedule?.() });
+        this.services.mount(this.el("preview-services"), this.el("btn-preview-services"));
+      }
       this.localize();
     }
     history(action) {
@@ -266,8 +360,10 @@
       const btnGo = this.el("btn-browser-go"); if (btnGo) btnGo.title = this.text("前往", "Go");
       const memberEmpty = this.el("workbench-member-empty"); if (memberEmpty) memberEmpty.textContent = this.text("点击流水线、成员栏或主对话中的 Bot，即可在此查看子任务目标、验收、执行工具和交付成果。", "Click a Bot in the pipeline, member rail or conversation to inspect its brief, tools, and deliverables here.");
       this.el("preview-security-note").textContent = this.text("浏览器环境 · 支持本地服务调试、实时页面浏览与隔离脚本运行", "Browser environment · supports local dev servers, live web browsing, and sandboxed scripts");
-      this.el("preview-empty").textContent = this.text("在地址栏输入网址、本地服务端口（如 localhost:3000），或在文件列表打开 HTML/SVG 即可在此浏览。", "Enter a URL, local dev port (e.g. localhost:3000) or open an HTML/SVG file to browse here.");
+      this.el("preview-empty").textContent = this.text("在地址栏输入网址或端口（如 localhost:3000），在文件列表打开 HTML/SVG/图片/PDF，或用右上角「服务」启动并打开开发服务器。SSH 项目的 localhost 指远端主机。", "Enter a URL or port (e.g. localhost:3000), open an HTML/SVG/image/PDF from Files, or start a dev server from Service (top right). In SSH projects localhost means the remote host.");
       this.el("btn-preview-source").textContent = this.text("源码", "Source");
+      const services = this.el("btn-preview-services"); if (services) { services.title = this.text("预览服务与端口", "Preview service & ports"); services.setAttribute("aria-label", services.title); }
+      this.services?.render();
     }
     open() { if (this.options.layout) this.options.layout.setOpen(true); else { this.el("files-drawer").classList.add("open"); this.el("btn-context-files").setAttribute("aria-expanded", "true"); } }
     select(tab, persist = true) {
@@ -283,6 +379,7 @@
       if (this.el("browser-url-input")) this.el("browser-url-input").value = "";
       this.inspectedTaskID = null; this.el("workbench-member-container")?.replaceChildren(); if (this.el("workbench-member-empty")) this.el("workbench-member-empty").hidden = false;
       this.select(this.options.layout?.tab || "preview", false);
+      this.services?.reset();
       if (this.options.layout) this.options.layout.setOpen(!!project && this.options.layout.opened, false);
       else if (project) this.open();
       this.syncBrowserContext();
@@ -310,8 +407,30 @@
       if (downloadableArtifact(path) && window.BotsTeamWorkspace.isRemote(this.options.project()) && this.options.download) return this.options.download(path);
       if (this.filesLoaded && !this.files.has(path)) { this.options.notice(this.text(`项目中找不到文件：${path}`, `File not found in this project: ${path}`), true); return; }
       this.open();
-      if (/\.(html?|svg|png|jpe?g|gif|webp)$/i.test(path)) await this.previewFile(path);
+      const kit = window.BotsTeamPreviewKit;
+      if (kit?.previewKind(path) === "markdown") { this.select("files"); await this.options.openFile(path, "preview"); }
+      else if (kit ? kit.browserPreviewable(path) : /\.(html?|svg|png|jpe?g|gif|webp)$/i.test(path)) await this.previewFile(path);
       else { this.select("files"); await this.options.openFile(path); }
+    }
+    // File list: images/PDFs open in the Browser preview (not editable text);
+    // Markdown opens rendered with a Source toggle; the rest opens as code.
+    openProjectFile(path) {
+      const kind = window.BotsTeamPreviewKit?.previewKind(path) || "";
+      if (kind === "image" || kind === "pdf") return this.previewFile(path);
+      return this.options.openFile(path, kind === "markdown" ? "preview" : "source");
+    }
+    previewEditorFile(path, setMode) {
+      const kit = window.BotsTeamPreviewKit;
+      if (kit?.previewKind(path) === "markdown") setMode("preview");
+      else if (path && kit?.browserPreviewable(path)) this.previewFile(path);
+    }
+    // Renders the editor's current text (including unsaved edits) with the safe DOM renderer.
+    syncEditorPreview(previewable, active, text, options) {
+      const button = this.el("btn-editor-mode-preview"), target = this.el("markdown-preview");
+      if (button) { button.hidden = !previewable; button.classList.toggle("active", !!active); }
+      if (!target) return;
+      target.style.display = active ? "block" : "none";
+      if (active) renderMessage(target, text, options); else target.replaceChildren();
     }
     async openLinkMenu(url) {
       const bridge = window.webkit?.messageHandlers;
@@ -324,6 +443,38 @@
         const target = window.BotsTeamWorkspace.isRemote(project) && isLoopbackUrl(url) ? await this.forwardRemote(url) : url;
         if (current()) await bridge.openWebExternal.postMessage({ url: target });
       } catch (error) { if (current()) this.options.notice(error.message, true); }
+    }
+    async openFileMenu(rawPath) {
+      const bridge = window.webkit?.messageHandlers, project = this.options.project();
+      const root = window.BotsTeamWorkspace.root(project) || "", path = localPath(rawPath, root);
+      if (!bridge?.fileLinkMenu || !bridge?.fileAction || !project?.id || !path) return;
+      const remote = !!window.BotsTeamWorkspace.isRemote(project), context = JSON.stringify(this.options.browserContext?.() || {});
+      const current = () => project.id === this.options.project()?.id && context === JSON.stringify(this.options.browserContext?.() || {});
+      try {
+        const choice = await bridge.fileLinkMenu.postMessage({ remote, language: this.options.language() });
+        const action = choice?.action;
+        if (!current()) return;
+        if (action === "preview") return await this.openArtifact(path);
+        if (action === "copy-full" || action === "copy-relative") {
+          const text = action === "copy-full" && root ? `${root.replace(/\/$/, "")}/${path}` : path;
+          if (!navigator.clipboard?.writeText) throw new Error(this.text("无法访问剪贴板", "Clipboard unavailable"));
+          await navigator.clipboard.writeText(text);
+          if (current()) this.options.notice(this.text(`已复制路径：${text}`, `Copied path: ${text}`));
+          return;
+        }
+        if (action !== "reveal" && action !== "open") return;
+        if (remote) this.options.notice(this.text(`正在从 SSH 主机下载 ${path} 到本机…`, `Downloading ${path} from the SSH host to this computer…`));
+        const result = await bridge.fileAction.postMessage({ project_id: project.id, path, action, remote });
+        if (remote && current()) this.options.notice(this.text(`已下载到本机缓存：${result?.name || path}`, `Downloaded to this computer: ${result?.name || path}`));
+      } catch (error) { if (current()) this.options.notice(this.fileActionError(error), true); }
+    }
+    fileActionError(error) {
+      const message = String(error?.message || error || "").replace(/^Error invoking remote method '[^']+': (?:Error: )?/, "");
+      if (/can only be shown in Finder/.test(message)) return this.text("可执行文件或脚本只能在 Finder 中显示，不能直接打开。", "Executables and scripts can only be shown in Finder, not opened.");
+      if (/changed during the copy/.test(message)) return this.text("远端文件在下载过程中发生了变化，请重试。", "The remote file changed while downloading. Try again.");
+      if (/exceeds the 2 GiB/.test(message)) return this.text("文件超过 2 GiB，无法下载到本机。", "The file exceeds the 2 GiB local copy limit.");
+      if (/project file not found|File not found/.test(message)) return this.text("项目中找不到这个文件。", "File not found in this project.");
+      return this.text("文件操作失败：", "File action failed: ") + message;
     }
     async previewFile(path, select = true) {
       const project = this.options.project(); if (!project || !localPath(path)) return;
@@ -431,12 +582,28 @@
       if (this.tab !== "member") this.select("member");
       else await this.renderMember(taskID);
     }
+    mainScope(task) {
+      if(!task || task.parent_id || task.kind || !task.project_id)return "";
+      const channel=task.channel||"project",chat=channel==="direct"?task.assigned_employee_id:task.conversation_id;
+      return chat?JSON.stringify(["main",task.project_id,channel,chat]):"";
+    }
+    mainTasks(task) {
+      const scope=this.mainScope(task);
+      if(!scope)return [task];
+      const tasks=new Map([...(this.options.tasks?.()||[]),task].filter(item=>this.mainScope(item)===scope).map(item=>[item.id,item]));
+      return [...tasks.values()].sort((a,b)=>String(a.created_at||"").localeCompare(String(b.created_at||""))||a.id.localeCompare(b.id));
+    }
     renderTrace(task) {
       const view=this.memberView;if(!view||view.taskID!==task.id)return;
       const scroller=this.el("workbench-member-container")?.parentElement,top=scroller?.scrollTop||0;
-      const follow=!view.fresh && !!scroller && scroller.scrollHeight-top-scroller.clientHeight<60;
-      (this.options.activity?.() || this.activity)?.renderTask(view.trace,task.id,{...this.messageOptions(),status:["cleanup_unknown","waiting_cleanup"].includes(task.phase)?"interrupted":task.status,phase:task.phase});
-      if(scroller)scroller.scrollTop=view.fresh?0:follow?scroller.scrollHeight:top;
+      // A newly opened/switched view starts at the latest output; afterwards
+      // follow only while the reader is still near the bottom.
+      const follow=view.fresh || (!!scroller && scroller.scrollHeight-top-scroller.clientHeight<60);
+      const activity=this.options.activity?.()||this.activity,options=this.messageOptions();
+      if(this.mainScope(task))activity?.renderConversation(view.trace,this.mainTasks(task),options);
+      else activity?.renderTask(view.trace,task.id,{...options,status:["cleanup_unknown","waiting_cleanup"].includes(task.phase)?"interrupted":task.status,phase:task.phase});
+      if(scroller)scroller.scrollTop=follow?scroller.scrollHeight:top;
+      if(view.traceTitle){const runs=activity?.tasks?.get(task.id)?.runs,steps=runs?[...runs.values()].reduce((sum,run)=>sum+run.entries.filter(entry=>entry.kind==="tool").length,0):0;view.traceTitle.textContent=window.BotsTeamMemberDetail.traceLabel(steps,this.options.language()==="en");}
       view.fresh=false;
     }
     async renderMember(taskID) {
@@ -457,13 +624,16 @@
         container.replaceChildren();
         return;
       }
+      const mainScope=this.mainScope(task),scope=mainScope||task.id;
+      if(mainScope){task=this.mainTasks(task).at(-1);this.inspectedTaskID=taskID=task.id;}
       if (empty) empty.hidden = true;
       const english = this.options.language() === "en";
       const emp = this.options.employee?.(task.assigned_employee_id);
       const name = emp ? (this.options.employeeDisplayName?.(emp) || emp.name) : task.assigned_employee_id;
       const role = emp?.role || (task.kind === "review" ? "reviewer" : "backend");
       const planWork = this.options.planWork?.(taskID);
-      const stamp=JSON.stringify([projectID,task.id,task.status,task.phase,task.control,task.title,task.description,task.acceptance,task.result_summary,english,name,emp?.role,planWork]);
+      const reply=this.options.reply?.(task.id),todos=this.options.todos?.(task.id)||null;
+      const stamp=JSON.stringify([projectID,task.id,task.status,task.phase,task.control,task.title,task.description,task.acceptance,task.result_summary,reply,todos,english,name,emp?.role,planWork]);
       if(this.memberView?.stamp===stamp){this.renderTrace(task);return;}
       const root = node("div", "member-inspector-view");
 
@@ -477,7 +647,9 @@
       const cleanup=["cleanup_unknown","waiting_cleanup"].includes(task.phase);
       const statusBadge = node("span", `card-status-badge badge-${cleanup?"interrupted":task.status}`, this.statusText(task.status, english, task.phase));
       nameRow.appendChild(statusBadge);
-      const title = node("h3", "member-inspector-title", task.kind === "review" ? this.text("自动审查本轮改动", "Auto review of changes") : task.title);
+      const took = ["running","pending"].includes(task.status) ? "" : window.BotsTeamTeamBlock?.duration((Date.parse(task.updated_at)||0)-(Date.parse(task.created_at)||NaN), english);
+      if (took) nameRow.appendChild(node("span", "member-inspector-duration", took));
+      const title = node("h3", "member-inspector-title", mainScope ? this.text("主会话", "Main chat") : task.kind === "review" ? this.text("自动审查本轮改动", "Auto review of changes") : task.title);
       meta.append(nameRow, title);
       hero.append(avatarWrap, meta);
       root.appendChild(hero);
@@ -510,22 +682,22 @@
       briefCard.appendChild(briefBody);
       // The header already carries an identical brief; keep unique instructions
       // and acceptance visible without repeating the user's short request.
-      if (acceptance || planWork?.assessment || brief?.trim() !== title.textContent.trim()) root.appendChild(briefCard);
+      // Team members get the sectioned detail (member-detail.js); main chats keep the stream.
+      const detail = !mainScope && task.parent_id ? window.BotsTeamMemberDetail : null, showBrief = acceptance || planWork?.assessment || (!mainScope && brief?.trim() !== title.textContent.trim());
+      if (showBrief && !detail) root.appendChild(briefCard);
 
       // Continuous IDE-style transcript, no disclosures and no nested output scrollers.
-      const traceCard=node("section","member-inspector-card member-transcript-card"),trace=node("div","member-transcript");
+      const traceCard=node("section","member-inspector-card member-transcript-card"),trace=this.memberView?.scope===scope?this.memberView.trace:node("div","member-transcript");
       traceCard.append(node("h4","member-inspector-card-title",this.text("执行现场","Execution stream")),trace);
-      root.appendChild(traceCard);
+      if (!detail) root.appendChild(traceCard);
 
       // Section: Delivery & Result summary
       const deliveryCard = node("div", "member-inspector-card");
       deliveryCard.appendChild(node("h4", "member-inspector-card-title", this.text("交付物与改动", "Deliverables & Output")));
       const deliveryContainer = node("div", "member-inspector-delivery");
       deliveryCard.appendChild(deliveryContainer);
-      if (this.options.delivery) {
-        const deliveryUI = typeof this.options.delivery === "function" ? this.options.delivery() : this.options.delivery;
-        deliveryUI?.show(deliveryContainer, task, true);
-      }
+      const deliveryUI = typeof this.options.delivery === "function" ? this.options.delivery() : this.options.delivery;
+      if (deliveryUI && !detail) deliveryUI.show(deliveryContainer, task, true);
       if (task.result_summary) {
         const outputBox = node("div", "member-inspector-output");
         outputBox.appendChild(node("h5", "member-inspector-subheading", this.text("执行总结 / 成果汇报", "Summary & Report")));
@@ -534,7 +706,10 @@
         outputBox.appendChild(outputBody);
         deliveryCard.appendChild(outputBox);
       }
-      if (task.result_summary || !["running","pending"].includes(task.status)) root.appendChild(deliveryCard);
+      if (!detail && (task.result_summary || !["running","pending"].includes(task.status))) root.appendChild(deliveryCard);
+      const open = this.memberView?.scope === scope ? this.memberView.open : {};
+      const detailRefs = detail?.render(root, {task, reply, todos, english, brief: showBrief ? briefBody : null, trace, delivery: deliveryUI, open, localPath,
+        renderMessage: (el, markdown) => renderMessage(el, markdown, this.messageOptions(english)), openDiff: path => this.options.openFile?.(path, "diff")});
 
 
       // Section: Actions Footer (Interrupt / Continue / Retry)
@@ -553,29 +728,32 @@
           actions.appendChild(stopBtn);
         }
         if (stopped && !cleanup && this.options.continue) {
-          const contBtn = node("button", "grok-btn grok-btn-primary", this.text("继续任务", "Continue task"));
+          const contBtn = node("button", "grok-btn grok-btn-primary", task.parent_id ? this.text("让它继续", "Let it continue") : this.text("继续任务", "Continue task"));
           contBtn.type = "button";
           contBtn.addEventListener("click", () => this.options.continue(taskID));
           actions.appendChild(contBtn);
         }
         if (stopped && !cleanup && this.options.retry) {
-          const retryBtn = node("button", "grok-btn grok-btn-subtle", this.text("调整重试", "Adjust & retry"));
+          const retryBtn = node("button", "grok-btn grok-btn-subtle", task.parent_id ? this.text("改派…", "Reassign…") : this.text("调整重试", "Adjust & retry"));
           retryBtn.type = "button";
           retryBtn.addEventListener("click", () => this.options.retry(taskID));
           actions.appendChild(retryBtn);
         }
-        if (actions.children.length) root.appendChild(actions);
+        // A member's decisions sit right under its header; main chats keep them last.
+        if (actions.children.length) root.insertBefore(actions, detail ? root.children[1] || null : null);
       }
 
       container.replaceChildren(root);
-      this.memberView={stamp,taskID,trace,fresh:this.memberView?.taskID!==taskID};
+      this.memberView={stamp,taskID,scope,trace,open,traceTitle:detailRefs?.traceTitle,fresh:this.memberView?.scope!==scope};
       this.renderTrace(task);
     }
-    // Task-scoped activity comes from the same durable event projection as chat.
+    // Main roots share one inspected chat; members remain strictly task-scoped.
     refreshMember(taskID) {
-      if (this.tab !== "member" || this.inspectedTaskID !== taskID) return;
+      if (this.tab !== "member" || !this.inspectedTaskID) return;
+      const scope=this.memberView?.scope,task=this.options.task?.(taskID);
+      if(taskID!==this.inspectedTaskID && (!task || !this.mainScope(task) || this.mainScope(task)!==scope))return;
       if(this._memberUpdateTimer)return;
-      this._memberUpdateTimer = setTimeout(() => { this._memberUpdateTimer=null;if (this.tab === "member" && this.inspectedTaskID === taskID) this.renderMember(taskID); }, 50);
+      this._memberUpdateTimer = setTimeout(() => { this._memberUpdateTimer=null;if (this.tab === "member" && this.memberView?.scope===scope && this.inspectedTaskID) this.renderMember(this.inspectedTaskID); }, 50);
     }
     event(event, employeeName, replay = false) {
       // The App ingests its shared projection once. Only standalone Workbenches

@@ -149,10 +149,10 @@ func (s *Server) handleListFiles(w http.ResponseWriter, r *http.Request) {
 			}
 			return nil
 		}
+		// Every regular file is listed (like remote projects) so links to large
+		// images/PDFs/artifacts resolve; text editing keeps its own 512 KiB limit.
 		if d.Type().IsRegular() {
-			if st, e := d.Info(); e == nil && st.Size() <= maxFileBytes {
-				files = append(files, name)
-			}
+			files = append(files, name)
 		}
 		return nil
 	})
@@ -224,8 +224,8 @@ func (s *Server) handleSaveFile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 428, "version required; read the file first (use new for creation)")
 		return
 	}
-	s.security.fileMu.Lock()
-	defer s.security.fileMu.Unlock()
+	unlock := lockLocalFile(rootPath, req.Path)
+	defer unlock()
 	root, err := os.OpenRoot(rootPath)
 	if err != nil {
 		writeError(w, 400, "cannot open project root")

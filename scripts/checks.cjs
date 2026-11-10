@@ -42,6 +42,46 @@ function descriptionLiterals(source) {
   return [...source.matchAll(/description:\s*"((?:\\.|[^"\\])*)"/g)].map(m => JSON.parse(`"${m[1]}"`));
 }
 
+// Validate the ordered classic-script composition root without executing UI code.
+// Constructor providers must be loaded before app.js, including lazy features.
+function webEntryIssues(html, readSource) {
+  const { Script } = require("node:vm");
+  const names = [...html.matchAll(/<script\b[^>]*\bsrc=["']([^"']+)["']/g)].map(match => match[1]);
+  const issues = [], loaded = [];
+  for (const name of names) {
+    if (!/^[\w./-]+\.js$/.test(name) || name.split("/").includes("..") || name.startsWith("/")) { issues.push(`invalid local script: ${name}`); continue; }
+    if (loaded.some(script => script.name === name)) issues.push(`duplicate script: ${name}`);
+    try {
+      const source = readSource(name);
+      new Script(source, { filename: name });
+      loaded.push({ name, source });
+    } catch (error) { issues.push(`${name}: ${error.message}`); }
+  }
+  const entry = loaded.findIndex(script => script.name === "app.js");
+  if (entry < 0) return [...issues, "app.js entry script is missing or invalid"];
+  const constructors = new Set([...loaded[entry].source.matchAll(/\bnew window\.(BotsTeam\w+)/g)].map(match => match[1]));
+  for (const name of constructors) {
+    if (!loaded.slice(0, entry).some(script => new RegExp(`window\\.${name}\\s*=`).test(script.source))) issues.push(`${name} must be provided by a script before app.js`);
+  }
+  return issues;
+}
+
+// An unknown icon name silently renders the Bot glyph (copy buttons once shipped as robots).
+// Checks static data-icon attributes and literal names passed to mountIcon()/icon().
+function iconIssues(appearance, sources) {
+  const block = name => { const start = appearance.indexOf(`const ${name} = {`); return start < 0 ? "" : appearance.slice(start, appearance.indexOf("};", start)); };
+  const known = new Set([...block("icons").matchAll(/^\s*(?:"([\w-]+)"|([\w$]+)):\s*\[/gm)].map(match => match[1] || match[2]));
+  for (const match of block("aliases").matchAll(/(?:"([\w-]+)"|([\w$]+)):\s*"/g)) known.add(match[1] || match[2]);
+  if (!known.size) return ["web/appearance.js: icon table not found"];
+  const issues = [];
+  for (const [file, text] of Object.entries(sources)) text.split("\n").forEach((line, index) => {
+    const names = file.endsWith(".html") ? [...line.matchAll(/data-icon="([\w-]+)"/g)].map(match => match[1])
+      : [...line.matchAll(/\b(?:mountIcon|icon)\(\s*[^,()]+,\s*([^,()]+)/g)].flatMap(match => [...match[1].matchAll(/"([\w-]+)"/g)].map(name => name[1]));
+    for (const name of names) if (!known.has(name)) issues.push(`${file}:${index + 1}: unknown icon "${name}"; add it to web/appearance.js`);
+  });
+  return issues;
+}
+
 const rules = {
   "tool-description-limit"() {
     const issues = [];
@@ -55,6 +95,13 @@ const rules = {
   "tool-catalog-chars": { ratchet: true, measure() {
     return Object.fromEntries(["resources/extensions/control.ts", "internal/remotessh/control.ts"].map(f => [f, toolCatalog(f).chars]));
   } },
+  "web-entry-scripts"() {
+    return { issues: webEntryIssues(read("web/index.html"), name => read(`web/${name}`)) };
+  },
+  "web-icons-defined"() {
+    const files = [...walk("web", f => f.endsWith(".html")), ...webSources().filter(f => f !== "web/appearance.js")];
+    return { issues: iconIssues(read("web/appearance.js"), Object.fromEntries(files.map(file => [file, read(file)]))) };
+  },
   "no-html-sinks"() {
     // Untrusted model/memory text is rendered with createElement/textContent only.
     const issues = [];
@@ -83,8 +130,8 @@ const rules = {
   },
   "control-ts-parity"() {
     // Local and SSH extensions share barrier/observer code verbatim. Functions
-    // in ALLOWED_DIFFERENCES intentionally differ (transport authentication).
-    const ALLOWED_DIFFERENCES = new Set(["attachServiceTier"]);
+    // in ALLOWED_DIFFERENCES may intentionally differ (none at present).
+    const ALLOWED_DIFFERENCES = new Set([]);
     const fns = source => Object.fromEntries([...source.matchAll(/^(?:async )?function (\w+)\([^]*?^\}/gm)].map(x => [x[1], x[0]]));
     const local = fns(read("resources/extensions/control.ts")), remote = fns(read("internal/remotessh/control.ts"));
     const issues = [];
@@ -139,7 +186,7 @@ function run({ update = false } = {}) {
   return { failures, improvements };
 }
 
-module.exports = { run, rules, TOOL_DESCRIPTION_LIMIT };
+module.exports = { run, rules, TOOL_DESCRIPTION_LIMIT, webEntryIssues, iconIssues };
 if (require.main === module) {
   const update = process.argv.includes("--update");
   const { failures, improvements } = run({ update });

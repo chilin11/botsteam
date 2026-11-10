@@ -5,6 +5,7 @@
 - Go/SQLite 仍是唯一任务、身份、权限、用量与终态权威；使用原有 Pi Client 和事件泵，不增加模型代理或第二调度器。
 - Pi 在当前 App 的本机启动，直接使用原本的 Provider/CPA 配置。模型 API key、认证文件、模型配置、系统提示与 Pi 会话历史不作为 SSH Run 配置发送。
 - 远端只安装随 App 固定的小型 Go helper；SFTP 回读校验 helper，hello 验证 nonce、OS/arch、路径与协议。首次安装保留明确批准；不再下载远端 Pi、Node 或项目依赖。
+- helper 构建使用 `-trimpath -buildvcs=false` 和空 build ID，避免只改本地 UI/提交号就改变 helper SHA、要求重复安装；真正的 helper 源码、依赖或 Go 工具链变化仍按实际二进制 SHA 校验并显式批准，不放宽远端回读与协议校验。
 - `ToolRunRequest` 只有 Run/nonce/workspace；严格拒绝新增 `env`、Provider、模型等字段。旧 Provider 投放 API 返回 410；新前端不显示或调用投放接口。
 - 本地 pinned 扩展将 read/ls/grep/find 与原生 write/edit 的文件操作路由到 Go（grep/find 由 helper 内置的有界 Go 搜索执行，不依赖远端 rg/fd；旧 helper 返回需重装），再经 SSH 使用原 root-confined/no-follow/CAS 文件执行器。写入保留逐 Run 文件租约、项目授权、不可改写规则文件、版本冲突拒绝；无本机文件回退。
 - bash 在远端项目目录执行，使用远端账号的 HOME、PATH 和允许的工具链变量。Go 批准后才发送命令；不复制 App/Pi 的环境变量、Provider key 或 runtime token。命令返回有界输出、实际退出码与清理状态，调用 ID 不重放。

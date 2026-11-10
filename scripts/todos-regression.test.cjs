@@ -13,12 +13,15 @@ class Element {
   replaceChildren(...children) {this._text='';this.children=[];this.append(...children);}
   addEventListener(key,fn) {this.listeners[key]=fn;}
   setAttribute(key,value) {this.attributes[key]=value;}
+  querySelector(selector) { return all(this).find(c=>selector.startsWith('.') && c.className.split(' ').includes(selector.slice(1))) || null; }
+  focus() { if (this.ownerDocument) this.ownerDocument.activeElement=this; }
 }
 const all=el=>el.children.flatMap(c=>[c,...all(c)]);
 const find=(el,cls)=>all(el).filter(c=>c.className.split(' ').includes(cls));
 const source=fs.readFileSync(path.join(__dirname,'../web/todos.js'),'utf8');
 function load() {
-  const context={window:{},document:{createElement:tag=>new Element(tag)}};vm.createContext(context);
+  const document={activeElement:null,createElement:tag=>{const el=new Element(tag);el.ownerDocument=document;return el;}};
+  const context={window:{},document};vm.createContext(context);
   vm.runInContext(source,context);return context.window.BotsTeamTodos;
 }
 const T=load();
@@ -82,6 +85,22 @@ test('unchanged renders keep the DOM (focus); a new turn collapses; several Bots
   assert.equal(find(el,'todo-dock-label')[0].textContent,'1/1 done');
   assert.equal(find(el,'todo-dock-symbol')[0].textContent,'✓');
   dock.render(null);assert.equal(el.hidden,true);
+});
+
+test('updates keep an expanded checklist scroll position and header focus',()=>{
+  const el=new Element('section');const dock=new T.TodoDock(el,{language:()=>'en',name:id=>names[id]});
+  const selection={rootID:'r',groups:[{task:{id:'r',assigned_employee_id:'bot_leader'},todos:[todo('step','in_progress')]}]};
+  dock.render(selection);find(el,'todo-dock-header')[0].listeners.click();
+  const header=find(el,'todo-dock-header')[0], list=find(el,'todo-dock-list')[0];
+  header.focus();list.scrollTop=72;
+  dock.render({rootID:'r',groups:[{...selection.groups[0],todos:[todo('step','completed'),todo('next','in_progress')]}]});
+  const nextHeader=find(el,'todo-dock-header')[0];
+  assert.equal(find(el,'todo-dock-list')[0].scrollTop,72);
+  assert.equal(nextHeader.ownerDocument.activeElement,nextHeader);
+  assert.equal(nextHeader.attributes['aria-expanded'],'true');
+  dock.render(null);
+  dock.render({rootID:'r',groups:[{...selection.groups[0],todos:[todo('step','completed')]}]});
+  assert.equal(find(el,'todo-dock-header')[0].attributes['aria-expanded'],'true','temporary empty view must not collapse the same turn');
 });
 
 test('app wires todo_update events into the stream and the dock above the composer',()=>{

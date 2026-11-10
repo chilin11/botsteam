@@ -70,17 +70,57 @@ test('single delegated child is displayed directly without collapsing into team 
   assert.equal(turns.length, 1);
   const turn = turns[0];
   assert.equal(turn.children.some(ch => ch.className === 'team-call-group'), false);
-  assert.equal(turn.children.some(ch => ch.id === 'reply:c1:r'), true);
+  assert.equal(turn.children.some(ch => ch.id === 'reply:c1:r'), false, 'a member is a row in the team block, never a timeline card');
+  assert.deepEqual(turn.children.map(ch => ch.id), ['user:r1', 'reply:r1:r'], 'the Leader is the only voice of the turn');
 });
 
-test('two member replies stay inline beneath their pipeline, without a folded team activity group', () => {
+test('member replies never enter the group timeline; the turn keeps the user, the plan and the Leader', () => {
   const doc={createElement:tag=>({tagName:tag,children:[],dataset:{},insertBefore(child,before){const index=this.children.indexOf(before);this.children.splice(index<0?this.children.length:index,0,child);},remove(){}})};
   const c={window:{},document:doc};vm.createContext(c);vm.runInContext(fs.readFileSync(require('node:path').join(__dirname,'../web/messages.js'),'utf8'),c);
   const ui=new c.window.BotsTeamConversationUI(),root={...task},one={...root,id:'one',parent_id:root.id},two={...one,id:'two'};
   const entries=[{id:'user',kind:'user',task:root},{id:'reply-one',kind:'reply',task:one},{id:'plan',kind:'plan',task:root},{id:'reply-two',kind:'reply',task:two}];
   const nodes=entries.map(entry=>({id:entry.id,classList:{add(){}}})),turn=ui.layout(entries,nodes,[root,one,two],'p',true)[0];
-  assert.deepEqual(turn.children.map(node=>node.id),['user','plan','reply-one','reply-two']);
+  assert.deepEqual(turn.children.map(node=>node.id),['user','plan']);
   assert.equal(turn.children.some(node=>node.tagName==='details'),false);
+});
+
+test('chronological segments preserve task ownership, DOM identity and exactly one footer per root', () => {
+  class Element {
+    constructor() { this.children=[];this.dataset={};this.classList={add(){}}; }
+    insertBefore(child,before) { child.remove();const index=this.children.indexOf(before);this.children.splice(index<0?this.children.length:index,0,child);child.parent=this; }
+    remove() { if(this.parent)this.parent.children=this.parent.children.filter(child=>child!==this);this.parent=null; }
+  }
+  const c={window:{},document:{createElement:()=>new Element()}};vm.createContext(c);vm.runInContext(fs.readFileSync(require('node:path').join(__dirname,'../web/messages.js'),'utf8'),c);
+  const ui=new c.window.BotsTeamConversationUI(),a={...task},b={...a,id:'second',created_at:'2026-01-01T00:00:03Z'},child={...a,id:'child',parent_id:a.id};
+  const entries=[{id:'user:a',kind:'user',task:a},{id:'reply:a',kind:'reply',task:a},{id:'user:b',kind:'user',task:b},{id:'steer:a',kind:'steer',task:a},{id:'reply:child',kind:'reply',task:child}];
+  const nodes=entries.map(entry=>Object.assign(new Element(),{id:entry.id})),footers=new Map(),calls=[];
+  ui.footer=(group,latest)=>{calls.push([group.id,latest]);if(!footers.has(group.id))footers.set(group.id,Object.assign(new Element(),{id:`footer:${group.id}`}));return footers.get(group.id);};
+  const tasks=[a,b,child],render=()=>Array.from(ui.layout(entries,nodes,tasks,'scope',true)),ids=turns=>turns.map(turn=>turn.children.map(node=>node.id));
+  const first=render();
+  assert.deepEqual(first.map(turn=>turn.dataset.conversationId),[a.id,b.id,a.id]);
+  assert.deepEqual(ids(first),[['user:a','reply:a'],['user:b',`footer:${b.id}`],['steer:a',`footer:${a.id}`]],'member replies stay out; the footer still follows the root');
+  assert.deepEqual(calls,[[b.id,false],[a.id,true]]);
+  calls.length=0;const replay=render();assert.ok(replay.every((turn,index)=>turn===first[index]));assert.deepEqual(ids(replay),ids(first));assert.deepEqual(calls,[[b.id,false],[a.id,true]]);
+  const d={...b,id:'third',created_at:'2026-01-01T00:00:09Z'};tasks.push(d);entries.push({id:'user:d',kind:'user',task:d},{id:'steer:a:2',kind:'steer',task:a});nodes.push(Object.assign(new Element(),{id:'user:d'}),Object.assign(new Element(),{id:'steer:a:2'}));
+  calls.length=0;const extended=render();assert.ok(first.every((turn,index)=>turn===extended[index]));
+  assert.deepEqual(ids(extended),[['user:a','reply:a'],['user:b',`footer:${b.id}`],['steer:a'],['user:d','footer:third'],['steer:a:2',`footer:${a.id}`]]);
+  assert.equal(extended.flatMap(turn=>turn.children).filter(node=>node===footers.get(a.id)).length,1);
+  assert.deepEqual(calls,[[b.id,false],['third',false],[a.id,true]]);
+});
+
+test('a late member reply after a newer turn keeps the older footer under its own Leader summary', () => {
+  class Element {
+    constructor() { this.children=[];this.dataset={};this.classList={add(){}}; }
+    insertBefore(child,before) { child.remove();const index=this.children.indexOf(before);this.children.splice(index<0?this.children.length:index,0,child);child.parent=this; }
+    remove() { if(this.parent)this.parent.children=this.parent.children.filter(child=>child!==this);this.parent=null; }
+  }
+  const c={window:{},document:{createElement:()=>new Element()}};vm.createContext(c);vm.runInContext(fs.readFileSync(require('node:path').join(__dirname,'../web/messages.js'),'utf8'),c);
+  const ui=new c.window.BotsTeamConversationUI(),a={...task},b={...a,id:'second',created_at:'2026-01-01T00:00:03Z'},child={...a,id:'child',parent_id:a.id};
+  const entries=[{id:'user:a',kind:'user',task:a},{id:'reply:a',kind:'reply',task:a},{id:'user:b',kind:'user',task:b},{id:'reply:b',kind:'reply',task:b},{id:'reply:child',kind:'reply',task:child}];
+  const nodes=entries.map(entry=>Object.assign(new Element(),{id:entry.id})),footers=new Map();
+  ui.footer=group=>{if(!footers.has(group.id))footers.set(group.id,Object.assign(new Element(),{id:`footer:${group.id}`}));return footers.get(group.id);};
+  const turns=Array.from(ui.layout(entries,nodes,[a,b,child],'scope',true));
+  assert.deepEqual(turns.map(turn=>turn.children.map(node=>node.id)),[['user:a','reply:a',`footer:${a.id}`],['user:b','reply:b',`footer:${b.id}`]]);
 });
 
 test('authoritative final reply survives bounded summaries, replay and stale snapshots without mixing runs',()=>{
@@ -99,19 +139,18 @@ test('live reply retains both ends of text longer than the former 40000 characte
  assert.equal(p.project([task]).find(row=>row.kind==='reply').text,text);
 });
 test('Leader thinking is kept per Run for the conversation, never mixed into its words',()=>{const p=create();p.ingest(ev(1,'run_starting','run1',''));p.ingest(ev(2,'thinking_delta','run1','**Plan**\nCheck build first'));let row=p.project([task]).find(r=>r.kind==='reply');assert.equal(row.thinking,'**Plan**\nCheck build first');assert.equal(row.lastStream,'thinking');assert.equal(row.text,'');p.ingest(ev(3,'text_delta','run1','I will check the build.'));row=p.project([task]).find(r=>r.kind==='reply');assert.equal(row.text,'I will check the build.');assert.equal(row.lastStream,'text');assert.doesNotMatch(row.text,/Plan/);});
-test('member replies follow processing order: delivered first by delivery time, unfinished after in pipeline order',()=>{
-  const p=create(),at=(id,task_id,type,run_id,payload,time)=>({id,task_id,type,run_id,payload,created_at:`2026-01-01T00:00:${String(time).padStart(2,'0')}Z`});
-  const root={...task,status:'running'},kid=(id,extra={})=>({id,parent_id:root.id,title:id,mode:'direct',status:'running',created_at:'2026-01-01T00:00:03Z',...extra});
-  const plan={summary:'x',tasks:[{key:'a',task_id:'A',title:'A'},{key:'b',task_id:'B',title:'B'},{key:'r',task_id:'R',title:'Review',kind:'review',depends_on:['a','b']}]};
-  p.ingest(at(1,'leader','run_starting','L1','',1));p.ingest(at(2,'leader','text_delta','L1','Splitting the work.',2));p.ingest(at(3,'leader','team_plan','',JSON.stringify(plan),3));
-  p.ingest(at(4,'B','run_starting','rb','',4));p.ingest(at(5,'A','run_starting','ra','',4));
-  let rows=p.project([root,kid('A'),kid('B'),kid('R',{status:'pending'})]);
-  assert.deepEqual(Array.from(rows,r=>r.kind==='reply'?r.task.id:r.kind),['user','leader','A','B','R'],'unfinished members keep pipeline order, not start order');
-  p.ingest(at(6,'B','task_completed','rb',JSON.stringify({summary:'B done'}),10));p.ingest(at(7,'A','task_completed','ra',JSON.stringify({summary:'A done'}),20));
-  p.ingest(at(8,'R','run_starting','rr','',21));p.ingest(at(9,'R','task_completed','rr',JSON.stringify({summary:'APPROVE'}),30));
-  p.ingest(at(10,'leader','run_starting','L2','',30));p.ingest(at(11,'leader','text_delta','L2','All done.',31));
-  rows=p.project([root,kid('A',{status:'completed'}),kid('B',{status:'completed'}),kid('R',{status:'completed'})]);
-  assert.deepEqual(Array.from(rows,r=>r.kind==='reply'?`${r.task.id}:${r.runID}`:r.kind),['user','leader:L1','B:rb','A:ra','R:rr','leader:L2'],'delivered members by delivery time, Leader summary after them');
+test('member replies appear in first-speech order and never move on completion or replay',()=>{
+  const events=[],p=create(),add=(id,task_id,type,run_id,payload,time=id)=>{const e={id,task_id,type,run_id,payload,created_at:`2026-01-01T00:00:${String(time).padStart(2,'0')}Z`};events.push(e);p.ingest(e);};
+  const root={...task},kid=id=>({id,parent_id:root.id,title:id,mode:'direct',status:'running',created_at:'2026-01-01T00:00:03Z'}),tasks=[root,kid('A'),kid('B')];
+  const visible=projection=>Array.from(projection.project(tasks)).filter(row=>row.kind==='reply'&&row.text.trim()).map(row=>row.task.id);
+  add(1,'leader','text_delta','L','Plan.');add(2,'A','run_starting','ra','');add(3,'B','run_starting','rb','');
+  assert.deepEqual(visible(p),['leader'],'starting a Bot does not produce speech');
+  add(4,'B','text_delta','rb','B speaks first.',5);add(5,'A','text_delta','ra','A speaks second.',5);
+  assert.deepEqual(visible(p),['leader','B','A'],'same-time speech follows event order, not task or Run start order');
+  add(6,'A','task_completed','ra',JSON.stringify({summary:'A final',reply:'A final'}),10);
+  add(7,'B','task_completed','rb',JSON.stringify({summary:'B final',reply:'B final'}),20);
+  assert.deepEqual(visible(p),['leader','B','A'],'finishing first does not move A above B');
+  const replay=create();events.forEach(event=>replay.ingest(event));assert.deepEqual(visible(replay),visible(p));
 });
 test('the pipeline sits where the Leader delegated: words after the plan in the same Run follow it',()=>{
   const p=create();p.ingest(ev(1,'run_starting','run1',''));p.ingest(ev(2,'text_delta','run1','Opening.'));p.ingest(ev(3,'team_plan','',JSON.stringify({summary:'s',tasks:[{title:'Page'}]})));p.ingest(ev(4,'text_delta','run1',' Then more.'));
@@ -166,4 +205,90 @@ test('Loop iteration projection accepts user-selected counts beyond three and an
  for(const max of [0,30]){const p=create();p.ingest(ev(1,'run_starting','r',''));p.ingest(ev(2,'loop_round','r',JSON.stringify({round:7,max_rounds:max})));p.ingest(ev(3,'text_delta','r','Evidence'));const row=p.project([task]).find(r=>r.kind==='reply');assert.equal(row.loopRound.round,7);assert.equal(row.loopRound.max,max);}
  const p=create();p.ingest(ev(1,'run_starting','r',''));p.ingest(ev(2,'loop_round','r',JSON.stringify({round:7,max_rounds:3})));assert.equal(p.project([task]).find(r=>r.kind==='reply').loopRound,undefined);
  const source=fs.readFileSync(require('node:path').join(__dirname,'../web/messages.js'),'utf8');assert.match(source,/loop\.max \? `\/\$\{loop\.max\}` : ""/);assert.doesNotMatch(source,/max_rounds<=3/);
+});
+
+const imageEvent=(id,run_id,imageID,time=id)=>ev(id,'image_generated',run_id,JSON.stringify({id:imageID,task_id:task.id,run_id,url:`/api/tasks/${task.id}/images/${imageID}`,file_name:`${imageID}.png`,mime_type:'image/png',provider_id:'CPA',model_id:'gpt-image-2.6-sunburst',width:1024,height:768}),time);
+const IMAGE='image_'+'a'.repeat(32);
+test('image placeholder follows only the observed open GenerateImages call, then the real image',()=>{
+ const p=create(),reply=(t=task)=>p.project([t]).find(row=>row.kind==='reply');
+ p.ingest(ev(1,'run_starting','run1',''));
+ p.ingest(ev(2,'tool_execution_start','run1',JSON.stringify({toolCallId:'read-call',toolName:'read'})));
+ assert.equal(reply().pendingImages.length,0,'other tools never create a placeholder');
+ const start=ev(3,'tool_execution_start','run1',JSON.stringify({toolCallId:'img|fc_1',toolName:'GenerateImages',args:{prompt:'never shown'}}));
+ p.ingest(start);p.ingest(start);
+ let row=reply();assert.equal(row.pendingImages.length,1,'replay does not duplicate');assert.equal(row.pendingImages[0].id,'img|fc_1');
+ assert.equal(JSON.stringify(row.pendingImages).includes('never shown'),false,'no prompt in placeholder data');
+ assert.equal(reply({...task,status:'completed'}).pendingImages.length,0,'stale terminal task snapshot hides it');
+ p.ingest(imageEvent(4,'run1',IMAGE));p.ingest(ev(5,'tool_execution_end','run1',JSON.stringify({toolCallId:'img|fc_1',toolName:'GenerateImages',isError:false})));
+ row=reply();assert.equal(row.pendingImages.length,0);assert.equal(row.images.length,1);assert.equal(row.images[0].id,IMAGE);
+ p.ingest(ev(6,'tool_execution_start','run1',JSON.stringify({toolCallId:'img2',toolName:'GenerateImages'})));
+ p.ingest(ev(7,'tool_execution_end','run1',JSON.stringify({toolCallId:'img2',toolName:'GenerateImages',isError:true})));
+ assert.equal(reply().pendingImages.length,0,'failed generation leaves no placeholder');
+ p.ingest(ev(8,'tool_execution_start','run1',JSON.stringify({toolCallId:'img3',toolName:'GenerateImages'})));assert.equal(reply().pendingImages.length,1);
+ p.ingest(ev(9,'task_cancelled','run1',JSON.stringify({summary:'Stopped'})));assert.equal(reply().pendingImages.length,0,'stop clears it');
+ const older=create();older.ingest(ev(1,'run_starting','old',''));older.ingest(ev(2,'tool_execution_start','old',JSON.stringify({toolCallId:'x',toolName:'GenerateImages'})));older.ingest(ev(3,'text_delta','old','said'));older.ingest(ev(4,'run_starting','new',''));
+ assert.equal(older.project([task]).find(r=>r.runID==='old').pendingImages.length,0,'only the latest Run shows a placeholder');
+});
+test('gallery renders a stable placeholder node and swaps it for the image card',()=>{
+ class El{constructor(tag){this.tagName=tag;this.children=[];this.dataset={};this.attributes={};this.style={setProperty(){}};this.parent=null;this.hidden=false;this.textContent='';}
+  set className(v){this._cls=v;}get className(){return this._cls||'';}
+  append(...n){for(const x of n)this.appendChild(x);}appendChild(x){x.parent?.children.splice(x.parent.children.indexOf(x),1);x.parent=this;this.children.push(x);return x;}
+  insertBefore(x,ref){x.parent?.children.splice(x.parent.children.indexOf(x),1);x.parent=this;const i=ref?this.children.indexOf(ref):-1;if(i<0)this.children.push(x);else this.children.splice(i,0,x);return x;}
+  remove(){if(this.parent){this.parent.children.splice(this.parent.children.indexOf(this),1);this.parent=null;}}
+  setAttribute(k,v){this.attributes[k]=v;}addEventListener(){}
+  find(cls){if(this.className.split(' ').includes(cls))return this;for(const c of this.children){const f=c.find?.(cls);if(f)return f;}return null;}
+  text(){return this.textContent+this.children.map(c=>c.text?.()||'').join('');}}
+ const c={window:{},document:{createElement:tag=>new El(tag)}};vm.createContext(c);vm.runInContext(fs.readFileSync(require('node:path').join(__dirname,'../web/messages.js'),'utf8'),c);
+ const ui=new c.window.BotsTeamConversationUI(),ref={card:new El('article'),authorInfo:new El('div'),typingCursor:{style:{}},lastActivityLabel:new El('span')};
+ const base={kind:'reply',task,runID:'run1',images:[],activity:null};
+ ui.update(ref,{...base,pendingImages:[{id:'img|fc_1',at:'t'}]},false);
+ const gallery=ref.card.find('imagegen-gallery');assert.ok(gallery);assert.equal(gallery.hidden,false);
+ const pending=gallery.children[0];assert.ok(pending.className.includes('imagegen-pending'));
+ assert.equal(pending.find('imagegen-thumbnail').dataset.state,'generating');assert.match(pending.text(),/正在生成图片/);
+ ui.update(ref,{...base,pendingImages:[{id:'img|fc_1',at:'t'}]},true);
+ assert.equal(gallery.children[0],pending,'same node across renders');assert.match(pending.text(),/Generating image/);
+ const image={id:IMAGE,task_id:task.id,run_id:'run1',url:`/api/tasks/${task.id}/images/${IMAGE}`,file_name:`${IMAGE}.png`,mime_type:'image/png',provider_id:'CPA',model_id:'gpt-image-2.6-sunburst',width:1024,height:768};
+ ui.update(ref,{...base,images:[image],pendingImages:[]},true);
+ assert.equal(gallery.children.length,1);assert.equal(gallery.children[0].className.includes('imagegen-pending'),false);assert.equal(gallery.children[0].find('imagegen-thumbnail').dataset.state,'loading');
+ ui.update(ref,{...base,images:[],pendingImages:[]},true);assert.equal(gallery.hidden,true);
+});
+
+test('steer events replay by id and split the real run around the user message',()=>{
+ const p=create(), events=[ev(1,'run_starting','r',''),ev(2,'text_delta','r','Before'),ev(3,'steer_queued','r',JSON.stringify({id:'s1',message:'Change direction'})),ev(4,'text_delta','r','After'),ev(5,'steer_delivered','r',JSON.stringify({id:'s1'}))];
+ for(const event of events){p.ingest(event);p.ingest(event);}
+ const rows=p.project([task]);assert.deepEqual(Array.from(rows,r=>r.kind==='reply'?r.text:r.kind==='steer'?`${r.text}:${r.status}`:r.kind),['user','Before','Change direction:delivered','After']);
+ const replay=create();for(const event of events)replay.ingest(event);assert.equal(JSON.stringify(replay.project([task]).map(r=>[r.id,r.kind,r.text,r.status])),JSON.stringify(rows.map(r=>[r.id,r.kind,r.text,r.status])));
+});
+test('out-of-order status receipts never duplicate or regress a steer',()=>{
+ const p=create();p.ingest(ev(7,'steer_failed','r',JSON.stringify({id:'s'})));p.ingest(ev(6,'steer_delivered','r',JSON.stringify({id:'s'})));p.ingest(ev(3,'steer_queued','r',JSON.stringify({id:'s',message:'Keep'})));p.ingest(ev(3,'steer_queued','r',JSON.stringify({id:'s',message:'Keep'})));
+ const rows=p.project([task]).filter(r=>r.kind==='steer');assert.equal(rows.length,1);assert.equal(rows[0].text,'Keep');assert.equal(rows[0].status,'failed');
+});
+test('steer status arriving early does not discard older real assistant events',()=>{
+ const p=create();p.ingest(ev(8,'steer_delivered','r',JSON.stringify({id:'s'})));p.ingest(ev(1,'run_starting','r',''));p.ingest(ev(2,'text_delta','r','Actual answer'));p.ingest(ev(3,'steer_queued','r',JSON.stringify({id:'s',message:'Guide'})));
+ const rows=p.project([task]);assert.equal(rows.filter(r=>r.kind==='steer').length,1);assert.equal(rows.find(r=>r.kind==='steer').status,'delivered');assert.match(rows.filter(r=>r.kind==='reply').map(r=>r.text).join(''),/Actual answer/);
+});
+test('a late queued steer cannot duplicate the final assistant message',()=>{
+ const p=create();for(const event of [ev(1,'run_starting','r',''),ev(2,'text_delta','r','I will check.'),ev(3,'tool_execution_start','r',JSON.stringify({toolCallId:'x'})),ev(4,'tool_execution_end','r',JSON.stringify({toolCallId:'x'})),ev(5,'text_delta','r','The result is '),ev(6,'steer_queued','r',JSON.stringify({id:'s',message:'Guide'})),ev(7,'text_delta','r','42.'),ev(8,'task_completed','r',JSON.stringify({reply:'The result is 42.'})),ev(9,'steer_failed','r',JSON.stringify({id:'s'}))])p.ingest(event);
+ const rows=p.project([{...task,status:'completed'}]);assert.equal(rows.filter(r=>r.kind==='reply').map(r=>r.text).join(''),'I will check.The result is 42.');assert.equal(rows.find(r=>r.kind==='steer').status,'failed');
+});
+
+test('actual native retry events show 429 attempt and clear on settlement',()=>{
+ const p=create();p.ingest(ev(1,'run_starting','r',''));p.ingest(ev(2,'auto_retry_start','r',JSON.stringify({attempt:3,max_attempts:10,delay_ms:8000,category:'rate_limit'})));
+ let run=p.state(task.id).runs.get('r'),state=p.response(task,run);assert.equal(state.kind,'retry');assert.equal(state.attempt,3);assert.equal(state.max,10);assert.equal(state.category,'rate_limit');
+ p.ingest(ev(3,'auto_retry_end','r',JSON.stringify({attempt:3,success:true})));assert.notEqual(p.response(task,run).kind,'retry');
+ p.ingest(ev(4,'auto_retry_start','r',JSON.stringify({attempt:11,max_attempts:10,delay_ms:8,category:'rate_limit'})));assert.notEqual(p.response(task,run).kind,'retry');
+});
+test('failed task renders its actual failure once even when reply is empty',()=>{
+ const p=create();p.ingest(ev(1,'run_starting','r',''));p.ingest(ev(2,'text_delta','r','Working'));
+ p.ingest(ev(3,'task_failed','r',JSON.stringify({summary:'Execution failed: provider rate limit (HTTP 429)',reply:''})));
+ const row=p.project([{...task,status:'failed'}]).find(r=>r.kind==='reply');assert.equal(row.text,'Execution failed: provider rate limit (HTTP 429)');assert.equal(row.speech.map(s=>s.text).join(''),'WorkingExecution failed: provider rate limit (HTTP 429)');
+});
+
+test('failure is a separate complete speech block across steer and replay',()=>{
+ const events=[ev(1,'text_delta','r','Working'),ev(2,'steer_queued','r',JSON.stringify({id:'s',message:'Guide'})),ev(3,'text_delta','r',' more'),ev(4,'task_failed','r',JSON.stringify({summary:'Execution failed: provider rate limit (HTTP 429)',reply:''}))];
+ for(const p of [create(),create()]){for(const event of events){p.ingest(event);p.ingest(event);}const rows=Array.from(p.project([{...task,status:'failed'}]));const speech=rows.filter(r=>r.kind==='reply').flatMap(r=>Array.from(r.speech,b=>b.text));assert.deepEqual(speech,['Working',' more','Execution failed: provider rate limit (HTTP 429)']);}
+});
+test('quota-category retry remains visible only when an actual Pi event reports it',()=>{
+ const p=create();p.ingest(ev(1,'auto_retry_start','r',JSON.stringify({attempt:1,max_attempts:10,delay_ms:2000,category:'quota'})));assert.equal(p.project([task]).find(r=>r.kind==='reply').activity.category,'quota');
+ p.ingest(ev(2,'task_failed','r',JSON.stringify({summary:'quota'})));assert.equal(p.project([{...task,status:'failed'}]).find(r=>r.kind==='reply').activity,null);
 });

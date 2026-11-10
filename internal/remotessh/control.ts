@@ -110,7 +110,6 @@ export default function (pi: any) {
     for (const key of Object.keys(headers)) if (key.toLowerCase() === "x-session-affinity") delete headers[key];
     headers["x-session-affinity"] = affinity;
   });
-  attachServiceTier(pi, (body: any) => call("service-tier", body));
   attachModelObservation(pi, (body: any, signal: AbortSignal) => fetch(`${url}/model-observation`, { method: "POST", redirect: "error", headers: { "Content-Type": "application/json", "X-Botsteam-Remote-Cap": cap }, body: JSON.stringify(body), signal }));
   pi.on("session_start", (_event: any, ctx: any) => {
     pi.setActiveTools(allowed);
@@ -202,43 +201,6 @@ function attachModelObservation(pi: any, send: (body: any, signal: AbortSignal) 
     if (event?.message?.role === "assistant") await finish(event.message);
   });
   pi.on("agent_end", () => finish());
-}
-
-// Same bounded observation contract as the local extension; the bridge is Run-bound.
-function attachServiceTier(pi: any, send: (body: any) => Promise<any>) {
-  const requested = process.env.BOTSTEAM_SERVICE_TIER;
-  if (!requested) return;
-  if (!["default", "fast", "priority"].includes(requested)) throw new Error("Invalid frozen service tier");
-  const provider = process.env.BOTSTEAM_SERVICE_TIER_PROVIDER, model = process.env.BOTSTEAM_SERVICE_TIER_MODEL;
-  let count = 0, current: { call: number; actual: string; mixed: boolean } | undefined;
-  const post = async (phase: string, call: number, actual = "") => {
-    try { await send({ call, phase, requested, ...(actual ? { actual } : {}) }); } catch { /* missing telemetry stays unknown */ }
-  };
-  const finish = async () => {
-    const pending = current; current = undefined;
-    if (!pending || pending.call > 128) return;
-    const actual = pending.mixed ? "" : pending.actual;
-    await post(actual ? ((actual === requested || ["fast", "priority"].includes(actual) && ["fast", "priority"].includes(requested)) ? "confirmed" : "fallback") : "unknown", pending.call, actual);
-  };
-  pi.on("before_provider_request", async (event: any, ctx: any) => {
-    if (ctx.model?.provider !== provider || ctx.model?.id !== model || !["openai-completions", "openai-responses"].includes(ctx.model?.api)) throw new Error("Frozen service-tier model/protocol mismatch");
-    if (!event.payload || typeof event.payload !== "object" || Array.isArray(event.payload)) throw new Error("Invalid service-tier provider payload");
-    await finish();
-    count++; current = { call: count, actual: "", mixed: false };
-    if (count <= 128) await post("requested", count);
-    else if (count === 129) await post("unknown", 129);
-    return { ...event.payload, service_tier: requested };
-  });
-  pi.on("provider_stream_event", (event: any) => {
-    if (!current || current.call > 128 || event.provider !== provider || event.model !== model) return;
-    const data = event.data;
-    const actual = data?.type === "response.completed" ? data?.response?.service_tier : data?.object === "chat.completion.chunk" ? data?.service_tier : undefined;
-    if (!["fast", "priority", "default", "flex", "scale"].includes(actual)) return;
-    if (current.actual && current.actual !== actual && !(["fast", "priority"].includes(current.actual) && ["fast", "priority"].includes(actual))) current.mixed = true;
-    current.actual = actual;
-  });
-  pi.on("turn_end", finish);
-  pi.on("agent_end", finish);
 }
 
 // A decision is a serial barrier, not consent for actions planned before it.

@@ -21,7 +21,15 @@ test('native connection text is bounded pure Java, not a credential URI', () => 
   const manifest = read('android/app/src/main/AndroidManifest.xml');
   assert.match(manifest, /android.intent.action.SEND/);
   assert.match(manifest, /android:mimeType="text\/plain"/);
-  assert.doesNotMatch(manifest, /android.intent.action.VIEW|android:scheme=|BROWSABLE/);
+  // The only deep link is the one-time pairing scheme; no long-lived credential or web link is registered.
+  assert.equal((manifest.match(/android:scheme=/g) || []).length, 1);
+  assert.match(manifest, /<data android:scheme="botsteam" android:host="pair" \/>/);
+  assert.doesNotMatch(manifest, /android:scheme="https?"|android:autoVerify/);
+  const pairing = between('private void receivePairingLink(', 'private void pairingError(');
+  assert.match(pairing, /setIntent\(new Intent\(this, MainActivity\.class\)\)/);
+  assert.ok(pairing.indexOf('setPositiveButton') >= 0 && pairing.indexOf('pairAndConnect') > pairing.indexOf('setPositiveButton'), 'pairing redeems only after confirmation');
+  assert.doesNotMatch(read('android/app/src/main/java/com/chi/botsteam/android/ConnectionDetails.java'), /LAN.*allowed/);
+  assert.match(read('android/app/src/main/java/com/chi/botsteam/android/ConnectionDetails.java'), /isLan\(origin\)\) throw invalid\(\)/);
 });
 
 test('clipboard is read once only from explicit Paste gesture; manual and share imports only fill', () => {
@@ -38,7 +46,7 @@ test('clipboard is read once only from explicit Paste gesture; manual and share 
 });
 
 test('cold restore is foreground-only and stale form loads/saves are fenced', () => {
-  assert.match(activity, /!shared && \(state == null \|\| state.getBoolean\("connected"\)\)/);
+  assert.match(activity, /!shared && !pairing && \(state == null \|\| state.getBoolean\("connected"\)\)/);
   assert.match(activity, /generation != formGeneration \|\| clearing/);
   assert.match(between('private void maybeAutoRestore()', 'private static boolean isConnectionShare('), /!foreground/);
   assert.match(activity, /saveIfCurrent\(origin, token, credentialGate, \(\) -> !destroyed && epoch == sessionEpoch\)/);

@@ -1,0 +1,384 @@
+// Settings → Models & roles: the role editor. Owns which role is being edited, its
+// unsaved-draft baseline and the saving lock. The roster itself (employees, providers,
+// model metadata) stays with app.js and is read through the injected getters.
+(function () {
+  "use strict";
+  const CAPABILITIES = ["files", "shell", "browser", "computer", "review", "planning"];
+  const FIELDS = ["cfg-name", "cfg-role", "cfg-level", "cfg-avatar-input", "cfg-provider", "cfg-model", "cfg-thinking", "cfg-instructions", "cfg-compact-threshold"];
+  const ALL_THINKING = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+  const el = id => document.getElementById(id);
+
+  class Roles {
+    // options: api(url, init), language(), translate(key), employees(), setEmployees(list), reloadEmployees(),
+    // providers(), models(), leader(), employeeName(employee), roleName(role), avatar(container, employee, size),
+    // resolveModel(providerID, modelID), formatTokens(n), onModelsChanged()
+    constructor(options) {
+      this.o = options;
+      this.editingID = null; // null is the unsaved "new role" draft
+      this.baseline = ""; this.newDraft = false; this.saving = false;
+      this.disabledControls = new Map();
+    }
+    text(zh, en) { return this.o.language() === "en" ? en : zh; }
+    levelName(level) { return { principal: this.o.translate("levelPrincipal"), senior: this.o.translate("levelSenior"), mid: this.o.translate("levelMid"), junior: this.o.translate("levelJunior") }[level] || level; }
+    isLeader(employee) { return employee.role === "leader" || employee.id === "bot_leader"; }
+
+    init() {
+      el("btn-save-bot-cfg").addEventListener("click", () => this.save());
+      el("btn-add-new-bot").addEventListener("click", () => this.select(null));
+      el("btn-duplicate-bot")?.addEventListener("click", () => this.duplicate());
+      el("btn-delete-bot")?.addEventListener("click", () => this.remove());
+      el("cfg-provider").addEventListener("change", () => this.changeProvider());
+      el("role-model-search").addEventListener("input", () => this.renderModelPicker());
+      for (const event of ["input", "change"]) el("pane-bots").addEventListener(event, () => this.draftChanged());
+      el("cfg-role").addEventListener("change", () => this.o.avatar(el("avatar-preview"), { role: el("cfg-role").value }, 52));
+      el("btn-sync-leader-model").addEventListener("click", () => {
+        const leader = this.o.leader();
+        if (this.saving || !leader) return;
+        el("cfg-model").value = leader.model_id || "";
+        this.renderProviders(leader.provider_id || "");
+        this.refreshModels(); this.draftChanged();
+      });
+      el("cfg-model").addEventListener("input", () => { this.renderModelPicker(); this.updateModelContextTip(); });
+      el("cfg-model").addEventListener("change", () => this.updateModelContextTip());
+      el("cfg-compact-threshold").addEventListener("input", event => { el("cfg-threshold-val").textContent = `${event.target.value}%`; });
+    }
+
+    // --- Draft state -------------------------------------------------------------------
+    capabilities() { return Array.from(document.querySelectorAll("#role-capabilities-chips input:checked"), input => input.value); }
+    snapshot() { return JSON.stringify([...FIELDS.map(id => el(id)?.value || ""), el("cfg-auto-compact")?.checked, this.capabilities()]); }
+    hasChanges() { return this.newDraft || !!this.baseline && this.baseline !== this.snapshot(); }
+    canDiscard() { return !this.saving && (!this.hasChanges() || confirm(this.text("放弃尚未保存的角色修改？", "Discard unsaved role changes?"))); }
+    // The settings dialog closed after the user agreed to discard.
+    discard() { this.baseline = ""; this.newDraft = false; }
+    draftChanged() {
+      const dirty = this.hasChanges();
+      document.querySelector("#pane-bots .settings-save-bar")?.classList.toggle("is-dirty", dirty);
+      if (!this.saving) el("bot-save-feedback").textContent = dirty ? this.text("有未保存的修改", "Unsaved changes") : "";
+    }
+    markLoaded(isNew = false) {
+      this.newDraft = isNew;
+      this.baseline = this.snapshot();
+      el("role-editing-label").textContent = el("cfg-name").value;
+      this.draftChanged();
+    }
+    setBusy(busy) {
+      this.saving = busy;
+      const pane = el("pane-bots");
+      pane.setAttribute("aria-busy", String(busy));
+      if (busy) pane.querySelectorAll("input, select, textarea, button").forEach(node => { this.disabledControls.set(node, node.disabled); node.disabled = true; });
+      else { this.disabledControls.forEach((disabled, node) => { node.disabled = disabled; }); this.disabledControls.clear(); }
+      window.BotsTeamChoices?.refreshAll();
+      this.renderCards();
+      // Controls rebuilt while busy (model options, capability chips) were never captured above.
+      if (!busy) {
+        this.renderModelPicker();
+        document.querySelectorAll("#role-capabilities-chips input").forEach(input => { input.disabled = false; });
+      }
+    }
+
+    // --- Role list ---------------------------------------------------------------------
+    select(id) {
+      if (id && id === this.editingID) return !this.saving;
+      if (!this.canDiscard()) return false;
+      this.load(id);
+      return true;
+    }
+    // Open the editor on a role (Settings opened from the sidebar or a composer chip).
+    open(id) {
+      const employees = this.o.employees();
+      if (id && employees.some(employee => employee.id === id)) this.editingID = id;
+      if (employees.length > 0 && !this.editingID) this.editingID = employees[0].id;
+      this.load(this.editingID);
+    }
+    renderCards() {
+      const list = el("roles-cards-list");
+      if (!list) return;
+      list.replaceChildren();
+      const english = this.o.language() === "en";
+      for (const employee of this.o.employees()) {
+        const card = document.createElement("button");
+        card.type = "button"; card.disabled = this.saving;
+        card.className = "role-nav-card" + (employee.id === this.editingID ? " active" : "");
+        card.dataset.employeeId = employee.id;
+        card.setAttribute("aria-pressed", String(employee.id === this.editingID));
+        card.setAttribute("aria-label", this.o.employeeName(employee));
+        const avatar = document.createElement("div");
+        avatar.className = "avatar-preview-box";
+        this.o.avatar(avatar, employee, 26);
+        // One compact row per member: name, duty · level, and the model it runs on,
+        // so the whole team's setup can be scanned without opening each role.
+        const info = document.createElement("div"), name = document.createElement("div"), sub = document.createElement("div"), model = document.createElement("div");
+        info.className = "role-nav-card-info"; name.className = "role-nav-card-name"; sub.className = "role-nav-card-sub"; model.className = "role-nav-card-model";
+        name.textContent = this.o.employeeName(employee);
+        sub.textContent = `${this.o.roleName(employee.role)} · ${this.levelName(employee.task_level || "senior")}`;
+        const thinking = employee.thinking_level && window.BotsTeamModelCapabilities ? window.BotsTeamModelCapabilities.label(employee.thinking_level, english) : "";
+        model.textContent = [employee.model_id || this.text("未选模型", "No model"), thinking].filter(Boolean).join(" · ");
+        card.title = `${name.textContent}\n${sub.textContent}\n${employee.provider_id ? `${employee.provider_id} / ` : ""}${model.textContent}`;
+        info.append(name, sub, model);
+        card.append(avatar, info);
+        card.addEventListener("click", () => this.select(employee.id));
+        list.appendChild(card);
+      }
+    }
+    // The roster changed (or the language): keep an unsaved draft, otherwise follow the roster.
+    renderList(refreshForm = true) {
+      const employees = this.o.employees(), preserveDraft = this.saving || this.hasChanges();
+      if (employees.length > 0 && !preserveDraft && (!this.editingID || !employees.some(employee => employee.id === this.editingID))) this.editingID = employees[0].id;
+      this.renderCards();
+      if (refreshForm && this.editingID && !preserveDraft) this.load(this.editingID);
+    }
+    localize() { this.renderList(false); this.updateModelContextTip(); }
+
+    // --- Form --------------------------------------------------------------------------
+    // Keep legacy/custom roles intact instead of silently blanking the select.
+    setRole(role) {
+      const select = el("cfg-role");
+      if (role && !Array.from(select.options || []).some(option => option.value === role)) {
+        const option = document.createElement("option");
+        option.value = role; option.textContent = this.o.roleName(role); option.dataset.legacy = "true";
+        select.appendChild(option);
+      }
+      select.value = role;
+    }
+    renderCapabilities(value) {
+      const container = el("role-capabilities-chips");
+      if (!container) return;
+      const selected = new Set(Array.isArray(value) ? value : CAPABILITIES);
+      container.replaceChildren();
+      for (const key of CAPABILITIES) {
+        const chip = document.createElement("label"), input = document.createElement("input"), label = document.createElement("span");
+        chip.className = "role-cap-chip";
+        input.type = "checkbox"; input.value = key; input.checked = selected.has(key); input.disabled = this.saving;
+        label.textContent = this.o.translate(`cap${key[0].toUpperCase()}${key.slice(1)}`);
+        input.addEventListener("change", () => this.draftChanged());
+        chip.append(input, label); container.appendChild(chip);
+      }
+      el("role-capabilities-hint").textContent = this.text("仅后续 Run 生效，项目授权独立。统筹仅真实 Leader 的团队根任务可用；审查控制自动审查资格。", "Future runs only; project permissions are separate. Planning requires the actual Leader's team root task. Review controls automatic review eligibility.");
+    }
+    // Fill every field from a role-shaped object (a saved role, or the defaults for a new one).
+    fill(role, thinkingFallback = "off") {
+      el("cfg-name").value = role.name;
+      this.setRole(role.role);
+      el("cfg-level").value = role.task_level || "senior";
+      el("cfg-avatar-input").value = role.avatar || "🤖";
+      this.o.avatar(el("avatar-preview"), role, 52);
+      this.renderProviders(role.provider_id || "");
+      el("cfg-model").value = role.model_id || "";
+      this.updateModelContextTip(false, role.thinking_level || thinkingFallback);
+      el("cfg-auto-compact").checked = role.auto_compact !== false;
+      el("cfg-compact-threshold").value = role.compact_threshold || 75;
+      el("cfg-threshold-val").textContent = `${role.compact_threshold || 75}%`;
+      el("cfg-instructions").value = role.instructions || "";
+      this.renderCapabilities(role.tool_capabilities);
+    }
+    setHeading(title, badge) {
+      if (el("role-display-heading")) el("role-display-heading").textContent = title;
+      if (el("role-display-badge")) el("role-display-badge").textContent = badge;
+    }
+    highlight(id) { Array.from(el("roles-cards-list")?.children || []).forEach(card => card.classList.toggle("active", !!id && card.dataset?.employeeId === id)); }
+    load(id) {
+      el("role-model-search").value = "";
+      el("role-model-picker").open = false;
+      const remove = el("btn-delete-bot");
+      if (!id) {
+        this.editingID = null;
+        const leader = this.o.leader(), name = this.text("定制工程师", "Custom Specialist");
+        this.setHeading(name, this.text("未保存的草稿", "Unsaved draft"));
+        if (remove) remove.style.display = "none";
+        el("btn-sync-leader-model").hidden = false;
+        this.fill({ name, role: "backend", task_level: "mid", provider_id: leader?.provider_id || this.o.providers()[0]?.id || "", model_id: leader?.model_id || "", thinking_level: leader?.thinking_level, tool_capabilities: null });
+        this.refreshModels();
+        this.markLoaded(true);
+        this.highlight(null);
+        return;
+      }
+      const employee = this.o.employees().find(item => item.id === id);
+      if (!employee) return;
+      this.editingID = id;
+      this.setHeading(employee.name, `${this.o.roleName(employee.role)} · ${this.levelName(employee.task_level || "senior")}`);
+      if (remove) remove.style.display = this.isLeader(employee) ? "none" : "inline-flex";
+      el("btn-sync-leader-model").hidden = employee.id === this.o.leader()?.id;
+      this.fill(employee);
+      this.refreshModels();
+      this.markLoaded();
+      this.highlight(employee.id);
+    }
+    duplicate() {
+      if (!this.canDiscard()) return;
+      const source = this.editingID ? this.o.employees().find(employee => employee.id === this.editingID) : null;
+      this.load(null);
+      if (source) this.fill({ ...source, name: `${source.name} (${this.text("副本", "Copy")})` });
+      this.setHeading(this.text("定制新角色", "New Custom Role"), this.text("衍生副本", "Derived copy"));
+      this.refreshModels(); this.markLoaded(true);
+    }
+
+    // --- Provider, model and thinking level --------------------------------------------
+    renderProviders(selected) {
+      const select = el("cfg-provider"), previous = selected || select.value, providers = this.o.providers();
+      const ids = new Set(providers.map(provider => provider.id));
+      this.o.employees().forEach(employee => { if (employee.provider_id) ids.add(employee.provider_id); });
+      if (previous) ids.add(previous);
+      select.replaceChildren();
+      for (const id of ids) {
+        const option = document.createElement("option");
+        option.value = id; option.textContent = id;
+        select.appendChild(option);
+      }
+      select.value = previous || providers[0]?.id || "";
+      window.BotsTeamChoices?.refresh("cfg-provider");
+    }
+    providerModels() {
+      const provider = el("cfg-provider").value;
+      const all = this.o.models().filter(model => model.provider === provider);
+      for (const model of this.o.providers().find(item => item.id === provider)?.models || []) {
+        const index = all.findIndex(item => item.id === model.id);
+        if (index < 0) all.push({ ...model, provider }); else all[index] = { ...all[index], ...model };
+      }
+      return all;
+    }
+    selectedModel() { return this.o.resolveModel(el("cfg-provider").value, el("cfg-model").value.trim()); }
+    thinkingLevels(model) {
+      if (model?.supportedThinkingLevels) return model.supportedThinkingLevels;
+      if (model && window.BotsTeamModelCapabilities) return window.BotsTeamModelCapabilities.supported(model);
+      return ALL_THINKING;
+    }
+    renderModelPicker() {
+      const list = el("role-model-options"), selected = el("cfg-model").value.trim();
+      const provider = el("cfg-provider").value, all = this.providerModels();
+      const model = all.find(item => item.id === selected), summary = el("role-model-selected");
+      summary.textContent = selected
+        ? `${model?.name && model.name !== selected ? model.name + " · " : ""}${selected}${model ? "" : this.text(" · 手动 / 未列出", " · manual / unlisted")}`
+        : this.text(`浏览模型 · ${provider || "未选服务商"}`, `Browse models · ${provider || "No provider"}`);
+      const query = el("role-model-search").value.trim().toLowerCase();
+      const filtered = all.filter(item => `${item.name || ""} ${item.id}`.toLowerCase().includes(query));
+      list.replaceChildren();
+      for (const item of filtered) {
+        const button = document.createElement("button"), name = document.createElement("span"), id = document.createElement("small");
+        button.type = "button"; button.className = "role-model-option"; button.disabled = this.saving;
+        button.setAttribute("aria-pressed", String(item.id === selected));
+        name.textContent = item.name || item.id; id.textContent = item.id;
+        button.append(name, id);
+        button.addEventListener("click", () => {
+          if (this.saving) return;
+          el("cfg-model").value = item.id;
+          el("role-model-picker").open = false;
+          this.refreshModels(); this.draftChanged(); summary.focus();
+        });
+        list.appendChild(button);
+      }
+      if (!filtered.length) {
+        const empty = document.createElement("p"); empty.className = "settings-empty";
+        empty.textContent = this.text("无匹配的已启用模型。可在下方手动输入 ID，或配置此服务商。", "No matching enabled models. Enter an exact model ID below, or configure this provider.");
+        list.appendChild(empty);
+      }
+    }
+    changeProvider() {
+      // Keep only a model actually listed by the new provider. Manual IDs must
+      // be explicitly entered again; never mutate another role's configuration.
+      const input = el("cfg-model");
+      if (!this.providerModels().some(model => model.id === input.value.trim())) input.value = "";
+      el("role-model-search").value = "";
+      this.refreshModels(); this.draftChanged();
+    }
+    updateModelContextTip(applyDefault = false, savedThinking) {
+      const english = this.o.language() === "en", capabilities = window.BotsTeamModelCapabilities;
+      const tip = el("cfg-model-context-tip"), model = this.selectedModel();
+      const select = el("cfg-thinking"), previous = savedThinking ?? (select.value || "off");
+      const supported = this.thinkingLevels(model);
+      const defaultLevel = capabilities?.defaultThinking(model) || model?.botsteam?.thinkingLevel || model?.defaultThinkingLevel || "";
+      const preferred = applyDefault ? (defaultLevel || (supported.includes(previous) ? previous : supported[0])) : previous;
+      select.replaceChildren();
+      for (const level of supported) {
+        const option = document.createElement("option"); option.value = level;
+        option.textContent = capabilities ? capabilities.label(level, english) : level;
+        select.appendChild(option);
+      }
+      if (preferred && !supported.includes(preferred)) {
+        const option = document.createElement("option"); option.value = preferred; option.disabled = true;
+        option.textContent = `${preferred} · ${this.text("不在此模型支持列表中", "not supported by this model")}`; select.appendChild(option);
+      }
+      select.value = preferred || "off";
+      const effective = model && capabilities ? capabilities.effective(model) : model;
+      const context = effective?.contextWindow ? `${this.o.formatTokens(effective.contextWindow)} tokens` : this.o.translate("unknownWindow");
+      const output = effective?.maxTokens ? ` · ${this.text("最大输出", "Max output")} ${this.o.formatTokens(effective.maxTokens)}` : "";
+      const source = model && !model.contextWindow ? this.text(" · Pi 自定义模型默认", " · Pi custom-model default") : "";
+      tip.textContent = `${this.o.translate("contextLabel")} · ${context}${output}${source}`;
+      window.BotsTeamChoices?.refresh("cfg-thinking");
+    }
+    // Provider or model metadata changed: refresh the picker, the thinking levels and dependants.
+    refreshModels() {
+      this.renderModelPicker();
+      this.updateModelContextTip();
+      window.BotsTeamChoices?.refreshAll();
+      this.o.onModelsChanged?.();
+    }
+
+    // --- Persistence -------------------------------------------------------------------
+    feedback(message) { el("bot-save-feedback").textContent = message; }
+    async remove() {
+      if (this.saving || !this.editingID || !this.canDiscard()) return;
+      const employee = this.o.employees().find(item => item.id === this.editingID);
+      if (!employee || this.isLeader(employee)) return;
+      if (!confirm(this.text(`确定删除角色「${employee.name}」？`, `Delete role "${employee.name}"?`))) return;
+      const targetID = this.editingID;
+      this.setBusy(true);
+      let failure = "";
+      try {
+        const response = await this.o.api(`/api/employees/${encodeURIComponent(targetID)}`, { method: "DELETE" });
+        if (!response.ok) {
+          const data = await response.json();
+          throw new Error(data.error || `HTTP ${response.status}`);
+        }
+        this.editingID = this.o.employees().find(item => item.id !== targetID)?.id || null;
+        await this.o.reloadEmployees();
+        this.load(this.editingID);
+      } catch (error) { failure = this.text("删除失败：", "Delete failed: ") + error.message; }
+      finally { this.setBusy(false); }
+      if (failure) this.feedback(failure);
+    }
+    async save() {
+      if (this.saving) return;
+      const targetID = this.editingID, value = id => el(id).value.trim();
+      const payload = {
+        name: value("cfg-name"), role: el("cfg-role").value, task_level: el("cfg-level").value || "mid", avatar: value("cfg-avatar-input") || "🤖",
+        provider_id: value("cfg-provider"), model_id: value("cfg-model"), thinking_level: el("cfg-thinking").value, instructions: value("cfg-instructions"),
+        auto_compact: el("cfg-auto-compact").checked, compact_threshold: parseInt(el("cfg-compact-threshold").value, 10) || 75,
+        tool_capabilities: this.capabilities()
+      };
+      if (!payload.name || !payload.provider_id || !payload.model_id) { this.feedback(this.text("请填写名称、服务商和模型。", "Name, provider and model are required.")); return; }
+      const model = this.selectedModel();
+      if (model && !this.thinkingLevels(model).includes(payload.thinking_level)) {
+        this.feedback(this.text("请选择此模型支持的思考等级，或先在服务商中配置模型能力。", "Choose a thinking level supported by this model, or update the model's capabilities first."));
+        return;
+      }
+      this.setBusy(true);
+      this.feedback(this.text("正在保存…", "Saving…"));
+      let saved = false;
+      try {
+        const response = await this.o.api(targetID ? `/api/employees/${encodeURIComponent(targetID)}` : "/api/employees", { method: "POST", body: payload });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+        this.editingID = targetID || data.id;
+        const role = { ...payload, id: this.editingID }, employees = this.o.employees();
+        this.o.setEmployees(targetID ? employees.map(employee => employee.id === targetID ? { ...employee, ...role } : employee) : [...employees, role]);
+        await this.o.reloadEmployees();
+        saved = true;
+      } catch (error) { this.feedback(error.message); }
+      finally { this.setBusy(false); }
+      if (saved) {
+        // Refresh heading/badge/delete action from the saved role (new roles were "Unsaved draft").
+        this.load(this.editingID);
+        this.feedback(this.text("已保存，用于后续任务。", "Saved. Applies to subsequent tasks."));
+        this.flash(el("bot-save-feedback"));
+      }
+    }
+    // One-shot confirmation pulse; restarts cleanly on repeated saves.
+    flash(node) {
+      if (!node) return;
+      node.classList.remove("is-flash");
+      void node.offsetWidth;
+      node.classList.add("is-flash");
+    }
+  }
+  window.BotsTeamRoles = Roles;
+})();

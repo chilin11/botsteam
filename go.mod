@@ -2,7 +2,10 @@ module botsteam
 
 go 1.27.3
 
-require github.com/mattn/go-sqlite3 v1.14.52
+require (
+	github.com/mattn/go-sqlite3 v1.14.52
+	rsc.io/qr v0.2.0
+)
 
 require (
 	github.com/kr/fs v0.1.0 // indirect

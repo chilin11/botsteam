@@ -1,7 +1,7 @@
 'use strict';
 // Only the ChildProcess object returned by our spawn is signalled. Never find a
 // process by port/name, reuse a PID, create a second backend or kill a process group.
-function stopOwnedBackend(child, { graceMs = 25000, forceMs = 5000 } = {}) {
+function stopOwnedBackend(child, { graceMs = 25000, forceMs = 5000, requestStop = owned => owned.kill('SIGTERM') } = {}) {
   if (!child?.pid) return Promise.resolve({ status: 'not-started', cleanupTimedOut: false });
   if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve({
     status: 'already-exited', code: child.exitCode, signal: child.signalCode, cleanupTimedOut: false,
@@ -31,11 +31,11 @@ function stopOwnedBackend(child, { graceMs = 25000, forceMs = 5000 } = {}) {
       try { child.kill('SIGKILL'); } catch { /* Report unconfirmed if no exit follows. */ }
     };
     timer = setTimeout(force, graceMs);
-    try { child.kill('SIGTERM'); } catch { /* The force deadline remains bounded. */ }
+    try { requestStop(child); } catch { /* The force deadline remains bounded. */ }
     if (child.exitCode !== null || child.signalCode !== null) exited(child.exitCode, child.signalCode);
   });
 }
-function gracefulQuit({ app, getBackend, prepare, onOutcome = () => {}, graceMs, forceMs }) {
+function gracefulQuit({ app, getBackend, prepare, canQuit = async () => true, onOutcome = () => {}, graceMs, forceMs, requestStop }) {
   let started = false, ready = false, pending;
   return {
     get started() { return started; },
@@ -47,8 +47,11 @@ function gracefulQuit({ app, getBackend, prepare, onOutcome = () => {}, graceMs,
       if (started) return;
       started = true;
       pending = (async () => {
+        let allowed = false;
+        try { allowed = await canQuit(); } catch { /* Unknown UI state must not discard edits. */ }
+        if (!allowed) { started = false; return { status: 'cancelled', cleanupTimedOut: false }; }
         try { await prepare(); } catch { /* UI teardown cannot bypass backend cleanup. */ }
-        const outcome = await stopOwnedBackend(getBackend(), { graceMs, forceMs });
+        const outcome = await stopOwnedBackend(getBackend(), { graceMs, forceMs, requestStop });
         try { onOutcome(outcome); } catch { /* Still complete the bounded shutdown. */ }
         ready = true;
         // Successful/forced exit has been observed, not merely requested.

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"path"
 	"strings"
@@ -17,7 +18,7 @@ func remoteLoginNavigation(r *http.Request) bool {
 		return false
 	}
 	switch r.URL.Path {
-	case "/", "/index.html", "/remote-login.html":
+	case "/", "/index.html", "/remote-login.html", "/remote-pair.html":
 		return true
 	}
 	return false
@@ -38,6 +39,11 @@ func (s *Server) remoteAccessRoutes() {
 	s.mux.HandleFunc("GET /api/remote-access", s.handleRemoteAccess)
 	s.mux.HandleFunc("PUT /api/remote-access", s.handleRemoteAccess)
 	s.mux.HandleFunc("POST /api/remote-access/rotate", s.handleRemoteAccess)
+	s.mux.HandleFunc("GET /api/remote-access/pairing", s.handleRemotePairing)
+	s.mux.HandleFunc("POST /api/remote-access/pairing", s.handleRemotePairing)
+	s.mux.HandleFunc("DELETE /api/remote-access/pairing", s.handleRemotePairing)
+	s.mux.HandleFunc("GET /api/remote-access/devices", s.handleRemoteDevices)
+	s.mux.HandleFunc("DELETE /api/remote-access/devices/{id}", s.handleRemoteDevices)
 }
 
 // Only the local security branch reaches these routes. Neither the remote
@@ -53,15 +59,22 @@ func (s *Server) handleRemoteAccess(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Enabled   *bool   `json:"enabled"`
-		Revision  uint64  `json:"revision"`
-		PublicURL *string `json:"public_url"`
+		Enabled    *bool   `json:"enabled"`
+		Revision   uint64  `json:"revision"`
+		PublicURL  *string `json:"public_url"`
+		LANEnabled *bool   `json:"lan_enabled"`
 	}
-	if decode(r, &req) != nil || (r.Method == http.MethodPut && req.Enabled == nil && req.PublicURL == nil) || (r.Method == http.MethodPost && (req.Enabled != nil || req.PublicURL != nil)) {
-		writeError(w, 400, "expected current revision and enabled/public_url (PUT), or revision only (rotate)")
+	if decode(r, &req) != nil || (r.Method == http.MethodPut && req.Enabled == nil && req.PublicURL == nil && req.LANEnabled == nil) || (r.Method == http.MethodPost && (req.Enabled != nil || req.PublicURL != nil || req.LANEnabled != nil)) || (req.LANEnabled != nil && (req.Enabled != nil || req.PublicURL != nil)) {
+		writeError(w, 400, "expected current revision and enabled/public_url or lan_enabled alone (PUT), or revision only (rotate)")
 		return
 	}
-	view, err := m.Configure(req.Revision, req.Enabled, req.PublicURL, r.Method == http.MethodPost)
+	var view remoteaccess.Config
+	var err error
+	if req.LANEnabled != nil {
+		view, err = m.ConfigureLAN(req.Revision, *req.LANEnabled)
+	} else {
+		view, err = m.Configure(req.Revision, req.Enabled, req.PublicURL, r.Method == http.MethodPost)
+	}
 	if errors.Is(err, remoteaccess.ErrConflict) {
 		writeError(w, 409, err.Error())
 		return
@@ -79,8 +92,32 @@ func (s *Server) handleRemoteAccess(w http.ResponseWriter, r *http.Request) {
 
 const remoteCookieName = "botsteam_remote_session"
 
-func remoteCookie(value string, expires time.Time, maxAge int) *http.Cookie {
-	return &http.Cookie{Name: remoteCookieName, Value: value, Path: "/", HttpOnly: true, Secure: true, SameSite: http.SameSiteStrictMode, Expires: expires, MaxAge: maxAge}
+func remoteCookie(value string, expires time.Time, maxAge int, secure bool) *http.Cookie {
+	return &http.Cookie{Name: remoteCookieName, Value: value, Path: "/", HttpOnly: true, Secure: secure, SameSite: http.SameSiteStrictMode, Expires: expires, MaxAge: maxAge}
+}
+
+// lanDirect is a direct, cleartext request from another machine on the
+// private network addressed to this computer's private IP: no TLS, no proxy
+// evidence, a non-loopback private peer and an IP-literal Host (a DNS name
+// would let a rebinding website pose as the computer).
+func lanDirect(r *http.Request) bool {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	peer := net.ParseIP(host)
+	return err == nil && peer != nil && !peer.IsLoopback() && r.TLS == nil && !proxiedRequest(r) && remoteaccess.IsLANHost(r.Host)
+}
+
+// Over cleartext LAN nobody may type secrets (provider keys, MCP env, SSH
+// passwords): they would cross the network unencrypted. Use the computer or HTTPS.
+func lanSecretWrite(method, clean string) bool {
+	if method == http.MethodGet || method == http.MethodHead {
+		return false
+	}
+	for _, prefix := range []string{"/api/providers", "/api/mcp", "/api/ssh/credentials"} {
+		if clean == prefix || strings.HasPrefix(clean, prefix+"/") {
+			return true
+		}
+	}
+	return clean == "/api/ssh/connections" || clean == "/api/ssh/profiles"
 }
 
 func (s *Server) serveRemote(w http.ResponseWriter, r *http.Request) {
@@ -94,14 +131,22 @@ func (s *Server) serveRemote(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 403, "remote requests require a public Host; do not rewrite the tunnel Host to localhost")
 		return
 	}
-	// A LAN reverse proxy may terminate TLS, but direct cleartext clients must
-	// not send the Token or establish an insecure remote Cookie.
+	// A LAN reverse proxy may terminate TLS. Direct cleartext is accepted only
+	// from the private network when the user opted in to LAN access.
+	lan := false
 	if proto := r.Header.Get("X-Forwarded-Proto"); (proto != "" && proto != "https") || (r.TLS == nil && proto != "https") {
-		writeError(w, 403, "remote access requires HTTPS")
-		return
+		if !lanDirect(r) || !m.View().LANEnabled {
+			writeError(w, 403, "remote access requires HTTPS (or turn on LAN access on the computer)")
+			return
+		}
+		lan = true
 	}
-	if origin := r.Header.Get("Origin"); origin != "" && origin != "https://"+r.Host {
-		writeError(w, 403, "remote access requires a same-origin HTTPS request")
+	scheme := "https"
+	if lan {
+		scheme = "http"
+	}
+	if origin := r.Header.Get("Origin"); origin != "" && origin != scheme+"://"+r.Host {
+		writeError(w, 403, "remote access requires a same-origin request")
 		return
 	}
 	clean := path.Clean(r.URL.Path)
@@ -119,7 +164,7 @@ func (s *Server) serveRemote(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 400, "expected JSON with a remote Token")
 			return
 		}
-		cookie, identity, err := m.Login(r.Host, req.Token)
+		cookie, identity, err := m.LoginWith(r.Host, req.Token, !lan) // only paired devices over cleartext LAN
 		if errors.Is(err, remoteaccess.ErrRateLimited) {
 			w.Header().Set("Retry-After", "60")
 			writeError(w, 429, err.Error())
@@ -129,8 +174,12 @@ func (s *Server) serveRemote(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 401, "invalid remote Token")
 			return
 		}
-		http.SetCookie(w, remoteCookie(cookie, identity.Expires, int(remoteaccess.SessionLifetime.Seconds())))
+		http.SetCookie(w, remoteCookie(cookie, identity.Expires, int(remoteaccess.SessionLifetime.Seconds()), !lan))
 		writeJSON(w, 200, map[string]any{"csrf": identity.CSRF, "remote": true})
+		return
+	}
+	if clean == "/api/remote-access/pair" && r.URL.Path == clean {
+		s.redeemRemotePairing(w, r, m)
 		return
 	}
 	// Internal engine/host identities and local Token management never cross the
@@ -146,11 +195,11 @@ func (s *Server) serveRemote(w http.ResponseWriter, r *http.Request) {
 		cookie = c.Value
 	}
 	bearer := ""
-	if values := r.Header.Values("Authorization"); len(values) == 1 && strings.HasPrefix(values[0], "Bearer ") {
+	if values := r.Header.Values("Authorization"); !lan && len(values) == 1 && strings.HasPrefix(values[0], "Bearer ") {
 		bearer = strings.TrimPrefix(values[0], "Bearer ")
 	}
 	identity, authenticated := m.Authenticate(r.Host, cookie, bearer)
-	loginAsset := clean == r.URL.Path && (clean == "/remote-login.html" || clean == "/remote-login.js" || clean == "/remote-access.css")
+	loginAsset := clean == r.URL.Path && (clean == "/remote-login.html" || clean == "/remote-login.js" || clean == "/remote-access.css" || clean == "/remote-pair.html" || clean == "/remote-pair.js")
 	if !authenticated {
 		if loginAsset && (r.Method == "GET" || r.Method == "HEAD") {
 			s.mux.ServeHTTP(w, r)
@@ -169,6 +218,10 @@ func (s *Server) serveRemote(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"csrf": identity.CSRF, "remote": true})
 		return
 	}
+	if lan && lanSecretWrite(r.Method, clean) {
+		writeError(w, 403, "secrets cannot be entered over a cleartext LAN connection; use the computer or the HTTPS address")
+		return
+	}
 	if r.Method != "GET" && r.Method != "HEAD" && !identity.Bearer && !equal(r.Header.Get("X-Botsteam-CSRF"), identity.CSRF) {
 		writeError(w, 403, "CSRF token required")
 		return
@@ -185,6 +238,10 @@ func (s *Server) serveRemote(w http.ResponseWriter, r *http.Request) {
 		// next reconnect. Cookie sessions also stop at their signed expiry.
 		ctx, cancel := context.WithCancel(r.Context())
 		defer cancel()
+		var lanOff <-chan struct{}
+		if lan {
+			lanOff = m.LANChanged() // switching LAN access ends cleartext streams at once
+		}
 		go func() {
 			var expired <-chan time.Time
 			if !identity.Expires.IsZero() {
@@ -194,6 +251,10 @@ func (s *Server) serveRemote(w http.ResponseWriter, r *http.Request) {
 			}
 			select {
 			case <-identity.Changed:
+				cancel()
+			case <-identity.Revoked: // nil for shared-Token sessions
+				cancel()
+			case <-lanOff:
 				cancel()
 			case <-expired:
 				cancel()

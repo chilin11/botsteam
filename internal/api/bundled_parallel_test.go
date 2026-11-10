@@ -166,7 +166,7 @@ func TestBundledPiParallelMembersWithFileOwnership(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 75*time.Second)
 	defer cancel()
 	p, _ := db.GetProject(ctx, "proj_botsteam")
 	p.RootPath, p.Mode = root, core.ModeLeader

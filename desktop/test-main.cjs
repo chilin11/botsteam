@@ -13,10 +13,11 @@ const { randomBytes } = require('node:crypto');
 if (!process.env.BOTSTEAM_DATA_HOME) throw new Error('Tests require an isolated data home');
 app.setPath('userData', process.env.BOTSTEAM_DATA_HOME);
 app.setPath('sessionData', process.env.BOTSTEAM_DATA_HOME);
-const { BrowserHost, guestURLAllowed, trustedAppSender } = require('./browser-host.cjs');
+const { BrowserHost, guestURLAllowed, guestSubresourceAllowed, guestFrameAllowed, trustedAppSender } = require('./browser-host.cjs');
 const { HostBridge } = require('./bridge.cjs');
 const { copyRemoteAccessToken, copyRemoteConnection } = require('./remote-access.cjs');
 const { webLinkMenu, openWebExternal } = require('./external-links.cjs');
+const { fileLinkMenu, fileAction } = require('./file-actions.cjs');
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const listen = server => new Promise(resolve => server.listen(0, '127.0.0.1', () => resolve(`http://127.0.0.1:${server.address().port}`)));
 let host, bridge, win, attacker, api, fixture;
@@ -135,6 +136,29 @@ app.whenReady().then(async () => {
   assert.equal(await win.webContents.executeJavaScript(`window.webkit.messageHandlers.openWebExternal.postMessage({url:'file:///etc/passwd'}).then(()=>false,()=>true)`), true);
   assert.equal(externalOpens.length, 1); assert.equal(await win.webContents.executeJavaScript('linkNotices.length'), 0);
   await win.webContents.executeJavaScript(`document.querySelector('#link-test').remove(); delete window.workbench;`);
+  // File menu/action IPC: real Menu construction and trusted-sender guard; the
+  // backend and OS shell are fakes, so nothing is revealed or opened for real.
+  const fileRequests = [], fileShell = [], fileMenuLabels = [];
+  const fileFixture = path.join(process.env.BOTSTEAM_DATA_HOME, 'file-action-fixture.txt'); fs.writeFileSync(fileFixture, 'x');
+  const fileMenuDriver = { buildFromTemplate(template) {
+    const menu = Menu.buildFromTemplate(template); fileMenuLabels.push(menu.items.filter(i => i.label).map(i => i.label));
+    return { popup({ callback }) { menu.items[2].click(); callback(); } };
+  } };
+  const fakeBridge = { request: async (url, body) => { fileRequests.push({ url, body }); return { ok: true, status: 200, json: async () => ({ path: fileFixture, remote: false, bytes: 1 }) }; } };
+  for (const channel of ['botsteam:file-link-menu', 'botsteam:file-action']) {
+    ipcMain.handle(channel, (event, value) => {
+      if (!trustedAppSender(event, win, baseURL)) throw new Error('IPC denied');
+      return channel === 'botsteam:file-link-menu'
+        ? fileLinkMenu({ Menu: fileMenuDriver, window: win, language: value?.language, remote: value?.remote === true })
+        : fileAction({ bridge: fakeBridge, shell: { showItemInFolder: p => fileShell.push(['reveal', p]), openPath: async p => { fileShell.push(['open', p]); return ''; } }, value });
+    });
+  }
+  assert.deepEqual(await win.webContents.executeJavaScript(`window.webkit.messageHandlers.fileLinkMenu.postMessage({language:'zh',remote:true})`), { action: 'reveal' });
+  if (process.platform === 'darwin') assert.deepEqual(fileMenuLabels[0], ['在侧边面板预览', '下载到本机并在 Finder 中显示', '下载到本机并用默认应用打开', '复制完整路径', '复制相对路径']);
+  assert.equal((await win.webContents.executeJavaScript(`window.webkit.messageHandlers.fileAction.postMessage({project_id:'fixture',path:'docs/a.md',action:'reveal'})`)).ok, true);
+  assert.equal(await win.webContents.executeJavaScript(`window.webkit.messageHandlers.fileAction.postMessage({project_id:'fixture',path:'/etc/passwd',action:'open'}).then(()=>false,()=>true)`), true);
+  assert.deepEqual(fileRequests, [{ url: '/api/browser-host/file-target', body: { project_id: 'fixture', path: 'docs/a.md', action: 'reveal' } }]);
+  assert.deepEqual(fileShell, [['reveal', fileFixture]]);
   // Actual Electron main-process SQLite + Chromium localStorage migration. All
   // source/target files are synthetic and under the launcher's disposable home.
   const migrationHome = path.join(process.env.BOTSTEAM_DATA_HOME, 'migration');
@@ -164,7 +188,10 @@ app.whenReady().then(async () => {
   assert.equal(await importUIState({ desktopHome: importHome, webContents: win.webContents, baseURL }), false);
   assert.equal(await win.webContents.executeJavaScript('localStorage.getItem("botsteam_draft")'), 'new Chromium draft');
   const A = 'a'.repeat(32), B = 'b'.repeat(32);
-  const cmd = (scope, action, extra = {}) => host.command({ scope, action, ...extra });
+  const cmd = async (scope, action, extra = {}) => {
+    try { return await host.command({ scope, action, ...extra }); }
+    catch (error) { throw new Error(`Browser fixture ${scope[0]}/${action}: ${error.message}`, { cause: error }); }
+  };
   const evalPage = async (scope, expression) => (await cmd(scope, 'evaluate', { expression })).value;
   await cmd(A, 'navigate', { url: fixtureURL + '/a' });
   await host.panel({ op: 'present', scope: A, visible: true, rect: { x: 500, y: 100, width: 9999, height: 9999 } });
@@ -201,6 +228,8 @@ app.whenReady().then(async () => {
   assert(image.image_base64.length <= 1.4 * 1024 * 1024);
   assert.equal(Buffer.from(image.image_base64, 'base64').readUInt16BE(0), 0xffd8);
   assert(!nativeImage.createFromBuffer(Buffer.from(image.image_base64, 'base64')).isEmpty());
+  assert.equal(host.backing.isVisible(), false); assert.equal(host.visibleScope, A);
+  assert.equal(BrowserWindow.getFocusedWindow(), beforeFocus);
   for (const expression of ['Promise.resolve("x".repeat(70000))', '"汉😀\\\"\\n".repeat(20000)']) {
     const long = await cmd(B, 'evaluate', { expression });
     assert.equal(long.value.truncated, true); assert(Buffer.byteLength(JSON.stringify(long), 'utf8') <= 65536);
@@ -234,17 +263,28 @@ app.whenReady().then(async () => {
   assert.equal(guestURLAllowed(baseURL.replace('127.0.0.1', 'localhost') + '/api/private', baseURL), false);
   assert.equal(guestURLAllowed(baseURL + '/preview/checked-capability/index.html', baseURL), true);
   for (const url of ['file:///etc/passwd', 'javascript:alert(1)', 'data:text/html,hi']) assert.equal(guestURLAllowed(url, baseURL), false);
+  // The built-in PDF viewer may load only as a sub-frame/sub-resource, never as a top-level page.
+  const pdfViewer = 'chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/index.html';
+  assert.equal(guestURLAllowed(pdfViewer, baseURL), false);
+  assert.equal(guestFrameAllowed(pdfViewer, baseURL, true), false);
+  assert.equal(guestFrameAllowed(pdfViewer, baseURL, false), true);
+  assert.equal(guestSubresourceAllowed('chrome://resources/css/text_defaults_md.css', baseURL), true);
+  for (const url of ['chrome-extension://aaaabbbbccccddddeeeeffffgggghhhh/x.js', 'chrome://settings/', 'file:///etc/passwd', baseURL + '/api/private']) {
+    assert.equal(guestSubresourceAllowed(url, baseURL), false);
+    assert.equal(guestFrameAllowed(url, baseURL, false), false);
+  }
   // A hostile window intentionally gets the same preload: main validates the
   // actual sender/frame/origin, not possession of the JavaScript facade.
   attacker = new BrowserWindow({ show: false, webPreferences: {
     preload: path.join(__dirname, 'preload.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false,
   } });
   await attacker.loadURL(fixtureURL + '/attacker');
-  for (const name of ['chooseProjectDirectory', 'browserPanel', 'copyRemoteAccessToken', 'copyRemoteConnection', 'webLinkMenu', 'openWebExternal']) {
+  for (const name of ['chooseProjectDirectory', 'browserPanel', 'copyRemoteAccessToken', 'copyRemoteConnection', 'webLinkMenu', 'openWebExternal', 'fileLinkMenu', 'fileAction']) {
     const denied = await attacker.webContents.executeJavaScript(`window.webkit.messageHandlers.${name}.postMessage({op:'state',scope:'${A}'}).then(()=>false,()=>true)`);
     assert.equal(denied, true);
   }
   assert.equal(nativeCalls, 0);
+  assert.equal(fileRequests.length, 1); assert.equal(fileShell.length, 1);
   assert.equal(copiedTokens.length, 2);
   assert.equal(trustedAppSender({ sender: win.webContents, senderFrame: { url: baseURL } }, win, baseURL), false);
   assert.equal(await win.webContents.executeJavaScript(`window.webkit.messageHandlers.browserPanel.postMessage({op:'state',scope:'${A}'}).then(s=>s.scope)`), A);
@@ -291,11 +331,13 @@ async function finish(code) {
   if (code !== 0) { if (win && !win.isDestroyed()) win.destroy(); app.exit(code); return; }
   try {
     const marker = path.join(process.env.BOTSTEAM_DATA_HOME, 'owned-backend-cleaned');
-    const script = `process.on('SIGTERM',()=>setTimeout(()=>{require('node:fs').writeFileSync(${JSON.stringify(marker)},'cleaned');process.exit(0)},150));setInterval(()=>{},1000);console.log('ready')`;
-    const child = spawn(process.execPath, ['-e', script], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, stdio: ['ignore', 'pipe', 'ignore'] });
+    const cleanup = `setTimeout(()=>{require('node:fs').writeFileSync(${JSON.stringify(marker)},'cleaned');process.exit(0)},150)`;
+    const script = (process.platform === 'win32' ? `process.stdin.resume();process.stdin.on('end',()=>${cleanup});` : `process.on('SIGTERM',()=>${cleanup});`) + `setInterval(()=>{},1000);console.log('ready')`;
+    const child = spawn(process.execPath, ['-e', script], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, windowsHide: true, stdio: [process.platform === 'win32' ? 'pipe' : 'ignore', 'pipe', 'ignore'] });
     await once(child.stdout, 'data');
     let prepared = 0;
-    const shutdown = gracefulQuit({ app, getBackend: () => child, prepare: () => { prepared++; win.hide(); }, graceMs: 2000, forceMs: 500 });
+    const shutdown = gracefulQuit({ app, getBackend: () => child, prepare: () => { prepared++; win.hide(); },
+      requestStop: process.platform === 'win32' ? owned => owned.stdin.end() : undefined, graceMs: 2000, forceMs: 500 });
     app.on('before-quit', event => shutdown.beforeQuit(event));
     app.on('will-quit', () => {
       try {

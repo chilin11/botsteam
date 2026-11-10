@@ -40,7 +40,7 @@ function fixture(saved = new Map(), language = 'en') {
   const storage = {getItem:k=>saved.get(k)||null, setItem:(k,v)=>saved.set(k,v), removeItem:k=>saved.delete(k)};
   const context = {window:{}, document, console, TextEncoder, crypto:{randomUUID:()=>`request-${++uuid}`}, sessionStorage:storage, localStorage:storage, setTimeout(fn,delay){const t={fn,delay};timers.add(t);return t;}, clearTimeout:t=>timers.delete(t)};
   vm.createContext(context);
-  for(const file of ['workflows.js','loops.js','conversations.js']) vm.runInContext(source(file),context);
+  for(const file of ['workflows.js','loops.js','conversations.js','file-editor.js']) vm.runInContext(source(file),context);
   const api = async (url, options) => { calls.push({url, options}); return handler(url,options); };
   const employees = [{id:'bot',name:'Demo Bot',role:'frontend'},{id:'leader',name:'Leader',role:'leader'}];
   const c = new context.window.BotsTeamConversations({api, project:()=>project, language:()=>language, icon(){}, notice:m=>notices.push(m), onSelect:id=>selections.push(id), rerender(){}});
@@ -213,9 +213,10 @@ test('app keeps Loop on the existing conversation projection, blocks sends, and 
   const f=fixture();f.context.navigator={language:'en'};f.context.fetch=async()=>{throw Error('Loop composer must never send');};
   f.context.window.BotsTeamWorkspace={root:p=>p?.root_path};
   const marker='  initSession();';assert.equal(source('app.js').split(marker).length,2);
+  for(const file of ['i18n.js','roles.js'])vm.runInContext(source(file),f.context);
   vm.runInContext(source('app.js').replace(marker,`globalThis.loopAppTest={
     setup(c){conversationsUI=c;currentProject={id:'A',root_path:'/demo'};currentView={type:'project',id:'A'};currentConversationId='normal';
-      renderConversationRail=()=>{};syncTargetPickerWithView=()=>{};filterAndRenderTimeline=()=>{};renderBotWorkspaces=()=>{};renderHeroTeam=()=>{};updateContextBarUI=()=>{};updateEditorState=()=>{};c.o.onSelect=selectConversation;},
+      renderConversationRail=()=>{};syncTargetPickerWithView=()=>{};filterAndRenderTimeline=()=>{};renderBotWorkspaces=()=>{};renderHeroTeam=()=>{};updateContextBarUI=()=>{};c.o.onSelect=selectConversation;},
     submit:submitCurrentTask, send:handleSendOrStop, inView:taskInCurrentView, current:()=>currentConversationId
   };`),f.context);
   const app=f.context.loopAppTest;app.setup(f.c);f.c.scope='A';f.c.list=[{id:'normal',project_id:'A'}];f.c.selected='normal';f.$('chat-input-text').value='Unsent normal draft';

@@ -1,0 +1,81 @@
+/* Reuse the workspace's semantic palette, 4/8px rhythm and 8/12px radii. */
+.settings-save-bar.imagegen-save-bar { margin-inline: 0; }
+.imagegen-fields, .imagegen-protocol-field { min-width: 0; margin: 0; padding: 0; border: 0; }
+.imagegen-toolbar { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+.imagegen-note { padding: 12px; margin-bottom: 16px; background: var(--bg-card-subtle); border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); font-size: 13px; color: var(--text-muted); }
+.imagegen-fields > .grok-form-group { margin-bottom: 16px; }
+.imagegen-protocol-field legend { padding: 0; margin-bottom: 8px; font-size: 13px; font-weight: 500; }
+.imagegen-protocols { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-bottom: 8px; }
+.imagegen-protocol { min-width: 0; padding: 12px 8px; border: 1px solid var(--border-medium); border-radius: var(--radius-sm); background: var(--bg-input); font: 12px/1.5 var(--font-mono); overflow-wrap: anywhere; }
+.imagegen-protocol:hover:not(:disabled), .imagegen-model-option:hover:not(:disabled) { background: var(--bg-hover); }
+.imagegen-protocol[aria-pressed="true"], .imagegen-model-option[aria-pressed="true"] { border-color: var(--border-focus); background: var(--bg-active); box-shadow: inset 0 0 0 1px var(--border-focus); }
+.imagegen-protocol[aria-pressed="true"]::before { content: "✓ "; color: var(--accent-emerald); }
+.imagegen-catalog { min-width: 0; margin: 16px 0 20px; padding: 12px; border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); }
+.imagegen-catalog legend, .imagegen-thinking-field legend { padding: 0 4px; font-size: 13px; font-weight: 500; }
+.imagegen-catalog-toolbar { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.imagegen-catalog-toolbar .grok-form-group { flex: 1 1 180px; min-width: 0; margin: 0; }
+.imagegen-catalog-toolbar > button { flex-shrink: 0; }
+.imagegen-selected-model { display: block; min-width: 0; color: var(--text-main); font: 12px/1.5 var(--font-mono); overflow-wrap: anywhere; }
+.imagegen-suggestions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 8px 0; padding: 3px; max-height: 280px; overflow: auto; overscroll-behavior: contain; }
+.imagegen-model-option { min-width: 0; display: flex; flex-direction: column; gap: 4px; padding: 8px; text-align: left; border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); }
+.imagegen-model-option strong, .imagegen-model-option span { overflow-wrap: anywhere; font-size: 12px; }
+.imagegen-model-option span { color: var(--text-muted); font-family: var(--font-mono); }
+.imagegen-model-option[aria-pressed="true"] strong::before { content: "✓ "; color: var(--accent-emerald); }
+.imagegen-thinking-field { min-width: 0; margin: 0 0 16px; padding: 0; border: 0; }
+.imagegen-thinking-choices { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+.imagegen-thinking-option { min-width: 0; padding: 8px 12px; border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); font: 12px/1.5 var(--font-mono); overflow-wrap: anywhere; background: var(--bg-input); }
+.imagegen-thinking-option[aria-pressed="true"] { border-color: var(--border-focus); background: var(--bg-active); }
+.imagegen-thinking-option:hover:not(:disabled) { background: var(--bg-hover); }
+.imagegen-save-bar .imagegen-feedback { max-height: none; overflow: visible; }
+.imagegen-feedback[data-state="error"] { color: var(--accent-rose); }
+.imagegen-feedback[data-state="success"] { color: var(--accent-emerald); }
+.imagegen-save-bar .settings-save-actions { flex-wrap: wrap; }
+.imagegen-save-bar .settings-save-actions > strong { min-width: 0; overflow-wrap: anywhere; }
+/* Cards keep a bounded size; a single image must not stretch across the message. */
+.imagegen-gallery { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 12px; min-width: 0; margin: 12px 0; }
+.imagegen-image { flex: 0 1 360px; min-width: min(100%, 200px); max-width: 100%; margin: 0; padding: 8px; background: var(--bg-card-subtle); border: 1px solid var(--border-subtle); border-radius: var(--radius-md); animation: imagegen-reveal var(--duration-enter) var(--ease-enter) both; animation-delay: var(--imagegen-delay, 0ms); }
+.imagegen-thumbnail { display: grid; place-items: center; position: relative; min-width: 0; min-height: 160px; aspect-ratio: 4 / 3; border-radius: var(--radius-sm); background: var(--bg-input); }
+.imagegen-thumbnail img { display: block; width: 100%; height: 100%; max-height: 320px; object-fit: contain; border-radius: var(--radius-sm); }
+.imagegen-thumbnail[data-state="loading"] img { opacity: 0; }
+.imagegen-thumbnail[data-state="error"] img { display: none; }
+/* Placeholder while an observed GenerateImages call is open: a soft, blurred
+   base that breathes plus a light sweep. Transform/opacity only; no layout work.
+   Dark accents are pastel, so dark keeps low mix ratios to stay deep, not grey. */
+:root { --imagegen-base: 96%; --imagegen-glow: 16%; --imagegen-glow-warm: 8%; --imagegen-dot: 13%; --imagegen-dot-hi: 62%; }
+:root[data-theme="light"] { --imagegen-base: 90%; --imagegen-glow: 40%; --imagegen-glow-warm: 24%; --imagegen-dot: 16%; --imagegen-dot-hi: 58%; }
+@media (prefers-color-scheme: light) { :root[data-theme="system"], :root:not([data-theme="dark"]) { --imagegen-base: 90%; --imagegen-glow: 40%; --imagegen-glow-warm: 24%; --imagegen-dot: 16%; --imagegen-dot-hi: 58%; } }
+.imagegen-thumbnail[data-state="generating"] { overflow: hidden; isolation: isolate; background: color-mix(in srgb, var(--bg-input) var(--imagegen-base), var(--accent-purple)); }
+.imagegen-thumbnail[data-state="generating"]::before { content: ""; position: absolute; inset: -20%; z-index: -1; background: radial-gradient(circle at 28% 32%, color-mix(in srgb, var(--accent-cyan) var(--imagegen-glow), transparent), transparent 46%), radial-gradient(circle at 72% 64%, color-mix(in srgb, var(--accent-purple) var(--imagegen-glow), transparent), transparent 50%), radial-gradient(circle at 60% 20%, color-mix(in srgb, var(--accent-amber) var(--imagegen-glow-warm), transparent), transparent 40%); filter: blur(22px); animation: imagegen-breathe 3.2s ease-in-out infinite alternate; }
+/* Codex-like dot matrix: a dim dot grid, and a bright band that lights only the
+   dots it passes (the band moves behind a fixed dot mask). */
+.imagegen-thumbnail[data-state="generating"]::after { content: ""; position: absolute; inset: 0; --imagegen-dots: radial-gradient(circle, #000 1.1px, transparent 1.6px) 0 0 / 7px 7px; -webkit-mask: var(--imagegen-dots); mask: var(--imagegen-dots); background: linear-gradient(100deg, color-mix(in srgb, var(--text-main) var(--imagegen-dot), transparent) 0 38%, color-mix(in srgb, var(--text-main) var(--imagegen-dot-hi), transparent) 50%, color-mix(in srgb, var(--text-main) var(--imagegen-dot), transparent) 62% 100%) 0 0 / 300% 100% no-repeat; animation: imagegen-dots 2.2s ease-in-out infinite; }
+.imagegen-pending { flex: 0 1 240px; padding: 0; border: 0; background: none; }
+.imagegen-pending .imagegen-thumbnail { min-height: 0; aspect-ratio: 1; border-radius: var(--radius-md); border: 1px solid var(--border-subtle); }
+.imagegen-pending .imagegen-caption { padding: 8px 2px 0; }
+.imagegen-pending .imagegen-caption strong { font-weight: 500; color: var(--text-muted); }
+.imagegen-image-status { position: absolute; inset: 0; display: grid; place-content: center; padding: 16px; text-align: center; font-size: 12px; color: var(--text-muted); }
+.imagegen-caption { display: flex; flex-direction: column; gap: 4px; padding: 8px 4px 0; }
+.imagegen-caption strong, .imagegen-caption small { overflow-wrap: anywhere; font-size: 12px; }
+.imagegen-caption small { color: var(--text-muted); }
+.imagegen-image-actions { display: flex; flex-wrap: wrap; gap: 8px 12px; margin-top: 4px; font-size: 12px; align-items: center; }
+.imagegen-image-actions a { padding: 4px 0; }
+.imagegen-image-actions a:hover { color: var(--text-main); }
+.imagegen-gallery :focus-visible, #image-generation-settings :focus-visible { outline: 2px solid var(--border-focus); outline-offset: 3px; }
+@keyframes imagegen-reveal { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes imagegen-breathe { from { opacity: .55; transform: scale(1); } to { opacity: 1; transform: scale(1.08); } }
+@keyframes imagegen-dots { from { background-position: 100% 0; } to { background-position: 0 0; } }
+@media (max-width: 640px) {
+  .imagegen-protocols, .imagegen-suggestions { grid-template-columns: minmax(0, 1fr); }
+  .imagegen-save-bar .settings-save-actions > strong { flex: 1 1 100%; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .imagegen-image, .imagegen-thumbnail[data-state="generating"]::before, .imagegen-thumbnail[data-state="generating"]::after { animation: none; }
+  .imagegen-thumbnail[data-state="generating"]::after { background-position: 100% 0; }
+  #image-generation-settings button, .imagegen-gallery button { transition: none; }
+}
+.imagegen-original-dialog { max-width: min(96vw, 1440px); max-height: 94dvh; padding: 16px; border: 1px solid var(--border-medium); border-radius: var(--radius-md); background: var(--bg-panel); color: var(--text-main); overflow: auto; }
+.imagegen-original-dialog::backdrop { background: rgb(0 0 0 / 70%); }
+.imagegen-original-dialog header { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 12px; }
+.imagegen-original-dialog h3 { min-width: 0; overflow-wrap: anywhere; font-size: 14px; }
+.imagegen-original-dialog img { display: block; max-width: 100%; height: auto; }
+.imagegen-original-dialog button { flex-shrink: 0; }

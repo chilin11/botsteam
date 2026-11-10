@@ -39,7 +39,7 @@ test('workbench starts closed without a preference and restores explicit user ch
 });
 test('layout keeps preferred width across viewport clamp and temporary empty projects',()=>{
   const f=fixture({open:true,tab:'files',width:700});f.layout.setOpen(true,false);
-  assert.equal(f.el('files-drawer').width,700);f.context.window.innerWidth=900;f.el('viewport').width=900;f.layout.apply();assert.equal(f.el('files-drawer').width,900-200-88-320,'88px visible Bot controls and a 320px chat remain reserved');assert.equal(f.layout.preferred,700);
+  assert.equal(f.el('files-drawer').width,700);f.context.window.innerWidth=900;f.el('viewport').width=900;f.layout.apply();assert.equal(f.el('files-drawer').width,900-200-320,'a 320px chat remains reserved; no member rail column exists');assert.equal(f.layout.preferred,700);
   f.layout.setOpen(false,false);assert.equal(f.layout.opened,true);assert.equal(f.layout.tab,'files');
   f.context.window.innerWidth=1800;f.el('viewport').width=1800;f.layout.setOpen(true,false);assert.equal(f.el('files-drawer').width,700);
 });
@@ -55,13 +55,15 @@ test('delivery is lazy, shares requests across language renders and opens safe f
   await f.delivery.show(container,terminal);await f.delivery.show(container,terminal);assert.equal(f.requests.length,1);assert.match(container.textContent,/member-reported|write tools/);assert.match(container.textContent,/Shell commands ran or were attempted/);assert.match(container.textContent,/<script>literal/);
   const buttons=descendants(container).filter(el=>el.tagName==='button');assert.equal(buttons.length,1);buttons[0].listeners.click();assert.deepEqual(f.opens,['src/a.js']);
   f.setLanguage('zh');await f.delivery.show(container,terminal);assert.equal(f.requests.length,1);assert.match(container.textContent,/交付/);
+  // SSE and the task snapshot report different updated_at for the same settled task: still one request.
+  assert.equal(f.delivery.peek({...terminal,updated_at:'snapshot-later'}),f.delivery.peek(terminal));await f.delivery.show(new Element(),{...terminal,updated_at:'snapshot-later'});assert.equal(f.requests.length,1);
 });
 test('delivery failure allows retry and late responses cannot populate another project',async()=>{
   const f=fixture(),container=new Element();f.setAPI(async()=>({ok:false,json:async()=>({error:'try again'})}));await f.delivery.show(container,terminal);assert.match(container.textContent,/Retry delivery/);
   await f.delivery.show(container,terminal);assert.equal(f.requests.length,1,'failed stamp remains stable until explicit retry');
   f.setAPI(async()=>({ok:true,json:async()=>({id:'task',project_id:'A',handoff:null})}));
   descendants(container).find(el=>el.tagName==='button').listeners.click();await new Promise(resolve=>setImmediate(resolve));assert.equal(f.requests.length,2);assert.match(container.textContent,/No persisted delivery/);
-  let finish;const late=new Element();f.setAPI(()=>new Promise(resolve=>{finish=resolve;}));const pending=f.delivery.show(late,{...terminal,updated_at:'new'});
+  let finish;const late=new Element();f.setAPI(()=>new Promise(resolve=>{finish=resolve;}));const pending=f.delivery.show(late,{...terminal,status:'cancelled'});
   f.setProject({id:'B',root_path:'/work/B'});f.delivery.reset();finish({ok:true,json:async()=>({id:'task',project_id:'A',handoff:{api_spec:'PRIVATE A'}})});await pending;assert.doesNotMatch(late.textContent,/PRIVATE A/);
   f.setAPI(async()=>({ok:true,json:async()=>({id:'task',project_id:'A',handoff:{api_spec:'PRIVATE A'}})}));await f.delivery.show(new Element(),terminal);assert.equal(f.delivery.cache.size,0,'wrong-project response must not be cached');
 });

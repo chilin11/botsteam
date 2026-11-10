@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
-<network-security-config>
-    <base-config cleartextTrafficPermitted="false">
+<network-security-config xmlns:tools="http://schemas.android.com/tools">
+    <!-- Cleartext is needed only for the desktop's opt-in LAN access. Platform rules cannot express
+         IP ranges, so SecurityRules.serverUri admits http:// solely for private IPv4 literals. -->
+    <base-config cleartextTrafficPermitted="true" tools:ignore="InsecureBaseConfiguration">
         <trust-anchors>
             <certificates src="system" />
         </trust-anchors>

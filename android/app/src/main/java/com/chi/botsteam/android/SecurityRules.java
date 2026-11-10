@@ -13,15 +13,50 @@ final class SecurityRules {
 
     private SecurityRules() {}
 
+    /** HTTPS anywhere, or cleartext only to a private IPv4 literal (opt-in desktop LAN access). */
     static String origin(String input) {
-        URI uri = httpsUri(input == null ? "" : input.trim());
+        URI uri = serverUri(input == null ? "" : input.trim());
         String path = uri.getRawPath();
         if ((path != null && !path.isEmpty() && !path.equals("/"))
                 || uri.getRawQuery() != null || uri.getRawFragment() != null) {
             throw new IllegalArgumentException("Use the server origin only, without a path, query or fragment.");
         }
-        String host = uri.getHost().toLowerCase(Locale.ROOT);
-        return "https://" + host + (port(uri) == 443 ? "" : ":" + port(uri));
+        String host = uri.getHost().toLowerCase(Locale.ROOT), scheme = uri.getScheme().toLowerCase(Locale.ROOT);
+        int fallback = scheme.equals("http") ? 80 : 443;
+        return scheme + "://" + host + (port(uri) == fallback ? "" : ":" + port(uri));
+    }
+
+    static boolean isLan(String origin) { return origin != null && origin.startsWith("http://"); }
+
+    /** RFC 1918 or Tailscale 100.64/10 IPv4, written canonically (no DNS names: no rebinding). */
+    static boolean lanHost(String host) {
+        if (host == null) return false;
+        String[] parts = host.split("\\.", -1);
+        if (parts.length != 4) return false;
+        int[] octets = new int[4];
+        for (int i = 0; i < 4; i++) {
+            if (!parts[i].matches("0|[1-9][0-9]{0,2}")) return false;
+            octets[i] = Integer.parseInt(parts[i]);
+            if (octets[i] > 255) return false;
+        }
+        int a = octets[0], b = octets[1];
+        return a == 10 || (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168) || (a == 100 && b >= 64 && b <= 127);
+    }
+
+    static URI serverUri(String value) {
+        try {
+            if (value != null && value.regionMatches(true, 0, "http://", 0, 7)) {
+                URI uri = new URI(value);
+                if (value.length() > 8192 || value.indexOf('\\') >= 0 || uri.getRawUserInfo() != null || !lanHost(uri.getHost())
+                        || uri.getPort() == 0 || uri.getPort() > 65535 || uri.getPort() < -1 || uri.getRawAuthority().endsWith(":")) {
+                    throw new URISyntaxException("", "LAN origin required");
+                }
+                return uri;
+            }
+        } catch (URISyntaxException exception) {
+            throw new IllegalArgumentException("Enter an HTTPS origin, or a LAN address such as http://192.168.1.5:8099.");
+        }
+        return httpsUri(value);
     }
 
     static URI httpsUri(String value) {
@@ -45,9 +80,9 @@ final class SecurityRules {
 
     static boolean sameOrigin(String origin, String url) {
         try {
-            URI a = httpsUri(origin);
-            URI b = httpsUri(url);
-            return a.getHost().equalsIgnoreCase(b.getHost()) && port(a) == port(b);
+            URI a = serverUri(origin);
+            URI b = serverUri(url);
+            return a.getScheme().equalsIgnoreCase(b.getScheme()) && a.getHost().equalsIgnoreCase(b.getHost()) && port(a) == port(b);
         } catch (IllegalArgumentException exception) {
             return false;
         }
@@ -63,11 +98,14 @@ final class SecurityRules {
     }
 
     private static int port(URI uri) {
-        return uri.getPort() < 0 ? 443 : uri.getPort();
+        return uri.getPort() >= 0 ? uri.getPort() : "http".equalsIgnoreCase(uri.getScheme()) ? 80 : 443;
     }
 
     /** Accept only the host-only, bounded, secure session cookie in the API contract. */
-    static boolean validSessionCookie(String header) {
+    static boolean validSessionCookie(String header) { return validSessionCookie(header, true); }
+
+    /** LAN sessions are cleartext by design, so only they may omit Secure. */
+    static boolean validSessionCookie(String header, boolean requireSecure) {
         if (header == null || header.length() > 8192) return false;
         for (int i = 0; i < header.length(); i++) {
             char c = header.charAt(i);
@@ -108,7 +146,7 @@ final class SecurityRules {
                 default: break;
             }
         }
-        return secure && httpOnly && strict && root && maxAge;
+        return (secure || !requireSecure) && httpOnly && strict && root && maxAge;
     }
 
     static String safeFilename(String name) {

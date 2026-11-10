@@ -14,6 +14,19 @@ function validScope(scope) {
   if (typeof scope !== 'string' || !SCOPE.test(scope)) throw new Error('Invalid browser scope');
   return scope;
 }
+// Chromium's built-in PDF viewer is a component extension. Its exact origin
+// (sub-frame and sub-resources) plus shared chrome://resources sub-resources are
+// allowed so PDFs render inside the guest (verified on Electron 43). Top-level
+// navigation still accepts only http(s)/about:blank.
+const PDF_VIEWER_ORIGIN = 'chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/';
+function guestSubresourceAllowed(value, baseURL) {
+  if (typeof value === 'string' && (value.startsWith(PDF_VIEWER_ORIGIN) || value.startsWith('chrome://resources/'))) return true;
+  return guestURLAllowed(value, baseURL);
+}
+function guestFrameAllowed(value, baseURL, mainFrame) {
+  if (!mainFrame && typeof value === 'string' && value.startsWith(PDF_VIEWER_ORIGIN)) return true;
+  return guestURLAllowed(value, baseURL);
+}
 function guestURLAllowed(value, baseURL) {
   if (value === 'about:blank') return true;
   try {
@@ -67,7 +80,8 @@ class BrowserHost {
     this.session.setDevicePermissionHandler(() => false);
     this.session.on('will-download', event => event.preventDefault());
     this.session.webRequest.onBeforeRequest({ urls: ['<all_urls>'] }, (details, callback) => {
-      callback({ cancel: !guestURLAllowed(details.url, this.baseURL) });
+      const allowed = details.resourceType === 'mainFrame' ? guestURLAllowed(details.url, this.baseURL) : guestSubresourceAllowed(details.url, this.baseURL);
+      callback({ cancel: !allowed });
     });
     this.backing = new BrowserWindow({
       show: false, skipTaskbar: true, width: 1280, height: 900,
@@ -124,7 +138,9 @@ class BrowserHost {
     };
     wc.on('will-navigate', guard);
     wc.on('will-redirect', guard);
-    wc.on('will-frame-navigate', (event) => guard(event, event.url));
+    wc.on('will-frame-navigate', (event) => {
+      if (!guestFrameAllowed(event.url, this.baseURL, event.isMainFrame !== false)) guard(event, event.url);
+    });
     wc.on('did-start-navigation', (_event, _url, _inPlace, mainFrame) => {
       if (mainFrame) { page.loadError = null; this.invalidate(page); }
     });
@@ -340,4 +356,4 @@ class BrowserHost {
     if (!this.backing.isDestroyed()) this.backing.destroy();
   }
 }
-module.exports = { BrowserHost, guestURLAllowed, trustedAppSender, validScope };
+module.exports = { BrowserHost, guestURLAllowed, guestSubresourceAllowed, guestFrameAllowed, trustedAppSender, validScope };

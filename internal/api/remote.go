@@ -34,6 +34,32 @@ type RemoteService struct {
 	forwardMu   sync.Mutex
 	forwards    map[remoteForwardKey]*remotessh.Forward // Browser loopback forwards; see remote_forward.go
 	localTools  map[string]*remotessh.ToolRun           // real local Run -> remote tools only
+	reconnect   reconnectState                          // see remote_reconnect.go
+	// autoReconnect re-establishes an offline authority when no new decision or
+	// secret is needed; wired by Server.ConfigureServices.
+	autoReconnect func(ctx context.Context, authority string) error
+}
+
+type reconnectKey struct{}
+
+// WithReconnect marks ctx as task execution: an offline SSH authority may be
+// reconnected (no new decision or secret) before failing. UI reads stay fast
+// and report the offline state instead.
+func WithReconnect(ctx context.Context) context.Context {
+	return context.WithValue(ctx, reconnectKey{}, true)
+}
+
+// ensure returns a READY connection for authority, reconnecting once if the
+// caller is task execution and no human input is needed.
+func (r *RemoteService) ensure(ctx context.Context, authority string) (string, remotessh.ConnectionStatus, error) {
+	id, status, err := r.Connection(authority)
+	if err == nil || r == nil || r.autoReconnect == nil || ctx.Value(reconnectKey{}) == nil {
+		return id, status, err
+	}
+	if rerr := r.autoReconnect(ctx, authority); rerr != nil {
+		return "", status, rerr
+	}
+	return r.Connection(authority)
 }
 
 func NewRemoteService(opts remotessh.Options) (*RemoteService, error) {
@@ -118,6 +144,15 @@ func (w stableWorkspace) ReadChunk(ctx context.Context, p string, offset int64, 
 	return reader.ReadChunk(ctx, p, offset, length)
 }
 
+// PreviewService forwards the optional helper preview-service controller.
+func (w stableWorkspace) PreviewService(ctx context.Context, op string, req remotessh.PreviewServiceRequest) (remotessh.PreviewServiceStatus, error) {
+	controller, ok := w.WorkspaceIO.(remotessh.PreviewServiceController)
+	if !ok {
+		return remotessh.PreviewServiceStatus{}, remotessh.ErrHelperOutdated
+	}
+	return controller.PreviewService(ctx, op, req)
+}
+
 func (r *RemoteService) wrap(io remotessh.WorkspaceIO, authority string) remotessh.WorkspaceIO {
 	ref := io.Ref()
 	ref.AuthorityID = authority
@@ -130,7 +165,7 @@ func (r *RemoteService) Workspace(ctx context.Context, w *core.WorkspaceRef) (re
 	if r == nil || r.Manager == nil || w == nil || !w.IsRemote() {
 		return nil, remotessh.ErrOffline
 	}
-	id, _, err := r.Connection(w.AuthorityID)
+	id, _, err := r.ensure(ctx, w.AuthorityID)
 	if err != nil {
 		return nil, err
 	}
@@ -194,6 +229,8 @@ func (s *Server) remoteRoutes() {
 	s.mux.HandleFunc("GET /api/ssh/connections/{id}/providers", s.handleSSHProviders)
 	s.mux.HandleFunc("POST /api/ssh/connections/{id}/provider-consent", s.handleSSHProviderConsent)
 	s.mux.HandleFunc("POST /api/ssh/connections/{id}/disconnect", s.handleSSHDisconnect)
+	s.mux.HandleFunc("POST /api/ssh/connections/{id}/setup-key", s.handleSSHSetupKey)
+	s.mux.HandleFunc("POST /api/ssh/reconnect", s.handleSSHReconnect)
 	s.mux.HandleFunc("GET /api/ssh/pi-archives", s.handleSSHPiArchives)
 	s.mux.HandleFunc("POST /api/ssh/pi-archives", s.handleSSHPiArchives)
 	s.mux.HandleFunc("POST /api/projects/open-remote", s.handleOpenRemote)

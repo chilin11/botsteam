@@ -69,7 +69,9 @@ func TestContextStatsAndCompactAPIContracts(t *testing.T) {
 	if err := db.UpdateTaskStatus(ctx, remoteTask.ID, core.TaskCompleted); err != nil {
 		t.Fatal(err)
 	}
-	if w = call(http.MethodPost, remoteTask.ID, "compact"); w.Code != http.StatusNotImplemented || !strings.Contains(w.Body.String(), "no local fallback") {
+	// SSH chats keep Pi history locally, so idle compaction is supported; a turn
+	// without persisted local history is unavailable, never a remote fallback.
+	if w = call(http.MethodPost, remoteTask.ID, "compact"); w.Code != http.StatusNotFound {
 		t.Fatal(w.Code, w.Body.String())
 	}
 }

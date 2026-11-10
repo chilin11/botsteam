@@ -14,7 +14,7 @@
 - **固定前缀**：系统只放固定工作合同和角色规则；项目、路径、目标、交接与项目指令快照放初始任务消息。运行中不重载系统/工具、不自动改写 `AGENTS.md` 等文件，记忆和 Skills 只通过工具进入后续上下文。
 - **本地文件夹即项目**：侧栏 `+` 打开 macOS 文件夹选择器，可选择已有目录或在选择器中新建文件夹；以文件夹名建项目，同目录/别名重复打开复用原项目。文件留在原地，不上传、不复制。浏览器使用明确的本机绝对路径输入；空路径、相对路径和不存在的目录会被拒绝。已有项目及历史保留，切换时保护未保存文件，并分别保留各项目的输入草稿。
 - **SSH 远程项目，以 Linux VPS 为主**：共享 Go SSH/SFTP 核心不依赖客户端系统 SSH、WSL 或 Node，允许 macOS/Windows/Linux 客户端连接 Linux amd64/arm64 POSIX 目标；项目文件、Git、Shell 和构建留在远端，Pi、模型请求、密钥、会话历史与身份/权限/调度/SQLite 留在本地；远端只安装随 App 固定的小型 Go helper。首次指纹与安装各自批准，断线未知进程须隔离并对账，不自动重放任务。当前实际桌面发行仍为 macOS；Windows 原生与各架构实测覆盖分开记录，见 [SSH 支持与验收范围](docs/design/remote-ssh.md)。
-- **逐 Bot GPT Fast**：输入栏一个闪电图标，开启高亮、关闭/Auto 描边，点击可设三档。`gpt-*` / `…/gpt-*` 在兼容 OpenAI 协议下无需先声明能力即可请求；仅影响当前 Bot 的后续 Run，不换模型、不降推理。可能额外收费，请求开启不等于供应商实际加速，见 [Fast 合同与实测](docs/design/gpt-fast.md)。
+- **SSH 断线与免密**：因 SSH 不可达而失败的任务会写明「SSH not connected: 原因」，任务卡与文件面板提供「重新连接 SSH」；任务执行时会用已保存的凭据自动重连，新指纹/重装 helper/缺密码则停下来交给用户。已连接的密码主机可一键「设置免密登录」（App 专用 ed25519 密钥，口令存系统加密存储，验证密钥登录成功后才切换）。
 - **Bot 独立单聊 + 可选工作目录**：点击侧栏 Bot 默认无工作目录，可直接聊天，不继承当前项目。输入底栏可选择已有目录或添加本地文件夹，当前单聊及草稿会归入该项目的新会话，并保持同一 Bot；文件不搬动，运行中需先结束/停止再归入目录。再次点击侧栏 Bot 则回到无目录单聊。Bot 名称下方显示模型名。直接点 Leader 也是单聊，不自动派工；切换视图不停止后台工作，并保护未保存文件。
 - **日常单聊交互（参考 PI-Desktop）**：运行中有草稿时发送为排队追问，方形按钮才停止，空输入框 Enter 不误停；Go 按真实任务先后等待上一轮及清理完成，取消中间项不会越队。按 Bot/项目会话保存有界本地草稿并恢复上次视图；长输入自动增高、回复完成后可复制原文。单聊归入项目后仍保持单聊气泡与停止范围；会话重命名/归档失败保留输入与选中项。细节见 [日常交互](docs/INTERACTION.md)。
 
@@ -52,6 +52,7 @@
 - **只读检索（grep / find / ls）**：Go 内置的有界搜索，本地与 SSH 项目一致；限定在项目根内、不跟随链接，跳过二进制、超 1 MiB 文件、`.git` / `node_modules` 与受保护路径（凭据、`.env`、App 数据）。与 read 一样无需授权，不下载 rg/fd；结果有上限，截断时提示收窄条件。
 - 文件 Diff 只用 `git cat-file` 读取 HEAD 基线并在 Go 内计算，不执行仓库 textconv/external diff/fsmonitor，不接受 pathspec；拒绝特殊文件，>512 KiB 截断、二进制仅标注。
 - MCP 支持显式配置的项目 stdio / Streamable HTTP 服务，默认停用；不加载项目 `.pi/mcp.json` 或其他应用私有配置，不自动安装，暂不支持 OAuth。保存不连接；手动测试只做原生握手与工具发现，不调用模型或工具。
+- **插件/MCP 互通**：随包附文本统计、JSON 格式化两个默认禁用的原生样例，同一程序也能作为标准 MCP stdio 服务供其他客户端使用；设置支持 Claude/Cursor、VS Code、OpenCode 常见 JSON 配置预览导入及无私密值导出。不会自动安装、连接或覆盖已有服务。兼容边界与开发示例见 [插件与 MCP](docs/PLUGINS.md)。
 - Go 冻结启用服务的每 Run 快照；连接前和工具调用分别经过 `mcp_execute` 授权。Pi 原生 MCP 负责协议和工具循环，stdio 子进程保留在 Go 监督的 Run 进程组，清理完成后才释放工作区。宿主程序使用你的系统账号，**不是 OS 沙箱**。
 - 密钥置于私密 env/headers 字段，读取遮蔽、留空保留、移除字段删除；配置采用私有 0600 原子文件和 revision 冲突检查，不接受 `!command` / `${变量}` 动态求值。更改只影响后续 Run。
 
@@ -85,7 +86,7 @@
 
 App 首次发现自身旁已有 `botsteam.db` 时原地使用并记住目录，避免丢失原有项目和记忆；新安装使用 `~/Library/Application Support/BotsTeam/`。数据目录固定后不随启动工作目录变化，也不自动搬移旧库。命令行后端仍可显式指定 `-db/-data-dir/-workspace`。
 
-Bundle ID 为 `com.chi.botsteam`，构建包含权限声明与本地 ad-hoc 签名。**这些不等于屏幕录制/辅助功能等 TCC 授权已验证**；具体系统权限须在实际插件调用中验收，未做公证分发认证。
+Bundle ID 为 `com.chi.botsteam`，构建包含权限声明。签名优先使用本机自签名身份 `BotsTeam Local Signing`（先运行一次 `scripts/make-signing-identity.sh`；无需信任设置或密码），签名要求固定后，钥匙串“BotsTeam Safe Storage”与屏幕录制/辅助功能授权在重新构建后不再反复失效；没有该身份时回退 ad-hoc（`BOTSTEAM_ADHOC=1` 可强制，`BOTSTEAM_SIGN_IDENTITY` 可指定其他身份）。**这些不等于屏幕录制/辅助功能等 TCC 授权已验证**；具体系统权限须在实际插件调用中验收，未做公证分发认证。
 
 构建要求项目内的 macOS 独立 Pi，不回退到 PATH/npm 脚本；先单独签名并验证包内 Pi、实际启动，再签名外层 App。只修改打包副本，源发行件不变；重新签名后整个 Pi 文件的 SHA-256 会变化。
 
@@ -100,6 +101,8 @@ open BotsTeam.app
 ./scripts/build-dmg.sh
 # 生成根目录下的 BotsTeam.dmg（只读高压缩包，内含 BotsTeam.app 与 /Applications 替身，双击直接拖拽安装）
 ```
+
+**Windows x64**：新增原生构建入口 `scripts/build-windows.ps1` 与 Windows CI，首版目标为免安装 ZIP（应用自带 Electron、Go/SQLite 与完整官方独立 Pi）。Windows 11 为优先验收目标，Windows 10 为兼容目标；系统下限、ARM64/32 位取舍、构建命令与尚未完成的原生验收见 [Windows 支持与构建](docs/design/windows-support.md)。当前 Mac 上的交叉编译不代表 Windows 发行已验证。
 
 也可从终端运行原生窗口：
 
@@ -120,6 +123,11 @@ open BotsTeam.app
 `-agent-dir` 是只读配置模板：仅拷贝 `models.json/settings.json/auth.json` 到每个 Run 的私有目录，结束后删除。不继承会话、插件、Skills 或隐式全局/项目提示词。项目根部已有 `AGENTS.md/AGENTS.override.md/SYSTEM.md/APPEND_SYSTEM.md` 会在启动时显式快照（每文件 ≤64 KiB），不热加载；更深层指令不自动发现。原生 Edit/Write 拒绝运行时修改指令文件；Shell/插件须符合项目能力授权或逐次审批，不是能阻止任意写入的 OS 沙箱。旧 `.pi/commands` 会触发 Pi 自动迁移，因此存在时拒绝启动，交由用户显式迁移。
 
 这一分层参考了 PI-Desktop 的子代理角色合同与独立任务消息，但**不依赖 PI-Desktop 主程序或其运行时**。保证的是已测试的实际请求前缀稳定；Provider 的缓存 TTL、路由与压缩等仍会影响命中，不承诺命中率。
+
+## 开发结构
+
+- [代码结构与扩展指引](docs/ARCHITECTURE.md)：目录职责、状态所有权，以及新增 API、工具、页面、桌面和 Android 能力的接入位置。
+- [发布前结构审查](docs/design/pre-release-structure-review.md)：本轮发现、有限重构、实际检查与未覆盖范围。
 
 ## 验证
 

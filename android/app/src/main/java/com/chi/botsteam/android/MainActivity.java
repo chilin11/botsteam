@@ -155,9 +155,10 @@ public final class MainActivity extends Activity {
             restoreConversation = state.getString("conversation", ""); restoreBot = state.getString("bot", "");
             restoreTeam = state.getBoolean("team", true);
         }
-        boolean shared = isConnectionShare(getIntent());
-        connectionScreen(null, !shared && (state == null || state.getBoolean("connected")));
+        boolean shared = isConnectionShare(getIntent()), pairing = isPairingLink(getIntent());
+        connectionScreen(null, !shared && !pairing && (state == null || state.getBoolean("connected")));
         if (shared) receiveConnectionShare(getIntent());
+        if (pairing) receivePairingLink(getIntent());
     }
 
     private String t(String zh, String en) { return Locale.getDefault().getLanguage().equals("zh") ? zh : en; }
@@ -230,9 +231,9 @@ public final class MainActivity extends Activity {
         card.addView(label(t("服务器地址", "Server"))); ui.gap(card, 7);
         urlInput = input("https://bots.example.com", false, 2048); urlInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         card.addView(urlInput, new LinearLayout.LayoutParams(-1, ui.dp(50))); ui.gap(card, 16);
-        card.addView(label(t("远程 Token", "Remote Token"))); ui.gap(card, 7);
+        card.addView(label(t("远程 Token 或 6 位配对码", "Remote Token or 6-digit pairing code"))); ui.gap(card, 7);
         LinearLayout tokenRow = ui.row(); tokenRow.setBackground(ui.outline(ui.input, ui.borderMedium, 10));
-        tokenInput = input(t("粘贴电脑端的 Token", "Paste the Token from your computer"), true, SecurityRules.MAX_TOKEN_LENGTH);
+        tokenInput = input(t("粘贴 Token，或输入电脑上的 6 位配对码", "Paste the Token, or the 6-digit code from your computer"), true, SecurityRules.MAX_TOKEN_LENGTH);
         tokenInput.setBackground(null);
         tokenInput.setImeOptions(EditorInfo.IME_ACTION_GO | EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
         tokenInput.setOnEditorActionListener((view, action, event) -> { if (action == EditorInfo.IME_ACTION_GO) { connect(); return true; } return false; });
@@ -258,7 +259,7 @@ public final class MainActivity extends Activity {
         connectionStatus.setGravity(Gravity.CENTER); connectionStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         content.addView(connectionStatus, new LinearLayout.LayoutParams(-1, -2)); ui.gap(content, 22);
         LinearLayout security = ui.row(); security.setGravity(Gravity.CENTER);
-        security.addView(ui.glyph("shield", ui.dim, 15)); TextView note = ui.text(t("仅 HTTPS · Token 由 Android Keystore 加密保存 · Pi 留在电脑上运行", "HTTPS only · Token encrypted with Android Keystore · Pi runs on your computer"), 11.5f, ui.dim);
+        security.addView(ui.glyph("shield", ui.dim, 15)); TextView note = ui.text(t("HTTPS 或局域网（仅配对设备）· 凭据由 Android Keystore 加密保存 · Pi 留在电脑上运行", "HTTPS or LAN (paired devices only) · Credential encrypted with Android Keystore · Pi runs on your computer"), 11.5f, ui.dim);
         note.setPadding(ui.dp(6), 0, 0, 0); security.addView(note, new LinearLayout.LayoutParams(0, -2, 1)); content.addView(security, new LinearLayout.LayoutParams(-1, -2));
         ui.gap(content, 14);
         TextView clear = ui.button(t("清除已保存连接", "Clear saved connection"), NativeUi.Kind.GHOST, () -> confirm(t("清除连接？", "Clear connection?"),
@@ -278,7 +279,7 @@ public final class MainActivity extends Activity {
             if (generation != formGeneration || clearing) return;
             if (saved != null) { fillConnectionForm(saved.origin, saved.token); restoreReady = true; }
             else autoRestorePending = false;
-            if (message == null) connectionStatus.setText(saved == null ? t("在电脑设置中复制连接资料，或输入地址和 Token。", "Copy connection details from computer Settings, or enter the address and Token.") : t("连接已保存，点击连接即可继续。", "Saved connection ready. Tap Connect to continue."));
+            if (message == null) connectionStatus.setText(saved == null ? t("在电脑「设置 → 远程访问 → 连接手机」扫码，或填地址和 6 位配对码。", "Scan the code in computer Settings → Remote access → Connect a phone, or enter the address and 6-digit code.") : t("连接已保存，点击连接即可继续。", "Saved connection ready. Tap Connect to continue."));
             maybeAutoRestore();
         }, error -> {
             if (generation != formGeneration || clearing) return;
@@ -303,6 +304,69 @@ public final class MainActivity extends Activity {
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         if (isConnectionShare(intent)) receiveConnectionShare(intent);
+        else if (isPairingLink(intent)) receivePairingLink(intent);
+    }
+    private static boolean isPairingLink(Intent intent) {
+        return intent != null && Intent.ACTION_VIEW.equals(intent.getAction()) && intent.getData() != null && "botsteam".equals(intent.getData().getScheme());
+    }
+    private void receivePairingLink(Intent intent) {
+        beginConnectionImport();
+        String data = intent.getDataString();
+        setIntent(new Intent(this, MainActivity.class)); // never keep the one-time code for Activity recreation
+        final PairingLink link;
+        try { link = PairingLink.parse(data); }
+        catch (IllegalArgumentException ignored) { pairingError(t("配对链接无效，请在电脑上重新生成二维码。", "Invalid pairing link. Create a new QR code on the computer.")); return; }
+        int epoch = sessionEpoch;
+        String computer = link.name.isEmpty() ? "" : link.name + "\n";
+        connectionDialog = new AlertDialog.Builder(this).setTitle(t("连接这台电脑？", "Connect to this computer?"))
+                .setMessage(computer + link.origin + (SecurityRules.isLan(link.origin) ? t("\n\n局域网明文连接：只在自己信任的 Wi‑Fi 上使用，这条连接上不能输入密钥。", "\n\nCleartext LAN connection: use only on a Wi‑Fi you trust; secrets cannot be entered over it.") : "")
+                        + t("\n\n电脑会为这台手机创建独立凭据，可随时在电脑上移除。请确认这是你自己的电脑。", "\n\nThe computer creates a credential for this phone that you can remove there at any time. Confirm this is your computer."))
+                .setNegativeButton(t("取消", "Cancel"), null).setPositiveButton(t("配对并连接", "Pair and connect"), (dialog, which) -> {
+                    if (destroyed || clearing || epoch != sessionEpoch) return;
+                    pairAndConnect(link.origin, link.code);
+                }).create();
+        connectionDialog.show(); connectionDialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+    }
+    private void pairingError(String message) {
+        if (api == null && connectionStatus != null) connectionStatus.setText(message); else showNotice(message, true);
+    }
+    private static String deviceName() {
+        String maker = Build.MANUFACTURER == null ? "" : Build.MANUFACTURER.trim(), model = Build.MODEL == null ? "" : Build.MODEL.trim();
+        String name = model.toLowerCase(Locale.ROOT).startsWith(maker.toLowerCase(Locale.ROOT)) ? model : (maker + " " + model).trim();
+        return PairingLink.cleanName(name.isEmpty() ? "Android" : name);
+    }
+    /** Redeems a one-time code for this phone's own Token, then signs in through the normal path. */
+    private void pairAndConnect(String origin, String credential) {
+        if (connecting || clearing) return;
+        if (api != null) connectionScreen(null, false);
+        autoRestorePending = false; restoreReady = false; formGeneration++;
+        restoreChat = false; restoreProject = restoreConversation = restoreBot = "";
+        fillConnectionForm(origin, ""); hideKeyboard(); reveal.setChecked(false);
+        connecting = true; connectButton.setEnabled(false);
+        connectionStatus.setText(t("正在配对…", "Pairing…"));
+        int epoch = sessionEpoch;
+        worker.execute(() -> {
+            try {
+                String token = new NativeClient().pair(origin, credential, deviceName());
+                main.post(() -> {
+                    if (destroyed || epoch != sessionEpoch) return;
+                    connecting = false; connectButton.setEnabled(true);
+                    fillConnectionForm(origin, token); connect();
+                });
+            } catch (Exception error) {
+                main.post(() -> {
+                    if (destroyed || epoch != sessionEpoch) return;
+                    connecting = false; connectButton.setEnabled(true); tokenInput.setText("");
+                    int status = error instanceof NativeClient.PairRejected ? ((NativeClient.PairRejected) error).status : 0;
+                    connectionStatus.setText(status == 401 ? t("配对码无效、已用过或已过期，请在电脑上重新生成。", "The pairing code is invalid, used or expired. Create a new one on the computer.")
+                            : status == 409 ? t("已配对的设备太多，请先在电脑上移除不用的设备。", "Too many paired devices. Remove one on the computer first.")
+                            : status == 429 ? t("尝试次数过多，请一分钟后再试。", "Too many attempts. Try again in a minute.")
+                            : status == 403 ? (SecurityRules.isLan(origin) ? t("电脑未开启「允许局域网直连」，或手机不在同一网络。", "LAN access is off on the computer, or the phone is on another network.") : t("远程访问未开启，或地址不是 HTTPS 入口。", "Remote access is off, or the address is not the HTTPS entry."))
+                            : error instanceof javax.net.ssl.SSLException ? t("HTTPS 证书验证失败。", "HTTPS certificate verification failed.")
+                            : t("配对失败，请检查地址和网络后重试。", "Pairing failed. Check the address and network."));
+                });
+            }
+        });
     }
     private void receiveConnectionShare(Intent intent) {
         beginConnectionImport();
@@ -394,11 +458,13 @@ public final class MainActivity extends Activity {
         autoRestorePending = false; restoreReady = false; formGeneration++;
         final String origin;
         try { origin = SecurityRules.origin(urlInput.getText().toString()); }
-        catch (IllegalArgumentException error) { urlInput.setError(t("请输入 HTTPS 根地址，如 https://bots.example.com", "Enter an HTTPS origin, such as https://bots.example.com")); return; }
+        catch (IllegalArgumentException error) { urlInput.setError(t("请输入 HTTPS 根地址（如 https://bots.example.com），或局域网地址（如 http://192.168.1.5:8099）", "Enter an HTTPS origin (https://bots.example.com) or a LAN address (http://192.168.1.5:8099)")); return; }
         String token = tokenInput.getText().toString().trim();
-        if (token.isEmpty()) { tokenInput.setError(t("请输入远程 Token", "Enter the remote Token")); return; }
+        if (token.isEmpty()) { tokenInput.setError(t("请输入远程 Token 或 6 位配对码", "Enter the remote Token or 6-digit code")); return; }
+        String code = PairingLink.manualCode(token);
+        if (code != null) { pairAndConnect(origin, code); return; } // pairing replaces the code with this phone's own Token
         hideKeyboard(); reveal.setChecked(false); connecting = true; connectButton.setEnabled(false);
-        connectionStatus.setText(t("正在安全连接…", "Connecting securely…"));
+        connectionStatus.setText(SecurityRules.isLan(origin) ? t("正在通过局域网连接（明文，仅可信 Wi‑Fi）…", "Connecting over LAN (cleartext, trusted Wi‑Fi only)…") : t("正在安全连接…", "Connecting securely…"));
         int epoch = sessionEpoch;
         worker.execute(() -> {
             ApiClient connected = null;
@@ -427,7 +493,10 @@ public final class MainActivity extends Activity {
         main.post(() -> {
             if (destroyed || epoch != sessionEpoch) return;
             pendingLogin = null; connecting = false; connectButton.setEnabled(true);
-            connectionStatus.setText(error instanceof ApiClient.Failure ? t("连接被拒绝，请检查 Token 和远程访问开关。", "Connection rejected. Check the Token and remote access switch.")
+            boolean lan = urlInput.getText().toString().trim().regionMatches(true, 0, "http://", 0, 7);
+            boolean rejected = error instanceof ApiClient.Failure || error instanceof NativeClient.Failure;
+            connectionStatus.setText(rejected && lan ? t("局域网只接受扫码配对的设备：请在电脑上生成二维码，或输入 6 位配对码。", "LAN accepts paired devices only: scan the computer's QR code or enter the 6-digit code.")
+                    : error instanceof ApiClient.Failure ? t("连接被拒绝，请检查 Token 和远程访问开关。", "Connection rejected. Check the Token and remote access switch.")
                     : error instanceof javax.net.ssl.SSLException ? t("HTTPS 证书验证失败。", "HTTPS certificate verification failed.") : t("连接失败，请检查地址和网络后重试。", "Connection failed. Check the address and network."));
         });
     }
@@ -1022,9 +1091,8 @@ public final class MainActivity extends Activity {
         LinearLayout labels = ui.column(0); labels.setPadding(ui.dp(12), 0, 0, 0);
         labels.addView(ui.strong(name(botId), 16)); TextView model = ui.single(s(bot, "model_id").isEmpty() ? t("未设置模型", "No model set") : s(bot, "model_id"), 13, ui.muted); model.setPadding(0, ui.dp(3), 0, 0); labels.addView(model);
         row.addView(labels, new LinearLayout.LayoutParams(0, -2, 1)); content.addView(row); ui.gap(content, 14);
-        String thinking = s(bot, "thinking_level"), tier = s(bot, "service_tier");
+        String thinking = s(bot, "thinking_level");
         content.addView(infoLine(t("推理强度", "Reasoning"), thinking.isEmpty() ? t("默认", "Default") : thinking));
-        if (tier.equals("fast")) content.addView(infoLine("Fast", t("已开启（实际加速由服务商决定）", "On (actual speed depends on the provider)")));
         if (!s(bot, "provider_id").isEmpty()) content.addView(infoLine("Provider", s(bot, "provider_id")));
         ui.gap(content, 10);
         TextView hint = ui.text(t("模型、推理和权限在电脑端设置，只影响后续任务。", "Models, reasoning and permissions are configured on the computer and apply to later tasks."), 12.5f, ui.dim);
@@ -1073,11 +1141,9 @@ public final class MainActivity extends Activity {
         String text = composer.getText().toString(); if (text.trim().isEmpty()) return;
         if (text.startsWith("/compact")) { showNotice(t("原生端暂不执行压缩命令，请在电脑端使用 /compact。", "Use /compact on the computer; native compact is not available yet."), true); return; }
         ApiClient client = api; ChatState selected = chat; String key = draftKey;
-        JSONObject payload = object("project_id", selected.project, "channel", direct ? "direct" : "project", "mode", team && !direct ? "leader" : "direct",
-                "assigned_employee_id", botId, "title", text.substring(0, Math.min(60, text.length())), "description", text);
-        if (!direct) { try { payload.put("conversation_id", s(conversation, "id")); } catch (Exception ignored) {} }
+        TaskCommands.Request command = TaskCommands.create(selected.project, s(conversation, "id"), botId, direct, team, text);
         sending = true; updateComposer();
-        call(() -> client.send("POST", "/api/tasks", payload), value -> {
+        call(() -> executeTaskCommand(client, command), value -> {
             sending = false;
             // Only clear the exact submitted draft, not text typed while awaiting the reply.
             if (composer != null && key.equals(draftKey) && composer.getText().toString().equals(text)) composer.setText("");
@@ -1127,14 +1193,24 @@ public final class MainActivity extends Activity {
     }
     private void stopCurrent() {
         if (api == null || chat == null || pendingActions.contains("stop")) return;
-        List<JSONObject> active = chat.active(s(conversation, "id"), botId, direct); if (active.isEmpty()) return;
-        ApiClient client = api; ChatState selected = chat; String selectedConversation = s(conversation, "id"); boolean selectedDirect = direct;
+        if (chat.active(s(conversation, "id"), botId, direct).isEmpty()) return;
+        ApiClient client = api; ChatState selected = chat;
+        List<TaskCommands.TaskScope> history = new ArrayList<>();
+        for (JSONObject task : selected.tasks.values()) history.add(new TaskCommands.TaskScope(s(task, "project_id"),
+                s(task, "conversation_id"), s(task, "parent_id"), s(task, "mode"), !task.isNull("loop")));
+        TaskCommands.Request command = TaskCommands.stop(selected.project, s(conversation, "id"), botId, direct, history);
         pendingActions.add("stop"); updateComposer();
-        call(() -> {
-            if (!selectedDirect) client.send("POST", "/api/team/stop", object("project_id", selected.project, "conversation_id", selectedConversation));
-            else for (JSONObject task : active) client.send("POST", "/api/tasks/" + q(s(task, "id")) + "/cancel", object("expected_run_id", s(task, "run_id"), "reason", "Stopped from Android"));
-            return true;
-        }, result -> { pendingActions.remove("stop"); if (chat == selected) refreshScope(true); updateComposer(); }, error -> { pendingActions.remove("stop"); updateComposer(); displayError(error, true); if (chat == selected) refreshScope(true); });
+        call(() -> executeTaskCommand(client, command), result -> {
+            pendingActions.remove("stop"); if (chat == selected) refreshScope(true); updateComposer();
+        }, error -> {
+            pendingActions.remove("stop"); updateComposer(); displayError(error, true);
+            // A 409 may mean every target was interrupted but cleanup is incomplete.
+            // Read the actual state; never replay the stop or fall back to per-task cancels.
+            if (chat == selected) refreshScope(true);
+        });
+    }
+    private JSONObject executeTaskCommand(ApiClient client, TaskCommands.Request command) throws java.io.IOException {
+        return command.execute((method, path, payload) -> client.send(method, path, new JSONObject(payload)));
     }
     private void refreshScope(boolean force) {
         if (!foreground || destroyed || api == null || chat == null || refreshing
@@ -1422,7 +1498,7 @@ public final class MainActivity extends Activity {
         if (!ChatState.terminal(message.status)) {
             TextView stop = ui.button(t("停止", "Stop"), NativeUi.Kind.DANGER, () -> {
                 ApiClient client = api; if (client == null) return;
-                call(() -> client.send("POST", "/api/tasks/" + q(message.task) + "/cancel", object("expected_run_id", message.runId, "reason", "Stopped from Android")), ignored -> refreshScope(true), error -> displayError(error, true));
+                call(() -> executeTaskCommand(client, TaskCommands.cancel(message.task, message.runId)), ignored -> refreshScope(true), error -> displayError(error, true));
             });
             ui.setStartIcon(stop, "stop", ui.rose, 14); stop.setCompoundDrawablePadding(ui.dp(5)); stop.setMinHeight(ui.dp(36)); stop.setPadding(ui.dp(10), 0, ui.dp(12), 0);
             stop.setContentDescription(t("停止此任务", "Stop this task"));

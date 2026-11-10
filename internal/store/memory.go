@@ -279,8 +279,10 @@ func saveMemoryTx(ctx context.Context, tx *sql.Tx, m *core.MemoryEntry) error {
 		// Optional later user confirmation must not try to archive it again.
 		alreadyReplaced := old != nil && old.Source == "bot" && old.Verification == core.VerificationRecorded && old.ReplacesID == replaced.ID
 		if botReplacement || (!alreadyReplaced && m.Verification == core.VerificationValidated && (old == nil || old.Verification != core.VerificationValidated)) {
-			if replaced.UpdatedAt.After(m.CreatedAt) {
-				return ErrMemoryConflict
+			if old != nil {
+				if err := checkReplacementRevisionTx(ctx, tx, old, replaced); err != nil {
+					return err
+				}
 			}
 			if replaced.Verification == core.VerificationStale || replaced.Verification == core.VerificationRejected {
 				return ErrMemoryConflict
@@ -306,15 +308,6 @@ func saveMemoryTx(ctx context.Context, tx *sql.Tx, m *core.MemoryEntry) error {
 		return err
 	}
 	return snapshotMemoryTx(ctx, tx, m)
-}
-
-func snapshotMemoryTx(ctx context.Context, tx *sql.Tx, m *core.MemoryEntry) error {
-	data, err := json.Marshal(m)
-	if err != nil {
-		return err
-	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO memory_revisions(memory_id,revision,snapshot_json) VALUES(?,?,?)`, m.ID, m.Revision, string(data))
-	return err
 }
 
 func (s *Store) GetMemory(ctx context.Context, id string) (*core.MemoryEntry, error) {

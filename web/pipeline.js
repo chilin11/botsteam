@@ -1,6 +1,6 @@
-// Live team pipeline for a persisted Leader plan. Stages come from the plan's real
-// dependency keys; node state comes only from durable task status/phase/control,
-// never from elapsed time. Clicking a Bot opens the expanded right-side execution view.
+// Pure state model for a persisted Leader plan (rendered by team-block.js). Stages
+// come from the plan's real dependency keys; node state comes only from durable
+// task status/phase/control, never from elapsed time.
 (function () {
   "use strict";
   const MAX_TASKS = 9; // 8 Leader tasks + 1 engine-appended review gate
@@ -79,67 +79,5 @@
     return columns[index].every(work => work.kind === "review") ? pick(english, "审查", "Review") : pick(english, `第 ${index + 1} 步`, `Step ${index + 1}`);
   }
 
-  const el = (tag, cls, text) => { const node = document.createElement(tag); node.className = cls; if (text !== undefined) node.textContent = text; return node; };
-
-  class UI {
-    // options: employee, name, avatar, focus(taskID). Steps are inspection-only.
-    constructor(options) { this.options = options; }
-    nameOf(id) { const emp = this.options.employee(id); return emp ? this.options.name(emp) : id; }
-    create() { const root = el("section", "team-plan"); root.setAttribute("aria-label", "Team pipeline"); return root; }
-    update(root, plan, tasksByID, english = false) {
-      const model = view(plan, tasksByID, id => this.nameOf(id), english);
-      root.setAttribute("aria-label", pick(english, "团队流程", "Team pipeline"));
-      const shape = `${english}|${JSON.stringify(plan.workflow || null)}|${JSON.stringify((plan.tasks || []).map(work => [work.key,work.task_id,this.nameOf(work.assigned_employee_id),work.title,work.acceptance,work.assessment,work.member_level]))}`;
-      if (root._shape !== shape) this.build(root, plan, model, english, shape);
-      const refs = root._refs;
-      refs.progress.textContent = model.settled === model.total ? pick(english, `全部结束 · ${model.total} 项`, `All settled · ${model.total}`) : `${model.settled}/${model.total} ${pick(english, "已结束", "settled")}`;
-      refs.bar.style.width = `${model.total ? Math.round(model.settled / model.total * 100) : 0}%`;
-      for (const [key, node] of model.nodes) {
-        const item = refs.nodes.get(key); if (!item) continue;
-        if (item.button.dataset.state !== node.state) item.button.dataset.state = node.state;
-        if (item.status.textContent !== node.label) item.status.textContent = node.label;
-      }
-      return model;
-    }
-    build(root, plan, model, english, shape) {
-      // A saved workflow ran verbatim: name it (and its Loop round) instead of a Leader plan.
-      const flow = plan.workflow, head = el("header", "pipeline-head"), title = el("span", "pipeline-title", flow?.name ? pick(english, `工作流 · ${flow.name}`, `Workflow · ${flow.name}`) : pick(english, "团队流水线", "Team pipeline"));
-      const summary = el("span", "pipeline-summary", String(plan.summary || "")), progress = el("span", "pipeline-progress");
-      const track = el("div", "pipeline-track"), bar = el("i", "");
-      const list = el("ol", "pipeline-stages"), nodes = new Map(), toggle = el("button", "pipeline-toggle");
-      // Expanded by default: user immediately sees the entire pipeline & progress.
-      if (root._expanded === undefined) root._expanded = true;
-      list.id = `pipeline-${String(plan.plan_id || model.columns.flat()[0]?.task_id || "plan").replace(/[^\w-]/g, "_")}`;
-      const sync = () => { list.hidden = !root._expanded; toggle.textContent = root._expanded ? pick(english, "收起", "Collapse") : pick(english, "展开流水线", "Show pipeline"); toggle.setAttribute("aria-expanded", String(!!root._expanded)); };
-      toggle.type = "button"; toggle.setAttribute("aria-controls", list.id);
-      toggle.addEventListener("click", () => { root._expanded = !root._expanded; sync(); });
-      track.setAttribute("aria-hidden", "true"); track.appendChild(bar); head.append(title);
-      if (flow?.round > 0) head.appendChild(el("span", "pipeline-workflow-round", pick(english, `第 ${flow.round}/${flow.max_rounds} 轮`, `Round ${flow.round}/${flow.max_rounds}`)));
-      head.append(summary, progress, toggle);
-      model.columns.forEach((column, index) => {
-        const stage = el("li", "pipeline-stage"), label = el("span", "pipeline-stage-label", model.labels[index]), body = el("div", "pipeline-stage-nodes");
-        stage.dataset.parallel=String(column.length);
-        for (const work of column) {
-          const emp = this.options.employee(work.assigned_employee_id), button = el("button", "pipeline-node");
-          const tile = el("div", "pipeline-tile");
-          button.type = "button"; button.dataset.kind = work.kind || "work";
-          button.title = `${work.title}\n${pick(english, "验收：", "Acceptance: ")}${work.acceptance || ""}`;
-          if(work.assessment) button.title+=`\n${work.assessment.work_class} → ${work.member_level||emp?.task_level||"—"}: ${work.assessment.selection_reason||""}`;
-          button.addEventListener("click", () => this.options.focus(work.task_id));
-          const who = el("span", "pipeline-node-who"), avatar = el("span", "pipeline-node-avatar");
-          this.options.avatar(avatar, emp || { id: work.assigned_employee_id }, 18);
-          who.append(avatar, el("span", "pipeline-node-name", this.nameOf(work.assigned_employee_id)));
-          const status = el("span", "pipeline-node-status");
-          status.setAttribute("role", "status");
-          button.append(who, el("span", "pipeline-node-title", work.kind === "review" ? pick(english, "自动审查本轮改动", "Auto review of changes") : work.title), status);
-          tile.appendChild(button); body.appendChild(tile); nodes.set(work.key, { button, status });
-        }
-        stage.append(label, body); list.appendChild(stage);
-      });
-      root.replaceChildren(head, track, list); sync();
-      root._refs = { progress, bar, nodes }; root._shape = shape;
-    }
-  }
-
-  window.BotsTeamPipeline = { MAX_TASKS, stages, nodeState, view, stageLabel, cleanupPending, UI };
+  window.BotsTeamPipeline = { MAX_TASKS, stages, nodeState, view, stageLabel, cleanupPending };
 })();

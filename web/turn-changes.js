@@ -115,5 +115,39 @@
       entry.body.replaceChildren(...parts);
     }
   }
+  // Group chat: the settled-turn cards ("本轮改动", "本轮用量") collapse into one
+  // line of small links under the Leader's summary. Each link opens its card's
+  // existing body below; loading and data stay inside the cards themselves. The
+  // card's live title/meta nodes move into the link (so async updates show) and
+  // restore() hands them back when the same card is laid out as a normal card
+  // again (the conversation switched to a single-Bot view).
+  const footers = new Map();
+  TurnChanges.footer = (group, cards) => {
+    cards = cards.filter(Boolean);
+    if (!cards.length) return null;
+    let box = footers.get(group.id);
+    if (!box) {
+      box = node("div", "turn-footer"); box._links = node("div", "turn-footer-links"); box.appendChild(box._links);
+      footers.set(group.id, box); if (footers.size > 128) footers.delete(footers.keys().next().value);
+    }
+    const links = cards.map(card => {
+      if (!card._link) {
+        const link = node("button", "turn-footer-link"); link.type = "button"; link.dataset.for = card.className;
+        link.addEventListener("click", () => { card.open = !card.open; link.setAttribute("aria-expanded", String(card.open)); });
+        card._link = link; card._summary = card.children[0];
+      }
+      const parts = Array.from(card._summary?.children || []);
+      if (parts.length) card._link.append(...parts);
+      card._link.setAttribute("aria-expanded", String(!!card.open));
+      return card._link;
+    });
+    const sync = (parent, nodes) => { nodes.forEach((child, index) => { if (parent.children[index] !== child) parent.insertBefore(child, parent.children[index] || null); }); for (const child of Array.from(parent.children).slice(nodes.length)) child.remove(); };
+    sync(box._links, links); sync(box, [box._links, ...cards]);
+    return box;
+  };
+  TurnChanges.restore = card => {
+    if (card?._link && card._summary && card._link.children.length) card._summary.append(...Array.from(card._link.children));
+    return card;
+  };
   window.BotsTeamTurnChanges = TurnChanges;
 })();

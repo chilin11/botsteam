@@ -50,8 +50,6 @@ func (r *helperRun) serveHTTP(w http.ResponseWriter, q *http.Request) {
 		kind = "tool"
 	case "/browser":
 		kind = "browser"
-	case "/service-tier":
-		kind = "service-tier"
 	case "/model-observation":
 		kind = "model-observation"
 	case "/FileGrant":
