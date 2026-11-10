@@ -1,4 +1,4 @@
-/* A single team conversation: genuine replies, compact pending work, no board. */
+/* Genuine team replies, with an optional compact graph of the persisted tasks. */
 .team-block { width: 100%; max-width: 760px; min-width: 0; padding: 0; border: 0; background: transparent; font-size: 13px; line-height: 1.6; }
 .team-block-body[hidden], .team-block-summary[hidden], .team-block-round[hidden], .team-block-fold[hidden], .team-chat-pending[hidden], .team-chat-reply[hidden], .team-chat-source[hidden], .team-chat-stop[hidden], .team-chat-expand[hidden], .team-chat-actions[hidden] { display: none; }
 .team-block-head { display: flex; align-items: center; gap: 9px; min-width: 0; padding: 5px 0 8px; border-bottom: 1px solid var(--border-subtle); }
@@ -47,6 +47,31 @@
 .team-block-summary-more { color: var(--text-dim); font-size: 11px; }
 @keyframes team-chat-breathe { 50% { opacity: .35; } }
 @media (prefers-reduced-motion: reduce) { .team-chat-message .team-chat-status::before { animation: none; } }
+
+/* Fixed-size graph nodes keep dependency arrows exact at every viewport width.
+   Only this region scrolls; no resize observer or extra scheduling state. */
+.team-structure { margin: 8px 0 12px; min-width: 0; }
+.team-structure[hidden], .team-structure-scroll[hidden], .team-structure-legend[hidden] { display: none; }
+.team-structure-header { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; min-height: 30px; }
+.team-structure-toggle { padding: 4px 0; border: 0; background: none; color: var(--text-muted); font: 500 11.5px var(--font-sans); cursor: pointer; }
+.team-structure-toggle:hover { color: var(--text-main); }
+.team-structure-legend { color: var(--text-dim); font-size: 10px; }
+.team-structure-scroll { max-width: 100%; max-height: min(300px, 36vh); overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; border: 1px solid var(--border-subtle); border-radius: 10px; background: var(--bg-card); }
+.team-structure-canvas { position: relative; min-width: 100%; }
+.team-structure-canvas > svg { position: absolute; inset: 0; pointer-events: none; }
+.team-structure-edge { fill: none; stroke: var(--text-dim); stroke-width: 1.2; }
+.team-structure-edge.is-delegation { stroke-dasharray: 4 3; }
+.team-structure-node { position: absolute; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-content: center; gap: 5px 8px; width: 184px; height: 76px; padding: 10px; border: 1px solid var(--border-medium); border-radius: 8px; background: var(--bg-main, var(--bg-card)); color: var(--text-main); text-align: left; cursor: pointer; }
+.team-structure-node:hover:not(:disabled) { border-color: var(--text-muted); }
+.team-structure-node:disabled { cursor: default; opacity: .65; }
+.team-structure-name { min-width: 0; font-size: 11.5px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.team-structure-status { max-width: 78px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--text-dim); font-size: 10px; }
+.team-structure-task { grid-column: 1 / -1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--text-muted); font-size: 10.5px; }
+.team-structure-node[data-state="running"] { border-color: var(--accent-emerald); }
+.team-structure-node:is([data-state="done"], [data-state="approved"]) .team-structure-status { color: var(--accent-emerald); }
+.team-structure-node:is([data-state="approval"], [data-state="changes"], [data-state="blocked"]) .team-structure-status { color: var(--accent-amber); }
+.team-structure-node[data-state="failed"] .team-structure-status { color: var(--accent-rose); }
+.team-structure-toggle:focus-visible, .team-structure-node:focus-visible, .team-structure-scroll:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
 
 /* Settled-turn footer: one line of small links under the Leader's summary. */
 .turn-footer { display: flex; flex-direction: column; min-width: 0; margin: 2px 0 12px; }

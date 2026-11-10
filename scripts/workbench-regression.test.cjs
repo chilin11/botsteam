@@ -734,3 +734,23 @@ test('member detail never advertises a bounded legacy summary as a full reply',(
   assert.match(root.textContent,/Saved summary · not the full reply/);assert.doesNotMatch(root.textContent,/Full reply|\[bounded\]/);
   assert.equal(descendants(root).find(el=>el.className==='member-fold member-fold-reply').open,true);
 });
+
+for (const fallback of [false,true]) test(`explicit SSH scp artifact commands offer a scoped download without changing or executing code (${fallback?'fallback':'marked'})`,async()=>{
+  const f=fixture(),root='/home/chi/workspace/skislope',relative='app/build/outputs/apk/debug/app-debug.apk',full=root+'/'+relative,downloads=[];let chat='one';
+  f.setProject({id:'R',workspace:{kind:'ssh',canonical_root:root,authority_id:'ssh-current'}});f.options.download=(...args)=>downloads.push(args);f.options.browserContext=()=>({conversation_id:chat});
+  if(fallback){f.context.marked=undefined;f.context.window.marked=undefined;}
+  const w=f.workbench(),command=`scp chi@192.168.1.201:${full} .`,container=new Element();
+  f.context.window.BotsTeamMessages.render(container,`下载 APK：\n\n\`\`\`bash\n${command}\n\`\`\`\n\nAPK 约 66 MB。`,w.messageOptions(false));
+  const buttons=descendants(container).filter(el=>el.className?.includes('message-download-link'));
+  assert.equal(buttons.length,1);assert.equal(buttons[0].textContent,'↓ 下载');assert.equal(buttons[0].dataset.artifactPath,relative);
+  assert.equal(descendants(container).find(el=>el.tagName==='code').textContent,command+(fallback?'\n':''));assert.deepEqual(downloads,[]);assert.equal(f.requests.length,0);
+  await buttons[0].listeners.click();assert.equal(downloads.length,1);assert.equal(downloads[0][0],relative);
+  assert.deepEqual(JSON.parse(JSON.stringify(downloads[0][1])),{user:'chi',host:'192.168.1.201',port:22});
+  chat='two';await buttons[0].listeners.click();assert.equal(downloads.length,1,'old chat buttons cannot download');
+  const parse=f.context.window.BotsTeamMessages.scpSource;
+  assert.equal(parse(`scp -P 2222 chi@[2001:db8::1]:${full} ./`).port,2222);
+  for(const bad of [`scp chi@host:${full} .; echo ok`,`scp chi@host:${full} . && whoami`,`scp chi@host:${full} /tmp/`, `scp -r chi@host:${full} .`,`scp chi@host:/tmp/$(id).apk .`,`scp chi@host:/tmp/*.apk .`,`scp chi@host:/tmp/a%20b.apk .`,`scp -P 0 chi@host:${full} .`])assert.equal(parse(bad),null,bad);
+  for(const bad of [`scp chi@host:/outside/app.apk .`,`scp chi@host:${root}/../app.apk .`]){
+    const rejected=new Element();f.context.window.BotsTeamMessages.render(rejected,`\`\`\`sh\n${bad}\n\`\`\``,w.messageOptions());assert.equal(descendants(rejected).filter(el=>el.className?.includes('message-download-link')).length,0);
+  }
+});

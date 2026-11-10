@@ -54,6 +54,17 @@
   const ENTITIES = {amp:"&",lt:"<",gt:">",quot:"\"","#39":"'","#x27":"'",nbsp:"\u00a0"};
   const decode = value => String(value || "").replace(/&(amp|lt|gt|quot|#39|#x27|nbsp);/g, (_, name) => ENTITIES[name]);
   const downloadableArtifact = path => /\.(?:apk|aab|ipa|dmg|exe|msi|zip|7z|jar|deb|rpm|tgz|tar(?:\.gz|\.xz)?)$/i.test(path || "");
+  // Recognize one explicit remote-to-local copy hint, never parse or execute shell.
+  function scpSource(value) {
+    const match = /^scp[ \t]+(?:-P[ \t]+([0-9]{1,5})[ \t]+)?([a-zA-Z0-9_][a-zA-Z0-9_.-]*)@(\[[a-fA-F0-9:.]+\]|[a-zA-Z0-9][a-zA-Z0-9.-]*):(\/[^\s`"'<>|;&$(){}*?\[\]\\#%]+)[ \t]+\.\/?$/.exec(value);
+    const port = Number(match?.[1] || 22);
+    if (!match || value.length > 4096 || port < 1 || port > 65535) return null;
+    return {user: match[2], host: match[3].replace(/^\[|\]$/g, "").toLowerCase(), port, path: match[4]};
+  }
+  function matchesSSHSource(source, connection) {
+    const label = /^([^@]+)@(.+):([0-9]+)$/.exec(connection?.profile_label || "");
+    return !!label && label[1] === source?.user && label[2].toLowerCase() === source?.host?.toLowerCase() && Number(label[3]) === source?.port;
+  }
   // A code span or plain-text token becomes a file link only when it names an
   // existing project file exactly (optionally with :line[:column]); prose that
   // merely looks like a path stays text.
@@ -105,7 +116,7 @@
     const path = fileReference(text, options);
     if (path) fileButton(parent, text, path, options, true); else parent.appendChild(node("code", "", text));
   }
-  function artifactButton(parent, label, href, options, code = false) {
+  function artifactButton(parent, label, href, options, code = false, source = null) {
     const path = localPath(href, options.root);
     if (!path || !downloadableArtifact(path) || !options.download) return false;
     const button = node("button", "message-file-link message-download-link");
@@ -120,7 +131,7 @@
       button.disabled = true; button.setAttribute("aria-busy", "true"); status.hidden = true;
       const idle = caption.textContent; caption.textContent = options.english ? "Checking…" : "检查中…";
       try {
-        const result = await options.download(path);
+        const result = await options.download(path, source);
         if (result?.error) { status.textContent = result.error; status.hidden = false; }
       } catch (error) { status.textContent = error.message || String(error); status.hidden = false; }
       finally { button.disabled = false; button.setAttribute("aria-busy", "false"); caption.textContent = idle; }
@@ -142,13 +153,14 @@
   function codeDownloads(parent, text, options) {
     if (!options.download) return;
     const seen = new Set();
-    // Only standalone path lines, never shell commands or source expressions.
-    // Keep the pre/code text untouched so copying code still gives the original.
+    // Standalone paths or the narrow scp hint above. Its host is verified on click.
+    // Keep pre/code untouched so copying still gives the original, not a new command.
     for (const line of text.split("\n")) {
-      const value = line.trim(), path = localPath(value, options.root);
-      if (!path || /[\s`"'<>|;&$(){}]/.test(value) || seen.has(path)) continue;
-      const actions = node("p");
-      if (artifactButton(actions, "", value, options)) { parent.appendChild(actions); seen.add(path); }
+      const command = options.sshAuthority ? scpSource(line.trim()) : null, value = command?.path || line.trim(), path = localPath(value, options.root);
+      const key = command ? JSON.stringify([path, command.user, command.host, command.port]) : path;
+      if (!path || /[\s`"'<>|;&$(){}]/.test(value) || seen.has(key)) continue;
+      const actions = node("p"), source = command ? {user: command.user, host: command.host, port: command.port} : null;
+      if (artifactButton(actions, "", value, options, false, source)) { parent.appendChild(actions); seen.add(key); }
     }
   }
   function linkButton(parent, label, href, options) {
@@ -300,7 +312,7 @@
     messageOptions(english=this.options.language()==="en") {
       const projectID=this.options.project()?.id;
       const project=this.options.project(), scope=JSON.stringify(this.options.browserContext?.()||{}), current=()=>projectID===this.options.project()?.id&&scope===JSON.stringify(this.options.browserContext?.()||{});
-      return {english,root:window.BotsTeamWorkspace.root(project),files:this.filesLoaded?this.files:null,version:`${projectID}:${this.filesVersion||0}`,open:path=>{if(current())this.openArtifact(path);},download:window.BotsTeamWorkspace.isRemote(project)&&this.options.download?path=>{if(current())return this.options.download(path);}:null,openUrl:url=>{if(current())this.navigate(url);}};
+      return {english,root:window.BotsTeamWorkspace.root(project),sshAuthority:window.BotsTeamWorkspace.isRemote(project)?project.workspace.authority_id:"",files:this.filesLoaded?this.files:null,version:`${projectID}:${this.filesVersion||0}`,open:path=>{if(current())this.openArtifact(path);},download:window.BotsTeamWorkspace.isRemote(project)&&this.options.download?(path,source)=>{if(current())return this.options.download(path,source);}:null,openUrl:url=>{if(current())this.navigate(url);}};
     }
     init() {
       if (window.BotsTeamNativeBrowser?.supported()) {
@@ -765,5 +777,5 @@
     }
   }
   window.BotsTeamWorkbench = Workbench;
-  window.BotsTeamMessages = Object.freeze({render: renderMessage, localPath});
+  window.BotsTeamMessages = Object.freeze({render: renderMessage, localPath, scpSource, matchesSSHSource});
 })();

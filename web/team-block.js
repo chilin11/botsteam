@@ -70,14 +70,17 @@
   function taskNodes(plans, tasksByID, nameOf, english, extraTasks = []) {
     const pipeline = window.BotsTeamPipeline, seen = new Set(), nodes = [];
     for (const [index, plan] of (Array.isArray(plans) ? plans : [plans]).filter(Boolean).entries()) {
-      for (const node of pipeline.view(plan, tasksByID, nameOf, english).nodes.values()) {
-        const id = node.work.task_id || `plan:${index}:${node.work.key}`;
-        if (!seen.has(id)) { seen.add(id); nodes.push({...node, id}); }
+      const view = pipeline.view(plan, tasksByID, nameOf, english), identity = work => work.task_id || `plan:${index}:${work.key}`;
+      const ids = new Map([...view.nodes.values()].map(node => [node.work.key, identity(node.work)]));
+      for (const node of view.nodes.values()) {
+        const id = identity(node.work), task = tasksByID.get(node.work.task_id);
+        const dependencies = [...new Set([...(task?.dependency_task_ids || []), ...(node.work.depends_on || []).map(key => ids.get(key)).filter(Boolean)])];
+        if (!seen.has(id)) { seen.add(id); nodes.push({...node, id, dependencies}); }
       }
     }
     const unplanned = extraTasks.filter(task => !seen.has(task.id)), works = unplanned.map(task => ({key: task.id, task_id: task.id, title: task.title, assigned_employee_id: task.assigned_employee_id, depends_on: task.dependency_task_ids || [], kind: task.kind}));
     const lookup = {tasks: [...works, ...[...tasksByID.values()].filter(task => !unplanned.includes(task)).map(task => ({key: task.id, task_id: task.id, assigned_employee_id: task.assigned_employee_id}))]};
-    for (const work of works) nodes.push({id: work.task_id, work, ...pipeline.nodeState(work, tasksByID.get(work.task_id), lookup, tasksByID, nameOf, english)});
+    for (const work of works) nodes.push({id: work.task_id, work, dependencies: work.depends_on, ...pipeline.nodeState(work, tasksByID.get(work.task_id), lookup, tasksByID, nameOf, english)});
     return nodes;
   }
   // Aggregate only counts and per-Bot stop ownership, never the reply bodies.
@@ -159,9 +162,11 @@
       refs.body.hidden = collapsed; refs.summary.hidden = !collapsed; refs.summary.setAttribute("aria-expanded", String(!collapsed));
       root.setAttribute("aria-label", pick(english, "团队对话", "Team conversation"));
       if (collapsed) { this.renderSummary(root, rows, view, english, input.tasksByID); return rows; }
+      const nodes = taskNodes(plans, input.tasksByID, name, english, input.extra || []);
+      root._structure?.update({nodes, root: input.tasksByID.get(input.rootID), tasksByID: input.tasksByID, nameOf: name, english});
       root._stopOwners = new Map(rows.filter(row => row.live).map(row => [row.employeeID, row.taskID]));
       const spoken = [], pending = [], keep = new Set();
-      for (const node of taskNodes(plans, input.tasksByID, name, english, input.extra || [])) {
+      for (const node of nodes) {
         const task = input.tasksByID.get(node.work.task_id), run = this.o.run?.(node.work.task_id);
         const final = this.o.reply?.(node.work.task_id) ?? run?.savedReply;
         const isFinal = terminal(task?.status) && typeof final === "string";
@@ -186,7 +191,8 @@
       for (const item of root._messages?.values() || []) clearTimeout(item.timer);
       const head = el("header", "team-block-head"), title = el("span", "team-block-title"), round = el("span", "team-block-round"), progress = el("span", "team-block-progress"), fold = el("button", "team-block-fold", pick(english, "收起", "Collapse"));
       fold.type = "button"; fold.addEventListener("click", () => { root._expanded = false; this.o.refresh?.(); }); progress.setAttribute("role", "status"); head.append(title, round, progress, fold);
-      const messages = el("ol", "team-chat-messages"), pending = el("ul", "team-chat-pending"), body = el("div", "team-block-body"); body.append(head, messages, pending);
+      root._structure ||= window.BotsTeamStructure ? new window.BotsTeamStructure.UI({focus: id => this.o.focus?.(id)}) : null;
+      const messages = el("ol", "team-chat-messages"), pending = el("ul", "team-chat-pending"), body = el("div", "team-block-body"); body.append(head, ...(root._structure ? [root._structure.el] : []), messages, pending);
       const summary = el("button", "team-block-summary"), mark = el("span", "team-block-summary-mark"), label = el("span", "team-block-summary-text"), more = el("span", "team-block-summary-more", pick(english, "展开", "Expand"));
       summary.type = "button"; mark.setAttribute("aria-hidden", "true"); summary.append(mark, label, more); summary.addEventListener("click", () => { root._expanded = true; this.o.refresh?.(); });
       root.replaceChildren(summary, body); root._messages = new Map(); root._refs = {english, title, round, progress, fold, body, messages, pending, summary, mark, label};
@@ -259,5 +265,5 @@
       head.append(name, status, stop); content.append(head, task, source, reply, expand, actions); li.append(avatar, content); Object.assign(item, {actions, resume, reassign}); return item;
     }
   }
-  window.BotsTeamTeamBlock = Object.freeze({model, extras, rowContent, summary, actionText, firstSentence, plainText, issueCount, duration, UI});
+  window.BotsTeamTeamBlock = Object.freeze({model, extras, taskNodes, rowContent, summary, actionText, firstSentence, plainText, issueCount, duration, UI});
 })();

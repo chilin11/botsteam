@@ -47,7 +47,7 @@
   let nextDockID = 0;
   class TodoDock {
     // options: language(), name(employeeID) -> display name
-    constructor(container, options) { this.el = container; this.o = options; this.expanded = false; this.rootID = ""; this.listID = `todo-dock-list-${++nextDockID}`; }
+    constructor(container, options) { this.el = container; this.o = options; this.expanded = false; this.rootID = ""; this.listID = `todo-dock-list-${++nextDockID}`; this.el?.setAttribute?.("tabindex", "0"); }
     text(zh, en) { return this.o.language() === "en" ? en : zh; }
     statusLabel(status) {
       return { pending: this.text("待办", "Pending"), in_progress: this.text("进行中", "In progress"), completed: this.text("已完成", "Completed"), cancelled: this.text("已取消", "Cancelled") }[status];
@@ -63,6 +63,7 @@
       const oldHeader = el.querySelector?.(".todo-dock-header");
       const restoreFocus = oldHeader && document.activeElement === oldHeader;
       const scrollTop = this.expanded ? el.querySelector?.(".todo-dock-list")?.scrollTop || 0 : 0;
+      const dockScrollTop = el.scrollTop || 0;
       this.signature = signature; this.taskID = selection.groups[0]?.task.id;
       // Every checklist belongs to one Bot: the collapsed header shows that Bot and
       // its own progress (never a sum across Bots); expanding lists each Bot apart.
@@ -88,7 +89,7 @@
       if (others > 0) header.appendChild(node("span", "todo-dock-others", this.text(`另 ${others} 个 Bot`, `+${others} Bot${others > 1 ? "s" : ""}`)));
       const chevron = node("span", "todo-dock-chevron", this.expanded ? "▾" : "▴"); chevron.setAttribute("aria-hidden", "true");
       header.appendChild(chevron);
-      header.addEventListener("click", () => { this.expanded = !this.expanded; this.render(selection); this.el.querySelector?.(".todo-dock-header")?.focus?.(); });
+      header.addEventListener("click", () => { this.expanded = !this.expanded; this.render(selection); this.el.querySelector?.(".todo-dock-header")?.focus?.({preventScroll: true}); });
       el.appendChild(header);
       const list = node("div", "todo-dock-list"); list.id = this.listID; list.hidden = !this.expanded; list.setAttribute("role", "list");
       for (const group of selection.groups) {
@@ -104,11 +105,13 @@
       }
       el.appendChild(list);
       if (this.expanded) list.scrollTop = scrollTop;
-      if (restoreFocus) header.focus();
+      el.scrollTop = dockScrollTop;
+      if (restoreFocus) header.focus({preventScroll: true});
     }
     renderGroups(selection) {
       // Independent Bot headers: progress and expand state are never aggregated.
       this.docks ||= new Map(); this.el.hidden = false; this.el.classList.toggle("is-multi", true);
+      const scrollTop = this.el.scrollTop || 0;
       const desired = [];
       for (const group of selection.groups) {
         let dock = this.docks.get(group.task.id);
@@ -117,6 +120,7 @@
       }
       if (this.el.children.length !== desired.length || desired.some((child,index) => this.el.children[index] !== child)) this.el.replaceChildren(...desired);
       for (const [id,dock] of this.docks) if (!desired.includes(dock.el)) this.docks.delete(id);
+      this.el.scrollTop = scrollTop;
     }
   }
 

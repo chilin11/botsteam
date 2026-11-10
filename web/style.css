@@ -1609,9 +1609,10 @@ button { transition: background-color var(--duration-fast) ease-out, border-colo
 .composer-inbox { display: flex; flex-direction: column; gap: 8px; min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; padding: 2px; margin-bottom: 8px; }
 .composer-inbox:not(:has(.question-stack:not([hidden]), .todo-dock:not([hidden]), .composer-approvals.active)) { display: none; }
 .composer-inbox > .question-stack { flex: 1 1 auto; min-height: 110px; }
-.composer-inbox > .todo-dock:not([hidden]) { display: flex; flex-direction: column; flex: 0 2 auto; min-height: 36px; max-height: 20vh; overflow: hidden; margin-bottom: 0; }
-.composer-inbox > .todo-dock .todo-dock-header { flex: 0 0 auto; }
-.composer-inbox > .todo-dock .todo-dock-list:not([hidden]) { flex: 1 1 auto; min-height: 0; }
+.composer-inbox > .todo-dock:not([hidden]) { display: flex; flex-direction: column; flex: 0 1 auto; min-height: 36px; max-height: min(320px, 36vh); overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; margin-bottom: 0; }
+.composer-inbox > .todo-dock > *, .composer-inbox > .todo-dock .todo-dock-header { flex: 0 0 auto; }
+.composer-inbox > .todo-dock .todo-dock-list:not([hidden]) { flex: 0 0 auto; max-height: none; overflow: visible; }
+.todo-dock:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
 .composer-inbox > .composer-approvals { flex: 0 2 auto; min-height: 96px; margin-bottom: 0; }
 .question-header { flex-wrap: wrap; }
 #plugins-feedback { margin-top: 12px; color: var(--accent-rose); font-size: 12px; overflow-wrap: anywhere; }

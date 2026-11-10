@@ -1392,3 +1392,28 @@ test('a pending send receipt and late ACK cannot appear in another project',asyn
   finish({ok:true,json:async()=>({...task('pending'),project_id:'A',mode:'leader'})});await sending;
   assert.doesNotMatch(timeline.textContent,/Private A request/);assert.equal(f.document.getElementById('chat-input-text').value,'B draft');
 });
+
+test('SCP downloads verify the connected authority/user/host/port after preflight and reconnect, before any download',async()=>{
+  const f=fixture({},true),clicked=[],calls=[],source={user:'chi',host:'192.168.1.201',port:22};let ready=true;
+  let connection={stage:'ready',authority_id:'ssh-current',profile_label:'chi@192.168.1.201:22'},resolveConnection;
+  Element.prototype.click=function(){clicked.push(this.href);};
+  try{
+    f.document.body=new Element('body');f.setCurrentProject({id:'R',workspace:{kind:'ssh',authority_id:'ssh-current'}});
+    f.setFetch(async url=>{
+      calls.push(url);
+      if(url==='/api/ssh/connections')return resolveConnection===true?new Promise(done=>{resolveConnection=done;}):{ok:true,json:async()=>[connection]};
+      if(url==='/api/ssh/reconnect'){ready=true;return {ok:true,json:async()=>({status:'ready'})};}
+      return ready?{ok:true,json:async()=>({name:'app.apk',bytes:66000000})}:{ok:false,status:503,json:async()=>({error:'remote connection offline'})};
+    });
+    for(const wrong of [{profile_label:'chi@other:22'},{profile_label:'other@192.168.1.201:22'},{profile_label:'chi@192.168.1.201:2222'},{authority_id:'another-authority'},{stage:'lost'}]){
+      const saved=connection;connection={...saved,...wrong};assert.match((await f.downloadRemote('build/app.apk',false,false,source)).error,/does not match/);connection=saved;
+    }
+    assert.deepEqual(clicked,[],'wrong sources cannot reach a download');
+    f.setConfirm(false);await f.downloadRemote('build/app.apk',false,false,source);assert.deepEqual(clicked,[]);
+    f.setConfirm(true);ready=false;await f.downloadRemote('build/app.apk',false,false,source);
+    assert.equal(calls.filter(url=>url==='/api/ssh/reconnect').length,1);
+    assert.deepEqual(clicked,['/api/files/download?project_id=R&path=build%2Fapp.apk']);
+    resolveConnection=true;const pending=f.downloadRemote('build/app.apk',false,false,source);await new Promise(done=>setImmediate(done));
+    f.selectConversation('other');resolveConnection({ok:true,json:async()=>[connection]});await pending;assert.equal(clicked.length,1,'late source validation cannot download in another chat');
+  }finally{delete Element.prototype.click;}
+});

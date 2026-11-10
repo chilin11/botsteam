@@ -2124,7 +2124,7 @@
     const n = Number(value) || 0;
     return n >= 1 << 30 ? `${(n / (1 << 30)).toFixed(1)} GB` : n >= 1 << 20 ? `${(n / (1 << 20)).toFixed(1)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} B`;
   }
-  async function downloadRemote(filePath, folder = false, notEditable = false) {
+  async function downloadRemote(filePath, folder = false, notEditable = false, source = null) {
     if (downloadBusy) return {error:currentLang === "en" ? "Another download is being checked." : "正在检查另一个下载，请稍候。"}; if (!currentProject || !window.BotsTeamWorkspace?.isRemote(currentProject)) return;
     const english = currentLang === "en", projectID = currentProject.id, scope = draftKey();
     const query = `project_id=${encodeURIComponent(projectID)}&path=${encodeURIComponent(filePath || "")}${folder ? "&folder=1" : ""}`;
@@ -2134,6 +2134,13 @@
       if (projectID !== currentProject?.id || scope !== draftKey()) return;
       if (!res.ok && data.error === "remote connection offline" && window.BotsTeamSSHRecovery?.reconnect) { showNotice(english ? "Connecting to SSH…" : "正在连接 SSH…"); const connection = await window.BotsTeamSSHRecovery.reconnect(projectID, {api:apiFetch}); if (projectID !== currentProject?.id || scope !== draftKey()) return; if (connection.status !== "ready") throw new Error(["needs_decision", "needs_credential"].includes(connection.status) ? "SSH not connected" : connection.error || "remote connection offline"); res = await apiFetch(`/api/files/download?${query}&check=1`); data = await res.json(); }
       if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`); if (projectID !== currentProject?.id || scope !== draftKey()) return;
+      if (source) {
+        const response = await apiFetch("/api/ssh/connections"), connections = await response.json();
+        if (projectID !== currentProject?.id || scope !== draftKey()) return;
+        if (!response.ok || !Array.isArray(connections)) throw new Error(english ? "Could not verify the SCP source host. Try again." : "无法核对 SCP 来源主机，请重试。");
+        const connection = connections.find(row => row.stage === "ready" && row.authority_id === currentProject.workspace.authority_id);
+        if (!connection || !window.BotsTeamMessages?.matchesSSHSource(source, connection)) throw new Error(english ? "The SCP source does not match this project's connected SSH host. Use a direct project file link." : "SCP 来源与当前项目连接的 SSH 主机不匹配，请使用项目文件的直接链接。");
+      }
       const size = formatBytes(data.bytes), what = folder ? (english ? `${data.name} (${data.files} files, ${size})` : `${data.name}（${data.files} 个文件，${size}）`) : `${data.name}（${size}）`;
       const intro = notEditable ? (english ? "This file is binary or too large to edit here.\n\n" : "该文件是二进制或过大，无法在此编辑。\n\n") : "";
       const note = folder ? (english ? "\n\nSecrets (.env, keys, .git) and dependency folders (node_modules, .venv, .gradle…) are not included." : "\n\n不含密钥类文件（.env、密钥、.git）与依赖目录（node_modules、.venv、.gradle 等）。") : "";
@@ -2347,7 +2354,7 @@
     if (conversationUI) conversationUI.footer = (group,latest) => window.BotsTeamTurnChanges.footer(group,[turnChangesUI?.card(group,latest),turnUsageUI?.card(group)]);
     workbench = new window.BotsTeamWorkbench({
       api: apiFetch, project: () => currentProject, language: () => currentLang, refreshFiles: loadFiles, openFile, notice: showNotice, layout: workspaceLayout,
-      download: path => downloadRemote(path),
+      download: (path, source) => downloadRemote(path, false, false, source),
       recoverRemote: () => openBotSettings("remote-ssh"),
       browserContext, activity: () => activityProjection,
       task: (id) => lastLoadedTasks.find(t => t.id === id) || taskCards[id]?.currentTask, tasks: () => lastLoadedTasks.filter(taskInCurrentView),

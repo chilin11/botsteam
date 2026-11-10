@@ -14,7 +14,7 @@ class Element {
   addEventListener(key,fn) {this.listeners[key]=fn;}
   setAttribute(key,value) {this.attributes[key]=value;}
   querySelector(selector) { return all(this).find(c=>selector.startsWith('.') && c.className.split(' ').includes(selector.slice(1))) || null; }
-  focus() { if (this.ownerDocument) this.ownerDocument.activeElement=this; }
+  focus(options) { this.focusOptions=options; if (this.ownerDocument) this.ownerDocument.activeElement=this; }
 }
 const all=el=>el.children.flatMap(c=>[c,...all(c)]);
 const find=(el,cls)=>all(el).filter(c=>c.className.split(' ').includes(cls));
@@ -99,6 +99,7 @@ test('updates keep an expanded checklist scroll position and header focus',()=>{
   assert.equal(find(el,'todo-dock-list')[0].scrollTop,72);
   assert.equal(nextHeader.ownerDocument.activeElement,nextHeader);
   assert.equal(nextHeader.attributes['aria-expanded'],'true');
+  assert.equal(nextHeader.focusOptions?.preventScroll,true,'restoring header focus must not pull the outer scroll region back to the top');
   dock.render(null);
   dock.render({rootID:'r',groups:[{...selection.groups[0],todos:[todo('step','completed')]}]});
   assert.equal(find(el,'todo-dock-header')[0].attributes['aria-expanded'],'true','temporary empty view must not collapse the same turn');
@@ -114,4 +115,18 @@ test('app wires todo_update events into the stream and the dock above the compos
   assert.ok(html.indexOf('src="todos.js"')<html.indexOf('src="app.js"'));
   const ext=fs.readFileSync(path.join(__dirname,'../resources/extensions/control.ts'),'utf8');
   assert.match(ext,/todo_write: \{ description: "Keep this run's visible working checklist/);
+});
+
+test('one outer scroll region keeps every Bot checklist accessible and preserves position across replacements',()=>{
+  const el=new Element('section'),replace=el.replaceChildren.bind(el);el.replaceChildren=(...children)=>{el.scrollTop=0;replace(...children);};
+  const dock=new T.TodoDock(el,{language:()=>'zh',name:id=>names[id]});
+  const groups=[{task:{id:'r',assigned_employee_id:'bot_leader'},todos:[todo('plan','in_progress')]},{task:{id:'c',assigned_employee_id:'bot_frontend'},todos:Array.from({length:7},(_,i)=>todo(`row ${i}`,'pending'))}];
+  dock.render({rootID:'r',groups:[groups[0]]});find(el,'todo-dock-header')[0].listeners.click();el.scrollTop=40;
+  dock.render({rootID:'r',groups:[{...groups[0],todos:[todo('plan','completed'),todo('next','in_progress')]}]});assert.equal(el.scrollTop,40);
+  dock.render({rootID:'r',groups});find(el,'todo-dock-header')[1].listeners.click();el.scrollTop=180;
+  dock.render({rootID:'r',groups:[...groups,{task:{id:'be',assigned_employee_id:'bot_backend'},todos:[todo('backend','pending')]}]});
+  assert.equal(el.scrollTop,180);assert.equal(el.attributes.tabindex,'0');assert.equal(find(el,'todo-dock-row').length,9);
+  const css=fs.readFileSync(path.join(__dirname,'../web/style.css'),'utf8');
+  assert.match(css,/\.composer-inbox > \.todo-dock:not\(\[hidden\]\)\s*\{[^}]*overflow: auto;/);
+  assert.match(css,/\.composer-inbox > \.todo-dock \.todo-dock-list:not\(\[hidden\]\)\s*\{[^}]*max-height: none;[^}]*overflow: visible;/);
 });

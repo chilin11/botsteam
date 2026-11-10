@@ -1,4 +1,4 @@
-// Team conversation: one genuine reply per task, without diagram/member modes.
+// Team conversation: genuine replies plus a collapsible graph of real tasks.
 const fs = require('node:fs'), vm = require('node:vm'), path = require('node:path'), assert = require('node:assert/strict'), { test } = require('node:test');
 
 class Element {
@@ -19,10 +19,10 @@ const find = (node, cls) => descendants(node).filter(child => String(child.class
 
 function load() {
   const timers = [];
-  const c = { window: {}, document: { createElement: tag => new Element(tag) }, Date, setTimeout: (fn, ms) => { const t = { fn, ms }; timers.push(t); return t; }, clearTimeout: t => { const i = timers.indexOf(t); if (i >= 0) timers.splice(i, 1); } };
+  const c = { window: {}, document: { createElement: tag => new Element(tag), createElementNS: (_, tag) => new Element(tag) }, Date, setTimeout: (fn, ms) => { const t = { fn, ms }; timers.push(t); return t; }, clearTimeout: t => { const i = timers.indexOf(t); if (i >= 0) timers.splice(i, 1); } };
   vm.createContext(c);
-  for (const file of ['activity.js', 'pipeline.js', 'todos.js', 'team-block.js']) vm.runInContext(fs.readFileSync(path.join(__dirname, '../web', file), 'utf8'), c);
-  return { B: c.window.BotsTeamTeamBlock, timers };
+  for (const file of ['activity.js', 'pipeline.js', 'todos.js', 'team-structure.js', 'team-block.js']) vm.runInContext(fs.readFileSync(path.join(__dirname, '../web', file), 'utf8'), c);
+  return { B: c.window.BotsTeamTeamBlock, G: c.window.BotsTeamStructure, timers };
 }
 const { B } = load();
 const names = { fe: 'Frontend', be: 'Backend', rv: 'Reviewer', db: 'DB expert' };
@@ -133,7 +133,7 @@ test('one shared conversation: pending members stay compact, speech promotes the
   assert.equal(find(first,'team-chat-reply')[0].textContent,runs['c-fe'].text,'the first actual words appear immediately');
   find(first,'team-chat-name')[0].listeners.click();assert.deepEqual(calls.focus,['c-fe']);
   await find(first,'team-chat-stop')[0].listeners.click();assert.deepEqual(calls.stop,[['root','fe']]);assert.equal(calls.focus.length,1);
-  assert.equal(find(root,'pipeline-diagram').length,0);assert.equal(find(root,'team-block-modes').length,0);
+  assert.equal(find(root,'team-structure').length,1);assert.equal(find(root,'team-block-modes').length,0);
 });
 
 test('the full final reply stays available in place, with no 360-character cut and no duplicated summary',()=>{
@@ -233,4 +233,41 @@ test('failure diagnostics are visible instead of stale speech and never labelled
   const runs={'c-fe':{text:'Working on the page.',summary:'Execution failed: provider quota limit.',finalText:'Execution failed: provider quota limit.'}};
   const {block}=ui({runs}),root=block.create();render(block,root,[child('c-fe','fe',{status:'failed'})]);
   const item=root._messages.get('c-fe');assert.equal(item.reply.textContent,runs['c-fe'].summary);assert.equal(item.source.hidden,false);assert.equal(item.actions.hidden,false);
+});
+
+test('structure graph has only real delegation/dependency edges, including unplanned tasks and plan-local keys',()=>{
+  const rootTask={id:'root',assigned_employee_id:'leader',status:'pending',phase:'waiting_children',title:'Current request'};
+  const later={tasks:[{key:'fe',task_id:'later-fe',assigned_employee_id:'fe'}, {key:'be',task_id:'later-be',assigned_employee_id:'be',depends_on:['fe']}]};
+  const extra=child('extra','db',{dependency_task_ids:['c-rv']});
+  const tasks=byID([rootTask,child('c-fe','fe',{status:'completed'}),child('c-be','be',{status:'running'}),child('c-rv','rv'),child('later-fe','fe'),child('later-be','be'),extra]);
+  const nodes=B.taskNodes([plan,later],tasks,nameOf,true,[extra]),{G}=load();
+  const graph=G.layout(nodes,rootTask,tasks,nameOf,true),links=json(graph.edges);
+  assert.equal(graph.nodes.length,7,'Leader and every distinct task appear once');
+  assert.deepEqual(links,[
+    {from:'root',to:'c-fe',kind:'delegation'},{from:'root',to:'c-be',kind:'delegation'},
+    {from:'c-fe',to:'c-rv',kind:'dependency'},{from:'c-be',to:'c-rv',kind:'dependency'},
+    {from:'root',to:'later-fe',kind:'delegation'},{from:'later-fe',to:'later-be',kind:'dependency'},
+    {from:'c-rv',to:'extra',kind:'dependency'}]);
+  assert.equal(graph.nodes.find(node=>node.id==='root').label,'Waiting for team');
+  assert.ok(graph.nodes.find(node=>node.id==='extra').x>graph.nodes.find(node=>node.id==='c-rv').x);
+});
+
+test('structure fold and node identity survive live updates and language changes; inspection never stops work',()=>{
+  const {block,calls}=ui(),root=block.create(),tasks=[{id:'root',assigned_employee_id:'leader',status:'pending',phase:'waiting_children'},child('c-fe','fe',{status:'running'}),child('c-be','be'),child('c-rv','rv')];
+  render(block,root,tasks);const graph=root._structure,button=graph.items.get('c-fe').button;
+  assert.equal(graph.scroll.hidden,false);assert.equal(graph.toggle.getAttribute('aria-expanded'),'true');
+  button.listeners.click();assert.deepEqual(calls.focus,['c-fe']);assert.deepEqual(calls.stop,[]);
+  graph.toggle.listeners.click();render(block,root,[tasks[0],{...tasks[1],status:'completed'},...tasks.slice(2)],{english:false});
+  assert.equal(root._structure,graph);assert.equal(graph.scroll.hidden,true);assert.equal(graph.toggle.getAttribute('aria-expanded'),'false');
+  assert.equal(graph.items.get('c-fe').button,button);assert.equal(button.dataset.state,'done');assert.match(graph.toggle.textContent,/任务结构图/);
+  graph.toggle.listeners.click();assert.equal(graph.scroll.hidden,false);
+  assert.equal(graph.items.get('c-rv').button.disabled,false);
+  render(block,root,tasks.slice(0,2));assert.equal(graph.items.get('c-rv').button.disabled,true,'planned but not loaded is not an inspectable completed task');
+});
+
+test('structure module loads before team conversation and contains no external library or HTML sink',()=>{
+  const html=fs.readFileSync(path.join(__dirname,'../web/index.html'),'utf8');
+  assert.ok(html.indexOf('src="team-structure.js"')>html.indexOf('src="pipeline.js"'));
+  assert.ok(html.indexOf('src="team-structure.js"')<html.indexOf('src="team-block.js"'));
+  assert.doesNotMatch(fs.readFileSync(path.join(__dirname,'../web/team-structure.js'),'utf8'),/innerHTML|insertAdjacentHTML|fetch\(|ResizeObserver/);
 });
