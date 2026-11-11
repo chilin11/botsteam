@@ -12,6 +12,7 @@
     syncScope(){
       const id=this.options.project()||"";if(id===this.projectID)return;
       this.projectID=id;this.scope++;this.sequence++;this.version++;this.items.clear();this.rows.clear();this.settled.clear();this.endedRuns.clear();this.loadFailed=false;this.container.replaceChildren();this.container.hidden=true;
+      this.options.changed?.();
     }
     reset(){this.projectID=null;this.syncScope();this.render();}
     pending(q){return !this.settled.has(q.id)&&!this.endedRuns.has(runKey(q.task_id,q.run_id));}
@@ -113,6 +114,7 @@
       this.container.hidden=desired.length===0;
       if(focus&&!focus.disabled&&document.activeElement!==focus){focus.focus({preventScroll:true});if(selection)focus.setSelectionRange(...selection);}
       this.container.scrollTop=scrollTop;
+      this.options.changed?.();
     }
   }
   window.BotsTeamQuestions=Object.freeze({Inbox,valid});

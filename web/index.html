@@ -16,7 +16,7 @@
   <link rel="stylesheet" href="preview.css">
   <link rel="stylesheet" href="image-generation.css">
   <link rel="stylesheet" href="member-history.css">
-  <link rel="stylesheet" href="pending-inbox.css">
+  <link rel="stylesheet" href="prompts.css">
   <link rel="stylesheet" href="long-conversation.css">
 </head>
 <body class="grok-app">
@@ -69,8 +69,6 @@
       <div class="new-messages-anchor"><button type="button" class="new-messages-button" id="btn-new-messages" hidden data-i18n="newMessages">有新消息 ↓</button></div>
       <div class="dispatcher-island-wrapper">
         <div class="composer-inbox">
-        <div class="pending-inbox" id="pending-inbox" hidden></div>
-        <section class="question-stack" id="question-stack" aria-label="等待回答 / Questions" aria-live="polite" hidden></section>
         <section class="todo-dock" id="todo-dock" aria-label="工作清单 / Checklist" hidden></section>
         <section class="approval-floating-container composer-approvals" id="approval-banner" aria-label="权限审批 / Permission requests" aria-live="polite">
           <div class="approval-title-box"><span data-icon="shield" class="approval-warning-icon"></span><strong data-i18n="approvalTitle">需要你的授权</strong><span class="approval-tip" data-i18n="approvalTip">操作以当前宿主账号执行，不在沙箱中。</span></div>
@@ -126,6 +124,7 @@
       <div class="new-messages-anchor" id="member-latest-anchor" hidden><button type="button" class="new-messages-button" id="btn-member-latest" aria-controls="workbench-pane-member" hidden>回最新 ↓</button></div>
     </aside>
   </div>
+  <dialog class="question-dialog" id="question-dialog" aria-labelledby="question-dialog-title"><h2 id="question-dialog-title" tabindex="-1"></h2><section class="question-stack" id="question-stack" aria-label="等待回答 / Questions" aria-live="polite" hidden></section></dialog>
 
   <div class="grok-modal-overlay" id="loops-modal">
     <section class="grok-modal-dialog loops-dialog" role="dialog" aria-modal="true" aria-labelledby="loops-title" tabindex="-1">
@@ -416,7 +415,7 @@
   <script src="conversations.js"></script>
   <script src="todos.js"></script>
   <script src="questions.js"></script>
-  <script src="pending-inbox.js"></script>
+  <script src="prompts.js"></script>
   <script src="credentials.js"></script>
   <script src="permissions.js"></script>
   <script src="messages.js"></script>

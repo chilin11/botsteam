@@ -25,16 +25,9 @@
 .team-structure-legend { font-size: 10px; }
 .team-structure[data-axis="vertical"] .team-structure-scroll { overflow: hidden; }
 .team-structure[data-axis="vertical"] .team-structure-lane { width: auto; }
-.task-checklist-host:empty { display: none; }
-.task-inline-todo { margin: 8px 0 0; max-height: none; overflow: visible; border: 0; border-top: 1px solid var(--border-subtle); border-radius: 0; background: transparent; box-shadow: none; }
-.task-inline-todo .todo-dock-header { min-height: 32px; padding-inline: 0; }
-.task-inline-todo .todo-dock-list:not([hidden]) { max-height: none; overflow: visible; padding-inline: 0; }
-.task-inline-todo[data-ended="true"] .todo-dock-label { color: var(--text-dim); }
-.task-inline-todo .todo-dock-current { min-width: 0; }
-.long-conversation-ready .dispatcher-island-wrapper { flex: 0 0 auto; max-height: none; padding-top: 4px; }
-.long-conversation-ready .composer-inbox { flex: 0 0 auto; overflow: visible; max-height: none; margin-bottom: 4px; padding: 0; }
-.long-conversation-ready .composer-inbox:has(> .pending-inbox:not([hidden])) { display: flex; }
-.long-conversation-ready #todo-dock { display: none; }
+.long-conversation-ready .dispatcher-island-wrapper { flex:0 1 auto; max-height:calc(100% - 48px); padding-top:4px; }
+.long-conversation-ready .composer-inbox { flex:0 1 auto; min-height:0; max-height:min(320px,36vh); overflow:auto; margin-bottom:4px; padding:0; }
+.long-conversation-ready .composer-inbox > #todo-dock { flex:0 0 auto; min-height:0; max-height:none; overflow:visible; }
 .long-conversation-ready .composer-input { min-height: 32px; max-height: min(160px, 22vh); }
 .chat-column > .new-messages-anchor, .files-drawer > .new-messages-anchor { display: flex; align-items: center; justify-content: flex-end; min-height: 30px; height: 30px; flex: 0 0 30px; padding: 0 24px; }
 .chat-column > .new-messages-anchor > .new-messages-button, .files-drawer > .new-messages-anchor > .new-messages-button { position: static; transform: none; padding: 3px 8px; min-height: 26px; border: 0; border-radius: 5px; box-shadow: none; background: transparent; color: var(--text-muted); font-size: 11px; }
@@ -51,8 +44,6 @@
   .long-conversation-nav { padding-inline: 14px; gap: 6px; flex-wrap: wrap; }
   .long-conversation-nav button { font-size: 10.5px; }
   .chat-column > .new-messages-anchor { padding-inline: 14px; }
-  .task-inline-todo .todo-dock-header { flex-wrap: wrap; }
-  .task-inline-todo .todo-dock-current { flex-basis: 100%; margin-left: 24px; }
   .team-structure-header { padding-inline: 10px; }
   .team-structure-signal { font-size: 10px; }
 }

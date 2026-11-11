@@ -410,8 +410,7 @@
     buildMessage(root, id) {
       const li = el("li", "team-chat-message"), avatar = el("span", "team-chat-avatar"), content = el("div", "team-chat-content"), head = el("div", "team-chat-head"), name = el("button", "team-chat-name"), status = el("span", "team-chat-status"), task = el("div", "team-chat-task"), source = el("div", "team-chat-source"), reply = el("div", "team-chat-reply message-markdown"), expand = el("button", "team-chat-expand"), stop = el("button", "team-chat-stop", "■");
       name.type = expand.type = stop.type = "button";
-      const todoHost = el("div", "task-checklist-host");
-      const item = {id, li, avatar, head, name, status, task, source, reply, expand, stop, todoHost};
+      const item = {id, li, avatar, head, name, status, task, source, reply, expand, stop};
       name.addEventListener("click", () => { if (item.taskID) this.o.focus?.(item.taskID); });
       expand.addEventListener("click", () => { root._openReplies.set(id, root._openReplies.get(id) !== true); this.setExpanded(root, item); });
       stop.addEventListener("click", () => {
@@ -420,7 +419,7 @@
       });
       const actions = el("div", "team-chat-actions"), resume = el("button", "text-btn"), reassign = el("button", "text-btn"); resume.type = reassign.type = "button"; actions.hidden = true; actions.append(resume, reassign);
       resume.addEventListener("click", () => this.o.continue?.(item.taskID)); reassign.addEventListener("click", () => this.o.retry?.(item.taskID));
-      head.append(name, status, stop); content.append(head, task, source, reply, expand, todoHost, actions); li.append(avatar, content); Object.assign(item, {actions, resume, reassign}); return item;
+      head.append(name, status, stop); content.append(head, task, source, reply, expand, actions); li.append(avatar, content); Object.assign(item, {actions, resume, reassign}); return item;
     }
   }
   window.BotsTeamTeamBlock = Object.freeze({model, extras, batch, taskNodes, rowContent, summary, actionText, firstSentence, plainText, issueCount, duration, DelegationDiagram, UI});

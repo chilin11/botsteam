@@ -1,0 +1,13 @@
+/* Questions appear directly; the original card owns every answer/cancel action. */
+.question-dialog { box-sizing:border-box; width:min(700px,calc(100vw - 28px)); max-height:calc(100dvh - 32px); padding:16px; border:1px solid var(--border-medium); border-radius:12px; background:var(--bg-canvas); color:var(--text-main); box-shadow:var(--shadow-dialog); overflow:auto; }
+.question-dialog::backdrop { background:rgb(0 0 0 / 40%); }
+.question-dialog h2 { margin:0 0 12px; font:600 15px/1.5 var(--font-sans); }
+.question-dialog .question-stack { max-height:none; overflow:visible; padding:0; }
+.question-dialog .question-header strong { white-space:normal; overflow-wrap:anywhere; }
+.question-dialog .question-card { animation:none; }
+.question-dialog :is(.question-title,.question-option) { font-size:14px; }
+.question-dialog .question-option span { font-size:13px; }
+.question-dialog [hidden] { display:none !important; }
+/* Approvals remain directly above the composer, with their original controls. */
+.composer-approvals .approval-reason { display:block; white-space:pre-wrap; overflow-wrap:anywhere; color:var(--text-muted); }
+@media(max-height:650px) { .question-dialog { max-height:calc(100dvh - 16px); padding:12px; } }

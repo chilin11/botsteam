@@ -1,6 +1,6 @@
 # BotsTeam 长对话：让对话重新成为主区
 
-**状态：用户已批准并完成前端源码实施；离线真实源码验收通过。未构建、安装、替换或推送 App，未改正式数据/任务。**
+**状态：初版已安装。最新用户纠正已完成源码与隔离验收：不保留 Pending items；问题自动直接弹出；Todo 恢复输入框上方；Bot 详情仍在右侧。图暂不改。以下原提案/原型保留为历史，冲突处以本段和第 14 节为准。**
 
 ## 1. 推荐结论
 
@@ -9,11 +9,11 @@
 - 每次真实派工仍在其 Leader 发言位置，拥有自己的 pipeline 与唯一成员发言。**缩的是关系图和历史外壳，不是正文、真实任务或活跃 Bot。**
 - 图初次呈现为一行「任务关系 · 本批任务数 · 来源」，用户展开才占空间。群聊正文先出现；展开图不替换群聊、不新增第二套成员视图。
 - 同一 root 中已结束的较早批次也能摘要化；不是必须等新一轮出现，才能减少历史占屏。活跃批次不能整体折叠，已打开的内容不会被后台更新收起。
-- **Todo 已从固定输入区移回所属发言下方**：每个活跃 Bot 独立一行清单入口，Leader 主清单在所属消息下。不合并进度、不藏成“另 N 个 Bot”；用户已批准位置变化。
-- 输入区只固定草稿、必要操作和一行待处理入口。问题/授权点击后查看完整内容，避免与 Todo、图同时争夺高度。
+- **Todo 恢复原输入框上方 Dock**：每个活跃 Bot 独立展开，沿用原 select 生命周期；结束子任务即时退出 live，主清单整轮结束退出，历史与详情保留。不合并进度、不显示完成比例。
+- **不要 Pending items 或待处理轻入口**。当前会话的问题自动打开原生弹窗，仍由原卡片回答/取消；权限卡片直接显示在输入框上方，分别显式授权。
 - 右侧仍是现有工作台；身份、批次、目标和状态固定在顶部，执行详情只有一个纵向滚动区。关闭它不影响图、回复或主区阅读位置。
 
-代价：第一次看完整任务关系、全部待处理内容需要多点一次；Todo 不再永远贴着输入框。收益是常态下主对话能拿回大部分窗口高度，且不靠缩小字号、删除记录或隐瞒活跃成员实现。
+关系与较早历史仍按需展开；Todo 在输入框附近可直接查看，问题不再要求先找到入口。输入区保留有界滚动，长草稿仍可输入；不缩字号、不删除记录、不隐瞒活跃成员。
 
 ## 2. 证据边界：旧安装现场 ≠ 当前源码
 
@@ -254,25 +254,25 @@
 
 主代理已实际查看深色桌面详情与窄窗原型截图，并在独立 Browser 中操作最新原型：全文展开后追加示例输出，阅读锚点偏移 **0px**；前序链接打开唯一 Reviewer 原发言，完整审查回复可展开；返回最新恢复跟随。浅色已按既有偏好改回中性灰，并核对画布 `#dcdde1`、页面无横向溢出；调整后内联脚本语法与无网络调用/HTML 拼接检查通过。designer 的 31 项原型检查记录保留，不把几何检查冒充真实 App 验收。
 
-上述第 13 节为原型阶段记录。用户随后明确回复“可以，实施”，第 12 节全部获准并已落入实际前端源码；正式 App/DB/真实任务未操作，未安装、替换或推送。
+上述第 13 节为原型阶段记录。初版随后实施并安装；用户最新纠正覆盖 Todo 与问题/授权的原位置提案，原型不代表当前交互。
 
 ## 14. 实施结果与验收边界
 
-- `web/long-conversation.js/css`：真实批次目录、活动定位、同槽位相邻旧批次外壳、所属任务行内清单；展示状态不成为新的业务权威。仅初次挂载计算历史默认，不随完成/新批次折起正在看的内容。
+- `web/long-conversation.js/css`：只负责真实批次目录、活动定位与同槽位相邻旧批次外壳，不再挂行内 Todo。仅初次挂载计算历史默认，不随完成/新批次折起正在看的内容。
 - `web/team-block.js`：结构图默认摘要、直接来源数、来源回原发言、窄窗纵向几何；节点/边继续按真实 ID 复用，来源不复制正文/Todo/停止。
-- `web/pending-inbox.js/css`：只搬运原问题/授权 DOM，显式打开原生 dialog；分别回答/授权/拒绝，保留草稿、错误、uncertain 与 busy。授权成功即从展示快照移除，后续 GET 失败不能复活旧卡。
+- `web/prompts.js/css`：当前 scope 的原问题卡片自动直接弹出，无 Pending items 入口；回答与取消只作用原问题，不授权或新建聊天。原审批卡片回到输入框上方；成功处理即移除快照，后续 GET 失败不能复活。`pending-inbox.js/css` 已删除。
 - `web/member-history.js/css`、`web/workbench.js`、`web/activity.js`：身份吸顶并显示真实批次；初次挂载按 Run/完整记录边界收纳较早执行，后续不重新分桶；仍由原独立 FollowController 与一个原生纵向容器负责阅读。
 - `web/chat-scroll.js` 只补有界显式 reveal；`web/layout.js` 在 ≤1100px 使用原工作台覆盖层与焦点约束；两个“最新”入口占各自位置。`web/chat-state.js` 尊重 CSS 高度且长草稿保持可滚动。
 
 验收命令：
 
 ```sh
-node --test scripts/team-block-regression.test.cjs scripts/pipeline-regression.test.cjs scripts/todos-regression.test.cjs scripts/chat-scroll.test.cjs scripts/chat-state-regression.test.cjs scripts/questions-regression.test.cjs scripts/pending-inbox-regression.test.cjs scripts/layout-delivery-regression.test.cjs scripts/web-regression.test.cjs scripts/member-history-regression.test.cjs scripts/workbench-regression.test.cjs
+node --test scripts/prompts-regression.test.cjs scripts/questions-regression.test.cjs scripts/todos-regression.test.cjs scripts/layout-delivery-regression.test.cjs scripts/member-history-regression.test.cjs
 PI_SCRATCH_DIR=/absolute/scratch node scripts/long-conversation-browser.cjs
 PI_SCRATCH_DIR=/absolute/scratch node scripts/delegation-diagram-browser.cjs
 node scripts/checks.cjs
 ```
 
-实际源码 Chromium 使用本地随机端口 HTTP/SSE 合成夹具、独立 userData/sessionData，不连接正式服务：14 个批次（8 个根轮）、76 条工具记录、唯一停止入口、全文尾部、前序审查返工定位、流式阅读锚点 **0px**、终态已展开 Todo 保留、问题与拒绝授权分别仅一次 POST、POST 成功/GET 失败无复活、640×650 与 390×844 无页面横向溢出、结构图无内层纵向滚动、原生 Tab/Escape、固定身份/历史分组节点稳定均已定向验收。浅色画布仍为 `#dcdde1`，主代理已查看桌面/窄窗截图。
+最新纠正的 46 项相关 Node 回归与机械检查通过；实际源码 Chromium 使用本地随机端口 HTTP/SSE 合成夹具、独立 userData/sessionData，不连接正式服务：问题自动弹出、原卡片草稿/选区/焦点、Tab 约束及 Escape 不代做业务取消、回答后自动关闭、原 Todo Dock 在 composer 上方/结束退出、右侧详情、问题与拒绝授权分别仅一次 POST、POST 成功/GET 失败无复活、640×650 与 390×844 无横向溢出通过。保留 14 批/8 根、76 工具夹具的全文尾部、审查来源、唯一停止、历史 DOM 与 0px 阅读漂移验收；图不新增改动，浅色仍为 `#dcdde1`。
 
 没有验收正式任务长期运行、Windows/移动端原生行为或实际付费模型；本次不涉及后端调度/同步/数据库迁移。原型的 108 条示例消息与真实源码夹具不是同一个测试，也不冒充真实用户记录。机械基线未增加，既有无关 WIP 保留。

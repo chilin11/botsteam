@@ -1,12 +1,11 @@
-// Presentation-only navigation and per-task checklists. No chat/event copy or API.
+// Presentation-only batch navigation. No chat/event copy or API.
 (function () {
   "use strict";
-  const terminal = status => ["completed", "failed", "cancelled", "interrupted"].includes(status);
   const node = (tag, cls, text) => { const el = document.createElement(tag); el.className = cls || ""; if (text !== undefined) el.textContent = text; return el; };
   const reconcile = (parent, desired) => { for (let i = 0; i < desired.length; i++) if (parent.children[i] !== desired[i]) parent.insertBefore(desired[i], parent.children[i] || null); for (const child of Array.from(parent.children)) if (!desired.includes(child)) child.remove(); };
   class LongConversation {
     constructor(nav, options) {
-      this.el = nav; this.o = options; this.batches = new Map(); this.checklists = new Map(); this.rows = new Map();
+      this.el = nav; this.o = options; this.batches = new Map(); this.rows = new Map();
       this.scope = null; this.tasks = []; this.seen = new Set();
       if (nav) {
         this.label = node("span", "long-conversation-context");
@@ -24,8 +23,7 @@
     text(zh, en) { return this.o.english() ? en : zh; }
     reset() {
       this.scope = null; this.closeDirectory(false); this.batches.clear(); this.rows.clear(); this.seen.clear();
-      for (const record of this.checklists.values()) record.el.remove();
-      this.checklists.clear(); this.dialogList?.replaceChildren(); if (this.el) this.el.hidden = true;
+      this.dialogList?.replaceChildren(); if (this.el) this.el.hidden = true;
     }
     begin(scope, tasks) {
       if (scope !== this.scope) { this.reset(); this.scope = scope; }
@@ -125,56 +123,6 @@
         reconcile(record.group, [record.summary, ...members]); desired.push(record.group);
       }
       reconcile(slot, desired);
-    }
-    todoHost(task) {
-      for (const batch of this.batches.values()) {
-        const item = batch._messages?.get(task.id);
-        if (item) return item.todoHost;
-      }
-      const ref = this.o.cards()[task.id];
-      if (!ref?.card || task.parent_id) return null;
-      if (!ref.inlineTodoHost) { ref.inlineTodoHost = node("div", "task-checklist-host"); ref.card.appendChild(ref.inlineTodoHost); }
-      return ref.inlineTodoHost;
-    }
-    renderTodos(tasks = this.tasks) {
-      if (!window.BotsTeamTodos) return;
-      const byID = new Map(tasks.map(task => [task.id, task])), rootOf = task => { let current = task, seen = new Set([task.id]); while (byID.has(current.parent_id) && !seen.has(current.parent_id)) { current = byID.get(current.parent_id); seen.add(current.id); } return current; };
-      const roots = new Map(), lists = new Map();
-      for (const task of tasks) { const id = rootOf(task).id; if (!roots.has(id)) roots.set(id, []); roots.get(id).push(task); const todos = this.o.todos(task.id); if (todos) lists.set(task.id, todos); }
-      for (const record of this.checklists.values()) record.active = false;
-      for (const turn of roots.values()) {
-        const selection = window.BotsTeamTodos.select(turn, lists); if (!selection) continue;
-        for (const group of selection.groups) {
-          const host = this.todoHost(group.task); if (!host) continue;
-          let record = this.checklists.get(group.task.id);
-          if (!record) {
-            const el = node("section", "todo-dock task-inline-todo");
-            record = {el, active:true, ended:false};
-            record.dock = new window.BotsTeamTodos.TodoDock(el, {language:() => this.o.english() ? "en" : "zh", name:this.o.name,
-              onToggle:() => this.renderChecklist(record, record.ended && !record.dock.expanded)});
-            this.checklists.set(group.task.id, record);
-          }
-          if (record.el.parentElement !== host) host.appendChild(record.el);
-          record.active = true; record.selection = {rootID:selection.rootID, groups:[group]}; record.el.title = group.task.title || "";
-        }
-      }
-      for (const [id, record] of this.checklists) {
-        if (!byID.has(id)) { record.el.remove(); this.checklists.delete(id); continue; }
-        this.renderChecklist(record);
-      }
-    }
-    renderChecklist(record, retire = false) {
-      const selection = window.getSelection?.(), held = record.dock.expanded || record.el.contains?.(document.activeElement) || selection && !selection.isCollapsed && record.el.contains?.(selection.anchorNode);
-      record.ended = !record.active;
-      if (!record.active && (retire || !held)) {
-        const focused = record.el.contains?.(document.activeElement), host = record.el.parentElement;
-        if (!record.el.hidden) record.dock.render(null); record.el.dataset.ended = "true";
-        if (focused) host?.parentElement?.querySelector?.("button")?.focus?.({preventScroll:true}); return;
-      }
-      record.dock.render(record.selection); record.el.dataset.ended = String(record.ended);
-      if (record.ended) {
-        const label = record.el.querySelector?.(".todo-dock-label"); if (label) label.textContent = this.text("已结束 · 历史清单", "Ended · historical checklist");
-      }
     }
     destroy() { this.reset(); this.observer?.disconnect(); this.dialog?.remove(); }
   }
