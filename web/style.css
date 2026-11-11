@@ -685,7 +685,7 @@ input[type="range"] { width: 100%; margin: 8px 0; accent-color: var(--text-muted
 .workbench-tool-card summary { padding: 10px; color: var(--text-muted); cursor: pointer; overflow-wrap: anywhere; }
 .workbench-tool-card.is-error summary { color: var(--accent-rose); }
 .workbench-tool-card pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 11px/1.6 var(--font-mono); padding: 0 10px 12px; max-height: 300px; overflow: auto; }
-.workbench-member { overflow: auto; padding: 12px; display: flex; flex-direction: column; min-width: 0; }
+.workbench-member { overflow: auto; overflow-anchor: none; padding: 12px; display: flex; flex-direction: column; min-width: 0; }
 .member-inspector-view { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .member-inspector-hero { display: flex; align-items: flex-start; gap: 12px; padding: 12px; background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: var(--radius-md); min-width: 0; }
 .member-inspector-avatar { flex-shrink: 0; display: flex; align-items: center; justify-content: center; }
@@ -941,7 +941,6 @@ button.activity-thinking-heading { display: grid; grid-template-columns: 13px mi
 .todo-dock-header { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 34px; padding: 6px 12px; text-align: left; font-size: 12px; color: var(--text-muted); background: transparent; }
 .todo-dock-header:hover { color: var(--text-main); background: var(--bg-hover); }
 .todo-dock-symbol { flex: 0 0 auto; width: 14px; text-align: center; color: var(--text-dim); }
-.todo-dock-symbol.is-done { color: var(--accent-emerald); }
 .todo-dock-label { flex: 0 0 auto; font-weight: 500; color: var(--text-main); font-variant-numeric: tabular-nums; }
 .todo-dock-current { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text-muted); }
 .todo-dock-owner { flex: 0 1 auto; max-width: 160px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 600; color: var(--text-main); padding: 1px 7px; border-radius: 999px; background: var(--bg-input); }
@@ -1374,7 +1373,6 @@ button { transition: background-color var(--duration-fast) ease-out, border-colo
 /* Live state: ambient, only while something is actually running. */
 :is(.sidebar-item.is-running .sidebar-item-dot, .conversation-row.is-running .conversation-dot, .status-indicator.is-busy .pulse-dot) { animation: live-ripple 1.8s var(--ease-out) infinite; }
 .todo-dock { position: relative; }
-.todo-dock::before { content: ""; position: absolute; z-index: 1; left: 0; top: 0; height: 2px; width: calc(var(--todo-progress, 0) * 100%); border-radius: 0 2px 2px 0; background: var(--accent-emerald); transition: width 480ms var(--ease-out); pointer-events: none; }
 @keyframes pipeline-pulse { 50% { opacity: .35; } }
 .todo-dock-row.is-in_progress .todo-dock-row-symbol { animation: pipeline-pulse 1.4s ease-in-out infinite; }
 

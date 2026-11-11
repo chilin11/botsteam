@@ -23,6 +23,14 @@ func memoryError(w http.ResponseWriter, err error) {
 func (s *Server) handleListMemories(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	f := store.MemoryFilter{ProjectID: q.Get("project_id"), EmployeeID: q.Get("employee_id"), Scope: core.MemoryScope(q.Get("scope")), Verification: core.VerificationStatus(q.Get("verification")), Query: q.Get("q")}
+	if raw := q.Get("all_projects"); raw != "" {
+		value, err := strconv.ParseBool(raw)
+		if err != nil {
+			writeError(w, 400, "invalid all_projects")
+			return
+		}
+		f.AllEmployeeProjects = value
+	}
 	// Compatibility for older owner_id clients; never ignore a conflicting project.
 	if owner := q.Get("owner_id"); owner != "" {
 		switch f.Scope {
@@ -60,20 +68,42 @@ func (s *Server) handleListMemories(w http.ResponseWriter, r *http.Request) {
 		memoryError(w, err)
 		return
 	}
-	writeJSON(w, 200, mems)
+	type managedMemory struct {
+		core.MemoryEntry
+		SourceProjectName string `json:"source_project_name,omitempty"`
+	}
+	rows := make([]managedMemory, 0, len(mems))
+	names := map[string]string{}
+	for _, m := range mems {
+		name, seen := names[m.ProjectID]
+		if !seen && m.ProjectID != "" {
+			if p, _ := s.store.GetProject(r.Context(), m.ProjectID); p != nil {
+				if core.IsDirectorylessProject(p) {
+					name = "no-workspace"
+				} else {
+					name = p.Name
+				}
+			}
+			names[m.ProjectID] = name
+		}
+		rows = append(rows, managedMemory{m, name})
+	}
+	writeJSON(w, 200, rows)
 }
 
 func (s *Server) handleCreateMemory(w http.ResponseWriter, r *http.Request) {
 	// No caller-selected ID/source/revision/status: this is an explicit user-authored fact.
 	var req struct {
-		ProjectID  string           `json:"project_id"`
-		EmployeeID string           `json:"employee_id"`
-		Scope      core.MemoryScope `json:"scope"`
-		Kind       string           `json:"kind"`
-		Title      string           `json:"title"`
-		Content    string           `json:"content"`
-		Evidence   string           `json:"evidence"`
-		ReplacesID string           `json:"replaces_id"`
+		ProjectID        string           `json:"project_id"`
+		EmployeeID       string           `json:"employee_id"`
+		Scope            core.MemoryScope `json:"scope"`
+		Kind             string           `json:"kind"`
+		Title            string           `json:"title"`
+		Content          string           `json:"content"`
+		Evidence         string           `json:"evidence"`
+		ReplacesID       string           `json:"replaces_id"`
+		ExpectedRevision int              `json:"expected_revision"`
+		Aliases          []string         `json:"aliases"`
 	}
 	if err := decode(r, &req); err != nil {
 		writeError(w, 400, "invalid memory request")
@@ -82,7 +112,7 @@ func (s *Server) handleCreateMemory(w http.ResponseWriter, r *http.Request) {
 	if req.Scope == "" {
 		req.Scope = core.ScopeProject
 	}
-	m := &core.MemoryEntry{ProjectID: req.ProjectID, EmployeeID: req.EmployeeID, Scope: req.Scope, Kind: req.Kind, Title: req.Title, Content: req.Content, Evidence: req.Evidence, ReplacesID: req.ReplacesID, Source: "user", Verification: core.VerificationValidated}
+	m := &core.MemoryEntry{ProjectID: req.ProjectID, EmployeeID: req.EmployeeID, Scope: req.Scope, Kind: req.Kind, Title: req.Title, Content: req.Content, Evidence: req.Evidence, ReplacesID: req.ReplacesID, ExpectedRevision: req.ExpectedRevision, Aliases: req.Aliases, Source: "user", Verification: core.VerificationValidated}
 	if err := s.store.SaveMemory(r.Context(), m); err != nil {
 		memoryError(w, err)
 		return
@@ -121,6 +151,20 @@ func (s *Server) handleMemoryRevision(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if m.ProjectID != r.URL.Query().Get("project_id") {
+		writeError(w, 404, "memory not found")
+		return
+	}
+	writeJSON(w, 200, m)
+}
+
+// Authenticated user management only, never a runtime-token endpoint.
+func (s *Server) handleGetMemory(w http.ResponseWriter, r *http.Request) {
+	m, err := s.store.GetMemory(r.Context(), r.PathValue("id"))
+	if err != nil {
+		memoryError(w, err)
+		return
+	}
+	if m == nil {
 		writeError(w, 404, "memory not found")
 		return
 	}

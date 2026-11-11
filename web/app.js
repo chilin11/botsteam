@@ -570,65 +570,56 @@
   }
 
   function draftKey(projectID = currentProject?.id, view = currentView, conversation = currentConversationId) { return `${projectID || ""}:${view.type === "bot" ? `bot:${view.id}` : `project:${conversation || ""}`}`; }
-  // Every chat opens at its latest message and follows new output while at the
-  // bottom. Only scrolls during user input (pointer held, wheel, touch, keys)
-  // change that; layout scrolls may re-pin to the bottom but are never pulled
-  // back to a saved offset (that fought scrollbar drags and caused flicker).
-  let pendingSendReceipt = null;
-  let timelineScope = null, timelinePosition = null, timelineExpectedTop = 0, timelineObserver = null, timelinePointer = false, timelineActiveUntil = 0;
+  let pendingSendReceipt = null, timelineScroll = null, timelinePosition = null;
+  let timelineLoad = null;
+  function startTimelineLoad() {
+    clearTimeout(timelineLoad?.timer);
+    const state = timelineLoad = {projectID:currentProject?.id, status:"loading", tasks:false, conversations:!conversationsUI || isDirectoryless()};
+    state.timer = setTimeout(() => {
+      if (timelineLoad !== state || state.status !== "loading") return;
+      state.status = "error"; filterAndRenderTimeline();
+    }, 12000);
+    return state;
+  }
+  function finishTimelineLoad() {
+    const state = timelineLoad;
+    if (state?.status === "loading" && state.tasks && state.conversations) { state.status = "ready"; clearTimeout(state.timer); }
+  }
+  // Conversations.load reports errors through notice rather than rejection.
+  // Keep that contract, but distinguish a failed cold restore from true emptiness.
+  async function conversationHistoryAPI(path, options) {
+    const state = timelineLoad;
+    try {
+      const response = await apiFetch(path, options);
+      if (!response.ok && state === timelineLoad && state?.status === "loading") { state.status = "error"; clearTimeout(state.timer); filterAndRenderTimeline(); }
+      return response;
+    } catch (error) {
+      if (state === timelineLoad && state?.status === "loading") { state.status = "error"; clearTimeout(state.timer); filterAndRenderTimeline(); }
+      throw error;
+    }
+  }
+  function loadTimelineConversations(state) {
+    if (state.conversations) return null;
+    return conversationsUI.load().then(() => {
+      if (timelineLoad !== state) return;
+      state.conversations = true; finishTimelineLoad(); filterAndRenderTimeline();
+    });
+  }
+  function retryTimelineLoad() {
+    const state = startTimelineLoad(); filterAndRenderTimeline();
+    return Promise.allSettled([loadTasks(), loadTimelineConversations(state)]);
+  }
   function timelineKey() { return JSON.stringify([currentProject?.id || "", currentView.type, currentView.type === "bot" ? currentView.id : currentConversationId]); }
-  function timelineAtBottom(timeline) { return timeline.scrollHeight - timeline.scrollTop - timeline.clientHeight <= 2; }
-  function markTimelineInput() { timelineActiveUntil = Date.now() + 250; }
-  function timelineScrolled() {
-    const timeline = document.getElementById("chat-timeline");
-    if (!timelinePosition || Math.abs(timeline.scrollTop - timelineExpectedTop) < 1) return;
-    if (!timelinePointer && Date.now() >= timelineActiveUntil) { timelineExpectedTop = timeline.scrollTop; applyTimelinePosition(timeline); return; }
-    markTimelineInput(); timelinePosition.bottom = timelineAtBottom(timeline); timelineExpectedTop = timeline.scrollTop;
-    if (timelinePosition.bottom) document.getElementById("btn-new-messages").hidden = true;
-  }
-  function leaveTimeline() { timelineScope = null; }
-  // An upward gesture stops following at once, even before its scroll event.
-  function timelineUserIntent() {
-    markTimelineInput();
-    const timeline = document.getElementById("chat-timeline");
-    if (timelinePosition && timeline.scrollHeight - timeline.clientHeight > 2) timelinePosition.bottom = false;
-  }
-  function applyTimelinePosition(timeline) {
-    if (!timelinePosition?.bottom) return;
-    if (timeline.scrollTo) timeline.scrollTo({top:timeline.scrollHeight, behavior:"instant"}); else timeline.scrollTop = timeline.scrollHeight;
-    timelineExpectedTop = timeline.scrollTop;
-  }
-  function beginTimelineRender(timeline) {
-    const key = timelineKey();
-    if (timelineScope !== key) {
-      timelineScope = key; timelinePosition = {bottom:true, initial:true}; timelinePointer = false; timelineActiveUntil = 0;
-      lastTimelineIDs.clear();
-      document.getElementById("btn-new-messages").hidden = true;
-    } else timelineScrolled();
-    return timelinePosition.initial;
-  }
-  function observeTimeline(timeline) {
-    if (typeof ResizeObserver === "undefined") return;
-    if (!timelineObserver) timelineObserver = new ResizeObserver(() => applyTimelinePosition(timeline));
-    timelineObserver.disconnect(); timelineObserver.observe(timeline);
-    for (const child of timeline.children) timelineObserver.observe(child);
-  }
   function setupTimelineScroll() {
-    const timeline = document.getElementById("chat-timeline"), release = () => { if (timelinePointer) { timelinePointer = false; markTimelineInput(); } };
-    timeline.addEventListener("scroll", timelineScrolled);
-    timeline.addEventListener("wheel", event => { markTimelineInput(); if (event.deltaY < 0) timelineUserIntent(); }, {passive:true});
-    for (const name of ["touchstart", "touchmove"]) timeline.addEventListener(name, markTimelineInput, {passive:true});
-    // Scrollbar drags and text-selection autoscroll keep the pointer held.
-    timeline.addEventListener("pointerdown", () => { timelinePointer = true; markTimelineInput(); });
-    for (const name of ["pointerup", "pointercancel", "blur"]) window.addEventListener?.(name, release);
-    timeline.addEventListener("keydown", event => {
-      if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(event.key)) markTimelineInput();
-      if (["ArrowUp", "PageUp", "Home"].includes(event.key)) timelineUserIntent();
-    });
-    document.getElementById("btn-new-messages").addEventListener("click", () => {
-      if (timelinePosition) timelinePosition.bottom = true;
-      applyTimelinePosition(timeline); document.getElementById("btn-new-messages").hidden = true;
-    });
+    if (!timelineScroll) timelineScroll = new window.BotsTeamChatScroll.FollowController(document.getElementById("chat-timeline"), {jump:document.getElementById("btn-new-messages")});
+    return timelineScroll;
+  }
+  function leaveTimeline() { timelineScroll?.leave(); }
+  function beginTimelineRender() {
+    const scroll = setupTimelineScroll(), entering = scroll.begin(timelineKey());
+    timelinePosition = scroll.state;
+    if (entering) lastTimelineIDs.clear();
+    return entering;
   }
   function browserContext() {
     return { project_id: currentProject?.id || "", conversation_id: currentView.type === "project" ? currentConversationId : undefined, employee_id: currentView.type === "bot" ? currentView.id : undefined, task_id: currentView.type === "project" && !currentConversationId ? lastLoadedTasks.filter(task => !task.parent_id && taskInCurrentView(task)).at(-1)?.id : undefined };
@@ -647,14 +638,15 @@
   }
 
   // Selecting a conversation keeps each thread's unsent draft separate.
-  function selectConversation(id, { adoptDraft = false } = {}) {
-    leaveTimeline();
+  function selectConversation(id, { adoptDraft = false, preserveFollow = false } = {}) {
+    if (!preserveFollow) leaveTimeline();
     chatNavigation++;
     composerHistory?.reset();
     const composer = document.getElementById("chat-input-text");
     const sourceKey = draftKey(), adopt = adoptDraft && currentView.type === "project" && !currentConversationId;
     if (currentProject && currentView.type === "project") composerDrafts.set(draftKey(), composer.value);
     currentConversationId = id || "";
+    if (preserveFollow) timelineScroll?.retarget(timelineKey());
     if (adopt && sourceKey !== draftKey() && !composerDrafts.has(draftKey())) { composerDrafts.set(draftKey(), composer.value); composerDrafts.delete(sourceKey); }
     if (currentView.type === "project") composer.value = isLoopConversation() ? "" : composerDrafts.get(draftKey()) || "";
     renderConversationRail(); syncTargetPickerWithView(); filterAndRenderTimeline(lastLoadedTasks); updateWorkspaceUI();
@@ -745,6 +737,7 @@
     const project = projects.find(item => item.id === projectID);
     if (!project || !canLeaveProject()) return false;
     if (activeTaskIDs.size) { showNotice(currentLang === "en" ? "Wait for this Bot to finish, or stop it before adding a workspace." : "请等待此 Bot 完成，或先停止任务再添加工作目录。", true); return false; }
+    if (lastLoadedTasks.some(taskInCurrentView) && !window.confirm(currentLang === "en" ? "Continue this chat in the selected project? Its history may include private references. This does not publish Bot memory; use a new chat for separate history." : "将这段聊天接到所选项目？聊天历史可能包含已出现过的私有参考；此操作不会公开 Bot 记忆。如需隔离历史，请取消并新建会话。")) return false;
     const bot = currentView.id, sourceDraft = draftKey(), input = document.getElementById("chat-input-text"), draft = input.value;
     workspaceAttachBusy = true; updateWorkspaceUI();
     try {
@@ -823,7 +816,9 @@
     loopsManager?.reset();
     currentConversationId = "";
     conversationsUI?.reset();
-    const conversationsLoaded = next && !isDirectoryless(next) ? conversationsUI?.load() : null;
+    const loading = next ? startTimelineLoad() : null;
+    if (!next) { clearTimeout(timelineLoad?.timer); timelineLoad = null; }
+    const conversationsLoaded = loading ? loadTimelineConversations(loading) : null;
     currentView = view;
     window.BotsTeamChatState?.rememberView(localStorage, view);
     if (view.type === "project") { if (next) localStorage.setItem?.("botsteam_project", next.id); else localStorage.removeItem?.("botsteam_project"); }
@@ -1243,7 +1238,7 @@
     const replying = employees.find(member => member.id === (target === "team" ? project.leader_employee_id : target)) || (target === "team" ? getLeaderEmployee() : null);
     const timeline = document.getElementById("chat-timeline"), sendReceipt = conversationUI?.sending(timeline, currentLang === "en", {text:desc,name:replying?employeeDisplayName(replying):target,avatar:node=>mountBotAvatar(node,replying,24)});
     pendingSendReceipt = {node:sendReceipt,scope:draftID,navigation};
-    if(timelinePosition)timelinePosition.bottom=true; applyTimelinePosition(timeline);
+    setupTimelineScroll().resume();
     try {
       const response = await apiFetch("/api/tasks", {
         method: "POST", body: {
@@ -1259,7 +1254,7 @@
       const created = typeof response.json === "function" ? await response.json() : null;
       pendingSendReceipt = null; sendReceipt?.remove?.();
       composerHistory?.record(created?.conversation_id && !botSubmission ? draftKey(project.id, {type:"project"}, created.conversation_id) : draftID, draft);
-      if (created?.conversation_id && project.id === currentProject?.id && !botSubmission && navigation === chatNavigation) conversationsUI?.load(created.conversation_id === conversationID ? "" : created.conversation_id, {adoptDraft:!conversationID});
+      if (created?.conversation_id && project.id === currentProject?.id && !botSubmission && navigation === chatNavigation) conversationsUI?.load(created.conversation_id === conversationID ? "" : created.conversation_id, {adoptDraft:!conversationID,preserveFollow:!conversationID});
       if (created?.id && created.project_id === currentProject?.id && !lastLoadedTasks.some(task=>task.id===created.id)) { lastLoadedTasks.push(created); filterAndRenderTimeline(); }
       if (project.id === currentProject?.id && draftID === draftKey() && input.value === draft) { input.value = ""; window.BotsTeamChatState?.resizeInput(input); }
       if (composerDrafts.get(draftID) === draft) composerDrafts.delete(draftID);
@@ -1348,11 +1343,15 @@
       if (!res.ok || !Array.isArray(tasks)) throw new Error("Task snapshot unavailable");
       taskLoadFailureProject = "";
       lastLoadedTasks = tasks;
-      conversationsUI?.observe(new Set(tasks.filter(task => task.channel !== "direct").map(task => task.conversation_id)));
+      if (timelineLoad?.projectID === projectID) { timelineLoad.tasks = true; finishTimelineLoad(); }
+      if (!timelineLoad || timelineLoad.conversations) conversationsUI?.observe(new Set(tasks.filter(task => task.channel !== "direct").map(task => task.conversation_id)));
       if (currentView.type === "project") syncTargetPickerWithView();
       filterAndRenderTimeline(tasks);
       renderConversationRail();
     } catch {
+      if (sequence === taskLoadSequence && projectID === currentProject?.id && timelineLoad?.status === "loading") {
+        timelineLoad.status = "error"; clearTimeout(timelineLoad.timer); filterAndRenderTimeline();
+      }
       if (sequence === taskLoadSequence && projectID === currentProject?.id && taskLoadFailureProject !== projectID) {
         taskLoadFailureProject = projectID;
         showNotice(currentLang === "en" ? "Could not refresh tasks. The previous snapshot was kept." : "任务状态刷新失败，已保留上一份记录。", true);
@@ -1408,9 +1407,9 @@
   }
 
   function markdownOptions() {
-    const projectID=currentProject?.id;
-    const scope=draftKey(),current=()=>projectID===currentProject?.id&&scope===draftKey();
-    return {root:window.BotsTeamWorkspace.root(currentProject)||"",files:workbench?.filesLoaded?workbench.files:null,english:currentLang==="en",version:`${projectID}:${fileRenderVersion}`,open:path=>{if(current())workbench?.openArtifact(path);},download:window.BotsTeamWorkspace.isRemote(currentProject)?path=>{if(current())return downloadRemote(path);}:null,openUrl:url=>{if(current())workbench?.navigate(url);}};
+    const projectID=currentProject?.id,scope=draftKey(),remote=window.BotsTeamWorkspace.isRemote(currentProject),available=remote||window.BotsTeamWorkspace.has(currentProject);
+    const current=()=>projectID===currentProject?.id&&scope===draftKey();
+    return {root:window.BotsTeamWorkspace.root(currentProject)||"",artifactMode:window.BotsTeamMessages?.artifactMode?.(currentProject),sshAuthority:remote?currentProject.workspace.authority_id:"",files:workbench?.filesLoaded?workbench.files:null,english:currentLang==="en",version:`${projectID}:${scope}:${fileRenderVersion}`,open:path=>{if(current())workbench?.openArtifact(path);},download:available?(path,source)=>{if(current())return downloadRemote(path,false,false,source);}:null,openUrl:url=>{if(current())workbench?.navigate(url);}};
   }
   function renderSpeechInto(target,blocks) {
     if(window.BotsTeamMessageProjection?.renderSpeech)window.BotsTeamMessageProjection.renderSpeech(target,blocks,markdownOptions());
@@ -1612,6 +1611,17 @@
   function renderTimeline(tasks) {
     const timeline=document.getElementById("chat-timeline"),hero=timeline.firstElementChild;
     const entering = beginTimelineRender(timeline);
+    const restoring = timelineLoad?.projectID === currentProject?.id && timelineLoad.status !== "ready";
+    if (restoring) {
+      const status = document.createElement("div"); status.className = "workbench-empty timeline-load-state"; status.setAttribute("role", "status");
+      status.textContent = timelineLoad.status === "error" ? (currentLang === "en" ? "Could not load this conversation. Your draft is kept. " : "未能载入目标对话，草稿已保留。 ") : (currentLang === "en" ? "Loading conversation…" : "正在载入目标对话…");
+      if (timelineLoad.status === "error") {
+        const retry = document.createElement("button"); retry.type = "button"; retry.className = "text-btn"; retry.textContent = currentLang === "en" ? "Retry" : "重试";
+        retry.addEventListener("click", retryTimelineLoad); status.appendChild(retry);
+      }
+      timeline.replaceChildren(...[hero, status].filter(Boolean)); if (hero) hero.style.display = "none";
+      timelineScroll.end(false); updateSendStopButton(); return;
+    }
     const single = isSingleBotChat();
     timeline.dataset.view = single ? "bot" : currentView.type;
     const tasksByID=new Map(tasks.map(task=>[task.id,task]));
@@ -1689,14 +1699,9 @@
     const desired=[hero,...layout,receipt].filter(Boolean);
     if(timeline.insertBefore){for(let i=0;i<desired.length;i++){if(timeline.children[i]!==desired[i])timeline.insertBefore(desired[i],timeline.children[i]||null);}const keep=new Set(desired);for(const child of Array.from(timeline.children))if(!keep.has(child))child.remove();}
     else timeline.replaceChildren(...desired);
-    const newIDs=new Set(entries.map(entry=>entry.id)),hasNew=[...newIDs].some(id=>!lastTimelineIDs.has(id));lastTimelineIDs=newIDs;
+    lastTimelineIDs = new Set(entries.map(entry=>entry.id));
     if(hero)hero.style.display=tasks.length?"none":"";
-    // Ignore DOM-induced clamping while rebuilding; restore the saved intent.
-    timelineExpectedTop = timeline.scrollTop;
-    if(tasks.length)timelinePosition.initial=false;
-    applyTimelinePosition(timeline); observeTimeline(timeline);
-    if(hasNew&&!timelinePosition.bottom)document.getElementById("btn-new-messages").hidden=false;
-    if(timelinePosition.bottom)document.getElementById("btn-new-messages").hidden=true;
+    timelineScroll.end(tasks.length > 0);
     updateSendStopButton();
     workbench?.syncBrowserContext?.();
     if(workbench?.inspectedTaskID)workbench.refreshMember?.(workbench.inspectedTaskID);
@@ -2117,22 +2122,24 @@
   function openFile(path, mode = "source") { return getFileEditor().open(path, mode); }
   function saveCurrentFile() { return getFileEditor().save(); }
 
-  // Remote (SSH) files and folders are copied to this device on request. A
-  // preflight reports errors in the app and shows exactly what will be saved.
+  // Workspace downloads share preflight and saving. Desktop-local files are
+  // already on this computer, so reveal them through the restricted host bridge.
   let downloadBusy = false;
   function formatBytes(value) {
     const n = Number(value) || 0;
     return n >= 1 << 30 ? `${(n / (1 << 30)).toFixed(1)} GB` : n >= 1 << 20 ? `${(n / (1 << 20)).toFixed(1)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} B`;
   }
   async function downloadRemote(filePath, folder = false, notEditable = false, source = null) {
-    if (downloadBusy) return {error:currentLang === "en" ? "Another download is being checked." : "正在检查另一个下载，请稍候。"}; if (!currentProject || !window.BotsTeamWorkspace?.isRemote(currentProject)) return;
-    const english = currentLang === "en", projectID = currentProject.id, scope = draftKey();
+    if (downloadBusy) return {error:currentLang === "en" ? "Another download is being checked." : "正在检查另一个下载，请稍候。"}; if (!currentProject || !(window.BotsTeamWorkspace?.isRemote(currentProject)||window.BotsTeamWorkspace?.has(currentProject))) return;
+    const english = currentLang === "en", projectID = currentProject.id, scope = draftKey(), remote = window.BotsTeamWorkspace.isRemote(currentProject);
     const query = `project_id=${encodeURIComponent(projectID)}&path=${encodeURIComponent(filePath || "")}${folder ? "&folder=1" : ""}`;
     downloadBusy = true; showNotice(english ? "Checking download…" : "正在检查下载…");
     try {
+      if (source && !remote) throw new Error(english ? "SCP sources require an SSH project." : "SCP 来源只能用于 SSH 项目。");
+      if (!remote && !folder && window.BotsTeamMessages?.artifactMode?.(currentProject) === "reveal") return await workbench.revealFile(filePath);
       let res = await apiFetch(`/api/files/download?${query}&check=1`), data = await res.json();
       if (projectID !== currentProject?.id || scope !== draftKey()) return;
-      if (!res.ok && data.error === "remote connection offline" && window.BotsTeamSSHRecovery?.reconnect) { showNotice(english ? "Connecting to SSH…" : "正在连接 SSH…"); const connection = await window.BotsTeamSSHRecovery.reconnect(projectID, {api:apiFetch}); if (projectID !== currentProject?.id || scope !== draftKey()) return; if (connection.status !== "ready") throw new Error(["needs_decision", "needs_credential"].includes(connection.status) ? "SSH not connected" : connection.error || "remote connection offline"); res = await apiFetch(`/api/files/download?${query}&check=1`); data = await res.json(); }
+      if (remote && !res.ok && data.error === "remote connection offline" && window.BotsTeamSSHRecovery?.reconnect) { showNotice(english ? "Connecting to SSH…" : "正在连接 SSH…"); const connection = await window.BotsTeamSSHRecovery.reconnect(projectID, {api:apiFetch}); if (projectID !== currentProject?.id || scope !== draftKey()) return; if (connection.status !== "ready") throw new Error(["needs_decision", "needs_credential"].includes(connection.status) ? "SSH not connected" : connection.error || "remote connection offline"); res = await apiFetch(`/api/files/download?${query}&check=1`); data = await res.json(); }
       if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`); if (projectID !== currentProject?.id || scope !== draftKey()) return;
       if (source) {
         const response = await apiFetch("/api/ssh/connections"), connections = await response.json();
@@ -2144,11 +2151,12 @@
       const size = formatBytes(data.bytes), what = folder ? (english ? `${data.name} (${data.files} files, ${size})` : `${data.name}（${data.files} 个文件，${size}）`) : `${data.name}（${size}）`;
       const intro = notEditable ? (english ? "This file is binary or too large to edit here.\n\n" : "该文件是二进制或过大，无法在此编辑。\n\n") : "";
       const note = folder ? (english ? "\n\nSecrets (.env, keys, .git) and dependency folders (node_modules, .venv, .gradle…) are not included." : "\n\n不含密钥类文件（.env、密钥、.git）与依赖目录（node_modules、.venv、.gradle 等）。") : "";
-      if (!confirm(`${intro}${english ? `Download ${what} from the SSH host to this device?` : `从 SSH 主机下载 ${what} 到本机？`}${note}`)) return;
+      const question = remote ? (english ? `Download ${what} from the SSH host to this device?` : `从 SSH 主机下载 ${what} 到本机？`) : (english ? `Download ${what} to this device?` : `下载 ${what} 到此设备？`);
+      if (!confirm(`${intro}${question}${note}`)) return;
       const link = document.createElement("a"); link.href = `/api/files/download?${query}`; link.download = data.name || ""; link.rel = "noopener"; link.hidden = true;
       document.body.appendChild(link); link.click(); link.remove(); showNotice(english ? `Downloading ${data.name}…` : `正在下载 ${data.name}…`); return {status:"started"};
     } catch (error) {
-      const raw = error.message || String(error), offline = /remote connection offline|SSH not connected|credential storage unavailable/i.test(raw), vault = /Safe Storage|keychain|credential storage unavailable/i.test(raw), message = vault ? (english ? "Saved SSH credentials are unavailable. Check BotsTeam Safe Storage access in Keychain, then reconnect SSH." : "无法读取已保存的 SSH 凭据。请检查钥匙串中的 BotsTeam Safe Storage 访问权限，再重新连接 SSH。") : offline ? (english ? "SSH is not connected. Reconnect SSH, then try downloading again." : "SSH 未连接，请重新连接后再下载。") : raw;
+      const raw = error.message || String(error), offline = remote && /remote connection offline|SSH not connected|credential storage unavailable/i.test(raw), vault = remote && /Safe Storage|keychain|credential storage unavailable/i.test(raw), message = vault ? (english ? "Saved SSH credentials are unavailable. Check BotsTeam Safe Storage access in Keychain, then reconnect SSH." : "无法读取已保存的 SSH 凭据。请检查钥匙串中的 BotsTeam Safe Storage 访问权限，再重新连接 SSH。") : offline ? (english ? "SSH is not connected. Reconnect SSH, then try downloading again." : "SSH 未连接，请重新连接后再下载。") : raw;
       if (projectID === currentProject?.id && scope === draftKey()) { showNotice((english ? "Download unavailable: " : "无法下载：") + message, true); if (offline) sshRecover()?.sendError("remote connection offline", document.getElementById("workspace-notice-text")); } return {error:message};
     } finally { downloadBusy = false; }
   }
@@ -2343,12 +2351,19 @@
   // --- Event Listeners Attachment ---
 
   function setupEventListeners() {
+    window.addEventListener("botsteam-open-memory", event => {
+      const ref = event.detail;
+      if (!ref || typeof ref.id !== "string" || !Number.isInteger(ref.revision)) return;
+      openBotSettings("skills");
+      if (settingsManager?.tab !== "skills" || !document.getElementById("bot-config-modal").classList.contains("active")) return;
+      showSkillsView("memory"); knowledgeManager?.showReference(ref.id, ref.revision);
+    });
     workspaceLayout = new window.BotsTeamLayout(); workspaceLayout.init();
     deliveryUI = new window.BotsTeamDelivery({api:apiFetch,project:()=>currentProject,language:()=>currentLang,open:path=>workbench?.openArtifact(path)});
     if (window.BotsTeamTodos) todoDock = new window.BotsTeamTodos.TodoDock(document.getElementById("todo-dock"), {language:()=>currentLang,name:id=>{const member=employees.find(e=>e.id===id);return member?employeeDisplayName(member):"";}});
     if(window.BotsTeamQuestions)questionInbox=new window.BotsTeamQuestions.Inbox(document.getElementById("question-stack"),{language:()=>currentLang,project:()=>currentProject?.id||"",fetch:apiFetch,visible:q=>taskInCurrentView({channel:q.channel,assigned_employee_id:q.employee_id,conversation_id:q.conversation_id}),name:id=>{const member=employees.find(e=>e.id===id);return member?employeeDisplayName(member):"";},notice:showNotice});
     if(window.BotsTeamCredentials)credentialInbox=new window.BotsTeamCredentials({api:apiFetch,language:()=>currentLang,notice:showNotice});
-    if (window.BotsTeamConversations) conversationsUI = new window.BotsTeamConversations({api:apiFetch,project:()=>isDirectoryless()?null:currentProject,language:()=>currentLang,icon:mountIcon,onSelect:selectConversation,onRemoved:conversationRemoved,onDeleteState:updateWorkspaceUI,notice:showNotice,rerender:renderConversationRail});
+    if (window.BotsTeamConversations) conversationsUI = new window.BotsTeamConversations({api:conversationHistoryAPI,project:()=>isDirectoryless()?null:currentProject,language:()=>currentLang,icon:mountIcon,onSelect:selectConversation,onRemoved:conversationRemoved,onDeleteState:updateWorkspaceUI,notice:showNotice,rerender:renderConversationRail});
     if (window.BotsTeamTurnChanges) turnChangesUI = new window.BotsTeamTurnChanges({api:apiFetch,project:()=>currentProject,language:()=>currentLang,open:(path,mode)=>mode==="diff"?openFile(path,"diff"):workbench?.openArtifact(path),name:id=>{const member=employees.find(e=>e.id===id);return member?employeeDisplayName(member):"";}});
     if (window.BotsTeamTurnUsage) turnUsageUI = new window.BotsTeamTurnUsage({api:apiFetch,project:()=>currentProject,scope:()=>draftKey(),language:()=>currentLang,name:id=>{const member=employees.find(e=>e.id===id);return member?employeeDisplayName(member):"";}});
     if (conversationUI) conversationUI.footer = (group,latest) => window.BotsTeamTurnChanges.footer(group,[turnChangesUI?.card(group,latest),turnUsageUI?.card(group)]);
@@ -2500,6 +2515,7 @@
     document.getElementById("btn-stop-current").addEventListener("click", stopCurrentTasks);
     window.addEventListener("pagehide", () => { if (currentProject) composerDrafts.set(draftKey(), document.getElementById("chat-input-text").value); composerDrafts.flush?.(); });
     document.getElementById("dispatch-target-select").addEventListener("change", event => {
+      if (currentView.type === "project" && currentConversationId && lastLoadedTasks.some(taskInCurrentView)) showNotice(currentLang === "en" ? "This Bot continues the conversation history, which may contain earlier private references. Use a new conversation for separate history." : "此 Bot 将继续使用本对话历史，其中可能已有私有参考。需要隔离历史时请新建对话。");
       if (currentView.type === "project" && currentConversationId) rememberConversationTarget(currentConversationId, event.target.value);
       composerControls?.refresh();
       filterAndRenderTimeline(); updateWorkspaceUI();

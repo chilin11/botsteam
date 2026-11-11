@@ -75,7 +75,7 @@ function createEnv() {
     cancelAnimationFrame: id => frames.delete(id)
   };
   vm.createContext(ctx);
-  for (const f of ['remote.js', 'activity.js', 'messages.js', 'workbench.js', 'layout.js', 'turn-changes.js']) {
+  for (const f of ['remote.js', 'activity.js', 'messages.js', 'file-actions.js', 'workbench.js', 'layout.js', 'turn-changes.js']) {
     vm.runInContext(fs.readFileSync(path.join(__dirname, '../web', f), 'utf8'), ctx);
   }
   return { ctx, doc, el, storage, flush: () => { const b = [...frames.values()]; frames.clear(); b.forEach(fn => fn()); } };

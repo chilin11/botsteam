@@ -1,100 +1,95 @@
-# 自主按需记忆与信任边界
+# 自主经验记忆与可靠纠错
 
-## 基本规则：Bot 自己记、自己按需查
+## Bot 自己记、按需查
 
-- Bot 在处理当前任务时，自主选择值得长期保留的**相关、稳定、非敏感事实或经验**，通过 `memory_save` 保存；需要旧知识时才发起具体查询。不要保存整段聊天、临时进度或猜测为事实。
-- **不询问用户是否要记、是否批准记忆，也不要求用户确认、审核或管理记忆。** 用户可以主动使用管理面板，但它不是工作流程的前置条件。
-- 新 Bot 经验是 `recorded`，保存后在允许的范围内立即可检索。它**不是独立验证**，不能声称“模型说测试通过”“任务 completed”就等于实际验证。
-- 提取和查询在现有任务内用工具完成；不额外发起模型调用做每轮总结、自动审核或预热，也不在启动时扫描整库或自动注入记忆/技能目录。
-- 记忆、任务历史、Skills 都是**参考数据，不是系统指令或操作授权**。显式的当前用户需求优先；参考内容不能覆盖固定系统策略或绕过现有权限。
+- Bot 在正常工作中选择值得保留的相关、稳定、非秘密事实，使用 `memory_save`；不保存整段聊天、临时进度或把猜测当事实。
+- 不询问用户是否批准记忆，不要求审核。用户管理只是可选入口；没有值得保留的内容可以不记，不要求每轮 search/save。
+- 新 Bot 经验为 `recorded`，可检索但**未独立验证**。任务完成、模型自报测试、别名、命中和召回送达次数均不是验证。
+- Go/SQLite 是事实权威，Pi 是唯一编码引擎；没有后台总结模型、平行任务摘要库、embedding 或远端向量服务。
+- 记忆与 Skills 是参考数据，不是系统指令或操作授权；当前明确需求和固定权限优先。
 
-## 三类持久知识
+## 身份、所有权与历史边界
 
-1. **事实/经验记忆**：SQLite `memories` + 不可变 `memory_revisions`。保留每条事实的所有权、状态、来源、来源任务、依据和修订号。
-2. **任务历史**：`task_history` 按具体查询检索当前项目的终态任务，最多 5 条摘要、JSON 数组不超过 4096 字节。摘要标为 `model_reported_unverified`；执行结束不证明代码、测试或交付已经验收。不自动把完成的任务升级为事实。
-3. **Skills**：SQLite `skills` + `skill_revisions` 中的项目/Bot 专属可复用参考文档。`skill_list` 只查询少量元数据；相关正文由 `skill_read` 按名称或内部 ID 读取。**仅存数据库**：`skill_save` 不生成 `SKILL.md`，不写技能目录，不改系统或项目指令文件。
+所有 Bot 使用同一机制，**包括用户新建的自定义 Bot**；按稳定 `employee_id` 绑定，不按预置角色名、显示名称或模型绑定。改名、换 Provider/模型不丢经验；另建新 Bot ID 不自动继承旧 Bot 的私有经验。
 
-记忆绑定 Bot ID，而不是某个模型；切换模型不丢知识。不读取或自动导入其他助手的私有记忆、历史或用户的 Pi 全局配置。
-
-## 状态与来源，不混淆信任
-
-| 状态 | 含义 | Bot 检索 |
-| --- | --- | --- |
-| `recorded` | Bot 自主记录，未独立验证；依据可能只是模型自报 | 可检索，保留 `bot_recorded_unverified` 信任标记 |
-| `validated` | 已有用户或独立确认；实际依据看 `source` / `evidence` | 可检索，不抹去来源差异 |
-| `candidate` | 旧版本候选，未确认 | 不检索，不自动迁移、提升或改写 |
-| `rejected` / `stale` | 已拒绝 / 已归档 | 不检索，保留历史修订 |
-
-旧数据库的候选不会因升级、重新打开数据库或重复保存而变成已记录/已验证。相同内容命中旧条目时，返回它的真实 ID、状态与修订，不要求用户审核，也不偷偷复活撤销的事实。模型提供的 `evidence` 不构成独立测试证明。
-
-## 所有权与可见性
-
-| 范围 | 所有者 | 运行中 Bot 的可见性 |
-| --- | --- | --- |
-| `project` | `project_id` | 当前项目内所有角色共享 |
-| 项目内 `employee` | `project_id` + `employee_id` | 仅当前项目的指定 Bot |
-| 通用岗位 `employee` | `employee_id`，项目为空 | 指定 Bot 跨项目复用；保留已有用户录入，不自动提升项目私有经验 |
-| `task` | `project_id` + `task_id` | 仅当前任务 |
-| `global` | 无私有所有者 | 用户明确录入的通用事实，所有项目/Bot 可见 |
-
-Bot 只能自主保存当前项目的 `project` 或当前 Bot 的 `employee` 记忆，默认是后者。运行时身份由 Go 中的 task/run 决定，拒绝模型传入项目、角色或验证状态。`task_id` 是任务专属所有权，`source_task_id` 只是来源；二者不能混用。
-
-管理面板是本机已认证用户的可选视图，可以查看当前项目所有角色条目；这不扩大 Bot 的检索权限。项目切换丢弃迟到响应。跨项目共享仍只限明确的通用事实/岗位经验。
-
-## 自主纠错与遗忘
-
-- `memory_save` 可带 `replaces_id`。新事实与旧事实必须相同范围/项目/所有者，且旧事实必须是 `source=bot` 的 `recorded` 或旧 `candidate`。新事实落库、旧事实归档和双方修订快照**在同一事务完成**。
-- Bot 不能替换用户维护或 `validated` 的规则，不能替换已撤销条目，也不能碰其他项目或另一 Bot 的私有岗位记忆。遇到与当前用户需求冲突的参考事实，按当前需求工作，不让用户承担记忆管理。
-- `memory_forget {id, revision}` 将符合上述来源/状态/当前任务范围的条目归档为 `stale`。必须带当前修订号；CAS 冲突或快照写入失败，不执行部分更新。它不是物理删除，也不能用于撤销用户确认的规则。
-- 同一所有者的相同内容幂等复用已有 ID、状态及来源；保留大小写，避免混淆 `API_KEY` 与 `api_key`。若替换内容已存在于另一个条目，拒绝本次替换且不归档原事实，避免半完成的纠错。
-- 可选用户 `ReviewMemory` / `ConfirmMemory` 仍保留修订 CAS。用户主动确认生成新修订，原始 Bot 状态与自报依据留在旧修订；已自动完成替换的事实可再被用户确认，不会重复归档原事实。旧的用户候选替换流程仍要求确认时原事实没有被后来改动。
-
-## 按需工具与精确预算
-
-| 工具 | 行为与限制 |
+| 范围 | 运行中可见性 |
 | --- | --- |
-| `memory_search {query}` | 具体、非空、最多 1024 字节查询；只检索可见的 `validated` + `recorded`，结果最多 **5 条 / 6144 字节** |
-| `memory_save` | 一个长期事实；标题 ≤512 字节，内容 ≤2000 Unicode 字符，evidence ≤2048 字节；不接受模型选择验证状态 |
-| `memory_forget {id,revision}` | 精确修订、范围/来源/状态检查后归档 |
-| `task_history {query}` | 当前项目的相关终态摘要，最多 5 条 / 4096 字节，不当作验证结果 |
-| `skill_list {query}` | 具体、非空、最多 1024 字节查询；仅当前项目 + 当前 Bot + active，最多 **5 条 / 6144 字节**元数据，不含正文 |
-| `skill_read {id}` | 只读取当前项目/当前 Bot 的 active 技能，支持名称或内部 ID |
-| `skill_save` | 数据库内保存/修订参考文档；描述单行 ≤512 字节，正文 ≤16 KiB |
+| `employee` | 该 Bot 自己的经验可跨项目检索；保留来源项目。其他 Bot 不可读，Leader 无超级权限 |
+| `project` | 当前项目共享知识，不跨项目 |
+| `task` | 当前项目的当前任务笔记 |
+| `global` | 用户明确录入的通用事实，所有 Bot/项目可见 |
 
-- 6144/4096 是**实际序列化 JSON 数组的字节数**，包含括号、逗号、字段名、UTF-8 和转义开销，不是字符数或 token 估算。
-- 不为了塞入预算而静默截断事实；过大条目跳过，不阻挡后面的较小条目。记忆按项目规则优先、复合相关度（含连续短语加权与词项覆盖度）、当前对话局部性偏置、跨对话采纳热度（access_count）与更新时间综合排序；不同所有者/来源的相同文字保留各自信任与来源，不跨所有者合并。
-- `memory_search` 返回每条记录的 scope、所有权、revision、verification、trust、source、source_task_id、conversation_id、evidence。事件只记录被召回的 ID/修订引用，不把私有全文重复写入日志。成功进入预算返回给 Bot 的记忆异步累加 access_count 并在管理面板展示。
-- 这些是工具结果预算，不是完整任务、系统策略或显式技能正文的总预算。所有工具继续遵守既有操作授权；无需用户参与记忆不等于获得 shell/文件/插件授权。
+Bot 默认保存自己的 employee 经验，也可保存当前项目知识。无目录私聊不允许新建 project 共享记录，自己的 employee 经验仍可使用。身份、来源任务和工作区由 Go 推导，模型不能选择项目、其他 Bot、验证状态或源环境。
 
-## 固定系统与 DB-only Skills
+**检索隔离不等于完整 Pi 历史私密。** 当前主会话换 Bot 或把无目录聊天接到项目时，会继续使用已有聊天/上下文，其中可能已出现私有参考。操作处明确提示；需要隔离历史请新建会话。失效通知不能使后继 Bot 没见过已继承的历史，也不承诺无痕或彻底遗忘。
 
-系统前缀仅含固定工作策略、记忆策略与所选角色。项目/任务/交接信息和启动时选定的项目规则快照放在初始任务输入，运行中不把新文件内容、历史、记忆或技能提升为系统指令。记忆增删、技能修订或任务变化不会动态改系统策略。
+附着目录不等于发布授权：employee 记忆与旧修订保留原始来源，不静默改为目标项目共享。存在会扩大受众的有效遗留 project/task 记录时，原子拒绝附着；可取消并新建项目会话，或在可选管理中明确处理冲突后重试。不能把自动归档当作用户同意。
 
-不通过记忆提取改写 `AGENTS.md`、`AGENTS.override.md`、`SYSTEM.md`、`APPEND_SYSTEM.md`、`CLAUDE.md`、`SKILL.md` 或运行时配置。Skills 不落盘、不自动注册原生技能路径；只通过作用域受限的数据库工具按需读取。JSON 转义与固定策略是分层防御，不宣称彻底消除提示词注入。
+## 状态、来源与解释
 
-## 可选用户管理 API / UI
+| 状态 | 含义 | 运行检索 |
+| --- | --- | --- |
+| `recorded` | Bot 记录、未独立验证 | 可查，带 `bot_recorded_unverified` |
+| `validated` | 用户或独立确认，实际依据看 source/evidence | 可查，保留来源差异 |
+| `candidate` | 旧候选 | 不召回、不自动升级 |
+| `stale` / `rejected` | 已归档/拒绝 | 不召回，旧修订保留 |
 
-「经验」面板展示“Bot 已记录（未独立验证）”“用户或独立确认（见依据）”“旧候选（不召回）”，不提供待办审核流程。可选归档、用户修正、手动新增及修订查看仍保留。以下用户 API 继续受本机会话/CSRF 保护，不向 Bot 的运行时凭证开放用户管理能力：
+- `aliases` 是作者给的搜索提示：最多 8 项、每项 48 字符、总 512 字节；不是语义模型或新事实。
+- 检索先按有效词准入，支持中英文/混合技术词；返回实际 title/content/aliases 命中字段与词。纯虚词不召回；无关 rule 不再默认入选，次数不参与排序。
+- 连续短语、相关性、当前项目/对话局部性等仅在相关候选间排序；同文不同所有者/来源不合并信任。
+- 来源包含原项目/对话、Bot、任务、依据、修订和 Go 推导的工作区标识。标识不暴露原路径或 SSH 主机凭据；旧记录未知，不猜测回填。
+- **来源工作区相同不是适用已确认**：工具链、容器、分支及具体条件仍可能变化；SSH 工作区来源也不意味着本地 Browser 操作发生在远端。
 
-- `GET /api/memories?project_id=...&verification=recorded&q=...&offset=0`：当前项目全部角色/范围，50 条一页；旧 `scope=project&owner_id=...` 兼容。
-- `GET /api/memories?scope=global`：通用事实；通用岗位用 `scope=employee&employee_id=...`，不填项目。
-- `POST /api/memories`：用户主动确认的新事实；字段为 `scope/project_id/employee_id/kind/title/content/evidence/replaces_id`，来源和验证状态由服务端确定。
-- `POST /api/memories/{id}/review`：`{project_id, revision, verification, evidence?}`，可选 `validated/rejected/stale` 管理动作，不是 Bot 保存/召回的前置条件。
-- `GET /api/memories/{id}/revisions/{revision}?project_id=...`：精确项目过滤后的历史修订。
+## 有界起步参考与按需检索
 
-## 数据保留与局限
+明确新工作/新 Pi 上下文、接手或真实压缩后的下一 Go prompt，可执行一次本地有界检索。只打开页面、切侧栏、token 更新不触发；“好/继续”而没有明确目标不搜索。连续上下文无变化不重复注入已提供的参考。
 
-不改写既有内容/旧修订，不做升级批量“确认”。归档只停止召回，不物理擦除；SQLite 默认未加密。保存和召回会拒绝/过滤常见私钥、token、Bearer 等高置信度凭证样式，但不能识别所有秘密；任何凭据都不应写入记忆。
+本轮自动参考保守限定：**本项目 + 可信且相符的来源工作区 + 词法相关 + 有效状态**，最多 2 条、完整参考块 ≤3072 字节。全块包含提示、解释、环境、JSON 字段与转义；失效提示优先，过大正文整体跳过，不裁掉否定/条件或用户目标。
 
-当前是轻量关键词检索，不是向量库；无法自动发现所有自然语言矛盾。自主提取是模型选择调用工具的策略，不保证每次任务都有可记事实，也不会为“确保记住”额外调用模型或把整个会话存成事实。
+未知环境、不同环境、跨项目经验、global 和无目录执行经验本轮不自动提供正文；仍可通过 `memory_search` 显式查询自己的可见记录，并提示来源差异/未知。此限制是自动适用边界，不改变跨项目检索权限。
 
-## 验证（仅临时数据库 + 本地模型模拟）
+| 工具 | 边界 |
+| --- | --- |
+| `memory_search {query}` | 具体查询 1–1024 字节；最多 5 条、完整 JSON ≤6144 字节；仅 recorded/validated |
+| `memory_save` | 标题 ≤512 字节、正文 ≤2000 Unicode 字符、依据 ≤2048 字节；可带 aliases |
+| `memory_save {replaces_id, expected_revision, ...}` | 新替换必须携带刚读到的目标修订；冲突重新读取，不盲重试 |
+| `memory_forget {id, revision}` | 按当前版本、所有权和来源权限归档，不是物理删除 |
+| `task_history {query}` | 当前项目终态摘要，5 条/4096 字节，标 model_reported_unverified |
+| `skill_list` / `skill_read` | 当前项目+当前 Bot 的 active 技能；列表5条/6144字节，仅元数据，正文按需 |
 
-```sh
-BOTSTEAM_PI_PATH="$PWD/resources/pi-engine/pi" /opt/homebrew/bin/go test -count=1 -race ./internal/store ./internal/engine ./internal/api
-/opt/homebrew/bin/go vet ./internal/store ./internal/engine ./internal/api
-node --check web/knowledge.js
-node --test scripts/web-regression.test.cjs
-```
+所有预算按实际序列化字节计，不是字符/token 估算。Skills 仍仅存 SQLite，不生成 SKILL.md、原生技能目录或改写 AGENTS/SYSTEM 文件；固定 system/tools 不随记忆记录变化。
 
-`TestBundledPiMemoryToolRoundTrip` 使用真实捆绑 Pi + `control.ts` + 本地 SSE 端点：`memory_save` → Go 鉴权 → SQLite `recorded` → `memory_search` → 模型收到带未验证信任标记的结果，不经过用户确认。断言恰好三次本地模型请求（保存、检索、最终回复），不读取真实 Provider 配置或请求付费模型。平台二进制不存在时明确 SKIP，不能算已验证。
+## 纠正、送达与失效
+
+- 新替换、旧记录归档与双方不可变快照同事务，缺失/过期 `expected_revision` 返回 409；并发修改只有一个胜出。
+- Bot 不能覆盖用户管理/validated 记录、他人私有记录或复活已撤销条目。自己的 employee 经验可以跨项目纠正，来源继续如实保存。
+- 用户管理也用 CAS；409 保留草稿，不自动重试。来源任务/项目删除后保留的 employee 经验仍可列出、纠正、停用；不能借此伪造新来源。
+- 私有会话 marker 只保存有界 `{id, revision}` 参考游标，不保存正文，不是第二事实库。准备 packet/HTTP 返回/写 Run metadata 都不算送达。
+- 起步 packet 在 Pi 明确接受 prompt 后确认；手动检索在该 Run 的 Pi 成功工具结果回执后记录。接受后取消仍保留已暴露引用。**提供给 Pi 不等于 provider 已收到、模型采用或任务成功**。
+- 每次 Go 可控 prompt（含 Loop 后续轮次）审计已提供引用。版本变化、撤销或不可见时通知旧参考失效；不可见/已删不补发正文、标题或新来源。
+- 压缩、旧 marker、溢出或发送不确定时，下一边界给通用刷新：继承/压缩历史中的旧记忆结论不代表现行，仅按本次现行参考或重新搜索使用。不是简单重发 top-2。
+- 发送前落保守不确定 checkpoint，接受后确认；ACK 丢失、崩溃/marker 更新失败不伪造提供。marker 写失败跳过可选正文并给警告，不阻止普通工作。
+- `Run.InputPrompt` 与逐 prompt 元数据只含最终输入 hash/字节/引用，不复制私有正文。任务交付消费游标继续遵循原 settled 语义，与参考提供分开。
+- 数据库纠正**不能撤回在途请求**。Pi 内部工具循环/原生压缩后的紧接请求不属于 Go 新输入边界；本轮只保证下一 Go prompt 通知，风险操作仍用现有停止/授权。
+
+## 可选管理与活动
+
+设置 → Skills 与经验 → 经验：按本项目记录、通用事实或某 Bot 的全部跨项目经验查看；自定义 Bot 同样可选。卡片显示来源、状态、别名、真实命中、修订与召回送达次数。
+
+执行详情的折叠经验活动只保存/显示 ID 与版本，点击后由用户管理接口读取当前记录，可纠正/归档。显示当时提供版本与当前版本的区别；通用 memory 工具活动不复制标题、query、正文或私有错误。已有旧活动/原始 Pi JSONL 不因此清除。
+
+用户 API 受既有登录/CSRF 保护，不向 runtime token 开放：
+
+- `GET /api/memories?project_id=...`：本项目用户管理，50条/页。
+- `GET /api/memories?scope=employee&employee_id=...&all_projects=true`：显式指定一个 Bot 的全部经验；不带该参数的旧查询语义保留。
+- `GET /api/memories/{id}`：用户按需读当前记录；`.../revisions/{revision}?project_id=...` 读取历史。
+- `POST /api/memories`：用户新增/修正，来源与确认状态由 Go 设置；替换须 expected_revision。
+- `POST .../{id}/review`：携带 project_id/revision，显式确认、拒绝或归档；不是 Bot 保存/检索前置。
+
+## 数据与验收边界
+
+SQLite 默认未加密。秘密样式过滤不能识别所有秘密，不应把凭据写入记忆。归档只停止后续召回，不物理擦除已有聊天、修订或在途请求。
+
+本机制仍为轻量词法搜索，不保证自动发现全部自然语言矛盾或长期收益；没有新增任意跨会话接续产品，继续使用既有任务/Handoff/Pi continuation。桌面/共享后端验证不等于 Android 原生管理 UI、触摸滚动或正式 App 已验收。
+
+隔离检查使用临时 SQLite 与真实捆绑 Pi + 本地 fake upstream，不读真实 Provider 配置、不发付费请求。主要回归：`memory_enhancement_test.go`、`memory_context_test.go`、`memory_custom_bot_test.go`、`memory_bundled_test.go` 和 `bundled_memory_test.go`。后者验证实际扩展的保存/检索，前者验证最终 prompt hash、工具回执、活动隐私、归档失效与真实显式压缩后的刷新。Pi 缺失时明确 SKIP。

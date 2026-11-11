@@ -48,30 +48,74 @@
 @keyframes team-chat-breathe { 50% { opacity: .35; } }
 @media (prefers-reduced-motion: reduce) { .team-chat-message .team-chat-status::before { animation: none; } }
 
-/* Fixed-size graph nodes keep dependency arrows exact at every viewport width.
-   Only this region scrolls; no resize observer or extra scheduling state. */
-.team-structure { margin: 8px 0 12px; min-width: 0; }
-.team-structure[hidden], .team-structure-scroll[hidden], .team-structure-legend[hidden] { display: none; }
-.team-structure-header { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; min-height: 30px; }
-.team-structure-toggle { padding: 4px 0; border: 0; background: none; color: var(--text-muted); font: 500 11.5px var(--font-sans); cursor: pointer; }
-.team-structure-toggle:hover { color: var(--text-main); }
-.team-structure-legend { color: var(--text-dim); font-size: 10px; }
-.team-structure-scroll { max-width: 100%; max-height: min(300px, 36vh); overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; border: 1px solid var(--border-subtle); border-radius: 10px; background: var(--bg-card); }
+/* Delegation routing sheet. Geometry is shared with Pipeline.DIAGRAM; the graph
+   scrolls rather than shrinking text. All color derives from the active theme. */
+.team-structure { --diagram-accent: var(--accent-cyan); --diagram-paper: color-mix(in srgb, var(--bg-card) 80%, var(--bg-canvas)); margin: 10px 0 18px; min-width: 0; border: 1px solid var(--border-subtle); border-radius: 14px; background: var(--diagram-paper); box-shadow: 0 3px 12px rgb(0 0 0 / 3%); overflow: hidden; isolation: isolate; }
+.team-structure[hidden], .team-structure-scroll[hidden], .team-structure-legend[hidden], .team-structure-kind[hidden] { display: none; }
+.team-structure-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 12px; min-height: 48px; padding: 0 14px; background: linear-gradient(105deg, color-mix(in srgb, var(--diagram-accent) 6%, transparent), transparent 65%); }
+.team-structure-toggle { display: inline-flex; align-items: center; gap: 9px; min-height: 46px; min-width: 0; padding: 0; border: 0; background: none; color: var(--text-main); font: 600 12px var(--font-sans); cursor: pointer; }
+.team-structure-toggle > svg { flex: 0 0 20px; color: var(--diagram-accent); }
+.team-structure-toggle:hover .team-structure-heading { text-decoration: underline; text-underline-offset: 4px; }
+.team-structure-count { padding: 1px 6px; border: 1px solid var(--border-subtle); border-radius: 5px; color: var(--text-muted); font-size: 10px; font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.team-structure-chevron { margin-left: 2px; color: var(--text-dim); transition: transform .15s ease; }
+.team-structure[data-open="false"] .team-structure-chevron { transform: rotate(-90deg); }
+.team-structure-signal { display: inline-flex; align-items: center; gap: 6px; color: var(--text-muted); font-size: 10.5px; white-space: nowrap; }
+.team-structure-signal::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
+.team-structure-signal[data-tone="running"] { color: var(--diagram-accent); }
+.team-structure-signal[data-tone="attention"] { color: var(--accent-amber); }
+.team-structure-signal[data-tone="quiet"]::before { display: none; }
+.team-structure-scroll { max-width: 100%; max-height: min(360px, 44vh); overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--border-medium) transparent; border-block: 1px solid var(--border-subtle); background-image: radial-gradient(circle, color-mix(in srgb, var(--text-dim) 15%, transparent) .7px, transparent .8px), radial-gradient(ellipse at 25% 0, color-mix(in srgb, var(--diagram-accent) 4%, transparent), transparent 65%); background-size: 16px 16px, 100% 100%; }
 .team-structure-canvas { position: relative; min-width: 100%; }
-.team-structure-canvas > svg { position: absolute; inset: 0; pointer-events: none; }
-.team-structure-edge { fill: none; stroke: var(--text-dim); stroke-width: 1.2; }
-.team-structure-edge.is-delegation { stroke-dasharray: 4 3; }
-.team-structure-node { position: absolute; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-content: center; gap: 5px 8px; width: 184px; height: 76px; padding: 10px; border: 1px solid var(--border-medium); border-radius: 8px; background: var(--bg-main, var(--bg-card)); color: var(--text-main); text-align: left; cursor: pointer; }
-.team-structure-node:hover:not(:disabled) { border-color: var(--text-muted); }
-.team-structure-node:disabled { cursor: default; opacity: .65; }
-.team-structure-name { min-width: 0; font-size: 11.5px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.team-structure-status { max-width: 78px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--text-dim); font-size: 10px; }
-.team-structure-task { grid-column: 1 / -1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--text-muted); font-size: 10.5px; }
-.team-structure-node[data-state="running"] { border-color: var(--accent-emerald); }
-.team-structure-node:is([data-state="done"], [data-state="approved"]) .team-structure-status { color: var(--accent-emerald); }
-.team-structure-node:is([data-state="approval"], [data-state="changes"], [data-state="blocked"]) .team-structure-status { color: var(--accent-amber); }
-.team-structure-node[data-state="failed"] .team-structure-status { color: var(--accent-rose); }
-.team-structure-toggle:focus-visible, .team-structure-node:focus-visible, .team-structure-scroll:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
+.team-structure-canvas > svg { position: absolute; inset: 0; pointer-events: none; overflow: visible; }
+.team-structure-lane { position: absolute; top: 18px; width: 196px; color: var(--text-dim); font: 500 10px/1.4 var(--font-sans); letter-spacing: .09em; }
+.team-structure-lane::after { content: ""; display: inline-block; width: 26px; height: 1px; margin-left: 9px; vertical-align: middle; background: var(--border-subtle); }
+.team-structure-route { fill: none; stroke: color-mix(in srgb, var(--text-dim) 55%, var(--diagram-paper)); stroke-width: 1.35; stroke-linejoin: round; stroke-linecap: round; transition: stroke .15s, opacity .15s; }
+.team-structure-route[data-state="active"] { stroke: var(--diagram-accent); stroke-width: 2; }
+.team-structure-route[data-state="attention"] { stroke: var(--accent-amber); stroke-width: 2; }
+.team-structure-route[data-state="failed"] { stroke: var(--accent-rose); stroke-width: 2; }
+.team-structure-route.is-delegation .team-structure-edge { stroke-dasharray: 4 5; }
+.team-structure[data-highlight="true"] .team-structure-route[data-related="false"][data-state="idle"] { opacity: .3; }
+.team-structure[data-highlight="true"] .team-structure-route[data-related="true"] { stroke-width: 2.2; }
+.team-structure[data-highlight="true"] .team-structure-route[data-related="true"][data-state="idle"] { stroke: var(--diagram-accent); }
+.team-structure-node { --node-accent: var(--border-medium); box-sizing: border-box; position: absolute; display: flex; flex-direction: column; gap: 8px; width: 196px; height: 112px; padding: 11px 12px 9px; border: 1px solid var(--border-medium); border-radius: 10px; background: var(--bg-card); color: var(--text-main); font-family: var(--font-sans); text-align: left; cursor: pointer; box-shadow: 0 2px 4px rgb(0 0 0 / 4%), inset 0 1px 0 color-mix(in srgb, var(--text-main) 4%, transparent); transition: border-color .15s, box-shadow .15s; }
+.team-structure-node::before, .team-structure-node::after { content: ""; position: absolute; top: calc(50% - 3px); width: 5px; height: 5px; border: 1px solid var(--node-accent); border-radius: 50%; background: var(--bg-card); }
+.team-structure-node::before { left: -4px; }
+.team-structure-node::after { right: -4px; }
+.team-structure-node[data-coordinator="true"]::before { display: none; }
+.team-structure-node:hover, .team-structure-node:focus-visible { border-color: var(--diagram-accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--diagram-accent) 9%, transparent), 0 4px 10px rgb(0 0 0 / 6%); }
+.team-structure-node-top, .team-structure-node-bottom { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.team-structure-name { flex: 1; min-width: 0; font-size: 11.5px; font-weight: 600; line-height: 16px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.team-structure-kind { flex: 0 0 auto; color: var(--text-muted); font-size: 9px; line-height: 14px; letter-spacing: .03em; }
+.team-structure-task { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; height: 32px; flex: 0 0 32px; min-width: 0; overflow: hidden; color: var(--text-muted); font-size: 11px; line-height: 16px; overflow-wrap: anywhere; }
+.team-structure-node-bottom { padding-top: 7px; border-top: 1px solid var(--border-subtle); color: var(--text-dim); }
+.team-structure-status { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 10px; line-height: 14px; }
+.team-structure-mark { display: inline-flex; align-items: center; justify-content: center; width: 12px; height: 12px; flex: 0 0 12px; font-size: 10px; font-weight: 600; }
+.team-structure-inspect { flex: 0 0 12px; color: var(--text-dim); font-size: 12px; }
+.team-structure-node[data-state="running"] { --node-accent: var(--diagram-accent); border-color: color-mix(in srgb, var(--diagram-accent) 75%, var(--border-subtle)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--diagram-accent) 6%, transparent), 0 3px 9px rgb(0 0 0 / 5%); }
+.team-structure-node[data-state="running"] .team-structure-node-bottom { color: var(--diagram-accent); }
+.team-structure-node[data-state="running"] .team-structure-mark { font-size: 8px; }
+.team-structure-node:is([data-state="done"], [data-state="approved"], [data-state="skipped"]) .team-structure-node-bottom { color: var(--accent-emerald); }
+.team-structure-node:is([data-state="approval"], [data-state="changes"], [data-state="blocked"]) .team-structure-node-bottom { color: var(--accent-amber); }
+.team-structure-node[data-state="failed"] .team-structure-node-bottom { color: var(--accent-rose); }
+.team-structure-node:is([data-state="approval"], [data-state="failed"], [data-state="changes"], [data-state="blocked"]) .team-structure-mark { border: 1px solid currentColor; border-radius: 3px; font-size: 9px; }
+.team-structure-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 15px; padding: 9px 14px; color: var(--text-muted); font-size: 10px; line-height: 16px; }
+.team-structure-key { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.team-structure-key::before { content: ""; width: 18px; border-top: 1px solid var(--text-dim); }
+.team-structure-key.is-delegation::before { border-top-style: dashed; }
+.team-structure-hint { margin-left: auto; color: var(--text-dim); }
+.team-structure-toggle:focus-visible, .team-structure-node:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 3px; border-radius: 6px; }
+.team-structure-scroll:focus-visible { outline: 2px solid var(--border-focus); outline-offset: -3px; }
+@media (max-width: 480px) {
+  .team-structure-header { padding-inline: 12px; gap: 0 8px; }
+  .team-structure-toggle { gap: 6px; }
+  .team-structure-signal { font-size: 10px; }
+  .team-structure-legend { padding-inline: 12px; gap: 4px 12px; }
+  .team-structure-hint { margin-left: 0; }
+  .team-chat-stop { flex-basis: 32px; width: 32px; height: 32px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .team-structure *, .team-structure *::before, .team-structure *::after { transition: none; animation: none; scroll-behavior: auto; }
+}
 
 /* Settled-turn footer: one line of small links under the Leader's summary. */
 .turn-footer { display: flex; flex-direction: column; min-width: 0; margin: 2px 0 12px; }

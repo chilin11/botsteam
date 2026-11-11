@@ -26,7 +26,7 @@ function fixture(saved) {
   const document={getElementById:el,querySelector:()=>el('viewport'),documentElement:new Element(),createElement:tag=>{const node=new Element();node.tagName=tag;return node;}};
   const frames=new Map();let frameID=0;
   const context={window:{innerWidth:1800,addEventListener(){}},document,localStorage:{getItem:key=>storage.get(key),setItem:(key,value)=>storage.set(key,value)},requestAnimationFrame:fn=>{frames.set(++frameID,fn);return frameID;},cancelAnimationFrame:id=>frames.delete(id)};
-  vm.createContext(context);for(const file of ['remote.js','activity.js','messages.js','workbench.js','layout.js','delivery.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'../web',file),'utf8'),context);
+  vm.createContext(context);for(const file of ['remote.js','activity.js','messages.js','file-actions.js','workbench.js','layout.js','delivery.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'../web',file),'utf8'),context);
   const layout=new context.window.BotsTeamLayout();layout.init();
   const delivery=new context.window.BotsTeamDelivery({project:()=>project,language:()=>language,api:url=>{requests.push(url);return api(url);},open:p=>opens.push(p)});
   return {layout,delivery,el,context,document,requests,opens,storage,setProject:p=>{project=p;},setLanguage:l=>{language=l;},setAPI:fn=>{api=fn;},flush:()=>{const batch=[...frames.values()];frames.clear();batch.forEach(fn=>fn());}};

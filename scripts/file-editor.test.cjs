@@ -74,3 +74,11 @@ test('editor binds its controls once and reset preserves a previous project save
   finish(response({ version: 'v2' })); await saving;
   assert.equal(f.editor.path, ''); assert.equal(f.el('code-content').value, ''); assert.equal(f.editor.hasUnsavedChanges(), false);
 });
+
+test('local binary and oversized responses fall back to the download/reveal callback, not a missing-file editor',async()=>{
+  const f=fixture(),downloads=[];f.setProject({id:'A',root_path:'/work/A'});
+  f.editor.options.download=async(...args)=>{downloads.push(args);return {status:'revealed'};};
+  f.setHandler(async()=>response({error:'file is not UTF-8 text or exceeds 512 KiB'},415));
+  assert.equal((await f.editor.open('artifact.bin')).status,'revealed');assert.deepEqual(downloads,[['artifact.bin',false,true]]);assert.deepEqual(f.notices,[]);assert.equal(f.editor.path,'');
+  f.setHandler(async()=>response({error:'cannot read allowed text file'},404));await f.editor.open('missing.bin');assert.equal(downloads.length,1);assert.match(f.notices.at(-1),/cannot read/);
+});

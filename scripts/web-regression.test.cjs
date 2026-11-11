@@ -28,6 +28,7 @@ class Element {
   getAttribute(name) { return this.attributes[name]; }
   removeAttribute(name) { delete this.attributes[name]; }
   focus() {}
+  getBoundingClientRect() { return {top:0,bottom:this.clientHeight,height:this.clientHeight}; }
   querySelectorAll() { return []; }
   dispatchEvent(event) { this.listeners[event.type]?.(event); return true; }
 }
@@ -36,14 +37,14 @@ function fixture(initialStorage = {}, markdown = false, scroll = false) {
   const elements = new Map(); const writes = []; const taskWrites = []; const cancelWrites = []; const sources = []; const moves = []; let accept = true; let fileResponse, listResponse, saveResponse, taskResponse, fetchResponse, moveResponse;
   const timers = new Set();
   const storage = new Map([['botsteam_lang','en'], ...Object.entries(initialStorage)]);
-  const document = { getElementById(id) { if (!elements.has(id)) elements.set(id, new Element()); return elements.get(id); }, createElement: tag => new Element(tag), querySelectorAll: () => [], querySelector: () => null };
+  const document = { getElementById(id) { if (!elements.has(id)) elements.set(id, new Element()); return elements.get(id); }, createElement: tag => new Element(tag), createElementNS: (_namespace, tag) => new Element(tag), querySelectorAll: () => [], querySelector: () => null };
   document.getElementById('chat-timeline').appendChild(new Element());
   const frames = [], observers = [];
   if (scroll) {
     const timeline = document.getElementById('chat-timeline'); let top = 0;
     timeline.clientHeight = 100; timeline.extraHeight = 0;
     Object.defineProperty(timeline, 'scrollHeight', {get: () => Math.max(100, timeline.children.length * 300 + timeline.extraHeight)});
-    Object.defineProperty(timeline, 'scrollTop', {get: () => Math.min(top, Math.max(0, timeline.scrollHeight - timeline.clientHeight)), set: value => {top = Math.max(0, Math.min(value, timeline.scrollHeight - timeline.clientHeight));}});
+    Object.defineProperty(timeline, 'scrollTop', {get: () => (top = Math.min(top, Math.max(0, timeline.scrollHeight - timeline.clientHeight))), set: value => {top = Math.max(0, Math.min(value, timeline.scrollHeight - timeline.clientHeight));}});
   }
   const pending = () => new Promise(() => {});
   const context = { console, document, TextEncoder, navigator: { language: 'en' }, localStorage: { getItem: key => storage.get(key) || null, setItem: (key,value) => storage.set(key,value) }, setTimeout(callback,delay) {const timer={callback,delay};timers.add(timer);return timer;}, clearTimeout(timer) {timers.delete(timer);}, alert() {}, confirm: () => accept, EventSource: class { constructor(url) {this.url=url;this.listeners={};sources.push(this);} addEventListener(name,fn) {this.listeners[name]=fn;} close() {this.closed=true;} }, FormData: class {}, Event: class { constructor(type) { this.type = type; } }, fetch: async (url, options = {}) => {
@@ -61,10 +62,11 @@ function fixture(initialStorage = {}, markdown = false, scroll = false) {
   } };
   let source = fs.readFileSync(path.join(root, 'web/app.js'), 'utf8');
   const marker = '  initSession();'; assert.equal(source.split(marker).length, 2, 'test entry point must be uniquely anchored');
-  source = source.replace(marker, `  globalThis.harness = { switchProject, switchView, filterAndRenderTimeline: (tasks) => { if(tasks)lastLoadedTasks=tasks; filterAndRenderTimeline(tasks); }, openFile, saveCurrentFile, renderTimeline: tasks => { lastLoadedTasks=tasks; renderTimeline(tasks); }, handleStreamEvent,
+  source = source.replace(marker, `  globalThis.harness = { switchProject, switchView, filterAndRenderTimeline: (tasks) => { if(tasks){lastLoadedTasks=tasks;if(timelineLoad){timelineLoad.status='ready';clearTimeout(timelineLoad.timer);}} filterAndRenderTimeline(tasks); }, openFile, saveCurrentFile, renderTimeline: tasks => { lastLoadedTasks=tasks; if(timelineLoad){timelineLoad.status='ready';clearTimeout(timelineLoad.timer);} renderTimeline(tasks); }, handleStreamEvent,
     apiFetch, startSSE, pollStatus, focusTask, copyReply, setClipboard: fn => {navigator.clipboard={writeText:fn};}, flushDrafts: () => composerDrafts.flush?.(),
     setWorkbench: value => {workbench=value;}, connection: () => streamState, simulateStartup: () => {viewSwitchSequence=0;},
-    hasUnsavedChanges, handleBeforeUnload, setupConversations: () => { conversationsUI = new window.BotsTeamConversations({api:apiFetch,project:()=>currentProject,language:()=>currentLang,onSelect:selectConversation,notice:showNotice,rerender:renderConversationRail});conversationsUI.reset();return conversationsUI; },
+    setupFileActions: postMessage => {window.webkit={messageHandlers:{fileAction:{postMessage}}};workbench=new window.BotsTeamWorkbench({project:()=>currentProject,language:()=>currentLang,notice:showNotice,browserContext});},
+    hasUnsavedChanges, handleBeforeUnload, retryTimelineLoad, timelineLoadState:()=>timelineLoad?.status, setupConversations: () => { conversationsUI = new window.BotsTeamConversations({api:conversationHistoryAPI,project:()=>currentProject,language:()=>currentLang,icon:()=>{},onSelect:selectConversation,notice:showNotice,rerender:renderConversationRail});conversationsUI.reset();return conversationsUI; },
     renderFileList, downloadRemote, markdownOptions, loadPluginsList, renderPluginsTable, loadFiles, loadTasks, loadProjects, updateWorkspaceUI, handleComposerKeydown, handleSendOrStop, saveComposerDraft, submitCurrentTask, submitSteer, currentSteerRoot, updateSendStopButton, stopCurrentTasks, openLoopTask,
     renderTargetPicker, renderSidebarBots, selectConversation, employeeDisplayName, projectDisplayName, updateModelContextTip: (...args) => roleEditor().updateModelContextTip(...args), updateContextUI, changeBotWorkspace, openBotSettings, renderBotSwitcher: (...args) => roleEditor().renderList(...args), loadBotConfigIntoForm: id => roleEditor().load(id), saveBotConfiguration: () => roleEditor().save(), loadEmployees, employees: () => employees, renderHeroTeam, contextMeter: mainContextUI,
     setLanguageForTest: value => { currentLang = value; }, setProviders: value => { configuredProviders = value; },
@@ -72,7 +74,7 @@ function fixture(initialStorage = {}, markdown = false, scroll = false) {
     setProjects: p => { projects = p; }, setEmployees: e => { employees = e; }, refs: () => taskCards, activeTasks: () => activeTaskIDs, setupTimelineScroll };`);
   context.window={};
   if (scroll) { context.window.requestAnimationFrame = fn => frames.push(fn); context.ResizeObserver = class { constructor(fn) {this.fn=fn;observers.push(this);} observe() {} disconnect() {} }; }
-  vm.createContext(context);for(const file of [...(markdown?['vendor/marked.umd.js','workbench.js']:[]),'file-editor.js','remote.js','chat-state.js','conversations.js','messages.js','activity.js','pipeline.js','team-block.js','context.js','localize.js','ssh-recovery.js','i18n.js','roles.js'])vm.runInContext(fs.readFileSync(path.join(root,'web',file),'utf8'),context);vm.runInContext(source, context);
+  vm.createContext(context);for(const file of [...(markdown?['vendor/marked.umd.js','markdown-dom.js','file-actions.js','workbench.js']:[]),'file-editor.js','remote.js','chat-state.js','chat-scroll.js','conversations.js','messages.js','activity.js','pipeline.js','team-block.js','context.js','localize.js','ssh-recovery.js','i18n.js','roles.js'])vm.runInContext(fs.readFileSync(path.join(root,'web',file),'utf8'),context);vm.runInContext(source, context);
   if (scroll) context.harness.setupTimelineScroll();
   context.harness.setProjects([{ id: 'A' }, { id: 'B' }]); context.harness.switchProject('A');
   return { ...context.harness, document, writes, taskWrites, cancelWrites, storage, sources, moves, setMoveResponse: fn => {moveResponse=fn;}, setFetch: fn => {fetchResponse=fn;}, setConfirm: value => { accept = value; }, setFileResponse: value => { fileResponse = value; },
@@ -223,11 +225,11 @@ function knowledgeFixture(language = 'en') {
   const document = { createElement: create, getElementById(id) { if (!elements.has(id)) elements.set(id, create('div')); return elements.get(id); } };
   const context = { window: {}, document, URLSearchParams };
   vm.createContext(context); vm.runInContext(fs.readFileSync(path.join(root, 'web/knowledge.js'), 'utf8'), context);
-  let memories = [];
+  let memories = [], responder;
   const manager = new context.window.BotsTeamKnowledge(async (url, options) => {
-    requests.push({ url, options }); return { ok: true, json: async () => url.startsWith('/api/skills') ? [] : memories };
+    requests.push({ url, options }); return responder ? responder(url, options) : { ok: true, json: async () => url.startsWith('/api/skills') ? [] : memories };
   }, () => ({ id: 'project' }), () => [], () => language);
-  return { manager, document, requests, setMemories: value => { memories = value; } };
+  return { manager, document, requests, setMemories: value => { memories = value; }, setResponse: fn => { responder = fn; } };
 }
 
 function descendants(node) { return node.children.flatMap(child => [child, ...descendants(child)]); }
@@ -246,7 +248,7 @@ test('memory UI makes autonomous recording explicit and user management optional
     const card = f.manager.items.children[0];
     assert.match(card.textContent, /source-task/); assert.match(card.textContent, /model report only/);
     assert.match(card.textContent, language === 'en' ? /Thread: conv-thread-1/ : /来源对话: conv-thread-1/);
-    assert.match(card.textContent, language === 'en' ? /Recalls: 3/ : /采纳: 3/);
+    assert.match(card.textContent, language === 'en' ? /Recall deliveries: 3/ : /召回送达: 3/);
     assert.match(card.textContent, /<img src=x/); assert.equal(descendants(card).some(node => node.tagName === 'img'), false, 'reference text must not become DOM markup');
     const buttons = descendants(card).filter(node => node.tagName === 'button').map(node => node.textContent);
     assert.ok(buttons.includes(language === 'en' ? 'Archive' : '归档停用'));
@@ -261,6 +263,29 @@ test('legacy candidate UI is not recalled or promoted and offers only optional r
   const buttons = descendants(card).filter(node => node.tagName === 'button').map(node => node.textContent);
   assert.deepEqual(buttons, ['Archive', 'View revision']);
   assert.equal(f.requests.length, 0);
+});
+
+test('memory correction submits observed revision and aliases; conflict retains draft and never retries', async () => {
+  const f = knowledgeFixture();
+  const memory = { id: 'memory-cas', project_id: 'project', scope: 'project', kind: 'lesson', verification: 'recorded', revision: 3, source: 'bot', title: 'Clipboard', content: 'original', aliases: ['复制失败', '<img src=x>'], retrieval: {method:'keyword',fields:['aliases'],matched_terms:['复制','失败']} };
+  f.setMemories([memory]); await f.manager.refresh();
+  const card = f.manager.items.children[0];
+  assert.match(card.textContent, /Keyword match: aliases/); assert.match(card.textContent, /复制/);
+  assert.equal(descendants(card).some(node => node.tagName === 'img'), false);
+  descendants(card).find(node => node.tagName === 'button' && node.textContent === 'Optional user correction').listeners.click();
+  assert.equal(f.manager.aliases.value, '复制失败\n<img src=x>');
+  f.manager.content.value = 'my unsaved correction'; f.manager.aliases.value = '  复制按钮失败 \n clipboard \n';
+  let resolve;
+  f.setResponse(() => new Promise(done => {resolve=done;}));
+  const pending = f.manager.create(); await f.manager.create();
+  assert.equal(f.requests.filter(request => request.options?.method === 'POST').length, 1, 'pending submission is single-flight');
+  const body = f.requests.at(-1).options.body;
+  assert.equal(body.expected_revision, 3); assert.equal(body.replaces_id, memory.id);
+  assert.deepEqual(Array.from(body.aliases), ['复制按钮失败','clipboard']);
+  resolve({ok:false,status:409,json:async()=>({error:'memory revision conflict; reload before changing it'})}); await pending;
+  assert.equal(f.manager.content.value, 'my unsaved correction'); assert.equal(f.manager.replacement.revision, 3);
+  assert.equal(f.manager.save.disabled, false); assert.match(f.manager.feedback.textContent, /revision conflict/);
+  assert.equal(f.requests.filter(request => request.options?.method === 'POST').length, 1, 'conflict must not blindly retry');
 });
 
 test('active team: Enter steers with a draft; the main button always stops the whole turn', async () => {
@@ -352,7 +377,7 @@ test('project switches preserve independent composer drafts and clear old task c
   const f = fixture(); const input = f.document.getElementById('chat-input-text');
   input.value = 'draft A'; f.filterAndRenderTimeline([task('completed')]); f.switchProject('B');
   assert.equal(input.value, ''); f.switchView({ type: 'project', id: 'B' });
-  assert.equal(f.document.getElementById('chat-timeline').children.length, 1);
+  const timeline=f.document.getElementById('chat-timeline');assert.equal(timeline.children.length,2);assert.equal(timeline.children[1].className,'workbench-empty timeline-load-state');assert.match(timeline.textContent,/Loading conversation/);
   input.value = 'draft B'; f.switchProject('A'); assert.equal(input.value, 'draft A');
   f.switchProject('B'); assert.equal(input.value, 'draft B');
 });
@@ -1254,8 +1279,8 @@ async function scrollChromiumRegression() {
       let data = fs.readFileSync(file);
       if (url.pathname === '/app.js') data = Buffer.from(data.toString().replace('  initSession();', `
         window.scrollTest = {switchProject, loadTasks, select:id=>conversationsUI.select(id), render:tasks=>{lastLoadedTasks=tasks;filterAndRenderTimeline(tasks);},
-          event:ev=>handleStreamEvent(ev,true), state:()=>({project:currentProject?.id,conversation:currentConversationId,count:lastLoadedTasks.length,replayed:Object.values(taskStreams).some(s=>s.lastID>0)}),
-          init:()=>{setupTimelineScroll();projects=[{id:'A'},{id:'B'}];conversationsUI=new window.BotsTeamConversations({api:apiFetch,project:()=>currentProject,language:()=>currentLang,icon:()=>{},onSelect:selectConversation,notice:showNotice,rerender:renderConversationRail});}};
+          event:ev=>handleStreamEvent(ev,true), controller:()=>timelineScroll, state:()=>({project:currentProject?.id,conversation:currentConversationId,count:lastLoadedTasks.length,replayed:Object.values(taskStreams).some(s=>s.lastID>0)}),
+          init:()=>{setupTimelineScroll();projects=[{id:'A'},{id:'B'}];conversationsUI=new window.BotsTeamConversations({api:conversationHistoryAPI,project:()=>currentProject,language:()=>currentLang,icon:()=>{},onSelect:selectConversation,notice:showNotice,rerender:renderConversationRail});}};
       `));
       res.writeHead(200,{'Content-Type':file.endsWith('.js')?'text/javascript':file.endsWith('.css')?'text/css':file.endsWith('.html')?'text/html':'application/octet-stream'});res.end(data);
     } catch {res.writeHead(404).end();}
@@ -1264,6 +1289,7 @@ async function scrollChromiumRegression() {
   try {
     await app.whenReady(); await new Promise(resolve => server.listen(0,'127.0.0.1',resolve));
     win = new BrowserWindow({show:false,width:1100,height:720,webPreferences:{sandbox:true,contextIsolation:true,backgroundThrottling:false}});
+    win.webContents.on('console-message', event => { if (event.level === 'error') console.error('renderer:', event.message); });
     const origin = `http://127.0.0.1:${server.address().port}`;
     win.webContents.session.webRequest.onBeforeRequest((details,callback) => callback({cancel:!details.url.startsWith(origin + '/') && details.url !== 'about:blank'}));
     await win.loadURL(origin + '/'); win.webContents.debugger.attach('1.3');
@@ -1271,8 +1297,12 @@ async function scrollChromiumRegression() {
     const settle = () => new Promise(resolve => setTimeout(resolve,250));
     const position = () => js(`({top:t.scrollTop,max:t.scrollHeight-t.clientHeight,...scrollTest.state()})`);
     const bottom = async label => {await settle();const s=await position();assert.ok(Math.abs(s.top-s.max)<2,`${label}: ${JSON.stringify(s)}`);};
+    const go = async (p,c) => {
+      const samples=await js(`new Promise(resolve=>{scrollTest.switchProject(${JSON.stringify(p)});const samples=[];let left=12;function frame(){const hero=document.getElementById('welcome-hero-card'),status=t.querySelector('.timeline-load-state'),s=scrollTest.state();samples.push({loading:!!status,welcome:!!hero&&getComputedStyle(hero).display!=='none',wrongBody:Array.from(t.querySelectorAll('[data-task-id]')).some(node=>!node.dataset.taskId.startsWith(${JSON.stringify(p+'-')})),gap:t.scrollHeight-t.clientHeight-t.scrollTop,count:s.count});if(--left)requestAnimationFrame(frame);else resolve(samples);}requestAnimationFrame(frame);})`);
+      assert.ok(samples.every(s=>!s.welcome&&!s.wrongBody&&(s.loading||Math.abs(s.gap)<2)),`cold restore must reveal only positioned target history: ${JSON.stringify(samples)}`);
+      await settle();const s=await position();assert.equal(s.project,p);assert.equal(s.conversation,c);assert.ok(s.count>0);
+    };
     const offset = async (top,label) => {await settle();const s=await position();assert.ok(Math.abs(s.top-top)<2,`${label}: wanted ${top}, ${JSON.stringify(s)}`);};
-    const go = async (p,c) => {await js(`scrollTest.switchProject(${JSON.stringify(p)})`);await settle();const s=await position();assert.equal(s.project,p);assert.equal(s.conversation,c);assert.ok(s.count>0);};
     const wheel = async deltaY => {
       const {x,y} = await js(`(()=>{const r=t.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()`);
       await win.webContents.debugger.sendCommand('Input.dispatchMouseEvent',{type:'mouseWheel',x,y,deltaY,deltaX:0});
@@ -1317,7 +1347,8 @@ async function scrollChromiumRegression() {
     await js(`t.scrollTop=40`); await settle();
     await go('B','one'); await bottom('B still opens latest after all replay/layout changes');
     await go('A','one'); await bottom('A opens latest even though it was left scrolled up');
-    const result = await js(`({nativeScrolls,nativeWheels,replayed:scrollTest.state().replayed})`); assert.ok(result.replayed); console.log(JSON.stringify(result));
+    const following = await require(path.join(process.env.BOTSTEAM_SCROLL_ROOT,'scripts/chat-scroll-browser.cjs')).verify({js,tasks:snapshots.A.filter(task=>task.conversation_id==='one'),settle,key:async(key,code)=>{win.webContents.focus();for(const type of ['keyDown','keyUp'])await win.webContents.debugger.sendCommand('Input.dispatchKeyEvent',{type,key,code:key,windowsVirtualKeyCode:code,nativeVirtualKeyCode:code,...(type==='keyDown'&&key==='Enter'?{text:'\r',unmodifiedText:'\r'}:{})});}});
+    const result = await js(`({nativeScrolls,nativeWheels,replayed:scrollTest.state().replayed})`); assert.ok(result.replayed); console.log(JSON.stringify({...result,following}));
   } catch (error) {failed=true;console.error(error.stack || error);}
   finally {win?.destroy();server.closeAllConnections();server.close();app.exit(failed?1:0);}
 }
@@ -1406,7 +1437,7 @@ test('SCP downloads verify the connected authority/user/host/port after prefligh
       return ready?{ok:true,json:async()=>({name:'app.apk',bytes:66000000})}:{ok:false,status:503,json:async()=>({error:'remote connection offline'})};
     });
     for(const wrong of [{profile_label:'chi@other:22'},{profile_label:'other@192.168.1.201:22'},{profile_label:'chi@192.168.1.201:2222'},{authority_id:'another-authority'},{stage:'lost'}]){
-      const saved=connection;connection={...saved,...wrong};assert.match((await f.downloadRemote('build/app.apk',false,false,source)).error,/does not match/);connection=saved;
+      const saved=connection;connection={...saved,...wrong};assert.equal(f.markdownOptions().sshAuthority,'ssh-current');assert.match((await f.markdownOptions().download('build/app.apk',source)).error,/does not match/);connection=saved;
     }
     assert.deepEqual(clicked,[],'wrong sources cannot reach a download');
     f.setConfirm(false);await f.downloadRemote('build/app.apk',false,false,source);assert.deepEqual(clicked,[]);
@@ -1416,4 +1447,89 @@ test('SCP downloads verify the connected authority/user/host/port after prefligh
     resolveConnection=true;const pending=f.downloadRemote('build/app.apk',false,false,source);await new Promise(done=>setImmediate(done));
     f.selectConversation('other');resolveConnection({ok:true,json:async()=>[connection]});await pending;assert.equal(clicked.length,1,'late source validation cannot download in another chat');
   }finally{delete Element.prototype.click;}
+});
+
+test('accepted sends never resume after a newer up-scroll at ACK, queued start or completion (including an assigned conversation ID)', async () => {
+  for (const assigned of [false,true]) {
+    const f=fixture({},false,true), timeline=f.document.getElementById('chat-timeline'), c=f.setupConversations();
+    const history=scrollTasks(assigned?'':'one');f.selectConversation(assigned?'':'one');f.filterAndRenderTimeline(history);
+    if (!assigned) { c.list=[{id:'one',project_id:'A'}]; c.selected='one'; }
+    const created={...task('pending'),id:'accepted',project_id:'A',conversation_id:assigned?'assigned':'one',channel:'project'};
+    let ack;f.setTaskResponse(()=>new Promise(resolve=>{ack=resolve;}));
+    f.setFetch((url,options)=>url==='/api/tasks'&&options.method==='POST'?new Promise(resolve=>{ack=resolve;}):url.startsWith('/api/conversations?')?Promise.resolve({ok:true,json:async()=>url.includes('archived=')?[]:[{id:created.conversation_id,project_id:'A'}]}):new Promise(()=>{}));
+    f.document.getElementById('chat-input-text').value='Send then read history';const sending=f.submitCurrentTask();assertBottom(timeline);
+    scrollTo(timeline,200);assert.equal(f.setupTimelineScroll().state.bottom,false);
+    ack({ok:true,json:async()=>created});await sending;for(let i=0;i<4;i++)await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(timeline.scrollTop,200,'late ACK is not a second latest intent');assert.equal(f.setupTimelineScroll().state.bottom,false);
+    for (const [id,type,payload] of [[800,'run_starting',''],[801,'text_delta','Queued turn now runs.'],[802,'task_completed','Queued turn finished.']]) {
+      f.handleStreamEvent({id,task_id:created.id,run_id:'accepted-run',type,payload});await f.flushTimers(25);f.resizeTimeline();
+      assert.equal(f.setupTimelineScroll().state.bottom,false,type);assert.equal(timeline.scrollTop,200,type);
+    }
+    assert.ok(c);
+  }
+});
+
+test('cold project restore distinguishes loading, failure and true empty, and rejects A→B→A late responses', async () => {
+  const f=fixture({},false,true), timeline=f.document.getElementById('chat-timeline'), input=f.document.getElementById('chat-input-text');f.setupConversations();
+  f.selectConversation('one');f.filterAndRenderTimeline(scrollTasks('one',4,{result_summary:'Original A body'}));input.value='A draft';f.saveComposerDraft();
+  const pending=[];f.setFetch((url)=>new Promise(resolve=>{if(url.startsWith('/api/tasks?')||url.startsWith('/api/conversations?'))pending.push({url,resolve});}));
+  const settle=async()=>{for(let i=0;i<5;i++)await new Promise(resolve=>setImmediate(resolve));};
+  const complete=(batch,project,text,empty=false)=>{for(const item of batch){const tasks=item.url.startsWith('/api/tasks?');item.resolve({ok:true,json:async()=>tasks?(empty?[]:scrollTasks('one',4,{project_id:project,result_summary:text})):item.url.includes('archived=')||empty?[]:[{id:'one',project_id:project}]});}};
+  f.switchProject('B');assert.equal(f.timelineLoadState(),'loading');assert.match(timeline.textContent,/Loading conversation/);assert.doesNotMatch(timeline.textContent,/Original A body/);
+  const b=pending.splice(0);const bTask=b.find(item=>item.url.startsWith('/api/tasks?'));bTask.resolve({ok:true,json:async()=>scrollTasks('one',4,{project_id:'B',result_summary:'B history'})});await settle();
+  assert.equal(f.timelineLoadState(),'loading','tasks arriving before the conversation list must not reveal a welcome screen');assert.match(timeline.textContent,/Loading conversation/);
+  complete(b.filter(item=>item!==bTask),'B','B history');await settle();assert.equal(f.timelineLoadState(),'ready');assert.match(timeline.textContent,/B history/);assertBottom(timeline);
+  f.switchProject('A');const oldA=pending.splice(0);f.switchProject('B');const oldB=pending.splice(0);f.switchProject('A');const newA=pending.splice(0);
+  complete(newA,'A','Current A history');await settle();assert.equal(input.value,'A draft');complete(oldA,'A','STALE A');complete(oldB,'B','STALE B');await settle();
+  assert.match(timeline.textContent,/Current A history/);assert.doesNotMatch(timeline.textContent,/STALE|B history/);assertBottom(timeline);
+  f.switchProject('B');const failing=pending.splice(0);for(const item of failing)item.resolve({ok:false,status:500,json:async()=>({error:'unavailable'})});await settle();
+  assert.equal(f.timelineLoadState(),'error');assert.match(timeline.textContent,/Could not load.*Retry/);assert.doesNotMatch(timeline.textContent,/Current A history/);
+  input.value='B draft';f.setFetch(async()=>({ok:true,json:async()=>[]}));await f.retryTimelineLoad();assert.equal(f.timelineLoadState(),'ready');assert.equal(input.value,'B draft');assert.equal(timeline.firstElementChild.style.display,'');
+});
+test('a hung cold restore ends in a retryable target error rather than an indefinite mask', async () => {
+  const f=fixture();f.switchProject('B');await f.flushTimers(12000);
+  assert.equal(f.timelineLoadState(),'error');assert.match(f.document.getElementById('chat-timeline').textContent,/Could not load.*Retry/);
+});
+
+test('memory management reaches all projects for one Bot and reference opening is version-honest and race-safe', async () => {
+  const f = knowledgeFixture(); await f.manager.refresh();
+  f.manager.bucket.value = 'bot-backend'; await f.manager.load();
+  assert.match(f.requests.at(-1).url, /all_projects=true/); assert.match(f.requests.at(-1).url, /employee_id=bot-backend/);
+  const memory = {id:'ref',project_id:'deleted-project',scope:'employee',employee_id:'bot-backend',kind:'lesson',revision:4,verification:'recorded',title:'<img src=x>',content:'current body',source:'bot'};
+  let resolve; f.setResponse(() => new Promise(done => {resolve=done;}));
+  const stale=f.manager.showReference('ref',1); f.manager.generation++;
+  resolve({ok:true,json:async()=>memory}); await stale;
+  assert.equal(f.manager.items.textContent.includes('current body'), false, 'late reference must not change a newer view');
+  f.setResponse(async()=>({ok:true,json:async()=>memory})); await f.manager.showReference('ref',1);
+  assert.match(f.manager.feedback.textContent,/Provided reference r1; current r4/);
+  assert.match(f.manager.items.textContent,/Unknown.*check applicability/);
+  assert.match(f.manager.items.textContent,/deleted-project/);
+  assert.equal(descendants(f.manager.items).some(node=>node.tagName==='img'),false);
+  descendants(f.manager.items).find(node=>node.tagName==='button'&&node.textContent==='Optional user correction').listeners.click();
+  assert.equal(f.manager.replacement.revision,4,'correction uses current revision, not historical delivery revision');
+});
+
+test('local workspace downloads preflight, confirm, save and reject late or failed checks without SSH recovery',async()=>{
+  const f=fixture({},true),clicked=[],calls=[];let finish;
+  Element.prototype.click=function(){clicked.push(this.href);};
+  try{
+    f.document.body=new Element('body');f.setCurrentProject({id:'L',root_path:'/work/local'});
+    f.setFetch(async url=>{calls.push(url);return {ok:true,json:async()=>({name:'构建 app.apk',files:1,bytes:700000})};});
+    assert.equal(f.markdownOptions().artifactMode,'device');assert.equal((await f.markdownOptions().download('dist/构建 app.apk')).status,'started');
+    assert.deepEqual(clicked,['/api/files/download?project_id=L&path=dist%2F%E6%9E%84%E5%BB%BA%20app.apk']);assert.match(calls[0],/check=1$/);
+    f.setConfirm(false);await f.downloadRemote('dist/app.apk');assert.equal(clicked.length,1);
+    f.setConfirm(true);f.setFetch(async url=>{calls.push(url);return {ok:false,status:404,json:async()=>({error:'project file not found'})};});
+    assert.match((await f.downloadRemote('missing.apk')).error,/not found/);assert.equal(clicked.length,1);assert.ok(calls.every(url=>url.startsWith('/api/files/download?')));
+    f.setFetch(()=>new Promise(done=>{finish=done;}));const pending=f.downloadRemote('dist/app.apk');f.selectConversation('other');finish({ok:true,json:async()=>({name:'app.apk',bytes:3})});await pending;assert.equal(clicked.length,1);
+    const count=calls.length;f.setCurrentProject({id:'directoryless',root_path:''});assert.equal(await f.downloadRemote('app.apk'),undefined);assert.equal(f.markdownOptions().download,null);assert.equal(calls.length,count);
+  }finally{delete Element.prototype.click;}
+});
+
+test('desktop-local main chat actions reveal through fileAction without fetching binary content or SSH endpoints',async()=>{
+  const f=fixture({},true),calls=[];f.setCurrentProject({id:'L',root_path:'/work/local'});
+  f.setupFileActions(async value=>{calls.push(JSON.parse(JSON.stringify(value)));return {ok:true};});
+  f.setFetch(async url=>{throw new Error('Unexpected fetch: '+url);});
+  assert.equal(f.markdownOptions().artifactMode,'reveal');assert.equal((await f.markdownOptions().download('dist/app.apk')).status,'revealed');
+  assert.deepEqual(calls,[{project_id:'L',path:'dist/app.apk',action:'reveal',remote:false}]);
+  const old=f.markdownOptions();f.selectConversation('other');assert.equal(await old.download('dist/app.apk'),undefined);assert.equal(calls.length,1);
 });

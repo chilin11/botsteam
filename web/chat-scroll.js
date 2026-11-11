@@ -1,0 +1,205 @@
+// One owner for transcript scrolling. Positioning a newly selected chat is
+// separate from following its output; no reading positions are persisted.
+(function () {
+  "use strict";
+  const REPIN = 48, GESTURE_MS = 250, ANCHOR_MS = 1500;
+  const editable = target => target?.closest?.("input,textarea,select,[contenteditable=true]");
+  class FollowController {
+    constructor(scroller, options = {}) {
+      this.el = scroller; this.jump = options.jump; this.win = options.window || window;
+      this.now = options.now || Date.now; this.scope = null; this.active = false;
+      this.state = {bottom:true, initial:true, hasContent:false};
+      this.expected = scroller.scrollTop; this.gestureUntil = 0; this.pointer = false;
+      this.anchor = null; this.targets = new Set(); this.listeners = [];
+      const Observer = options.ResizeObserver || (typeof ResizeObserver === "function" ? ResizeObserver : null);
+      this.observer = Observer ? new Observer(() => { if (!this.rendering) this.correct(); }) : null;
+      this.listen(scroller, "scroll", () => this.scrolled());
+      this.listen(scroller, "wheel", event => {
+        if (event.ctrlKey || !event.deltaY || Math.abs(event.deltaX || 0) >= Math.abs(event.deltaY) || this.nested(event.target, event.deltaY)) return;
+        this.input(); if (event.deltaY < 0) this.release();
+      }, {passive:true});
+      this.listen(scroller, "pointerdown", event => {
+        if (editable(event.target) || event.target?.closest?.("button,a,[role=button]")) return;
+        if (this.nested(event.target, 0)) return;
+        this.pointer = true; this.input();
+      });
+      for (const name of ["pointerup", "pointercancel", "blur"]) this.listen(this.win, name, () => {
+        if (this.pointer) { this.pointer = false; this.gestureUntil = this.now() + GESTURE_MS; }
+      });
+      this.listen(scroller, "touchstart", event => { this.touchY = event.touches?.[0]?.clientY; }, {passive:true});
+      this.listen(scroller, "touchmove", event => {
+        const y = event.touches?.[0]?.clientY, dy = this.touchY === undefined ? 0 : this.touchY - y;
+        this.touchY = y;
+        if (!Number.isFinite(dy) || !dy || this.nested(event.target, dy)) return;
+        this.input(); if (dy < 0) this.release();
+      }, {passive:true});
+      this.listen(scroller, "keydown", event => {
+        if (event.defaultPrevented || editable(event.target) || this.nested(event.target, 0)) return;
+        if (!["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(event.key)) return;
+        if (event.key === " " && event.target?.closest?.("button,a,[role=button]")) return;
+        this.input(); if (["ArrowUp", "PageUp", "Home"].includes(event.key) || event.key === " " && event.shiftKey) this.release();
+      });
+      // Capture before the disclosure changes its height. Other buttons (copy,
+      // download, stop) do not silently change the reader's follow preference.
+      this.listen(scroller, "click", event => {
+        const title = event.target?.closest?.("button[aria-expanded],summary,[role=button][aria-expanded]");
+        if (title && scroller.contains?.(title)) this.hold(title);
+      }, true);
+      this.listen(scroller.ownerDocument, "selectionchange", () => {
+        const selection = this.win.getSelection?.();
+        if (!selection || selection.isCollapsed || !selection.rangeCount) return;
+        const node = selection.anchorNode?.parentElement;
+        if (!node?.closest?.(".message-markdown") || editable(node) || !scroller.contains?.(node) || !scroller.contains?.(selection.focusNode)) return;
+        this.release();
+        const block = node.closest("p,pre,li,blockquote,h3,h4,h5") || node, rect = block.getBoundingClientRect?.(), viewport = scroller.getBoundingClientRect();
+        if (rect && rect.bottom > viewport.top && rect.top < viewport.bottom) this.anchor = {node:block, offset:rect.top - viewport.top};
+        else this.capture();
+      });
+      if (this.jump) this.listen(this.jump, "click", () => this.resume());
+    }
+    listen(target, name, fn, options) {
+      target?.addEventListener?.(name, fn, options);
+      this.listeners.push(() => target?.removeEventListener?.(name, fn, options));
+    }
+    nested(target, dy) {
+      for (let node = target; node && node !== this.el; node = node.parentElement) {
+        if (!this.win.getComputedStyle || node.nodeType !== 1) continue;
+        const style = this.win.getComputedStyle(node);
+        if (!/(auto|scroll)/.test(style.overflowY) || node.scrollHeight <= node.clientHeight + 1) continue;
+        const max = node.scrollHeight - node.clientHeight;
+        if (!dy || dy < 0 && node.scrollTop > 0 || dy > 0 && node.scrollTop < max - 1) return true;
+      }
+      return false;
+    }
+    input() { this.gestureUntil = this.now() + GESTURE_MS; this.anchor = null; }
+    release() { this.state.bottom = false; if (!this.active) this.pendingRelease = true; this.updateJump(); }
+    leave() {
+      this.active = false; this.scope = null; this.anchor = null;
+      this.pointer = false; this.gestureUntil = 0; this.pendingRelease = false;
+    }
+    begin(scope) {
+      if (!this.active || this.scope !== scope) {
+        this.scope = scope; this.active = true; this.anchor = null;
+        Object.assign(this.state, {bottom:!this.pendingRelease, initial:true, hasContent:false});
+        this.pendingRelease = false; this.pointer = false; this.gestureUntil = 0; this.expected = this.el.scrollTop;
+      } else { this.scrolled(); if (!this.state.bottom && !this.anchor) this.capture(); }
+      this.rendering = true;
+      return this.state.initial;
+    }
+    end(hasContent) {
+      this.rendering = false; this.state.hasContent = !!hasContent;
+      if (hasContent) this.state.initial = false;
+      // DOM clamping is not evidence of the user moving the scrollbar.
+      this.expected = this.el.scrollTop;
+      this.observe(); this.correct(); this.updateJump();
+    }
+    // Only a locally accepted send may adopt a server-assigned conversation ID
+    // without becoming a new navigation intent. ACKs never resume following.
+    retarget(scope) { if (this.active) this.scope = scope; }
+    observe() {
+      if (!this.observer) return;
+      const targets = new Set([this.el, ...this.el.children]);
+      for (const old of this.targets) if (!targets.has(old)) this.observer.unobserve?.(old);
+      for (const target of targets) if (!this.targets.has(target)) this.observer.observe(target, {box:"border-box"});
+      this.targets = targets;
+    }
+    scrolled() {
+      if (!this.active || this.rendering) return;
+      const top = this.el.scrollTop, delta = top - this.expected;
+      if (Math.abs(delta) < .5) return;
+      this.expected = top;
+      const gesture = this.pointer || this.now() < this.gestureUntil;
+      if (gesture) {
+        const gap = Math.max(0, this.el.scrollHeight - this.el.clientHeight - top);
+        if (delta < 0 && gap > 0) this.state.bottom = false;
+        else if (delta > 0 && gap < REPIN) { this.state.bottom = true; this.anchor = null; }
+        this.updateJump();
+        if (!this.state.bottom) this.capture();
+      } else this.correct();
+    }
+    hold(title) {
+      if (!this.active || !title.getBoundingClientRect) return;
+      this.state.bottom = false; this.pointer = false; this.gestureUntil = 0;
+      this.anchor = {node:title, offset:title.getBoundingClientRect().top - this.el.getBoundingClientRect().top, until:this.now() + ANCHOR_MS};
+      this.updateJump();
+    }
+    capture() {
+      if (!this.active || this.state.bottom || !this.el.querySelectorAll) return;
+      const viewport = this.el.getBoundingClientRect();
+      const nodes = this.el.querySelectorAll("summary,.message-markdown > *, .activity-heading, .member-inspector-card-title");
+      const candidates = Array.from(nodes).map(node => ({node, rect:node.getBoundingClientRect()})).filter(item => item.rect.height > 0 && item.rect.bottom > viewport.top && item.rect.top < viewport.bottom);
+      const node = (candidates.find(item => item.rect.top >= viewport.top) || candidates[0])?.node;
+      this.anchor = node ? {node, offset:node.getBoundingClientRect().top - viewport.top} : null;
+    }
+    correct() {
+      if (!this.active || this.rendering || this.pointer) return;
+      let anchor = this.anchor;
+      if (!this.state.bottom && this.now() < this.gestureUntil) return;
+      // After the disclosure settles, retain a visible reading node, not an
+      // expired timer or an offscreen title. New input always clears this anchor.
+      if (anchor?.until && this.now() > anchor.until) {
+        const viewport = this.el.getBoundingClientRect();
+        if (anchor.offset < 0 || anchor.offset >= viewport.bottom - viewport.top) this.capture();
+        else delete anchor.until;
+        anchor = this.anchor;
+      }
+      if (anchor && anchor.node.isConnected !== false && this.el.contains?.(anchor.node)) {
+        const offset = anchor.node.getBoundingClientRect().top - this.el.getBoundingClientRect().top;
+        if (Math.abs(offset - anchor.offset) > 1) this.write(this.el.scrollTop + offset - anchor.offset);
+        // Adopt the actual reachable location at scroll boundaries, not a target
+        // outside the document that would fight every subsequent layout.
+        anchor.offset = anchor.node.getBoundingClientRect().top - this.el.getBoundingClientRect().top;
+      } else {
+        this.anchor = null;
+        if (this.state.bottom) this.write(this.el.scrollHeight - this.el.clientHeight);
+        else this.capture();
+      }
+    }
+    write(top) {
+      const max = Math.max(0, this.el.scrollHeight - this.el.clientHeight), target = Math.max(0, Math.min(top, max));
+      if (Math.abs(this.el.scrollTop - target) > 1) {
+        if (this.el.scrollTo) this.el.scrollTo({top:target, behavior:"instant"});
+        else this.el.scrollTop = target;
+      }
+      this.expected = this.el.scrollTop;
+    }
+    resume() {
+      this.anchor = null; this.state.bottom = true;
+      this.gestureUntil = 0; this.pointer = false;
+      this.correct(); this.updateJump();
+    }
+    updateJump() { if (this.jump) this.jump.hidden = !this.state.hasContent || this.state.bottom; }
+    destroy() { this.leave(); this.observer?.disconnect(); this.targets.clear(); for (const remove of this.listeners) remove(); this.listeners = []; }
+  }
+  // Reconcile a readable view without detaching stable blocks/focus/selection.
+  // Caller-owned projections and async delivery roots remain opaque; no cache.
+  function updateReadingNode(current, next, refs = new Map(), opaque = new Set()) {
+    refs.set(next, current);
+    const cls = next.getAttribute?.("class") || next.className || "";
+    if (opaque.has(cls)) return current;
+    if (next._markdownOptions && window.BotsTeamMarkdownDOM) {
+      window.BotsTeamMarkdownDOM.commit(current, next, next._markdownOptions); return current;
+    }
+    // Changed action closures must match their new DOM. Callers key action
+    // groups by the identity captured by the handler (e.g. task ID).
+    if (/^(BUTTON|A)$/i.test(next.tagName)) return current.isEqualNode?.(next) ? current : next;
+    if (typeof current.className === "string" && current.className !== cls) current.className = cls;
+    if (/^DETAILS$/i.test(next.tagName) && current.open !== next.open) current.open = next.open;
+    if (next.attributes && current.setAttribute) {
+      for (const attr of Array.from(next.attributes)) if (attr.name !== "open" && current.getAttribute(attr.name) !== attr.value) current.setAttribute(attr.name, attr.value);
+    }
+    if (!next.children.length) {
+      if (current.textContent !== next.textContent) current.textContent = next.textContent;
+      return current;
+    }
+    const key = el => `${el.tagName}:${el.dataset?.memberKey || el.getAttribute?.("class") || el.className || ""}`;
+    const available = Array.from(current.children), desired = Array.from(next.children).map(child => {
+      const index = available.findIndex(old => key(old) === key(child));
+      return index < 0 ? child : updateReadingNode(available.splice(index, 1)[0], child, refs, opaque);
+    });
+    for (let i = 0; i < desired.length; i++) if (current.children[i] !== desired[i]) current.insertBefore(desired[i], current.children[i] || null);
+    const keep = new Set(desired); for (const old of Array.from(current.children)) if (!keep.has(old)) old.remove();
+    return current;
+  }
+  window.BotsTeamChatScroll = {FollowController, updateReadingNode};
+})();

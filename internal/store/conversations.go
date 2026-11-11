@@ -145,19 +145,24 @@ func (s *Store) syncDerived() error {
 	// Backfill conversation_id for memories from their source tasks.
 	_, _ = tx.ExecContext(ctx, `UPDATE memories SET conversation_id=(SELECT t.conversation_id FROM tasks t WHERE t.id=memories.source_task_id) WHERE conversation_id='' AND source_task_id<>'' AND (SELECT t.conversation_id FROM tasks t WHERE t.id=memories.source_task_id)<>''`)
 
-	mrows, err := tx.QueryContext(ctx, `SELECT id,title,content,search_text FROM memories`)
+	mrows, err := tx.QueryContext(ctx, `SELECT id,title,content,search_text,aliases_json FROM memories`)
 	if err != nil {
 		return err
 	}
 	type fix struct{ id, text string }
 	fixes := []fix{}
 	for mrows.Next() {
-		var id, title, content, current string
-		if err = mrows.Scan(&id, &title, &content, &current); err != nil {
+		var id, title, content, current, aliasesJSON string
+		if err = mrows.Scan(&id, &title, &content, &current, &aliasesJSON); err != nil {
 			mrows.Close()
 			return err
 		}
-		if want := SearchText(title, content); want != current {
+		var aliases []string
+		if err = json.Unmarshal([]byte(aliasesJSON), &aliases); err != nil {
+			mrows.Close()
+			return err
+		}
+		if want := SearchText(title, content, aliases...); want != current {
 			fixes = append(fixes, fix{id, want})
 		}
 	}

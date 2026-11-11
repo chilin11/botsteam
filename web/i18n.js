@@ -186,7 +186,7 @@
     roleFullstack: ["全栈工程师", "Full-stack engineer"],
     roleQA: ["测试工程师", "QA engineer"],
     delegationHint: ["Leader 按职责、级别和角色指令第一段分派任务，第一段请写清专长。团队有「代码审查」成员时，Leader 会为较复杂或有风险的改动在实现完成后排入审查（小改动不审查）；上游没有改动则跳过，不消耗 token。", "The Leader assigns work by role, level and the first paragraph of these instructions, so state the specialty there. With a Code reviewer on the team, the Leader queues a review after implementation for non-trivial or risky changes (not for small edits); it is skipped at no token cost when nothing changed."],
-    newMessages: ["有新消息 ↓", "New messages ↓"],
+    newMessages: ["回到最新 ↓", "Back to latest ↓"],
     interruptTask: ["停止", "Stop"],
     interrupting: ["停止中…", "Stopping…"],
     continueNew: ["继续（新请求）", "Continue (new request)"],

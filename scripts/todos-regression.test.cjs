@@ -48,14 +48,14 @@ test('dock shows only the newest turn: root first, then its members; older turns
   assert.equal(T.select([],lists),null);
 });
 
-test('collapsed header names the owning Bot with its own progress; expanding lists every row as text',()=>{
+test('collapsed header names the owning Bot without progress; expanding preserves each item status as text',()=>{
   const el=new Element('section');const dock=new T.TodoDock(el,{language:()=>'zh',name:id=>names[id]});
   const sel={rootID:'r',groups:[{task:{id:'r',assigned_employee_id:'bot_leader'},todos:[todo('读需求','completed'),todo('<img src=x onerror=alert(1)>','in_progress'),todo('跑测试','pending'),todo('旧方案','cancelled')]}]};
   dock.render(sel);
   assert.equal(el.hidden,false);
   const header=find(el,'todo-dock-header')[0];
   assert.equal(find(el,'todo-dock-owner')[0].textContent,names.bot_leader,'a single checklist still says whose it is');
-  assert.equal(find(el,'todo-dock-label')[0].textContent,'1/3 完成');
+  assert.equal(find(el,'todo-dock-label')[0].textContent,'工作清单');
   assert.equal(find(el,'todo-dock-current')[0].textContent,'<img src=x onerror=alert(1)>','model text stays literal text');
   assert.equal(header.attributes['aria-expanded'],'false');
   assert.equal(find(el,'todo-dock-list')[0].hidden,true);
@@ -64,17 +64,17 @@ test('collapsed header names the owning Bot with its own progress; expanding lis
   assert.equal(find(el,'todo-dock-current').length,0,'expanded view does not repeat the current step in the header');
   const rows=find(el,'todo-dock-row');
   assert.deepEqual(rows.map(r=>r.className),['todo-dock-row is-completed','todo-dock-row is-in_progress','todo-dock-row is-pending','todo-dock-row is-cancelled']);
-  assert.deepEqual(find(el,'todo-dock-group').map(g=>g.textContent),[`${names.bot_leader} · 1/3`],'expanded rows sit under their Bot');
+  assert.deepEqual(find(el,'todo-dock-group').map(g=>g.textContent),[names.bot_leader],'expanded rows sit under their Bot without completion counts');
   assert.doesNotMatch(source,/innerHTML|insertAdjacentHTML/);
 });
 
-test('each Bot has its own stable header, progress and independent expansion; new turns reset',()=>{
+test('each Bot has its own stable neutral header and independent expansion; new turns reset',()=>{
   const el=new Element('section');const dock=new T.TodoDock(el,{language:()=>'en',name:id=>names[id]});
   const groups=[{task:{id:'r',assigned_employee_id:'bot_leader'},todos:[todo('plan','completed')]},{task:{id:'c',assigned_employee_id:'bot_frontend'},todos:[todo('page','in_progress')]}];
   dock.render({rootID:'r',groups:[groups[0]]});find(el,'todo-dock-header')[0].listeners.click();
   dock.render({rootID:'r',groups});const headers=find(el,'todo-dock-header');
   assert.deepEqual(find(el,'todo-dock-owner').map(n=>n.textContent),['Leader','Frontend']);
-  assert.deepEqual(find(el,'todo-dock-label').map(n=>n.textContent),['1/1 done','0/1 done']);
+  assert.deepEqual(find(el,'todo-dock-label').map(n=>n.textContent),['Checklist','Checklist']);
   assert.equal(headers[0].attributes['aria-expanded'],'true','Leader keeps its open checklist when a member arrives');
   assert.equal(headers[1].attributes['aria-expanded'],'false');
   assert.notEqual(headers[0].attributes['aria-controls'],headers[1].attributes['aria-controls']);
@@ -84,7 +84,7 @@ test('each Bot has its own stable header, progress and independent expansion; ne
   assert.equal(find(el,'todo-dock-header')[0],headers[0]);
   dock.render({rootID:'next',groups:[{task:{id:'next',assigned_employee_id:'bot_leader'},todos:[todo('a','completed'),todo('b','cancelled')]}]});
   assert.equal(find(el,'todo-dock-list')[0].hidden,true);
-  assert.equal(find(el,'todo-dock-label')[0].textContent,'1/1 done');
+  assert.equal(find(el,'todo-dock-label')[0].textContent,'Checklist');
   dock.render(null);assert.equal(el.hidden,true);
 });
 
@@ -129,4 +129,22 @@ test('one outer scroll region keeps every Bot checklist accessible and preserves
   const css=fs.readFileSync(path.join(__dirname,'../web/style.css'),'utf8');
   assert.match(css,/\.composer-inbox > \.todo-dock:not\(\[hidden\]\)\s*\{[^}]*overflow: auto;/);
   assert.match(css,/\.composer-inbox > \.todo-dock \.todo-dock-list:not\(\[hidden\]\)\s*\{[^}]*max-height: none;[^}]*overflow: visible;/);
+});
+
+test('checklist completion and cancellation never become a progress estimate or progress bar',()=>{
+  for (const language of ['en','zh']) for (const statuses of [['pending'],['completed','in_progress','pending'],['completed','completed'],['cancelled','cancelled']]) {
+    const el=new Element('section'),styleWrites=[];el.style={setProperty:(...args)=>styleWrites.push(args)};
+    const dock=new T.TodoDock(el,{language:()=>language,name:id=>names[id]});
+    dock.render({rootID:'r',groups:[{task:{id:'r',assigned_employee_id:'bot_leader'},todos:statuses.map((status,index)=>todo(`item ${index}`,status))}]});
+    assert.equal(find(el,'todo-dock-label')[0].textContent,language==='en'?'Checklist':'工作清单');
+    assert.equal(find(el,'todo-dock-symbol')[0].textContent,'≡');
+    assert.doesNotMatch(find(el,'todo-dock-header')[0].textContent,/\d+\s*\/\s*\d+|\d+\s*%/);
+    find(el,'todo-dock-header')[0].listeners.click();
+    assert.deepEqual(find(el,'todo-dock-group').map(group=>group.textContent),['Leader']);
+    assert.deepEqual(find(el,'todo-dock-row-symbol').map(mark=>mark.attributes['aria-label']),statuses.map(status=>dock.statusLabel(status)));
+    assert.equal(styleWrites.length,0,'item counts never drive a visual progress value');
+  }
+  const css=fs.readFileSync(path.join(__dirname,'../web/style.css'),'utf8');
+  assert.doesNotMatch(source,/--todo-progress/);
+  assert.doesNotMatch(css,/--todo-progress|\.todo-dock::before/);
 });

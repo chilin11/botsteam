@@ -22,7 +22,7 @@ function fixture() {
     {task_id:'c2',employee_id:'be',status:'failed',changed_files:['src/a.js'],observed:true,shell:true},
     {task_id:'c3',employee_id:'old',status:'completed',changed_files:['legacy.txt'],observed:false,shell:false}]})});
   const context={window:{},document:{createElement:tag=>new Element(tag),getElementById:()=>new Element()}};vm.createContext(context);
-  for(const file of ['remote.js','workbench.js','turn-changes.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'../web',file),'utf8'),context);
+  for(const file of ['remote.js','file-actions.js','workbench.js','turn-changes.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'../web',file),'utf8'),context);
   const names={fe:'Frontend',be:'Backend',old:'Legacy'};
   const ui=new context.window.BotsTeamTurnChanges({api:url=>{requests.push(url);return api(url);},project:()=>project,language:()=>language,open:p=>opens.push(p),name:id=>names[id]});
   return {ui,requests,opens,setProject:p=>{project=p;},setLanguage:l=>{language=l;},setAPI:fn=>{api=fn;}};

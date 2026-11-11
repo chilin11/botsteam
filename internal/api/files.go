@@ -17,6 +17,8 @@ import (
 
 const maxFileBytes = 512 * 1024
 
+var errFileNotText = errors.New("file is not UTF-8 text or exceeds 512 KiB")
+
 // appDataParents are the per-user application data containers in which a
 // "BotsTeam" directory is the App's own data (macOS, Linux and Windows).
 var appDataParents = map[string]bool{"application support": true, ".config": true, "share": true, "roaming": true, "local": true}
@@ -113,7 +115,7 @@ func readText(root *os.Root, name string) ([]byte, error) {
 		return nil, err
 	}
 	if len(raw) > maxFileBytes || !utf8.Valid(raw) || strings.ContainsRune(string(raw), '\x00') {
-		return nil, errors.New("file is not UTF-8 text or exceeds 512 KiB")
+		return nil, errFileNotText
 	}
 	return raw, nil
 }
@@ -183,6 +185,10 @@ func (s *Server) handleReadFile(w http.ResponseWriter, r *http.Request) {
 	}
 	defer root.Close()
 	raw, err := readText(root, name)
+	if errors.Is(err, errFileNotText) {
+		writeError(w, http.StatusUnsupportedMediaType, errFileNotText.Error())
+		return
+	}
 	if err != nil {
 		writeError(w, 404, "cannot read allowed text file")
 		return

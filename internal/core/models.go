@@ -223,28 +223,39 @@ type Run struct {
 	FinishedAt        *time.Time `json:"finished_at,omitempty"`
 }
 
+// MemoryMatch describes lexical evidence, never verification or adoption.
+type MemoryMatch struct {
+	Method       string   `json:"method"`
+	Fields       []string `json:"fields"`
+	MatchedTerms []string `json:"matched_terms"`
+}
+
 // MemoryEntry represents a scoped knowledge record (role experience, project facts, or task context).
 type MemoryEntry struct {
-	ID             string             `json:"id"`
-	EmployeeID     string             `json:"employee_id,omitempty"` // populated when scope is employee
-	ProjectID      string             `json:"project_id,omitempty"`  // populated when scope is project
-	TaskID         string             `json:"task_id,omitempty"`
-	Source         string             `json:"source,omitempty"`
-	SourceTaskID   string             `json:"source_task_id,omitempty"`
-	ConversationID string             `json:"conversation_id,omitempty"`
-	Evidence       string             `json:"evidence,omitempty"`
-	ReplacesID     string             `json:"replaces_id,omitempty"`
-	ContentKey     string             `json:"content_key,omitempty"`
-	Scope          MemoryScope        `json:"scope"`
-	Kind           string             `json:"kind"`
-	Title          string             `json:"title"`
-	Content        string             `json:"content"`
-	Verification   VerificationStatus `json:"verification"`
-	Revision       int                `json:"revision"`
-	AccessCount    int                `json:"access_count,omitempty"`
-	LastAccessedAt *time.Time         `json:"last_accessed_at,omitempty"`
-	CreatedAt      time.Time          `json:"created_at"`
-	UpdatedAt      time.Time          `json:"updated_at"`
+	ID                string             `json:"id"`
+	EmployeeID        string             `json:"employee_id,omitempty"` // populated when scope is employee
+	ProjectID         string             `json:"project_id,omitempty"`  // populated when scope is project
+	TaskID            string             `json:"task_id,omitempty"`
+	Source            string             `json:"source,omitempty"`
+	SourceTaskID      string             `json:"source_task_id,omitempty"`
+	ConversationID    string             `json:"conversation_id,omitempty"`
+	Evidence          string             `json:"evidence,omitempty"`
+	SourceEnvironment string             `json:"source_environment,omitempty"` // Go-derived execution identity; empty means unknown
+	ReplacesID        string             `json:"replaces_id,omitempty"`
+	ExpectedRevision  int                `json:"-"` // write-only CAS for a newly requested replacement
+	Aliases           []string           `json:"aliases,omitempty"`
+	Retrieval         *MemoryMatch       `json:"retrieval,omitempty"` // per-query only, not persisted
+	ContentKey        string             `json:"content_key,omitempty"`
+	Scope             MemoryScope        `json:"scope"`
+	Kind              string             `json:"kind"`
+	Title             string             `json:"title"`
+	Content           string             `json:"content"`
+	Verification      VerificationStatus `json:"verification"`
+	Revision          int                `json:"revision"`
+	AccessCount       int                `json:"access_count,omitempty"`
+	LastAccessedAt    *time.Time         `json:"last_accessed_at,omitempty"`
+	CreatedAt         time.Time          `json:"created_at"`
+	UpdatedAt         time.Time          `json:"updated_at"`
 }
 
 // Event records an observable action or state change for UI streaming and auditing.

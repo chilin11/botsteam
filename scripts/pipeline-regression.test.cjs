@@ -47,3 +47,48 @@ test('stage labels name where a member task sits in the pipeline', () => {
   assert.equal(P.stageLabel(plan, 't-review', false), '审查');
   assert.equal(P.stageLabel(plan, 'unknown', true), '');
 });
+
+const graphTask = (id, extra={}) => ({id, title:id, assigned_employee_id:id, parent_id:'root', status:'pending', ...extra});
+const graphNode = (id, dependencies=[]) => ({id,work:{task_id:id},state:'queued',label:'Queued',dependencies});
+test('diagram excludes unresolved plan entries and never invents a delegation without a real parent',()=>{
+  const root=graphTask('root'),tasks=new Map([root,graphTask('a'),graphTask('orphan',{parent_id:'unknown'})].map(task=>[task.id,task]));
+  const view=P.diagram([graphNode('a'),graphNode('missing'),graphNode('orphan'),{id:'placeholder',work:{}},graphNode('a')],root,tasks,id=>id,true);
+  assert.deepEqual(Array.from(view.nodes,node=>node.id),['root','a','orphan']);assert.equal(view.total,2);
+  assert.deepEqual(JSON.parse(JSON.stringify(view.edges)),[{from:'root',to:'a',kind:'delegation'}]);
+  assert.equal(P.diagram([graphNode('missing')],root,tasks,id=>id).nodes.length,0);
+});
+test('diagram uses nested task ownership, durable dependency IDs, and safe cycle routing',()=>{
+  const root=graphTask('root'),tasks=new Map([root,graphTask('a'),graphTask('b',{parent_id:'a'}),graphTask('c',{dependency_task_ids:['b','missing','c','b']})].map(task=>[task.id,task]));
+  const nodes=['a','b','c'].map(id=>graphNode(id)),view=P.diagram(nodes,root,tasks,id=>id);
+  assert.deepEqual(JSON.parse(JSON.stringify(view.edges)),[{from:'root',to:'a',kind:'delegation'},{from:'a',to:'b',kind:'delegation'},{from:'b',to:'c',kind:'dependency'}]);
+  assert.ok(view.nodes.find(n=>n.id==='c').x>view.nodes.find(n=>n.id==='b').x);
+  const cyclic=P.diagram([graphNode('a',['b']),graphNode('b',['a'])],root,tasks,id=>id);
+  assert.equal(cyclic.nodes.length,3);assert.ok(cyclic.nodes.every(n=>Number.isFinite(n.x)&&Number.isFinite(n.y)));
+});
+test('diagram geometry is independent of statuses and task snapshot order',()=>{
+  const root=graphTask('root'),tasks=new Map([root,graphTask('a'),graphTask('b')].map(task=>[task.id,task]));
+  const order=new Map([['a',0],['b',1]]),before=P.diagram([graphNode('a'),graphNode('b')],root,tasks,id=>id,true,order);
+  tasks.get('a').status='completed';
+  const after=P.diagram([{...graphNode('b'),state:'running'}, {...graphNode('a'),state:'done'}],root,tasks,id=>id,true,order);
+  const positions=v=>JSON.stringify(v.nodes.map(n=>[n.id,n.x,n.y]));assert.equal(positions(before),positions(after));assert.equal(after.running,1);
+});
+
+test('route states reflect actual task activity without lighting completed siblings or coordinator fan-out',()=>{
+  const delegation={kind:'delegation'},dependency={kind:'dependency'},state=(value,label)=>({state:value,label});
+  const route=(edge,from,to)=>P.routeState(edge,state(from),state(to),true).state;
+  assert.equal(route(delegation,'running','queued'),'idle','coordinator activity is not child activity');
+  assert.equal(route(delegation,'running','done'),'idle','completed child stays quiet');
+  assert.equal(route(delegation,'queued','running'),'active');
+  assert.equal(route(dependency,'running','waiting'),'active');
+  assert.match(P.routeState(dependency,state('running'),state('waiting'),true).label,/downstream has not started/);
+  assert.equal(route(dependency,'done','waiting'),'idle');
+  assert.equal(route(dependency,'done','running'),'active');
+  assert.equal(route(dependency,'running','done'),'idle','terminal destination wins over historical source activity');
+  for(const finished of ['done','approved','skipped','stopped','stopping'])assert.equal(route(dependency,'failed',finished),'idle');
+  for(const waiting of ['approval','blocked','changes'])assert.equal(route(delegation,'running',waiting),'attention');
+  assert.equal(route(dependency,'failed','waiting'),'failed');
+  assert.equal(route(dependency,'stopped','waiting'),'attention');
+  assert.equal(route(dependency,'approval','waiting'),'attention');
+  assert.equal(route(dependency,'done','failed'),'failed');
+  assert.equal(P.routeState(delegation,null,null).state,'idle');
+});

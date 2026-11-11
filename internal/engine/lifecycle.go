@@ -5,7 +5,6 @@ import (
 	"botsteam/internal/piruntime"
 	"botsteam/internal/store"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -318,26 +317,8 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 		}
 	}
 	nextMarker := nextSessionMarker(t, plan, teamSHA, rulesSHA, promptCacheKey(emp, prompt.system), prompt.workflows != nil)
-	systemHash, taskHash := sha256.Sum256([]byte(prompt.system)), sha256.Sum256([]byte(prompt.full))
-	instructionRefs := append([]instructionSnapshot(nil), prompt.instructions...)
-	for i := range instructionRefs {
-		instructionRefs[i].Content = ""
-	}
-	input, _ := json.Marshal(struct {
-		Version       int                   `json:"version"`
-		TaskID        string                `json:"task_id"`
-		InputVersion  int                   `json:"input_version"`
-		References    []core.InputReference `json:"references"`
-		ContextBytes  int                   `json:"context_bytes"`
-		SystemSHA256  string                `json:"system_sha256"`
-		TaskSHA256    string                `json:"task_sha256"`
-		Instructions  []instructionSnapshot `json:"instruction_snapshots"`
-		SessionMode   string                `json:"session_mode"`
-		SessionReason string                `json:"session_reason"`
-		WorkItemID    string                `json:"work_item_id"`
-		PromptBytes   int                   `json:"prompt_bytes"`
-	}{2, t.ID, t.InputVersion, refs, len(prompt.context), fmt.Sprintf("%x", systemHash[:]), fmt.Sprintf("%x", taskHash[:]), instructionRefs, plan.mode(), plan.reason, plan.workItemID, len(prompt.full)})
-	run := &core.Run{ID: runID, TaskID: t.ID, EmployeeID: emp.ID, ModelID: emp.ModelID, ThinkingLevel: emp.ThinkingLevel, Status: core.RunStarting, InputPrompt: string(input)}
+	e.beginMemoryContext(j, plan)
+	run := &core.Run{ID: runID, TaskID: t.ID, EmployeeID: emp.ID, ModelID: emp.ModelID, ThinkingLevel: emp.ThinkingLevel, Status: core.RunStarting, InputPrompt: runInput(t, prompt, refs, plan)}
 	e.mu.Lock()
 	if j.ctx.Err() != nil {
 		e.mu.Unlock()
@@ -363,7 +344,7 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 	yielded := false
 	loopFailure := ""
 	remoteReserved, remoteStarted := false, false
-	prompted, usageSettled := false, false
+	prompted, usageSettled, promptAccepted := false, false, false
 	if plan.kind == sessionNewTurn || plan.kind == sessionDelegated {
 		e.usageUncertain.Store(runID, true) // cleared only after a confirmed baseline
 	}
@@ -421,6 +402,9 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 			var streamErr error
 			wip, streamErr = finishEvents()
 			cleanupErr = errors.Join(cleanupErr, streamErr)
+		}
+		if prompted && !remoteUnknown {
+			e.persistMemoryAttempt(cleanup, j, plan, &nextMarker, promptAccepted)
 		}
 		// Only a clean yielded Run can safely retry a steer that Pi never
 		// emitted as a user message. Terminal/unknown outcomes remain unconfirmed.
@@ -614,7 +598,9 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 	if plan.kind == sessionNewTurn || plan.kind == sessionDelegated {
 		// Threshold compaction only at the turn boundary, before any prompt is in
 		// flight and before the usage baseline, never from the in-turn refresher.
-		e.compactBeforePrompt(j.ctx, client, t.ID, runID, emp)
+		if e.compactBeforePrompt(j.ctx, client, t.ID, runID, emp) {
+			e.markMemoryRefresh(t.ID, runID)
+		}
 		if j.ctx.Err() != nil {
 			return j.ctx.Err()
 		}
@@ -630,7 +616,6 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 			baseline = "known"
 		}
 	}
-	e.emitSessionContext(j.ctx, t.ID, runID, plan, baseline, len(prompt.full))
 	var emitRound func(context.Context, int, int) error
 	finishEvents, stopRefresh, emitRound = e.streamEvents(client, t.ID, runID, emp, observed)
 	rounds := 1
@@ -652,15 +637,42 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 		if round > 1 {
 			turnPrompt = "Continue the same goal and acceptance criteria. Use the previous round's actual findings; correct remaining failures, check again where possible, and finish with exactly one LOOP_STATUS: COMPLETE, LOOP_STATUS: CONTINUE, or LOOP_STATUS: BLOCKED line. Do not repeat already completed work unnecessarily."
 		}
+		packet, memoryErr := e.prepareMemoryBoundary(j.ctx, j, t, p, round == 1 && plan.kind != sessionDelegated)
+		if memoryErr != nil {
+			return memoryErr
+		}
+		checkpointMarker := plan.marker
+		if promptAccepted {
+			checkpointMarker = nextMarker
+		}
+		packet = e.stageMemoryPrompt(j.ctx, j, plan, checkpointMarker, packet)
+		turnPrompt = packet.appendTo(turnPrompt)
+		if round == 1 {
+			prompt.full = turnPrompt
+			run.InputPrompt = runInput(t, prompt, append(append([]core.InputReference(nil), refs...), packet.inputReferences()...), plan)
+			if err = e.store.UpdateRunInput(j.ctx, runID, run.InputPrompt); err != nil {
+				return err
+			}
+			e.emitSessionContext(j.ctx, t.ID, runID, plan, baseline, len(prompt.full))
+		}
+		if err = e.emitPromptInput(j.ctx, t.ID, runID, round, turnPrompt, packet.inputReferences()); err != nil {
+			return err
+		}
 		prompted = true // a failed acknowledgement may still have started work
 		usageSettled = false
 		disposition, promptErr := client.Prompt(j.ctx, turnPrompt)
 		if promptErr != nil {
+			e.markMemoryRefresh(t.ID, runID) // a lost ACK is not delivery evidence
 			return promptErr
 		}
 		if disposition != "accepted" {
+			e.markMemoryRefresh(t.ID, runID)
 			return fmt.Errorf("unexpected prompt disposition %q", disposition)
 		}
+		promptAccepted = true
+		memoryCheckpoint := e.acceptMemoryBoundary(j, packet)
+		nextMarker.Memory = &memoryCheckpoint
+		e.recordMemoryDelivery(t.ID, runID, packet.inputReferences())
 		if round == 1 {
 			if markerErr := plan.writeMarker(nextMarker); markerErr != nil {
 				if err := e.emit(j.ctx, t.ID, runID, "session_warning", `{"code":"session_checkpoint_unavailable"}`); err != nil {

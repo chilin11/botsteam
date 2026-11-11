@@ -66,6 +66,7 @@ type job struct {
 	steerMu           sync.Mutex     // fences RPC sends against attempt teardown
 	steerWorker       bool           // guarded by Engine.mu
 	steerBlocked      bool           // guarded by Engine.mu
+	memory            *memoryState   // reference checkpoints; guarded by Engine.mu
 }
 type Engine struct {
 	store              *store.Store

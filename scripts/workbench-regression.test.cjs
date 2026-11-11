@@ -22,7 +22,7 @@ function fixture() {
   const elements=new Map(), requests=[], notices=[];let project={id:'A',root_path:'/work/A'}, language='en',confirm=true,api=async()=>response({capabilities:[],url:'/preview/A/token/index.html'});
   const document={createElement:tag=>new Element(tag),getElementById:id=>{if(!elements.has(id)) elements.set(id,new Element());return elements.get(id);}};
   const context={window:{},document,confirm:()=>confirm,setTimeout,clearTimeout};vm.createContext(context);
-  for(const file of ['vendor/marked.umd.js','remote.js','activity.js','workbench.js','messages.js','permissions.js']) vm.runInContext(fs.readFileSync(path.join(__dirname,'../web',file),'utf8'),context);
+  for(const file of ['vendor/marked.umd.js','remote.js','activity.js','markdown-dom.js','chat-scroll.js','file-actions.js','workbench.js','messages.js','permissions.js']) vm.runInContext(fs.readFileSync(path.join(__dirname,'../web',file),'utf8'),context);
   const options={project:()=>project,language:()=>language,api:(url,options)=>{requests.push({url,options});return api(url,options);},notice:(...args)=>notices.push(args),openFile:async p=>notices.push(['source',p]),refreshFiles:()=>{}};
   return {document,context,options,requests,notices,el:id=>document.getElementById(id),setProject:p=>{project=p;},setLanguage:l=>{language=l;},setAPI:fn=>{api=fn;},setConfirm:v=>{confirm=v;},workbench:()=>new context.window.BotsTeamWorkbench(options),permissions:()=>{const p=new context.window.BotsTeamPermissions(options);p.init();return p;}};
 }
@@ -585,7 +585,7 @@ for (const fallback of [false, true]) test(`SSH code block artifacts keep litera
   }
   const stale=buttons(multi)[0];chat='two';stale.listeners.click();assert.equal(downloads.length,before,'old chat buttons cannot download');
   chat='one';f.setProject({id:'other',workspace:{kind:'ssh',canonical_root:root}});stale.listeners.click();assert.equal(downloads.length,before,'old project buttons cannot download');
-  f.setProject({id:'local',root_path:root});w.reset(f.options.project());assert.equal(buttons(render(`\`\`\`\n${full}\n\`\`\``)).length,0,'local code remains literal');
+  f.setProject({id:'local',root_path:root});w.reset(f.options.project());const local=buttons(render(`\`\`\`\n${full}\n\`\`\``));assert.equal(local.length,1);assert.doesNotMatch(local[0].title,/SSH/);
   assert.equal(f.requests.length,0,'rendering and mocked clicks never read binary files as text');
 });
 
@@ -607,10 +607,10 @@ test('download buttons await the real callback and display pending and failed st
   assert.equal(status.hidden,true,'retry clears the prior failure');assert.equal(count,2);
 });
 
-test('local artifacts retain file behavior and SSH download callbacks are scoped to the current chat', () => {
+test('local artifacts offer device downloads and SSH callbacks remain scoped to the current chat', () => {
   const f=fixture(),downloads=[],container=new Element();let chat='one';f.options.download=p=>downloads.push(p);f.options.browserContext=()=>({conversation_id:chat});
   const w=f.workbench();w.reset(f.options.project());f.context.window.BotsTeamMessages.render(container,'`/work/A/app.apk`',w.messageOptions());
-  assert.equal(descendants(container).filter(el=>el.className?.includes('message-download-link')).length,0);
+  assert.equal(descendants(container).filter(el=>el.className?.includes('message-download-link')).length,1);
   f.setProject({id:'R',workspace:{kind:'ssh',canonical_root:'/srv/app'}});w.reset(f.options.project());f.context.window.BotsTeamMessages.render(container,'[APK](/srv/app/app.apk)',w.messageOptions());
   const button=descendants(container).find(el=>el.className?.includes('message-download-link'));chat='two';button.listeners.click();assert.deepEqual(downloads,[]);
 });
@@ -668,6 +668,22 @@ test('code copy preserves literal source, awaits clipboard, retries failures and
     f.context.navigator.clipboard.writeText=async()=>{throw new Error('denied');};await button.listeners.click();assert.equal(button.textContent,'Copy failed · retry');assert.equal(button.disabled,false);
     f.context.navigator.clipboard.writeText=async text=>{writes.push(text);};await button.listeners.click();assert.equal(button.textContent,'Copied');
   }
+});
+
+test('streaming Markdown reuses stable blocks but refreshes code copy and scope-bound actions', async()=>{
+  const f=fixture(),container=new Element(),copied=[],create=f.document.createElement;
+  const equal=(a,b)=>!!b&&['tagName','className','_text','href','rel','type'].every(key=>a[key]===b[key])&&JSON.stringify(a.attributes)===JSON.stringify(b.attributes)&&JSON.stringify(a.dataset)===JSON.stringify(b.dataset)&&a.children.length===b.children.length&&a.children.every((child,i)=>equal(child,b.children[i]));
+  f.document.createElement=tag=>{const el=create(tag);el.isEqualNode=other=>equal(el,other);return el;};
+  f.context.navigator={clipboard:{writeText:async value=>copied.push(value)}};
+  const render=(code,tail,version='A:chat')=>f.context.window.BotsTeamMessages.render(container,`Intro stable\n\n\`\`\`js\n${code}\n\`\`\`\n\n${tail}`,{english:true,version});
+  render('const value = 1;','Tail');
+  const intro=container.children[0],toolbar=container.children[1],pre=container.children[2];
+  render('const value = 1;','Tail grows');
+  assert.equal(container.children[0],intro);assert.equal(container.children[1],toolbar);assert.equal(container.children[2],pre);
+  render('const value = 2;','Tail grows');
+  assert.equal(container.children[0],intro);assert.notEqual(container.children[1],toolbar);assert.notEqual(container.children[2],pre);
+  await descendants(container).find(el=>el.className==='message-code-copy').listeners.click();assert.equal(copied.at(-1),'const value = 2;');
+  render('const value = 2;','Tail grows','A:other-chat');assert.notEqual(container.children[0],intro);
 });
 
 test('stopped main chats keep a continuous inspector across new tasks without mixing members or conversations', async () => {
@@ -753,4 +769,41 @@ for (const fallback of [false,true]) test(`explicit SSH scp artifact commands of
   for(const bad of [`scp chi@host:/outside/app.apk .`,`scp chi@host:${root}/../app.apk .`]){
     const rejected=new Element();f.context.window.BotsTeamMessages.render(rejected,`\`\`\`sh\n${bad}\n\`\`\``,w.messageOptions());assert.equal(descendants(rejected).filter(el=>el.className?.includes('message-download-link')).length,0);
   }
+});
+
+test('memory reference activity is collapsed, bounded, replay-stable and opens user management without copying bodies',()=>{
+  const f=fixture(),events=[];f.context.CustomEvent=class {constructor(type,options){this.type=type;this.detail=options.detail;}};f.context.window.dispatchEvent=event=>events.push(event);
+  const projection=new f.context.window.BotsTeamActivity.Projection(),box=new Element();
+  const event={id:1,task_id:'task',run_id:'run',type:'memory_recalled',payload:JSON.stringify([{id:'memory-id',revision:2,content:'PRIVATE_BODY'}])};
+  projection.ingest(event);projection.ingest(event);projection.render(box,'task','run',{english:true,status:'completed'});
+  assert.match(box.textContent,/Memory references provided \(not adoption\) · 1/);assert.equal(box.textContent.includes('memory-id'),false);assert.equal(box.textContent.includes('PRIVATE_BODY'),false);
+  descendants(box).find(node=>node.tagName==='button').listeners.click();
+  const ref=descendants(box).find(node=>node.tagName==='button'&&node.textContent==='memory-id · r2');assert.ok(ref);ref.listeners.click();
+  assert.equal(events.length,1);assert.equal(events[0].detail.id,'memory-id');assert.equal(events[0].detail.revision,2);
+});
+
+test('local artifact links bypass truncated file lists and never open APKs as text', async()=>{
+  const f=fixture(),downloads=[];f.options.download=p=>downloads.push(p);
+  const w=f.workbench();w.reset(f.options.project());w.setFiles([]);
+  await w.openArtifact('/work/A/dist/app.apk');await w.openProjectFile('dist/app.apk');
+  assert.deepEqual(downloads,['dist/app.apk','dist/app.apk']);assert.deepEqual(f.requests,[]);assert.deepEqual(f.notices,[]);
+  const rejected=new Element();f.context.window.BotsTeamMessages.render(rejected,'[outside](/outside/app.apk) [escape](../app.apk) `javascript:app.apk`',w.messageOptions());
+  assert.equal(descendants(rejected).filter(el=>el.className?.includes('message-download-link')).length,0);
+});
+
+test('desktop-local artifacts reveal via the restricted bridge with truthful captions, errors and stale guards', async()=>{
+  const f=fixture(),calls=[];let finish,chat='one';f.options.browserContext=()=>({conversation_id:chat});
+  f.document.documentElement={dataset:{desktopPlatform:'darwin'}};
+  f.context.window.webkit={messageHandlers:{fileAction:{postMessage:value=>{calls.push(value);return Promise.resolve({ok:true});}}}};
+  const w=f.workbench();w.reset(f.options.project());w.setFiles([]);f.options.download=p=>w.revealFile(p);
+  const el=new Element();f.context.window.BotsTeamMessages.render(el,'[下载 APK](dist/app.apk)',w.messageOptions(false));
+  const button=descendants(el).find(child=>child.className?.includes('message-download-link'));
+  assert.match(button.textContent,/在 Finder 中显示/);assert.doesNotMatch(button.title,/SSH/);await button.listeners.click();
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)),[{project_id:'A',path:'dist/app.apk',action:'reveal',remote:false}]);
+  assert.deepEqual(f.requests,[]);assert.equal((await w.revealFile('../escape.apk')).error,'Cannot reveal this local file.');
+  f.context.window.webkit.messageHandlers.fileAction.postMessage=async()=>{throw new Error('project file not found');};
+  const result=await button.listeners.click();const status=descendants(el).find(child=>child.className==='message-download-status');assert.equal(result,undefined);assert.equal(status.hidden,false);assert.match(status.textContent,/File not found/);
+  f.context.window.webkit.messageHandlers.fileAction.postMessage=()=>new Promise(done=>{finish=done;});
+  const pending=w.revealFile('dist/app.apk'),before=f.notices.length;chat='two';finish({ok:true});assert.equal(await pending,undefined);assert.equal(f.notices.length,before);
+  const count=calls.length;await button.listeners.click();assert.equal(calls.length,count,'old conversation link cannot reveal');
 });

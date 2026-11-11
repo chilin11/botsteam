@@ -79,5 +79,80 @@
     return columns[index].every(work => work.kind === "review") ? pick(english, "审查", "Review") : pick(english, `第 ${index + 1} 步`, `Step ${index + 1}`);
   }
 
-  window.BotsTeamPipeline = { MAX_TASKS, stages, nodeState, view, stageLabel, cleanupPending };
+  // A route shows task activity, never data transfer or completion percentage.
+  // A coordinator still running/waiting for members must not light every child.
+  function routeState(edge, from, to, english = false) {
+    const state = to?.state;
+    const quiet = ["done", "approved", "skipped", "stopped"];
+    const attention = ["approval", "blocked", "changes"];
+    if (quiet.includes(state)) return {state: "idle", label: pick(english, "任务已结束", "Task ended")};
+    if (state === "stopping") return {state: "idle", label: to.label || pick(english, "停止中", "Stopping")};
+    if (state === "failed") return {state: "failed", label: pick(english, "任务失败", "Task failed")};
+    if (attention.includes(state)) return {state: "attention", label: to.label || pick(english, "任务需要处理", "Task needs attention")};
+    if (edge.kind === "dependency") {
+      if (from?.state === "failed") return {state: "failed", label: pick(english, "上游失败", "Upstream failed")};
+      if (["blocked", "changes", "stopped", "stopping"].includes(from?.state)) return {state: "attention", label: pick(english, "上游需要处理", "Upstream needs attention")};
+    }
+    if (state === "running") return {state: "active", label: pick(english, "当前任务执行中", "Task is working")};
+    if (edge.kind === "dependency" && ["waiting", "queued"].includes(state)) {
+      if (from?.state === "approval") return {state: "attention", label: pick(english, "上游等待你的处理", "Upstream awaits your input")};
+      if (from?.state === "running") return {state: "active", label: pick(english, "上游执行中，下游尚未启动", "Upstream is working; downstream has not started")};
+    }
+    return {state: "idle", label: to?.label || pick(english, "等待任务", "Waiting for task")};
+  }
+
+  // Diagram-only model: a plan entry is not a node until its persisted task exists.
+  // Status never participates in geometry; first-seen order can be supplied by the UI.
+  const DIAGRAM = Object.freeze({width: 196, height: 112, gapX: 48, gapY: 20, pad: 20, heading: 32});
+  function diagram(nodes, root, tasksByID, nameOf, english = false, order = new Map()) {
+    const seen = new Set(), real = nodes.filter(node => {
+      const id = node.work?.task_id;
+      if (!id || !tasksByID.has(id) || id === root?.id || seen.has(id)) return false;
+      seen.add(id); return true;
+    }).map(node => ({...node, id: node.work.task_id}));
+    real.sort((a, b) => (order.get(a.id) ?? Infinity) - (order.get(b.id) ?? Infinity));
+    const byID = new Map(real.map(node => [node.id, node])), edges = [], depths = new Map();
+    for (const node of real) {
+      const task = tasksByID.get(node.id);
+      const dependencies = [...new Set([...(node.dependencies || []), ...(task.dependency_task_ids || [])])]
+        .filter(id => id !== node.id && (byID.has(id) || id === root?.id));
+      if (dependencies.length) for (const from of dependencies) edges.push({from, to: node.id, kind: "dependency"});
+      else if (task.parent_id && task.parent_id !== node.id && (byID.has(task.parent_id) || task.parent_id === root?.id))
+        edges.push({from: task.parent_id, to: node.id, kind: "delegation"});
+    }
+    const depth = (id, visiting = new Set()) => {
+      if (depths.has(id)) return depths.get(id);
+      if (visiting.has(id)) return 0;
+      const next = new Set(visiting); next.add(id);
+      const incoming = edges.filter(edge => edge.to === id && byID.has(edge.from));
+      const value = Math.max(0, ...incoming.map(edge => depth(edge.from, next) + 1));
+      depths.set(id, value); return value;
+    };
+    const columns = [];
+    for (const node of real) (columns[depth(node.id)] ||= []).push(node);
+    const groups = columns.filter(Boolean);
+    if (root && real.length) {
+      const state = nodeState({kind: root.kind}, root, {tasks: []}, tasksByID, nameOf, english);
+      if (root.phase === "waiting_children" && !terminal(root.status) && !root.control?.user_interrupted) state.label = pick(english, "等待成员", "Waiting for team");
+      groups.unshift([{id: root.id, work: {task_id: root.id}, ...state, coordinator: true}]);
+    }
+    const {width, height, gapX, gapY, pad, heading} = DIAGRAM, rows = Math.max(1, ...groups.map(group => group.length));
+    const placed = groups.flatMap((group, column) => group.map((node, row) => {
+      const task = node.coordinator ? root : tasksByID.get(node.id);
+      return {...node, name: nameOf(task.assigned_employee_id || node.work.assigned_employee_id || ""),
+        title: task.title || node.work.title || "", review: (task.kind || node.work.kind) === "review", column,
+        x: pad + column * (width + gapX), y: pad + heading + row * (height + gapY) + (rows - group.length) * (height + gapY) / 2};
+    }));
+    const lanes = groups.map((group, index) => ({x: pad + index * (width + gapX),
+      label: group[0].coordinator ? pick(english, "调度", "COORDINATE")
+        : group.every(node => (tasksByID.get(node.id)?.kind || node.work.kind) === "review") ? pick(english, "审查", "REVIEW")
+        : index === (root ? 1 : 0) ? pick(english, "执行", "EXECUTE") : pick(english, "依赖执行", "FOLLOW-ON")}));
+    return {nodes: placed, edges, lanes, total: real.length,
+      running: real.filter(node => node.state === "running").length,
+      attention: real.filter(node => ["approval", "blocked", "changes", "failed"].includes(node.state)).length,
+      width: pad * 2 + Math.max(0, groups.length - 1) * (width + gapX) + width,
+      height: pad * 2 + heading + rows * (height + gapY) - gapY};
+  }
+
+  window.BotsTeamPipeline = { MAX_TASKS, stages, nodeState, view, stageLabel, cleanupPending, DIAGRAM, diagram, routeState };
 })();

@@ -62,7 +62,7 @@ func (e *Engine) assemble(ctx context.Context, task *core.Task, project *core.Pr
 	} else if remoteProject(project) {
 		instructions, err = e.remoteInstructions(ctx, project)
 		workspace = project.Workspace.CanonicalRoot // native path on the remote host
-		workspaceNote = "Remote SSH workspace: files, Pi and native shell run on the verified remote host. Browser runs locally and its results are sent to the remote Pi. Local Computer Use, plugins and MCP are unavailable. SSH and project authorization are separate; this is not an OS sandbox."
+		workspaceNote = "Remote SSH workspace: files and native shell operate on the verified remote host. Pi and its private session history run locally; remote tool results are sent to this local Pi. Browser also runs locally. SSH and project authorization are separate; this is not an OS sandbox."
 	} else {
 		instructions, err = snapshotProjectInstructions(root)
 	}

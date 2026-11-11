@@ -234,6 +234,22 @@
     container.appendChild(node("div","activity-preview-note activity-output-label",label));
     if(entry.answer)container.appendChild(node("pre","activity-output",entry.answer));
   }
+  function renderMemory(container, entry, options = {}) {
+    container.replaceChildren();
+    const en = options.english, header = node("button", "activity-heading");
+    header.type = "button"; header.setAttribute("aria-expanded", String(!!container._open));
+    const label = entry.id === "memory_recalled" ? (en ? "Memory references provided (not adoption)" : "经验参考已提供（不代表采用）") : entry.id === "memory_recorded" ? (en ? "Memory recorded (unverified)" : "经验已记录（未独立验证）") : (en ? "Memory archived" : "经验已归档");
+    header.append(node("strong", "", `${label} · ${entry.refs.length}`));
+    header.addEventListener("click", () => { container._open = !container._open; options.onToggle?.(container._open); renderMemory(container, entry, options); });
+    container.appendChild(header);
+    if (!container._open) return;
+    for (const ref of entry.refs) {
+      const button = node("button", "message-file-link", `${ref.id} · r${ref.revision}`); button.type = "button";
+      button.title = en ? "View current source and optionally correct" : "查看当前来源，可选纠正";
+      button.addEventListener("click", () => window.dispatchEvent(new CustomEvent("botsteam-open-memory", { detail: { id: ref.id, revision: ref.revision } })));
+      container.appendChild(button);
+    }
+  }
   // Reasoning stays collapsed, with a short preview below the status heading.
   // Animate while the model is thinking; open it to read the full text.
   function renderThinking(container, entry, options = {}) {
@@ -293,6 +309,15 @@
         else {if(entry.session)return true;entry.session=data;}
         entry.version++;run.version++;return true;
       }
+      if (["memory_recalled", "memory_recorded", "memory_forgotten"].includes(event.type)) {
+        let value; try { value = JSON.parse(event.payload); } catch { return false; }
+        const refs = (Array.isArray(value) ? value : [value]).slice(0, 128).filter(ref => ref && typeof ref.id === "string" && ref.id.length <= 128 && integer(ref.revision) && ref.revision > 0);
+        if (!refs.length) return false;
+        let entry = run.entries.find(item => item.kind === "memory" && item.id === event.type);
+        if (!entry) { entry = { kind: "memory", id: event.type, refs: [], version: 0 }; run.entries.push(entry); }
+        for (const ref of refs) if (entry.refs.length < 128 && !entry.refs.some(old => old.id === ref.id && old.revision === ref.revision)) entry.refs.push({ id: ref.id, revision: ref.revision });
+        entry.version++; run.version++; return true;
+      }
       if(event.type==="text_delta"||event.type==="thinking_delta"){
         const kind=event.type==="text_delta"?"text":"thinking";run.lastStream=kind;
         let last=kind==="text"&&!run.textBreak?run.speech:run.entries.at(-1);
@@ -343,7 +368,7 @@
         else if(entry.kind==="notice")row.textContent=options.english?"Session checkpoint could not be saved. History reuse is not reliable for this turn.":"会话 checkpoint 未能保存，本轮历史续用不保证可靠。";
         else if(row._version!==`${entry.version}:${status}:${options.english}`){
           const stateKey=entry.kind==="question"?JSON.stringify([taskID,runID||"legacy","question",entry.id]):JSON.stringify([taskID,runID||"legacy",entry.id]);row._open=this.expanded.get(stateKey)||false;
-          const render=entry.kind==="diagnostic"?renderDiagnostic:entry.kind==="question"?renderQuestion:renderTool;render(row,entry,{...options,status,onToggle:open=>this.expanded.set(stateKey,open)});row._version=`${entry.version}:${status}:${options.english}`;
+          const render=entry.kind==="memory"?renderMemory:entry.kind==="diagnostic"?renderDiagnostic:entry.kind==="question"?renderQuestion:renderTool;render(row,entry,{...options,status,onToggle:open=>this.expanded.set(stateKey,open)});row._version=`${entry.version}:${status}:${options.english}`;
         }
         desired.push(row);
       }

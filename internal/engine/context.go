@@ -212,6 +212,13 @@ func (e *Engine) CompactTask(ctx context.Context, taskID, instructions string) (
 		payload, _ = json.Marshal(stats)
 		result = errors.Join(result, e.emit(audit, taskID, "", "context_usage", string(payload)))
 	}
+	if plan.marker.Memory == nil {
+		plan.marker.Memory = &memoryCheckpoint{Overflow: true}
+	} else {
+		cp := cloneMemoryCheckpoint(*plan.marker.Memory)
+		plan.marker.Memory = &cp
+	}
+	plan.marker.Memory.Refresh = true
 	result = errors.Join(result, statsErr, plan.writeMarker(plan.marker))
 	return res, result
 }

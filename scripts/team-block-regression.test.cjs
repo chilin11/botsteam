@@ -22,7 +22,7 @@ function load() {
   const c = { window: {}, document: { createElement: tag => new Element(tag), createElementNS: (_, tag) => new Element(tag) }, Date, setTimeout: (fn, ms) => { const t = { fn, ms }; timers.push(t); return t; }, clearTimeout: t => { const i = timers.indexOf(t); if (i >= 0) timers.splice(i, 1); } };
   vm.createContext(c);
   for (const file of ['activity.js', 'pipeline.js', 'todos.js', 'team-structure.js', 'team-block.js']) vm.runInContext(fs.readFileSync(path.join(__dirname, '../web', file), 'utf8'), c);
-  return { B: c.window.BotsTeamTeamBlock, G: c.window.BotsTeamStructure, timers };
+  return { B: c.window.BotsTeamTeamBlock, G: {layout: c.window.BotsTeamPipeline.diagram}, timers };
 }
 const { B } = load();
 const names = { fe: 'Frontend', be: 'Backend', rv: 'Reviewer', db: 'DB expert' };
@@ -262,7 +262,7 @@ test('structure fold and node identity survive live updates and language changes
   assert.equal(graph.items.get('c-fe').button,button);assert.equal(button.dataset.state,'done');assert.match(graph.toggle.textContent,/任务结构图/);
   graph.toggle.listeners.click();assert.equal(graph.scroll.hidden,false);
   assert.equal(graph.items.get('c-rv').button.disabled,false);
-  render(block,root,tasks.slice(0,2));assert.equal(graph.items.get('c-rv').button.disabled,true,'planned but not loaded is not an inspectable completed task');
+  render(block,root,tasks.slice(0,2));assert.equal(graph.items.has('c-rv'),false,'planned but not loaded is not a real diagram node');
 });
 
 test('structure module loads before team conversation and contains no external library or HTML sink',()=>{
@@ -270,4 +270,74 @@ test('structure module loads before team conversation and contains no external l
   assert.ok(html.indexOf('src="team-structure.js"')>html.indexOf('src="pipeline.js"'));
   assert.ok(html.indexOf('src="team-structure.js"')<html.indexOf('src="team-block.js"'));
   assert.doesNotMatch(fs.readFileSync(path.join(__dirname,'../web/team-structure.js'),'utf8'),/innerHTML|insertAdjacentHTML|fetch\(|ResizeObserver/);
+});
+
+test('routing sheet uses actual tasks only, reuses SVG edges, and preserves first-seen order',()=>{
+  const {block}=ui(),root=block.create();
+  const rootTask={id:'root',assigned_employee_id:'leader',status:'pending',phase:'waiting_children'};
+  const tasks=[rootTask,child('c-fe','fe',{status:'running'}),child('c-be','be',{status:'pending'}),child('c-rv','rv')];
+  render(block,root,tasks); const graph=root._structure,button=graph.items.get('c-fe').button,path=[...graph.paths.values()][0].path;
+  const before=[button.style.left,button.style.top]; graph.scroll.scrollLeft=42; graph.scroll.scrollTop=13;
+  const reversed={...plan,tasks:[plan.tasks[1],plan.tasks[0],plan.tasks[2],{key:'not-sent',title:'Imaginary task'}]};
+  render(block,root,[rootTask,{...tasks[1],status:'completed'},...tasks.slice(2)],{plan:reversed});
+  assert.equal(graph.items.get('c-fe').button,button);assert.equal([...graph.paths.values()][0].path,path);
+  assert.deepEqual([button.style.left,button.style.top],before);assert.equal(graph.scroll.scrollLeft,42);assert.equal(graph.scroll.scrollTop,13);
+  assert.equal(graph.items.size,4);assert.equal(graph.count.textContent,'3 tasks');assert.equal(graph.items.has('plan:0:not-sent'),false);
+  button.listeners.focus();assert.equal(graph.el.dataset.highlight,'true');
+  assert.equal([...graph.paths.values()].filter(item=>item.group.getAttribute('data-related')==='true').length,2);
+  button.listeners.blur();assert.equal(graph.el.dataset.highlight,'false');
+});
+
+test('a hidden graph retains its overview, real stop button, and distinct task navigation',async()=>{
+  const {block,calls}=ui(),root=block.create();render(block,root,[child('c-fe','fe',{status:'running'})]);
+  const graph=root._structure;graph.toggle.listeners.click();
+  assert.equal(graph.scroll.hidden,true);assert.equal(graph.legend.hidden,true);assert.equal(graph.count.textContent,'1 task');
+  const stop=root._messages.get('c-fe').stop;assert.equal(stop.hidden,false);await stop.listeners.click();
+  assert.deepEqual(calls.stop,[['root','fe']]);assert.deepEqual(calls.focus,[]);
+  graph.toggle.listeners.click();graph.items.get('c-fe').button.listeners.click();assert.deepEqual(calls.focus,['c-fe']);
+  assert.equal(find(graph.el,'team-chat-stop').length,0,'no nested stop inside task navigation');
+});
+
+test('diagram renders untrusted labels as text and carries unabridged state/relation in its accessible name',()=>{
+  const {block}=ui(),root=block.create();const task=child('c-fe','fe',{status:'running',phase:'waiting_approval',title:'<img onerror=alert(1)> '.repeat(25)});
+  render(block,root,[task]);const item=root._structure.items.get(task.id);
+  assert.equal(item.title.textContent,task.title);assert.ok(item.button.getAttribute('aria-label').includes(task.title));
+  assert.match(item.button.getAttribute('aria-label'),/Awaiting approval/);assert.equal(item.mark.textContent,'!');
+  const source=fs.readFileSync(path.join(__dirname,'../web/team-block.js'),'utf8');
+  assert.doesNotMatch(source,/innerHTML|insertAdjacentHTML|fetch\(|ResizeObserver|requestAnimationFrame/);
+});
+
+test('unissued plan ideas do not create phantom participants or stop actions',()=>{
+  const {block}=ui(),root=block.create(),unissued={tasks:[{key:'idea',title:'Not assigned'}]};
+  render(block,root,[],{plan:unissued});
+  assert.equal(root._structure.el.hidden,true);assert.equal(root._messages.size,0);assert.equal(find(root,'team-chat-stop').length,0);
+});
+
+test('keyboard reveal changes only the graph viewport and keeps a full focus target in view',()=>{
+  const {block}=ui(),root=block.create();render(block,root,[child('c-fe','fe',{status:'running'})]);
+  const graph=root._structure,button=graph.items.get('c-fe').button;
+  Object.assign(graph.scroll,{clientWidth:300,clientHeight:200,scrollLeft:0,scrollTop:0});
+  Object.assign(button,{offsetLeft:264,offsetTop:260,offsetWidth:196,offsetHeight:112});
+  button.listeners.focus();assert.equal(graph.scroll.scrollLeft,170);assert.equal(graph.scroll.scrollTop,182);
+  button.listeners.focus();assert.equal(graph.scroll.scrollLeft,170);assert.equal(graph.scroll.scrollTop,182);
+});
+
+test('route state changes in place; completion fades and hover never removes failure warnings',()=>{
+  const {block}=ui(),root=block.create();
+  let tasks=[{id:'root',assigned_employee_id:'leader',status:'running',phase:'waiting_children'},child('c-fe','fe',{status:'running'}),child('c-be','be',{status:'completed'}),child('c-rv','rv',{status:'pending',phase:'waiting_dependency'})];
+  render(block,root,tasks);const graph=root._structure;
+  const edge=(from,to)=>[...graph.paths.values()].find(item=>item.edge.from===from&&item.edge.to===to);
+  const dispatched=edge('root','c-fe'),pending=edge('c-fe','c-rv'),quiet=edge('root','c-be');
+  assert.equal(dispatched.group.getAttribute('data-state'),'active');assert.equal(pending.group.getAttribute('data-state'),'active');assert.equal(quiet.group.getAttribute('data-state'),'idle');
+  assert.match(pending.title.textContent,/downstream has not started/);
+  const path=dispatched.path,button=graph.items.get('c-fe').button;graph.scroll.scrollLeft=42;
+  tasks=tasks.map(task=>task.id==='c-fe'?{...task,status:'completed'}:task);render(block,root,tasks);
+  assert.equal(edge('root','c-fe').path,path);assert.equal(graph.items.get('c-fe').button,button);assert.equal(graph.scroll.scrollLeft,42);
+  assert.equal(dispatched.group.getAttribute('data-state'),'idle');assert.equal(pending.group.getAttribute('data-state'),'idle');
+  tasks=tasks.map(task=>task.id==='c-rv'?{...task,status:'running',phase:'waiting_approval'}:task);render(block,root,tasks);
+  assert.equal(pending.group.getAttribute('data-state'),'attention');
+  tasks=tasks.map(task=>task.id==='c-rv'?{...task,status:'failed',phase:'',result_summary:'execution failed'}:task);render(block,root,tasks);
+  assert.equal(pending.group.getAttribute('data-state'),'failed');
+  button.listeners.focus();assert.equal(pending.group.getAttribute('data-state'),'failed');
+  assert.match(graph.items.get('c-rv').button.getAttribute('aria-label'),/Task failed/);
 });

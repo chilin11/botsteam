@@ -15,10 +15,9 @@ import (
 	"botsteam/internal/remotessh"
 )
 
-// Remote downloads copy files from an SSH workspace to the user's device so they
-// can be tested or run locally. Reads stay inside the helper's root-confined,
-// no-symlink walk; the same secret/credential paths as the file panel are
-// never served, and a file that changes mid-download aborts the response.
+// Downloads copy local or SSH workspace files to the user's device. Both
+// sources are root-confined and exclude protected paths and symbolic links;
+// a file that changes mid-download aborts the response.
 const (
 	maxDownloadFolderFiles = 20000
 	maxDownloadFolderBytes = int64(2 << 30)
@@ -47,26 +46,51 @@ func attachment(name string) string {
 // check=1 validates and returns {name, files, bytes} without streaming content.
 func (s *Server) handleRemoteDownload(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
-	p, remote := s.remoteFileProject(r, query.Get("project_id"))
-	if !remote {
-		writeError(w, 400, "download is available for SSH projects; local project files are already on this computer")
+	id := query.Get("project_id")
+	if id == "" {
+		writeError(w, 400, "project_id required")
+		return
+	}
+	p, err := s.store.GetProject(r.Context(), id)
+	if err != nil {
+		writeError(w, 500, "cannot load project")
+		return
+	}
+	if p == nil {
+		writeError(w, 404, "project not found")
 		return
 	}
 	folder := query.Get("folder") == "1"
-	name := strings.Trim(path.Clean("/"+strings.TrimSpace(query.Get("path"))), "/")
-	if (!folder && name == "") || (name != "" && blockedPath(name)) {
-		remoteError(w, remotessh.ErrEscape)
-		return
+	name := query.Get("path")
+	var files downloadSource
+	if remoteProject(p) {
+		name = strings.Trim(path.Clean("/"+strings.TrimSpace(name)), "/")
+		if (!folder && name == "") || (name != "" && blockedPath(name)) {
+			remoteError(w, remotessh.ErrEscape)
+			return
+		}
+		files, err = s.openRemoteFiles(r.Context(), p)
+	} else {
+		if !localDownloadPath(name, folder) {
+			downloadError(w, errLocalDownloadProtected)
+			return
+		}
+		var rootPath string
+		rootPath, err = s.projectRoot(r, id)
+		if err != nil {
+			writeError(w, 400, "project working directory required")
+			return
+		}
+		files, err = s.openLocalDownload(rootPath)
 	}
-	files, err := s.openRemoteFiles(r.Context(), p)
 	if err != nil {
-		remoteError(w, err)
+		downloadError(w, err)
 		return
 	}
 	defer files.Close()
 	reader, ok := files.(remotessh.ChunkReader)
 	if !ok {
-		remoteError(w, remotessh.ErrHelperOutdated)
+		downloadError(w, remotessh.ErrHelperOutdated)
 		return
 	}
 	if folder {
@@ -80,7 +104,7 @@ func (s *Server) handleRemoteDownload(w http.ResponseWriter, r *http.Request) {
 	}
 	first, err := reader.ReadChunk(r.Context(), name, 0, length)
 	if err != nil {
-		remoteError(w, err)
+		downloadError(w, err)
 		return
 	}
 	if check {
@@ -129,9 +153,15 @@ func streamChunks(ctx context.Context, reader remotessh.ChunkReader, name string
 	}
 }
 
+// downloadSource is deliberately read-only and independent of the SSH helper.
+type downloadSource interface {
+	List(context.Context, string) ([]remotessh.FileEntry, error)
+	Close() error
+}
+
 // downloadFolder streams one workspace folder as a zip. The whole tree is listed
 // and bounded before any byte is sent, so limits fail as a clear JSON error.
-func (s *Server) downloadFolder(w http.ResponseWriter, r *http.Request, files remotessh.WorkspaceIO, reader remotessh.ChunkReader, projectName, root string, check bool) {
+func (s *Server) downloadFolder(w http.ResponseWriter, r *http.Request, files downloadSource, reader remotessh.ChunkReader, projectName, root string, check bool) {
 	var found []downloadFile
 	var total int64
 	queue, visited := []string{root}, 0
@@ -144,12 +174,12 @@ func (s *Server) downloadFolder(w http.ResponseWriter, r *http.Request, files re
 		}
 		entries, err := files.List(r.Context(), dir)
 		if err != nil {
-			remoteError(w, err)
+			downloadError(w, err)
 			return
 		}
 		for _, entry := range entries {
 			if entry.Name == "" || entry.Name == "." || entry.Name == ".." || strings.ContainsAny(entry.Name, "/\\\x00") {
-				remoteError(w, remotessh.ErrEscape)
+				downloadError(w, remotessh.ErrEscape)
 				return
 			}
 			name := entry.Name
@@ -178,7 +208,15 @@ func (s *Server) downloadFolder(w http.ResponseWriter, r *http.Request, files re
 	if root == "" {
 		base = strings.TrimSpace(projectName)
 	}
-	if base == "" || base == "." || base == "/" {
+	// Project names are UI labels, not archive paths.
+	base = path.Base(strings.ReplaceAll(base, "\\", "/"))
+	base = strings.Map(func(c rune) rune {
+		if c < 32 || c == 127 || c == ':' {
+			return '_'
+		}
+		return c
+	}, base)
+	if base == "" || base == "." || base == ".." || base == "/" {
 		base = "workspace"
 	}
 	if check {
@@ -195,6 +233,9 @@ func (s *Server) downloadFolder(w http.ResponseWriter, r *http.Request, files re
 	var skipped []string
 	for _, file := range found {
 		first, err := reader.ReadChunk(r.Context(), file.path, 0, remotessh.MaxChunkBytes)
+		if err == nil && first.Size != file.size {
+			err = remotessh.ErrConflict // Keep the preflight's aggregate byte bound.
+		}
 		if err != nil {
 			if r.Context().Err() != nil || errors.Is(err, remotessh.ErrOffline) {
 				panic(http.ErrAbortHandler)

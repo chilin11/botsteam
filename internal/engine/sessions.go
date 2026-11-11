@@ -50,6 +50,7 @@ type sessionMarker struct {
 	RulesSHA   string            `json:"rules_sha,omitempty"`
 	Workflows  bool              `json:"workflows,omitempty"` // a saved_workflows catalog is in this session
 	Deliveries map[string]string `json:"deliveries,omitempty"`
+	Memory     *memoryCheckpoint `json:"memory,omitempty"` // reference delivery only, never content
 	UpdatedAt  string            `json:"updated_at"`
 }
 
@@ -60,6 +61,10 @@ const markerFile = "botsteam-turn.json"
 // session already saw and the next new turn resends any change.
 func nextSessionMarker(t *core.Task, plan sessionPlan, teamSHA, rulesSHA, configKey string, workflows bool) sessionMarker {
 	next := sessionMarker{TaskID: t.ID, TeamSHA: teamSHA, RulesSHA: rulesSHA, ConfigKey: configKey, Workflows: workflows}
+	if plan.kind != sessionFresh && plan.marker.Memory != nil {
+		cp := cloneMemoryCheckpoint(*plan.marker.Memory)
+		next.Memory = &cp
+	}
 	if plan.kind != sessionFresh && plan.marker.TaskID == t.ID {
 		next.Deliveries = plan.marker.Deliveries
 	}
@@ -227,6 +232,17 @@ func (e *Engine) loadPlan(key string, taskScope bool, t *core.Task, remote bool)
 		if plan.marker.TaskID == "" {
 			plan.id, plan.file, plan.reason = core.NewID("bt"), "", "uncheckpointed"
 			return plan
+		}
+		// A crash/failed checkpoint may leave newer Pi history. Reference delivery
+		// is then uncertain even when the old marker itself is valid JSON.
+		if plan.marker.Memory != nil {
+			stamp, parseErr := time.Parse(time.RFC3339Nano, plan.marker.UpdatedAt)
+			info, statErr := os.Stat(plan.file)
+			if parseErr != nil || statErr != nil || info.ModTime().After(stamp) {
+				cp := cloneMemoryCheckpoint(*plan.marker.Memory)
+				cp.Refresh, cp.Overflow = true, true
+				plan.marker.Memory = &cp
+			}
 		}
 	}
 	plan.kind, plan.reason = sessionNewTurn, "same_conversation"

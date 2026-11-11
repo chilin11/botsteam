@@ -69,6 +69,12 @@ func toolEventPayload(raw []byte) string {
 	event.IsError = event.IsError || event.Result.IsError
 	args := map[string]string{}
 	out := map[string]any{"type": store.BoundText(event.Type, 128), "toolName": store.BoundText(event.ToolName, 256), "toolCallId": store.BoundText(event.ToolCallID, 256), "args": args, "isError": event.IsError}
+	// Memory arguments/results can be private across Bots. Never mirror their
+	// title, query, body or errors into the generic public execution stream.
+	if strings.HasPrefix(event.ToolName, "memory_") {
+		encoded, _ := json.Marshal(out)
+		return string(encoded)
+	}
 	for _, key := range []string{"path", "command", "assigned_employee_id", "title", "plugin_id", "tool", "task_id", "query", "pattern", "glob", "action", "app", "keys"} {
 		var value string
 		if json.Unmarshal(event.Args[key], &value) == nil {
