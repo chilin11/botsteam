@@ -1063,12 +1063,12 @@ button.activity-thinking-heading { display: grid; grid-template-columns: 13px mi
 .status-indicator[data-connection="connecting"] .pulse-dot, .status-indicator[data-connection="reconnecting"] .pulse-dot { background: var(--accent-amber); box-shadow: none; animation: none; }
 
 /* Turn-level change summary from durable member deliveries. */
-.turn-changes { margin: 6px 0 12px; min-width: 0; border: 1px solid var(--border-subtle); border-radius: 8px; background: var(--bg-card-subtle); }
-.turn-changes-head { display: flex; align-items: baseline; gap: 8px; padding: 8px 12px; cursor: pointer; font-size: 12px; list-style: none; }
+.turn-changes { margin: 2px 0 4px; min-width: 0; width: fit-content; max-width: 100%; border: 0; background: transparent; }
+.turn-changes-head { display: flex; align-items: baseline; gap: 5px; padding: 3px 2px; cursor: pointer; font-size: 11px; list-style: none; color: var(--text-dim); }
 .turn-changes-head::-webkit-details-marker { display: none; }
 .turn-changes-head::before { content: "›"; color: var(--text-dim); transition: transform var(--duration-fast); }
 .turn-changes[open] > .turn-changes-head::before { transform: rotate(90deg); }
-.turn-changes-title { font-weight: 550; color: var(--text-main); }
+.turn-changes-title { font-weight: 400; color: inherit; }
 .turn-changes-meta { min-width: 0; color: var(--text-dim); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .turn-changes-body { padding: 0 12px 10px; min-width: 0; }
 .turn-changes-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
@@ -1081,12 +1081,12 @@ button.activity-thinking-heading { display: grid; grid-template-columns: 13px mi
 .turn-changes-more { margin-top: 4px; font-size: 11px; }
 
 /* Completed-turn usage: compact disclosure, no live/cumulative counters. */
-.turn-usage { margin: 4px 0 12px; min-width: 0; border: 1px solid var(--border-subtle); border-radius: 8px; background: var(--bg-card-subtle); }
-.turn-usage-head { display: flex; align-items: baseline; gap: 8px; padding: 8px 12px; cursor: pointer; list-style: none; font-size: 12px; }
+.turn-usage { margin: 2px 0 4px; min-width: 0; width: fit-content; max-width: 100%; border: 0; background: transparent; }
+.turn-usage-head { display: flex; align-items: baseline; gap: 5px; padding: 3px 2px; cursor: pointer; list-style: none; font-size: 11px; color: var(--text-dim); }
 .turn-usage-head::-webkit-details-marker { display: none; }
 .turn-usage-head::before { content: "›"; color: var(--text-dim); transition: transform var(--duration-fast); }
 .turn-usage[open] > .turn-usage-head::before { transform: rotate(90deg); }
-.turn-usage-title { font-weight: 550; white-space: nowrap; }
+.turn-usage-title { font-weight: 400; white-space: nowrap; }
 .turn-usage-meta { min-width: 0; font-size: 11px; color: var(--text-dim); overflow-wrap: anywhere; }
 .turn-usage[data-complete="false"] .turn-usage-meta { color: var(--accent-amber); }
 .turn-usage-body { min-width: 0; padding: 0 12px 10px; }
@@ -1100,6 +1100,9 @@ button.activity-thinking-heading { display: grid; grid-template-columns: 13px mi
 .turn-usage-model { font-family: var(--font-mono); }
 .turn-usage-uncertain { display: block; color: var(--accent-amber); font-size: 10px; font-weight: 400; margin-top: 2px; }
 .turn-usage-context { display: block; margin-top: 5px; color: var(--text-muted); font-size: 10px; line-height: 1.5; font-weight: 500; }
+:is(.turn-changes, .turn-usage)[open] { width: 100%; }
+:is(.turn-changes-head, .turn-usage-head):hover { color: var(--text-main); }
+:is(.turn-changes-head, .turn-usage-head):focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; border-radius: 4px; }
 /* Opaque material edges separate navigation, canvas and raised input without glare. */
 .app-sidebar { box-shadow: inset -1px 0 0 color-mix(in srgb, var(--text-main) 4%, transparent); }
 .workspace-context-bar { background: color-mix(in srgb, var(--bg-card) 35%, var(--bg-canvas)); border-bottom: 1px solid var(--border-subtle); }

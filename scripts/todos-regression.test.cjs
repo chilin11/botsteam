@@ -48,6 +48,18 @@ test('dock shows only the newest turn: root first, then its members; older turns
   assert.equal(T.select([],lists),null);
 });
 
+test('live dock clears on a settled turn without deleting history or hiding active children',()=>{
+  const root={id:'root',status:'running',created_at:'2026-10-28T11:00:00Z'},child={id:'child',parent_id:'root',status:'running'};
+  const lists=new Map([['root',[todo('plan','completed')]],['child',[todo('work','in_progress')]]]);
+  assert.equal(T.select([root,child],lists).groups.length,2);
+  for(const state of ['completed','failed','cancelled','interrupted']){
+    assert.ok(T.select([{...root,status:state},child],lists),'an active child keeps the dock visible');
+    assert.equal(T.select([{...root,status:state},{...child,status:'completed'}],lists),null,state);
+  }
+  assert.equal(lists.size,2,'settling the turn never deletes persisted checklist data');
+  assert.ok(T.select([{...root,status:'running'},{...child,status:'completed'}],lists),'new run in the same task may show new live work');
+});
+
 test('collapsed header names the owning Bot without progress; expanding preserves each item status as text',()=>{
   const el=new Element('section');const dock=new T.TodoDock(el,{language:()=>'zh',name:id=>names[id]});
   const sel={rootID:'r',groups:[{task:{id:'r',assigned_employee_id:'bot_leader'},todos:[todo('读需求','completed'),todo('<img src=x onerror=alert(1)>','in_progress'),todo('跑测试','pending'),todo('旧方案','cancelled')]}]};

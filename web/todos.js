@@ -4,6 +4,7 @@
 (function () {
   "use strict";
   const STATUSES = new Set(["pending", "in_progress", "completed", "cancelled"]);
+  const terminal = status => ["completed", "failed", "cancelled", "interrupted"].includes(status);
   const node = (tag, cls, text) => { const el = document.createElement(tag); if (cls) el.className = cls; if (text !== undefined) el.textContent = text; return el; };
 
   // Parses an event payload; anything malformed yields null and is ignored.
@@ -31,7 +32,11 @@
     let latest = null;
     for (const task of tasks) { const root = rootOf(task); if (!latest || time(root) > time(latest) || (time(root) === time(latest) && root.id > latest.id)) latest = root; }
     if (!latest) return null;
-    const groups = tasks.filter(task => rootOf(task).id === latest.id && lists.get(task.id)?.length)
+    const turn = tasks.filter(task => rootOf(task).id === latest.id);
+    // Hide the live dock only after the root and every known child settle;
+    // keep persisted todo events untouched for historical task details.
+    if (terminal(latest.status) && turn.every(task => terminal(task.status))) return null;
+    const groups = turn.filter(task => lists.get(task.id)?.length)
       .sort((a, b) => (a.id === latest.id ? -1 : b.id === latest.id ? 1 : time(a) - time(b)))
       .map(task => ({ task, todos: lists.get(task.id) }));
     return groups.length ? { rootID: latest.id, groups } : null;
