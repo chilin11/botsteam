@@ -1,0 +1,33 @@
+/* The existing workbench-member remains the only vertical scroll container. */
+#workbench-member-container { flex: 0 0 auto; min-width: 0; }
+#workbench-member-container .member-inspector-view { overflow: visible; }
+#workbench-member-container .member-inspector-view > .member-inspector-hero {
+  position: sticky;
+  top: 0; /* Stay inside the native scrollport; never clip the identity row. */
+  z-index: 2;
+  flex: 0 0 auto;
+  padding-block: 10px;
+  background: var(--bg-surface);
+}
+#workbench-member-container .member-inspector-name-row { gap: 4px 8px; }
+#workbench-member-container .member-inspector-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#workbench-member-container .member-inspector-title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.member-inspector-context { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-muted); font-size: 11px; line-height: 1.5; }
+#workbench-member-container .card-status-badge { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.member-history-group { min-width: 0; margin-block: 6px 10px; border-block: 1px solid var(--border-subtle); }
+.member-history-summary { padding: 8px 2px; color: var(--text-muted); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; cursor: pointer; }
+.member-history-summary:focus-visible { outline: 2px solid var(--text-secondary); outline-offset: 2px; }
+.member-history-body { min-width: 0; padding-block: 4px; }
+#workbench-member-container :is(.member-history-body, .member-run-trace, .member-folds, .member-inspector-body, .activity-thinking-body, .activity-parameters, .activity-parameter-value, .activity-result, .activity-output) { max-height: none; overflow-y: visible; }
+#workbench-member-container :is(.activity-output, .activity-parameter-value code) { white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (max-height: 600px) {
+  #workbench-member-container .member-inspector-view > .member-inspector-hero { padding-block: 6px; }
+  #workbench-member-container .member-inspector-title { -webkit-line-clamp: 2; }
+  #workbench-member-container .member-inspector-duration { display: none; }
+}

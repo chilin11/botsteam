@@ -72,6 +72,13 @@ test('diagram geometry is independent of statuses and task snapshot order',()=>{
   const after=P.diagram([{...graphNode('b'),state:'running'}, {...graphNode('a'),state:'done'}],root,tasks,id=>id,true,order);
   const positions=v=>JSON.stringify(v.nodes.map(n=>[n.id,n.x,n.y]));assert.equal(positions(before),positions(after));assert.equal(after.running,1);
 });
+test('settled batch coordination stays quiet during later Leader work, but missing task snapshots cannot end a batch',()=>{
+  const root=graphTask('root',{status:'running'}),done=graphTask('a',{status:'completed'}),tasks=new Map([root,done].map(task=>[task.id,task]));
+  const layout=nodes=>P.diagram(nodes,root,tasks,id=>id,true).nodes.find(node=>node.id==='root');
+  assert.equal(layout([graphNode('a')]).state,'done');assert.equal(layout([graphNode('a')]).label,'Batch ended');
+  assert.equal(layout([graphNode('a'),graphNode('missing')]).state,'running');
+  assert.equal(root.status,'running','batch display never mutates the real Leader task');
+});
 
 test('route states reflect actual task activity without lighting completed siblings or coordinator fan-out',()=>{
   const delegation={kind:'delegation'},dependency={kind:'dependency'},state=(value,label)=>({state:value,label});
@@ -91,4 +98,36 @@ test('route states reflect actual task activity without lighting completed sibli
   assert.equal(route(dependency,'approval','waiting'),'attention');
   assert.equal(route(dependency,'done','failed'),'failed');
   assert.equal(P.routeState(delegation,null,null).state,'idle');
+});
+
+test('cross-batch review fixes retain their real sources instead of falling back to Leader delegation',()=>{
+  const root=graphTask('root',{status:'running'}),author=graphTask('author',{status:'completed'});
+  const review=graphTask('review',{status:'completed',kind:'review',result_summary:'CHANGES_REQUESTED\nFix the timeout.'});
+  const fix=graphTask('fix',{status:'running',dependency_task_ids:['author','review']});
+  const tasks=new Map([root,author,review,fix].map(task=>[task.id,task]));
+  const view=P.diagram([{...graphNode('fix'),state:'running'}],root,tasks,id=>id,true);
+  assert.deepEqual(JSON.parse(JSON.stringify(view.edges)),[{from:'author',to:'fix',kind:'dependency'},{from:'review',to:'fix',kind:'rework'}]);
+  assert.deepEqual(Array.from(view.nodes,node=>node.id),['author','review','fix']);
+  assert.equal(view.nodes.find(node=>node.id==='review').reference,true);assert.equal(view.nodes.find(node=>node.id==='review').state,'changes');
+  assert.equal(view.total,1);assert.equal(view.running,1);assert.equal(view.attention,0,'prior review findings are not a blocked current task');
+  assert.equal(view.lanes[0].label,'PRIOR TASKS');
+  assert.ok(view.nodes.find(node=>node.id==='review').x<view.nodes.find(node=>node.id==='fix').x);
+  const edge=view.edges.find(edge=>edge.kind==='rework');
+  assert.equal(P.routeState(edge,view.nodes.find(node=>node.id==='review'),{state:'running'},true).state,'active','an expected review-fix link must not look blocked');
+  assert.equal(P.routeState(edge,{state:'changes'},{state:'done'},true).state,'idle');
+  assert.equal(tasks.size,4);assert.equal(fix.parent_id,'root','the real scheduler and task ancestry are unchanged');
+});
+
+test('prior sources are scope-fenced, not recursive, and cannot invent Leader links for unresolved dependencies',()=>{
+  const root=graphTask('root',{project_id:'p',conversation_id:'c',channel:'project'});
+  const prior=graphTask('prior',{project_id:'p',conversation_id:'c',channel:'project',dependency_task_ids:['ancestor']});
+  const other=graphTask('other',{project_id:'elsewhere',conversation_id:'c',channel:'project'});
+  const fix=graphTask('fix',{...root,id:'fix',parent_id:'root',dependency_task_ids:['prior','other','missing']});
+  const independent=graphTask('new',{...root,id:'new',parent_id:'root',dependency_task_ids:[]});
+  const tasks=new Map([root,prior,other,fix,independent,graphTask('ancestor')].map(task=>[task.id,task]));
+  const view=P.diagram([graphNode('fix'),graphNode('new')],root,tasks,id=>id,true);
+  assert.deepEqual(JSON.parse(JSON.stringify(view.edges)),[{from:'prior',to:'fix',kind:'dependency'},{from:'root',to:'new',kind:'delegation'}]);
+  assert.equal(view.total,2);assert.equal(view.nodes.some(node=>['other','missing','ancestor'].includes(node.id)),false);
+  const unresolved=P.diagram([graphNode('fix',['missing'])],root,new Map([root,{...fix,dependency_task_ids:['missing']}].map(task=>[task.id,task])),id=>id);
+  assert.equal(unresolved.edges.length,0,'an unresolved dependency is never rewritten as a Leader delegation');
 });

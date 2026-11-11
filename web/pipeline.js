@@ -93,7 +93,7 @@
       if (from?.state === "failed") return {state: "failed", label: pick(english, "上游失败", "Upstream failed")};
       if (["blocked", "changes", "stopped", "stopping"].includes(from?.state)) return {state: "attention", label: pick(english, "上游需要处理", "Upstream needs attention")};
     }
-    if (state === "running") return {state: "active", label: pick(english, "当前任务执行中", "Task is working")};
+    if (state === "running") return {state: "active", label: edge.kind === "rework" ? pick(english, "按审查意见修复中", "Fixing review findings") : pick(english, "当前任务执行中", "Task is working")};
     if (edge.kind === "dependency" && ["waiting", "queued"].includes(state)) {
       if (from?.state === "approval") return {state: "attention", label: pick(english, "上游等待你的处理", "Upstream awaits your input")};
       if (from?.state === "running") return {state: "active", label: pick(english, "上游执行中，下游尚未启动", "Upstream is working; downstream has not started")};
@@ -111,12 +111,25 @@
       seen.add(id); return true;
     }).map(node => ({...node, id: node.work.task_id}));
     real.sort((a, b) => (order.get(a.id) ?? Infinity) - (order.get(b.id) ?? Infinity));
-    const byID = new Map(real.map(node => [node.id, node])), edges = [], depths = new Map();
+    // A new batch keeps its direct earlier dependencies as reference nodes only.
+    // Do not pull in their ancestors or confuse the scheduler with work provenance.
+    const dependencyIDs = node => [...new Set([...(node.dependencies || []), ...(tasksByID.get(node.id)?.dependency_task_ids || [])])].filter(id => id !== node.id);
+    const references = new Map(), sameScope = (a, b) => ["project_id", "conversation_id", "channel"].every(key => (a[key] || "") === (b[key] || ""));
+    for (const node of real) for (const id of dependencyIDs(node)) {
+      if (seen.has(id) || id === root?.id || references.has(id)) continue;
+      const source = tasksByID.get(id), task = tasksByID.get(node.id);
+      if (!source || !root || source.parent_id !== root.id || !sameScope(source, root) || !sameScope(source, task)) continue;
+      const work = {key: id, task_id: id, assigned_employee_id: source.assigned_employee_id, kind: source.kind};
+      references.set(id, {id, work, reference: true, ...nodeState(work, source, {tasks: []}, tasksByID, nameOf, english)});
+    }
+    const all = [...references.values(), ...real], byID = new Map(all.map(node => [node.id, node])), edges = [], depths = new Map();
     for (const node of real) {
-      const task = tasksByID.get(node.id);
-      const dependencies = [...new Set([...(node.dependencies || []), ...(task.dependency_task_ids || [])])]
-        .filter(id => id !== node.id && (byID.has(id) || id === root?.id));
-      if (dependencies.length) for (const from of dependencies) edges.push({from, to: node.id, kind: "dependency"});
+      const task = tasksByID.get(node.id), declared = dependencyIDs(node);
+      const dependencies = declared.filter(id => byID.has(id) || id === root?.id);
+      if (declared.length) for (const from of dependencies) {
+        const source = byID.get(from), review = (tasksByID.get(from)?.kind || source?.work.kind) === "review";
+        edges.push({from, to: node.id, kind: review && source?.state === "changes" ? "rework" : "dependency"});
+      }
       else if (task.parent_id && task.parent_id !== node.id && (byID.has(task.parent_id) || task.parent_id === root?.id))
         edges.push({from: task.parent_id, to: node.id, kind: "delegation"});
     }
@@ -125,15 +138,16 @@
       if (visiting.has(id)) return 0;
       const next = new Set(visiting); next.add(id);
       const incoming = edges.filter(edge => edge.to === id && byID.has(edge.from));
-      const value = Math.max(0, ...incoming.map(edge => depth(edge.from, next) + 1));
+      const value = Math.max(references.size && !byID.get(id)?.reference ? 1 : 0, ...incoming.map(edge => depth(edge.from, next) + 1));
       depths.set(id, value); return value;
     };
     const columns = [];
-    for (const node of real) (columns[depth(node.id)] ||= []).push(node);
-    const groups = columns.filter(Boolean);
-    if (root && real.length) {
+    for (const node of all) (columns[depth(node.id)] ||= []).push(node);
+    const groups = columns.filter(Boolean), showRoot = root && (!references.size || edges.some(edge => edge.from === root.id));
+    if (showRoot && real.length) {
       const state = nodeState({kind: root.kind}, root, {tasks: []}, tasksByID, nameOf, english);
-      if (root.phase === "waiting_children" && !terminal(root.status) && !root.control?.user_interrupted) state.label = pick(english, "等待成员", "Waiting for team");
+      if (nodes.every(node => terminal(tasksByID.get(node.work?.task_id)?.status))) { state.state = "done"; state.label = pick(english, "本批已结束", "Batch ended"); }
+      else if (root.phase === "waiting_children" && !terminal(root.status) && !root.control?.user_interrupted) state.label = pick(english, "等待成员", "Waiting for team");
       groups.unshift([{id: root.id, work: {task_id: root.id}, ...state, coordinator: true}]);
     }
     const {width, height, gapX, gapY, pad, heading} = DIAGRAM, rows = Math.max(1, ...groups.map(group => group.length));
@@ -145,8 +159,9 @@
     }));
     const lanes = groups.map((group, index) => ({x: pad + index * (width + gapX),
       label: group[0].coordinator ? pick(english, "调度", "COORDINATE")
+        : group.every(node => node.reference) ? pick(english, "前序任务", "PRIOR TASKS")
         : group.every(node => (tasksByID.get(node.id)?.kind || node.work.kind) === "review") ? pick(english, "审查", "REVIEW")
-        : index === (root ? 1 : 0) ? pick(english, "执行", "EXECUTE") : pick(english, "依赖执行", "FOLLOW-ON")}));
+        : index === (showRoot ? 1 : 0) + (references.size ? 1 : 0) ? pick(english, "执行", "EXECUTE") : pick(english, "依赖执行", "FOLLOW-ON")}));
     return {nodes: placed, edges, lanes, total: real.length,
       running: real.filter(node => node.state === "running").length,
       attention: real.filter(node => ["approval", "blocked", "changes", "failed"].includes(node.state)).length,

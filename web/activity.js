@@ -141,6 +141,13 @@
       path, error:call.error, active:!call.ended && ["running","pending"].includes(status)};
   }
   const node = (tag, cls, value) => { const el=document.createElement(tag); el.className=cls; if(value !== undefined)el.textContent=value; return el; };
+  // Keep opened historical tool/reasoning content attached during live or
+  // terminal updates. Handlers close over the live row, never the draft DOM.
+  function commitRow(container, next) {
+    next.className = container.className;
+    if (window.BotsTeamChatScroll) window.BotsTeamChatScroll.updateReadingNode(container, next);
+    else container.replaceChildren(...next.children);
+  }
   // Explicit preview shortcuts for real, finished results: a requested preview,
   // a written previewable file, or a loopback dev-server URL in Shell output.
   // They only offer a click; nothing navigates automatically.
@@ -166,7 +173,7 @@
   function renderTool(container, call, options = {}) {
     container._call=call;container._options=options;
     container.classList.add("activity-tool");
-    const view=describe(call, options.english, options.status), open=!!container._open, expandable=!!(view.detail||view.output||view.isShell);
+    const next=node("div",container.className),view=describe(call, options.english, options.status), open=!!container._open, expandable=!!(view.detail||view.output||view.isShell);
     const header=node(expandable?"button":"div","activity-heading"), mark=node("span","activity-mark",call.handedOff?"↳":view.active?"◌":call.ended?(view.error?"✕":"✓"):"–");
     mark.title=view.outcome;mark.setAttribute("aria-label",view.outcome);
     const title=node("strong","",view.title);title.title=view.title;header.append(mark,title);
@@ -187,11 +194,11 @@
       header.append(node("span","activity-chevron",open?"▾":"▸"));
       header.addEventListener("click",()=>{container._open=!container._open;options.onToggle?.(container._open);renderTool(container,container._call,container._options);});
     }
-    container.replaceChildren(header);
+    next.appendChild(header);
     container.classList.toggle("is-error",view.error); container.classList.toggle("is-active",view.active); container.classList.toggle("is-open",open);
     const actions=toolActions(call,view,options);
-    if(actions)container.appendChild(actions);
-    if(!open)return;
+    if(actions)next.appendChild(actions);
+    if(!open){commitRow(container,next);return;}
     const en=options.english, args=call.args||{}, parameters=node("dl","activity-parameters");
     const field=(zh,label,value,linkPath="")=>{
       if(value===undefined||value===null||value==="")return;
@@ -210,14 +217,15 @@
       const range=["offset","limit"].filter(key=>args[key]!==undefined&&/^(0|[1-9]\d*)$/.test(String(args[key]))).map(key=>`${key} ${args[key]}`).join(" · ");
       field("请求范围","Requested range",range);
     }
-    if(parameters.children.length)container.appendChild(parameters);
+    if(parameters.children.length)next.appendChild(parameters);
     const result=node("section","activity-result");
     if(view.output||view.isShell){
       result.appendChild(node("div","activity-preview-note activity-output-label",view.outputLabel));
       result.appendChild(node("pre","activity-output",view.output||(en?"No output captured.":"未捕获到输出。")));
     }
     if(view.previewNote)result.appendChild(node("p","activity-preview-note activity-preview-limit",view.previewNote));
-    if(result.children.length)container.appendChild(result);
+    if(result.children.length)next.appendChild(result);
+    commitRow(container,next);
   }
   function renderQuestion(container,entry,options={}) {
     container._entry=entry;container._options=options;
@@ -254,7 +262,7 @@
   // Animate while the model is thinking; open it to read the full text.
   function renderThinking(container, entry, options = {}) {
     container._entry=entry;container._options=options;
-    const english=options.english, open=!!container._open, active=!!options.streaming, text=redact(entry.text);
+    const next=node("div",container.className),english=options.english, open=!!container._open, active=!!options.streaming, text=redact(entry.text);
     const lines=text.split("\n").map(line=>line.replace(/[*_`#>]+/g,"").trim()).filter(Boolean), preview=(lines.at(-1)||"").slice(0,120);
     const header=node("button","activity-heading activity-thinking-heading");header.type="button";header.setAttribute("aria-expanded",String(open));
     header.title=english?(open?"Hide thinking":"Show thinking"):(open?"收起思考":"展开思考");
@@ -263,12 +271,12 @@
     if(preview&&!open)header.append(node("span","activity-thinking-preview",preview));
     header.append(node("span","activity-chevron",open?"▾":"▸"));
     header.addEventListener("click",()=>{container._open=!container._open;renderThinking(container,container._entry,container._options);});
-    container.replaceChildren(header);
+    next.appendChild(header);
     container.classList.toggle("is-active",active);container.classList.toggle("is-open",open);
-    if(!open)return;
+    if(!open){commitRow(container,next);return;}
     const body=node("div","activity-thinking-body message-markdown");
     if(window.BotsTeamMessages?.render)window.BotsTeamMessages.render(body,text,{english,root:options.root||""});else body.textContent=text;
-    container.appendChild(body);
+    next.appendChild(body);commitRow(container,next);
   }
   // Live state shown after the newest Run's entries so a quiet model never looks stuck.
   const WAITING={queued:["排队等待中","Queued"],conversation_queue:["等待前一条回复","Waiting for the previous response"],workspace_queue:["等待工作区","Waiting for workspace"],run_slot_queue:["等待空闲执行位","Waiting for a run slot"],waiting_dependency:["等待前置交付","Waiting for dependency"],waiting_approval:["等待你的授权","Waiting for your approval"]};
@@ -355,6 +363,7 @@
         const key=JSON.stringify([taskID,runID||"legacy",entry.kind,["tool","question","diagnostic"].includes(entry.kind)?entry.id:index]);
         let row=rows.get(key);
         if(!row){row=node("div",entry.kind==="text"?"activity-assistant":entry.kind==="thinking"?"activity-row activity-thinking":entry.kind==="question"?"activity-row activity-question":"activity-row");rows.set(key,row);}
+        const rowVersion=`${entry.version}:${entry.kind==="tool"&&!entry.ended?status:""}:${options.english}`;
         if(entry.kind==="thinking"){const streaming=!!options.live&&status==="running"&&!run.status&&options.phase!=="waiting_children"&&run.lastStream==="thinking"&&entry===run.entries.filter(item=>item.kind==="thinking").at(-1);const version=`${entry.version}:${streaming}:${options.english}`;if(row._version!==version){renderThinking(row,entry,{...options,streaming});row._version=version;}}
         else if(entry.kind==="text"){
           const text=redact(entry.text),version=`${entry.version}:${options.english}:${options.version}:${options.continued}`;
@@ -366,15 +375,18 @@
           }
         }
         else if(entry.kind==="notice")row.textContent=options.english?"Session checkpoint could not be saved. History reuse is not reliable for this turn.":"会话 checkpoint 未能保存，本轮历史续用不保证可靠。";
-        else if(row._version!==`${entry.version}:${status}:${options.english}`){
+        else if(row._version!==rowVersion){
           const stateKey=entry.kind==="question"?JSON.stringify([taskID,runID||"legacy","question",entry.id]):JSON.stringify([taskID,runID||"legacy",entry.id]);row._open=this.expanded.get(stateKey)||false;
-          const render=entry.kind==="memory"?renderMemory:entry.kind==="diagnostic"?renderDiagnostic:entry.kind==="question"?renderQuestion:renderTool;render(row,entry,{...options,status,onToggle:open=>this.expanded.set(stateKey,open)});row._version=`${entry.version}:${status}:${options.english}`;
+          const render=entry.kind==="memory"?renderMemory:entry.kind==="diagnostic"?renderDiagnostic:entry.kind==="question"?renderQuestion:renderTool;render(row,entry,{...options,status,onToggle:open=>this.expanded.set(stateKey,open)});row._version=rowVersion;
         }
         desired.push(row);
       }
       if(live)desired.push(indicator());
-      for(let i=0;i<desired.length;i++)if(container.children[i]!==desired[i])container.insertBefore(desired[i],container.children[i]||null);
-      for(const child of Array.from(container.children))if(!desired.includes(child))child.remove();
+      if(options.history?.reconcile)options.history.reconcile(container,desired,{taskID,runID:runID||"legacy",english:options.english,rows});
+      else {
+        for(let i=0;i<desired.length;i++)if(container.children[i]!==desired[i])container.insertBefore(desired[i],container.children[i]||null);
+        for(const child of Array.from(container.children))if(!desired.includes(child))child.remove();
+      }
       for(const [key,row]of rows)if(!desired.includes(row))rows.delete(key);
     }
     renderTask(container,taskID,options={}){

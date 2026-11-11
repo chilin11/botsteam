@@ -59,6 +59,22 @@ test('live dock clears on a settled turn without deleting history or hiding acti
   assert.equal(lists.size,2,'settling the turn never deletes persisted checklist data');
   assert.ok(T.select([{...root,status:'running'},{...child,status:'completed'}],lists),'new run in the same task may show new live work');
 });
+test('each settled member leaves the dock immediately while other Bots keep their lists and expansion',()=>{
+  const tasks=[{id:'root',status:'running',assigned_employee_id:'bot_leader'},
+    {id:'done',parent_id:'root',status:'running',assigned_employee_id:'bot_frontend'},
+    {id:'live',parent_id:'root',status:'running',assigned_employee_id:'bot_backend'}];
+  const lists=new Map(tasks.map(task=>[task.id,[todo(task.id,'in_progress')]]));
+  const el=new Element('section'),dock=new T.TodoDock(el,{language:()=>'en',name:id=>names[id]});
+  dock.render(T.select(tasks,lists));find(el,'todo-dock-header')[2].listeners.click();
+  const active=find(el,'todo-dock-header')[2];
+  for(const status of ['completed','failed','cancelled','interrupted']){
+    const selection=T.select(tasks.map(task=>task.id==='done'?{...task,status}:task),lists);
+    assert.deepEqual(selection.groups.map(group=>group.task.id),['root','live'],status);
+    dock.render(selection);assert.equal(find(el,'todo-dock-header').length,2);assert.equal(find(el,'todo-dock-header')[1],active);
+    assert.equal(active.attributes['aria-expanded'],'true');assert.equal(lists.get('done')[0].content,'done','history remains intact');
+  }
+  assert.equal(T.select([{...tasks[0]}, {...tasks[1],status:'completed'}],new Map([['done',lists.get('done')]])),null,'finished member-only lists cannot keep an empty live dock open');
+});
 
 test('collapsed header names the owning Bot without progress; expanding preserves each item status as text',()=>{
   const el=new Element('section');const dock=new T.TodoDock(el,{language:()=>'zh',name:id=>names[id]});

@@ -18,7 +18,7 @@ const web = path.resolve(__dirname, '../web');
 const asset = file => pathToFileURL(path.join(web,file)).href;
 const html = `<!doctype html><html lang="zh-CN" data-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline' file:; script-src 'unsafe-inline' file:; img-src data: file:; font-src file:; connect-src 'none'">
-<link rel="stylesheet" href="${asset('style.css')}"><link rel="stylesheet" href="${asset('team-block.css')}">
+<link rel="stylesheet" href="${asset('style.css')}"><link rel="stylesheet" href="${asset('team-block.css')}"><link rel="stylesheet" href="${asset('long-conversation.css')}">
 <style>body{margin:0;padding:34px 24px;background:var(--bg-canvas);color:var(--text-main);font:14px/1.6 var(--font-sans)}main{max-width:760px;margin:auto}.fixture-kicker{font-size:10px;letter-spacing:.15em;color:var(--text-dim);margin-bottom:7px}h1{font-size:19px;font-weight:550;margin:0 0 5px}.fixture-description{font-size:12px;color:var(--text-muted);margin-bottom:24px}.team-chat-avatar{align-items:center;justify-content:center;border:1px solid var(--border-medium);border-radius:8px;font-size:10px;color:var(--text-muted)}@media(max-width:480px){body{padding:22px 14px}.fixture-description{margin-bottom:16px}}</style></head><body><main><div class="fixture-kicker">BOTSTEAM / OFFLINE DESIGN FIXTURE</div><h1>让协作路径清晰可见</h1><div class="fixture-description">任务结构与团队发言共用一个对话；图中仅展示已派任务。</div><div id="mount"></div></main>
 <script src="${asset('activity.js')}"></script><script src="${asset('pipeline.js')}"></script><script src="${asset('team-structure.js')}"></script><script src="${asset('team-block.js')}"></script>
 <script>
@@ -61,12 +61,12 @@ app.whenReady().then(async()=>{
   const routes = ()=>js(`[...graph.paths.values()].map(item=>({from:item.edge.from,to:item.edge.to,state:item.group.getAttribute('data-state'),color:getComputedStyle(item.group).stroke,width:getComputedStyle(item.group).strokeWidth,animation:getComputedStyle(item.path).animationName,reason:item.title.textContent}))`);
   const route = (rows,from,to)=>rows.find(row=>row.from===from&&row.to===to);
   try {
-    await window.loadFile(fixture);await delay(150);
+    await window.loadFile(fixture);await delay(150);assert.equal(await js('graph.scroll.hidden'),true);await js('graph.toggle.click()');
     results.initial=await js(`({nodes:graph.items.size,edges:graph.paths.size,count:graph.count.textContent,bodyWidth:document.body.scrollWidth,viewport:innerWidth,diagram:graph.el.getBoundingClientRect().toJSON(),stopCount:[...root.querySelectorAll('.team-chat-stop')].filter(n=>!n.hidden).length})`);
     assert.equal(results.initial.nodes,4);assert.equal(results.initial.edges,4);assert.equal(results.initial.count,'3 项');assert.equal(results.initial.stopCount,2);
     assert.ok(results.initial.bodyWidth<=results.initial.viewport);
     results.darkVisual=await visual();assert.ok(results.darkVisual.minTextContrast>=4.5);assert.deepEqual(results.darkVisual.overflows,[]);
-    assert.notEqual(results.darkVisual.dashed,'none');assert.equal(results.darkVisual.solid,'none');await screenshot('dark-desktop');
+    assert.equal(results.darkVisual.dashed,'none');assert.equal(results.darkVisual.solid,'none');await screenshot('dark-desktop');
     results.darkRoutes=await routes();assert.equal(route(results.darkRoutes,'root','design').state,'active');assert.equal(route(results.darkRoutes,'root','api').state,'idle');assert.notEqual(route(results.darkRoutes,'root','design').color,route(results.darkRoutes,'root','api').color);
     assert.equal(route(results.darkRoutes,'design','review').state,'active');assert.match(route(results.darkRoutes,'design','review').reason,/下游尚未启动/);
     await js(`document.documentElement.dataset.theme='light';`);results.lightVisual=await visual();assert.ok(results.lightVisual.minTextContrast>=4.5);assert.deepEqual(results.lightVisual.overflows,[]);await screenshot('light-desktop');
@@ -91,13 +91,13 @@ app.whenReady().then(async()=>{
     await js(`graph.items.get('design').button.focus();`);await delay(180);results.focusedFailureRoutes=await routes();assert.equal(route(results.focusedFailureRoutes,'root','design').color,route(results.failedRoutes,'root','design').color);await screenshot('light-failed');
     await js(`document.activeElement.blur();tasks[1].status='running';tasks[1].phase='waiting_approval';draw();`);
     await js(`tasks[1].phase='';runs.design.text='线路层级已经确定，正在检查深浅色、键盘焦点与窄屏滚动。';draw();`);
-    window.setContentSize(390,844);await delay(150);
-    results.narrow=await js(`({bodyWidth:document.body.scrollWidth,viewport:innerWidth,scrollWidth:graph.scroll.scrollWidth,clientWidth:graph.scroll.clientWidth,nodeWidth:graph.items.get('design').button.getBoundingClientRect().width,stopVisible:[...root.querySelectorAll('.team-chat-stop')].filter(n=>!n.hidden).every(n=>{const r=n.getBoundingClientRect();return r.width>=32&&r.right<=innerWidth})})`);
-    assert.ok(results.narrow.bodyWidth<=results.narrow.viewport);assert.ok(results.narrow.scrollWidth>results.narrow.clientWidth);assert.equal(results.narrow.nodeWidth,196);assert.equal(results.narrow.stopVisible,true);
+    window.setContentSize(390,844);await delay(150);await js('graph.reflow()');
+    results.narrow=await js(`({bodyWidth:document.body.scrollWidth,viewport:innerWidth,scrollWidth:graph.scroll.scrollWidth,clientWidth:graph.scroll.clientWidth,nodeWidth:graph.items.get('design').button.getBoundingClientRect().width,stopVisible:[...root.querySelectorAll('.team-chat-stop')].filter(n=>!n.hidden).every(n=>{const r=n.getBoundingClientRect();return r.width>=60&&r.height>=32&&r.right<=innerWidth&&n.textContent==='■ 停止'})})`);
+    assert.ok(results.narrow.bodyWidth<=results.narrow.viewport);assert.ok(results.narrow.scrollWidth<=results.narrow.clientWidth);assert.equal(results.narrow.nodeWidth,196);assert.equal(results.narrow.stopVisible,true);assert.equal(await js('graph.el.dataset.axis'),'vertical');
     await screenshot('light-narrow');
     await js(`graph.toggle.focus()`);await key('Tab');await key('Tab');await key('Tab');
     results.narrowKeyboard=await js(`({focus:document.activeElement.dataset.taskId,scrollLeft:graph.scroll.scrollLeft,outline:getComputedStyle(document.activeElement).outlineStyle})`);
-    assert.equal(results.narrowKeyboard.focus,'design');assert.ok(results.narrowKeyboard.scrollLeft>0);assert.equal(results.narrowKeyboard.outline,'solid');
+    assert.equal(results.narrowKeyboard.focus,'design');assert.equal(results.narrowKeyboard.scrollLeft,0);assert.equal(results.narrowKeyboard.outline,'solid');
     await screenshot('light-narrow-focus');
     await js(`graph.scroll.scrollTop=20;window.keptScroll=[graph.scroll.scrollLeft,graph.scroll.scrollTop];draw();`);
     assert.equal(await js(`JSON.stringify(keptScroll)===JSON.stringify([graph.scroll.scrollLeft,graph.scroll.scrollTop])`),true);
@@ -110,7 +110,7 @@ app.whenReady().then(async()=>{
     // English, dynamic task arrival and a tall graph do not break the narrow page.
     await js(`document.activeElement.blur();graph.open=true;plan.tasks=plan.tasks.filter(work=>work.task_id);window.arrivalButton=graph.items.get('design').button;for(let i=0;i<6;i++){const id='extra-'+i;tasks.push({id,parent_id:'root',assigned_employee_id:'backend',title:'Follow-up task '+i,status:'pending'});plan.tasks.push({key:id,task_id:id,assigned_employee_id:'backend',title:'Follow-up task '+i});}draw(true);`);
     results.arrival=await js(`({nodes:graph.items.size,count:graph.count.textContent,identity:arrivalButton===graph.items.get('design').button,bodyWidth:document.body.scrollWidth,viewport:innerWidth,verticalOverflow:graph.scroll.scrollHeight>graph.scroll.clientHeight})`);
-    assert.equal(results.arrival.nodes,10);assert.equal(results.arrival.count,'9 tasks');assert.equal(results.arrival.identity,true);assert.ok(results.arrival.bodyWidth<=results.arrival.viewport);assert.equal(results.arrival.verticalOverflow,true);
+    assert.equal(results.arrival.nodes,10);assert.equal(results.arrival.count,'9 tasks');assert.equal(results.arrival.identity,true);assert.ok(results.arrival.bodyWidth<=results.arrival.viewport);assert.equal(results.arrival.verticalOverflow,false);
     await screenshot('light-narrow-english-many-tasks');
     window.webContents.debugger.detach();
     results.blockedRequests=blocked;results.consoleErrors=errors;assert.deepEqual(errors,[]);assert.deepEqual(blocked,[]);

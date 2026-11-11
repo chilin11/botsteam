@@ -1,0 +1,117 @@
+// Opt-in actual web/index.html + app.js acceptance, synthetic HTTP/SSE only.
+// PI_SCRATCH_DIR=/absolute/temp node scripts/long-conversation-browser.cjs
+const fs = require('node:fs'), path = require('node:path'), http = require('node:http'), assert = require('node:assert/strict');
+const scratch = process.env.PI_SCRATCH_DIR;
+if (!scratch || !path.isAbsolute(scratch)) throw new Error('Set PI_SCRATCH_DIR');
+if (!process.versions.electron) { const p = require('node:child_process').spawnSync(require('electron'), [__filename], {stdio:'inherit',env:{...process.env,ELECTRON_RUN_AS_NODE:''}});process.exit(p.status ?? 1); }
+const {app, BrowserWindow, session} = require('electron'), fixture = require('./long-conversation-fixture.cjs')();
+const output = path.join(scratch,'long-conversation-acceptance');fs.mkdirSync(output,{recursive:true});
+app.setPath('userData',path.join(output,'user-data'));app.setPath('sessionData',path.join(output,'session'));
+app.commandLine.appendSwitch('disable-background-networking');
+const root = path.resolve(__dirname,'../web'), clients = new Set(), writes = [], blocked = [], errors = [], results = {};
+let permissionGETFailure = false;
+const json = (res, value, status=200) => {res.writeHead(status,{'Content-Type':'application/json'});res.end(JSON.stringify(value));};
+const server = http.createServer((req,res)=>{
+  const url=new URL(req.url,'http://fixture'), route=url.pathname;
+  if (route==='/api/events') {
+    res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache'});res.flushHeaders();clients.add(res);req.on('close',()=>clients.delete(res));
+    setTimeout(()=>{if(res.destroyed)return;for(const event of fixture.events)res.write(`data: ${JSON.stringify(event)}\n\n`);res.write('event: stream_ready\ndata: {}\n\n');},80);return;
+  }
+  if (req.method==='POST') {
+    let body='';req.on('data',chunk=>body+=chunk);req.on('end',()=>{
+      if(route==='/api/session')return json(res,{csrf:'isolated-fixture',remote:false});
+      writes.push({route,body:JSON.parse(body||'{}')});
+      if(route==='/api/questions/question-fixture/answer'){fixture.question.status='answered';return json(res,fixture.question);}
+      if(route==='/api/permissions/approval-fixture/resolve'){fixture.permissions[0].status='denied';permissionGETFailure=true;return json(res,{ok:true});}
+      json(res,{error:'Unexpected fixture mutation'},405);
+    });return;
+  }
+  if(route.startsWith('/api/')) {
+    if(route==='/api/session')return json(res,{csrf:'isolated-fixture'});
+    if(route==='/api/projects')return json(res,[fixture.project]);
+    if(route==='/api/employees')return json(res,fixture.employees);
+    if(route==='/api/tasks')return json(res,fixture.tasks);
+    if(route==='/api/permissions')return permissionGETFailure?json(res,[],500):json(res,fixture.permissions);
+    if(route==='/api/questions')return json(res,fixture.question.status==='pending'?[fixture.question]:[]);
+    if(route==='/api/status')return json(res,{live_runs:1,live_project_ids:[fixture.project.id]});
+    if(/\/tasks\/[^/]+$/.test(route))return json(res,{...fixture.tasks.find(task=>route.endsWith('/'+task.id)),handoff:null});
+    return json(res,[]);
+  }
+  const file=path.resolve(root,route==='/'?'index.html':'.'+route);
+  if(!file.startsWith(root+path.sep)||!fs.existsSync(file)||!fs.statSync(file).isFile()){res.writeHead(404);res.end();return;}
+  let content=fs.readFileSync(file);
+  if(route==='/app.js') {
+    const source=content.toString(), marker='  initSession();';assert.equal(source.split(marker).length,2);
+    content=source.replace(marker,`  window.__longTest={long:()=>longConversation,scroll:()=>timelineScroll,pending:()=>pendingInbox,event:handleStreamEvent,render:tasks=>{lastLoadedTasks=tasks;filterAndRenderTimeline();},tasks:()=>lastLoadedTasks,select:selectConversation,focus:focusTask};\n${marker}`);
+  }
+  res.writeHead(200,{'Content-Type':file.endsWith('.js')?'text/javascript':file.endsWith('.css')?'text/css':file.endsWith('.html')?'text/html':'application/octet-stream'});res.end(content);
+});
+const delay = ms=>new Promise(resolve=>setTimeout(resolve,ms));
+app.whenReady().then(async()=>{
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));const origin=`http://127.0.0.1:${server.address().port}`;
+  const isolated=session.fromPartition('long-conversation-isolated');
+  isolated.webRequest.onBeforeRequest((details,done)=>{const allow=details.url.startsWith(origin+'/')||details.url.startsWith('data:');if(!allow)blocked.push(details.url);done({cancel:!allow});});
+  const win=new BrowserWindow({show:false,width:1440,height:960,webPreferences:{session:isolated,contextIsolation:true,nodeIntegration:false,sandbox:true,backgroundThrottling:false}});
+  win.webContents.on('console-message',event=>{if(event.level==='error' && !(permissionGETFailure && event.message.startsWith('Failed to load resource:') && event.message.includes('status of 500')))errors.push(event.message);});
+  const js=code=>win.webContents.executeJavaScript(code,true);
+  win.webContents.debugger.attach('1.3');
+  const nativeKey=async(key,shift=false)=>{const code={Tab:9,Escape:27}[key];for(const type of ['keyDown','keyUp'])await win.webContents.debugger.sendCommand('Input.dispatchKeyEvent',{type,key,code:key,windowsVirtualKeyCode:code,nativeVirtualKeyCode:code,modifiers:shift?8:0});await delay(60);};
+  const wait=async(code,label)=>{for(let i=0;i<80;i++){if(await js(code))return;await delay(50);}throw new Error('Timeout: '+label+'; '+JSON.stringify(await js(`({text:document.body.innerText.slice(-1000),batches:window.__longTest?.long()?.list().length})`)));};
+  const shot=async name=>{await delay(120);fs.writeFileSync(path.join(output,name+'.png'),(await win.webContents.capturePage()).toPNG());};
+  const check=(condition,message)=>assert.ok(condition,message);
+  try {
+    await win.loadURL(origin);await js(`localStorage.setItem('botsteam_theme','light');localStorage.setItem('botsteam_lang','zh');`);await win.reload();
+    await wait(`window.__longTest?.long()?.list().length===14 && document.querySelector('.pending-inbox-entry')?.textContent.includes('授权')`,'loaded actual App');
+    await delay(250);
+    results.initial=await js(`(()=>{const all=__longTest.long().list();return {batches:all.length,collapsed:all.filter(b=>b.dataset.collapsed==='true').length,graphsClosed:all.every(b=>!b._structure.open),live:all.filter(b=>b._batchInfo.active).length,inline:document.querySelectorAll('.task-inline-todo:not([hidden])').length,composer:document.querySelector('.dispatcher-island-wrapper').getBoundingClientRect().height,timeline:document.getElementById('chat-timeline').clientHeight,theme:getComputedStyle(document.body).backgroundColor,stops:[...document.querySelectorAll('.team-chat-stop')].filter(b=>!b.hidden).length,scope:document.getElementById('approval-inbox').textContent.includes('OTHER_CHAT')};})()`);
+    assert.equal(results.initial.batches,14);check(results.initial.collapsed>=10,'earlier settled batches compact');assert.equal(results.initial.graphsClosed,true);assert.equal(results.initial.inline,1);assert.equal(results.initial.stops,1);assert.equal(results.initial.scope,false);check(results.initial.timeline>400,'composer leaves transcript room');await shot('desktop');
+    await js(`window.liveBatch=__longTest.long().list().find(b=>b._batchInfo.taskIDs.includes('member-5'));window.reviewBatch=__longTest.long().list().find(b=>b._batchInfo.taskIDs.includes('member-4'));liveBatch._structure.toggle.click();`);
+    results.source=await js(`({rework:[...liveBatch._structure.paths.values()].some(p=>p.edge.from==='member-4'&&p.edge.to==='member-5'&&p.edge.kind==='rework'),references:liveBatch._structure.items.get('member-4').button.dataset.reference,messages:liveBatch._messages.size})`);
+    assert.equal(results.source.rework,true);assert.equal(results.source.references,'true');assert.equal(results.source.messages,1);
+    await js(`liveBatch._structure.items.get('member-4').button.click()`);await delay(100);
+    check(await js(`reviewBatch.dataset.collapsed==='false' && document.activeElement===reviewBatch._messages.get('member-4').name`),'reference locates original speech');
+    await js(`window.fullBatch=__longTest.long().list().find(b=>b._batchInfo.taskIDs.includes('member-0'));__longTest.long().revealTask('member-0');fullBatch._messages.get('member-0').expand.click();`);
+    check(await js(`fullBatch._messages.get('member-0').reply.textContent.includes('FULL_END_0')`),'unabridged final reply');
+    await js(`window.reading=fullBatch._messages.get('member-0').reply.firstElementChild;__longTest.scroll().reveal(reading);window.readingY=reading.getBoundingClientRect().top;window.readingNode=reading;`);
+    for(let n=0;n<10;n++)await js(`__longTest.event(${JSON.stringify({id:fixture.events.length+1+n,task_id:'member-5',run_id:'member-run-5',type:'text_delta',payload:'新流式输出。\n',created_at:fixture.at(250+n)})});`);
+    await delay(700);results.reading=await js(`({drift:Math.abs(reading.getBoundingClientRect().top-readingY),identity:reading===readingNode,expanded:fullBatch._messages.get('member-0').li.dataset.expanded,bottom:__longTest.scroll().state.bottom})`);
+    check(results.reading.drift<=1,'streaming reading anchor');assert.equal(results.reading.identity,true);assert.equal(results.reading.expanded,'true');assert.equal(results.reading.bottom,false);
+    await js(`__longTest.long().revealTask('member-5');window.todo=__longTest.long().checklists.get('member-5');todo.el.querySelector('.todo-dock-header').click();window.todoRow=todo.el.querySelector('.todo-dock-row-content');`);
+    fixture.tasks.find(task=>task.id==='member-5').status='completed';await js(`__longTest.render(${JSON.stringify(fixture.tasks)});`);await delay(100);
+    check(await js(`!todo.el.hidden && todo.dock.expanded && todo.el.querySelector('.todo-dock-row-content')===todoRow && todo.el.dataset.ended==='true'`),'ended expanded Todo remains readable');
+    await js(`todo.el.querySelector('.todo-dock-header').click()`);check(await js(`todo.el.hidden`),'explicitly closed ended Todo leaves live display');
+    await js(`__longTest.pending().button.click()`);await delay(80);
+    results.pending=await js(`({open:__longTest.pending().dialog.open,focus:document.activeElement.className,questions:document.querySelectorAll('.question-card').length,approvals:document.querySelectorAll('.approval-card').length,fullCommand:document.querySelector('.approval-resource').textContent.endsWith('COMMAND_END')})`);
+    assert.equal(results.pending.open,true);assert.equal(results.pending.questions,1);assert.equal(results.pending.approvals,1);assert.equal(results.pending.fullCommand,true);await shot('pending-desktop');
+    await nativeKey('Tab',true);check(await js(`__longTest.pending().dialog.contains(document.activeElement)`),'native dialog Tab containment');await nativeKey('Escape');check(await js(`!__longTest.pending().dialog.open && document.activeElement===__longTest.pending().button`),'native Esc restores entry focus');
+    await js(`__longTest.pending().button.click()`);win.setContentSize(640,650);await delay(120);
+    results.short=await js(`({overflow:document.body.scrollWidth>innerWidth,dialog:__longTest.pending().dialog.getBoundingClientRect().height,window:innerHeight,composer:document.querySelector('.dispatcher-island-wrapper').getBoundingClientRect().height})`);
+    assert.equal(results.short.overflow,false);check(results.short.dialog<results.short.window,'short pending panel fits');check(results.short.composer<240,'short composer budget');await shot('pending-short');win.setContentSize(1440,932);await delay(100);
+    await js(`document.querySelector('.question-option').click()`);await delay(180);assert.equal(writes.length,1);check(writes[0].route.includes('/questions/'),'answer is not authorization');
+    await js(`document.querySelector('.approval-btn-deny').click()`);await delay(180);assert.equal(writes.length,2);assert.equal(writes[1].body.allow,false);
+    await js(`__longTest.render(__longTest.tasks())`);check(await js(`!document.querySelector('.approval-card[data-request-id="approval-fixture"]')`),'POST success plus GET failure cannot resurrect handled approval');
+    await js(`__longTest.pending().dialog.close();window.draftInput=document.getElementById('chat-input-text');draftInput.value='长草稿\\n'.repeat(30);draftInput.dispatchEvent(new Event('input',{bubbles:true}));`);win.setContentSize(640,650);await delay(80);
+    results.draft=await js(`({height:draftInput.clientHeight,scroll:draftInput.scrollHeight,overflow:getComputedStyle(draftInput).overflowY})`);check(results.draft.height<=90 && results.draft.scroll>results.draft.height && results.draft.overflow==='auto','short-window long draft remains scrollable');
+    await js(`draftInput.value='';draftInput.dispatchEvent(new Event('input',{bubbles:true}));`);win.setContentSize(1440,932);await delay(80);
+    await js(`__longTest.pending().dialog.close();__longTest.focus('member-5');`);await delay(180);
+    await js(`document.querySelector('.member-fold-trace').open=true;window.historyBox=document.querySelector('.member-history-group');window.historyRow=historyBox.querySelector('.member-history-body').firstElementChild;historyBox.open=true;window.workbench.memberScroll.reveal(historyBox.querySelector('summary'));`);await delay(80);
+    results.member=await js(`({groups:document.querySelectorAll('.member-history-group').length,records:historyBox.querySelector('summary').textContent,batch:document.querySelector('.member-inspector-context').textContent,sticky:getComputedStyle(document.querySelector('.member-inspector-hero')).position})`);
+    assert.equal(results.member.groups,1);check(results.member.batch.includes('所属批次'),'evidenced batch identity');assert.equal(results.member.sticky,'sticky');
+    await js(`__longTest.event(${JSON.stringify({id:fixture.events.length+80,task_id:'member-5',run_id:'member-run-5',type:'tool_execution_start',payload:JSON.stringify({toolCallId:'new-unfinished',toolName:'read',args:{path:'src/new.js'}}),created_at:fixture.at(280)})});`);await delay(80);
+    check(await js(`historyBox===document.querySelector('.member-history-group')&&historyBox.open&&historyBox.querySelector('.member-history-body').firstElementChild===historyRow`),'expanded history and original row survive new work');
+    await shot('member-history');
+    await shot('member-desktop');
+    win.setContentSize(390,844);await delay(220);
+    results.narrow=await js(`({overflow:document.body.scrollWidth>innerWidth,overlay:document.getElementById('files-drawer').getAttribute('aria-modal'),inert:document.querySelector('.chat-workspace').inert,backdrop:document.getElementById('workbench-backdrop').hidden})`);
+    assert.equal(results.narrow.overflow,false);assert.equal(results.narrow.overlay,'true');assert.equal(results.narrow.inert,true);assert.equal(results.narrow.backdrop,false);await shot('member-narrow');
+    await nativeKey('Tab',true);check(await js(`document.getElementById('files-drawer').contains(document.activeElement)`),'overlay contains native Tab');await nativeKey('Escape');check(await js(`!document.getElementById('files-drawer').classList.contains('open')`),'overlay native Escape closes once');
+    await js(`__longTest.long().revealTask('member-5');liveBatch._structure.open=true;liveBatch._structure.setOpen();liveBatch._structure.reflow();`);await delay(180);
+    results.graphNarrow=await js(`({axis:liveBatch._structure.el.dataset.axis,innerScroll:liveBatch._structure.scroll.scrollHeight>liveBatch._structure.scroll.clientHeight+1,overflow:document.body.scrollWidth>innerWidth,inert:document.querySelector('.chat-workspace').inert})`);
+    assert.equal(results.graphNarrow.axis,'vertical');assert.equal(results.graphNarrow.innerScroll,false);assert.equal(results.graphNarrow.overflow,false);assert.equal(results.graphNarrow.inert,false);await shot('chat-narrow');
+    await js(`__longTest.long().openDirectory()`);check(await js(`__longTest.long().dialog.open`),'directory opens explicitly');await shot('directory-narrow');await js(`__longTest.long().closeDirectory()`);
+    await js(`__longTest.select('other')`);await delay(120);check(await js(`__longTest.scroll().state.bottom`),'scope change returns to latest');check(await js(`document.getElementById('approval-inbox').textContent.includes('OTHER_CHAT')`),'pending source re-filters to selected chat');
+    check(errors.length===0,'console errors: '+errors.join('; '));check(blocked.length===0,'no external network');results.errors=errors;results.blocked=blocked;results.writes=writes;results.passed=true;
+    fs.rmSync(path.join(output,'failure.json'),{force:true});fs.writeFileSync(path.join(output,'results.json'),JSON.stringify(results,null,2));console.log(JSON.stringify(results,null,2));
+  } catch(error) {await shot('failure');const layout=await js(`[...document.querySelectorAll('.dispatcher-island-wrapper,.dispatcher-island,.composer-inbox,#chat-input-text,.dispatcher-bottom-bar,.composer-workspace-footer,.composer-note')].map(el=>({cls:el.className,height:el.getBoundingClientRect().height,css:getComputedStyle(el).cssText,min:getComputedStyle(el).minHeight,max:getComputedStyle(el).maxHeight,inline:el.getAttribute('style'),ready:document.body.className}))`);fs.writeFileSync(path.join(output,'failure.json'),JSON.stringify({message:error.message,results,errors,blocked,layout},null,2));console.error(error);process.exitCode=1;}
+  finally {win.destroy();for(const client of clients)client.end();server.closeAllConnections();server.close();app.exit(process.exitCode||0);}
+}).catch(error=>{console.error(error);app.exit(1);});

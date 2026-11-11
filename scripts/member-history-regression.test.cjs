@@ -1,0 +1,189 @@
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const assert = require('node:assert/strict');
+const {test} = require('node:test');
+const descendants = el => el.children.flatMap(child => [child, ...descendants(child)]);
+const has = (el, cls) => el.className.split(/\s+/).includes(cls);
+const find = (el, cls) => descendants(el).find(child => has(child, cls));
+class Element {
+  constructor(tag, document) {
+    this.tagName = tag.toUpperCase(); this.ownerDocument = document; this.nodeType = 1;
+    this.children = []; this.dataset = {}; this.attrs = new Map(); this.events = new Map(); this._text = '';
+    this.scrollTop = 0; this.scrollHeight = 4000; this.clientHeight = 400;
+    this.classList = {add: cls => this.classList.toggle(cls, true), contains: cls => has(this, cls), toggle: (cls, on) => {
+      const set = new Set(this.className.split(/\s+/).filter(Boolean)); if (on) set.add(cls); else set.delete(cls); this.className = [...set].join(' ');
+    }};
+  }
+  set className(value) { this.attrs.set('class', value); }
+  get className() { return this.attrs.get('class') || ''; }
+  get attributes() { return [...this.attrs].map(([name, value]) => ({name, value})); }
+  get parentElement() { return this.parent || null; }
+  get isConnected() { return this === this.ownerDocument.root || !!this.parent?.isConnected; }
+  set textContent(value) { this._text = String(value); this.replaceChildren(); }
+  get textContent() { return this._text + this.children.map(child => child.textContent).join(''); }
+  appendChild(child) { return this.insertBefore(child, null); }
+  append(...children) { for (const child of children) this.appendChild(child); }
+  insertBefore(child, before) {
+    if (child === before) return child;
+    if (child.parent) child.parent.children.splice(child.parent.children.indexOf(child), 1);
+    const index = before ? this.children.indexOf(before) : -1;
+    this.children.splice(index < 0 ? this.children.length : index, 0, child); child.parent = this; return child;
+  }
+  replaceChildren(...children) { for (const child of this.children) child.parent = null; this.children = []; this.append(...children); }
+  remove() { if (this.parent) this.parent.children.splice(this.parent.children.indexOf(this), 1); this.parent = null; }
+  setAttribute(name, value) { this.attrs.set(name, String(value)); }
+  getAttribute(name) { return this.attrs.get(name) ?? null; }
+  addEventListener(name, fn) { if (!this.events.has(name)) this.events.set(name, []); this.events.get(name).push(fn); }
+  removeEventListener(name, fn) { this.events.set(name, (this.events.get(name) || []).filter(item => item !== fn)); }
+  emit(name, event = {}) { for (const fn of this.events.get(name) || []) fn(event); }
+  contains(child) { return child === this || this.children.some(item => item.contains(child)); }
+  getBoundingClientRect() { return {top:0, bottom:20, height:20}; }
+  querySelectorAll(selector) {
+    return descendants(this).filter(el => selector.split(',').some(part => {
+      const value = part.trim(); return value.startsWith('.') ? has(el, value.slice(1)) : el.tagName.toLowerCase() === value;
+    }));
+  }
+  isEqualNode(other) {
+    return this.tagName === other.tagName && this.className === other.className && this.textContent === other.textContent && JSON.stringify(this.attributes) === JSON.stringify(other.attributes) && this.children.length === other.children.length && this.children.every((child, i) => child.isEqualNode(other.children[i]));
+  }
+  scrollTo({top}) { this.scrollTop = top; }
+  focus() { this.ownerDocument.activeElement = this; }
+}
+function fixture(task = {}) {
+  const elements = new Map(), document = {createElement: tag => new Element(tag, document)};
+  document.root = document.createElement('main');
+  document.getElementById = id => {
+    if (!elements.has(id)) { const el = document.createElement('div'); elements.set(id, el); document.root.appendChild(el); }
+    return elements.get(id);
+  };
+  const window = {addEventListener() {}, removeEventListener() {}};
+  const context = {window, document, setTimeout, clearTimeout}; vm.createContext(context);
+  for (const file of ['remote.js', 'activity.js', 'chat-scroll.js', 'member-history.js', 'file-actions.js', 'member-detail.js', 'workbench.js']) vm.runInContext(fs.readFileSync(path.join(__dirname, '../web', file), 'utf8'), context);
+  const current = {id:'worker', project_id:'A', parent_id:'root', conversation_id:'chat', title:'Real task title', description:'Full task instructions', assigned_employee_id:'fe', status:'running', ...task};
+  const parent = {id:'root', project_id:'A', conversation_id:'chat', title:'Real root objective'};
+  const tasks = [parent, current], projection = new window.BotsTeamActivity.Projection(); let language = 'en';
+  const options = {project:() => ({id:'A', root_path:'/work/A'}), language:() => language, task:id => tasks.find(item => item.id === id), tasks:() => tasks,
+    activity:() => projection, employee:() => ({id:'fe', name:'Frontend', role:'frontend'}), reply:() => '# Complete reply\nAll original reply text.',
+    todos:() => [{content:'Verified item', status:'completed'}, {content:'Historical cancellation', status:'cancelled'}, {content:'Real pending item', status:'pending'}],
+    interrupt() { throw new Error('No duplicate stop is allowed'); }, continue() {}, retry() {}, recoverRemote() {}, openFile() {}};
+  const scroller = document.getElementById('workbench-pane-member'), container = document.getElementById('workbench-member-container'); scroller.appendChild(container);
+  const workbench = new window.BotsTeamWorkbench(options); workbench.projectID = 'A';
+  let id = 0;
+  const emit = (type, payload, run = 'run-1', taskID = current.id) => projection.ingest({id:++id, type, payload:typeof payload === 'string' ? payload : JSON.stringify(payload), run_id:run, task_id:taskID});
+  const tool = (number, run = 'run-1', taskID = current.id) => emit('tool_execution_end', {toolName:'bash', toolCallId:`call-${number}`, args:{command:`check-${number}`}, exitCode:0, summary:`original output ${number}`}, run, taskID);
+  return {window, document, options, tasks, current, parent, projection, workbench, container, scroller, emit, tool, setLanguage:value => {language = value;}};
+}
+
+test('member history freezes a 620-record Run prefix and preserves opened row, focus owner and selection nodes through live/terminal updates', async () => {
+  const f = fixture(); f.options.planWork = () => ({batch:{id:'plan-event-7', number:3, title:'Real dispatch'}});
+  for (let i = 0; i < 620; i++) f.tool(i);
+  await f.workbench.inspectMember(f.current.id);
+  const trace = f.workbench.memberView.trace, group = find(trace, 'member-history-group'), summary = group.children[0], body = group.children[1];
+  assert.equal(!!group.open, false); assert.equal(body.children.length, 596); assert.match(summary.textContent, /596 records · Run run-1/);
+  assert.equal(trace._runViews.get('run-1').children.length, 26, 'group plus 24 recent rows and the live indicator');
+  assert.equal(find(f.container, 'member-fold-trace').open, true, 'a fresh running task opens its execution');
+  assert.match(find(f.container, 'member-inspector-context').textContent, /Batch · 3 · Real dispatch/);
+  assert.equal(find(f.container, 'member-inspector-title').textContent, 'Real task title');
+  assert.equal(find(f.container, 'member-fold-todos').children[0].textContent, 'Checklist');
+  assert.match(f.container.textContent, /Historical cancellation/); assert.doesNotMatch(f.container.textContent, /\b1\/2\b/);
+  group.open = true;
+  const row = body.children[0]; row.children[0].emit('click');
+  const heading = row.children[0], output = find(row, 'activity-output'), parameter = find(row, 'activity-parameter-value');
+  heading.focus(); const selectionNodes = [output, parameter];
+  f.emit('text_delta', 'New live speech.'); await f.workbench.renderMember(f.current.id);
+  f.tool('foreign', 'run-1', 'another-task');
+  f.current.status = 'completed'; f.emit('task_completed', {}); await f.workbench.renderMember(f.current.id);
+  assert.equal(f.workbench.memberView.trace, trace); assert.equal(find(trace, 'member-history-group'), group); assert.equal(group.open, true);
+  assert.equal(group.children[0], summary); assert.equal(body.children.length, 596, 'terminal and streaming updates do not rebucket');
+  assert.equal(body.children[0], row); assert.equal(row.children[0], heading); assert.equal(f.document.activeElement, heading);
+  assert.equal(find(row, 'activity-output'), output); assert.equal(find(row, 'activity-parameter-value'), parameter);
+  assert.ok(selectionNodes.every(node => node.isConnected)); assert.equal(output.textContent, 'original output 0');
+  assert.equal(find(f.container, 'member-fold-trace').open, true, 'completion never collapses the open execution');
+  assert.equal(find(f.container, 'member-fold-reply').open, true, 'terminal full reply remains open by default');
+  assert.match(f.container.textContent, /All original reply text\./); assert.doesNotMatch(trace.textContent, /foreign/);
+  const rows = descendants(trace).filter(el => has(el, 'activity-tool')); assert.equal(rows.length, 620); assert.equal(new Set(rows).size, 620);
+  f.workbench.select('preview'); f.workbench.select('member');
+  assert.equal(find(f.workbench.memberView.trace, 'member-history-group'), group); assert.equal(group.open, true);
+  f.setLanguage('zh'); await f.workbench.renderMember(f.current.id);
+  assert.equal(find(trace, 'member-history-group'), group); assert.match(summary.textContent, /较早执行 · 596 条记录/); assert.equal(find(f.container, 'member-fold-todos').children[0].textContent, '工作清单');
+});
+
+test('member history only initializes once, never folds an initially short live trace as it grows', async () => {
+  const f = fixture(); f.tool(0); await f.workbench.inspectMember(f.current.id);
+  const trace = f.workbench.memberView.trace;
+  for (let i = 1; i < 100; i++) f.tool(i);
+  await f.workbench.renderMember(f.current.id);
+  assert.equal(find(trace, 'member-history-group'), undefined);
+  f.emit('thinking_delta', 'Reasoning paragraph'); await f.workbench.renderMember(f.current.id);
+  const thought = find(trace, 'activity-thinking'); assert.equal(thought.children[0].getAttribute('aria-expanded'), 'false');
+  thought.children[0].emit('click'); const body = find(thought, 'activity-thinking-body');
+  f.emit('thinking_delta', '\nAppended reasoning'); await f.workbench.renderMember(f.current.id);
+  assert.equal(find(thought, 'activity-thinking-body'), body, 'an opened Thought keeps its body node during streaming');
+  assert.match(body.textContent, /Reasoning paragraph.*Appended reasoning/s);
+});
+
+test('member history uses real Run boundaries, preserves chronology and never buckets later Runs', async () => {
+  const f = fixture();
+  for (let i = 0; i < 40; i++) f.tool(i, 'older'); f.emit('task_completed', {}, 'older');
+  for (let i = 40; i < 80; i++) f.tool(i, 'latest');
+  await f.workbench.inspectMember(f.current.id);
+  const trace = f.workbench.memberView.trace, older = trace._runViews.get('older'), latest = trace._runViews.get('latest');
+  assert.equal(find(older, 'member-history-body').children.length, 40); assert.equal(find(latest, 'member-history-body').children.length, 16);
+  const group = find(older, 'member-history-group'); group.open = true;
+  f.tool(80, 'third'); await f.workbench.renderMember(f.current.id);
+  assert.equal(find(older, 'member-history-group'), group); assert.equal(group.open, true); assert.equal(find(trace._runViews.get('third'), 'member-history-group'), undefined);
+  const tools = descendants(trace).filter(el => has(el, 'activity-tool')).map(row => row._call.args.command);
+  assert.deepEqual(tools, Array.from({length:81}, (_, i) => `check-${i}`));
+});
+
+test('member history mainScope keeps old roots complete and open when another root arrives', async () => {
+  const f = fixture({id:'main-old', parent_id:'', channel:'project', status:'completed', created_at:'2026-01-01T00:00:00Z'});
+  f.tasks.splice(0, 1);
+  for (let i = 0; i < 80; i++) f.tool(i, 'first'); f.emit('task_completed', {}, 'first');
+  const next = {...f.current, id:'main-next', title:'Next real request', status:'running', created_at:'2026-01-01T00:01:00Z'}; f.tasks.push(next); f.tool(80, 'second', next.id);
+  await f.workbench.inspectMember(f.current.id);
+  const trace = f.workbench.memberView.trace, group = find(trace, 'member-history-group'); group.open = true;
+  const third = {...next, id:'main-third', created_at:'2026-01-01T00:02:00Z'}; f.tasks.push(third); f.tool(81, 'third', third.id);
+  await f.workbench.renderMember(f.workbench.inspectedTaskID);
+  assert.equal(f.workbench.memberView.trace, trace); assert.equal(group.open, true); assert.equal(find(trace, 'member-history-group'), group);
+  assert.equal(descendants(trace).filter(el => has(el, 'activity-tool')).length, 82);
+  assert.equal(f.workbench.inspectedTaskID, third.id);
+  const child = {...f.current, id:'child', parent_id:'main-old', status:'running'}; f.tasks.push(child); f.emit('text_delta', 'Only this member.', 'child-run', child.id);
+  await f.workbench.inspectMember(child.id); assert.match(f.workbench.memberView.trace.textContent, /Only this member/); assert.doesNotMatch(f.workbench.memberView.trace.textContent, /check-/);
+});
+
+test('member history keeps pending questions outside the old prefix and uses truthful parent scope when batch is unavailable', async () => {
+  const f = fixture();
+  for (let i = 0; i < 5; i++) f.tool(i);
+  f.emit('question_pending', {id:'q', project_id:'A', task_id:f.current.id, run_id:'run-1', question:'Real pending question', status:'pending'});
+  for (let i = 5; i < 70; i++) f.tool(i);
+  await f.workbench.inspectMember(f.current.id);
+  const trace = f.workbench.memberView.trace, body = find(trace, 'member-history-body'), question = find(trace, 'activity-question');
+  assert.equal(body.children.length, 5); assert.equal(body.contains(question), false);
+  assert.equal(find(f.container, 'member-inspector-context').textContent, 'Round · Real root objective');
+  f.parent.project_id = 'B'; f.parent.title = 'Foreign private root'; await f.workbench.renderMember(f.current.id);
+  assert.equal(find(f.container, 'member-inspector-context').textContent, 'Round · root'); assert.doesNotMatch(f.container.textContent, /Foreign private root/);
+});
+
+test('member history latest steps only resumes the inspector and recovery remains without duplicated stop', async () => {
+  const f = fixture(); f.tool(0); await f.workbench.inspectMember(f.current.id);
+  const main = f.document.createElement('div'), jump = f.document.createElement('button'); f.document.root.append(main, jump);
+  const mainScroll = new f.window.BotsTeamChatScroll.FollowController(main, {jump}); mainScroll.begin('main'); mainScroll.end(true); mainScroll.release(); main.scrollTop = 117;
+  f.workbench.memberScroll.release(); f.scroller.scrollTop = 240;
+  f.document.getElementById('btn-member-latest').emit('click');
+  assert.equal(f.workbench.memberScroll.state.bottom, true); assert.equal(f.scroller.scrollTop, 3600); assert.equal(main.scrollTop, 117); assert.equal(mainScroll.state.bottom, false);
+  assert.equal(descendants(f.container).some(el => /^(Stop|停止)/.test(el.textContent) && el.tagName === 'BUTTON'), false);
+  f.current.status = 'failed'; await f.workbench.renderMember(f.current.id);
+  assert.match(f.container.textContent, /Let it continue.*Reassign/s);
+  f.current.phase = 'cleanup_unknown'; await f.workbench.renderMember(f.current.id);
+  assert.match(f.container.textContent, /Check remote cleanup/); assert.doesNotMatch(f.container.textContent, /Let it continue|Reassign/);
+  mainScroll.destroy(); f.workbench.memberScroll.destroy();
+});
+
+test('member history static contract keeps native scroller, bounded sticky identity, theme variables and the workbench ratchet', () => {
+  const css = fs.readFileSync(path.join(__dirname, '../web/member-history.css'), 'utf8');
+  assert.match(css, /position: sticky/); assert.match(css, /-webkit-line-clamp: 3/); assert.match(css, /max-height: 600px/); assert.match(css, /var\(--bg-surface\)/);
+  assert.doesNotMatch(css, /overflow(?:-y)?:\s*(?:auto|scroll)|#fff\b|background(?:-color)?:\s*white\b/);
+  const workbench = fs.readFileSync(path.join(__dirname, '../web/workbench.js'), 'utf8'); assert.ok(workbench.trimEnd().split('\n').length <= 800);
+});

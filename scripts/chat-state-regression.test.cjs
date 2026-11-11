@@ -1,9 +1,9 @@
 const fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
 const assert=require('node:assert/strict');const {test}=require('node:test');
-function fixture(initial={}){
+function fixture(initial={},computed){
   const storage=new Map(Object.entries(initial));let pending;
   const local={getItem:key=>storage.get(key)||null,setItem:(key,value)=>storage.set(key,value)};
-  const context={window:{},setTimeout:callback=>{pending=callback;return 1;},clearTimeout:()=>{pending=null;}};
+  const context={window:{getComputedStyle:computed?()=>computed:undefined},setTimeout:callback=>{pending=callback;return 1;},clearTimeout:()=>{pending=null;}};
   vm.createContext(context);vm.runInContext(fs.readFileSync(path.join(__dirname,'../web/chat-state.js'),'utf8'),context);
   return {...context.window.BotsTeamChatState,local,storage,tick:()=>pending?.()};
 }
@@ -24,8 +24,12 @@ test('last view stores only a valid Bot/project ID, never workspace paths or ext
   const f=fixture();f.rememberView(f.local,{type:'bot',id:'frontend',root_path:'/secret',token:'never'});assert.equal(f.storage.get('botsteam_last_view'),JSON.stringify({type:'bot',id:'frontend'}));assert.equal(f.readView(f.local).id,'frontend');
   f.local.setItem('botsteam_last_view',JSON.stringify({type:'bad',id:'x'}));assert.equal(f.readView(f.local),null);
 });
-test('input auto-grows to 200px, scrolls only over the limit, and shrinks after send',()=>{
-  const f=fixture(),input={style:{},scrollHeight:140};f.resizeInput(input);assert.equal(input.style.height,'140px');assert.equal(input.style.overflowY,'hidden');input.scrollHeight=450;f.resizeInput(input);assert.equal(input.style.height,'200px');assert.equal(input.style.overflowY,'auto');input.scrollHeight=20;f.resizeInput(input);assert.equal(input.style.height,'60px');
+test('input auto-grows to its fallback cap, remains scrollable on viewport clamp, and shrinks after send',()=>{
+  const f=fixture(),input={style:{},scrollHeight:140};f.resizeInput(input);assert.equal(input.style.height,'140px');assert.equal(input.style.overflowY,'auto');input.scrollHeight=450;f.resizeInput(input);assert.equal(input.style.height,'200px');assert.equal(input.style.overflowY,'auto');input.scrollHeight=20;f.resizeInput(input);assert.equal(input.style.height,'60px');
+});
+test('computed CSS controls compact and short-window input bounds without losing long drafts',()=>{
+  const f=fixture({}, {minHeight:'32px',maxHeight:'90px'}), input={style:{},scrollHeight:20};
+  f.resizeInput(input);assert.equal(input.style.height,'32px');input.scrollHeight=140;f.resizeInput(input);assert.equal(input.style.height,'90px');assert.equal(input.style.overflowY,'auto');
 });
 function historyInput(value='') {return {value,selectionStart:value.length,selectionEnd:value.length,setSelectionRange(a,b){this.selectionStart=a;this.selectionEnd=b;}};}
 function historyKey(h,input,key='ArrowUp',scope='A:project:c',extra={}) {let prevented=false;const used=h.keydown({key,preventDefault(){prevented=true;},...extra},input,scope);assert.equal(used,prevented);return used;}

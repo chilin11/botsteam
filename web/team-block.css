@@ -28,9 +28,9 @@
 .team-chat-message[data-foldable="true"][data-expanded="false"] .team-chat-reply { max-height: 180px; overflow: hidden; mask-image: linear-gradient(#000 0, #000 144px, transparent 180px); }
 .team-chat-expand { min-height: 30px; padding: 3px 0; border: 0; background: none; color: var(--text-muted); font: 11.5px var(--font-sans); cursor: pointer; }
 .team-chat-expand:hover { color: var(--text-main); text-decoration: underline; text-underline-offset: 3px; }
-.team-chat-stop { flex: 0 0 28px; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--text-dim); font-size: 9px; cursor: pointer; }
-.team-chat-stop:hover:not(:disabled) { color: var(--accent-rose); background: var(--bg-hover); }
-.team-chat-stop:disabled { opacity: .4; cursor: default; }
+.team-chat-stop { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; min-width: 60px; height: 28px; padding: 0 9px; border: 1px solid color-mix(in srgb, var(--accent-rose) 42%, var(--border-subtle)); border-radius: 6px; background: color-mix(in srgb, var(--accent-rose) 8%, var(--bg-card)); color: var(--accent-rose); font: 500 11px var(--font-sans); white-space: nowrap; cursor: pointer; }
+.team-chat-stop:hover:not(:disabled) { border-color: var(--accent-rose); background: color-mix(in srgb, var(--accent-rose) 16%, var(--bg-card)); }
+.team-chat-stop:disabled { opacity: .55; cursor: default; }
 .team-chat-name:focus-visible, .team-chat-expand:focus-visible, .team-chat-stop:focus-visible, .team-block-summary:focus-visible, .team-block-fold:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; border-radius: 4px; }
 .team-chat-pending { margin-top: 10px; padding-top: 6px; border-top: 1px dashed var(--border-subtle); gap: 3px; }
 .team-chat-pending .team-chat-message { align-items: center; }
@@ -73,10 +73,8 @@
 .team-structure-route[data-state="active"] { stroke: var(--diagram-accent); stroke-width: 2; }
 .team-structure-route[data-state="attention"] { stroke: var(--accent-amber); stroke-width: 2; }
 .team-structure-route[data-state="failed"] { stroke: var(--accent-rose); stroke-width: 2; }
-.team-structure-route.is-delegation .team-structure-edge { stroke-dasharray: 4 5; }
 .team-structure[data-highlight="true"] .team-structure-route[data-related="false"][data-state="idle"] { opacity: .3; }
 .team-structure[data-highlight="true"] .team-structure-route[data-related="true"] { stroke-width: 2.2; }
-.team-structure[data-highlight="true"] .team-structure-route[data-related="true"][data-state="idle"] { stroke: var(--diagram-accent); }
 .team-structure-node { --node-accent: var(--border-medium); box-sizing: border-box; position: absolute; display: flex; flex-direction: column; gap: 8px; width: 196px; height: 112px; padding: 11px 12px 9px; border: 1px solid var(--border-medium); border-radius: 10px; background: var(--bg-card); color: var(--text-main); font-family: var(--font-sans); text-align: left; cursor: pointer; box-shadow: 0 2px 4px rgb(0 0 0 / 4%), inset 0 1px 0 color-mix(in srgb, var(--text-main) 4%, transparent); transition: border-color .15s, box-shadow .15s; }
 .team-structure-node::before, .team-structure-node::after { content: ""; position: absolute; top: calc(50% - 3px); width: 5px; height: 5px; border: 1px solid var(--node-accent); border-radius: 50%; background: var(--bg-card); }
 .team-structure-node::before { left: -4px; }
@@ -101,7 +99,7 @@
 .team-structure-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 15px; padding: 9px 14px; color: var(--text-muted); font-size: 10px; line-height: 16px; }
 .team-structure-key { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .team-structure-key::before { content: ""; width: 18px; border-top: 1px solid var(--text-dim); }
-.team-structure-key.is-delegation::before { border-top-style: dashed; }
+.team-structure-key.is-active::before { border-color: var(--diagram-accent); border-top-width: 2px; }
 .team-structure-hint { margin-left: auto; color: var(--text-dim); }
 .team-structure-toggle:focus-visible, .team-structure-node:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 3px; border-radius: 6px; }
 .team-structure-scroll:focus-visible { outline: 2px solid var(--border-focus); outline-offset: -3px; }
@@ -111,7 +109,7 @@
   .team-structure-signal { font-size: 10px; }
   .team-structure-legend { padding-inline: 12px; gap: 4px 12px; }
   .team-structure-hint { margin-left: 0; }
-  .team-chat-stop { flex-basis: 32px; width: 32px; height: 32px; }
+  .team-chat-stop { min-height: 32px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .team-structure *, .team-structure *::before, .team-structure *::after { transition: none; animation: none; scroll-behavior: auto; }

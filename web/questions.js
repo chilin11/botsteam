@@ -78,6 +78,7 @@
     busy(ref){const blocked=ref.busy||ref.uncertain;ref.card.setAttribute("aria-busy",String(ref.busy));for(const button of ref.buttons)button.disabled=blocked;ref.refresh.disabled=ref.busy;ref.input.disabled=blocked;ref.send.disabled=blocked||!ref.input.value.trim();}
     make(q,previous){
       const en=this.english(),card=node("article","question-card"),header=node("div","question-header"),name=this.options.name(q.employee_id)||q.employee_id||"Bot";
+      Object.assign(card.dataset,{requestId:q.id,taskId:q.task_id,employeeId:q.employee_id||"",ownerName:name,type:"question"});
       header.append(node("strong","",name),node("span","question-waiting",en?"Waiting for your choice":"等待你的选择"));
       const title=node("h3","question-title",q.question),choices=node("div","question-options");choices.setAttribute("role","group");choices.setAttribute("aria-label",q.question);
       const ref={card,buttons:[],busy:previous?.busy||false,uncertain:previous?.uncertain||false,failed:previous?.failed||false,custom:previous?.custom||false,draft:previous?.input?.value||"",question:q,language:en};

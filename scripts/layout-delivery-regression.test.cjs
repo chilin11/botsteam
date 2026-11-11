@@ -12,6 +12,8 @@ class Element {
   replaceChildren(...children) {this._text='';this.children=[];this.append(...children);}
   addEventListener(key,fn) {this.listeners[key]=fn;}
   setAttribute(key,value) {this.attributes[key]=value;}
+  removeAttribute(key) {delete this.attributes[key];}
+  contains(child) {return this.children.includes(child);}
   focus() {this.focused=true;}
   getBoundingClientRect() {return {width:this.width};}
   setPointerCapture(id) {this.pointer=id;}
@@ -23,7 +25,7 @@ function fixture(saved) {
   if(saved)storage.set('botsteam_workbench_layout',JSON.stringify(saved));
   const el=id=>{if(!elements.has(id))elements.set(id,new Element());return elements.get(id);};
   el('viewport').width=1800;el('app-sidebar').width=200;
-  const document={getElementById:el,querySelector:()=>el('viewport'),documentElement:new Element(),createElement:tag=>{const node=new Element();node.tagName=tag;return node;}};
+  const document={getElementById:el,querySelector:selector=>selector==='.app-viewport'?el('viewport'):null,querySelectorAll:()=>[],addEventListener(){},documentElement:new Element(),createElement:tag=>{const node=new Element();node.tagName=tag;return node;}};
   const frames=new Map();let frameID=0;
   const context={window:{innerWidth:1800,addEventListener(){}},document,localStorage:{getItem:key=>storage.get(key),setItem:(key,value)=>storage.set(key,value)},requestAnimationFrame:fn=>{frames.set(++frameID,fn);return frameID;},cancelAnimationFrame:id=>frames.delete(id)};
   vm.createContext(context);for(const file of ['remote.js','activity.js','messages.js','file-actions.js','workbench.js','layout.js','delivery.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'../web',file),'utf8'),context);

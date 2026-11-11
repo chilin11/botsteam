@@ -177,7 +177,7 @@ test('empty-project reset rejects late GET/POST, including leave-and-return to t
 
 test('app stream-ready recovery, question scheduling, language and empty workspace hooks stay connected',()=>{
   const html=web('index.html');
-  assert.ok(html.indexOf('src="questions.js"')<html.indexOf('src="app.js"'));assert.ok(html.indexOf('id="question-stack"')<html.indexOf('id="chat-input-text"'));assert.match(html,/<div class="composer-inbox">\s*<section class="question-stack"/);
+  assert.ok(html.indexOf('src="questions.js"')<html.indexOf('src="app.js"'));assert.ok(html.indexOf('id="question-stack"')<html.indexOf('id="chat-input-text"'));assert.match(html,/<div class="composer-inbox">\s*<div class="pending-inbox"[^]*?<section class="question-stack"/);
   assert.match(app,/stream_ready[^]*?questionInbox\?\.refresh\(\)/);assert.match(app,/questionInbox\?\.event\(ev,replay\)/);
   assert.match(app,/ev\.type\.startsWith\("question_"\)[^\n]*scheduleTaskRefresh\(\)/);assert.match(app,/ev\.type\.startsWith\("question_"\)[^\n]*scheduleTimelineRender\(\)/);
   assert.match(app,/function updateWorkspaceUI\(\)[^]*?questionInbox\?\.render\(\)/);assert.match(app,/function applyI18n\(\)[^]*?questionInbox\?\.render\(\)/);assert.match(app,/function activateProject\([^]*?questionInbox\?\.reset\(\)/);

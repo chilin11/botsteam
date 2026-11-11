@@ -372,7 +372,7 @@
       const btnHome = this.el("btn-browser-home"); if (btnHome) btnHome.title = this.text("主页", "Home");
       const btnGo = this.el("btn-browser-go"); if (btnGo) btnGo.title = this.text("前往", "Go");
       const memberEmpty = this.el("workbench-member-empty"); if (memberEmpty) memberEmpty.textContent = this.text("点击流水线、成员栏或主对话中的 Bot，即可在此查看子任务目标、验收、执行工具和交付成果。", "Click a Bot in the pipeline, member rail or conversation to inspect its brief, tools, and deliverables here.");
-      const jump = this.el("btn-member-latest"); if (jump) jump.textContent = this.text("回最新 ↓", "Back to latest ↓");
+      const jump = this.el("btn-member-latest"); if (jump) jump.textContent = this.text("最新步骤 ↓", "Latest steps ↓");
       this.el("preview-security-note").textContent = this.text("浏览器环境 · 支持本地服务调试、实时页面浏览与隔离脚本运行", "Browser environment · supports local dev servers, live web browsing, and sandboxed scripts");
       this.el("preview-empty").textContent = this.text("在地址栏输入网址或端口（如 localhost:3000），在文件列表打开 HTML/SVG/图片/PDF，或用右上角「服务」启动并打开开发服务器。SSH 项目的 localhost 指远端主机。", "Enter a URL or port (e.g. localhost:3000), open an HTML/SVG/image/PDF from Files, or start a dev server from Service (top right). In SSH projects localhost means the remote host.");
       this.el("btn-preview-source").textContent = this.text("源码", "Source");
@@ -621,7 +621,7 @@
         this.memberScroll ||= new window.BotsTeamChatScroll.FollowController(scroller, {jump:this.el("btn-member-latest")});
         if(view.fresh)this.memberScroll.leave();this.memberScroll.begin(this.mainScope(task)||task.id);
       }
-      const activity=this.options.activity?.()||this.activity,options=this.messageOptions();
+      const activity=this.options.activity?.()||this.activity,options=this.messageOptions();options.history=window.BotsTeamMemberHistory?.forTrace(view.trace,activity,this.mainScope(task)?this.mainTasks(task):[task],options);
       if(this.mainScope(task))activity?.renderConversation(view.trace,this.mainTasks(task),options);
       else activity?.renderTask(view.trace,task.id,{...options,status:["cleanup_unknown","waiting_cleanup"].includes(task.phase)?"interrupted":task.status,phase:task.phase});
       this.memberScroll?.end(true);
@@ -655,7 +655,7 @@
       const role = emp?.role || (task.kind === "review" ? "reviewer" : "backend");
       const planWork = this.options.planWork?.(taskID);
       const reply=this.options.reply?.(task.id),todos=this.options.todos?.(task.id)||null;
-      const stamp=JSON.stringify([projectID,task.id,task.status,task.phase,task.control,task.title,task.description,task.acceptance,task.result_summary,reply,todos,english,name,emp?.role,planWork]);
+      const parentTask=task.parent_id?this.options.task?.(task.parent_id):null,stamp=JSON.stringify([projectID,task.id,task.status,task.phase,task.control,task.title,task.description,task.acceptance,task.result_summary,reply,todos,english,name,emp?.role,planWork,parentTask?.title,parentTask?.project_id,parentTask?.conversation_id]);
       if(this.memberView?.stamp===stamp){this.renderTrace(task);return;}
       const previous = this.memberView?.scope === scope ? this.memberView : null;
       if (previous) this.memberScroll?.begin(scope);
@@ -673,8 +673,8 @@
       nameRow.appendChild(statusBadge);
       const took = ["running","pending"].includes(task.status) ? "" : window.BotsTeamTeamBlock?.duration((Date.parse(task.updated_at)||0)-(Date.parse(task.created_at)||NaN), english);
       if (took) nameRow.appendChild(node("span", "member-inspector-duration", took));
-      const title = node("h3", "member-inspector-title", mainScope ? this.text("主会话", "Main chat") : task.kind === "review" ? this.text("自动审查本轮改动", "Auto review of changes") : task.title);
-      meta.append(nameRow, title);
+      const title = node("h3", "member-inspector-title", task.title || (mainScope ? this.text("主会话", "Main chat") : this.text("任务", "Task")));title.title=title.textContent;
+      meta.append(nameRow, title);window.BotsTeamMemberHistory?.identity(meta,{task,planWork,parentTask,english,main:!!mainScope});
       hero.append(avatarWrap, meta);
       root.appendChild(hero);
 
@@ -685,7 +685,7 @@
       const briefBody = node("div", "member-inspector-body message-markdown");
       const marker="\n\nAcceptance criteria:\n",at=task.description?.lastIndexOf(marker)??-1;
       const acceptance = task.acceptance || planWork?.acceptance || (at>=0?task.description.slice(at+marker.length).trim():"");
-      const brief=at>=0&&acceptance?task.description.slice(0,at):task.description;
+      const brief=at>=0&&acceptance?task.description.slice(0,at):task.description||(task.parent_id?task.title:"");
       if (brief) {
         renderMessage(briefBody, brief, this.messageOptions(english));
       } else {
@@ -708,10 +708,10 @@
       // The header already carries an identical brief; keep unique instructions
       // and acceptance visible without repeating the user's short request.
       // Team members get the sectioned detail (member-detail.js); main chats keep the stream.
-      const detail = !mainScope && task.parent_id ? window.BotsTeamMemberDetail : null, showBrief = acceptance || planWork?.assessment || (!mainScope && brief?.trim() !== title.textContent.trim());
+      const detail = !mainScope && task.parent_id ? window.BotsTeamMemberDetail : null, showBrief = acceptance || planWork?.assessment || (!mainScope && (task.parent_id || brief?.trim() !== title.textContent.trim()));
       if (showBrief && !detail) root.appendChild(briefCard);
 
-      // Continuous IDE-style transcript, no disclosures and no nested output scrollers.
+      // One native stream; only its initial old history may gain disclosures.
       const traceCard=node("section","member-inspector-card member-transcript-card"),trace=node("div","member-transcript");
       traceCard.append(node("h4","member-inspector-card-title",this.text("执行现场","Execution stream")),trace);
       if (!detail) root.appendChild(traceCard);
@@ -738,22 +738,14 @@
       const detailRefs = detail?.render(root, {task, reply, todos, english, brief: showBrief ? briefBody : null, trace, delivery: deliveryUI ? {show:(...args)=>deliveries.push(args)} : null, open, localPath,
         renderMessage: (el, markdown) => renderMessage(el, markdown, this.messageOptions(english)), openDiff: path => this.options.openFile?.(path, "diff")});
 
-
-      // Section: Actions Footer (Interrupt / Continue / Retry)
-      const live = ["running", "pending"].includes(task.status);
+      // Recovery actions only; live Bot/round stop belongs to the chat/composer.
       const stopped = ["cancelled", "interrupted", "failed"].includes(task.status);
-      if (live || stopped) {
+      if (stopped || cleanup) {
         const actions = node("div", "member-inspector-actions");
         actions.dataset.memberKey = `actions:${taskID}`;
         if (cleanup && this.options.recoverRemote) {
           const recover = node("button", "grok-btn grok-btn-subtle", this.text("核验远端清理…", "Check remote cleanup…")); recover.type="button";
           recover.addEventListener("click", () => { if(projectID===this.options.project()?.id)this.options.recoverRemote(); }); actions.appendChild(recover);
-        }
-        if (live && this.options.interrupt) {
-          const stopBtn = node("button", "grok-btn grok-btn-danger", task.parent_id ? this.text("停止此 Bot", "Stop Bot") : this.text("停止此任务", "Stop task"));
-          stopBtn.type = "button";
-          stopBtn.addEventListener("click", () => { stopBtn.disabled=true;return Promise.resolve(this.options.interrupt(taskID)).finally(()=>{stopBtn.disabled=false;}); });
-          actions.appendChild(stopBtn);
         }
         if (stopped && !cleanup && this.options.continue) {
           const contBtn = node("button", "grok-btn grok-btn-primary", task.parent_id ? this.text("让它继续", "Let it continue") : this.text("继续任务", "Continue task"));

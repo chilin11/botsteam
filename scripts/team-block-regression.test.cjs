@@ -68,6 +68,15 @@ test('children no plan names still appear in the turn instead of vanishing', () 
   const rows = json(B.model(fix, byID(kids), nameOf, false, extra));
   assert.deepEqual(rows.map(row => row.name), ['Frontend', 'DB expert']); assert.equal(rows[1].state, 'running');
 });
+test('dispatch batches own only their tasks and chronological extras, with replay-safe deduplication',()=>{
+  const entries=[{id:'p1',time:'2026-01-01T00:00:01Z',plan},{id:'p2',time:'2026-01-01T00:00:05Z',plan:{tasks:[plan.tasks[0],{key:'next',task_id:'next',assigned_employee_id:'fe'}]}}];
+  const children=[child('early','db',{created_at:'2026-01-01T00:00:03Z'}),child('late','db',{created_at:'2026-01-01T00:00:06Z'})];
+  const first=B.batch(entries[0],entries,children),later=B.batch(entries[1],entries,children);
+  assert.deepEqual(json(first.plan.tasks),plan.tasks);assert.deepEqual(first.extra.map(task=>task.id),['early']);assert.equal(first.number,1);
+  assert.deepEqual(json(later.plan.tasks).map(work=>work.task_id),['next']);assert.deepEqual(later.extra.map(task=>task.id),['late']);assert.equal(later.number,2);
+  assert.equal(entries[1].plan.tasks.length,2,'persisted plans are untouched');
+  assert.deepEqual(B.batch({id:'legacy',plan:{tasks:[]}},[],children).extra.map(task=>task.id),['early','late']);
+});
 
 test('remote cleanup quarantine is unfinished (stoppable) but never shown as running', () => {
   const rows = json(B.model(plan, byID([child('c-fe', 'fe', { status: 'running', phase: 'cleanup_unknown' })]), nameOf, true));
@@ -115,8 +124,8 @@ test('review, escalation and failure rows carry their reason and tone', () => {
 });
 
 function ui(extra = {}) {
-  const { B: Block, timers } = load(), calls = { focus: [], stop: [], cont: [], retry: [], handoff: [] };
-  const block = new Block.UI({ employee: id => ({ id }), name: emp => nameOf(emp.id), avatar() {}, focus: id => calls.focus.push(id),
+  const { B: Block, timers } = load(), calls = { focus: [], locate: [], stop: [], cont: [], retry: [], handoff: [] };
+  const block = new Block.UI({ employee: id => ({ id }), name: emp => nameOf(emp.id), avatar() {}, focus: id => calls.focus.push(id), locate:id=>calls.locate.push(id),
     interrupt: (root, emp) => { calls.stop.push([root, emp]); }, interrupting: () => false, continue: id => calls.cont.push(id), retry: id => calls.retry.push(id),
     handoff: (task, fetch) => { calls.handoff.push([task.id, fetch]); return extra.handoff?.(task); }, run: id => extra.runs?.[id] || null, reply: id => extra.replies?.[id], refresh() {} });
   return { block, calls, timers };
@@ -164,6 +173,17 @@ test('a Bot can post several tasks but has only one stop for its unfinished work
   assert.equal(root._refs.messages.children.length,2);const stops=find(root,'team-chat-stop').filter(n=>!n.hidden);assert.equal(stops.length,1);
   await stops[0].listeners.click();assert.deepEqual(calls.stop,[['root','fe']]);
 });
+test('separate batches keep a single visible stop per Bot and its whole-turn scope',async()=>{
+  const {block,calls}=ui(),first=block.create(),later=block.create();
+  const tasks=[child('one','fe',{status:'running'}),child('two','fe',{status:'pending'})],input={tasksByID:byID(tasks),rootID:'root',latest:true,english:true,stopTasks:tasks};
+  block.update(first,{...input,plan:{tasks:[{key:'one',task_id:'one'}]}});block.update(later,{...input,plan:{tasks:[{key:'two',task_id:'two'}]}});
+  assert.equal(first._messages.get('one').stop.hidden,false);assert.equal(later._messages.get('two').stop.hidden,true);
+  const stop=first._messages.get('one').stop;assert.equal(stop.textContent,'■ Stop');await stop.listeners.click();assert.deepEqual(calls.stop,[['root','fe']]);
+  tasks[0].status='completed';block.update(first,{...input,plan:{tasks:[{key:'one',task_id:'one'}]}});block.update(later,{...input,plan:{tasks:[{key:'two',task_id:'two'}]}});
+  assert.equal(first._messages.get('one').stop.hidden,true);assert.equal(later._messages.get('two').stop.hidden,false);
+  tasks[1].control={user_interrupted:true};block.update(later,{...input,english:false,plan:{tasks:[{key:'two',task_id:'two'}]}});
+  assert.equal(later._messages.get('two').stop.textContent,'■ 停止中');assert.equal(later._messages.get('two').stop.disabled,true);
+});
 
 test('failure decisions and approval context remain available without extra reply cards',()=>{
   const {block,calls}=ui(),root=block.create();block.o.capability=()=> 'Run a shell command';
@@ -186,10 +206,11 @@ test('older settled turns fold once and read only cached deliveries; the latest 
   const {block,calls}=ui({handoff:task=>({changed_files:[task.id+'.go']})}),root=block.create();
   const tasks=[child('c-fe','fe',{status:'completed'}),child('c-be','be',{status:'completed'}),child('c-rv','rv',{status:'completed',result_summary:'APPROVE'})];
   render(block,root,tasks,{latest:false});assert.equal(root.dataset.collapsed,'true');assert.ok(calls.handoff.every(([,fetch])=>fetch===false));
-  assert.match(find(root,'team-block-summary')[0].textContent,/Team\s+3 members all done · 3 files/);
+  assert.match(find(root,'team-block-summary')[0].textContent,/3 tasks · 3 members all done · 3 files/);
   find(root,'team-block-summary')[0].listeners.click();render(block,root,tasks,{latest:false});assert.equal(root.dataset.collapsed,'false');
   find(root,'team-block-fold')[0].listeners.click();render(block,root,tasks,{latest:false});assert.equal(root.dataset.collapsed,'true');
-  render(block,root,tasks);assert.equal(root.dataset.collapsed,'false');assert.equal(root._refs.fold.hidden,true);
+  render(block,root,tasks);assert.equal(root.dataset.collapsed,'true','later updates cannot override an explicit fold');assert.equal(root._refs.fold.hidden,false);
+  const latest=block.create();render(block,latest,tasks);assert.equal(latest.dataset.collapsed,'false');
 });
 
 test('legacy summary is explicitly labelled and never advertised as the full reply',()=>{
@@ -252,10 +273,24 @@ test('structure graph has only real delegation/dependency edges, including unpla
   assert.ok(graph.nodes.find(node=>node.id==='extra').x>graph.nodes.find(node=>node.id==='c-rv').x);
 });
 
+test('a repair batch shows prior review sources without duplicate speech, counts or stop actions',()=>{
+  const {block,calls}=ui(),root=block.create(),rootTask={id:'root',assigned_employee_id:'leader',status:'pending',phase:'waiting_children'};
+  const tasks=[rootTask,child('c-fe','fe',{status:'completed'}),child('c-rv','rv',{status:'completed',kind:'review',result_summary:'CHANGES_REQUESTED\nFix timeout.'}),child('fix','fe',{status:'running',dependency_task_ids:['c-fe','c-rv']})];
+  const fixPlan={tasks:[{key:'fix',task_id:'fix',assigned_employee_id:'fe',title:'Fix review findings'}]};
+  render(block,root,tasks,{plan:fixPlan});const graph=root._structure,source=graph.items.get('c-rv'),button=source.button;
+  assert.deepEqual([...root._messages.keys()],['fix']);assert.equal(graph.items.size,3);assert.equal(graph.items.has('root'),false);assert.equal(graph.count.textContent,'1 task');
+  assert.equal(source.kind.textContent,'PRIOR REVIEW');assert.equal(button.dataset.reference,'true');assert.match(button.getAttribute('aria-label'),/not counted/);
+  const repair=[...graph.paths.values()].find(item=>item.edge.kind==='rework');assert.match(repair.title.textContent,/Review fixes/);assert.equal(repair.group.getAttribute('data-state'),'active');
+  assert.match(graph.items.get('fix').button.getAttribute('aria-label'),/Review fixes from: Reviewer/);
+  button.listeners.click();assert.deepEqual(calls.locate,['c-rv']);assert.deepEqual(calls.focus,[]);assert.deepEqual(calls.stop,[]);assert.equal(find(root,'team-chat-stop').filter(node=>!node.hidden).length,1);
+  render(block,root,[...tasks.slice(0,3),{...tasks[3],status:'completed'}],{plan:fixPlan,english:false});
+  assert.equal(graph.items.get('c-rv').button,button);assert.equal(source.kind.textContent,'前序审查');assert.equal(repair.group.getAttribute('data-state'),'idle');assert.equal(root._messages.size,1);
+});
+
 test('structure fold and node identity survive live updates and language changes; inspection never stops work',()=>{
   const {block,calls}=ui(),root=block.create(),tasks=[{id:'root',assigned_employee_id:'leader',status:'pending',phase:'waiting_children'},child('c-fe','fe',{status:'running'}),child('c-be','be'),child('c-rv','rv')];
   render(block,root,tasks);const graph=root._structure,button=graph.items.get('c-fe').button;
-  assert.equal(graph.scroll.hidden,false);assert.equal(graph.toggle.getAttribute('aria-expanded'),'true');
+  assert.equal(graph.scroll.hidden,true);assert.equal(graph.toggle.getAttribute('aria-expanded'),'false');graph.toggle.listeners.click();
   button.listeners.click();assert.deepEqual(calls.focus,['c-fe']);assert.deepEqual(calls.stop,[]);
   graph.toggle.listeners.click();render(block,root,[tasks[0],{...tasks[1],status:'completed'},...tasks.slice(2)],{english:false});
   assert.equal(root._structure,graph);assert.equal(graph.scroll.hidden,true);assert.equal(graph.toggle.getAttribute('aria-expanded'),'false');
@@ -290,7 +325,7 @@ test('routing sheet uses actual tasks only, reuses SVG edges, and preserves firs
 
 test('a hidden graph retains its overview, real stop button, and distinct task navigation',async()=>{
   const {block,calls}=ui(),root=block.create();render(block,root,[child('c-fe','fe',{status:'running'})]);
-  const graph=root._structure;graph.toggle.listeners.click();
+  const graph=root._structure;
   assert.equal(graph.scroll.hidden,true);assert.equal(graph.legend.hidden,true);assert.equal(graph.count.textContent,'1 task');
   const stop=root._messages.get('c-fe').stop;assert.equal(stop.hidden,false);await stop.listeners.click();
   assert.deepEqual(calls.stop,[['root','fe']]);assert.deepEqual(calls.focus,[]);
@@ -340,4 +375,15 @@ test('route state changes in place; completion fades and hover never removes fai
   assert.equal(pending.group.getAttribute('data-state'),'failed');
   button.listeners.focus();assert.equal(pending.group.getAttribute('data-state'),'failed');
   assert.match(graph.items.get('c-rv').button.getAttribute('aria-label'),/Task failed/);
+});
+
+test('mounted batches never auto-fold on completion or a later dispatch; narrow reflow preserves task and edge DOM',()=>{
+  const {block}=ui(),root=block.create(),task=child('c-fe','fe',{status:'running'});
+  const input={plan:{tasks:[plan.tasks[0]]},batchID:'p1',batchNumber:1};
+  render(block,root,[task],{...input,latest:true});const message=root._messages.get(task.id),graph=root._structure;
+  render(block,root,[{...task,status:'completed'}],{...input,latest:false});
+  assert.equal(root.dataset.collapsed,'false');assert.equal(root._messages.get(task.id),message);assert.equal(root._batchInfo.settled,true);
+  const button=graph.items.get(task.id).button;graph.el.clientWidth=360;graph.reflow();
+  assert.equal(graph.el.dataset.axis,'vertical');assert.equal(graph.items.get(task.id).button,button);assert.equal(graph.open,false);
+  const width=graph.canvas.style.width;graph.el.clientWidth=900;graph.reflow();assert.equal(graph.el.dataset.axis,'horizontal');assert.equal(graph.items.get(task.id).button,button);assert.notEqual(graph.canvas.style.width,width);
 });

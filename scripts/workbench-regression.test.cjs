@@ -22,7 +22,7 @@ function fixture() {
   const elements=new Map(), requests=[], notices=[];let project={id:'A',root_path:'/work/A'}, language='en',confirm=true,api=async()=>response({capabilities:[],url:'/preview/A/token/index.html'});
   const document={createElement:tag=>new Element(tag),getElementById:id=>{if(!elements.has(id)) elements.set(id,new Element());return elements.get(id);}};
   const context={window:{},document,confirm:()=>confirm,setTimeout,clearTimeout};vm.createContext(context);
-  for(const file of ['vendor/marked.umd.js','remote.js','activity.js','markdown-dom.js','chat-scroll.js','file-actions.js','workbench.js','messages.js','permissions.js']) vm.runInContext(fs.readFileSync(path.join(__dirname,'../web',file),'utf8'),context);
+  for(const file of ['vendor/marked.umd.js','remote.js','activity.js','markdown-dom.js','chat-scroll.js','member-history.js','file-actions.js','workbench.js','messages.js','permissions.js']) vm.runInContext(fs.readFileSync(path.join(__dirname,'../web',file),'utf8'),context);
   const options={project:()=>project,language:()=>language,api:(url,options)=>{requests.push({url,options});return api(url,options);},notice:(...args)=>notices.push(args),openFile:async p=>notices.push(['source',p]),refreshFiles:()=>{}};
   return {document,context,options,requests,notices,el:id=>document.getElementById(id),setProject:p=>{project=p;},setLanguage:l=>{language=l;},setAPI:fn=>{api=fn;},setConfirm:v=>{confirm=v;},workbench:()=>new context.window.BotsTeamWorkbench(options),permissions:()=>{const p=new context.window.BotsTeamPermissions(options);p.init();return p;}};
 }
@@ -155,10 +155,8 @@ test('member inspector tab displays subtask brief, acceptance, tool activities a
   assert.match(container.textContent, /src\/file\.js/);
   assert.deepEqual(deliveryCalled, ['sub-1']);
 
-  const stopBtn = descendants(container).find(el => el.tagName === 'button' && el.textContent === 'Stop task');
-  assert.ok(stopBtn);
-  stopBtn.listeners.click();
-  assert.equal(interrupted, 'sub-1');
+  assert.equal(descendants(container).some(el => el.tagName === 'button' && /^(Stop|停止)/.test(el.textContent)), false, 'the workbench never duplicates the chat/composer stop');
+  assert.equal(interrupted, null);
 
   let inspectTarget = null;
   w.inspectMember = id => { inspectTarget = id; };
@@ -731,7 +729,7 @@ test('a team member opens as conclusion, files, verification and open items; bri
   assert.equal(folds()[1].open,true,'a fold the user opened stays open across re-renders');
   descendants(view()).find(el=>el.tagName==='button'&&el.textContent==='Let it continue').listeners.click();assert.deepEqual(cont,['m1']);
   task.status='running';task.updated_at='2026-01-01T00:04:00Z';await w.renderMember('m1');
-  assert.equal(folds().find(el=>el.className==='member-fold member-fold-trace').open,true,'a working member opens on its execution');
+  assert.equal(folds().find(el=>el.className==='member-fold member-fold-trace').open,false,'same-task status changes retain the initial execution disclosure; a fresh working member still opens execution');
 });
 
 test('member detail shows one short conclusion, not another copy of the bounded summary',()=>{

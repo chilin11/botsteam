@@ -46,12 +46,13 @@
   function fold(name, label, content, ctx, openByDefault = false) {
     const box = node("details", `member-fold member-fold-${name}`), summary = node("summary", "member-fold-summary"), title = node("span", "member-fold-title", label);
     summary.appendChild(title); box.append(summary, content);
+    if (name === "trace" && ctx.open[name] === undefined) ctx.open[name] = openByDefault;
     box.open = ctx.open[name] ?? openByDefault;
     box.addEventListener("toggle", () => { ctx.open[name] = box.open; });
     return {box, title};
   }
 
-  // The member's own checklist (todo_write), read-only; the team chat shows only its count.
+  // The member's own checklist (todo_write), including its read-only history.
   function checklist(todos, english) {
     const list = node("ul", "member-todos"), marks = {completed: "✓", in_progress: "•", cancelled: "−"};
     for (const todo of todos) {
@@ -74,8 +75,7 @@
     if (ctx.brief) folds.appendChild(fold("brief", T("任务说明", "Task brief"), ctx.brief, ctx).box);
     const todos = Array.isArray(ctx.todos) ? ctx.todos.filter(todo => todo && todo.content) : [];
     if (todos.length) {
-      const counted = todos.filter(todo => todo.status !== "cancelled"), done = counted.filter(todo => todo.status === "completed").length;
-      folds.appendChild(fold("todos", `${T("工作清单", "Checklist")} · ${done}/${counted.length}`, checklist(todos, ctx.english), ctx).box);
+      folds.appendChild(fold("todos", T("工作清单", "Checklist"), checklist(todos, ctx.english), ctx).box);
     }
     const reply = fullReply(ctx);
     if (reply.trim()) {

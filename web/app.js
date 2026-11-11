@@ -21,6 +21,7 @@
   let workspaceLayout = null, deliveryUI = null, turnChangesUI = null, turnUsageUI = null;
   let conversationsUI = null, currentConversationId = "", conversationRail = null, todoDock = null, questionInbox = null;
   let credentialInbox = null;
+  let longConversation = null, pendingInbox = null, permissionSnapshot = [];
   let sessionRenewal = null;
 
   // Active View State (PI-Desktop & Codex style dual workspace)
@@ -117,7 +118,7 @@
       }
     });
     pollStatus();
-    questionInbox?.render();
+    questionInbox?.render(); renderPermissions();
     document.documentElement && (document.documentElement.lang = currentLang === "en" ? "en" : "zh-CN");
     renderSidebarProjects();
     renderSidebarBots();
@@ -832,8 +833,9 @@
     knowledgeManager?.reset();
     if (memoryViewOpen()) loadKnowledgeList();
     taskStreams = {};
-    activityProjection?.clear(); approvalCards.clear(); permissionPollSequence++;
+    activityProjection?.clear(); approvalCards.clear(); permissionSnapshot = []; permissionPollSequence++;
     questionInbox?.reset();
+    pendingInbox?.reset(); longConversation?.reset();
     clearTimeout(taskRefreshTimer); taskRefreshTimer = null;
     clearTimeout(workspaceRefreshTimer); workspaceRefreshTimer = null;
     workbench?.reset(next);
@@ -906,9 +908,12 @@
     return (labels[capability] || ["使用扩展能力","Use an extended capability"])[currentLang==="en"?1:0];
   }
 
-  function renderPermissions(reqs) {
+  function renderPermissions(reqs = permissionSnapshot) {
+    permissionSnapshot = Array.isArray(reqs) ? reqs : [];
+    if (pendingInbox && pendingInbox.scopeValue !== timelineKey()) pendingInbox.reset();
+    questionInbox?.render();
     const banner=document.getElementById("approval-banner"),inbox=document.getElementById("approval-inbox");
-    const pending=(Array.isArray(reqs)?reqs:[]).filter(req=>req.status==="pending" && req.project_id===currentProject?.id),keep=new Set(pending.map(req=>req.id));
+    const pending=permissionSnapshot.filter(req=>req.status==="pending" && req.project_id===currentProject?.id && lastLoadedTasks.some(task=>task.id===req.task_id && taskInCurrentView(task))),keep=new Set(pending.map(req=>req.id));
     for(const [id,ref]of approvalCards)if(!keep.has(id)){ref.card.remove();approvalCards.delete(id);}
     const capabilities=new Map(pending.filter(req=>req.task_id).map(req=>[req.task_id,capabilityLabel(req.capability)]));
     if([...capabilities].join("\n")!==[...pendingCapabilities].join("\n")){pendingCapabilities=capabilities;scheduleTimelineRender();}
@@ -929,16 +934,11 @@
         desc.append(title,resource,attribution,error);card.append(desc,actions);inbox.appendChild(card);ref={card,title,resource,attribution,error,buttons};approvalCards.set(req.id,ref);
       }
       const employee=employees.find(member=>member.id===req.employee_id),task=lastLoadedTasks.find(item=>item.id===req.task_id);
-      ref.title.textContent=capabilityLabel(req.capability);
-      const safeResource=window.BotsTeamActivity?.redact(req.resource)||String(req.resource||"").slice(0,2000);
-      const root=(window.BotsTeamWorkspace.root(currentProject)||"").replace(/\/$/,"");
-      ref.resource.textContent=["file_read","file_write"].includes(req.capability)&&root&&safeResource.startsWith(root+"/")?safeResource.slice(root.length+1):safeResource;
-      ref.resource.title=safeResource;
-      ref.attribution.textContent=[employee?employeeDisplayName(employee):req.employee_id,task?.title||""].filter(Boolean).join(" · ").slice(0,300);
-      ref.attribution.title=window.BotsTeamActivity?.redact(req.reason)||String(req.reason||"").slice(0,500);
+      window.BotsTeamPendingInbox.describeApproval(ref,req,{capability:capabilityLabel(req.capability),name:employee?employeeDisplayName(employee):req.employee_id,taskTitle:task?.title,root:window.BotsTeamWorkspace.root(currentProject)});
       [t("allowOnce"),t("allowProject"),t("deny")].forEach((label,index)=>{ref.buttons[index].textContent=label;ref.buttons[index].disabled=resolvingPermissions.has(req.id);});
       ref.card.setAttribute("aria-busy",String(resolvingPermissions.has(req.id)));
     }
+    pendingInbox?.refresh();
   }
 
   async function resolvePermission(id, allow, scope = "once", projectID = currentProject?.id) {
@@ -948,7 +948,7 @@
       const response=await apiFetch(`/api/permissions/${encodeURIComponent(id)}/resolve`,{method:"POST",body:{allow,scope}});
       if(!response.ok){const data=await response.json();throw new Error(data.error||`HTTP ${response.status}`);}
       if(projectID!==currentProject?.id)return;
-      permissionPollSequence++;ref?.card.remove();approvalCards.delete(id);
+      permissionPollSequence++;permissionSnapshot=permissionSnapshot.filter(req=>req.id!==id);ref?.card.remove();approvalCards.delete(id);renderPermissions();
       if(allow&&scope==="project")await permissionsManager?.refreshSaved();
       await pollPermissions();
     } catch(error){if(projectID===currentProject?.id&&ref)ref.error.textContent=error.message;}
@@ -1364,10 +1364,11 @@
     activeTaskIDs = new Set(filtered.filter(task => ["pending", "running"].includes(task.status)).map(task => task.id));
     renderTimeline(filtered);
     renderTodoDock(filtered);
-    questionInbox?.render();
+    questionInbox?.render(); renderPermissions();
   }
 
   function renderTodoDock(filtered) {
+    if (longConversation) { longConversation.renderTodos(filtered); return; }
     if (!todoDock || !window.BotsTeamTodos) return;
     const lists = new Map(filtered.filter(task => taskStreams[task.id]?.todos).map(task => [task.id, taskStreams[task.id].todos]));
     todoDock.render(window.BotsTeamTodos.select(filtered, lists));
@@ -1568,11 +1569,11 @@
     updateTaskActions(ref);
   }
 
-  // A single shared team conversation at the Leader's delegation point.
+  // Shared member rendering, with one pipeline at each real delegation point.
   function teamBlock() {
     if (!teamBlockUI && typeof window !== "undefined" && window.BotsTeamTeamBlock) teamBlockUI = new window.BotsTeamTeamBlock.UI({
       employee: id => employees.find(member => member.id === id), name: employeeDisplayName, avatar: (container, emp, size) => mountBotAvatar(container, emp, size),
-      focus: focusTask, refresh: scheduleTimelineRender, interrupt: interruptBot, interrupting: (rootID,employeeID) => interruptingBots.has(`${rootID}\0${employeeID}`),
+      focus: focusTask, locate:id=>longConversation?.revealTask(id), refresh: scheduleTimelineRender, interrupt: interruptBot, interrupting: (rootID,employeeID) => interruptingBots.has(`${rootID}\0${employeeID}`),
       continue: id => { const ref = taskRef(id); if (ref) continueTask(ref); }, retry: id => { const ref = taskRef(id); if (ref) openRetry(ref); },
       run: id => messageProjection ? [...messageProjection.state(id).runs.values()].at(-1) || null : null, todos: id => taskStreams[id]?.todos, reply: finalReply, capability: id => pendingCapabilities.get(id) || "",
       render: (target,text) => renderMarkdownInto(target,"teamMessageStamp",target,text), version: () => fileRenderVersion,
@@ -1586,31 +1587,25 @@
     const runs = messageProjection ? [...messageProjection.state(taskID).runs.values()] : [];
     return runs.reverse().find(run => run.terminal && typeof run.savedReply === "string")?.savedReply;
   }
-  // One shared team conversation at the first delegation point of each turn.
-  // Later plans merge here; member replies are not duplicated in the timeline.
-  // Later plans render nothing (null) at their own dispatch point.
+  // Later dispatches keep their own pipeline at their actual place in the chat.
   function teamBoard(plan, node, rootID, view) {
-    const block = teamBlock(), plans = plansFor(rootID);
-    if (block && plans.length > 1 && plans.includes(plan.plan) && plan.plan !== plans[0]) { messageNodes.delete(plan.id); return null; }
-    node = messageNodes.get(`team:${rootID}`) || node;
+    const block = teamBlock(), entries = plansFor(rootID, true), children = view.tasks.filter(task => task.parent_id === rootID);
+    const batch = block ? window.BotsTeamTeamBlock.batch(plan, entries, children) : null;
     if (!node) node = block ? block.create() : document.createElement("section");
-    block?.update(node, {plans: plans.length ? plans : [plan.plan], tasksByID: view.tasksByID, rootID, latest: rootID === view.latest, startedAt: plan.time, english: currentLang === "en",
-      extra: block ? window.BotsTeamTeamBlock.extras(plans, view.tasks.filter(task => task.parent_id === rootID)) : []});
-    messageNodes.set(`team:${rootID}`, node); return node;
+    block?.update(node, {plan: batch.plan, tasksByID: view.tasksByID, rootID, latest: rootID === view.latest && (!entries.length || entries.at(-1).id === plan.id), startedAt: plan.time, english: currentLang === "en",
+      extra: batch.extra, batchID:plan.id, title:batch.plan.summary, batchNumber: batch.number, stopTasks: children});
+    longConversation?.register(node);
+    messageNodes.set(plan.id, node); return node;
   }
-  // A later plan merged into its turn's block keeps an empty, hidden timeline slot.
-  function mergedPlanNode(node) {
-    if (node?._mergedPlan) return node;
-    node = document.createElement("div"); node.hidden = true; node._mergedPlan = true; return node;
-  }
-  function plansFor(rootID) {
-    const plans = messageProjection ? [...messageProjection.state(rootID).plans.values()].map(entry => entry.plan) : (taskStreams[rootID]?.plans || []).map(entry => entry.plan);
-    return plans.filter(Boolean);
+  function plansFor(rootID, entries = false) {
+    const plans = messageProjection ? [...messageProjection.state(rootID).plans.values()] : (taskStreams[rootID]?.plans || []);
+    return entries ? plans.filter(entry => entry.plan) : plans.map(entry => entry.plan).filter(Boolean);
   }
 
   function renderTimeline(tasks) {
     const timeline=document.getElementById("chat-timeline"),hero=timeline.firstElementChild;
     const entering = beginTimelineRender(timeline);
+    longConversation?.begin(timelineKey(), tasks);
     const restoring = timelineLoad?.projectID === currentProject?.id && timelineLoad.status !== "ready";
     if (restoring) {
       const status = document.createElement("div"); status.className = "workbench-empty timeline-load-state"; status.setAttribute("role", "status");
@@ -1620,14 +1615,14 @@
         retry.addEventListener("click", retryTimelineLoad); status.appendChild(retry);
       }
       timeline.replaceChildren(...[hero, status].filter(Boolean)); if (hero) hero.style.display = "none";
-      timelineScroll.end(false); updateSendStopButton(); return;
+      longConversation?.finish(); timelineScroll.end(false); updateSendStopButton(); return;
     }
     const single = isSingleBotChat();
     timeline.dataset.view = single ? "bot" : currentView.type;
     const tasksByID=new Map(tasks.map(task=>[task.id,task]));
     const entries=messageProjection ? messageProjection.project(tasks) : tasks.filter(task=>task.title!=="[Pivot] User requested task stop.").flatMap(task=>[...(!task.parent_id?[{id:`user:${task.id}`,kind:"user",task}]:[]),...(taskStreams[task.id]?.plans||[]).map((event,index)=>({id:`plan:${task.id}:${index}`,kind:"plan",plan:event.plan,task})),{id:`reply:${task.id}:legacy`,kind:"reply",task,status:task.status,text:task.result_summary||taskStreams[task.id]?.text||"",latest:true}]);
-    // Only the newest turn stays open; older settled team turns fold to one line,
-    // even when the newest request has not delegated (or never will).
+    // Initial mounting compacts settled earlier batches; live updates never fold
+    // a batch merely because it ended or another dispatch arrived.
     const parents=new Set(single?[]:tasks.map(task=>task.parent_id).filter(Boolean)),planless=entry=>entry.kind==="reply"&&entry.latest&&!entry.task.parent_id&&parents.has(entry.task.id)&&!plansFor(entry.task.id).length;
     const teamView={tasks,tasksByID,latest:[...entries].reverse().find(entry=>!entry.task.parent_id)?.task.id};
     const nodes=entries.map(entry=>{
@@ -1637,7 +1632,7 @@
         node.firstElementChild.textContent=t("you");
         if(entry.kind==="steer") { if(!node._steerStatus){node._steerStatus=document.createElement("small");node._steerStatus.setAttribute("role","status");node.appendChild(node._steerStatus);} node._steerStatus.textContent=({queued:currentLang==="en"?"Queued · not yet delivered":"已排队 · 尚未送达",delivered:currentLang==="en"?"Delivered to Bot context":"已送达 Bot 上下文",failed:currentLang==="en"?"Delivery unconfirmed":"送达未确认"})[entry.status]||""; }
       }
-      else if(entry.kind==="plan") node=teamBoard(entry,node,task.id,teamView)||mergedPlanNode(node);
+      else if(entry.kind==="plan") node=teamBoard(entry,node,task.id,teamView);
       else {
         let ref=messageRefs.get(entry.id);
         if(!ref){node=createChatCard(task,entry.id,!entering&&entry.latest&&["pending","running"].includes(entry.status));ref=taskCards[task.id];messageRefs.set(entry.id,ref);}else node=ref.card;
@@ -1672,7 +1667,8 @@
           if (!ref.planSlot) { ref.planSlot = document.createElement("div"); ref.planSlot.className = "chat-card-pipelines"; }
           if (ref.planSlot.parentElement !== ref.card) { const at = Array.from(ref.card.children).indexOf(ref.sumContent?.parentElement); ref.card.insertBefore(ref.planSlot, ref.card.children[at >= 0 ? at + 1 : 1] || null); }
           const boards = plans.map(plan => teamBoard(plan, messageNodes.get(plan.id), task.id, teamView)).filter(Boolean); boardCount = boards.length;
-          if (boards.length !== ref.planSlot.children.length || boards.some((board, index) => ref.planSlot.children[index] !== board)) ref.planSlot.replaceChildren(...boards);
+          if (longConversation) longConversation.placeBoards(ref.planSlot, boards);
+          else if (boards.length !== ref.planSlot.children.length || boards.some((board, index) => ref.planSlot.children[index] !== board)) ref.planSlot.replaceChildren(...boards);
           ref.planSlot.hidden = !boards.length;
         }
         if (split?.tail || ref.planTail) {
@@ -1701,6 +1697,7 @@
     else timeline.replaceChildren(...desired);
     lastTimelineIDs = new Set(entries.map(entry=>entry.id));
     if(hero)hero.style.display=tasks.length?"none":"";
+    longConversation?.finish(); longConversation?.renderTodos(tasks);
     timelineScroll.end(tasks.length > 0);
     updateSendStopButton();
     workbench?.syncBrowserContext?.();
@@ -2362,6 +2359,8 @@
     deliveryUI = new window.BotsTeamDelivery({api:apiFetch,project:()=>currentProject,language:()=>currentLang,open:path=>workbench?.openArtifact(path)});
     if (window.BotsTeamTodos) todoDock = new window.BotsTeamTodos.TodoDock(document.getElementById("todo-dock"), {language:()=>currentLang,name:id=>{const member=employees.find(e=>e.id===id);return member?employeeDisplayName(member):"";}});
     if(window.BotsTeamQuestions)questionInbox=new window.BotsTeamQuestions.Inbox(document.getElementById("question-stack"),{language:()=>currentLang,project:()=>currentProject?.id||"",fetch:apiFetch,visible:q=>taskInCurrentView({channel:q.channel,assigned_employee_id:q.employee_id,conversation_id:q.conversation_id}),name:id=>{const member=employees.find(e=>e.id===id);return member?employeeDisplayName(member):"";},notice:showNotice});
+    if(window.BotsTeamPendingInbox)pendingInbox=new window.BotsTeamPendingInbox(document.getElementById("pending-inbox"),{language:()=>currentLang,questions:document.getElementById("question-stack"),approvals:document.getElementById("approval-banner"),scope:timelineKey});
+    if(window.BotsTeamLongConversation)longConversation=new window.BotsTeamLongConversation(document.getElementById("batch-navigation"),{english:()=>currentLang==="en",timeline:()=>document.getElementById("chat-timeline"),scroll:()=>timelineScroll,cards:()=>taskCards,todos:id=>taskStreams[id]?.todos,name:id=>{const member=employees.find(e=>e.id===id);return member?employeeDisplayName(member):id;},focus:focusTask});
     if(window.BotsTeamCredentials)credentialInbox=new window.BotsTeamCredentials({api:apiFetch,language:()=>currentLang,notice:showNotice});
     if (window.BotsTeamConversations) conversationsUI = new window.BotsTeamConversations({api:conversationHistoryAPI,project:()=>isDirectoryless()?null:currentProject,language:()=>currentLang,icon:mountIcon,onSelect:selectConversation,onRemoved:conversationRemoved,onDeleteState:updateWorkspaceUI,notice:showNotice,rerender:renderConversationRail});
     if (window.BotsTeamTurnChanges) turnChangesUI = new window.BotsTeamTurnChanges({api:apiFetch,project:()=>currentProject,language:()=>currentLang,open:(path,mode)=>mode==="diff"?openFile(path,"diff"):workbench?.openArtifact(path),name:id=>{const member=employees.find(e=>e.id===id);return member?employeeDisplayName(member):"";}});
@@ -2380,9 +2379,9 @@
       planWork: (taskID) => {
         const task = lastLoadedTasks.find(t => t.id === taskID) || taskCards[taskID]?.currentTask;
         const rootID = task?.parent_id || taskID;
-        for (const plan of plansFor(rootID)) {
-          const work = (plan.tasks || []).find(w => w.task_id === taskID || w.key === taskID);
-          if (work) return work;
+        for (const [index, entry] of plansFor(rootID,true).entries()) {
+          const work = (entry.plan.tasks || []).find(w => w.task_id === taskID || w.key === taskID);
+          if (work) return {...work,batch:{id:entry.id,number:index+1,title:entry.plan.summary||""}};
         }
         return null;
       },

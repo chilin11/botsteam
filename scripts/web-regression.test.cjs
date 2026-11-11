@@ -30,6 +30,7 @@ class Element {
   focus() {}
   getBoundingClientRect() { return {top:0,bottom:this.clientHeight,height:this.clientHeight}; }
   querySelectorAll() { return []; }
+  querySelector() { return null; }
   dispatchEvent(event) { this.listeners[event.type]?.(event); return true; }
 }
 
@@ -547,23 +548,40 @@ test('persisted team plan renders once as a shared conversation; waiting members
   assert.match(board.textContent,/2 \/ 2 done/); assert.match(rows[1].textContent,/Approved/); assert.match(rows[1].textContent,/No defects/);
 });
 
-test('one team block per turn: a later plan merges into it, and an older settled turn folds once a newer request exists', () => {
+test('later dispatches get distinct pipelines at their own Leader messages; earlier graphs and replies stay unchanged', () => {
   const f = fixture(); f.setEmployees([{id:'bot_frontend',name:'Frontend Fixture'},{id:'bot_backend',name:'Backend Fixture'}]);
   const first = {summary:'First', tasks:[{key:'page',task_id:'c1',assigned_employee_id:'bot_frontend',title:'Page'},{key:'api',task_id:'c2',assigned_employee_id:'bot_backend',title:'API'}]};
   const later = {summary:'Fix', tasks:[{key:'page',task_id:'c3',assigned_employee_id:'bot_frontend',title:'Fix page'}]};
-  f.handleStreamEvent({id:9,task_id:'task',type:'team_plan',payload:JSON.stringify(first),created_at:'2026-01-01T00:00:01Z'});
-  f.handleStreamEvent({id:19,task_id:'task',type:'team_plan',payload:JSON.stringify(later),created_at:'2026-01-01T00:00:05Z'});
-  const child = (id, status, extra={}) => ({...task(status), id, parent_id:'task', channel:'project', ...extra});
-  const root = {...task('completed'), channel:'project'}, members = [child('c1','completed'), child('c2','completed',{assigned_employee_id:'bot_backend'}), child('c3','running')];
+  const at = n => new Date(Date.UTC(2026,0,1,0,0,n)).toISOString();
+  const event = (id, run_id, type, payload) => ({id,task_id:'task',run_id,type,payload:typeof payload === 'string' ? payload : JSON.stringify(payload),created_at:at(id)});
+  f.handleStreamEvent(event(1,'run1','run_starting',{}));
+  f.handleStreamEvent(event(2,'run1','text_delta','First dispatch.'));
+  f.handleStreamEvent(event(3,'','team_plan',first));
+  const child = (id, status, extra={}) => ({...task(status), id, parent_id:'task', channel:'project', assigned_employee_id:'bot_frontend', created_at:at(4), ...extra});
+  const root = {...task('running'), channel:'project', created_at:at(0)}, members = [child('c1','completed'), child('c2','completed',{assigned_employee_id:'bot_backend'})];
   f.renderTimeline([root, ...members]);
   const blocks = () => descendants(f.document.getElementById('chat-timeline')).filter(node => node.className==='team-block');
-  assert.equal(blocks().length, 1, 'the later plan does not open a second block');
-  const rows = descendants(blocks()[0]).filter(node => node.className==='team-chat-message');
-  assert.equal(rows.length, 3, 'each task can contribute once, even when a Bot has more work'); assert.equal(descendants(blocks()[0]).filter(node => node.className==='team-chat-stop' && !node.hidden).length, 1);
-  const settled = [{...root}, ...members.map(member => ({...member, status:'completed'}))];
-  f.renderTimeline(settled); assert.equal(blocks()[0].dataset.collapsed, 'false', 'the newest turn stays open');
-  f.renderTimeline([...settled, {...task('running'), id:'next', channel:'project', created_at:'2026-01-01T00:01:00Z'}]);
-  assert.equal(blocks()[0].dataset.collapsed, 'true', 'a newer request that has not delegated still makes this turn older');
+  const original = blocks()[0], graph = original._structure, button = graph.items.get('c1').button;
+  assert.equal(graph.scroll.hidden,true,'graphs initially show a summary');graph.toggle.listeners.click();
+  f.handleStreamEvent(event(6,'run2','run_starting',{}));
+  f.handleStreamEvent(event(7,'run2','text_delta','Follow-up dispatch.'));
+  const dispatch = event(8,'','team_plan',later); f.handleStreamEvent(dispatch);
+  const current = [...members,child('c3','running',{created_at:at(9)})];
+  f.renderTimeline([root, ...current]);
+  const boards = blocks(); assert.equal(boards.length,2); assert.equal(boards[0],original);
+  assert.deepEqual(boards.map(board=>[...board._messages.keys()]),[['c1','c2'],['c3']]);
+  assert.equal(boards[0]._structure,graph); assert.equal(graph.items.get('c1').button,button); assert.equal(graph.items.has('c3'),false); assert.equal(graph.scroll.hidden,false,'the reader-opened graph stays open when a later batch arrives');
+  assert.equal(graph.items.get('task').button.dataset.state,'done'); assert.equal(graph.items.get('task').status.textContent,'Batch ended');
+  assert.equal(boards[0]._refs.title.textContent,'Team conversation · Batch 1'); assert.equal(boards[1]._refs.title.textContent,'Team conversation · Batch 2');
+  const host = board => { let node=board; while(node&&!String(node.className).startsWith('chat-card '))node=node.parentElement; return node; };
+  assert.equal(host(boards[0]).dataset.messageId,'reply:task:run1'); assert.equal(host(boards[1]).dataset.messageId,'reply:task:run2');
+  const stops=descendants(f.document.getElementById('chat-timeline')).filter(node=>node.className==='team-chat-stop'&&!node.hidden);
+  assert.equal(stops.length,1); assert.equal(stops[0].textContent,'■ Stop');
+  f.handleStreamEvent(dispatch,true); f.renderTimeline([root,...current]); assert.deepEqual(blocks(),boards,'replay reuses both batch nodes');
+  const settled = [{...root,status:'completed'}, ...current.map(member => ({...member, status:'completed'}))];
+  f.renderTimeline(settled); assert.ok(blocks().every(board=>board.dataset.collapsed==='false'),'latest turn stays open');
+  f.renderTimeline([...settled, {...task('running'), id:'next', channel:'project', created_at:at(60)}]);
+  assert.ok(blocks().every(board=>board.dataset.collapsed==='false'),'a new turn must not auto-fold already mounted batches');
 });
 
 test('Bot defaults to no workspace, ignoring legacy implicit bindings and the selected project', async () => {
