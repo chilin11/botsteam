@@ -48,7 +48,7 @@ function fixture() {
   const predicate=app.match(/  function taskInCurrentView\(task\) \{[^]*?\n  \}/)?.[0];
   const wiring=app.match(/^    if\(window\.BotsTeamQuestions\)questionInbox=.*$/m)?.[0];
   assert.ok(predicate);assert.ok(wiring);
-  vm.runInContext(`var questionInbox;\n${predicate}\n${wiring}`,context);
+  vm.runInContext(`var questionInbox, questionDialog;\n${predicate}\n${wiring}`,context);
   return {inbox:context.questionInbox,container,document,context,calls,notices,setAPI:fn=>{handler=fn;},snapshot:async data=>{handler=async()=>response(data);await context.questionInbox.refresh();}};
 }
 const ids = f => [...f.inbox.items.keys()];
@@ -177,7 +177,8 @@ test('empty-project reset rejects late GET/POST, including leave-and-return to t
 
 test('app stream-ready recovery, question scheduling, language and empty workspace hooks stay connected',()=>{
   const html=web('index.html');
-  assert.ok(html.indexOf('src="questions.js"')<html.indexOf('src="app.js"'));assert.ok(html.indexOf('id="question-stack"')<html.indexOf('id="chat-input-text"'));assert.match(html,/<div class="composer-inbox">\s*<section class="question-stack"/);
+  assert.ok(html.indexOf('src="questions.js"')<html.indexOf('src="app.js"'));assert.match(html,/<dialog class="question-dialog"[^]*?<section class="question-stack"/);assert.doesNotMatch(html,/pending-inbox/);
+  assert.match(app,/changed:\(\)=>questionDialog\?\.refresh\(\)/);assert.match(app,/new window\.BotsTeamPrompts\.QuestionDialog/);
   assert.match(app,/stream_ready[^]*?questionInbox\?\.refresh\(\)/);assert.match(app,/questionInbox\?\.event\(ev,replay\)/);
   assert.match(app,/ev\.type\.startsWith\("question_"\)[^\n]*scheduleTaskRefresh\(\)/);assert.match(app,/ev\.type\.startsWith\("question_"\)[^\n]*scheduleTimelineRender\(\)/);
   assert.match(app,/function updateWorkspaceUI\(\)[^]*?questionInbox\?\.render\(\)/);assert.match(app,/function applyI18n\(\)[^]*?questionInbox\?\.render\(\)/);assert.match(app,/function activateProject\([^]*?questionInbox\?\.reset\(\)/);

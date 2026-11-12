@@ -19,12 +19,12 @@ import (
 )
 
 const MaxMemoryChars = 2000
-const memoryColumns = `id,employee_id,project_id,scope,kind,title,content,verification,revision,created_at,updated_at,task_id,source,source_task_id,evidence,replaces_id,content_key,conversation_id,access_count,last_accessed_at`
+const memoryColumns = `id,employee_id,project_id,scope,kind,title,content,verification,revision,created_at,updated_at,task_id,source,source_task_id,evidence,replaces_id,content_key,conversation_id,access_count,last_accessed_at,aliases_json,source_environment`
 
 // SearchText is the derived, case-normalized text used only as a SQL candidate
 // prefilter. It is recomputed on open, so writes by older binaries cannot stale it.
-func SearchText(title, content string) string {
-	return strings.ToLower(title) + "\n" + strings.ToLower(content)
+func SearchText(title, content string, aliases ...string) string {
+	return strings.ToLower(strings.Join(append([]string{title, content}, aliases...), "\n"))
 }
 
 var ErrMemoryConflict = errors.New("memory revision conflict; reload before changing it")
@@ -35,9 +35,13 @@ func scanMemory(row scanner) (*core.MemoryEntry, error) {
 	var convID sql.NullString
 	var accessCount sql.NullInt64
 	var lastAccess sql.NullTime
-	err := row.Scan(&m.ID, &m.EmployeeID, &m.ProjectID, &m.Scope, &m.Kind, &m.Title, &m.Content, &m.Verification, &m.Revision, &m.CreatedAt, &m.UpdatedAt, &m.TaskID, &m.Source, &m.SourceTaskID, &m.Evidence, &m.ReplacesID, &m.ContentKey, &convID, &accessCount, &lastAccess)
+	var aliases string
+	err := row.Scan(&m.ID, &m.EmployeeID, &m.ProjectID, &m.Scope, &m.Kind, &m.Title, &m.Content, &m.Verification, &m.Revision, &m.CreatedAt, &m.UpdatedAt, &m.TaskID, &m.Source, &m.SourceTaskID, &m.Evidence, &m.ReplacesID, &m.ContentKey, &convID, &accessCount, &lastAccess, &aliases, &m.SourceEnvironment)
 	if err != nil {
 		return nil, err
+	}
+	if err := json.Unmarshal([]byte(aliases), &m.Aliases); err != nil {
+		return nil, fmt.Errorf("invalid memory aliases: %w", err)
 	}
 	m.ConversationID = convID.String
 	m.AccessCount = int(accessCount.Int64)
@@ -62,13 +66,13 @@ func validateMemory(m *core.MemoryEntry) error {
 	if m == nil {
 		return errors.New("memory required")
 	}
-	for _, text := range []string{m.Title, m.Content, m.Evidence, m.Kind, m.Source} {
+	for _, text := range []string{m.Title, m.Content, m.Evidence, m.Kind, m.Source, m.SourceEnvironment} {
 		if !utf8.ValidString(text) || strings.IndexFunc(text, func(r rune) bool { return unicode.IsControl(r) && r != '\n' && r != '\t' && r != '\r' }) >= 0 {
 			return errors.New("memory must contain valid UTF-8 text without control characters")
 		}
 	}
 	m.Title, m.Content, m.Evidence = strings.TrimSpace(m.Title), strings.TrimSpace(m.Content), strings.TrimSpace(m.Evidence)
-	if m.Title == "" || m.Content == "" || len(m.Title) > 512 || utf8.RuneCountInString(m.Content) > MaxMemoryChars || len(m.Evidence) > 2048 || len(m.Source) > 128 || len(m.Kind) > 64 {
+	if m.Title == "" || m.Content == "" || len(m.Title) > 512 || utf8.RuneCountInString(m.Content) > MaxMemoryChars || len(m.Evidence) > 2048 || len(m.Source) > 128 || len(m.Kind) > 64 || len(m.SourceEnvironment) > 160 || strings.IndexFunc(m.SourceEnvironment, unicode.IsControl) >= 0 {
 		return errors.New("memory requires title <=512 bytes, content <=2000 characters, evidence <=2048 bytes")
 	}
 	if memorySecret.MatchString(m.Title + "\n" + m.Content + "\n" + m.Evidence) {
@@ -133,6 +137,11 @@ func (s *Store) SaveMemory(ctx context.Context, m *core.MemoryEntry) error {
 		return errors.New("memory required")
 	}
 	next := *m
+	aliases, err := normalizeMemoryAliases(next.Aliases)
+	if err != nil {
+		return err
+	}
+	next.Aliases, next.Retrieval = aliases, nil
 	if err := validateMemory(&next); err != nil {
 		return err
 	}
@@ -165,7 +174,7 @@ func saveMemoryTx(ctx context.Context, tx *sql.Tx, m *core.MemoryEntry) error {
 		return nil
 	}
 	if m.ProjectID != "" {
-		if err := exists("projects", m.ProjectID); err != nil {
+		if err := exists("projects", m.ProjectID); err != nil && !retainedMemorySourceTx(ctx, tx, m, "") {
 			return err
 		}
 	}
@@ -180,15 +189,18 @@ func saveMemoryTx(ctx context.Context, tx *sql.Tx, m *core.MemoryEntry) error {
 		}
 		var project, employee, convID string
 		if err := tx.QueryRowContext(ctx, `SELECT project_id,assigned_employee_id,conversation_id FROM tasks WHERE id=?`, taskID).Scan(&project, &employee, &convID); err != nil {
+			if errors.Is(err, sql.ErrNoRows) && retainedMemorySourceTx(ctx, tx, m, taskID) {
+				continue
+			}
 			return err
 		}
-		if project != m.ProjectID {
-			return errors.New("memory task belongs to another project")
+		if err := checkMemorySourceProjectTx(ctx, tx, m, taskID, project); err != nil {
+			return err
 		}
 		if m.Source == "bot" && m.Scope == core.ScopeEmployee && employee != m.EmployeeID {
 			return errors.New("memory source belongs to another employee")
 		}
-		if m.ConversationID == "" && convID != "" {
+		if m.ConversationID == "" && convID != "" && project == m.ProjectID {
 			m.ConversationID = convID
 		}
 	}
@@ -227,6 +239,9 @@ func saveMemoryTx(ctx context.Context, tx *sql.Tx, m *core.MemoryEntry) error {
 		ownExperience := m.Scope == core.ScopeEmployee && replaced.Scope == core.ScopeEmployee && m.EmployeeID != "" && m.EmployeeID == replaced.EmployeeID && m.TaskID == replaced.TaskID
 		if !(sameMemoryOwner(replaced, m) || ownExperience) || replaced.ID == m.ID {
 			return errors.New("replacement must have same ownership and different id")
+		}
+		if old == nil && (m.ExpectedRevision < 1 || m.ExpectedRevision != replaced.Revision) {
+			return ErrMemoryConflict
 		}
 		if m.Source == "bot" && !botMutableMemory(replaced) {
 			return errors.New("bot cannot replace user-managed, confirmed or revoked memory")
@@ -300,9 +315,13 @@ func saveMemoryTx(ctx context.Context, tx *sql.Tx, m *core.MemoryEntry) error {
 			}
 		}
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO memories (`+memoryColumns+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET kind=excluded.kind,title=excluded.title,content=excluded.content,verification=excluded.verification,revision=excluded.revision,updated_at=excluded.updated_at,source=excluded.source,source_task_id=excluded.source_task_id,evidence=excluded.evidence,replaces_id=excluded.replaces_id,content_key=excluded.content_key,conversation_id=excluded.conversation_id,access_count=excluded.access_count,last_accessed_at=excluded.last_accessed_at`, m.ID, m.EmployeeID, m.ProjectID, m.Scope, m.Kind, m.Title, m.Content, m.Verification, m.Revision, m.CreatedAt, m.UpdatedAt, m.TaskID, m.Source, m.SourceTaskID, m.Evidence, m.ReplacesID, m.ContentKey, m.ConversationID, m.AccessCount, m.LastAccessedAt)
+	aliasesJSON, err := json.Marshal(m.Aliases)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO memories (`+memoryColumns+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET kind=excluded.kind,title=excluded.title,content=excluded.content,verification=excluded.verification,revision=excluded.revision,updated_at=excluded.updated_at,source=excluded.source,source_task_id=excluded.source_task_id,evidence=excluded.evidence,replaces_id=excluded.replaces_id,content_key=excluded.content_key,conversation_id=excluded.conversation_id,access_count=excluded.access_count,last_accessed_at=excluded.last_accessed_at,aliases_json=excluded.aliases_json,source_environment=excluded.source_environment`, m.ID, m.EmployeeID, m.ProjectID, m.Scope, m.Kind, m.Title, m.Content, m.Verification, m.Revision, m.CreatedAt, m.UpdatedAt, m.TaskID, m.Source, m.SourceTaskID, m.Evidence, m.ReplacesID, m.ContentKey, m.ConversationID, m.AccessCount, m.LastAccessedAt, string(aliasesJSON), m.SourceEnvironment)
 	if err == nil {
-		_, err = tx.ExecContext(ctx, `UPDATE memories SET search_text=? WHERE id=?`, SearchText(m.Title, m.Content), m.ID)
+		_, err = tx.ExecContext(ctx, `UPDATE memories SET search_text=? WHERE id=?`, SearchText(m.Title, m.Content, m.Aliases...), m.ID)
 	}
 	if err != nil {
 		return err
@@ -458,19 +477,23 @@ func (s *Store) GetMemoryRevision(ctx context.Context, id string, revision int) 
 }
 
 type MemoryFilter struct {
-	ProjectID    string
-	EmployeeID   string
-	Scope        core.MemoryScope
-	Verification core.VerificationStatus
-	Query        string
-	Limit        int
-	Offset       int
+	ProjectID           string
+	EmployeeID          string
+	Scope               core.MemoryScope
+	Verification        core.VerificationStatus
+	Query               string
+	Limit               int
+	Offset              int
+	AllEmployeeProjects bool // explicit authenticated management query; never runtime recall
 }
 
 // Management listing is distinct from recall: candidates/revoked records must be
 // visible for review, but never injected into model prompts.
 func (s *Store) ListMemories(ctx context.Context, f MemoryFilter) ([]core.MemoryEntry, error) {
 	where, args := "project_id=?", []any{f.ProjectID}
+	if f.AllEmployeeProjects && (f.Scope != core.ScopeEmployee || f.EmployeeID == "" || f.ProjectID != "") {
+		return nil, errors.New("all_projects requires an employee owner and no project filter")
+	}
 	if f.ProjectID == "" {
 		switch f.Scope {
 		case core.ScopeGlobal:
@@ -480,6 +503,9 @@ func (s *Store) ListMemories(ctx context.Context, f MemoryFilter) ([]core.Memory
 				return nil, errors.New("employee owner required")
 			}
 			where = "scope='employee' AND project_id=''"
+			if f.AllEmployeeProjects {
+				where = "scope='employee'"
+			}
 		default:
 			return nil, errors.New("explicit project or generic memory scope required")
 		}
@@ -511,8 +537,8 @@ func (s *Store) ListMemories(ctx context.Context, f MemoryFilter) ([]core.Memory
 		return nil, errors.New("memory query exceeds 1024 bytes")
 	}
 	if f.Query != "" {
-		where += " AND (instr(lower(title),lower(?))>0 OR instr(lower(content),lower(?))>0)"
-		args = append(args, f.Query, f.Query)
+		where += " AND instr(search_text,?)>0"
+		args = append(args, strings.ToLower(f.Query))
 	}
 	if f.Limit <= 0 || f.Limit > 100 {
 		f.Limit = 100
@@ -533,6 +559,9 @@ func (s *Store) ListMemories(ctx context.Context, f MemoryFilter) ([]core.Memory
 		m, err := scanMemory(rows)
 		if err != nil {
 			return nil, err
+		}
+		if f.Query != "" {
+			m.Retrieval, _ = ExplainMemoryMatch(*m, f.Query)
 		}
 		out = append(out, *m)
 	}
@@ -570,8 +599,8 @@ func queryTokens(query string) map[string]bool {
 	return tokens
 }
 
-// Chinese bigrams plus complete words/identifiers; "gin" must not match "engineering".
-// Chinese bigrams plus complete words/identifiers; phrase matches and token coverage add weight.
+// RelevanceScore is the shared legacy matcher for skills and task history.
+// Memory recall uses ExplainMemoryMatch for relevance gating and aliases.
 func RelevanceScore(title, content, query string) int {
 	title, content = strings.ToLower(title), strings.ToLower(content)
 	tokens := queryTokens(query)
@@ -626,13 +655,16 @@ func (s *Store) searchMemoriesInContext(ctx context.Context, where, query, curre
 	if len(query) > 4096 {
 		return nil, errors.New("memory query exceeds limit")
 	}
-	// Candidate prefilter in SQL (substring on the case-normalized search_text). Any
-	// row RelevanceScore can match contains a token as a substring, so this is a strict
-	// superset; final scoring and ranking below are unchanged. Rules always qualify.
+	tokens := memoryQueryTokens(query)
+	if len(tokens) == 0 {
+		return []core.MemoryEntry{}, nil
+	}
+	// A match must contain at least one effective token in title/content/aliases.
+	// SQL only prefilters candidates; the same matcher gates every final result.
 	prefilter := ""
-	if searchPrefilter && strings.TrimSpace(query) != "" {
-		terms := []string{"search_text=''", "(scope='project' AND kind IN ('rule','arch_rule','project_rule'))"}
-		for token := range queryTokens(query) {
+	if searchPrefilter {
+		terms := []string{"search_text=''"}
+		for token := range tokens {
 			terms = append(terms, "instr(search_text,?)>0")
 			args = append(args, token)
 		}
@@ -648,7 +680,6 @@ func (s *Store) searchMemoriesInContext(ctx context.Context, where, query, curre
 	type ranked struct {
 		m        core.MemoryEntry
 		score    int
-		rule     bool
 		sameConv bool
 		sameProj bool
 	}
@@ -658,25 +689,23 @@ func (s *Store) searchMemoriesInContext(ctx context.Context, where, query, curre
 		if err != nil {
 			return nil, err
 		}
-		if utf8.RuneCountInString(m.Content) > MaxMemoryChars || memorySecret.MatchString(m.Title+"\n"+m.Content+"\n"+m.Evidence) {
+		_, aliasErr := normalizeMemoryAliases(m.Aliases)
+		if aliasErr != nil || utf8.RuneCountInString(m.Content) > MaxMemoryChars || memorySecret.MatchString(m.Title+"\n"+m.Content+"\n"+m.Evidence) {
 			continue
 		}
-		rule := m.Scope == core.ScopeProject && (m.Kind == "rule" || m.Kind == "arch_rule" || m.Kind == "project_rule")
-		score := RelevanceScore(m.Title, m.Content, query)
-		if strings.TrimSpace(query) != "" && score == 0 && !rule {
+		match, score := ExplainMemoryMatch(*m, query)
+		if score == 0 {
 			continue
 		}
+		m.Retrieval = match
 		sameConv := currentConvID != "" && m.ConversationID != "" && m.ConversationID == currentConvID
-		all = append(all, ranked{*m, score, rule, sameConv, currentProject != "" && m.ProjectID == currentProject})
+		all = append(all, ranked{*m, score, sameConv, currentProject != "" && m.ProjectID == currentProject})
 	}
 	if err = rows.Err(); err != nil {
 		return nil, err
 	}
 	sort.SliceStable(all, func(i, j int) bool {
 		a, b := all[i], all[j]
-		if a.rule != b.rule {
-			return a.rule
-		}
 		if a.score != b.score {
 			return a.score > b.score
 		}
@@ -685,9 +714,6 @@ func (s *Store) searchMemoriesInContext(ctx context.Context, where, query, curre
 		}
 		if a.sameConv != b.sameConv {
 			return a.sameConv
-		}
-		if a.m.AccessCount != b.m.AccessCount {
-			return a.m.AccessCount > b.m.AccessCount
 		}
 		if !a.m.UpdatedAt.Equal(b.m.UpdatedAt) {
 			return a.m.UpdatedAt.After(b.m.UpdatedAt)
@@ -755,7 +781,7 @@ func (s *Store) SearchTaskMemories(ctx context.Context, projectID, employeeID, t
 	return s.searchMemoriesInContext(ctx, `scope='global' OR (scope='employee' AND employee_id=?) OR (project_id=? AND (scope='project' OR (scope='task' AND task_id=?)))`, query, task.ConversationID, projectID, limit, employeeID, projectID, taskID)
 }
 
-// RecordMemoryAccess increments access counters for recalled memories to track utility across conversations.
+// RecordMemoryAccess tracks recall delivery, not adoption, success or validation.
 func (s *Store) RecordMemoryAccess(ctx context.Context, ids []string, at time.Time) error {
 	if len(ids) == 0 {
 		return nil

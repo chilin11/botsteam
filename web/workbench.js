@@ -54,6 +54,18 @@
   const ENTITIES = {amp:"&",lt:"<",gt:">",quot:"\"","#39":"'","#x27":"'",nbsp:"\u00a0"};
   const decode = value => String(value || "").replace(/&(amp|lt|gt|quot|#39|#x27|nbsp);/g, (_, name) => ENTITIES[name]);
   const downloadableArtifact = path => /\.(?:apk|aab|ipa|dmg|exe|msi|zip|7z|jar|deb|rpm|tgz|tar(?:\.gz|\.xz)?)$/i.test(path || "");
+  const {mode:artifactMode, manager:fileManager} = window.BotsTeamFileActions;
+  // Recognize one explicit remote-to-local copy hint, never parse or execute shell.
+  function scpSource(value) {
+    const match = /^scp[ \t]+(?:-P[ \t]+([0-9]{1,5})[ \t]+)?([a-zA-Z0-9_][a-zA-Z0-9_.-]*)@(\[[a-fA-F0-9:.]+\]|[a-zA-Z0-9][a-zA-Z0-9.-]*):(\/[^\s`"'<>|;&$(){}*?\[\]\\#%]+)[ \t]+\.\/?$/.exec(value);
+    const port = Number(match?.[1] || 22);
+    if (!match || value.length > 4096 || port < 1 || port > 65535) return null;
+    return {user: match[2], host: match[3].replace(/^\[|\]$/g, "").toLowerCase(), port, path: match[4]};
+  }
+  function matchesSSHSource(source, connection) {
+    const label = /^([^@]+)@(.+):([0-9]+)$/.exec(connection?.profile_label || "");
+    return !!label && label[1] === source?.user && label[2].toLowerCase() === source?.host?.toLowerCase() && Number(label[3]) === source?.port;
+  }
   // A code span or plain-text token becomes a file link only when it names an
   // existing project file exactly (optionally with :line[:column]); prose that
   // merely looks like a path stays text.
@@ -105,14 +117,16 @@
     const path = fileReference(text, options);
     if (path) fileButton(parent, text, path, options, true); else parent.appendChild(node("code", "", text));
   }
-  function artifactButton(parent, label, href, options, code = false) {
+  function artifactButton(parent, label, href, options, code = false, source = null) {
     const path = localPath(href, options.root);
     if (!path || !downloadableArtifact(path) || !options.download) return false;
     const button = node("button", "message-file-link message-download-link");
     button.type = "button"; button.dataset.artifactPath = path;
-    button.title = options.english ? `Download from SSH to this device: ${path}` : `从 SSH 主机下载到本机：${path}`;
+    const mode = options.artifactMode || "ssh", reveal = mode === "reveal";
+    const action = reveal ? (options.english ? `Show in ${fileManager(true)}` : `在 ${fileManager(false)} 中显示`) : (options.english ? "Download" : "下载");
+    button.title = reveal ? `${action}: ${path}` : mode === "ssh" ? (options.english ? `Download from SSH to this device: ${path}` : `从 SSH 主机下载到本机：${path}`) : (options.english ? `Download to this device: ${path}` : `下载到此设备：${path}`);
     if (label) button.appendChild(node(code ? "code" : "span", "", label));
-    const caption = node("span", "message-download-label", `${label ? " " : ""}↓ ${options.english ? "Download" : "下载"}`);
+    const caption = node("span", "message-download-label", `${label ? " " : ""}${reveal ? "↗" : "↓"} ${action}`);
     const status = node("span", "message-download-status"); status.hidden = true; status.setAttribute("role", "status");
     button.appendChild(caption);
     button.addEventListener("click", async () => {
@@ -120,7 +134,7 @@
       button.disabled = true; button.setAttribute("aria-busy", "true"); status.hidden = true;
       const idle = caption.textContent; caption.textContent = options.english ? "Checking…" : "检查中…";
       try {
-        const result = await options.download(path);
+        const result = await options.download(path, source);
         if (result?.error) { status.textContent = result.error; status.hidden = false; }
       } catch (error) { status.textContent = error.message || String(error); status.hidden = false; }
       finally { button.disabled = false; button.setAttribute("aria-busy", "false"); caption.textContent = idle; }
@@ -142,13 +156,14 @@
   function codeDownloads(parent, text, options) {
     if (!options.download) return;
     const seen = new Set();
-    // Only standalone path lines, never shell commands or source expressions.
-    // Keep the pre/code text untouched so copying code still gives the original.
+    // Standalone paths or the narrow scp hint above. Its host is verified on click.
+    // Keep pre/code untouched so copying still gives the original, not a new command.
     for (const line of text.split("\n")) {
-      const value = line.trim(), path = localPath(value, options.root);
-      if (!path || /[\s`"'<>|;&$(){}]/.test(value) || seen.has(path)) continue;
-      const actions = node("p");
-      if (artifactButton(actions, "", value, options)) { parent.appendChild(actions); seen.add(path); }
+      const command = options.sshAuthority ? scpSource(line.trim()) : null, value = command?.path || line.trim(), path = localPath(value, options.root);
+      const key = command ? JSON.stringify([path, command.user, command.host, command.port]) : path;
+      if (!path || /[\s`"'<>|;&$(){}]/.test(value) || seen.has(key)) continue;
+      const actions = node("p"), source = command ? {user: command.user, host: command.host, port: command.port} : null;
+      if (artifactButton(actions, "", value, options, false, source)) { parent.appendChild(actions); seen.add(key); }
     }
   }
   function linkButton(parent, label, href, options) {
@@ -252,14 +267,12 @@
     }
   }
   function renderMessage(container, text, options = {}) {
-    container.replaceChildren();
-    const lex = markedLexer();
-    if (lex) {
-      let tokens = null;
-      try { tokens = lex(String(text || "")); } catch { tokens = null; }
-      if (tokens) { renderBlocks(container, tokens, options); return; }
-    }
-    renderLines(container, text, options);
+    const next = node("div"), lex = markedLexer();
+    let tokens = null;
+    if (lex) { try { tokens = lex(String(text || "")); } catch { /* literal fallback */ } }
+    if (tokens) renderBlocks(next, tokens, options); else renderLines(next, text, options);
+    if (window.BotsTeamMarkdownDOM) window.BotsTeamMarkdownDOM.commit(container, next, options);
+    else container.replaceChildren(...next.children);
   }
   // Fallback when the vendored lexer is unavailable: the previous line renderer.
   function renderLines(container, text, options = {}) {
@@ -300,7 +313,7 @@
     messageOptions(english=this.options.language()==="en") {
       const projectID=this.options.project()?.id;
       const project=this.options.project(), scope=JSON.stringify(this.options.browserContext?.()||{}), current=()=>projectID===this.options.project()?.id&&scope===JSON.stringify(this.options.browserContext?.()||{});
-      return {english,root:window.BotsTeamWorkspace.root(project),files:this.filesLoaded?this.files:null,version:`${projectID}:${this.filesVersion||0}`,open:path=>{if(current())this.openArtifact(path);},download:window.BotsTeamWorkspace.isRemote(project)&&this.options.download?path=>{if(current())return this.options.download(path);}:null,openUrl:url=>{if(current())this.navigate(url);}};
+      return {english,root:window.BotsTeamWorkspace.root(project),artifactMode:artifactMode(project),sshAuthority:window.BotsTeamWorkspace.isRemote(project)?project.workspace.authority_id:"",files:this.filesLoaded?this.files:null,version:`${projectID}:${scope}:${this.filesVersion||0}`,open:path=>{if(current())this.openArtifact(path);},download:window.BotsTeamWorkspace.has(project)&&this.options.download?(path,source)=>{if(current())return this.options.download(path,source);}:null,openUrl:url=>{if(current())this.navigate(url);}};
     }
     init() {
       if (window.BotsTeamNativeBrowser?.supported()) {
@@ -359,6 +372,7 @@
       const btnHome = this.el("btn-browser-home"); if (btnHome) btnHome.title = this.text("主页", "Home");
       const btnGo = this.el("btn-browser-go"); if (btnGo) btnGo.title = this.text("前往", "Go");
       const memberEmpty = this.el("workbench-member-empty"); if (memberEmpty) memberEmpty.textContent = this.text("点击流水线、成员栏或主对话中的 Bot，即可在此查看子任务目标、验收、执行工具和交付成果。", "Click a Bot in the pipeline, member rail or conversation to inspect its brief, tools, and deliverables here.");
+      const jump = this.el("btn-member-latest"); if (jump) jump.textContent = this.text("最新步骤 ↓", "Latest steps ↓");
       this.el("preview-security-note").textContent = this.text("浏览器环境 · 支持本地服务调试、实时页面浏览与隔离脚本运行", "Browser environment · supports local dev servers, live web browsing, and sandboxed scripts");
       this.el("preview-empty").textContent = this.text("在地址栏输入网址或端口（如 localhost:3000），在文件列表打开 HTML/SVG/图片/PDF，或用右上角「服务」启动并打开开发服务器。SSH 项目的 localhost 指远端主机。", "Enter a URL or port (e.g. localhost:3000), open an HTML/SVG/image/PDF from Files, or start a dev server from Service (top right). In SSH projects localhost means the remote host.");
       this.el("btn-preview-source").textContent = this.text("源码", "Source");
@@ -371,10 +385,13 @@
       this.tab = tab;
       if (persist) this.options.layout?.selectTab(tab);
       for (const key of ["preview", "files", "member"]) { const b = this.el(`workbench-tab-${key}`); if (b) b.setAttribute("aria-selected", String(key === tab)); const p = this.el(`workbench-pane-${key}`); if (p) p.hidden = key !== tab; }
+      const latest = this.el("member-latest-anchor"); if (latest) latest.hidden = tab !== "member";
       if (tab === "member" && this.inspectedTaskID) this.renderMember(this.inspectedTaskID);
     }
     reset(project) {
       this.sequence++; this.projectID = project?.id || ""; this.previewPath = ""; this.files = new Set(); this.filesLoaded = false; this.activity?.clear(); this.memberView = null;
+      this.memberScroll?.destroy(); this.memberScroll = null;
+      if (this.el("btn-member-latest")) this.el("btn-member-latest").hidden = true;
       this.el("preview-frame").src = "about:blank"; this.el("preview-frame").hidden = true; this.el("preview-empty").hidden = false; this.el("preview-path").textContent = "";
       if (this.el("browser-url-input")) this.el("browser-url-input").value = "";
       this.inspectedTaskID = null; this.el("workbench-member-container")?.replaceChildren(); if (this.el("workbench-member-empty")) this.el("workbench-member-empty").hidden = false;
@@ -404,7 +421,7 @@
       }
       const path = localPath(rawPath, window.BotsTeamWorkspace.root(this.options.project()));
       if (!path) return;
-      if (downloadableArtifact(path) && window.BotsTeamWorkspace.isRemote(this.options.project()) && this.options.download) return this.options.download(path);
+      if (downloadableArtifact(path) && window.BotsTeamWorkspace.has(this.options.project()) && this.options.download) return this.options.download(path);
       if (this.filesLoaded && !this.files.has(path)) { this.options.notice(this.text(`项目中找不到文件：${path}`, `File not found in this project: ${path}`), true); return; }
       this.open();
       const kit = window.BotsTeamPreviewKit;
@@ -415,6 +432,7 @@
     // File list: images/PDFs open in the Browser preview (not editable text);
     // Markdown opens rendered with a Source toggle; the rest opens as code.
     openProjectFile(path) {
+      if (downloadableArtifact(path) && this.options.download) return this.options.download(path);
       const kind = window.BotsTeamPreviewKit?.previewKind(path) || "";
       if (kind === "image" || kind === "pdf") return this.previewFile(path);
       return this.options.openFile(path, kind === "markdown" ? "preview" : "source");
@@ -443,6 +461,9 @@
         const target = window.BotsTeamWorkspace.isRemote(project) && isLoopbackUrl(url) ? await this.forwardRemote(url) : url;
         if (current()) await bridge.openWebExternal.postMessage({ url: target });
       } catch (error) { if (current()) this.options.notice(error.message, true); }
+    }
+    revealFile(rawPath) {
+      return window.BotsTeamFileActions.reveal(this, localPath(rawPath, window.BotsTeamWorkspace.root(this.options.project())));
     }
     async openFileMenu(rawPath) {
       const bridge = window.webkit?.messageHandlers, project = this.options.project();
@@ -595,12 +616,16 @@
     }
     renderTrace(task) {
       const view=this.memberView;if(!view||view.taskID!==task.id)return;
-      const scroller=this.el("workbench-member-container")?.parentElement,top=scroller?.scrollTop||0;
-      const follow=!view.fresh && !!scroller && scroller.scrollHeight-top-scroller.clientHeight<60;
-      const activity=this.options.activity?.()||this.activity,options=this.messageOptions();
+      const scroller=this.el("workbench-member-container")?.parentElement;
+      if(scroller && window.BotsTeamChatScroll){
+        this.memberScroll ||= new window.BotsTeamChatScroll.FollowController(scroller, {jump:this.el("btn-member-latest")});
+        if(view.fresh)this.memberScroll.leave();this.memberScroll.begin(this.mainScope(task)||task.id);
+      }
+      const activity=this.options.activity?.()||this.activity,options=this.messageOptions();options.history=window.BotsTeamMemberHistory?.forTrace(view.trace,activity,this.mainScope(task)?this.mainTasks(task):[task],options);
       if(this.mainScope(task))activity?.renderConversation(view.trace,this.mainTasks(task),options);
       else activity?.renderTask(view.trace,task.id,{...options,status:["cleanup_unknown","waiting_cleanup"].includes(task.phase)?"interrupted":task.status,phase:task.phase});
-      if(scroller)scroller.scrollTop=view.fresh?0:follow?scroller.scrollHeight:top;
+      this.memberScroll?.end(true);
+      if(view.traceTitle){const runs=activity?.tasks?.get(task.id)?.runs,steps=runs?[...runs.values()].reduce((sum,run)=>sum+run.entries.filter(entry=>entry.kind==="tool").length,0):0;view.traceTitle.textContent=window.BotsTeamMemberDetail.traceLabel(steps,this.options.language()==="en");}
       view.fresh=false;
     }
     async renderMember(taskID) {
@@ -629,8 +654,11 @@
       const name = emp ? (this.options.employeeDisplayName?.(emp) || emp.name) : task.assigned_employee_id;
       const role = emp?.role || (task.kind === "review" ? "reviewer" : "backend");
       const planWork = this.options.planWork?.(taskID);
-      const stamp=JSON.stringify([projectID,task.id,task.status,task.phase,task.control,task.title,task.description,task.acceptance,task.result_summary,english,name,emp?.role,planWork]);
+      const reply=this.options.reply?.(task.id),todos=this.options.todos?.(task.id)||null;
+      const parentTask=task.parent_id?this.options.task?.(task.parent_id):null,stamp=JSON.stringify([projectID,task.id,task.status,task.phase,task.control,task.title,task.description,task.acceptance,task.result_summary,reply,todos,english,name,emp?.role,planWork,parentTask?.title,parentTask?.project_id,parentTask?.conversation_id]);
       if(this.memberView?.stamp===stamp){this.renderTrace(task);return;}
+      const previous = this.memberView?.scope === scope ? this.memberView : null;
+      if (previous) this.memberScroll?.begin(scope);
       const root = node("div", "member-inspector-view");
 
       // Header / Hero
@@ -643,18 +671,21 @@
       const cleanup=["cleanup_unknown","waiting_cleanup"].includes(task.phase);
       const statusBadge = node("span", `card-status-badge badge-${cleanup?"interrupted":task.status}`, this.statusText(task.status, english, task.phase));
       nameRow.appendChild(statusBadge);
-      const title = node("h3", "member-inspector-title", mainScope ? this.text("主会话", "Main chat") : task.kind === "review" ? this.text("自动审查本轮改动", "Auto review of changes") : task.title);
-      meta.append(nameRow, title);
+      const took = ["running","pending"].includes(task.status) ? "" : window.BotsTeamTeamBlock?.duration((Date.parse(task.updated_at)||0)-(Date.parse(task.created_at)||NaN), english);
+      if (took) nameRow.appendChild(node("span", "member-inspector-duration", took));
+      const title = node("h3", "member-inspector-title", task.title || (mainScope ? this.text("主会话", "Main chat") : this.text("任务", "Task")));title.title=title.textContent;
+      meta.append(nameRow, title);window.BotsTeamMemberHistory?.identity(meta,{task,planWork,parentTask,english,main:!!mainScope});
       hero.append(avatarWrap, meta);
       root.appendChild(hero);
 
       // Section: Brief & Acceptance
       const briefCard = node("div", "member-inspector-card");
+      briefCard.dataset.memberKey = "brief";
       briefCard.appendChild(node("h4", "member-inspector-card-title", this.text("任务目标与验收标准", "Task Brief & Acceptance")));
       const briefBody = node("div", "member-inspector-body message-markdown");
       const marker="\n\nAcceptance criteria:\n",at=task.description?.lastIndexOf(marker)??-1;
       const acceptance = task.acceptance || planWork?.acceptance || (at>=0?task.description.slice(at+marker.length).trim():"");
-      const brief=at>=0&&acceptance?task.description.slice(0,at):task.description;
+      const brief=at>=0&&acceptance?task.description.slice(0,at):task.description||(task.parent_id?task.title:"");
       if (brief) {
         renderMessage(briefBody, brief, this.messageOptions(english));
       } else {
@@ -676,22 +707,24 @@
       briefCard.appendChild(briefBody);
       // The header already carries an identical brief; keep unique instructions
       // and acceptance visible without repeating the user's short request.
-      if (acceptance || planWork?.assessment || (!mainScope && brief?.trim() !== title.textContent.trim())) root.appendChild(briefCard);
+      // Team members get the sectioned detail (member-detail.js); main chats keep the stream.
+      const detail = !mainScope && task.parent_id ? window.BotsTeamMemberDetail : null, showBrief = acceptance || planWork?.assessment || (!mainScope && (task.parent_id || brief?.trim() !== title.textContent.trim()));
+      if (showBrief && !detail) root.appendChild(briefCard);
 
-      // Continuous IDE-style transcript, no disclosures and no nested output scrollers.
-      const traceCard=node("section","member-inspector-card member-transcript-card"),trace=this.memberView?.scope===scope?this.memberView.trace:node("div","member-transcript");
+      // One native stream; only its initial old history may gain disclosures.
+      const traceCard=node("section","member-inspector-card member-transcript-card"),trace=node("div","member-transcript");
       traceCard.append(node("h4","member-inspector-card-title",this.text("执行现场","Execution stream")),trace);
-      root.appendChild(traceCard);
+      if (!detail) root.appendChild(traceCard);
 
       // Section: Delivery & Result summary
       const deliveryCard = node("div", "member-inspector-card");
+      deliveryCard.dataset.memberKey = "delivery";
       deliveryCard.appendChild(node("h4", "member-inspector-card-title", this.text("交付物与改动", "Deliverables & Output")));
       const deliveryContainer = node("div", "member-inspector-delivery");
       deliveryCard.appendChild(deliveryContainer);
-      if (this.options.delivery) {
-        const deliveryUI = typeof this.options.delivery === "function" ? this.options.delivery() : this.options.delivery;
-        deliveryUI?.show(deliveryContainer, task, true);
-      }
+      const deliveryUI = typeof this.options.delivery === "function" ? this.options.delivery() : this.options.delivery;
+      const deliveries = [];
+      if (deliveryUI && !detail) deliveries.push([deliveryContainer, task, true]);
       if (task.result_summary) {
         const outputBox = node("div", "member-inspector-output");
         outputBox.appendChild(node("h5", "member-inspector-subheading", this.text("执行总结 / 成果汇报", "Summary & Report")));
@@ -700,41 +733,41 @@
         outputBox.appendChild(outputBody);
         deliveryCard.appendChild(outputBox);
       }
-      if (task.result_summary || !["running","pending"].includes(task.status)) root.appendChild(deliveryCard);
+      if (!detail && (task.result_summary || !["running","pending"].includes(task.status))) root.appendChild(deliveryCard);
+      const open = this.memberView?.scope === scope ? this.memberView.open : {};
+      const detailRefs = detail?.render(root, {task, reply, todos, english, brief: showBrief ? briefBody : null, trace, delivery: deliveryUI ? {show:(...args)=>deliveries.push(args)} : null, open, localPath,
+        renderMessage: (el, markdown) => renderMessage(el, markdown, this.messageOptions(english)), openDiff: path => this.options.openFile?.(path, "diff")});
 
-
-      // Section: Actions Footer (Interrupt / Continue / Retry)
-      const live = ["running", "pending"].includes(task.status);
+      // Recovery actions only; live Bot/round stop belongs to the chat/composer.
       const stopped = ["cancelled", "interrupted", "failed"].includes(task.status);
-      if (live || stopped) {
+      if (stopped || cleanup) {
         const actions = node("div", "member-inspector-actions");
+        actions.dataset.memberKey = `actions:${taskID}`;
         if (cleanup && this.options.recoverRemote) {
           const recover = node("button", "grok-btn grok-btn-subtle", this.text("核验远端清理…", "Check remote cleanup…")); recover.type="button";
           recover.addEventListener("click", () => { if(projectID===this.options.project()?.id)this.options.recoverRemote(); }); actions.appendChild(recover);
         }
-        if (live && this.options.interrupt) {
-          const stopBtn = node("button", "grok-btn grok-btn-danger", task.parent_id ? this.text("停止此 Bot", "Stop Bot") : this.text("停止此任务", "Stop task"));
-          stopBtn.type = "button";
-          stopBtn.addEventListener("click", () => { stopBtn.disabled=true;return Promise.resolve(this.options.interrupt(taskID)).finally(()=>{stopBtn.disabled=false;}); });
-          actions.appendChild(stopBtn);
-        }
         if (stopped && !cleanup && this.options.continue) {
-          const contBtn = node("button", "grok-btn grok-btn-primary", this.text("继续任务", "Continue task"));
+          const contBtn = node("button", "grok-btn grok-btn-primary", task.parent_id ? this.text("让它继续", "Let it continue") : this.text("继续任务", "Continue task"));
           contBtn.type = "button";
           contBtn.addEventListener("click", () => this.options.continue(taskID));
           actions.appendChild(contBtn);
         }
         if (stopped && !cleanup && this.options.retry) {
-          const retryBtn = node("button", "grok-btn grok-btn-subtle", this.text("调整重试", "Adjust & retry"));
+          const retryBtn = node("button", "grok-btn grok-btn-subtle", task.parent_id ? this.text("改派…", "Reassign…") : this.text("调整重试", "Adjust & retry"));
           retryBtn.type = "button";
           retryBtn.addEventListener("click", () => this.options.retry(taskID));
           actions.appendChild(retryBtn);
         }
-        if (actions.children.length) root.appendChild(actions);
+        // A member's decisions sit right under its header; main chats keep them last.
+        if (actions.children.length) root.insertBefore(actions, detail ? root.children[1] || null : null);
       }
 
-      container.replaceChildren(root);
-      this.memberView={stamp,taskID,scope,trace,fresh:this.memberView?.scope!==scope};
+      const refs = new Map();
+      const liveRoot = previous ? window.BotsTeamChatScroll.updateReadingNode(previous.root, root, refs, new Set(["member-transcript", "member-handoff", "member-inspector-delivery"])) : root;
+      if (!previous) container.replaceChildren(liveRoot);
+      this.memberView={stamp,taskID,scope,root:liveRoot,trace:refs.get(trace)||trace,open,traceTitle:refs.get(detailRefs?.traceTitle)||detailRefs?.traceTitle,fresh:!previous};
+      for (const [box, ...args] of deliveries) deliveryUI.show(refs.get(box)||box, ...args);
       this.renderTrace(task);
     }
     // Main roots share one inspected chat; members remain strictly task-scoped.
@@ -755,5 +788,5 @@
     }
   }
   window.BotsTeamWorkbench = Workbench;
-  window.BotsTeamMessages = Object.freeze({render: renderMessage, localPath});
+  window.BotsTeamMessages = Object.freeze({render: renderMessage, localPath, scpSource, matchesSSHSource, artifactMode});
 })();

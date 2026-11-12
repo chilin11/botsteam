@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "packages": [
+    {"id": "devkit", "command": "plugin-devkit", "kind": "official"},
+    {"id": "doc-reader", "command": "plugin-doc-reader", "kind": "official"},
+    {"id": "deps-audit", "command": "plugin-deps-audit", "kind": "official"},
+    {"id": "example-text", "command": "sample-plugin", "kind": "example"},
+    {"id": "example-json", "command": "sample-plugin", "kind": "example"}
+  ]
+}

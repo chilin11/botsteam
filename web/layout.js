@@ -18,10 +18,21 @@
     init() {
       this.initWorkbenchResizer();
       this.initSidebarResizer();
+      this.backdrop = document.getElementById("workbench-backdrop");
+      this.backdrop?.addEventListener("click", () => this.setOpen(false));
+      document.addEventListener("keydown", event => {
+        if (!this.overlay || document.querySelector?.("dialog[open],.grok-modal-overlay.active")) return;
+        if (event.key === "Escape") { event.preventDefault(); event.stopImmediatePropagation(); this.setOpen(false); }
+        if (event.key !== "Tab") return;
+        const items = Array.from(this.drawer.querySelectorAll('button:not(:disabled),a[href],input:not(:disabled),textarea:not(:disabled),select:not(:disabled),[tabindex="0"]')).filter(item => item.getClientRects().length && !item.closest("[hidden]"));
+        const first = items[0], last = items.at(-1), focus = document.activeElement;
+        if (!first) { event.preventDefault(); return; }
+        if (event.shiftKey && (focus === first || !items.includes(focus))) { event.preventDefault(); last.focus({preventScroll:true}); }
+        else if (!event.shiftKey && (focus === last || !items.includes(focus))) { event.preventDefault(); first.focus({preventScroll:true}); }
+      });
       if (typeof ResizeObserver !== "undefined") {
         const vp = document.querySelector(".app-viewport"); if (vp) new ResizeObserver(() => { this.apply(); this.applySidebar(); }).observe(vp);
         const sb = document.getElementById("app-sidebar"); if (sb) new ResizeObserver(() => this.apply()).observe(sb);
-        const tr = document.getElementById("team-rail"); if (tr) new ResizeObserver(() => this.apply()).observe(tr);
       }
       window.addEventListener("resize", () => { this.apply(); this.applySidebar(); });
       this.apply();
@@ -151,9 +162,7 @@
     bounds() {
       const total = document.querySelector(".app-viewport")?.getBoundingClientRect().width || window.innerWidth;
       const sidebar = document.getElementById("app-sidebar")?.getBoundingClientRect().width || 252;
-      const rail = document.getElementById("team-rail");
-      const railWidth = !rail || rail.hidden ? 0 : window.innerWidth >= 1600 && rail.dataset.collapsed !== "true" ? 236 : 88;
-      return { min: 280, max: Math.max(280, Math.min(1000, total - sidebar - railWidth - 320)) };
+      return { min: 280, max: Math.max(280, Math.min(1000, total - sidebar - 320)) };
     }
     resize(width) { const { min, max } = this.bounds(); this.preferred = Math.round(Math.max(min, Math.min(max, width))); this.apply(); }
     apply() {
@@ -164,10 +173,30 @@
       if (this.handle) {
         this.handle.setAttribute("aria-valuemin", String(min)); this.handle.setAttribute("aria-valuemax", String(max)); this.handle.setAttribute("aria-valuenow", String(width));
       }
+      this.syncOverlay();
+    }
+    syncOverlay() {
+      const overlay = window.innerWidth <= 1100 && this.drawer.classList.contains("open");
+      this.drawer.inert = !this.drawer.classList.contains("open");
+      if (this.backdrop) this.backdrop.hidden = !overlay;
+      if (overlay === !!this.overlay) return;
+      this.overlay = overlay;
+      if (overlay) {
+        this.drawer.setAttribute("role", "dialog"); this.drawer.setAttribute("aria-modal", "true");
+        this.inertBefore = new Map();
+        for (const part of document.querySelectorAll(".chat-workspace,#app-sidebar,#btn-sidebar-backdrop")) { this.inertBefore.set(part, part.inert); part.inert = true; }
+        if (!this.drawer.contains(document.activeElement)) { this.returnFocus = document.activeElement; document.getElementById("btn-close-files")?.focus?.({preventScroll:true}); }
+      } else {
+        this.drawer.removeAttribute("role"); this.drawer.removeAttribute("aria-modal");
+        for (const [part, inert] of this.inertBefore || []) part.inert = inert;
+        this.inertBefore = null;
+        if (!this.drawer.classList.contains("open")) this.returnFocus?.focus?.({preventScroll:true});
+      }
     }
     setOpen(open, persist = true) {
       if (persist) this.opened = !!open;
       this.drawer.classList.toggle("open", !!open);
+      this.syncOverlay();
       document.getElementById("btn-context-files")?.setAttribute("aria-expanded", String(!!open));
       if (open) this.apply();
       if (persist) this.save();

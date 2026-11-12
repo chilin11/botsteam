@@ -12,6 +12,7 @@
     syncScope(){
       const id=this.options.project()||"";if(id===this.projectID)return;
       this.projectID=id;this.scope++;this.sequence++;this.version++;this.items.clear();this.rows.clear();this.settled.clear();this.endedRuns.clear();this.loadFailed=false;this.container.replaceChildren();this.container.hidden=true;
+      this.options.changed?.();
     }
     reset(){this.projectID=null;this.syncScope();this.render();}
     pending(q){return !this.settled.has(q.id)&&!this.endedRuns.has(runKey(q.task_id,q.run_id));}
@@ -78,6 +79,7 @@
     busy(ref){const blocked=ref.busy||ref.uncertain;ref.card.setAttribute("aria-busy",String(ref.busy));for(const button of ref.buttons)button.disabled=blocked;ref.refresh.disabled=ref.busy;ref.input.disabled=blocked;ref.send.disabled=blocked||!ref.input.value.trim();}
     make(q,previous){
       const en=this.english(),card=node("article","question-card"),header=node("div","question-header"),name=this.options.name(q.employee_id)||q.employee_id||"Bot";
+      Object.assign(card.dataset,{requestId:q.id,taskId:q.task_id,employeeId:q.employee_id||"",ownerName:name,type:"question"});
       header.append(node("strong","",name),node("span","question-waiting",en?"Waiting for your choice":"等待你的选择"));
       const title=node("h3","question-title",q.question),choices=node("div","question-options");choices.setAttribute("role","group");choices.setAttribute("aria-label",q.question);
       const ref={card,buttons:[],busy:previous?.busy||false,uncertain:previous?.uncertain||false,failed:previous?.failed||false,custom:previous?.custom||false,draft:previous?.input?.value||"",question:q,language:en};
@@ -112,6 +114,7 @@
       this.container.hidden=desired.length===0;
       if(focus&&!focus.disabled&&document.activeElement!==focus){focus.focus({preventScroll:true});if(selection)focus.setSelectionRange(...selection);}
       this.container.scrollTop=scrollTop;
+      this.options.changed?.();
     }
   }
   window.BotsTeamQuestions=Object.freeze({Inbox,valid});

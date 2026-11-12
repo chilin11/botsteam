@@ -223,6 +223,14 @@ func runBundledTeam(t *testing.T, batch, gate bool) {
 		if child.Status != core.TaskCompleted {
 			t.Fatalf("child failed: %+v", child)
 		}
+		// The settled member reply's opening sentence becomes its team-chat headline.
+		stored, err := db.GetTask(ctx, child.ID)
+		if err != nil || stored.Handoff == nil || stored.Handoff.Headline == "" || strings.ContainsAny(stored.Handoff.Headline, "[]()\n") {
+			t.Fatalf("member headline missing or not plain: %+v %v", stored.Handoff, err)
+		}
+	}
+	if task.Handoff != nil && task.Handoff.Headline != "" {
+		t.Fatalf("leader root must not carry a member headline: %q", task.Handoff.Headline)
 	}
 	if gate {
 		review := core.Task{}

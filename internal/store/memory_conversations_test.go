@@ -90,7 +90,7 @@ func TestMultiConversationMemoryProvenanceAndAccessTracking(t *testing.T) {
 		t.Fatalf("phrase match score (%d) should exceed scattered match score (%d)", scorePhrase, scoreScattered)
 	}
 
-	// 4. Utility tracking: Record access and verify access count increments.
+	// 4. Delivery tracking counts returned references, not adoption or success.
 	if err = s.RecordMemoryAccess(ctx, []string{memLogin.ID}, time.Now().UTC()); err != nil {
 		t.Fatal(err)
 	}
@@ -102,9 +102,8 @@ func TestMultiConversationMemoryProvenanceAndAccessTracking(t *testing.T) {
 		t.Fatalf("access count not updated: access_count=%d last_accessed_at=%v", updated.AccessCount, updated.LastAccessedAt)
 	}
 
-	// 5. Ranking between two memories with identical text scores:
-	// MemA has high access count (frequently used across threads).
-	// MemB is newly created in Conversation 2.
+	// 5. A second memory is searchable across conversations too.
+	// Its title has fewer query terms; previous deliveries do not add relevance.
 	memB := &core.MemoryEntry{
 		ProjectID: proj.ID,
 
@@ -119,7 +118,7 @@ func TestMultiConversationMemoryProvenanceAndAccessTracking(t *testing.T) {
 	if err = s.SaveMemory(ctx, memB); err != nil {
 		t.Fatal(err)
 	}
-	// Record multiple accesses for memLogin to show utility preference.
+	// Repeated deliveries remain observable but are not evidence of utility.
 	for i := 0; i < 3; i++ {
 		_ = s.RecordMemoryAccess(ctx, []string{memLogin.ID}, time.Now().UTC())
 	}
@@ -128,7 +127,7 @@ func TestMultiConversationMemoryProvenanceAndAccessTracking(t *testing.T) {
 		t.Fatalf("expected access count 4, got %d", loginLatest.AccessCount)
 	}
 
-	// Searching from a 3rd task without conversation affinity ranks higher utility first when scores are tied
+	// A third conversation ranks by relevance, not the delivery counter.
 	convOther, err := s.CreateConversation(ctx, proj.ID, "Other Thread")
 	if err != nil {
 		t.Fatal(err)
@@ -142,7 +141,7 @@ func TestMultiConversationMemoryProvenanceAndAccessTracking(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(rankedList) < 2 || rankedList[0].ID != memLogin.ID {
-		t.Fatalf("expected high-utility memory to rank first, got: %+v", rankedList)
+		t.Fatalf("expected the more relevant memory first, got: %+v", rankedList)
 	}
 
 	// 6. Test restart and backfill of conversation_id for older memories.

@@ -43,8 +43,9 @@ func TestDualProtocolExamplesIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(manager.List()) != 2 || len(manager.Catalog()) != 0 {
-		t.Fatal("expected two disabled examples")
+	catalog, err := manager.Catalog("")
+	if err != nil || len(manager.List()) != 5 || len(catalog.Plugins) != 0 {
+		t.Fatal("expected three official plugins and two examples, all disabled")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Second)
 	defer cancel()

@@ -130,9 +130,8 @@
         this.updateState();
       } catch (error) {
         if (stale()) return;
-        if (window.BotsTeamWorkspace?.isRemote(project) && /512 KiB|not UTF-8|oversized/i.test(error.message || "")) {
-          this.options.download(path, false, true);
-          return;
+        if (this.options.download && /512 KiB|not UTF-8|oversized/i.test(error.message || "")) {
+          return await this.options.download(path, false, true);
         }
         this.options.notice(this.t("fileOpenError") + error.message, true);
       }

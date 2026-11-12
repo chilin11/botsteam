@@ -38,9 +38,18 @@ async function validateWindowsInputs(root) {
 }
 
 async function validatePluginInputs(root, target) {
-  const command = target.platform === 'win32' ? 'sample-plugin.exe' : 'sample-plugin';
-  for (const id of ['example-text', 'example-json']) {
-    const dir = path.join(root, 'build/plugins', id);
+  const base = path.join(root, 'build/plugins');
+  if (!(await fs.lstat(base)).isDirectory()) throw new Error('Invalid bundled plugin root');
+  const indexPath = path.join(base, 'bundled.json');
+  const stat = await fs.lstat(indexPath);
+  if (!stat.isFile() || stat.size > 65536) throw new Error('Invalid bundled plugin index');
+  const index = JSON.parse(await fs.readFile(indexPath, 'utf8'));
+  if (index.version !== 1 || !Array.isArray(index.packages) || !index.packages.length || index.packages.length > 64) throw new Error('Invalid bundled plugin index');
+  const seen = new Set();
+  for (const {id, command, kind} of index.packages) {
+    if (!/^[a-z][a-z0-9-]{0,63}$/.test(id) || seen.has(id) || !['official', 'example'].includes(kind) || !/^[a-z][a-z0-9-]{0,63}(?:\.exe)?$/.test(command) || (target.platform === 'win32') !== command.endsWith('.exe')) throw new Error(`Invalid bundled plugin index entry: ${id}`);
+    seen.add(id);
+    const dir = path.join(base, id);
     if (!(await fs.lstat(dir)).isDirectory()) throw new Error(`Invalid bundled plugin directory: ${id}`);
     for (const file of ['plugin.json', command]) {
       if (!(await fs.lstat(path.join(dir, file))).isFile()) throw new Error(`Missing regular bundled plugin file: ${id}/${file}`);
@@ -66,7 +75,7 @@ async function packageDesktop() {
   const stage = path.join(temporary, 'app');
   try {
     await fs.mkdir(path.join(stage, 'desktop'), { recursive: true });
-    for (const name of ['main.cjs', 'preload.cjs', 'browser-host.cjs', 'bridge.cjs', 'ssh-vault.cjs', 'credential-bridge.cjs', 'external-links.cjs', 'file-actions.cjs', 'legacy-ui.cjs', 'lifecycle.cjs', 'shell-path.cjs', 'remote-access.cjs', 'transpile-vendor.cjs', 'vendor']) {
+    for (const name of ['main.cjs', 'preload.cjs', 'ui-permissions.cjs', 'browser-host.cjs', 'bridge.cjs', 'ssh-vault.cjs', 'credential-bridge.cjs', 'external-links.cjs', 'file-actions.cjs', 'legacy-ui.cjs', 'lifecycle.cjs', 'shell-path.cjs', 'remote-access.cjs', 'transpile-vendor.cjs', 'vendor']) {
       await fs.cp(path.join(__dirname, name), path.join(stage, 'desktop', name), { recursive: true });
     }
     await fs.writeFile(path.join(stage, 'package.json'), JSON.stringify({ name: manifest.name, productName: 'BotsTeam', version: manifest.version, main: manifest.main }));

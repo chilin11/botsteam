@@ -1,6 +1,6 @@
 // Runs scripts/checks.cjs inside the existing `node --test scripts/*.test.cjs` CI step.
 const assert = require("node:assert/strict"), { test } = require("node:test");
-const { run, webEntryIssues } = require("./checks.cjs");
+const { run, webEntryIssues, iconIssues } = require("./checks.cjs");
 
 test("mechanical project checks and ratchet baselines hold", () => {
   const { failures } = run();
@@ -20,4 +20,12 @@ test("web entry checks reject missing, invalid, duplicate and late constructor p
   assert.match(inspect(["broken.js", "editor.js", "app.js"]).join("\n"), /broken.js/);
   assert.match(inspect(["editor.js", "editor.js", "app.js"]).join("\n"), /duplicate script/);
   assert.match(inspect(["../editor.js", "app.js"]).join("\n"), /invalid local script/);
+});
+
+test("icon check rejects names that would silently fall back to the Bot glyph", () => {
+  const appearance = 'const icons = {\n    plus: ["M12 5v14"],\n    "chevron-left": ["m15 6-6 6 6 6"]\n  };\n  const aliases = { square: "stop", "arrow-up": "arrowUp" };';
+  assert.deepEqual(iconIssues(appearance, { "index.html": '<span data-icon="plus"></span><span data-icon="chevron-left"></span>', "a.js": 'mountIcon(el, "square", 12); this.o.icon(button, live ? "plus" : "arrow-up", 13);' }), []);
+  assert.match(iconIssues(appearance, { "index.html": '<span data-icon="copy"></span>' }).join("\n"), /index\.html:1: unknown icon "copy"/);
+  assert.match(iconIssues(appearance, { "a.js": 'mountIcon(button, ok ? "plus" : "layers", 14);' }).join("\n"), /a\.js:1: unknown icon "layers"/);
+  assert.match(iconIssues("", { "a.js": "" }).join("\n"), /icon table not found/);
 });

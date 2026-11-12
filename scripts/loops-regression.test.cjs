@@ -213,6 +213,7 @@ test('app keeps Loop on the existing conversation projection, blocks sends, and 
   const f=fixture();f.context.navigator={language:'en'};f.context.fetch=async()=>{throw Error('Loop composer must never send');};
   f.context.window.BotsTeamWorkspace={root:p=>p?.root_path};
   const marker='  initSession();';assert.equal(source('app.js').split(marker).length,2);
+  for(const file of ['i18n.js','roles.js'])vm.runInContext(source(file),f.context);
   vm.runInContext(source('app.js').replace(marker,`globalThis.loopAppTest={
     setup(c){conversationsUI=c;currentProject={id:'A',root_path:'/demo'};currentView={type:'project',id:'A'};currentConversationId='normal';
       renderConversationRail=()=>{};syncTargetPickerWithView=()=>{};filterAndRenderTimeline=()=>{};renderBotWorkspaces=()=>{};renderHeroTeam=()=>{};updateContextBarUI=()=>{};c.o.onSelect=selectConversation;},

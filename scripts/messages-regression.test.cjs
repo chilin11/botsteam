@@ -70,16 +70,17 @@ test('single delegated child is displayed directly without collapsing into team 
   assert.equal(turns.length, 1);
   const turn = turns[0];
   assert.equal(turn.children.some(ch => ch.className === 'team-call-group'), false);
-  assert.equal(turn.children.some(ch => ch.id === 'reply:c1:r'), true);
+  assert.equal(turn.children.some(ch => ch.id === 'reply:c1:r'), false, 'a member is a row in the team block, never a timeline card');
+  assert.deepEqual(turn.children.map(ch => ch.id), ['user:r1', 'reply:r1:r'], 'the Leader is the only voice of the turn');
 });
 
-test('two member replies stay inline beneath their pipeline, without a folded team activity group', () => {
+test('member replies never enter the group timeline; the turn keeps the user, the plan and the Leader', () => {
   const doc={createElement:tag=>({tagName:tag,children:[],dataset:{},insertBefore(child,before){const index=this.children.indexOf(before);this.children.splice(index<0?this.children.length:index,0,child);},remove(){}})};
   const c={window:{},document:doc};vm.createContext(c);vm.runInContext(fs.readFileSync(require('node:path').join(__dirname,'../web/messages.js'),'utf8'),c);
   const ui=new c.window.BotsTeamConversationUI(),root={...task},one={...root,id:'one',parent_id:root.id},two={...one,id:'two'};
   const entries=[{id:'user',kind:'user',task:root},{id:'reply-one',kind:'reply',task:one},{id:'plan',kind:'plan',task:root},{id:'reply-two',kind:'reply',task:two}];
   const nodes=entries.map(entry=>({id:entry.id,classList:{add(){}}})),turn=ui.layout(entries,nodes,[root,one,two],'p',true)[0];
-  assert.deepEqual(turn.children.map(node=>node.id),['user','plan','reply-one','reply-two']);
+  assert.deepEqual(turn.children.map(node=>node.id),['user','plan']);
   assert.equal(turn.children.some(node=>node.tagName==='details'),false);
 });
 
@@ -97,14 +98,29 @@ test('chronological segments preserve task ownership, DOM identity and exactly o
   const tasks=[a,b,child],render=()=>Array.from(ui.layout(entries,nodes,tasks,'scope',true)),ids=turns=>turns.map(turn=>turn.children.map(node=>node.id));
   const first=render();
   assert.deepEqual(first.map(turn=>turn.dataset.conversationId),[a.id,b.id,a.id]);
-  assert.deepEqual(ids(first),[['user:a','reply:a'],['user:b',`footer:${b.id}`],['steer:a','reply:child',`footer:${a.id}`]]);
+  assert.deepEqual(ids(first),[['user:a','reply:a'],['user:b',`footer:${b.id}`],['steer:a',`footer:${a.id}`]],'member replies stay out; the footer still follows the root');
   assert.deepEqual(calls,[[b.id,false],[a.id,true]]);
   calls.length=0;const replay=render();assert.ok(replay.every((turn,index)=>turn===first[index]));assert.deepEqual(ids(replay),ids(first));assert.deepEqual(calls,[[b.id,false],[a.id,true]]);
   const d={...b,id:'third',created_at:'2026-01-01T00:00:09Z'};tasks.push(d);entries.push({id:'user:d',kind:'user',task:d},{id:'steer:a:2',kind:'steer',task:a});nodes.push(Object.assign(new Element(),{id:'user:d'}),Object.assign(new Element(),{id:'steer:a:2'}));
   calls.length=0;const extended=render();assert.ok(first.every((turn,index)=>turn===extended[index]));
-  assert.deepEqual(ids(extended),[['user:a','reply:a'],['user:b',`footer:${b.id}`],['steer:a','reply:child'],['user:d','footer:third'],['steer:a:2',`footer:${a.id}`]]);
+  assert.deepEqual(ids(extended),[['user:a','reply:a'],['user:b',`footer:${b.id}`],['steer:a'],['user:d','footer:third'],['steer:a:2',`footer:${a.id}`]]);
   assert.equal(extended.flatMap(turn=>turn.children).filter(node=>node===footers.get(a.id)).length,1);
   assert.deepEqual(calls,[[b.id,false],['third',false],[a.id,true]]);
+});
+
+test('a late member reply after a newer turn keeps the older footer under its own Leader summary', () => {
+  class Element {
+    constructor() { this.children=[];this.dataset={};this.classList={add(){}}; }
+    insertBefore(child,before) { child.remove();const index=this.children.indexOf(before);this.children.splice(index<0?this.children.length:index,0,child);child.parent=this; }
+    remove() { if(this.parent)this.parent.children=this.parent.children.filter(child=>child!==this);this.parent=null; }
+  }
+  const c={window:{},document:{createElement:()=>new Element()}};vm.createContext(c);vm.runInContext(fs.readFileSync(require('node:path').join(__dirname,'../web/messages.js'),'utf8'),c);
+  const ui=new c.window.BotsTeamConversationUI(),a={...task},b={...a,id:'second',created_at:'2026-01-01T00:00:03Z'},child={...a,id:'child',parent_id:a.id};
+  const entries=[{id:'user:a',kind:'user',task:a},{id:'reply:a',kind:'reply',task:a},{id:'user:b',kind:'user',task:b},{id:'reply:b',kind:'reply',task:b},{id:'reply:child',kind:'reply',task:child}];
+  const nodes=entries.map(entry=>Object.assign(new Element(),{id:entry.id})),footers=new Map();
+  ui.footer=group=>{if(!footers.has(group.id))footers.set(group.id,Object.assign(new Element(),{id:`footer:${group.id}`}));return footers.get(group.id);};
+  const turns=Array.from(ui.layout(entries,nodes,[a,b,child],'scope',true));
+  assert.deepEqual(turns.map(turn=>turn.children.map(node=>node.id)),[['user:a','reply:a',`footer:${a.id}`],['user:b','reply:b',`footer:${b.id}`]]);
 });
 
 test('authoritative final reply survives bounded summaries, replay and stale snapshots without mixing runs',()=>{

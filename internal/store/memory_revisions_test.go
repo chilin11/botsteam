@@ -14,7 +14,7 @@ func TestReplacementPinSurvivesProposalEditsRestartAndClockRollback(t *testing.T
 	s, path := memoryStore(t)
 	ctx := context.Background()
 	target := putMemory(t, s, core.MemoryEntry{Scope: core.ScopeProject, ProjectID: "proj_botsteam", Content: "needle original", Verification: core.VerificationValidated})
-	proposal := putMemory(t, s, core.MemoryEntry{Scope: target.Scope, ProjectID: target.ProjectID, Content: "needle replacement", ReplacesID: target.ID})
+	proposal := putMemory(t, s, core.MemoryEntry{Scope: target.Scope, ProjectID: target.ProjectID, Content: "needle replacement", ReplacesID: target.ID, ExpectedRevision: target.Revision})
 	target.Content = "needle newer user fact"
 	if err := s.SaveMemory(ctx, target); err != nil {
 		t.Fatal(err)
@@ -47,7 +47,7 @@ func TestLegacyReplacementApprovalFailsClosedOnEqualTimes(t *testing.T) {
 	s, _ := memoryStore(t)
 	ctx := context.Background()
 	target := putMemory(t, s, core.MemoryEntry{Scope: core.ScopeProject, ProjectID: "proj_botsteam", Content: "needle original", Verification: core.VerificationValidated})
-	proposal := putMemory(t, s, core.MemoryEntry{Scope: target.Scope, ProjectID: target.ProjectID, Content: "needle replacement", ReplacesID: target.ID})
+	proposal := putMemory(t, s, core.MemoryEntry{Scope: target.Scope, ProjectID: target.ProjectID, Content: "needle replacement", ReplacesID: target.ID, ExpectedRevision: target.Revision})
 	// An older binary wrote plain MemoryEntry snapshots with no target pin.
 	raw, err := json.Marshal(proposal)
 	if err != nil {

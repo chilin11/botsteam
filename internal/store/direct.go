@@ -120,6 +120,15 @@ func (s *Store) AttachDirectorylessChat(ctx context.Context, employeeID, project
 	if n != 0 {
 		return nil, fmt.Errorf("%w: a target skill has the same name", ErrDirectConflict)
 	}
+	// Moving a chat is not consent to publish its private knowledge. Keep Bot
+	// experience at its original source; reject legacy records whose audience
+	// cannot be preserved by the employee-only cross-project retrieval contract.
+	if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM memories WHERE project_id=? AND (scope<>'employee' OR employee_id<>?) AND verification IN ('recorded','validated','candidate')`, p.ID, employeeID).Scan(&n); err != nil {
+		return nil, err
+	}
+	if n != 0 {
+		return nil, fmt.Errorf("%w: private chat has project/task memories; resolve their audience before attaching", ErrDirectConflict)
+	}
 	var title string
 	err = tx.QueryRowContext(ctx, `SELECT title FROM tasks WHERE project_id=? ORDER BY created_at,id LIMIT 1`, p.ID).Scan(&title)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -130,15 +139,7 @@ func (s *Store) AttachDirectorylessChat(ctx context.Context, employeeID, project
 	if err != nil {
 		return nil, err
 	}
-	// Revision APIs enforce ownership from their snapshots too. Move only their
-	// owner fields, not the documented content, revision or verification state.
-	if _, err = tx.ExecContext(ctx, `UPDATE memory_revisions SET snapshot_json=json_set(snapshot_json,'$.project_id',?,'$.conversation_id',?) WHERE memory_id IN (SELECT id FROM memories WHERE project_id=? AND (employee_id='' OR employee_id=?))`, projectID, conversationID, p.ID, employeeID); err != nil {
-		return nil, err
-	}
 	if _, err = tx.ExecContext(ctx, `UPDATE skill_revisions SET snapshot_json=json_set(snapshot_json,'$.project_id',?) WHERE skill_id IN (SELECT id FROM skills WHERE project_id=? AND employee_id=?)`, projectID, p.ID, employeeID); err != nil {
-		return nil, err
-	}
-	if _, err = tx.ExecContext(ctx, `UPDATE memories SET project_id=?,conversation_id=? WHERE project_id=? AND (employee_id='' OR employee_id=?)`, projectID, conversationID, p.ID, employeeID); err != nil {
 		return nil, err
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE skills SET project_id=? WHERE project_id=? AND employee_id=?`, projectID, p.ID, employeeID); err != nil {

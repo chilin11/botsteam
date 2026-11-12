@@ -72,7 +72,16 @@ func (e *Engine) SteerTask(ctx context.Context, taskID string, req SteerRequest)
 		return nil, errors.New("this task is no longer active")
 	}
 	if req.ExpectedRunID != "" && req.ExpectedRunID != j.runID {
-		return nil, errors.New("the active run changed; refresh before steering")
+		// A resuming Leader starts a new Run of the same root before the UI
+		// snapshot refreshes. Steering is owned by the task and claimed by its
+		// current Run, so an earlier Run of this task is still the right target.
+		owned, err := e.store.RunBelongsToTask(ctx, req.ExpectedRunID, taskID)
+		if err != nil {
+			return nil, err
+		}
+		if !owned {
+			return nil, errors.New("the active run changed; refresh before steering")
+		}
 	}
 	t, err := e.store.GetTask(ctx, taskID)
 	if err != nil {

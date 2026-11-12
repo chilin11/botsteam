@@ -26,6 +26,15 @@ func (s *Store) GetSteer(ctx context.Context, id string) (*SteerMessage, error) 
 	return &m, err
 }
 
+// RunBelongsToTask reports whether runID is a recorded Run of taskID.
+func (s *Store) RunBelongsToTask(ctx context.Context, runID, taskID string) (bool, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var n int
+	err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM runs WHERE id=? AND task_id=?`, runID, taskID).Scan(&n)
+	return n > 0, err
+}
+
 func steerEventTx(ctx context.Context, tx *sql.Tx, taskID, runID, kind, id, message string) (*core.Event, error) {
 	payload := map[string]string{"id": id}
 	if kind == "steer_queued" {

@@ -163,3 +163,90 @@ func TestRecordedMemoryAPIIsHonestAndUserManagementRemainsOptional(t *testing.T)
 		}
 	}
 }
+
+func TestMemoryAPIReplacementPinsRevisionAndPersistsAliases(t *testing.T) {
+	srv, s, newReq := setupTestServer(t)
+	defer s.Close()
+	request := func(body string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		srv.ServeHTTP(w, newReq("POST", "/api/memories", strings.NewReader(body)))
+		return w
+	}
+	w := request(`{"project_id":"proj_botsteam","title":"Clipboard","content":"Use main frame permission","aliases":["复制失败","Clipboard","CLIPBOARD"]}`)
+	var original core.MemoryEntry
+	if err := json.Unmarshal(w.Body.Bytes(), &original); err != nil || w.Code != 201 || len(original.Aliases) != 2 {
+		t.Fatalf("aliases: %d %s %v", w.Code, w.Body.String(), err)
+	}
+	for _, revision := range []int{0, 2} {
+		w = request(fmt.Sprintf(`{"project_id":"proj_botsteam","title":"Correction","content":"Stale correction","replaces_id":%q,"expected_revision":%d}`, original.ID, revision))
+		if w.Code != 409 {
+			t.Fatalf("revision %d accepted: %d %s", revision, w.Code, w.Body.String())
+		}
+	}
+	current, _ := s.GetMemory(context.Background(), original.ID)
+	if current.Revision != 1 || current.Verification != core.VerificationValidated {
+		t.Fatal("conflict changed target")
+	}
+	w = request(fmt.Sprintf(`{"project_id":"proj_botsteam","title":"Correction","content":"Use corrected permission","aliases":["复制修复"],"replaces_id":%q,"expected_revision":1}`, original.ID))
+	if w.Code != 201 {
+		t.Fatalf("correction: %d %s", w.Code, w.Body.String())
+	}
+	current, _ = s.GetMemory(context.Background(), original.ID)
+	if current.Revision != 2 || current.Verification != core.VerificationStale {
+		t.Fatal("replacement failed to archive target")
+	}
+	old, _ := s.GetMemoryRevision(context.Background(), original.ID, 1)
+	if len(old.Aliases) != 2 || old.Verification != core.VerificationValidated {
+		t.Fatal("replacement rewrote original snapshot")
+	}
+}
+
+func TestMemoryManagementAllProjectsRequiresExplicitBotScope(t *testing.T) {
+	srv, s, newReq := setupTestServer(t)
+	defer s.Close()
+	ctx := context.Background()
+	personal := &core.MemoryEntry{Scope: core.ScopeEmployee, ProjectID: "proj_botsteam", EmployeeID: "bot_backend_senior", Title: "owned experience", Content: "owned across projects", Verification: core.VerificationValidated}
+	if err := s.SaveMemory(ctx, personal); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		query   string
+		status  int
+		visible bool
+	}{
+		{"scope=employee&employee_id=bot_backend_senior", 200, false},
+		{"scope=employee&employee_id=bot_backend_senior&all_projects=true", 200, true},
+		{"scope=employee&employee_id=bot_frontend&all_projects=true", 200, false},
+		{"scope=employee&all_projects=true", 400, false},
+		{"scope=project&project_id=proj_botsteam&all_projects=true", 400, false},
+		{"scope=employee&employee_id=bot_backend_senior&project_id=proj_botsteam&all_projects=true", 400, false},
+		{"scope=employee&employee_id=bot_backend_senior&all_projects=maybe", 400, false},
+	} {
+		w := httptest.NewRecorder()
+		srv.ServeHTTP(w, newReq("GET", "/api/memories?"+tc.query, nil))
+		if w.Code != tc.status || strings.Contains(w.Body.String(), personal.ID) != tc.visible {
+			t.Fatalf("%s: %d %s", tc.query, w.Code, w.Body.String())
+		}
+	}
+}
+
+func TestMemoryReferenceDetailRequiresUserIdentity(t *testing.T) {
+	srv, s, newReq := setupTestServer(t)
+	defer s.Close()
+	m := &core.MemoryEntry{Scope: core.ScopeEmployee, EmployeeID: "bot_backend_senior", Title: "private reference", Content: "PRIVATE_REFERENCE_BODY", Verification: core.VerificationValidated}
+	if err := s.SaveMemory(context.Background(), m); err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	srv.ServeHTTP(w, newReq("GET", "/api/memories/"+m.ID, nil))
+	if w.Code != 200 || !strings.Contains(w.Body.String(), m.Content) {
+		t.Fatalf("user detail: %d %s", w.Code, w.Body.String())
+	}
+	r := newReq("GET", "/api/memories/"+m.ID, nil)
+	r.Header.Set("Authorization", "Bearer runtime-only-not-ui")
+	w = httptest.NewRecorder()
+	srv.ServeHTTP(w, r)
+	if w.Code != 401 || strings.Contains(w.Body.String(), m.Content) {
+		t.Fatalf("non-user detail: %d %s", w.Code, w.Body.String())
+	}
+}

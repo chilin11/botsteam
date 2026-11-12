@@ -1,0 +1,97 @@
+{
+  "protocol": 1,
+  "id": "devkit",
+  "name": "Dev Toolkit / 开发工具箱",
+  "version": "1.0.0",
+  "description": "Bounded developer utilities using pure local computation, the system clock and secure randomness; no file, network or shell access. / 有界开发工具，仅本地计算、读取系统时钟和安全随机数；不访问文件、网络或 Shell。",
+  "command": "plugin-devkit",
+  "args": [],
+  "capabilities": [],
+  "tools": [
+    {
+      "name": "calc",
+      "description": "Exact rational arithmetic. Grammar: decimal/.5/scientific, 0x hex, 0b binary, digit separators _, parentheses; + - * / integer-only %, right-associative ^ (integer exponent -10000..10000); unary +/- bind below ^. Functions: abs, min/max (1..128 args), floor, ceil, round(x[,n]) with n=-100..100 and ties away from zero, sqrt (perfect squares exact, otherwise rounded at precision). Returns result, exact and fraction for noninteger rational values; no fraction after approximate sqrt. Terminating decimals are complete; precision controls recurring decimals and approximate sqrt. Limits: 2000 characters, nesting 128, numerator/denominator 200000 bits, cumulative result-bit budget 20000000, scientific decimal scale +/-60000. Errors include a 1-based position.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "expression": {"type": "string", "minLength": 1, "maxLength": 2000},
+          "precision": {"type": "integer", "minimum": 0, "maximum": 100, "default": 20}
+        },
+        "required": ["expression"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "time",
+      "description": "Read now, convert an instant, add elapsed duration, or diff (to minus time, whole seconds truncated toward zero). Inputs: RFC3339, YYYY-MM-DD, YYYY-MM-DD HH:MM[:SS] or T separator, numeric Unix seconds (1..11 digits) or milliseconds (13 digits), optional sign. Embedded IANA zones interpret zone-less input and format output. DST gaps are rejected; for ambiguous wall times supply an explicit offset. Duration has one leading sign applying to all integer w/d/h/m/s components, e.g. -1w2d3h30m, at most 100 years; d=24h, w=7d, not calendar arithmetic. Outputs RFC3339, Unix values, zone/offset and calendar fields, or diff seconds/human/from/to. Instants restricted to years 0001..9999.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "op": {"type": "string", "enum": ["now", "convert", "add", "diff"]},
+          "time": {"type": "string", "maxLength": 100, "description": "Required except for now."},
+          "to": {"type": "string", "maxLength": 100, "description": "Required for diff."},
+          "zone": {"type": "string", "minLength": 1, "maxLength": 100, "default": "UTC"},
+          "duration": {"type": "string", "maxLength": 200, "description": "Required for add."}
+        },
+        "required": ["op"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "hash",
+      "description": "Hash at most 64 KiB of text, interpreted as UTF-8, hex or padded/unpadded standard base64. Returns algorithm, lowercase hex, standard base64 digest and decoded input byte count. CRC32 is IEEE and its base64 encodes four big-endian bytes. MD5/SHA1 are legacy checksums, not security recommendations.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "text": {"type": "string", "maxLength": 65536},
+          "algorithm": {"type": "string", "enum": ["md5", "sha1", "sha256", "sha512", "crc32"], "default": "sha256"},
+          "input_encoding": {"type": "string", "enum": ["utf8", "hex", "base64"], "default": "utf8"}
+        },
+        "required": ["text"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "encode",
+      "description": "Encode/decode at most 64 KiB input: base64, unpadded base64url, hex, URL query-component percent encoding (space = +), HTML entities, or decode a three-part JWT. Base64 decoders accept padded/unpadded input but reject whitespace and noncanonical pad bits. Returns text; binary results return utf8:false, hex, bytes. JWT returns header/payload and signature_verified:false; NEVER verifies or returns the signature. Numeric exp yields expires_at/expired (years 0001..9999, at most 64 numeric characters, exponent +/-1000); JSON nesting at most 32. Do not trust decoded claims for authentication.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "text": {"type": "string", "maxLength": 65536},
+          "op": {"type": "string", "enum": ["base64-encode", "base64-decode", "base64url-encode", "base64url-decode", "hex-encode", "hex-decode", "url-encode", "url-decode", "html-escape", "html-unescape", "jwt-decode"]}
+        },
+        "required": ["text", "op"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "uuid",
+      "description": "Generate 1..50 cryptographically random UUIDs: v4 or RFC 9562 v7 (48-bit Unix-millisecond timestamp plus random bits). Returns uuids array. V7 UUIDs are not guaranteed monotonic within one millisecond or across clock rollback; do not use them as secrets.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "version": {"type": "integer", "enum": [4, 7], "default": 4},
+          "count": {"type": "integer", "minimum": 1, "maximum": 50, "default": 1}
+        },
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "regex",
+      "description": "Test Go RE2 regex and optionally replace using $1, ${name}, $$ (literal dollar). Lookaround/backreferences unsupported. start/end are UTF-8 BYTE offsets. Returns total nonoverlapping count, matched, up to max_matches entries with groups/named captures, and truncated. Pattern at most 1000 characters/32 capture groups; text and replacement each at most 64 KiB. Each displayed match/capture is clipped to 500 characters and all displayed strings share a 16 KiB byte budget; truncated flags any display clipping. Replacement applies to all matches, clipped at 64 KiB on UTF-8 boundaries, with replaced_truncated; replacement work is limited to 4000000 template-bytes times total matches. Flags i/m/s may occur once each.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "pattern": {"type": "string", "minLength": 1, "maxLength": 1000},
+          "text": {"type": "string", "maxLength": 65536},
+          "flags": {"type": "string", "maxLength": 3, "default": ""},
+          "max_matches": {"type": "integer", "minimum": 1, "maximum": 100, "default": 20},
+          "replace": {"type": "string", "maxLength": 65536}
+        },
+        "required": ["pattern", "text"],
+        "additionalProperties": false
+      }
+    }
+  ]
+}

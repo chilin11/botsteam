@@ -120,8 +120,6 @@
       this.el("prov-model-add-input").addEventListener("keydown", event => {
         if (event.key === "Enter" && !event.isComposing && event.keyCode !== 229) { event.preventDefault(); this.addModel(); }
       });
-      this.el("btn-settings-knowledge").addEventListener("click", this.options.openKnowledge);
-      this.el("btn-settings-plugins").addEventListener("click", this.options.openPlugins);
       const skillForm = this.el("skill-editor-form");
       skillForm?.addEventListener("submit", event => { event.preventDefault(); return this.saveSkill(); });
       for (const event of ["input", "change"]) skillForm?.addEventListener(event, () => { this.skillDraftEpoch++; });
@@ -186,8 +184,11 @@
         this.el(`pane-${key}`).style.display = active ? "block" : "none";
       });
       this.el("pane-providers").parentElement?.scrollTo(0, 0);
+      // "Applies to subsequent tasks" is only true of providers and roles.
+      const nextTaskHint = this.el("settings-next-task-hint");
+      if (nextTaskHint?.style) nextTaskHint.style.visibility = ["providers", "bots"].includes(this.tab) ? "" : "hidden";
       if (this.tab === "permissions") this.options.onPermissions?.();
-      if(this.tab==="skills")this.loadSkills();
+      if(this.tab==="skills"){this.loadSkills();this.options.onSkills?.();}
       if(this.tab==="plugins")this.options.onPlugins?.();
       if(this.tab==="mcp")this.options.onMCP?.();
       if(this.tab==="remote-access")this.remoteAccess?.load();

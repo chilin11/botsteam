@@ -28,7 +28,7 @@ func (e *Engine) reserveLoopLaneLocked(p *core.Project) (*loopAdmission, error) 
 		}
 	}
 	for root := range e.roots {
-		if rootsOverlap(root, lane) {
+		if workspaceLanesConflict(root, lane) {
 			return nil, nil
 		}
 	}

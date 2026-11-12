@@ -18,13 +18,13 @@ BotsTeam currently provides a **trusted, local, per-call native tool runner**, n
 | --- | --- | --- |
 | Discovery | Explicit package directory and `plugin.json`; does not execute discovery results | PI Desktop has package installation and a registry; Pi has trusted extension discovery |
 | Enable/disable | Explicit user action, manifest+entry-program digest consent | PI Desktop/OpenCode maintain durable enabled state |
-| Tool discovery | Bounded on-demand `plugin_list`; generic `plugin_call` | PI Desktop and Pi support declared tool parameter schemas |
+| Tool discovery | On-demand full metadata or all-enabled index, optional per-plugin detail; generic plugin_call with optional host-enforced input_schema | PI Desktop and Pi support declared tool parameter schemas |
 | Execution | One native process per call, protocol/call identity checked | Upstreams also support longer-lived modules, hooks, and service lifecycles |
 | Authorization | Go checks `plugin_execute` plus declared capabilities, including after approval waits | Host API permission gateways; raw trusted code must not be presented as sandboxed |
 | Cancellation | Bound to Run context, 45-second execution limit, process supervisor cleanup | PI Desktop supervises resident services; Pi documents shutdown cleanup; OpenCode scopes plugin resources |
 | Output | Arguments <=128 KiB, bounded stdout/stderr <=1 MiB each, strict JSON response | Different structured event/result contracts; no wire compatibility |
-| UI / commands / settings | A list/reload/enable page only | PI Desktop/OpenCode have broader UI and application contributions |
-| Distribution | Third-party packages still use manual placement; two bundled examples are installed missing-only, disabled by default, without replacing existing packages/consent; see `../PLUGINS.md` | PI Desktop has package/devkit/marketplace flows; other hosts have package loaders |
+| UI / commands / settings | List/reload/enable; visible version, bundled identity/different local copy, capabilities, tools and explicit bundled replacement | PI Desktop/OpenCode have broader UI and application contributions |
+| Distribution | Manual third-party placement; indexed three official tools + two examples, missing-only install/disabled by default; explicit user replacement only, no network updater; see ../PLUGINS.md | PI Desktop has package/devkit/marketplace flows; other hosts have package loaders |
 | SSH workspaces | Native plugins explicitly rejected rather than silently run on the client | A separate placement/remote-host contract would be required |
 
 The current digest covers the manifest bytes and executable bytes only. It is not a whole-directory signature: dynamically loaded libraries, auxiliary scripts, and data files are not covered. Install only trusted packages. Do not describe this digest as full supply-chain verification.
@@ -64,8 +64,14 @@ Plugin calls use a private temporary home on both platforms. Windows receives on
 Keep the current Go-owned authority and per-call supervision; do not transplant a second plugin runtime or team scheduler. Prioritize these independently when needed:
 
 1. Run the new Windows-native CI/package checks before claiming the platform-correct discovery and packaging path is release-ready.
-2. An optional, versioned `input_schema` with host validation and model-visible tool metadata, preserving protocol-v1 compatibility.
+2. Implemented: optional input_schema (closed, bounded subset; unknown keywords rejected), host argument validation before consent, full/index/per-plugin model metadata; legacy schema-less protocol-v1 tools remain supported.
 3. A documented install/check/package format and full package identity if third-party distribution is introduced.
 4. Add resident services, event hooks, custom panels, and automatic updates only for a concrete plugin use case; they are not prerequisites for a working tool plugin.
 
 General external integrations should use the existing explicit MCP path where possible. Native plugin capabilities remain trusted-code declarations, not a way to grant an untrusted binary only file or network access.
+
+## Official plugin follow-up
+
+The three tool packages, shared pluginkit, indexed build/sign/install flow and explicit replacement are described in [official-plugins.md](official-plugins.md) and [PLUGINS.md](../PLUGINS.md). This is an incremental tool-runner improvement, not a PI-Desktop UI/extension compatibility layer. No resident agent, event-hook SDK or marketplace was added. Enabling and replacing packages remain workbench-only actions; runtime tokens cannot invoke those endpoints.
+
+Follow-up verification: plugin/pluginkit/official-tools/sample/API race tests and vet passed; real native helper requests and OSV public API requests passed; macOS arm64 and Windows x64 helpers built and passed package format checks; isolated Chromium settings passed bilingual/enable/1100px/700px checks. Full Node run had 602 passed, 2 failed, 1 skipped: the two failures concern existing sidebar mock events and single-chat CSS geometry, not the plugin scripts; focused plugin/settings run had 177 passed, 0 failed, 1 skipped. No full App replacement/publication, Windows native execution or real-provider agent task was done for this follow-up.

@@ -1,0 +1,426 @@
+// One team conversation per dispatch. Replies are rendered once, in speech order;
+// planned-but-unspoken work stays a compact status line, never invented speech.
+(function () {
+  "use strict";
+  const terminal = status => ["completed", "failed", "cancelled", "interrupted"].includes(status);
+  const pick = (english, zh, en) => english ? en : zh;
+  const SETTLED_OK = ["done", "approved", "skipped"];
+  const THROTTLE_MS = 500;
+
+  function plainText(markdown) {
+    return String(markdown || "")
+      .replace(/```[\s\S]*?(?:```|$)/g, "\n")
+      .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
+      .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+      .replace(/<\/?[a-z][^>\n]*>/gi, " ")
+      .replace(/`([^`\n]*)`/g, "$1")
+      .replace(/^\s{0,3}(?:#{1,6}\s+|>\s?|[-*+•]\s+(?:\[[ xX]\]\s+)?|\d+[.)]\s+)/gm, "")
+      .replace(/^\s*\|?(?:\s*:?-{2,}:?\s*\|)+\s*:?-*:?\s*$/gm, "")
+      .replace(/\|/g, " ")
+      .replace(/(\*\*|__|~~|\*)(?=\S)([^\n]*?\S)\1/g, "$2")
+      .replace(/(^|[^\w])_(?=\S)([^_\n]*?\S)_(?!\w)/g, "$1$2")
+      .replace(/[ \t]+/g, " ");
+  }
+  function firstSentence(text, max = 80) {
+    const lines = String(text || "").split("\n"), body = lines.filter(line => !/^\s{0,3}#{1,6}\s/.test(line));
+    const line = plainText(body.some(part => part.trim()) ? body.join("\n") : text).split("\n").map(part => part.trim()).find(Boolean) || "";
+    const match = line.match(/^.*?(?:[。！？]|[.!?](?=\s|$))/);
+    let sentence = (match ? match[0] : line).replace(/[。.]$/, "").trim();
+    if (max > 0 && sentence.length > max) sentence = sentence.slice(0, max - 1).trimEnd() + "…";
+    return sentence;
+  }
+  function issueCount(text) {
+    const lines = String(text || "").split("\n").map(line => line.trim()).filter(Boolean);
+    const items = lines.filter(line => /^(?:[-*+•]|\d+[.)])\s+/.test(line));
+    return items.length || (lines.length ? 1 : 0);
+  }
+  const fileCount = handoff => new Set((handoff?.changed_files || []).filter(Boolean)).size;
+  const conclusion = (handoff, reply, max = 80) => firstSentence(handoff?.headline, max) || firstSentence(handoff?.summary, max) || firstSentence(reply, max);
+  function duration(ms, english) {
+    if (!Number.isFinite(ms) || ms < 0) return "";
+    const s = Math.round(ms / 1000), h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), sec = s % 60;
+    if (english) return h ? `${h}h ${m}m` : m ? `${m}m ${sec}s` : `${sec}s`;
+    return h ? `${h} 小时 ${m} 分` : m ? `${m} 分 ${sec} 秒` : `${sec} 秒`;
+  }
+  const retryReasons = {rate_limit:["服务商限流","Provider rate limit"],network:["网络中断","Network error"],overloaded:["服务暂时繁忙","Provider busy"],quota:["服务商额度限制","Provider quota limit"],unknown:["请求暂时失败","Temporary failure"]};
+  function actionText(run, english, options = {}) {
+    if (run?.retry) return `${(retryReasons[run.retry.category] || retryReasons.unknown)[english ? 1 : 0]} · ${pick(english, "重试", "Retry")} ${run.retry.attempt}/${run.retry.max}`;
+    if (run?.phase === "starting") return pick(english, "启动中", "Starting");
+    const describe = window.BotsTeamActivity?.describe, last = run?.lastActivity, open = run?.tools?.size > 0;
+    let text = "";
+    if (open) {
+      const current = last && !last.ended ? last : {tool: [...run.tools.values()].at(-1), args: {}};
+      const args = current.args || {}, title = (describe && describe({name: current.tool, args: {}}, english).title) || current.tool || pick(english, "调用工具", "Tool");
+      const redact = window.BotsTeamActivity?.redact || (value => String(value)), object = args.path ? redact(options.path ? options.path(args.path) : args.path)
+        : args.command ? redact(String(args.command).split("\n")[0].trim()).slice(0, 40) : "";
+      text = object ? `${title} · ${object}` : title;
+    } else text = run?.lastStream === "text" ? pick(english, "撰写中", "Writing") : pick(english, "思考中", "Thinking");
+    const todos = options.todos;
+    if (Array.isArray(todos) && todos.length) {
+      const counted = todos.filter(item => item.status !== "cancelled"), done = counted.filter(item => item.status === "completed").length;
+      if (counted.length && done < counted.length) text += english ? ` (${done}/${counted.length})` : `（${done}/${counted.length}）`;
+    }
+    return text;
+  }
+
+  function extras(plans, children) {
+    const named = new Set((plans || []).flatMap(plan => (plan?.tasks || []).map(work => work.task_id).filter(Boolean)));
+    return (children || []).filter(task => !named.has(task.id));
+  }
+  // Each durable dispatch owns a separate pipeline. Legacy/unplanned children
+  // stay with the dispatch preceding their creation, including after replay.
+  function batch(entry, entries, children) {
+    const all = entries.length ? entries : [entry], index = Math.max(0, all.findIndex(item => item.id === entry.id));
+    const previous = new Set(all.slice(0, index).flatMap(item => (item.plan.tasks || []).map(work => work.task_id).filter(Boolean)));
+    const plan = {...entry.plan, tasks: (entry.plan.tasks || []).filter(work => !work.task_id || !previous.has(work.task_id))};
+    const extra = extras(all.map(item => item.plan), children).filter(task => {
+      const created = Date.parse(task.created_at) || 0;
+      let owner = 0;
+      for (let i = 1; i < all.length; i++) { const at = Date.parse(all[i].time || all[i].created_at) || 0; if (at && created >= at) owner = i; }
+      return owner === index;
+    });
+    return {plan, extra, number: index + 1};
+  }
+  function taskNodes(plans, tasksByID, nameOf, english, extraTasks = []) {
+    const pipeline = window.BotsTeamPipeline, seen = new Set(), nodes = [];
+    for (const [index, plan] of (Array.isArray(plans) ? plans : [plans]).filter(Boolean).entries()) {
+      const view = pipeline.view(plan, tasksByID, nameOf, english), identity = work => work.task_id || `plan:${index}:${work.key}`;
+      const ids = new Map([...view.nodes.values()].map(node => [node.work.key, identity(node.work)]));
+      for (const node of view.nodes.values()) {
+        if (!node.work.task_id) continue; // an unissued plan idea is not a team participant
+        const id = identity(node.work), task = tasksByID.get(node.work.task_id);
+        const dependencies = [...new Set([...(task?.dependency_task_ids || []), ...(node.work.depends_on || []).map(key => ids.get(key)).filter(Boolean)])];
+        if (!seen.has(id)) { seen.add(id); nodes.push({...node, id, dependencies}); }
+      }
+    }
+    const unplanned = extraTasks.filter(task => !seen.has(task.id)), works = unplanned.map(task => ({key: task.id, task_id: task.id, title: task.title, assigned_employee_id: task.assigned_employee_id, depends_on: task.dependency_task_ids || [], kind: task.kind}));
+    const lookup = {tasks: [...works, ...[...tasksByID.values()].filter(task => !unplanned.includes(task)).map(task => ({key: task.id, task_id: task.id, assigned_employee_id: task.assigned_employee_id}))]};
+    for (const work of works) nodes.push({id: work.task_id, work, dependencies: work.depends_on, ...pipeline.nodeState(work, tasksByID.get(work.task_id), lookup, tasksByID, nameOf, english)});
+    return nodes;
+  }
+  // Aggregate only counts and per-Bot stop ownership, never the reply bodies.
+  function model(plans, tasksByID, nameOf, english = false, extraTasks = []) {
+    const rows = new Map();
+    for (const node of taskNodes(plans, tasksByID, nameOf, english, extraTasks)) {
+      const task = tasksByID.get(node.work.task_id), employeeID = task?.assigned_employee_id || node.work.assigned_employee_id || "";
+      if (!rows.has(employeeID)) rows.set(employeeID, []);
+      rows.get(employeeID).push({work: node.work, task, node});
+    }
+    return [...rows].map(([employeeID, items]) => {
+      const live = items.filter(item => item.task && !terminal(item.task.status));
+      const active = live.find(item => item.task.status === "running" && !item.task.control?.user_interrupted) || live[0];
+      const issue = items.find(item => ["failed", "changes", "blocked", "stopped"].includes(item.node.state));
+      const current = active || issue || items[items.length - 1], stopping = live.length > 0 && live.every(item => item.task.control?.user_interrupted);
+      return {employeeID, name: nameOf(employeeID), task: current.task || null, work: current.work, taskID: current.task?.id || current.work.task_id || "",
+        taskIDs: items.map(item => item.task?.id || item.work.task_id).filter(Boolean), liveTaskIDs: live.map(item => item.task.id),
+        live: live.length > 0, known: items.every(item => item.task), count: items.length, state: stopping ? "stopping" : current.node.state, label: current.node.label};
+    });
+  }
+  function rowContent(row, info = {}, english = false) {
+    const task = row.task || {}, reply = String(info.reply ?? task.result_summary ?? ""), handoff = info.handoff || null, meta = [];
+    if (row.count > 1) meta.push({kind: "count", text: pick(english, `${row.count} 项`, `${row.count} tasks`)});
+    let text = row.label, tone = "";
+    const afterVerdict = () => firstSentence(reply.split("\n").slice(1).join("\n"));
+    switch (row.state) {
+      case "running": text = actionText(info.run, english, info); break;
+      case "approval": text = row.label + (info.capability ? ` · ${info.capability}` : ""); tone = "amber"; break;
+      case "stopping": text = pick(english, "停止中…", "Stopping…"); break;
+      case "done": text = conclusion(handoff, reply) || row.label; break;
+      case "approved": { const rest = conclusion(handoff, "") || afterVerdict(); text = rest ? `${row.label} · ${rest}` : row.label; break; }
+      case "changes": {
+        const reason = reply.startsWith("ESCALATION_REQUIRED:") ? firstSentence(reply.slice(20)) : afterVerdict();
+        text = reason ? `${row.label} · ${reason}` : row.label; tone = "amber";
+        const open = issueCount(handoff?.unresolved_issues);
+        if (open) meta.push({kind: "issues", text: pick(english, `${open} 条遗留`, `${open} open item${open === 1 ? "" : "s"}`)});
+        break;
+      }
+      case "failed": text = firstSentence(reply) || row.label; tone = "rose"; break;
+      default: break;
+    }
+    if (SETTLED_OK.includes(row.state) && handoff) { const files = fileCount(handoff); meta.push({kind: "files", text: pick(english, `${files} 个文件`, `${files} file${files === 1 ? "" : "s"}`)}); }
+    const full = row.state === "done" ? conclusion(handoff, reply, 0) || text : row.state === "failed" ? firstSentence(reply, 0) || text : text;
+    return {text, full, tone, meta};
+  }
+  function summary(rows, english, times = {}) {
+    const total = rows.length, settled = rows.filter(row => !row.live && row.known !== false).length;
+    const failed = rows.filter(row => row.state === "failed").length, waiting = rows.filter(row => row.state === "approval").length;
+    const allSettled = total > 0 && settled === total, allOk = allSettled && rows.every(row => SETTLED_OK.includes(row.state));
+    const issues = [failed ? pick(english, `${failed} 项失败`, `${failed} failed`) : "", waiting ? pick(english, `${waiting} 项等你`, `${waiting} waiting for you`) : ""].filter(Boolean);
+    let progress = `${settled} / ${total} ${pick(english, "完成", "done")}`;
+    if (issues.length) progress = issues.join(" · ");
+    else if (allSettled) { const took = duration(times.end - times.start, english); progress += took ? ` · ${took}` : ""; }
+    return {total, settled, failed, waiting, allSettled, allOk, progress, tone: issues.length ? "rose" : ""};
+  }
+
+  const el = (tag, cls, text) => { const node = document.createElement(tag); node.className = cls; if (text !== undefined) node.textContent = text; return node; };
+  const setText = (node, text) => { if (node.textContent !== text) node.textContent = text; };
+  const reconcile = (parent, desired) => { for (let i = 0; i < desired.length; i++) if (parent.children[i] !== desired[i]) parent.insertBefore(desired[i], parent.children[i] || null); for (const node of Array.from(parent.children)) if (!desired.includes(node)) node.remove(); };
+
+  const svgEl = (tag, attrs = {}) => { const node = document.createElementNS("http://www.w3.org/2000/svg", tag); for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value); return node; };
+  let diagramID = 0;
+  // The diagram is a task navigator, not another member list or progress estimate.
+  class DelegationDiagram {
+    constructor(options) {
+      this.o = options; this.open = false; this.items = new Map(); this.paths = new Map(); this.order = new Map(); this.lanes = [];
+      this.el = el("section", "team-structure");
+      const header = el("div", "team-structure-header");
+      this.toggle = el("button", "team-structure-toggle"); this.toggle.type = "button";
+      const icon = svgEl("svg", {viewBox: "0 0 20 20", width: 20, height: 20, "aria-hidden": "true"});
+      icon.append(svgEl("path", {d: "M5 6v8m0-4h7a3 3 0 0 0 3-3V6M12 10a3 3 0 0 1 3 3v1", fill: "none", stroke: "currentColor", "stroke-width": 1.3}),
+        ...[[5,4],[5,16],[15,4],[15,16]].map(([cx, cy]) => svgEl("circle", {cx, cy, r: 2, fill: "currentColor"})));
+      this.heading = el("span", "team-structure-heading"); this.count = el("span", "team-structure-count");
+      this.sources = el("span", "team-structure-count");
+      const chevron = el("span", "team-structure-chevron", "⌄"); chevron.setAttribute("aria-hidden", "true");
+      this.toggle.append(icon, this.heading, this.count, this.sources, chevron);
+      this.signal = el("span", "team-structure-signal"); header.append(this.toggle, this.signal);
+      this.scroll = el("div", "team-structure-scroll"); this.scroll.id = `delegation-diagram-${++diagramID}`;
+      this.scroll.setAttribute("tabindex", "0"); this.scroll.setAttribute("role", "group"); this.toggle.setAttribute("aria-controls", this.scroll.id);
+      this.canvas = el("div", "team-structure-canvas"); this.svg = svgEl("svg", {"aria-hidden": "true"}); this.canvas.append(this.svg); this.scroll.append(this.canvas);
+      this.legend = el("div", "team-structure-legend"); this.connection = el("span", "team-structure-key"); this.activity = el("span", "team-structure-key is-active");
+      this.hint = el("span", "team-structure-hint"); this.legend.append(this.connection, this.activity, this.hint);
+      this.el.append(header, this.scroll, this.legend);
+      this.toggle.addEventListener("click", () => { this.open = !this.open; this.setOpen(); this.reflow(); });
+    }
+    setOpen() {
+      this.scroll.hidden = this.legend.hidden = !this.open; this.el.dataset.open = String(this.open);
+      this.toggle.setAttribute("aria-expanded", String(this.open));
+    }
+    reveal(button) {
+      // Native Tab may accept a partly clipped card. Reveal the whole target only
+      // inside this diagram, without moving the surrounding conversation.
+      if (!this.scroll.clientWidth) return;
+      for (const [offset, size, start, extent] of [["scrollLeft", "clientWidth", "offsetLeft", "offsetWidth"], ["scrollTop", "clientHeight", "offsetTop", "offsetHeight"]]) {
+        const min = button[start] - 10, max = button[start] + button[extent] + 10;
+        if (min < this.scroll[offset]) this.scroll[offset] = Math.max(0, min);
+        else if (max > this.scroll[offset] + this.scroll[size]) this.scroll[offset] = max - this.scroll[size];
+      }
+    }
+    highlight() {
+      const id = this.focused || this.hovered || ""; this.el.dataset.highlight = String(!!id);
+      for (const item of this.paths.values()) item.group.setAttribute("data-related", String(item.edge.from === id || item.edge.to === id));
+      const related = new Set([id]);
+      for (const item of this.paths.values()) if (item.edge.from === id || item.edge.to === id) { related.add(item.edge.from); related.add(item.edge.to); }
+      for (const [key, item] of this.items) item.button.dataset.related = String(related.has(key));
+    }
+    reflow() { if (this.input && (this.el.clientWidth < 660) !== this.vertical) this.update(this.input); }
+    layout(view) {
+      this.vertical = this.el.clientWidth > 0 && this.el.clientWidth < 660;
+      this.el.dataset.axis = this.vertical ? "vertical" : "horizontal";
+      if (!this.vertical) return view;
+      const P = window.BotsTeamPipeline.DIAGRAM, positions = new Map(), lanes = []; let y = P.pad;
+      for (const [column, lane] of view.lanes.entries()) {
+        lanes.push({...lane, x:P.pad, y}); y += P.heading;
+        for (const item of view.nodes.filter(item => item.column === column)) { positions.set(item.id, {...item, x:P.pad, y}); y += P.height + P.gapY; }
+      }
+      return {...view, nodes:view.nodes.map(item => positions.get(item.id)), lanes, width:P.width + P.pad * 2 + 24, height:y + P.pad};
+    }
+    update(input) {
+      this.input = input; const english = !!input.english, P = window.BotsTeamPipeline;
+      for (const node of input.nodes) if (input.tasksByID.has(node.work.task_id) && !this.order.has(node.id)) this.order.set(node.id, this.order.size);
+      const view = this.layout(P.diagram(input.nodes, input.root, input.tasksByID, input.nameOf, english, this.order));
+      this.el.hidden = !view.total; this.setOpen();
+      setText(this.heading, pick(english, "任务结构图", "Task structure")); setText(this.count, pick(english, `${view.total} 项`, `${view.total} task${view.total === 1 ? "" : "s"}`));
+      const sources = view.nodes.filter(node => node.reference).length;
+      this.sources.hidden = !sources; setText(this.sources, pick(english, `· ${sources} 个前序来源`, `· ${sources} prior source${sources === 1 ? "" : "s"}`));
+      setText(this.signal, view.attention ? pick(english, `${view.attention} 项需关注`, `${view.attention} need attention`)
+        : view.running ? pick(english, `${view.running} 项执行中`, `${view.running} working`) : pick(english, "任务关系", "Task connections"));
+      this.signal.dataset.tone = view.attention ? "attention" : view.running ? "running" : "quiet";
+      this.scroll.setAttribute("aria-label", pick(english, "真实任务关系图；Tab 选择节点，Enter 查看详情", "Real task graph; Tab to a task, Enter for details"));
+      setText(this.connection, pick(english, "任务关系", "Task connection")); setText(this.activity, pick(english, "执行中", "Working"));
+      setText(this.hint, pick(english, "点击节点查看详情", "Select a task to inspect"));
+      const signature = JSON.stringify([view, english]); if (signature === this.signature) return; this.signature = signature;
+      this.canvas.style.width = `${view.width}px`; this.canvas.style.height = `${view.height}px`;
+      this.svg.setAttribute("width", view.width); this.svg.setAttribute("height", view.height);
+      for (let i = 0; i < view.lanes.length; i++) {
+        const lane = this.lanes[i] ||= el("div", "team-structure-lane");
+        lane.style.left = `${view.lanes[i].x}px`; lane.style.top = `${view.lanes[i].y ?? 16}px`; setText(lane, view.lanes[i].label); lane.setAttribute("aria-hidden", "true");
+      }
+      for (const lane of this.lanes.splice(view.lanes.length)) lane.remove();
+      const positions = new Map(view.nodes.map(node => [node.id, node])), keepEdges = new Set();
+      for (const [index, edge] of view.edges.entries()) {
+        const key = JSON.stringify([edge.from, edge.to, edge.kind]); keepEdges.add(key);
+        let item = this.paths.get(key);
+        if (!item) {
+          const group = svgEl("g", {class: `team-structure-route is-${edge.kind}`, "data-from": edge.from, "data-to": edge.to});
+          const title = svgEl("title"), path = svgEl("path", {class: "team-structure-edge"}), arrow = svgEl("path", {class: "team-structure-arrow"});
+          group.append(title, path, arrow); item = {group, title, path, arrow, edge}; this.paths.set(key, item); this.svg.append(group);
+        }
+        const from = positions.get(edge.from), to = positions.get(edge.to), sx = from.x + P.DIAGRAM.width + 1, sy = from.y + P.DIAGRAM.height / 2, tx = to.x - 1, ty = to.y + P.DIAGRAM.height / 2;
+        const route = P.routeState(edge, from, to, english);
+        item.group.setAttribute("data-state", route.state); setText(item.title, (edge.kind === "rework" ? pick(english, "审查返工 · ", "Review fixes · ") : "") + route.label);
+        const mid = (sx + tx) / 2, r = Math.min(9, Math.abs(ty - sy) / 2), direction = Math.sign(ty - sy);
+        // Adjacent columns use rounded elbow routing; long/cyclic links use a top gutter, never through a card.
+        const d = to.column === from.column + 1 ? sy === ty ? `M${sx},${sy} H${tx - 5}`
+          : `M${sx},${sy} H${mid - r} Q${mid},${sy} ${mid},${sy + direction * r} V${ty - direction * r} Q${mid},${ty} ${mid + r},${ty} H${tx - 5}`
+          : `M${sx},${sy} H${sx + 12} V${40 + index % 3 * 3} H${tx - 12} V${ty} H${tx - 5}`;
+        item.path.setAttribute("d", d); item.arrow.setAttribute("d", `M${tx - 5},${ty - 3} L${tx},${ty} L${tx - 5},${ty + 3}`);
+        if (this.vertical) {
+          const right = from.x + P.DIAGRAM.width + 1, target = to.x + P.DIAGRAM.width + 1, gutter = view.width - 8 - index % 3 * 4;
+          item.path.setAttribute("d", `M${right},${sy} H${gutter} V${ty} H${target + 5}`);
+          item.arrow.setAttribute("d", `M${target + 5},${ty - 3} L${target},${ty} L${target + 5},${ty + 3}`);
+        }
+      }
+      for (const [key, item] of this.paths) if (!keepEdges.has(key)) { item.group.remove(); this.paths.delete(key); }
+      const keep = new Set();
+      for (const node of view.nodes) {
+        keep.add(node.id); let item = this.items.get(node.id);
+        if (!item) {
+          const button = el("button", "team-structure-node"), top = el("span", "team-structure-node-top"), name = el("strong", "team-structure-name"), kind = el("span", "team-structure-kind"), title = el("span", "team-structure-task"), bottom = el("span", "team-structure-node-bottom"), mark = el("span", "team-structure-mark"), status = el("span", "team-structure-status"), inspect = el("span", "team-structure-inspect", "↗");
+          button.type = "button"; mark.setAttribute("aria-hidden", "true"); inspect.setAttribute("aria-hidden", "true"); top.append(name, kind); bottom.append(mark, status, inspect); button.append(top, title, bottom);
+          button.addEventListener("click", () => { if (item.button.dataset.reference === "true") this.o.locate?.(node.id); else this.o.focus?.(node.id); });
+          button.addEventListener("mouseenter", () => { this.hovered = node.id; this.highlight(); }); button.addEventListener("mouseleave", () => { this.hovered = ""; this.highlight(); });
+          button.addEventListener("focus", () => { this.focused = node.id; this.reveal(button); this.highlight(); }); button.addEventListener("blur", () => { this.focused = ""; this.highlight(); });
+          item = {button, name, kind, title, mark, status}; this.items.set(node.id, item);
+        }
+        item.button.style.left = `${node.x}px`; item.button.style.top = `${node.y}px`;
+        item.button.dataset.taskId = node.id; item.button.dataset.state = node.state; item.button.dataset.coordinator = String(!!node.coordinator); item.button.dataset.reference = String(!!node.reference);
+        item.button.disabled = false;
+        setText(item.name, node.name); setText(item.title, node.title || pick(english, "未命名任务", "Untitled task")); setText(item.status, node.label);
+        item.kind.hidden = !node.review && !node.coordinator && !node.reference;
+        setText(item.kind, node.reference ? pick(english, node.review ? "前序审查" : "前序任务", node.review ? "PRIOR REVIEW" : "PRIOR TASK") : node.coordinator ? pick(english, "调度", "LEAD") : pick(english, "审查", "REVIEW"));
+        setText(item.mark, SETTLED_OK.includes(node.state) ? "✓" : ["failed", "changes", "approval", "blocked"].includes(node.state) ? "!" : ["stopped", "stopping"].includes(node.state) ? "■" : node.state === "running" ? "●" : "◷");
+        const incoming = view.edges.filter(edge => edge.to === node.id);
+        const relations = incoming.map(edge => (edge.kind === "rework" ? pick(english, "审查返工：", "Review fixes from: ") : pick(english, edge.kind === "dependency" ? "依赖：" : "派工：", edge.kind === "dependency" ? "Depends on: " : "Delegated by: ")) + positions.get(edge.from).name + " · " + P.routeState(edge, positions.get(edge.from), node, english).label);
+        const description = [node.name, node.title, node.label, node.reference ? pick(english, "前序来源 · 不计入本批任务", "Prior source · not counted in this batch") : "", ...relations, pick(english, "查看任务详情", "Inspect task details")].filter(Boolean).join("\n");
+        item.button.title = description; item.button.setAttribute("aria-label", description);
+      }
+      for (const [id, item] of this.items) if (!keep.has(id)) { item.button.remove(); this.items.delete(id); if (this.focused === id) this.focused = ""; if (this.hovered === id) this.hovered = ""; }
+      reconcile(this.canvas, [this.svg, ...this.lanes, ...view.nodes.map(node => this.items.get(node.id).button)]); this.highlight();
+    }
+  }
+
+  class UI {
+    constructor(options) { this.o = options; }
+    nameOf(id) { const emp = this.o.employee(id); return emp ? this.o.name(emp) : id; }
+    create() { const root = el("section", "team-block"); root.setAttribute("aria-label", "Team conversation"); return root; }
+    update(root, input) {
+      const english = !!input.english, plans = (input.plans || [input.plan]).filter(Boolean), name = id => this.nameOf(id);
+      const rows = model(plans, input.tasksByID, name, english, input.extra || []);
+      const tasks = rows.flatMap(row => row.taskIDs.map(id => input.tasksByID.get(id)).filter(Boolean));
+      const view = summary(rows, english, {start: Date.parse(input.startedAt) || Math.min(...tasks.map(task => Date.parse(task.created_at) || Infinity)), end: Math.max(0, ...tasks.map(task => Date.parse(task.updated_at) || 0))});
+      if (root._expanded === undefined) root._expanded = !(view.allSettled && !input.latest);
+      if (!view.allSettled) root._expanded = true;
+      const collapsed = !root._expanded;
+      root._ctx = {rootID: input.rootID, english}; root.dataset.collapsed = String(collapsed);
+      root._batchInfo = {id:input.batchID || input.rootID, number:input.batchNumber || 1, title:input.title || plans[0]?.workflow?.name || pick(english, "团队协作", "Team conversation"), taskIDs:tasks.map(task => task.id), active:rows.some(row => row.live), settled:view.allSettled, warning:rows.some(row => ["failed","changes","blocked","stopped"].includes(row.state))};
+      root._reveal = () => { root._expanded = true; root.dataset.collapsed = "false"; if(root._refs){root._refs.body.hidden=false;root._refs.summary.hidden=true;} this.o.refresh?.(); };
+      root._openReplies ||= new Map(); root._speechOrder ||= new Map();
+      if (!root._refs || root._refs.english !== english) this.build(root, english);
+      const refs = root._refs, flow = plans.findLast(plan => plan.workflow)?.workflow;
+      const batchLabel = input.batchNumber > 0 ? pick(english, ` · 第 ${input.batchNumber} 批`, ` · Batch ${input.batchNumber}`) : "";
+      setText(refs.title, (flow?.name ? pick(english, `协作 · ${flow.name}`, `Team · ${flow.name}`) : pick(english, "团队协作", "Team conversation")) + batchLabel);
+      refs.round.hidden = !(flow?.round > 0); if (flow?.round > 0) setText(refs.round, `${flow.round}/${flow.max_rounds}`);
+      setText(refs.progress, view.progress); refs.progress.dataset.tone = view.tone;
+      refs.fold.hidden = !view.allSettled;
+      refs.body.hidden = collapsed; refs.summary.hidden = !collapsed; refs.summary.setAttribute("aria-expanded", String(!collapsed));
+      root.setAttribute("aria-label", pick(english, "团队对话", "Team conversation"));
+      this.renderSummary(root, rows, view, english, input.tasksByID);
+      const nodes = taskNodes(plans, input.tasksByID, name, english, input.extra || []);
+      root._structure?.update({nodes, root: input.tasksByID.get(input.rootID), tasksByID: input.tasksByID, nameOf: name, english});
+      const stopRows = input.stopTasks ? model([], input.tasksByID, name, english, input.stopTasks) : rows;
+      root._stopOwners = new Map(stopRows.filter(row => row.live).map(row => [row.employeeID, row.taskID]));
+      const spoken = [], pending = [], keep = new Set();
+      for (const node of nodes) {
+        const task = input.tasksByID.get(node.work.task_id), run = this.o.run?.(node.work.task_id);
+        const final = this.o.reply?.(node.work.task_id) ?? run?.savedReply;
+        const isFinal = terminal(task?.status) && typeof final === "string";
+        const diagnostic = task?.status === "failed" ? run?.summary || task?.result_summary : "";
+        const raw = String(isFinal ? final : diagnostic || run?.text || (terminal(task?.status) ? task.result_summary || "" : ""));
+        const source = isFinal ? "reply" : diagnostic ? "summary" : run?.text ? "stream" : "summary";
+        let item = root._messages.get(node.id);
+        if (!item) { item = this.buildMessage(root, node.id); root._messages.set(node.id, item); }
+        keep.add(node.id);
+        this.renderMessage(root, item, {node, task, run, raw, source, english});
+        if (raw.trim()) {
+          if (!root._speechOrder.has(node.id)) root._speechOrder.set(node.id, {at: Date.parse(run?.segments?.[0]?.time || (terminal(task?.status) ? run?.endedAt : "") || run?.time || task?.created_at) || 0, seq: run?.segments?.[0]?.eventID || run?.endEventID || run?.eventID || 0, index: root._speechOrder.size});
+          spoken.push(item);
+        } else pending.push(item);
+      }
+      spoken.sort((a, b) => { const x = root._speechOrder.get(a.id), y = root._speechOrder.get(b.id); return x.at - y.at || x.seq - y.seq || x.index - y.index; });
+      reconcile(refs.messages, spoken.map(item => item.li)); reconcile(refs.pending, pending.map(item => item.li)); refs.pending.hidden = !pending.length;
+      for (const [id, item] of root._messages) if (!keep.has(id)) { clearTimeout(item.timer); item.li.remove(); root._messages.delete(id); }
+      return rows;
+    }
+    build(root, english) {
+      for (const item of root._messages?.values() || []) clearTimeout(item.timer);
+      const head = el("header", "team-block-head"), title = el("span", "team-block-title"), round = el("span", "team-block-round"), progress = el("span", "team-block-progress"), fold = el("button", "team-block-fold", pick(english, "收起", "Collapse"));
+      fold.type = "button"; fold.addEventListener("click", () => { root._expanded = false; this.o.refresh?.(); }); progress.setAttribute("role", "status"); head.append(title, round, progress, fold);
+      root._structure ||= new DelegationDiagram({focus: id => this.o.focus?.(id), locate:id => this.o.locate?.(id)});
+      const messages = el("ol", "team-chat-messages"), pending = el("ul", "team-chat-pending"), body = el("div", "team-block-body"); body.append(head, ...(root._structure ? [root._structure.el] : []), messages, pending);
+      const summary = el("button", "team-block-summary"), mark = el("span", "team-block-summary-mark"), label = el("span", "team-block-summary-text"), more = el("span", "team-block-summary-more", pick(english, "展开", "Expand"));
+      summary.type = "button"; mark.setAttribute("aria-hidden", "true"); summary.append(mark, label, more); summary.addEventListener("click", () => { root._expanded = true; this.o.refresh?.(); });
+      root.replaceChildren(summary, body); root._messages = new Map(); root._refs = {english, title, round, progress, fold, body, messages, pending, summary, mark, label};
+    }
+    renderSummary(root, rows, view, english, tasksByID) {
+      const files = new Set(); let known = true;
+      for (const row of rows) for (const id of row.taskIDs) {
+        const task = tasksByID.get(id), handoff = task ? this.o.handoff?.(task, false) : null;
+        if (handoff === undefined) known = false;
+        for (const path of handoff?.changed_files || []) if (path) files.add(path);
+      }
+      const people = pick(english, `${view.total} 位成员`, `${view.total} member${view.total === 1 ? "" : "s"}`);
+      let text = view.allOk ? `${people}${pick(english, "全部完成", " all done")}` : `${people} · ${view.progress}`;
+      if (known && files.size) text += pick(english, ` · ${files.size} 个文件`, ` · ${files.size} file${files.size === 1 ? "" : "s"}`);
+      setText(root._refs.mark, view.allOk ? "✓" : "!"); root._refs.summary.dataset.tone = view.allOk ? "" : "rose";
+      root._refs.summary.dataset.warning = String(root._batchInfo.warning);
+      const history = root._batchInfo.warning ? pick(english, " · 历史警示", " · Historical warning") : "";
+      setText(root._refs.label, `${root._refs.title.textContent} · ${tasksByID ? root._batchInfo.taskIDs.length : 0} ${pick(english, "项任务", "tasks")} · ${text}${history}`);
+    }
+    renderMessage(root, item, content) {
+      const {node, task, run, raw, source, english} = content, employeeID = task?.assigned_employee_id || node.work.assigned_employee_id || "", emp = this.o.employee(employeeID), name = this.nameOf(employeeID);
+      item.taskID = node.work.task_id; item.employeeID = employeeID; item.content = content;
+      item.li.dataset.taskId = item.taskID || node.id; item.li.dataset.state = node.state; item.li.dataset.spoken = String(!!raw.trim());
+      const avatarKey = `${employeeID}:${emp?.avatar || ""}:${emp?.role || ""}`;
+      if (item.avatarKey !== avatarKey) { item.avatarKey = avatarKey; this.o.avatar(item.avatar, emp || {id: employeeID}, 24); }
+      setText(item.name, name); item.name.title = pick(english, `查看 ${name} 的任务详情`, `Inspect ${name}'s task`);
+      setText(item.task, task?.title || node.work.title || ""); item.task.title = item.task.textContent;
+      let status = node.state === "running" ? actionText(run, english, {path: this.o.path}) : node.label;
+      if (node.state === "approval") { const capability = this.o.capability?.(item.taskID); if (capability) status += ` · ${capability}`; }
+      setText(item.status, status); item.status.title = status;
+      const busy = node.state === "stopping" || !!this.o.interrupting?.(root._ctx.rootID, employeeID);
+      item.stop.hidden = !item.taskID || root._stopOwners.get(employeeID) !== item.taskID; item.stop.disabled = busy;
+      const stopLabel = pick(english, `${busy ? "正在停止" : "停止"}本轮 ${name}`, `${busy ? "Stopping" : "Stop"} ${name} in this turn`); item.stop.title = stopLabel; item.stop.setAttribute("aria-label", stopLabel);
+      setText(item.stop, pick(english, busy ? "■ 停止中" : "■ 停止", busy ? "■ Stopping" : "■ Stop"));
+      const actionable = node.state === "failed" && !!task && !task.control?.replacement_task_id && !!(this.o.continue || this.o.retry);
+      item.actions.hidden = !actionable; setText(item.resume, pick(english, "继续", "Continue")); setText(item.reassign, pick(english, "改派…", "Reassign…"));
+      const key = JSON.stringify([raw, source, terminal(task?.status), english, this.o.version?.()]);
+      if (key === item.replyKey) { clearTimeout(item.timer); item.timer = null; item.pending = null; return; }
+      content.key = key;
+      if (node.state === "running" && item.replyRaw?.trim() && Date.now() - (item.replyAt || 0) < THROTTLE_MS) {
+        item.pending = content;
+        if (!item.timer) item.timer = setTimeout(() => { item.timer = null; if (item.pending) { this.applyReply(root, item, item.pending); item.pending = null; } }, THROTTLE_MS);
+      } else { clearTimeout(item.timer); item.timer = null; item.pending = null; this.applyReply(root, item, content); }
+    }
+    applyReply(root, item, content) {
+      const {raw, source, english} = content, text = source === "summary" ? raw.replace(/\n\[bounded\]$/, "") : raw;
+      item.replyKey = content.key; item.replyRaw = raw; item.replyAt = Date.now(); item.reply.hidden = !text.trim();
+      if (this.o.render) this.o.render(item.reply, text); else setText(item.reply, text);
+      item.source.hidden = !raw.trim() || source === "reply" || source === "stream" && !terminal(content.task?.status);
+      setText(item.source, source === "summary" ? pick(english, "交付摘要 · 非完整回复", "Delivery summary · not the full reply") : pick(english, "过程发言 · 非最终回复", "Earlier speech · not a final reply"));
+      item.li.dataset.foldable = String(text.length > 360 || text.split("\n").length > 6);
+      item.expand.hidden = item.li.dataset.foldable !== "true";
+      this.setExpanded(root, item);
+    }
+    setExpanded(root, item) {
+      const open = root._openReplies.get(item.id) === true, english = root._ctx.english;
+      item.li.dataset.expanded = String(open); item.expand.setAttribute("aria-expanded", String(open));
+      const source = item.content?.source;
+      setText(item.expand, open ? pick(english, "收起", "Collapse") : source === "summary" ? pick(english, "展开摘要", "Expand summary") : source === "reply" ? pick(english, "展开全文", "Read full reply") : pick(english, "展开发言", "Read message"));
+    }
+    buildMessage(root, id) {
+      const li = el("li", "team-chat-message"), avatar = el("span", "team-chat-avatar"), content = el("div", "team-chat-content"), head = el("div", "team-chat-head"), name = el("button", "team-chat-name"), status = el("span", "team-chat-status"), task = el("div", "team-chat-task"), source = el("div", "team-chat-source"), reply = el("div", "team-chat-reply message-markdown"), expand = el("button", "team-chat-expand"), stop = el("button", "team-chat-stop", "■");
+      name.type = expand.type = stop.type = "button";
+      const item = {id, li, avatar, head, name, status, task, source, reply, expand, stop};
+      name.addEventListener("click", () => { if (item.taskID) this.o.focus?.(item.taskID); });
+      expand.addEventListener("click", () => { root._openReplies.set(id, root._openReplies.get(id) !== true); this.setExpanded(root, item); });
+      stop.addEventListener("click", () => {
+        if (stop.disabled) return; stop.disabled = true;
+        return Promise.resolve(this.o.interrupt?.(root._ctx.rootID, item.employeeID)).finally(() => { stop.disabled = !!this.o.interrupting?.(root._ctx.rootID, item.employeeID); });
+      });
+      const actions = el("div", "team-chat-actions"), resume = el("button", "text-btn"), reassign = el("button", "text-btn"); resume.type = reassign.type = "button"; actions.hidden = true; actions.append(resume, reassign);
+      resume.addEventListener("click", () => this.o.continue?.(item.taskID)); reassign.addEventListener("click", () => this.o.retry?.(item.taskID));
+      head.append(name, status, stop); content.append(head, task, source, reply, expand, actions); li.append(avatar, content); Object.assign(item, {actions, resume, reassign}); return item;
+    }
+  }
+  window.BotsTeamTeamBlock = Object.freeze({model, extras, batch, taskNodes, rowContent, summary, actionText, firstSentence, plainText, issueCount, duration, DelegationDiagram, UI});
+})();

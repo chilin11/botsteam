@@ -9,6 +9,7 @@ import (
 
 	"botsteam/internal/core"
 	"botsteam/internal/engine"
+	"botsteam/internal/store"
 )
 
 // Exercise the actual bundled Pi + engine + persistent chat events against a
@@ -192,4 +193,107 @@ func TestBundledSteerWaitsForLeaderResumption(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatalf("leader input was not confirmed: %+v", m)
+}
+
+// The UI may still hold the yielded Run ID while the resumed Leader Run is
+// already active. That stale ID of the same root must still steer the new Run.
+func TestBundledSteerWithStaleRunIDAfterLeaderResumes(t *testing.T) {
+	childStarted, releaseChild := make(chan struct{}), make(chan struct{})
+	resumedStarted, releaseResume := make(chan struct{}), make(chan struct{})
+	var childOnce, childRelease, resumedOnce, resumeRelease sync.Once
+	defer childRelease.Do(func() { close(releaseChild) })
+	defer resumeRelease.Do(func() { close(releaseResume) })
+	f := newScheduledFixture(t, func(body scheduledModelRequest, n int) scheduledReply {
+		system, _, _ := body.text()
+		raw, _ := json.Marshal(body)
+		if strings.Contains(system, "=== Team Leader ===") {
+			if strings.Contains(string(raw), "Delegated work has settled") {
+				resumedOnce.Do(func() { close(resumedStarted) })
+				select {
+				case <-releaseResume:
+				case <-time.After(20 * time.Second):
+				}
+				return scheduledReply{Text: "leader finished"}
+			}
+			if n == 1 {
+				return scheduledReply{Tool: "delegate_task", Args: map[string]any{"assigned_employee_id": "bot_frontend", "title": "Child marker", "description": "fixture child", "assessment": map[string]any{"work_class": "routine", "selection_reason": "fixture"}}}
+			}
+			return scheduledReply{Text: "delegating"}
+		}
+		childOnce.Do(func() { close(childStarted) })
+		select {
+		case <-releaseChild:
+		case <-time.After(20 * time.Second):
+		}
+		return scheduledReply{Text: "child finished"}
+	})
+	conv, err := f.db.CreateConversation(f.ctx, "proj_botsteam", "stale run steer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := f.eng.SubmitTask(f.ctx, engine.SubmitTaskRequest{ProjectID: "proj_botsteam", ConversationID: conv.ID, Title: "Team work", Description: "delegate fixture", Mode: core.ModeLeader, AssignedEmployeeID: "bot_leader"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	view := func() *core.Task {
+		root, err := f.db.GetTask(f.ctx, task.ID)
+		if err != nil || root == nil {
+			t.Fatalf("root %+v %v", root, err)
+		}
+		f.eng.TaskView(root)
+		return root
+	}
+	select {
+	case <-childStarted:
+	case <-f.ctx.Done():
+		t.Fatal(f.ctx.Err())
+	}
+	var stale string
+	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if root := view(); root.Phase == "waiting_children" {
+			stale = root.RunID
+			break
+		}
+	}
+	if stale == "" {
+		t.Fatal("leader never waited for its child")
+	}
+	childRelease.Do(func() { close(releaseChild) })
+	select {
+	case <-resumedStarted:
+	case <-f.ctx.Done():
+		t.Fatal("leader did not resume")
+	}
+	if root := view(); root.RunID == stale || root.Phase != "running" {
+		t.Fatalf("resumed run not active: %+v", root)
+	}
+	if _, err = f.eng.SteerTask(f.ctx, task.ID, engine.SteerRequest{Message: "ignored", ExpectedRunID: "run_not_this_task"}); err == nil {
+		t.Fatal("a run outside this root was accepted")
+	}
+	receipt, err := f.eng.SteerTask(f.ctx, task.ID, engine.SteerRequest{Message: "Late direction", ExpectedRunID: stale})
+	if err != nil {
+		t.Fatalf("stale run of the same root rejected: %v", err)
+	}
+	var m *store.SteerMessage
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if m, err = f.db.GetSteer(f.ctx, receipt.ID); err != nil {
+			t.Fatal(err)
+		}
+		if m.Status != "queued" {
+			break
+		}
+	}
+	if m.Status != "sent" || m.RunID == stale {
+		t.Fatalf("steer not sent to the resumed run: %+v", m)
+	}
+	resumeRelease.Do(func() { close(releaseResume) })
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if m, err = f.db.GetSteer(f.ctx, receipt.ID); err != nil {
+			t.Fatal(err)
+		}
+		if m.Status == "delivered" {
+			return
+		}
+	}
+	t.Fatalf("steer into resumed run not confirmed: %+v", m)
 }

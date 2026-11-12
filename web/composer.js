@@ -39,7 +39,7 @@
       this.el("btn-composer-model").title=employee?.model_id?`${employee.provider_id||""} / ${employee.model_id} · ${employee.thinking_level||"off"}`:this.text("选择模型","Choose model");
       const model=employee&&this.options.model(employee),levels=model?window.BotsTeamModelCapabilities.supported(model):[];
       const available=levels.some(level=>level!=="off"),level=employee?.thinking_level||window.BotsTeamModelCapabilities.defaultThinking(model);
-      this.el("composer-reasoning-label").textContent=`Reasoning · ${model?(available?window.BotsTeamModelCapabilities.label(level,this.options.language()==="en"):this.text("不支持","Unavailable")):this.text("未确认","Unconfirmed")}`;
+      this.el("composer-reasoning-label").textContent=`${this.text("推理","Reasoning")} · ${model?(available?window.BotsTeamModelCapabilities.label(level,this.options.language()==="en"):this.text("不支持","Unavailable")):this.text("未确认","Unconfirmed")}`;
       this.el("btn-composer-reasoning").disabled=!employee||!model||!available||this.busy||workspaceBusy||modelReadOnly;
       this.el("btn-composer-reasoning").title=conversation?this.text("仅当前会话的后续任务推理强度，不修改全局 Bot 配置","Reasoning for this conversation's next tasks only; global Bot settings stay unchanged"):this.text("当前成员的后续任务推理强度；实际以 Pi 回读为准","Reasoning for this member's next tasks; native Pi readback is authoritative");
       const manager=this.options.permissions(),mode=manager?.mode()||"unknown";
@@ -67,7 +67,7 @@
       this.close(false);this.kind=kind;
       this.el("composer-popover").hidden=false;
       this.el(`btn-composer-${kind}`).setAttribute("aria-expanded","true");
-      this.el("composer-popover-title").textContent={target:this.text("对话对象","Conversation"),model:this.text("选择模型","Choose model"),reasoning:this.text("推理强度 · Reasoning","Reasoning level"),permission:this.text("项目权限模式","Project permissions"),workspace:this.text("工作目录","Workspace")}[kind];
+      this.el("composer-popover-title").textContent={target:this.text("对话对象","Conversation"),model:this.text("选择模型","Choose model"),reasoning:this.text("推理强度","Reasoning level"),permission:this.text("项目权限模式","Project permissions"),workspace:this.text("工作目录","Workspace")}[kind];
       if(kind==="permission")this.renderModes();
       if(kind==="workspace")this.renderWorkspaces();
       if(kind==="target")this.renderTargets();
@@ -136,10 +136,10 @@
         }
         if(!list.childElementCount)list.appendChild(node("p","field-hint",this.text("没有已启用的匹配模型；请先在设置中添加。","No enabled matching model. Add models in Settings first.")));
       });
-      const reasoning=node("button","text-btn",this.text("调整当前 Reasoning…","Adjust current reasoning…"));reasoning.type="button";reasoning.addEventListener("click",()=>this.toggle("reasoning"));body.prepend(reasoning);
+      const reasoning=node("button","text-btn",this.text("调整当前推理强度…","Adjust current reasoning…"));reasoning.type="button";reasoning.addEventListener("click",()=>this.toggle("reasoning"));body.prepend(reasoning);
       const settings=node("button","text-btn",this.text("设置模型参数与角色…","Model parameters & role settings…"));settings.addEventListener("click",()=>{this.close(false);this.options.openSettings("bots",employee.id);});
       if(this.options.conversations?.()?.modelSelection(employee.id)){
-        const inherit=node("button","text-btn",this.text("恢复 Bot 默认模型与 Reasoning","Use Bot default model & reasoning"));inherit.type="button";inherit.disabled=this.busy;inherit.addEventListener("click",()=>this.saveModel(employee,"",null));body.appendChild(inherit);
+        const inherit=node("button","text-btn",this.text("恢复 Bot 默认模型与推理强度","Use Bot default model & reasoning"));inherit.type="button";inherit.disabled=this.busy;inherit.addEventListener("click",()=>this.saveModel(employee,"",null));body.appendChild(inherit);
       }
       body.append(settings,node("p","composer-popover-note",this.options.conversations?.()?this.text("仅更改当前会话的后续任务；不修改全局 Bot、其他会话或正在运行的任务。","Applies only to this conversation's next tasks; global Bots, other chats and running work stay unchanged."):this.text("更改只用于此 Bot 的后续任务，不改变正在运行的任务。","Changes apply to this Bot's next tasks, not running work.")));
     }

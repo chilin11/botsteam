@@ -98,6 +98,7 @@ func (e *Engine) streamEvents(client *piruntime.Client, taskID, runID string, em
 					roundAck <- streamErr
 					continue
 				}
+				e.observeMemoryReceipt(taskID, runID, rec.Type, rec.Raw)
 				if rec.Type == "message_update" {
 					// Partial-message updates repeat the whole message; decode only
 					// visible text and reasoning deltas.
@@ -231,22 +232,23 @@ func compactThreshold(emp *core.Employee) float64 {
 // session while NO prompt is in flight, so Pi's abort-then-compact cannot cut
 // off work. Failure is reported but does not fail the turn: Pi's native
 // overflow compaction still protects the request.
-func (e *Engine) compactBeforePrompt(ctx context.Context, client *piruntime.Client, taskID, runID string, emp *core.Employee) {
+func (e *Engine) compactBeforePrompt(ctx context.Context, client *piruntime.Client, taskID, runID string, emp *core.Employee) bool {
 	if emp == nil || !emp.AutoCompact {
-		return
+		return false
 	}
 	stats, err := client.GetSessionStats(ctx)
 	if err != nil || stats == nil || stats.ContextUsage == nil || stats.ContextUsage.Percent == nil || *stats.ContextUsage.Percent < compactThreshold(emp) {
-		return
+		return false
 	}
 	result, err := client.Compact(ctx, "Auto-compact context due to threshold limit")
 	if err != nil || result == nil {
 		if ctx.Err() == nil {
 			_ = e.emit(ctx, taskID, runID, "session_warning", `{"code":"auto_compaction_failed"}`)
 		}
-		return
+		return false
 	}
 	if raw, err := json.Marshal(result); err == nil {
 		_ = e.emit(ctx, taskID, runID, "context_compacted", string(raw))
 	}
+	return true
 }

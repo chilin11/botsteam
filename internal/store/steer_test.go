@@ -63,6 +63,24 @@ func TestSteerQueueConfirmationYieldAndRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	other := &core.Task{ID: "task_other", ProjectID: "proj_botsteam", Title: "other", Mode: core.ModeDirect, AssignedEmployeeID: "bot_frontend"}
+	if err = s.CreateTask(ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	for _, run := range []*core.Run{{ID: "run_old", TaskID: task.ID}, {ID: "run_other", TaskID: other.ID}} {
+		run.EmployeeID, run.Status = "bot_frontend", core.RunStarting
+		if err = s.CreateRun(ctx, run); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct {
+		run  string
+		want bool
+	}{{"run_old", true}, {"run_other", false}, {"run_missing", false}} {
+		if got, err := s.RunBelongsToTask(ctx, c.run, task.ID); err != nil || got != c.want {
+			t.Fatalf("run ownership %s = %v %v", c.run, got, err)
+		}
+	}
 	want := []string{"steer_queued", "steer_queued", "steer_delivered", "steer_failed"}
 	if len(events) != len(want) {
 		t.Fatalf("events %+v", events)

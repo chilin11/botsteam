@@ -206,7 +206,7 @@ func TestMemoryCompareAndSwapAndReplacement(t *testing.T) {
 	if err := s.SaveMemory(ctx, &stale); !errors.Is(err, ErrMemoryConflict) {
 		t.Fatalf("unprotected lost update: %v", err)
 	}
-	next := putMemory(t, s, core.MemoryEntry{Scope: core.ScopeProject, ProjectID: old.ProjectID, Content: "needle correct port 9000", ReplacesID: old.ID})
+	next := putMemory(t, s, core.MemoryEntry{Scope: core.ScopeProject, ProjectID: old.ProjectID, Content: "needle correct port 9000", ReplacesID: old.ID, ExpectedRevision: update.Revision})
 	before, _ := s.GetMemory(ctx, old.ID)
 	if before.Verification != core.VerificationValidated {
 		t.Fatal("candidate obsoleted confirmed fact")
@@ -304,14 +304,15 @@ func TestMemorySearchRankingAndManagement(t *testing.T) {
 	s, _ := memoryStore(t)
 	ctx := context.Background()
 	task := memoryTask(t, s, "search", "proj_botsteam", "bot_backend_senior")
-	rule := putMemory(t, s, core.MemoryEntry{Scope: core.ScopeProject, ProjectID: task.ProjectID, Kind: "rule", Content: "irrelevant mandatory rule", Verification: core.VerificationValidated})
+	rule := putMemory(t, s, core.MemoryEntry{Scope: core.ScopeProject, ProjectID: task.ProjectID, Kind: "rule", Title: "unrelated architecture", Content: "irrelevant mandatory rule", Verification: core.VerificationValidated})
+	lesson := putMemory(t, s, core.MemoryEntry{Scope: core.ScopeProject, ProjectID: task.ProjectID, Content: "needle useful lesson", Verification: core.VerificationValidated})
 	candidate := putMemory(t, s, core.MemoryEntry{Scope: core.ScopeEmployee, ProjectID: task.ProjectID, EmployeeID: task.AssignedEmployeeID})
 	found, err := s.SearchTaskMemories(ctx, task.ProjectID, task.AssignedEmployeeID, task.ID, "needle", 100)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(found) == 0 || found[0].ID != rule.ID || hasMemory(found, candidate.ID) {
-		t.Fatal("rule/trust ranking failed")
+	if len(found) != 1 || found[0].ID != lesson.ID || hasMemory(found, rule.ID) || hasMemory(found, candidate.ID) {
+		t.Fatal("irrelevant rule or untrusted candidate bypassed recall relevance")
 	}
 	list, err := s.ListMemories(ctx, MemoryFilter{ProjectID: task.ProjectID, Verification: core.VerificationCandidate, Query: "needle"})
 	if err != nil || len(list) != 1 || list[0].ID != candidate.ID {
@@ -387,7 +388,7 @@ func TestReplacementApprovalRejectsChangedOriginal(t *testing.T) {
 	s, _ := memoryStore(t)
 	ctx := context.Background()
 	old := putMemory(t, s, core.MemoryEntry{Scope: core.ScopeProject, ProjectID: "proj_botsteam", Content: "needle port 8000", Verification: core.VerificationValidated})
-	proposal := putMemory(t, s, core.MemoryEntry{Scope: old.Scope, ProjectID: old.ProjectID, Content: "needle port 9000", ReplacesID: old.ID})
+	proposal := putMemory(t, s, core.MemoryEntry{Scope: old.Scope, ProjectID: old.ProjectID, Content: "needle port 9000", ReplacesID: old.ID, ExpectedRevision: old.Revision})
 	old.Content = "needle port 8080 (new user edit)"
 	if err := s.SaveMemory(ctx, old); err != nil {
 		t.Fatal(err)
@@ -471,6 +472,7 @@ func TestBotReplacementAndForgetRespectTrustAndOwners(t *testing.T) {
 	old := putMemory(t, s, base)
 	next := base
 	next.Title, next.Content, next.ReplacesID = "corrected", "needle corrected durable fact", old.ID
+	next.ExpectedRevision = old.Revision
 	if err := s.SaveMemory(ctx, &next); err != nil {
 		t.Fatal(err)
 	}
@@ -482,6 +484,7 @@ func TestBotReplacementAndForgetRespectTrustAndOwners(t *testing.T) {
 	legacy := legacyBotMemory(t, s, core.MemoryEntry{Scope: base.Scope, ProjectID: base.ProjectID, EmployeeID: base.EmployeeID, SourceTaskID: current.ID})
 	legacyNext := base
 	legacyNext.Title, legacyNext.Content, legacyNext.ReplacesID = "legacy correction", "needle legacy corrected", legacy.ID
+	legacyNext.ExpectedRevision = legacy.Revision
 	if err := s.SaveMemory(ctx, &legacyNext); err != nil {
 		t.Fatal(err)
 	}
@@ -504,6 +507,7 @@ func TestBotReplacementAndForgetRespectTrustAndOwners(t *testing.T) {
 	staleElsewhere := putMemory(t, s, core.MemoryEntry{Scope: base.Scope, ProjectID: foreign.ProjectID, EmployeeID: base.EmployeeID, Source: "bot", SourceTaskID: foreign.ID})
 	fix := base
 	fix.Title, fix.Content, fix.ReplacesID = "corrected tool path", "needle corrected elsewhere", staleElsewhere.ID
+	fix.ExpectedRevision = staleElsewhere.Revision
 	if err := s.SaveMemory(ctx, &fix); err != nil {
 		t.Fatalf("Bot could not correct its own experience from another project: %v", err)
 	}
@@ -517,6 +521,7 @@ func TestBotReplacementAndForgetRespectTrustAndOwners(t *testing.T) {
 		before, _ := json.Marshal(target)
 		correction := base
 		correction.Title, correction.Content, correction.ReplacesID = "unsafe correction", "needle blocked "+target.ID, target.ID
+		correction.ExpectedRevision = target.Revision
 		if err := s.SaveMemory(ctx, &correction); err == nil {
 			t.Fatalf("Bot replaced protected memory %+v", target)
 		}
@@ -568,7 +573,7 @@ func TestBotCorrectionAndForgetRollbackTogetherWithSnapshots(t *testing.T) {
 	if _, err := s.db.Exec(`CREATE TRIGGER fail_snapshot BEFORE INSERT ON memory_revisions WHEN NEW.memory_id='rollback-next' OR (NEW.memory_id='` + failForget.ID + `' AND NEW.revision=2) BEGIN SELECT RAISE(ABORT,'fixture failure'); END`); err != nil {
 		t.Fatal(err)
 	}
-	correction := core.MemoryEntry{ID: "rollback-next", Scope: old.Scope, ProjectID: old.ProjectID, Source: "bot", SourceTaskID: task.ID, Title: "correction", Content: "needle rollback corrected", ReplacesID: old.ID}
+	correction := core.MemoryEntry{ID: "rollback-next", Scope: old.Scope, ProjectID: old.ProjectID, Source: "bot", SourceTaskID: task.ID, Title: "correction", Content: "needle rollback corrected", ReplacesID: old.ID, ExpectedRevision: old.Revision}
 	if err := s.SaveMemory(ctx, &correction); err == nil {
 		t.Fatal("fixture failed to reject snapshot")
 	}
@@ -638,7 +643,7 @@ func TestReplacementApprovalAcceptsUnchangedOriginalWithEqualTimes(t *testing.T)
 	s, _ := memoryStore(t)
 	ctx := context.Background()
 	old := putMemory(t, s, core.MemoryEntry{Scope: core.ScopeProject, ProjectID: "proj_botsteam", Content: "needle port 8000", Verification: core.VerificationValidated})
-	proposal := putMemory(t, s, core.MemoryEntry{Scope: old.Scope, ProjectID: old.ProjectID, Content: "needle port 9000", ReplacesID: old.ID})
+	proposal := putMemory(t, s, core.MemoryEntry{Scope: old.Scope, ProjectID: old.ProjectID, Content: "needle port 9000", ReplacesID: old.ID, ExpectedRevision: old.Revision})
 	if _, err := s.db.Exec(`UPDATE memories SET updated_at=? WHERE id=?`, proposal.CreatedAt, old.ID); err != nil {
 		t.Fatal(err)
 	}

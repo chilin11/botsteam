@@ -66,6 +66,22 @@ function webEntryIssues(html, readSource) {
   return issues;
 }
 
+// An unknown icon name silently renders the Bot glyph (copy buttons once shipped as robots).
+// Checks static data-icon attributes and literal names passed to mountIcon()/icon().
+function iconIssues(appearance, sources) {
+  const block = name => { const start = appearance.indexOf(`const ${name} = {`); return start < 0 ? "" : appearance.slice(start, appearance.indexOf("};", start)); };
+  const known = new Set([...block("icons").matchAll(/^\s*(?:"([\w-]+)"|([\w$]+)):\s*\[/gm)].map(match => match[1] || match[2]));
+  for (const match of block("aliases").matchAll(/(?:"([\w-]+)"|([\w$]+)):\s*"/g)) known.add(match[1] || match[2]);
+  if (!known.size) return ["web/appearance.js: icon table not found"];
+  const issues = [];
+  for (const [file, text] of Object.entries(sources)) text.split("\n").forEach((line, index) => {
+    const names = file.endsWith(".html") ? [...line.matchAll(/data-icon="([\w-]+)"/g)].map(match => match[1])
+      : [...line.matchAll(/\b(?:mountIcon|icon)\(\s*[^,()]+,\s*([^,()]+)/g)].flatMap(match => [...match[1].matchAll(/"([\w-]+)"/g)].map(name => name[1]));
+    for (const name of names) if (!known.has(name)) issues.push(`${file}:${index + 1}: unknown icon "${name}"; add it to web/appearance.js`);
+  });
+  return issues;
+}
+
 const rules = {
   "tool-description-limit"() {
     const issues = [];
@@ -81,6 +97,10 @@ const rules = {
   } },
   "web-entry-scripts"() {
     return { issues: webEntryIssues(read("web/index.html"), name => read(`web/${name}`)) };
+  },
+  "web-icons-defined"() {
+    const files = [...walk("web", f => f.endsWith(".html")), ...webSources().filter(f => f !== "web/appearance.js")];
+    return { issues: iconIssues(read("web/appearance.js"), Object.fromEntries(files.map(file => [file, read(file)]))) };
   },
   "no-html-sinks"() {
     // Untrusted model/memory text is rendered with createElement/textContent only.
@@ -166,7 +186,7 @@ function run({ update = false } = {}) {
   return { failures, improvements };
 }
 
-module.exports = { run, rules, TOOL_DESCRIPTION_LIMIT, webEntryIssues };
+module.exports = { run, rules, TOOL_DESCRIPTION_LIMIT, webEntryIssues, iconIssues };
 if (require.main === module) {
   const update = process.argv.includes("--update");
   const { failures, improvements } = run({ update });

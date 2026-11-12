@@ -1,0 +1,120 @@
+// Opt-in, offline Chromium check. No app server, real DB, API, or model calls.
+// PI_SCRATCH_DIR=/absolute/temp node scripts/delegation-diagram-browser.cjs
+const fs = require('node:fs'), path = require('node:path'), assert = require('node:assert/strict');
+const {pathToFileURL} = require('node:url');
+const scratch = process.env.PI_SCRATCH_DIR;
+if (!scratch || !path.isAbsolute(scratch)) throw new Error('Set PI_SCRATCH_DIR to an absolute scratch directory');
+const output = path.join(scratch, 'botsteam-memory-scroll', 'delegation-diagram');
+fs.mkdirSync(output, {recursive:true});
+if (!process.versions.electron) {
+  const result = require('node:child_process').spawnSync(require('electron'), [__filename], {stdio:'inherit', env:{...process.env, ELECTRON_RUN_AS_NODE:''}});
+  process.exit(result.status ?? 1);
+}
+const {app, BrowserWindow, session} = require('electron');
+app.setPath('userData', path.join(output, 'isolated-user-data'));
+app.setPath('sessionData', path.join(output, 'isolated-session'));
+app.commandLine.appendSwitch('disable-background-networking');
+const web = path.resolve(__dirname, '../web');
+const asset = file => pathToFileURL(path.join(web,file)).href;
+const html = `<!doctype html><html lang="zh-CN" data-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline' file:; script-src 'unsafe-inline' file:; img-src data: file:; font-src file:; connect-src 'none'">
+<link rel="stylesheet" href="${asset('style.css')}"><link rel="stylesheet" href="${asset('team-block.css')}"><link rel="stylesheet" href="${asset('long-conversation.css')}">
+<style>body{margin:0;padding:34px 24px;background:var(--bg-canvas);color:var(--text-main);font:14px/1.6 var(--font-sans)}main{max-width:760px;margin:auto}.fixture-kicker{font-size:10px;letter-spacing:.15em;color:var(--text-dim);margin-bottom:7px}h1{font-size:19px;font-weight:550;margin:0 0 5px}.fixture-description{font-size:12px;color:var(--text-muted);margin-bottom:24px}.team-chat-avatar{align-items:center;justify-content:center;border:1px solid var(--border-medium);border-radius:8px;font-size:10px;color:var(--text-muted)}@media(max-width:480px){body{padding:22px 14px}.fixture-description{margin-bottom:16px}}</style></head><body><main><div class="fixture-kicker">BOTSTEAM / OFFLINE DESIGN FIXTURE</div><h1>让协作路径清晰可见</h1><div class="fixture-description">任务结构与团队发言共用一个对话；图中仅展示已派任务。</div><div id="mount"></div></main>
+<script src="${asset('activity.js')}"></script><script src="${asset('pipeline.js')}"></script><script src="${asset('team-structure.js')}"></script><script src="${asset('team-block.js')}"></script>
+<script>
+window.calls={focus:[],stop:[]};
+window.names={leader:'Leader',designer:'Designer',backend:'Backend',reviewer:'Reviewer'};
+window.tasks=[
+{id:'root',assigned_employee_id:'leader',title:'优化团队协作体验',status:'pending',phase:'waiting_children'},
+{id:'design',parent_id:'root',assigned_employee_id:'designer',title:'设计精致的委派结构图与交互',status:'running'},
+{id:'api',parent_id:'root',assigned_employee_id:'backend',title:'完成数据接口与事件订阅',status:'completed',result_summary:'已完成接口与事件订阅，定向测试通过。'},
+{id:'review',parent_id:'root',assigned_employee_id:'reviewer',kind:'review',title:'核验键盘操作、状态一致性与窄屏布局',status:'pending',phase:'waiting_dependency',dependency_task_ids:['design','api']}];
+window.plan={tasks:tasks.slice(1).map(task=>({key:task.id,task_id:task.id,assigned_employee_id:task.assigned_employee_id,title:task.title,kind:task.kind,depends_on:task.dependency_task_ids||[]})).concat([{key:'unassigned',title:'Never dispatched — must not appear in diagram'}])};
+window.runs={design:{text:'线路层级已经确定，正在检查深浅色、键盘焦点与窄屏滚动。',tools:new Map(),lastStream:'text'}};
+window.block=new BotsTeamTeamBlock.UI({employee:id=>({id}),name:emp=>names[emp.id]||emp.id,avatar:(el,emp)=>{el.textContent=(names[emp.id]||emp.id).slice(0,1)},run:id=>runs[id],focus:id=>calls.focus.push(id),interrupt:(root,emp)=>calls.stop.push([root,emp]),interrupting:()=>false});
+window.root=block.create();document.getElementById('mount').append(root);
+window.draw=(english=false)=>block.update(root,{plan,tasksByID:new Map(tasks.map(task=>[task.id,task])),rootID:'root',latest:true,english});draw();
+window.graph=root._structure;
+</script></body></html>`;
+const fixture = path.join(output,'fixture.html'); fs.writeFileSync(fixture,html);
+const delay = ms => new Promise(resolve=>setTimeout(resolve,ms));
+app.whenReady().then(async()=>{
+  const isolated = session.fromPartition('delegation-design-offline');
+  const blocked = [];
+  isolated.webRequest.onBeforeRequest((details,callback)=>{const allowed = /^(file|data):/.test(details.url);if(!allowed)blocked.push(details.url);callback({cancel:!allowed});});
+  const window = new BrowserWindow({show:false,width:1040,height:860,webPreferences:{session:isolated,contextIsolation:true,nodeIntegration:false,sandbox:true,backgroundThrottling:false}});
+  const errors=[];window.webContents.on('console-message',(_event,...args)=>{const info=args[0];if(typeof info==='object'&&info.level==='error')errors.push(info.message);});
+  const js = code=>window.webContents.executeJavaScript(code,true);
+  window.webContents.debugger.attach('1.3');
+  const key = async key=>{window.webContents.focus();const code=key==='Enter'?13:9,data={key,code:key,windowsVirtualKeyCode:code,nativeVirtualKeyCode:code};for(const type of ['keyDown','keyUp'])await window.webContents.debugger.sendCommand('Input.dispatchKeyEvent',{type,...data,...(type==='keyDown'&&key==='Enter'?{text:'\r',unmodifiedText:'\r'}:{})});await delay(60);};
+  const screenshot = async name=>{await delay(180);fs.writeFileSync(path.join(output,name+'.png'),(await window.webContents.capturePage()).toPNG());};
+  const visual = ()=>js(`(()=>{
+    const canvas=document.createElement('canvas'),ctx=canvas.getContext('2d');
+    const luminance=color=>{ctx.fillStyle=color;ctx.fillRect(0,0,1,1);const rgb=[...ctx.getImageData(0,0,1,1).data].slice(0,3).map(v=>{v/=255;return v<=.04045?v/12.92:((v+.055)/1.055)**2.4});return rgb[0]*.2126+rgb[1]*.7152+rgb[2]*.0722};
+    const contrasts=[],overflows=[];for(const item of graph.items.values()){
+      const bounds=item.button.getBoundingClientRect(),bg=luminance(getComputedStyle(item.button).backgroundColor);
+      for(const part of [item.name,item.title,item.status]){const fg=luminance(getComputedStyle(part).color);contrasts.push((Math.max(bg,fg)+.05)/(Math.min(bg,fg)+.05));const rect=part.getBoundingClientRect();if(rect.bottom>bounds.bottom||rect.right>bounds.right)overflows.push(item.button.dataset.taskId);}
+    }
+    return {minTextContrast:Math.min(...contrasts),overflows,dashed:getComputedStyle(graph.svg.querySelector('.is-delegation .team-structure-edge')).strokeDasharray,solid:getComputedStyle(graph.svg.querySelector('.is-dependency .team-structure-edge')).strokeDasharray};
+  })()`);
+  const results={};
+  const routes = ()=>js(`[...graph.paths.values()].map(item=>({from:item.edge.from,to:item.edge.to,state:item.group.getAttribute('data-state'),color:getComputedStyle(item.group).stroke,width:getComputedStyle(item.group).strokeWidth,animation:getComputedStyle(item.path).animationName,reason:item.title.textContent}))`);
+  const route = (rows,from,to)=>rows.find(row=>row.from===from&&row.to===to);
+  try {
+    await window.loadFile(fixture);await delay(150);assert.equal(await js('graph.scroll.hidden'),true);await js('graph.toggle.click()');
+    results.initial=await js(`({nodes:graph.items.size,edges:graph.paths.size,count:graph.count.textContent,bodyWidth:document.body.scrollWidth,viewport:innerWidth,diagram:graph.el.getBoundingClientRect().toJSON(),stopCount:[...root.querySelectorAll('.team-chat-stop')].filter(n=>!n.hidden).length})`);
+    assert.equal(results.initial.nodes,4);assert.equal(results.initial.edges,4);assert.equal(results.initial.count,'3 项');assert.equal(results.initial.stopCount,2);
+    assert.ok(results.initial.bodyWidth<=results.initial.viewport);
+    results.darkVisual=await visual();assert.ok(results.darkVisual.minTextContrast>=4.5);assert.deepEqual(results.darkVisual.overflows,[]);
+    assert.equal(results.darkVisual.dashed,'none');assert.equal(results.darkVisual.solid,'none');await screenshot('dark-desktop');
+    results.darkRoutes=await routes();assert.equal(route(results.darkRoutes,'root','design').state,'active');assert.equal(route(results.darkRoutes,'root','api').state,'idle');assert.notEqual(route(results.darkRoutes,'root','design').color,route(results.darkRoutes,'root','api').color);
+    assert.equal(route(results.darkRoutes,'design','review').state,'active');assert.match(route(results.darkRoutes,'design','review').reason,/下游尚未启动/);
+    await js(`document.documentElement.dataset.theme='light';`);results.lightVisual=await visual();assert.ok(results.lightVisual.minTextContrast>=4.5);assert.deepEqual(results.lightVisual.overflows,[]);await screenshot('light-desktop');
+    results.lightRoutes=await routes();assert.notEqual(route(results.lightRoutes,'root','design').color,route(results.lightRoutes,'root','api').color);assert.ok(results.lightRoutes.every(row=>row.animation==='none'));
+    // Real keyboard events, not invoking the listeners directly.
+    await js(`graph.toggle.focus()`);await key('Enter');assert.equal(await js('graph.scroll.hidden'),true);
+    await key('Enter');assert.equal(await js('graph.scroll.hidden'),false);
+    await key('Tab');assert.equal(await js('document.activeElement===graph.scroll'),true);
+    await key('Tab');assert.equal(await js("document.activeElement===graph.items.get('root').button"),true);
+    await key('Tab');assert.equal(await js("document.activeElement===graph.items.get('design').button"),true);
+    await key('Enter');assert.deepEqual(await js('calls.focus'),['design']);assert.deepEqual(await js('calls.stop'),[]);
+    await js(`window.oldButton=graph.items.get('design').button;window.oldEdges=[...graph.paths.values()].map(v=>v.path);window.oldPosition=[oldButton.style.left,oldButton.style.top];window.oldStatus=graph.items.get('design').status;`);
+    for(let i=0;i<10;i++)await js(`runs.design.text+=' More streamed text.';draw();`);
+    await js(`tasks[1].status='completed';draw();`);
+    results.stability=await js(`({identity:oldButton===graph.items.get('design').button,focus:document.activeElement===oldButton,statusIdentity:oldStatus===graph.items.get('design').status,edges:oldEdges.every((p,i)=>p===[...graph.paths.values()][i].path),position:JSON.stringify(oldPosition)===JSON.stringify([oldButton.style.left,oldButton.style.top]),status:oldButton.dataset.state})`);
+    for(const property of ['identity','focus','statusIdentity','edges','position'])assert.equal(results.stability[property],true,property);
+    assert.equal(results.stability.status,'done');
+    await js(`document.activeElement.blur();`);await delay(180);results.completedRoutes=await routes();assert.equal(route(results.completedRoutes,'root','design').state,'idle');assert.equal(route(results.completedRoutes,'design','review').state,'idle');assert.equal(route(results.completedRoutes,'root','design').color,route(results.completedRoutes,'root','api').color);
+    await js(`tasks[1].status='running';tasks[1].phase='waiting_approval';draw();document.activeElement.blur();`);await screenshot('light-attention');
+    results.attentionRoutes=await routes();assert.equal(route(results.attentionRoutes,'root','design').state,'attention');assert.equal(route(results.attentionRoutes,'design','review').state,'attention');assert.notEqual(route(results.attentionRoutes,'root','design').color,route(results.lightRoutes,'root','design').color);
+    await js(`tasks[1].status='failed';tasks[1].phase='';draw();`);await delay(180);results.failedRoutes=await routes();assert.equal(route(results.failedRoutes,'root','design').state,'failed');assert.equal(route(results.failedRoutes,'design','review').state,'failed');
+    await js(`graph.items.get('design').button.focus();`);await delay(180);results.focusedFailureRoutes=await routes();assert.equal(route(results.focusedFailureRoutes,'root','design').color,route(results.failedRoutes,'root','design').color);await screenshot('light-failed');
+    await js(`document.activeElement.blur();tasks[1].status='running';tasks[1].phase='waiting_approval';draw();`);
+    await js(`tasks[1].phase='';runs.design.text='线路层级已经确定，正在检查深浅色、键盘焦点与窄屏滚动。';draw();`);
+    window.setContentSize(390,844);await delay(150);await js('graph.reflow()');
+    results.narrow=await js(`({bodyWidth:document.body.scrollWidth,viewport:innerWidth,scrollWidth:graph.scroll.scrollWidth,clientWidth:graph.scroll.clientWidth,nodeWidth:graph.items.get('design').button.getBoundingClientRect().width,stopVisible:[...root.querySelectorAll('.team-chat-stop')].filter(n=>!n.hidden).every(n=>{const r=n.getBoundingClientRect();return r.width>=60&&r.height>=32&&r.right<=innerWidth&&n.textContent==='■ 停止'})})`);
+    assert.ok(results.narrow.bodyWidth<=results.narrow.viewport);assert.ok(results.narrow.scrollWidth<=results.narrow.clientWidth);assert.equal(results.narrow.nodeWidth,196);assert.equal(results.narrow.stopVisible,true);assert.equal(await js('graph.el.dataset.axis'),'vertical');
+    await screenshot('light-narrow');
+    await js(`graph.toggle.focus()`);await key('Tab');await key('Tab');await key('Tab');
+    results.narrowKeyboard=await js(`({focus:document.activeElement.dataset.taskId,scrollLeft:graph.scroll.scrollLeft,outline:getComputedStyle(document.activeElement).outlineStyle})`);
+    assert.equal(results.narrowKeyboard.focus,'design');assert.equal(results.narrowKeyboard.scrollLeft,0);assert.equal(results.narrowKeyboard.outline,'solid');
+    await screenshot('light-narrow-focus');
+    await js(`graph.scroll.scrollTop=20;window.keptScroll=[graph.scroll.scrollLeft,graph.scroll.scrollTop];draw();`);
+    assert.equal(await js(`JSON.stringify(keptScroll)===JSON.stringify([graph.scroll.scrollLeft,graph.scroll.scrollTop])`),true);
+    await js(`graph.toggle.focus()`);await key('Enter');await screenshot('light-narrow-collapsed');
+    assert.equal(await js(`root.querySelector('.team-chat-stop:not([hidden])').getBoundingClientRect().width>=32`),true);
+    await js(`root.querySelector('.team-chat-stop:not([hidden])').focus()`);await key('Enter');assert.deepEqual(await js('calls.stop'),[['root','designer']]);
+    await window.webContents.debugger.sendCommand('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
+    results.reducedMotion=await js(`({matches:matchMedia('(prefers-reduced-motion: reduce)').matches,node:getComputedStyle(graph.items.get('design').button).transitionDuration,route:getComputedStyle([...graph.paths.values()][0].group).transitionDuration,chevron:getComputedStyle(graph.toggle.querySelector('.team-structure-chevron')).transitionDuration,animation:getComputedStyle(root.querySelector('.team-chat-status'),'::before').animationName})`);
+    assert.equal(results.reducedMotion.matches,true);assert.equal(results.reducedMotion.node,'0s');assert.equal(results.reducedMotion.route,'0s');assert.equal(results.reducedMotion.chevron,'0s');assert.equal(results.reducedMotion.animation,'none');
+    // English, dynamic task arrival and a tall graph do not break the narrow page.
+    await js(`document.activeElement.blur();graph.open=true;plan.tasks=plan.tasks.filter(work=>work.task_id);window.arrivalButton=graph.items.get('design').button;for(let i=0;i<6;i++){const id='extra-'+i;tasks.push({id,parent_id:'root',assigned_employee_id:'backend',title:'Follow-up task '+i,status:'pending'});plan.tasks.push({key:id,task_id:id,assigned_employee_id:'backend',title:'Follow-up task '+i});}draw(true);`);
+    results.arrival=await js(`({nodes:graph.items.size,count:graph.count.textContent,identity:arrivalButton===graph.items.get('design').button,bodyWidth:document.body.scrollWidth,viewport:innerWidth,verticalOverflow:graph.scroll.scrollHeight>graph.scroll.clientHeight})`);
+    assert.equal(results.arrival.nodes,10);assert.equal(results.arrival.count,'9 tasks');assert.equal(results.arrival.identity,true);assert.ok(results.arrival.bodyWidth<=results.arrival.viewport);assert.equal(results.arrival.verticalOverflow,false);
+    await screenshot('light-narrow-english-many-tasks');
+    window.webContents.debugger.detach();
+    results.blockedRequests=blocked;results.consoleErrors=errors;assert.deepEqual(errors,[]);assert.deepEqual(blocked,[]);
+    fs.writeFileSync(path.join(output,'results.json'),JSON.stringify(results,null,2)+'\n');console.log(JSON.stringify({ok:true,output,...results},null,2));
+    window.destroy();app.quit();
+  } catch(error) { console.error(error);try{await screenshot('failure');fs.writeFileSync(path.join(output,'failure.json'),JSON.stringify({results,error:String(error)},null,2));}catch{}window.destroy();app.exit(1); }
+});

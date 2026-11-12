@@ -1,5 +1,5 @@
 const fs = require('node:fs'), vm = require('node:vm'), path = require('node:path'), assert = require('node:assert/strict'), { test } = require('node:test');
-const load = (doc) => { const c = { window: {}, document: doc }; vm.createContext(c); vm.runInContext(fs.readFileSync(path.join(__dirname, '../web/pipeline.js'), 'utf8'), c); return c.window.BotsTeamPipeline; };
+const load = () => { const c = { window: {} }; vm.createContext(c); vm.runInContext(fs.readFileSync(path.join(__dirname, '../web/pipeline.js'), 'utf8'), c); return c.window.BotsTeamPipeline; };
 const P = load();
 const plan = { summary: 'API + page', tasks: [
   { key: 'api', task_id: 't-api', assigned_employee_id: 'backend', title: 'API', acceptance: 'go test' },
@@ -37,42 +37,6 @@ test('malformed cyclic plans render without looping', () => {
   assert.equal(P.stages(cyclic).flat().length, 2);
 });
 
-test('pipeline details default to collapsed and preserve explicit expansion on updates', () => {
-  const doc = {
-    createElement: tag => {
-      const children = [];
-      return {
-        tagName: tag, className: '', attributes: {}, dataset: {}, style: {}, children, listeners: {},
-        setAttribute(k, v) { this.attributes[k] = v; },
-        append(...nodes) { children.push(...nodes); },
-        appendChild(node) { children.push(node); return node; },
-        replaceChildren(...nodes) { children.length = 0; children.push(...nodes); },
-        addEventListener(k,fn) { this.listeners[k]=fn; }
-      };
-    }
-  };
-  const pipeline = load(doc);
-  const ui = new pipeline.UI({ employee: id => ({ id }), name: id => id, avatar: () => {}, focus: () => {} });
-  const root = ui.create();
-  ui.update(root, plan, new Map(), true);
-  assert.equal(root._expanded, false);
-  const list = root.children.find(c => c.className === 'pipeline-stages');
-  assert.equal(list.hidden, true);
-  const toggle=root.children[0].children.find(child=>child.className==='pipeline-toggle');toggle.listeners.click();
-  assert.equal(list.hidden,false);ui.update(root,plan,new Map(),false);assert.equal(root._expanded,true);
-  assert.equal(root.children.find(c=>c.className==='pipeline-stages').hidden,false);
-});
-
-test('pipeline steps only inspect; no step-scoped stop controls are built', () => {
-  const doc={createElement:tag=>({tagName:tag,children:[],dataset:{},style:{},attributes:{},listeners:{},setAttribute(k,v){this.attributes[k]=v;},append(...v){this.children.push(...v);},appendChild(v){this.children.push(v);return v;},replaceChildren(...v){this.children=v;},addEventListener(k,fn){this.listeners[k]=fn;}})};
-  const Pipeline=load(doc),inspects=[];
-  const ui=new Pipeline.UI({employee:id=>({id}),name:e=>e.id,avatar(){},focus:id=>inspects.push(id)});
-  const root=ui.create();ui.update(root,plan,new Map([['t-api',{status:'running'}],['t-page',{status:'pending'}]]),true);
-  const all=node=>[node,...node.children.flatMap(all)];
-  assert.equal(all(root).some(node=>node.className==='pipeline-stop'||node.className==='pipeline-node-controls'),false);
-  root._refs.nodes.get('page').button.listeners.click();assert.deepEqual(inspects,['t-page']);
-});
-
 test('a settled capability blocker is not shown as completed or an infrastructure failure',()=>{
   const model=run([{id:'t-page',status:'failed',result_summary:'ESCALATION_REQUIRED: unresolved ordering; focused check failed'}],false);
   assert.equal(model.nodes.get('page').state,'changes');assert.equal(model.nodes.get('page').label,'能力瓶颈 · 待升级');
@@ -82,4 +46,88 @@ test('stage labels name where a member task sits in the pipeline', () => {
   assert.equal(P.stageLabel(plan, 't-api', true), 'Step 1');
   assert.equal(P.stageLabel(plan, 't-review', false), '审查');
   assert.equal(P.stageLabel(plan, 'unknown', true), '');
+});
+
+const graphTask = (id, extra={}) => ({id, title:id, assigned_employee_id:id, parent_id:'root', status:'pending', ...extra});
+const graphNode = (id, dependencies=[]) => ({id,work:{task_id:id},state:'queued',label:'Queued',dependencies});
+test('diagram excludes unresolved plan entries and never invents a delegation without a real parent',()=>{
+  const root=graphTask('root'),tasks=new Map([root,graphTask('a'),graphTask('orphan',{parent_id:'unknown'})].map(task=>[task.id,task]));
+  const view=P.diagram([graphNode('a'),graphNode('missing'),graphNode('orphan'),{id:'placeholder',work:{}},graphNode('a')],root,tasks,id=>id,true);
+  assert.deepEqual(Array.from(view.nodes,node=>node.id),['root','a','orphan']);assert.equal(view.total,2);
+  assert.deepEqual(JSON.parse(JSON.stringify(view.edges)),[{from:'root',to:'a',kind:'delegation'}]);
+  assert.equal(P.diagram([graphNode('missing')],root,tasks,id=>id).nodes.length,0);
+});
+test('diagram uses nested task ownership, durable dependency IDs, and safe cycle routing',()=>{
+  const root=graphTask('root'),tasks=new Map([root,graphTask('a'),graphTask('b',{parent_id:'a'}),graphTask('c',{dependency_task_ids:['b','missing','c','b']})].map(task=>[task.id,task]));
+  const nodes=['a','b','c'].map(id=>graphNode(id)),view=P.diagram(nodes,root,tasks,id=>id);
+  assert.deepEqual(JSON.parse(JSON.stringify(view.edges)),[{from:'root',to:'a',kind:'delegation'},{from:'a',to:'b',kind:'delegation'},{from:'b',to:'c',kind:'dependency'}]);
+  assert.ok(view.nodes.find(n=>n.id==='c').x>view.nodes.find(n=>n.id==='b').x);
+  const cyclic=P.diagram([graphNode('a',['b']),graphNode('b',['a'])],root,tasks,id=>id);
+  assert.equal(cyclic.nodes.length,3);assert.ok(cyclic.nodes.every(n=>Number.isFinite(n.x)&&Number.isFinite(n.y)));
+});
+test('diagram geometry is independent of statuses and task snapshot order',()=>{
+  const root=graphTask('root'),tasks=new Map([root,graphTask('a'),graphTask('b')].map(task=>[task.id,task]));
+  const order=new Map([['a',0],['b',1]]),before=P.diagram([graphNode('a'),graphNode('b')],root,tasks,id=>id,true,order);
+  tasks.get('a').status='completed';
+  const after=P.diagram([{...graphNode('b'),state:'running'}, {...graphNode('a'),state:'done'}],root,tasks,id=>id,true,order);
+  const positions=v=>JSON.stringify(v.nodes.map(n=>[n.id,n.x,n.y]));assert.equal(positions(before),positions(after));assert.equal(after.running,1);
+});
+test('settled batch coordination stays quiet during later Leader work, but missing task snapshots cannot end a batch',()=>{
+  const root=graphTask('root',{status:'running'}),done=graphTask('a',{status:'completed'}),tasks=new Map([root,done].map(task=>[task.id,task]));
+  const layout=nodes=>P.diagram(nodes,root,tasks,id=>id,true).nodes.find(node=>node.id==='root');
+  assert.equal(layout([graphNode('a')]).state,'done');assert.equal(layout([graphNode('a')]).label,'Batch ended');
+  assert.equal(layout([graphNode('a'),graphNode('missing')]).state,'running');
+  assert.equal(root.status,'running','batch display never mutates the real Leader task');
+});
+
+test('route states reflect actual task activity without lighting completed siblings or coordinator fan-out',()=>{
+  const delegation={kind:'delegation'},dependency={kind:'dependency'},state=(value,label)=>({state:value,label});
+  const route=(edge,from,to)=>P.routeState(edge,state(from),state(to),true).state;
+  assert.equal(route(delegation,'running','queued'),'idle','coordinator activity is not child activity');
+  assert.equal(route(delegation,'running','done'),'idle','completed child stays quiet');
+  assert.equal(route(delegation,'queued','running'),'active');
+  assert.equal(route(dependency,'running','waiting'),'active');
+  assert.match(P.routeState(dependency,state('running'),state('waiting'),true).label,/downstream has not started/);
+  assert.equal(route(dependency,'done','waiting'),'idle');
+  assert.equal(route(dependency,'done','running'),'active');
+  assert.equal(route(dependency,'running','done'),'idle','terminal destination wins over historical source activity');
+  for(const finished of ['done','approved','skipped','stopped','stopping'])assert.equal(route(dependency,'failed',finished),'idle');
+  for(const waiting of ['approval','blocked','changes'])assert.equal(route(delegation,'running',waiting),'attention');
+  assert.equal(route(dependency,'failed','waiting'),'failed');
+  assert.equal(route(dependency,'stopped','waiting'),'attention');
+  assert.equal(route(dependency,'approval','waiting'),'attention');
+  assert.equal(route(dependency,'done','failed'),'failed');
+  assert.equal(P.routeState(delegation,null,null).state,'idle');
+});
+
+test('cross-batch review fixes retain their real sources instead of falling back to Leader delegation',()=>{
+  const root=graphTask('root',{status:'running'}),author=graphTask('author',{status:'completed'});
+  const review=graphTask('review',{status:'completed',kind:'review',result_summary:'CHANGES_REQUESTED\nFix the timeout.'});
+  const fix=graphTask('fix',{status:'running',dependency_task_ids:['author','review']});
+  const tasks=new Map([root,author,review,fix].map(task=>[task.id,task]));
+  const view=P.diagram([{...graphNode('fix'),state:'running'}],root,tasks,id=>id,true);
+  assert.deepEqual(JSON.parse(JSON.stringify(view.edges)),[{from:'author',to:'fix',kind:'dependency'},{from:'review',to:'fix',kind:'rework'}]);
+  assert.deepEqual(Array.from(view.nodes,node=>node.id),['author','review','fix']);
+  assert.equal(view.nodes.find(node=>node.id==='review').reference,true);assert.equal(view.nodes.find(node=>node.id==='review').state,'changes');
+  assert.equal(view.total,1);assert.equal(view.running,1);assert.equal(view.attention,0,'prior review findings are not a blocked current task');
+  assert.equal(view.lanes[0].label,'PRIOR TASKS');
+  assert.ok(view.nodes.find(node=>node.id==='review').x<view.nodes.find(node=>node.id==='fix').x);
+  const edge=view.edges.find(edge=>edge.kind==='rework');
+  assert.equal(P.routeState(edge,view.nodes.find(node=>node.id==='review'),{state:'running'},true).state,'active','an expected review-fix link must not look blocked');
+  assert.equal(P.routeState(edge,{state:'changes'},{state:'done'},true).state,'idle');
+  assert.equal(tasks.size,4);assert.equal(fix.parent_id,'root','the real scheduler and task ancestry are unchanged');
+});
+
+test('prior sources are scope-fenced, not recursive, and cannot invent Leader links for unresolved dependencies',()=>{
+  const root=graphTask('root',{project_id:'p',conversation_id:'c',channel:'project'});
+  const prior=graphTask('prior',{project_id:'p',conversation_id:'c',channel:'project',dependency_task_ids:['ancestor']});
+  const other=graphTask('other',{project_id:'elsewhere',conversation_id:'c',channel:'project'});
+  const fix=graphTask('fix',{...root,id:'fix',parent_id:'root',dependency_task_ids:['prior','other','missing']});
+  const independent=graphTask('new',{...root,id:'new',parent_id:'root',dependency_task_ids:[]});
+  const tasks=new Map([root,prior,other,fix,independent,graphTask('ancestor')].map(task=>[task.id,task]));
+  const view=P.diagram([graphNode('fix'),graphNode('new')],root,tasks,id=>id,true);
+  assert.deepEqual(JSON.parse(JSON.stringify(view.edges)),[{from:'prior',to:'fix',kind:'dependency'},{from:'root',to:'new',kind:'delegation'}]);
+  assert.equal(view.total,2);assert.equal(view.nodes.some(node=>['other','missing','ancestor'].includes(node.id)),false);
+  const unresolved=P.diagram([graphNode('fix',['missing'])],root,new Map([root,{...fix,dependency_task_ids:['missing']}].map(task=>[task.id,task])),id=>id);
+  assert.equal(unresolved.edges.length,0,'an unresolved dependency is never rewritten as a Leader delegation');
 });

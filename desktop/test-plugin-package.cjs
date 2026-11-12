@@ -20,6 +20,17 @@ test('bundled plugin packaging rejects missing, symlink and non-native files', a
     await fs.writeFile(path.join(dir, 'plugin.json'), JSON.stringify({ protocol: 1, id, command: 'sample-plugin' }));
     await fs.writeFile(path.join(dir, 'sample-plugin'), Buffer.from('cffaedfe00000000', 'hex'), { mode: 0o755 });
   }
+  const indexPath = path.join(root, 'build/plugins/bundled.json');
+  const index = { version: 1, packages: ['example-text', 'example-json'].map(id => ({ id, command: 'sample-plugin', kind: 'example' })) };
+  await fs.writeFile(indexPath, JSON.stringify(index));
+  await validatePluginInputs(root, { platform: 'darwin' });
+  await fs.writeFile(indexPath, JSON.stringify({ ...index, packages: [...index.packages, index.packages[0]] }));
+  await assert.rejects(validatePluginInputs(root, { platform: 'darwin' }), /index entry/);
+  await fs.writeFile(indexPath, JSON.stringify({ ...index, packages: [{ id: '../escape', command: 'run', kind: 'official' }] }));
+  await assert.rejects(validatePluginInputs(root, { platform: 'darwin' }), /index entry/);
+  await fs.writeFile(indexPath, JSON.stringify({ ...index, packages: [...index.packages, { id: 'new-tool', command: 'plugin-new-tool', kind: 'official' }] }));
+  await assert.rejects(validatePluginInputs(root, { platform: 'darwin' }), /ENOENT/);
+  await fs.writeFile(indexPath, JSON.stringify(index));
   await validatePluginInputs(root, { platform: 'darwin' });
   const executable = path.join(root, 'build/plugins/example-text/sample-plugin');
   await fs.writeFile(executable, 'not a native executable');

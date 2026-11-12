@@ -24,7 +24,8 @@ func (s *Store) migrateV2() error {
 	// so old databases need no destructive migration, but nothing reads or writes it.
 	columns := map[string][]string{
 		"tasks":     {"input_handoff_json TEXT NOT NULL DEFAULT 'null'", "input_version INTEGER NOT NULL DEFAULT 1", "dependency_ids_json TEXT NOT NULL DEFAULT '[]'", "channel TEXT NOT NULL DEFAULT 'project'", "kind TEXT NOT NULL DEFAULT ''", "conversation_id TEXT NOT NULL DEFAULT ''"},
-		"memories":  {"task_id TEXT NOT NULL DEFAULT ''", "source TEXT NOT NULL DEFAULT ''", "source_task_id TEXT NOT NULL DEFAULT ''", "evidence TEXT NOT NULL DEFAULT ''", "replaces_id TEXT NOT NULL DEFAULT ''", "content_key TEXT NOT NULL DEFAULT ''", "search_text TEXT NOT NULL DEFAULT ''", "conversation_id TEXT NOT NULL DEFAULT ''", "access_count INTEGER NOT NULL DEFAULT 0", "last_accessed_at DATETIME"},
+		"handoffs":  {"headline TEXT NOT NULL DEFAULT ''"},
+		"memories":  {"task_id TEXT NOT NULL DEFAULT ''", "source TEXT NOT NULL DEFAULT ''", "source_task_id TEXT NOT NULL DEFAULT ''", "evidence TEXT NOT NULL DEFAULT ''", "replaces_id TEXT NOT NULL DEFAULT ''", "content_key TEXT NOT NULL DEFAULT ''", "search_text TEXT NOT NULL DEFAULT ''", "conversation_id TEXT NOT NULL DEFAULT ''", "access_count INTEGER NOT NULL DEFAULT 0", "last_accessed_at DATETIME", "aliases_json TEXT NOT NULL DEFAULT '[]'", "source_environment TEXT NOT NULL DEFAULT ''"},
 		"employees": {"avatar TEXT NOT NULL DEFAULT '🤖'", "auto_compact INTEGER NOT NULL DEFAULT 1", "compact_threshold INTEGER NOT NULL DEFAULT 75", "tool_capabilities TEXT NOT NULL DEFAULT 'null'", "service_tier TEXT NOT NULL DEFAULT 'auto'"},
 	}
 	for table, definitions := range columns {

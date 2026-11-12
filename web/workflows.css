@@ -49,5 +49,3 @@ button.wf-graph-node:hover { background: var(--bg-hover); }
 .loop-mode-choices button[aria-checked="true"] { border-color: var(--border-focus); background: var(--bg-active); color: var(--text-main); }
 .loop-workflow-graph { margin: 8px 0 0; max-height: 260px; overflow: auto; }
 
-/* Pipeline header for a workflow plan */
-.pipeline-workflow-round { flex: 0 0 auto; padding: 1px 7px; border-radius: 999px; background: var(--bg-active); color: var(--text-muted); font-size: 11px; }

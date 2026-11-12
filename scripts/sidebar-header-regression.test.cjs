@@ -23,8 +23,8 @@ test('project header shows the thread title, not the working directory the compo
   assert.match(css, /\.context-title \{[^}]*text-overflow: ellipsis;/);
 });
 
-test('idle team bar is hidden; sidebar paths only disambiguate duplicate names; rail rerenders after reload', () => {
-  assert.match(app, /"team-control-bar"\)\.hidden = single \|\| activeTaskIDs\.size === 0;/);
+test('no separate team stop bar; sidebar paths only disambiguate duplicate names; rail rerenders after reload', () => {
+  assert.doesNotMatch(app, /team-control-bar|btn-stop-team/, 'the whole-turn stop is the composer button; each Bot stops from its row');
   assert.match(app, /filtered\.some\(other => other !== p && projectDisplayName\(other\) === projectDisplayName\(p\)\)/);
   assert.match(conversations, /else this\.o\.rerender\?\.\(\);/);
   assert.match(app, /conversationsUI\.render\(conversationRail, live, cleanup\);\n\s+updateContextBarUI\(\);/);

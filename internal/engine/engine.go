@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -66,6 +65,7 @@ type job struct {
 	steerMu           sync.Mutex     // fences RPC sends against attempt teardown
 	steerWorker       bool           // guarded by Engine.mu
 	steerBlocked      bool           // guarded by Engine.mu
+	memory            *memoryState   // reference checkpoints; guarded by Engine.mu
 }
 type Engine struct {
 	store              *store.Store
@@ -661,25 +661,15 @@ func (e *Engine) Close(ctx context.Context) error {
 	}
 }
 
-// Roots that are equal OR nested overlap, even across project ids.
-func rootsOverlap(a, b string) bool {
-	if strings.HasPrefix(a, "direct:") || strings.HasPrefix(b, "direct:") {
-		return a == b
-	}
-	if strings.HasPrefix(a, "remote:") || strings.HasPrefix(b, "remote:") {
-		return a == b
-	}
-	rel, err := filepath.Rel(a, b)
-	if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return true
-	}
-	rel, err = filepath.Rel(b, a)
-	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
-}
+// A lane identifies one canonical workspace, not every directory it contains.
+// Distinct local roots may run concurrently, including parent/child projects.
+// This is scheduling only: tool permissions and global file ownership still apply.
+// Opaque direct/remote keys keep their existing chat/authority-wide exclusivity.
+func workspaceLanesConflict(a, b string) bool { return a == b }
 
 // rootLease is one workspace lane. Sibling children of the same Leader task share a
 // lane and run in parallel (file ownership is enforced per path by the permission
-// broker); any other conversation in an overlapping root waits for the lane to drain.
+// broker); other conversations using that exact workspace wait for it to drain.
 type rootLease struct {
 	group string
 	count int
@@ -696,7 +686,7 @@ func (e *Engine) acquireLane(ctx context.Context, root, group string, onSlotWait
 		e.mu.Lock()
 		blocked := false
 		for r, l := range e.roots {
-			if rootsOverlap(root, r) && (group == "" || l.group != group || r != root) {
+			if workspaceLanesConflict(root, r) && (group == "" || l.group != group) {
 				blocked = true
 				break
 			}

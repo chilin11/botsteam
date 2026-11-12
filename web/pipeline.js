@@ -1,6 +1,6 @@
-// Live team pipeline for a persisted Leader plan. Stages come from the plan's real
-// dependency keys; node state comes only from durable task status/phase/control,
-// never from elapsed time. Clicking a Bot opens the expanded right-side execution view.
+// Pure state model for a persisted Leader plan (rendered by team-block.js). Stages
+// come from the plan's real dependency keys; node state comes only from durable
+// task status/phase/control, never from elapsed time.
 (function () {
   "use strict";
   const MAX_TASKS = 9; // 8 Leader tasks + 1 engine-appended review gate
@@ -79,67 +79,95 @@
     return columns[index].every(work => work.kind === "review") ? pick(english, "审查", "Review") : pick(english, `第 ${index + 1} 步`, `Step ${index + 1}`);
   }
 
-  const el = (tag, cls, text) => { const node = document.createElement(tag); node.className = cls; if (text !== undefined) node.textContent = text; return node; };
-
-  class UI {
-    // options: employee, name, avatar, focus(taskID). Steps are inspection-only.
-    constructor(options) { this.options = options; }
-    nameOf(id) { const emp = this.options.employee(id); return emp ? this.options.name(emp) : id; }
-    create() { const root = el("section", "team-plan"); root.setAttribute("aria-label", "Team pipeline"); return root; }
-    update(root, plan, tasksByID, english = false) {
-      const model = view(plan, tasksByID, id => this.nameOf(id), english);
-      root.setAttribute("aria-label", pick(english, "团队流程", "Team pipeline"));
-      const shape = `${english}|${JSON.stringify(plan.workflow || null)}|${JSON.stringify((plan.tasks || []).map(work => [work.key,work.task_id,this.nameOf(work.assigned_employee_id),work.title,work.acceptance,work.assessment,work.member_level]))}`;
-      if (root._shape !== shape) this.build(root, plan, model, english, shape);
-      const refs = root._refs;
-      refs.progress.textContent = model.settled === model.total ? pick(english, `全部结束 · ${model.total} 项`, `All settled · ${model.total}`) : `${model.settled}/${model.total} ${pick(english, "已结束", "settled")}`;
-      refs.bar.style.width = `${model.total ? Math.round(model.settled / model.total * 100) : 0}%`;
-      for (const [key, node] of model.nodes) {
-        const item = refs.nodes.get(key); if (!item) continue;
-        if (item.button.dataset.state !== node.state) item.button.dataset.state = node.state;
-        if (item.status.textContent !== node.label) item.status.textContent = node.label;
-      }
-      return model;
+  // A route shows task activity, never data transfer or completion percentage.
+  // A coordinator still running/waiting for members must not light every child.
+  function routeState(edge, from, to, english = false) {
+    const state = to?.state;
+    const quiet = ["done", "approved", "skipped", "stopped"];
+    const attention = ["approval", "blocked", "changes"];
+    if (quiet.includes(state)) return {state: "idle", label: pick(english, "任务已结束", "Task ended")};
+    if (state === "stopping") return {state: "idle", label: to.label || pick(english, "停止中", "Stopping")};
+    if (state === "failed") return {state: "failed", label: pick(english, "任务失败", "Task failed")};
+    if (attention.includes(state)) return {state: "attention", label: to.label || pick(english, "任务需要处理", "Task needs attention")};
+    if (edge.kind === "dependency") {
+      if (from?.state === "failed") return {state: "failed", label: pick(english, "上游失败", "Upstream failed")};
+      if (["blocked", "changes", "stopped", "stopping"].includes(from?.state)) return {state: "attention", label: pick(english, "上游需要处理", "Upstream needs attention")};
     }
-    build(root, plan, model, english, shape) {
-      // A saved workflow ran verbatim: name it (and its Loop round) instead of a Leader plan.
-      const flow = plan.workflow, head = el("header", "pipeline-head"), title = el("span", "pipeline-title", flow?.name ? pick(english, `工作流 · ${flow.name}`, `Workflow · ${flow.name}`) : pick(english, "团队流水线", "Team pipeline"));
-      const summary = el("span", "pipeline-summary", String(plan.summary || "")), progress = el("span", "pipeline-progress");
-      const track = el("div", "pipeline-track"), bar = el("i", "");
-      const list = el("ol", "pipeline-stages"), nodes = new Map(), toggle = el("button", "pipeline-toggle");
-      // Details are opt-in in every chat; rebuilding preserves the user's choice.
-      if (root._expanded === undefined) root._expanded = false;
-      list.id = `pipeline-${String(plan.plan_id || model.columns.flat()[0]?.task_id || "plan").replace(/[^\w-]/g, "_")}`;
-      const sync = () => { list.hidden = !root._expanded; toggle.textContent = root._expanded ? pick(english, "收起", "Collapse") : pick(english, "展开流水线", "Show pipeline"); toggle.setAttribute("aria-expanded", String(!!root._expanded)); };
-      toggle.type = "button"; toggle.setAttribute("aria-controls", list.id);
-      toggle.addEventListener("click", () => { root._expanded = !root._expanded; sync(); });
-      track.setAttribute("aria-hidden", "true"); track.appendChild(bar); head.append(title);
-      if (flow?.round > 0) head.appendChild(el("span", "pipeline-workflow-round", pick(english, `第 ${flow.round}/${flow.max_rounds} 轮`, `Round ${flow.round}/${flow.max_rounds}`)));
-      head.append(summary, progress, toggle);
-      model.columns.forEach((column, index) => {
-        const stage = el("li", "pipeline-stage"), label = el("span", "pipeline-stage-label", model.labels[index]), body = el("div", "pipeline-stage-nodes");
-        stage.dataset.parallel=String(column.length);
-        for (const work of column) {
-          const emp = this.options.employee(work.assigned_employee_id), button = el("button", "pipeline-node");
-          const tile = el("div", "pipeline-tile");
-          button.type = "button"; button.dataset.kind = work.kind || "work";
-          button.title = `${work.title}\n${pick(english, "验收：", "Acceptance: ")}${work.acceptance || ""}`;
-          if(work.assessment) button.title+=`\n${work.assessment.work_class} → ${work.member_level||emp?.task_level||"—"}: ${work.assessment.selection_reason||""}`;
-          button.addEventListener("click", () => this.options.focus(work.task_id));
-          const who = el("span", "pipeline-node-who"), avatar = el("span", "pipeline-node-avatar");
-          this.options.avatar(avatar, emp || { id: work.assigned_employee_id }, 18);
-          who.append(avatar, el("span", "pipeline-node-name", this.nameOf(work.assigned_employee_id)));
-          const status = el("span", "pipeline-node-status");
-          status.setAttribute("role", "status");
-          button.append(who, el("span", "pipeline-node-title", work.kind === "review" ? pick(english, "自动审查本轮改动", "Auto review of changes") : work.title), status);
-          tile.appendChild(button); body.appendChild(tile); nodes.set(work.key, { button, status });
-        }
-        stage.append(label, body); list.appendChild(stage);
-      });
-      root.replaceChildren(head, track, list); sync();
-      root._refs = { progress, bar, nodes }; root._shape = shape;
+    if (state === "running") return {state: "active", label: edge.kind === "rework" ? pick(english, "按审查意见修复中", "Fixing review findings") : pick(english, "当前任务执行中", "Task is working")};
+    if (edge.kind === "dependency" && ["waiting", "queued"].includes(state)) {
+      if (from?.state === "approval") return {state: "attention", label: pick(english, "上游等待你的处理", "Upstream awaits your input")};
+      if (from?.state === "running") return {state: "active", label: pick(english, "上游执行中，下游尚未启动", "Upstream is working; downstream has not started")};
     }
+    return {state: "idle", label: to?.label || pick(english, "等待任务", "Waiting for task")};
   }
 
-  window.BotsTeamPipeline = { MAX_TASKS, stages, nodeState, view, stageLabel, cleanupPending, UI };
+  // Diagram-only model: a plan entry is not a node until its persisted task exists.
+  // Status never participates in geometry; first-seen order can be supplied by the UI.
+  const DIAGRAM = Object.freeze({width: 196, height: 112, gapX: 48, gapY: 20, pad: 20, heading: 32});
+  function diagram(nodes, root, tasksByID, nameOf, english = false, order = new Map()) {
+    const seen = new Set(), real = nodes.filter(node => {
+      const id = node.work?.task_id;
+      if (!id || !tasksByID.has(id) || id === root?.id || seen.has(id)) return false;
+      seen.add(id); return true;
+    }).map(node => ({...node, id: node.work.task_id}));
+    real.sort((a, b) => (order.get(a.id) ?? Infinity) - (order.get(b.id) ?? Infinity));
+    // A new batch keeps its direct earlier dependencies as reference nodes only.
+    // Do not pull in their ancestors or confuse the scheduler with work provenance.
+    const dependencyIDs = node => [...new Set([...(node.dependencies || []), ...(tasksByID.get(node.id)?.dependency_task_ids || [])])].filter(id => id !== node.id);
+    const references = new Map(), sameScope = (a, b) => ["project_id", "conversation_id", "channel"].every(key => (a[key] || "") === (b[key] || ""));
+    for (const node of real) for (const id of dependencyIDs(node)) {
+      if (seen.has(id) || id === root?.id || references.has(id)) continue;
+      const source = tasksByID.get(id), task = tasksByID.get(node.id);
+      if (!source || !root || source.parent_id !== root.id || !sameScope(source, root) || !sameScope(source, task)) continue;
+      const work = {key: id, task_id: id, assigned_employee_id: source.assigned_employee_id, kind: source.kind};
+      references.set(id, {id, work, reference: true, ...nodeState(work, source, {tasks: []}, tasksByID, nameOf, english)});
+    }
+    const all = [...references.values(), ...real], byID = new Map(all.map(node => [node.id, node])), edges = [], depths = new Map();
+    for (const node of real) {
+      const task = tasksByID.get(node.id), declared = dependencyIDs(node);
+      const dependencies = declared.filter(id => byID.has(id) || id === root?.id);
+      if (declared.length) for (const from of dependencies) {
+        const source = byID.get(from), review = (tasksByID.get(from)?.kind || source?.work.kind) === "review";
+        edges.push({from, to: node.id, kind: review && source?.state === "changes" ? "rework" : "dependency"});
+      }
+      else if (task.parent_id && task.parent_id !== node.id && (byID.has(task.parent_id) || task.parent_id === root?.id))
+        edges.push({from: task.parent_id, to: node.id, kind: "delegation"});
+    }
+    const depth = (id, visiting = new Set()) => {
+      if (depths.has(id)) return depths.get(id);
+      if (visiting.has(id)) return 0;
+      const next = new Set(visiting); next.add(id);
+      const incoming = edges.filter(edge => edge.to === id && byID.has(edge.from));
+      const value = Math.max(references.size && !byID.get(id)?.reference ? 1 : 0, ...incoming.map(edge => depth(edge.from, next) + 1));
+      depths.set(id, value); return value;
+    };
+    const columns = [];
+    for (const node of all) (columns[depth(node.id)] ||= []).push(node);
+    const groups = columns.filter(Boolean), showRoot = root && (!references.size || edges.some(edge => edge.from === root.id));
+    if (showRoot && real.length) {
+      const state = nodeState({kind: root.kind}, root, {tasks: []}, tasksByID, nameOf, english);
+      if (nodes.every(node => terminal(tasksByID.get(node.work?.task_id)?.status))) { state.state = "done"; state.label = pick(english, "本批已结束", "Batch ended"); }
+      else if (root.phase === "waiting_children" && !terminal(root.status) && !root.control?.user_interrupted) state.label = pick(english, "等待成员", "Waiting for team");
+      groups.unshift([{id: root.id, work: {task_id: root.id}, ...state, coordinator: true}]);
+    }
+    const {width, height, gapX, gapY, pad, heading} = DIAGRAM, rows = Math.max(1, ...groups.map(group => group.length));
+    const placed = groups.flatMap((group, column) => group.map((node, row) => {
+      const task = node.coordinator ? root : tasksByID.get(node.id);
+      return {...node, name: nameOf(task.assigned_employee_id || node.work.assigned_employee_id || ""),
+        title: task.title || node.work.title || "", review: (task.kind || node.work.kind) === "review", column,
+        x: pad + column * (width + gapX), y: pad + heading + row * (height + gapY) + (rows - group.length) * (height + gapY) / 2};
+    }));
+    const lanes = groups.map((group, index) => ({x: pad + index * (width + gapX),
+      label: group[0].coordinator ? pick(english, "调度", "COORDINATE")
+        : group.every(node => node.reference) ? pick(english, "前序任务", "PRIOR TASKS")
+        : group.every(node => (tasksByID.get(node.id)?.kind || node.work.kind) === "review") ? pick(english, "审查", "REVIEW")
+        : index === (showRoot ? 1 : 0) + (references.size ? 1 : 0) ? pick(english, "执行", "EXECUTE") : pick(english, "依赖执行", "FOLLOW-ON")}));
+    return {nodes: placed, edges, lanes, total: real.length,
+      running: real.filter(node => node.state === "running").length,
+      attention: real.filter(node => ["approval", "blocked", "changes", "failed"].includes(node.state)).length,
+      width: pad * 2 + Math.max(0, groups.length - 1) * (width + gapX) + width,
+      height: pad * 2 + heading + rows * (height + gapY) - gapY};
+  }
+
+  window.BotsTeamPipeline = { MAX_TASKS, stages, nodeState, view, stageLabel, cleanupPending, DIAGRAM, diagram, routeState };
 })();

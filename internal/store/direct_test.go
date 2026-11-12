@@ -82,6 +82,18 @@ func TestDirectorylessAttachPreservesHistoryAndOwnership(t *testing.T) {
 	if err = s.SaveMemory(ctx, projectMemory); err != nil {
 		t.Fatal(err)
 	}
+	// Active legacy project facts must never become public just by attaching.
+	if _, err = s.AttachDirectorylessChat(ctx, first.AssignedEmployeeID, target.ID); !errors.Is(err, ErrDirectConflict) {
+		t.Fatalf("private project fact was published: %v", err)
+	}
+	unchanged, _ := s.GetTask(ctx, first.ID)
+	if unchanged.ProjectID != source.ID {
+		t.Fatal("rejected attach partially moved history")
+	}
+	if _, err = s.ReviewMemory(ctx, projectMemory.ID, source.ID, projectMemory.Revision, core.VerificationStale, "explicit user archive"); err != nil {
+		t.Fatal(err)
+	}
+	projectMemory, _ = s.GetMemory(ctx, projectMemory.ID)
 	skill := &core.Skill{ProjectID: source.ID, EmployeeID: first.AssignedEmployeeID, Name: "chat-skill", Description: "Chat documentation", Body: "Keep this document", Active: true}
 	if err = s.SaveSkill(ctx, skill); err != nil {
 		t.Fatal(err)
@@ -133,7 +145,7 @@ func TestDirectorylessAttachPreservesHistoryAndOwnership(t *testing.T) {
 	}
 	for _, m := range []*core.MemoryEntry{memory, projectMemory} {
 		after, err := s.GetMemory(ctx, m.ID)
-		if err != nil || after.ProjectID != target.ID || after.ConversationID != attached.ConversationID || after.Scope != m.Scope || after.EmployeeID != m.EmployeeID || after.Revision != m.Revision {
+		if err != nil || after.ProjectID != source.ID || after.ConversationID != m.ConversationID || after.Scope != m.Scope || after.EmployeeID != m.EmployeeID || after.Revision != m.Revision {
 			t.Fatalf("memory ownership: %+v %v", after, err)
 		}
 	}
@@ -143,9 +155,13 @@ func TestDirectorylessAttachPreservesHistoryAndOwnership(t *testing.T) {
 	}
 	for _, m := range []*core.MemoryEntry{memory, projectMemory} {
 		revision, err := s.GetMemoryRevision(ctx, m.ID, m.Revision)
-		if err != nil || revision.ProjectID != target.ID || revision.ConversationID != attached.ConversationID || revision.Scope != m.Scope || revision.Content != m.Content {
+		if err != nil || revision.ProjectID != source.ID || revision.ConversationID != m.ConversationID || revision.Scope != m.Scope || revision.Content != m.Content {
 			t.Fatalf("memory revision lost ownership/content: %+v %v", revision, err)
 		}
+	}
+	// Source-task relocation must not break management of preserved experience.
+	if _, err = s.ReviewMemory(ctx, memory.ID, source.ID, memory.Revision, core.VerificationStale, "archive after attach"); err != nil {
+		t.Fatalf("preserved memory became unmanageable: %v", err)
 	}
 	skillRevision, err := s.GetSkillRevision(ctx, skill.ID, skill.Revision)
 	if err != nil || skillRevision.ProjectID != target.ID || skillRevision.EmployeeID != skill.EmployeeID || skillRevision.Body != skill.Body {

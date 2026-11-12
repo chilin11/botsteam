@@ -48,6 +48,19 @@ resources/extensions/control.ts ── Pi 工具与 Go 权限/执行 API 之间�
 
 `app.js` 只装配依赖、转发 `openFile/saveCurrentFile`、组合全应用未保存状态。`Workbench` 保留面板、浏览器和 Markdown 预览，不接管 CAS 或文件导航代次。`window.BotsTeamHasUnsavedChanges` 是网页与桌面退出共用的契约。
 
+### 角色编辑器与界面文案
+
+`web/roles.js` 的 `BotsTeamRoles` 独占「设置 → 模型与角色」的编辑状态：正在编辑的角色、未保存草稿基线、保存锁，以及表单、模型选择器、思考等级和保存/删除/复制请求。成员名单、服务商和模型元数据仍由 `app.js` 持有，经构造参数的 getter 读取，保存后通过 `setEmployees/reloadEmployees` 写回。
+
+- `open(id)`、`select(id)`、`load(id)`：打开/切换角色；有未保存修改时先确认。
+- `save()`、`remove()`、`duplicate()`：请求与反馈；保存期间整面板锁定。
+- `hasChanges()`、`canDiscard()`、`discard()`、`saving`：关闭设置、切换项目及退出保护共用的草稿契约。
+- `renderList()`、`renderProviders()`、`refreshModels()`、`localize()`：名单、服务商或语言变化后的刷新入口。
+
+`web/i18n.js` 是 `app.js` 与静态标记（`data-i18n`）共用的文案表，每个键一行 `[中文, English]`，缺一种语言一眼可见；功能模块的文案仍留在各自模块。静态标记里写成「中文 / English」的文本须带 `data-i18n-pair`（属性 `aria-label/title/placeholder` 自动处理），由 `localize.js` 只显示当前语言——该机制是显式 opt-in，不会作用于用户或模型文本。
+
+技能与记忆只有一个入口：「设置 → 技能与记忆」；侧栏和 `+` 菜单都打开该分区。插件表格内嵌在「设置 → 插件」，不再叠加第二层弹窗。
+
 ### Engine 事件管线
 
 `internal/engine/run_events.go` 集中可靠订阅、消息边界、文字/思考合批、工具变更观测及单一统计刷新 worker。`lifecycle.go` 保留唯一关闭顺序：停止刷新 → 最终统计 → 关闭 Client → 排空事件/清理 → 终态事务。提取事件处理不能改变这条顺序、可靠订阅或 SSH unknown 隔离。
@@ -71,7 +84,7 @@ resources/extensions/control.ts ── Pi 工具与 Go 权限/执行 API 之间�
 
 ## 接入检查
 
-- `npm run check`：工具预算、安全 DOM、桌面白名单、前端入口脚本存在/语法/重复/构造器加载顺序、共享扩展函数及大文件棘轮。入口规则不是完整 JS 依赖分析，真实页面验收仍必要。
+- `npm run check`：工具预算、安全 DOM、桌面白名单、前端入口脚本存在/语法/重复/构造器加载顺序、图标名已定义（未定义的名字会静默回落成机器人图标）、共享扩展函数及大文件棘轮。入口规则不是完整 JS 依赖分析，真实页面验收仍必要。
 - `node --test scripts/*.test.cjs`：现有 UI/协议回归；编辑器独立用例在 `scripts/file-editor.test.cjs`。
 - `BOTSTEAM_PI_PATH="$PWD/resources/pi-engine/pi" go test -count=1 -race ./...`、`go vet ./...`；开发时先选最小相关模块，集成负责人再集中做发布检查。
 - `npm run desktop:test`：隔离 Electron/Chromium 宿主验证，不使用正式数据库或付费模型。
@@ -82,4 +95,6 @@ resources/extensions/control.ts ── Pi 工具与 Go 权限/执行 API 之间�
 ## 保留的后续结构债
 
 - 本地 Run 准备仍在 `main.go` 闭包，远端准备属于 `api.Server`，存在对象装配回环；后续先提取可独立测试的本地准备函数，不在发布前迁移整个远端服务。
-- `app.js` 仍含角色设置、聊天编排等职责；`MainActivity` 仍含连接/流/导航。后续按真实功能边界逐步提取，不以一次清空入口或零大文件为目标。
+- `app.js` 仍含聊天编排、时间线渲染和权限审批卡片；`MainActivity` 仍含连接/流/导航。后续按真实功能边界逐步提取，不以一次清空入口或零大文件为目标。
+- 时间线卡片（`createChatCard`）里仍构建一套始终隐藏的「执行详情」区域（上下文仪表、打断/继续/改派按钮）：主对话已是纯发言视图，这些操作实际由工作台成员详情与成员栏提供。它被大量回归用例引用，发布后再连同用例一起收敛。
+- `style.css` 是按迭代叠加的单文件（约 1750 行），同一选择器在多处被后续规则覆盖；本轮只做定点修复。后续按区域拆分并合并重复断点，需配合真实页面截图回归。

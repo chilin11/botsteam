@@ -5,7 +5,7 @@
   },
   "large-files": {
     "internal/piruntime/client.go": 922,
-    "web/app.js": 3219
+    "web/app.js": 2530
   },
   "exec-command-context": {
     "internal/api/diff.go": 1,

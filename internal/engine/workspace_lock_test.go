@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-func TestWorkspaceLocksSerializeSameAndNestedRootsOnly(t *testing.T) {
+func TestWorkspaceLocksSerializeSameRootOnly(t *testing.T) {
 	e := &Engine{sem: make(chan struct{}, 2), roots: map[string]*rootLease{}, changed: make(chan struct{})}
 	root := t.TempDir()
 	project := filepath.Join(root, "project")
@@ -16,13 +16,13 @@ func TestWorkspaceLocksSerializeSameAndNestedRootsOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, other := range []string{project, filepath.Join(project, "nested"), root} {
+	for _, other := range []string{project} {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 		if unlock, err := e.acquire(ctx, other); !errors.Is(err, context.DeadlineExceeded) {
 			if unlock != nil {
 				unlock()
 			}
-			t.Fatalf("overlapping roots ran together: %s %v", other, err)
+			t.Fatalf("same workspace ran twice: %s %v", other, err)
 		}
 		cancel()
 	}
@@ -62,14 +62,13 @@ func TestTeamSiblingsShareLaneButOtherConversationsWait(t *testing.T) {
 		}
 		cancel()
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
-	if unlock, err := e.acquireLane(ctx, filepath.Join(root, "nested"), "team:a", nil); !errors.Is(err, context.DeadlineExceeded) {
-		if unlock != nil {
-			unlock()
-		}
-		t.Fatal("nested root shared a team lane")
-	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	independent, err := e.acquireLane(ctx, filepath.Join(root, "nested"), "team:a", nil)
 	cancel()
+	if err != nil {
+		t.Fatal("a distinct nested workspace was blocked", err)
+	}
+	independent()
 	// Lane free but slots exhausted: the waiter reports run_slot_queue once.
 	other, _ := e.acquireLane(context.Background(), filepath.Join(t.TempDir(), "x"), "", nil)
 	waited := make(chan struct{}, 1)

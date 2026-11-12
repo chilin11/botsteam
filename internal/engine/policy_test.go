@@ -61,3 +61,52 @@ func TestUserResolvablePrerequisitesWaitForDecision(t *testing.T) {
 		t.Fatal("Leader continuation must keep user-resolvable blockers interactive")
 	}
 }
+
+func TestVisibleProgressPolicyAppliesToEveryBot(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		role   string
+		leader bool
+	}{
+		{"leader", "leader", true},
+		{"member", "backend", false},
+		{"direct", "engineer", false},
+		{"reviewer", "reviewer", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prompt := systemPrompt(&core.Employee{Name: tc.name, Role: tc.role}, tc.leader)
+			for _, rule := range []string{
+				"All Bots, including delegated members and reviewers",
+				"Before your first tool call",
+				"same assistant message as that tool call",
+				"brief update at meaningful milestones",
+				"If one phase spans several tool batches",
+				"do not wait until the final reply to say anything",
+				"1-2 short sentences",
+				"established facts and the immediate next action",
+				"Hidden reasoning and todo_write do not replace spoken progress",
+				"Do not announce every read/grep/edit",
+				"Do not add tool calls, polling, timed heartbeats or extra model requests",
+				"The final response is compact",
+			} {
+				if !strings.Contains(prompt, rule) {
+					t.Fatalf("missing shared progress rule %q", rule)
+				}
+			}
+			if strings.Contains(prompt, "other Bots report through their final response") {
+				t.Fatal("member scope must not imply final-only communication")
+			}
+		})
+	}
+}
+
+func TestArtifactReportingUsesDirectWorkspaceLinks(t *testing.T) {
+	for _, leader := range []bool{false, true} {
+		prompt := systemPrompt(&core.Employee{Role: "engineer"}, leader)
+		for _, rule := range []string{"include a Markdown file link to the exact workspace artifact path", "Do not provide only an scp command", "or invent an HTTP download URL", "do not claim a file has already been downloaded to the user's device"} {
+			if !strings.Contains(prompt, rule) {
+				t.Fatalf("missing artifact reporting rule %q", rule)
+			}
+		}
+	}
+}

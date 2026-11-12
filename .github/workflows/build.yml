@@ -30,8 +30,20 @@ jobs:
         with:
           node-version: '24'
 
+      - name: Cache verified Electron downloads
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/electron
+            ~/.cache/electron
+            ~/AppData/Local/electron/Cache
+          key: electron-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
+
       - name: Install Electron Build Dependencies
         run: npm ci
+
+      - name: Prepare locked Electron binary (download retries only)
+        run: node scripts/ensure-electron.cjs
 
       - name: Validate Chromium Browser Host
         run: npm run desktop:test
@@ -107,8 +119,20 @@ jobs:
         with:
           node-version: '24'
 
+      - name: Cache verified Electron downloads
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/electron
+            ~/.cache/electron
+            ~/AppData/Local/electron/Cache
+          key: electron-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
+
       - name: Install Electron Build Dependencies
         run: npm ci
+
+      - name: Prepare locked Electron binary (download retries only)
+        run: node scripts/ensure-electron.cjs
 
       - name: Setup Python
         uses: actions/setup-python@v5
@@ -185,6 +209,9 @@ jobs:
         uses: msys2/setup-msys2@v2
         with:
           msystem: MINGW64
+          # Official Windows runners already include MSYS2; avoid a second
+          # GitHub release download before installing the explicit GCC package.
+          release: false
           install: mingw-w64-x86_64-gcc
 
       - name: Select explicit CGO compiler
@@ -197,8 +224,20 @@ jobs:
           printf 'CC=%s\n' "$(cygpath -m /mingw64/bin/gcc.exe)" >> "$(cygpath -u "$GITHUB_ENV")"
           printf '%s\n' "$(cygpath -m /mingw64/bin)" >> "$(cygpath -u "$GITHUB_PATH")"
 
+      - name: Cache verified Electron downloads
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/electron
+            ~/.cache/electron
+            ~/AppData/Local/electron/Cache
+          key: electron-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
+
       - name: Install locked Electron build dependencies
         run: npm ci
+
+      - name: Prepare locked Electron binary (download retries only)
+        run: node scripts/ensure-electron.cjs
 
       - name: Offline packaging fixtures and PowerShell syntax
         run: |
@@ -211,8 +250,8 @@ jobs:
       - name: Native desktop shell and owned-pipe lifecycle regressions
         run: node --test scripts/windows-runtime.test.cjs
 
-      - name: Native SQLite, plugin process, lifecycle, ACL and SSH tests (CGO enabled)
-        run: go test -count=1 -v ./internal/store ./internal/plugins ./internal/process ./internal/safefile ./internal/remotessh
+      - name: Native SQLite, official tools, plugin process, lifecycle, ACL and SSH tests (CGO enabled)
+        run: go test -count=1 -v ./internal/store ./internal/plugins ./internal/officialplugins/... ./internal/pluginkit ./internal/process ./internal/safefile ./internal/remotessh
 
       - name: Validate Electron Chromium browser host on Windows
         run: npm run desktop:test

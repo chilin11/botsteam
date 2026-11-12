@@ -1,5 +1,6 @@
 'use strict';
-// No Go, paid model, daily database, clipboard or OS input is used.
+// No Go, paid model, daily database or OS input is used. Optional
+// BOTSTEAM_CLIPBOARD_TEST=1 writes fixed test text to the real system clipboard.
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');

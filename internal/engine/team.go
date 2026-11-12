@@ -107,7 +107,7 @@ type dependencyOutcome struct {
 
 func compactDependency(dep *core.Task) dependencyOutcome {
 	out := dependencyOutcome{TaskID: dep.ID, Title: store.BoundText(dep.Title, 512), EmployeeID: dep.AssignedEmployeeID, Summary: store.BoundText(dep.ResultSummary, 4000)}
-	out.Truncated = len(out.Summary) != len(dep.ResultSummary)
+	out.Truncated = len(out.Summary) != len(dep.ResultSummary) || strings.HasSuffix(dep.ResultSummary, "\n[bounded]")
 	if h := dep.Handoff; h != nil {
 		out.Revision = h.Revision
 		out.Evidence, out.Blockers = store.BoundText(h.TestEvidence, 400), store.BoundText(h.UnresolvedIssues, 600)

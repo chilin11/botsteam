@@ -45,9 +45,10 @@
   }
   function resizeInput(input) {
     input.style.height = "auto";
-    const height = Math.max(60, Math.min(200, input.scrollHeight));
+    const style = window.getComputedStyle?.(input), min = parseFloat(style?.minHeight) || 60, max = parseFloat(style?.maxHeight) || 200;
+    const height = Math.max(min, Math.min(max, input.scrollHeight));
     input.style.height = `${height}px`;
-    input.style.overflowY = input.scrollHeight > 200 ? "auto" : "hidden";
+    input.style.overflowY = "auto";
   }
   // Accepted inputs only, scoped like drafts; never a second model transcript.
   class InputHistory {

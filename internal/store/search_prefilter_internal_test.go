@@ -29,6 +29,7 @@ func TestMemoryPrefilterMatchesFullScan(t *testing.T) {
 			scope, kind, employee = core.ScopeProject, "rule", ""
 		}
 		m := &core.MemoryEntry{ProjectID: "proj_botsteam", EmployeeID: employee, SourceTaskID: "cur", Scope: scope, Kind: kind, Source: "bot", Verification: core.VerificationRecorded, Title: fmt.Sprintf("T%d %s", i, texts[(i+3)%len(texts)]), Content: fmt.Sprintf("%s #%d", text, i)}
+		m.Aliases = []string{"粘贴按钮异常", "Clipboard"}
 		if err = s.SaveMemory(ctx, m); err != nil {
 			t.Fatal(err)
 		}
@@ -38,7 +39,7 @@ func TestMemoryPrefilterMatchesFullScan(t *testing.T) {
 	if _, err = s.db.Exec(`UPDATE memories SET search_text='' WHERE id=(SELECT id FROM memories WHERE content LIKE '%pgx%' LIMIT 1)`); err != nil {
 		t.Fatal(err)
 	}
-	for _, q := range []string{"连接池", "连接", "api_key", "API", "gin", "server/db.go", "école", "straße", "timeout 部署", "snake_case_name", "x", "规则 前端 react pool", "！！"} {
+	for _, q := range []string{"连接池", "连接", "api_key", "API", "gin", "server/db.go", "école", "straße", "timeout 部署", "snake_case_name", "x", "规则 前端 react pool", "！！", "粘贴按钮异常", "clipboard", "the please", "C++"} {
 		searchPrefilter = false
 		want, err1 := s.SearchTaskMemories(ctx, "proj_botsteam", "bot_frontend", "cur", q, 100)
 		searchPrefilter = true
@@ -79,7 +80,7 @@ func TestSearchTextRepairedOnOpen(t *testing.T) {
 	got, err := s.SearchTaskMemories(ctx, "proj_botsteam", "bot_frontend", "cur", "迁移", 10)
 	found := false
 	for _, entry := range got {
-		found = found || entry.ID == m.ID // project rules always qualify alongside
+		found = found || entry.ID == m.ID
 	}
 	if err != nil || !found {
 		t.Fatalf("stale search text was not repaired: %v %v", got, err)

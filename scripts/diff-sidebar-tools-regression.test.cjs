@@ -54,6 +54,8 @@ function createEnv() {
   el('viewport').width = 1600;
 
   const doc = {
+    listeners: {},
+    addEventListener(k, fn) { this.listeners[k] = fn; },
     getElementById: el,
     querySelector: sel => el(sel === '.app-viewport' ? 'viewport' : sel),
     querySelectorAll: () => [],
@@ -75,7 +77,7 @@ function createEnv() {
     cancelAnimationFrame: id => frames.delete(id)
   };
   vm.createContext(ctx);
-  for (const f of ['remote.js', 'activity.js', 'messages.js', 'workbench.js', 'layout.js', 'turn-changes.js']) {
+  for (const f of ['remote.js', 'activity.js', 'messages.js', 'file-actions.js', 'workbench.js', 'layout.js', 'turn-changes.js']) {
     vm.runInContext(fs.readFileSync(path.join(__dirname, '../web', f), 'utf8'), ctx);
   }
   return { ctx, doc, el, storage, flush: () => { const b = [...frames.values()]; frames.clear(); b.forEach(fn => fn()); } };
@@ -110,6 +112,7 @@ test('sidebar resizer allows dragging, double click reset, and remembers width i
   const { ctx, el, storage, flush } = createEnv();
   const layout = new ctx.window.BotsTeamLayout();
   layout.init();
+  assert.equal(typeof ctx.document.listeners.keydown, 'function', 'overlay keyboard handling is registered');
 
   const handle = el('sidebar-resizer');
   const sidebar = el('app-sidebar');

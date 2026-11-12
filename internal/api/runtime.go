@@ -102,6 +102,21 @@ func (s *Server) extraRoutes() {
 		_, _ = s.store.RecordEvent(r.Context(), "", "", "plugin_enable", string(audit))
 		writeJSON(w, 200, map[string]bool{"ok": true})
 	})
+	// Explicit user action only: replace one installed package with the copy
+	// shipped in this app build. Never triggered by startup or by a Bot.
+	s.mux.HandleFunc("POST /api/plugins/{id}/update", func(w http.ResponseWriter, r *http.Request) {
+		if s.services.Plugins == nil {
+			writeError(w, 503, "plugins unavailable")
+			return
+		}
+		if err := s.services.Plugins.UpdateBundled(r.PathValue("id")); err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		audit, _ := json.Marshal(map[string]any{"plugin_id": r.PathValue("id"), "updated_from_bundle": true})
+		_, _ = s.store.RecordEvent(r.Context(), "", "", "plugin_update", string(audit))
+		writeJSON(w, 200, s.services.Plugins.List())
+	})
 	s.mux.HandleFunc("POST /api/skills", s.handleCreateSkill)
 	s.mux.HandleFunc("GET /api/skills/{id}", s.handleSkillDetail)
 	s.mux.HandleFunc("GET /api/skills", func(w http.ResponseWriter, r *http.Request) {
@@ -150,11 +165,23 @@ func (s *Server) serveRuntime(w http.ResponseWriter, r *http.Request, run permis
 			writeError(w, 403, "plugin catalog unavailable for SSH workspaces")
 			return
 		}
-		if s.services.Plugins == nil {
-			writeJSON(w, 200, []any{})
+		var req struct {
+			PluginID string `json:"plugin_id"`
+		}
+		if decode(r, &req) != nil {
+			writeError(w, 400, "invalid catalog request")
 			return
 		}
-		writeJSON(w, 200, s.services.Plugins.Catalog())
+		if s.services.Plugins == nil {
+			writeJSON(w, 200, map[string]any{"detail": "full", "plugins": []any{}})
+			return
+		}
+		catalog, err := s.services.Plugins.Catalog(req.PluginID)
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, catalog)
 	case "/api/runtime/release":
 		var req struct {
 			CallID string `json:"call_id"`

@@ -124,6 +124,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/team/stop", s.handleTeamStopAll)
 	s.mux.HandleFunc("POST /api/team/pivot", s.handleTeamPivot)
 	s.mux.HandleFunc("GET /api/memories", s.handleListMemories)
+	s.mux.HandleFunc("GET /api/memories/{id}", s.handleGetMemory)
 	s.mux.HandleFunc("POST /api/memories", s.handleCreateMemory)
 	s.mux.HandleFunc("POST /api/memories/{id}/review", s.handleReviewMemory)
 	s.mux.HandleFunc("GET /api/memories/{id}/revisions/{revision}", s.handleMemoryRevision)

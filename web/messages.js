@@ -104,7 +104,9 @@
       if(event.type==="tool_execution_end") {run.tools.delete(data.toolCallId||event.id);run.pendingImages.delete(data.toolCallId||event.id);if(run.phase!=="waiting_children")run.phase=run.tools.size?"tool":"responding";}
       if(["tool_execution_start","tool_execution_end"].includes(event.type)) {
         const at=Date.parse(event.created_at);
-        if(Number.isFinite(at)&&(!run.lastActivity||at>=run.lastActivity.at))run.lastActivity={at,tool:data.toolName||"",ended:event.type==="tool_execution_end",error:!!data.isError};
+        // Only a short target (file path or command) is kept for one-line status rows.
+        const args=data.args&&typeof data.args==="object"?data.args:{},text=value=>typeof value==="string"?value.slice(0,1024):"";
+        if(Number.isFinite(at)&&(!run.lastActivity||at>=run.lastActivity.at))run.lastActivity={at,tool:data.toolName||"",ended:event.type==="tool_execution_end",error:!!data.isError,args:{path:text(args.path||args.file_path||args.filePath),command:text(args.command||args.cmd)}};
       }
       if(["permission_requested","permission_pending"].includes(event.type))run.approvals.add(data.id||event.id);
       else if(event.type.startsWith("permission_"))run.approvals.delete(data.id||event.id);
@@ -112,19 +114,21 @@
       else if(event.type==="question_answered"||event.type==="question_cancelled")run.questions.delete(data.id||event.id);
       if(event.type==="task_phase"&&data.phase==="waiting_children"){run.tools.clear();run.pendingImages.clear();}
       if(event.type==="remote_execution"&&data.state==="unknown"){run.phase="cleanup_unknown";run.tools.clear();run.approvals.clear();run.questions.clear();run.pendingImages.clear();}
-      if (["task_completed","task_failed","task_cancelled","task_interrupted"].includes(event.type)) { run.status=event.type.slice(5); run.summary=data.summary || ""; run.finalText=event.type==="task_failed" ? run.summary : typeof data.reply==="string"?data.reply:undefined; run.terminal=true;run.endedAt=event.created_at;run.endEventID=event.id;run.tools.clear();run.approvals.clear();run.questions.clear();run.pendingImages.clear(); }
+      if (["task_completed","task_failed","task_cancelled","task_interrupted"].includes(event.type)) { run.status=event.type.slice(5); run.summary=data.summary || ""; run.savedReply=typeof data.reply==="string" && (event.type!=="task_failed" || data.reply) ? data.reply : undefined; run.finalText=event.type==="task_failed" ? run.summary : run.savedReply; run.terminal=true;run.endedAt=event.created_at;run.endEventID=event.id;run.tools.clear();run.approvals.clear();run.questions.clear();run.pendingImages.clear(); }
       return true;
     }
     response(task,run,latest=true,now=Date.now()) {
       if(!latest||run?.terminal||terminal(task.status))return null;
       if(["cleanup_unknown","waiting_cleanup"].includes(task.phase))return {kind:task.phase};
       if(run?.phase==="cleanup_unknown")return {kind:"cleanup_unknown"};
+      if(task.control?.user_interrupted)return {kind:"stopping"};
       if(task.control?.dispatch_paused)return {kind:"dispatch_paused"};
       if(run?.approvals?.size||task.phase==="waiting_approval")return {kind:"waiting_approval"};
       if(run?.questions?.size||task.phase==="waiting_input")return {kind:"waiting_input"};
       if(run?.retry)return {kind:"retry",...run.retry};
       if(["waiting_children","waiting_dependency","conversation_queue","workspace_queue","run_slot_queue","queued"].includes(run?.phase||task.phase))return {kind:run?.phase||task.phase};
       if(run?.tools?.size)return {kind:"tool",tool:[...run.tools.values()].at(-1)};
+      if(run?.lastStream==="thinking" && run.thinking)return {kind:"thinking"};
       if(run?.phase==="typing"&&now-(run.textAt||0)>=0&&now-run.textAt<1600)return {kind:"typing"};
       if(task.status==="pending")return {kind:"queued"};
       return {kind:run?.phase==="starting"?"starting":"responding"};
@@ -272,7 +276,7 @@
         const dots=node("span","response-dots");dots.setAttribute("aria-hidden","true");for(let i=0;i<3;i++)dots.appendChild(node("i",""));
         ref.presenceLabel=node("span","response-label");ref.presenceTime=node("time","response-last-time");ref.presence.append(dots,ref.presenceLabel,ref.presenceTime);ref.authorInfo.appendChild(ref.presence);
       }
-      const state=entry.activity;ref.presence.hidden=!state;ref.typingCursor.style.display=state?.kind==="typing"&&entry.text?"inline-block":"none";
+      const state=entry.activity;ref.presence.hidden=!state;if(!state)ref.presence.dataset.busy="false";ref.typingCursor.style.display=state?.kind==="typing"&&entry.text?"inline-block":"none";
       // Main team conversation is speech-only. Full replies stay inline; tools and
       // context live in the right-side IDE view, never inside a disclosure here.
       const last=entry.lastActivity,view=last&&window.BotsTeamActivity?.describe({name:last.tool,args:{},ended:last.ended,error:last.error},english,entry.status);
@@ -283,14 +287,16 @@
       if(!state && entry.loopRound) { ref.presence.hidden=false; ref.presenceTime.hidden=true; const loop=entry.loopRound, summary=entry.summary||entry.task?.result_summary||""; let outcome=english?"stopped or incomplete; not verified":"已停止或未完成，未验证"; if(entry.status==="completed")outcome=english?"model-reported, not independently verified":"模型报告结果，未独立验证"; else if(summary.includes("round limit"))outcome=english?"round limit reached; not verified":"达到轮次上限，未验证"; else if(summary.includes("Loop blocked"))outcome=english?"blocked; not verified":"遇到阻碍，未验证"; ref.presenceLabel.textContent=`Loop ${loop.round}${loop.max ? `/${loop.max}` : ""} · ${outcome}`; ref.presence.dataset.state="settled"; return; }
       if(!state)return;
       const labels={typing:["正在回复","Replying"],responding:["等待响应","Waiting for response"],starting:["正在启动","Starting"],queued:["已收到 · 等待执行","Received · queued"],waiting_children:["等待本轮成员交付","Waiting for this turn’s members"],waiting_dependency:["等待前置交付","Waiting for dependency"],workspace_queue:["等待工作区","Waiting for workspace"],run_slot_queue:["等待空闲执行位","Waiting for a run slot"],waiting_approval:["等待你的授权","Waiting for your approval"],dispatch_paused:["自动派工已暂停","Auto-dispatch paused"]};
+      labels.thinking=["思考中", "Thinking"]; labels.stopping=["正在停止", "Stopping"];
       labels.conversation_queue = ["等待前一条回复", "Waiting for the previous response"];
       labels.waiting_input=["等待你的选择","Waiting for your choice"];
       labels.cleanup_unknown=["已中断 · 清理待核验","Interrupted · cleanup unconfirmed"];
       labels.waiting_cleanup=["等待远端清理","Waiting for remote cleanup"];
       const retryReasons={rate_limit:["服务商限流 (429)","Provider rate limit (429)"],network:["网络中断","Network error"],overloaded:["服务暂时繁忙","Provider unavailable"],quota:["服务商额度或账单限制","Provider quota or billing limit"],unknown:["请求暂时失败","Temporary request failure"]};
-      const label=state.kind==="retry" ? `${(retryReasons[state.category]||retryReasons.unknown)[english?1:0]} · ${english?"Retry":"重试"} ${state.attempt}/${state.max} · ${Math.ceil(state.delay/1000)}s` : speechOnly && ["tool", "responding"].includes(state.kind) ? (english ? "Working" : "执行中") : state.kind==="tool"?(window.BotsTeamActivity?.describe({name:state.tool,args:{}},english).title||(english?"Using tool":"正在使用工具")):(labels[state.kind]||labels.responding)[english?1:0];
+      const label=state.kind==="retry" ? `${(retryReasons[state.category]||retryReasons.unknown)[english?1:0]} · ${english?"Retry":"重试"} ${state.attempt}/${state.max} · ${Math.ceil(state.delay/1000)}s` : state.kind==="tool" ? (window.BotsTeamTeamBlock?.actionText(entry,english) || window.BotsTeamActivity?.describe({name:state.tool,args:{}},english).title || (english?"Using tool":"正在使用工具")) : (labels[state.kind]||labels.responding)[english?1:0];
       const loop = entry.loopRound; const displayLabel = loop ? `Loop ${loop.round}${loop.max ? `/${loop.max}` : ""} · ${label}` : label;
       if(ref.presenceLabel.textContent!==displayLabel)ref.presenceLabel.textContent=displayLabel;ref.presence.dataset.state=state.kind;
+      ref.presence.dataset.busy=String(["typing","thinking","responding","starting","tool","queued","waiting_children","conversation_queue","workspace_queue","run_slot_queue"].includes(state.kind));
       if(speechOnly)ref.presenceTime.hidden=true;
     }
     layout(entries,nodes,tasks,scope,english=false){
@@ -298,22 +304,35 @@
       const projection=new Messages(),groups=projection.group(entries,tasks),rendered=new Map(entries.map((entry,index)=>[entry.id,nodes[index]]));
       const latestTeam=[...groups].reverse().find(group=>group.children.length)?.id;
       const owners=new Map(groups.flatMap(group=>group.entries.map(entry=>[entry.id,group]))),segments=[];
+      // One voice per turn: the Leader. Members are rows in its team block and
+      // their full replies live in the member detail, never in the timeline. Drop
+      // them before splitting, so a late member reply can neither open a segment
+      // nor carry its turn's footer below a newer turn.
+      const members=new Set(groups.flatMap(group=>group.children.map(task=>task.id))),visible=entries.filter(entry=>!members.has(entry.task.id)),lastVisible=new Map();
+      for(const entry of visible)lastVisible.set(owners.get(entry.id),entry);
       // Task ownership must not pull a newly sent steer back above a newer turn.
       // Split only the visual wrapper when chronological entries change owners.
-      for(const entry of entries){const group=owners.get(entry.id),last=segments.at(-1);if(last?.group===group)last.entries.push(entry);else segments.push({group,entries:[entry]});}
+      for(const entry of visible){const group=owners.get(entry.id),last=segments.at(-1);if(last?.group===group)last.entries.push(entry);else segments.push({group,entries:[entry]});}
       return segments.map(segment=>{
         const group=segment.group,key=`${group.id}:${segment.entries[0].id}`;
         let turn=this.turns.get(key);if(!turn){turn=node("section","conversation-turn");turn.dataset.conversationId=group.id;this.turns.set(key,turn);}
-        const children=new Set(group.children.map(task=>task.id));
-        // Pipelines normally live inside the Leader message that created them;
-        // only legacy plans without a known Run sit right after the user message.
+        // Legacy plans without a known Run sit right after the user message.
         const ordered=[...segment.entries.filter(e=>e.kind==="user"),...segment.entries.filter(e=>e.kind==="plan"),...segment.entries.filter(e=>e.kind!=="user"&&e.kind!=="plan")];
-        const items=ordered.map(entry=>{const child=rendered.get(entry.id);if(child&&children.has(entry.task.id))child.classList.add("team-member-call");return child;}).filter(Boolean);
-        const footer=segment.entries.at(-1)===group.entries.at(-1)?this.footer?.(group,group.id===latestTeam,english):null;if(footer)items.push(...(Array.isArray(footer)?footer:[footer]));
-        reconcile(turn,items);return turn;
-      });
+        const items=ordered.map(entry=>rendered.get(entry.id)).filter(Boolean);
+        const footer=segment.entries.at(-1)===lastVisible.get(group)?this.footer?.(group,group.id===latestTeam,english):null;if(footer)items.push(...(Array.isArray(footer)?footer:[footer]));
+        reconcile(turn,items);return items.length?turn:null;
+      }).filter(Boolean);
     }
-    sending(timeline,english=false){const receipt=node("div","chat-send-receipt",english?"Sending message…":"正在发送消息…");receipt.setAttribute("role","status");timeline.appendChild(receipt);return receipt;}
+    sending(timeline,english=false,options={}) {
+      const receipt=node("div","chat-send-receipt"), user=node("div","chat-user-message"), author=node("span","chat-user-author",english?"You":"你"), bubble=node("div","chat-user-bubble",options.text||"");
+      user.append(author,bubble);
+      const bot=node("div","chat-card speech-only status-only"), header=node("div","chat-card-header"), who=node("div","chat-author"), avatar=node("span","chat-avatar"), info=node("div","chat-author-info"), name=node("span","chat-author-name",options.name||"Bot");
+      options.avatar?.(avatar);
+      const status=node("div","chat-response-state"), label=node("span","response-label",english?"Sending message…":"正在发送消息…");
+      status.setAttribute("role","status");status.dataset.state="sending";status.dataset.busy="true";
+      const dots=node("span","response-dots");dots.setAttribute("aria-hidden","true");for(let i=0;i<3;i++)dots.appendChild(node("i",""));
+      status.append(dots,label);info.append(name,status);who.append(avatar,info);header.appendChild(who);bot.appendChild(header);receipt.append(user,bot);timeline.appendChild(receipt);return receipt;
+    }
   }
   // Presentation only: markers never enter raw text, copy or final reply data.
   function renderSpeech(container,blocks,options={}) {

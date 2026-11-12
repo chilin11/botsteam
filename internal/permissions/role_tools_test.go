@@ -47,7 +47,7 @@ func TestRoleEmptyIsNotLegacyAndIndependentPermissionsRemain(t *testing.T) {
 		if run.AllowsTool("write") != (caps == nil) || run.AllowsPermission("computer_control") != (caps == nil) {
 			t.Fatal("empty selection became legacy all")
 		}
-		if !run.AllowsTool("memory_save") || !run.AllowsTool("todo_write") || !run.AllowsPermission("mcp_execute") {
+		if !run.AllowsTool("memory_save") || !run.AllowsTool("todo_write") || !run.AllowsTool("task_result") || !run.AllowsPermission("mcp_execute") {
 			t.Fatal("unrelated memory/checklist/MCP behavior changed")
 		}
 		cleanup()

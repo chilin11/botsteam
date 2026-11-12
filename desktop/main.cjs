@@ -14,6 +14,7 @@ const { SSHVault } = require('./ssh-vault.cjs');
 const { CredentialBridge } = require('./credential-bridge.cjs');
 const { webLinkMenu, openWebExternal } = require('./external-links.cjs');
 const { fileLinkMenu, fileAction } = require('./file-actions.cjs');
+const { installUIPermissions } = require('./ui-permissions.cjs');
 
 // Downloads are limited to explicit workspace files and persisted generated images.
 function downloadAllowed(url, baseURL) {
@@ -155,8 +156,7 @@ async function createWindow() {
   win.webContents.on('will-redirect', guard);
   win.webContents.on('will-attach-webview', event => event.preventDefault());
   const uiSession = win.webContents.session;
-  uiSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
-  uiSession.setPermissionCheckHandler(() => false);
+  installUIPermissions(win, baseURL);
   // Only explicit workspace/generated-image downloads are allowed. No save path is preset,
   // so the user picks the location in the native Save dialog.
   uiSession.on('will-download', (event, item) => {
@@ -166,7 +166,7 @@ async function createWindow() {
       const en = prefs.language === 'en', name = path.basename(item.getSavePath() || item.getFilename());
       const note = new Notification(state === 'completed'
         ? { title: en ? 'Download complete' : '下载完成', body: en ? `${name} · click to show in ${process.platform === 'darwin' ? 'Finder' : 'folder'}` : `${name} · 点击在${process.platform === 'darwin' ? ' Finder ' : '文件夹'}中显示` }
-        : { title: en ? 'Download failed' : '下载失败', body: en ? `${name} did not finish; the remote file may have changed or the connection dropped.` : `${name} 未完成：远端文件可能已变化或连接中断。` });
+        : { title: en ? 'Download failed' : '下载失败', body: en ? `${name} did not finish; the file may have changed or the connection dropped.` : `${name} 未完成：文件可能已变化或连接中断。` });
       if (state === 'completed') note.on('click', () => shell.showItemInFolder(item.getSavePath()));
       note.show();
     });
