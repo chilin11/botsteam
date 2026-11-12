@@ -203,6 +203,11 @@ test('native build and CI retain real CGO tests and smoke before artifact upload
   const workflow = await fs.readFile(path.join(project, '.github/workflows/build.yml'), 'utf8');
   const windows = workflow.slice(workflow.indexOf('  build-windows:'));
   assert.match(windows, /CGO_ENABLED: '1'/);
-  assert.match(windows, /go test -count=1 -v \.\/internal\/store \.\/internal\/plugins \.\/internal\/process \.\/internal\/safefile \.\/internal\/remotessh/);
+  const goTests = windows.match(/^\s+run: (go test -count=1 -v [^\r\n]+)/m)?.[1];
+  assert.ok(goTests, 'native Go tests must remain an explicit failing CI step');
+  const packages = new Set(goTests.split(/\s+/));
+  for (const pkg of ['store', 'plugins', 'officialplugins/...', 'pluginkit', 'process', 'safefile', 'remotessh']) {
+    assert.ok(packages.has(`./internal/${pkg}`), `native Windows tests must cover ${pkg}`);
+  }
   assert.ok(windows.indexOf('node scripts/windows-smoke.cjs build/electron/BotsTeam-win32-x64') < windows.indexOf('uses: actions/upload-artifact@v4'));
 });
