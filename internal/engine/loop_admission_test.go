@@ -48,8 +48,8 @@ func TestIntervalBusyFireSkipsWithoutQueuingOrConsumingCount(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if rootsOverlap(root, lane) {
-					t.Fatal("slot-only fixture overlaps the workspace")
+				if workspaceLanesConflict(root, lane) {
+					t.Fatal("slot-only fixture shares the workspace")
 				}
 			}
 			release, err := e.acquire(ctx, lane)
