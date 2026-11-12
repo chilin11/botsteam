@@ -1,0 +1,27 @@
+{
+  "protocol": 1,
+  "id": "deps-audit",
+  "name": "Dependency Audit / 依赖漏洞审计",
+  "version": "1.0.0",
+  "description": "Read project lockfiles, inventory offline or match advisories via api.osv.dev. Only ecosystem, package names and versions are sent (private package names may also be included). Read-only, no installs or shell. Matches are not proof of exploitability. / 只读项目锁文件，离线盘点或查询 OSV 漏洞公告；联网仅发送生态、包名和版本（可能含私有包名），不上传文件内容，不安装依赖、不执行命令；匹配不代表实际可利用。",
+  "command": "plugin-deps-audit",
+  "args": [],
+  "capabilities": ["file_read", "network"],
+  "tools": [
+    {
+      "name": "inventory",
+      "description": "Offline inventory of resolved dependencies in a project-relative directory or lockfile (path default '.'). No network. Supports common npm, Go, Python, Cargo, Composer, Ruby, Gradle and Pub lockfiles, best-effort parsers; unsupported entries and partial discovery are reported. Never installs or runs a package manager. Max depth 5, 128 lockfiles, 5000 unique packages.",
+      "input_schema": {"type":"object","properties":{"path":{"type":"string","minLength":1,"maxLength":500}},"additionalProperties":false}
+    },
+    {
+      "name": "scan",
+      "description": "Audit resolved project dependencies against https://api.osv.dev. Sends only ecosystem/name/version (including private package names if present). path defaults to project '.', include_dev defaults true; min_severity keeps UNKNOWN. max_vulns (default 50) caps detailed advisory fetches, not total matches; remaining IDs are reported as UNKNOWN. 35s API budget, max 500 output pairs; truncation and missing details are explicit. Counts precede severity filtering. Results are advisory matches, not exploitability or proof of safety. No writes, installs or shell.",
+      "input_schema": {"type":"object","properties":{"path":{"type":"string","minLength":1,"maxLength":500},"include_dev":{"type":"boolean","default":true},"min_severity":{"type":"string","enum":["low","moderate","high","critical"]},"max_vulns":{"type":"integer","minimum":1,"maximum":200,"default":50}},"additionalProperties":false}
+    },
+    {
+      "name": "query",
+      "description": "Check one package version in OSV before adding it. No local files are read. Sends ecosystem/name/version to api.osv.dev; returns advisory IDs, available severity, summaries and fixed events (not upgrade advice). UNKNOWN severity is retained and missing details are counted. Requires explicit network consent even for private names. Does not test exploitability.",
+      "input_schema": {"type":"object","properties":{"ecosystem":{"type":"string","enum":["npm","PyPI","Go","crates.io","Maven","RubyGems","Packagist","Pub","NuGet"]},"name":{"type":"string","minLength":1,"maxLength":200},"version":{"type":"string","minLength":1,"maxLength":100}},"required":["ecosystem","name","version"],"additionalProperties":false}
+    }
+  ]
+}

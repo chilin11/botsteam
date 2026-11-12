@@ -52,7 +52,7 @@
 - **只读检索（grep / find / ls）**：Go 内置的有界搜索，本地与 SSH 项目一致；限定在项目根内、不跟随链接，跳过二进制、超 1 MiB 文件、`.git` / `node_modules` 与受保护路径（凭据、`.env`、App 数据）。与 read 一样无需授权，不下载 rg/fd；结果有上限，截断时提示收窄条件。
 - 文件 Diff 只用 `git cat-file` 读取 HEAD 基线并在 Go 内计算，不执行仓库 textconv/external diff/fsmonitor，不接受 pathspec；拒绝特殊文件，>512 KiB 截断、二进制仅标注。
 - MCP 支持显式配置的项目 stdio / Streamable HTTP 服务，默认停用；不加载项目 `.pi/mcp.json` 或其他应用私有配置，不自动安装，暂不支持 OAuth。保存不连接；手动测试只做原生握手与工具发现，不调用模型或工具。
-- **插件/MCP 互通**：随包附文本统计、JSON 格式化两个默认禁用的原生样例，同一程序也能作为标准 MCP stdio 服务供其他客户端使用；设置支持 Claude/Cursor、VS Code、OpenCode 常见 JSON 配置预览导入及无私密值导出。不会自动安装、连接或覆盖已有服务。兼容边界与开发示例见 [插件与 MCP](docs/PLUGINS.md)。
+- **官方插件与 MCP**：随包提供开发工具箱（精确计算/时区/编码/正则等）、Office 文档读取、OSV 依赖漏洞审计，以及文本/JSON 两个原生样例；均默认停用。设置展示版本/能力/工具及显式随包替换，Bot 按需查 schema、宿主在授权前校验参数。只有两个样例另外提供标准 MCP stdio；MCP 配置仍支持 Claude/Cursor、VS Code、OpenCode JSON 预览导入及无私密值导出，不自动连接或覆盖服务。使用和边界见 [插件与 MCP](docs/PLUGINS.md)，选型见 [官方插件设计](docs/design/official-plugins.md)。
 - Go 冻结启用服务的每 Run 快照；连接前和工具调用分别经过 `mcp_execute` 授权。Pi 原生 MCP 负责协议和工具循环，stdio 子进程保留在 Go 监督的 Run 进程组，清理完成后才释放工作区。宿主程序使用你的系统账号，**不是 OS 沙箱**。
 - 密钥置于私密 env/headers 字段，读取遮蔽、留空保留、移除字段删除；配置采用私有 0600 原子文件和 revision 冲突检查，不接受 `!command` / `${变量}` 动态求值。更改只影响后续 Run。
 

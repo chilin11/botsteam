@@ -51,7 +51,7 @@
     cfgInstructions: ["角色指令", "Role instructions"],
     done: ["完成", "Done"],
     saveApply: ["保存角色", "Save role"],
-    pluginsTip: ["从 .botsteam/plugins/ 发现本地插件。执行能力由项目权限管理。", "Plugins are discovered in .botsteam/plugins/. Project permission settings govern execution."],
+    pluginsTip: ["官方插件随包提供、默认停用。第三方插件放入应用数据目录的 plugins/ 后重新扫描。插件使用系统账号运行，非沙箱；启用不绕过项目授权。", "Official plugins ship disabled. Place trusted third-party packages in the app data directory's plugins/ and rescan. Plugins run as your OS account, not a sandbox; enabling does not bypass project grants."],
     pluginName: ["名称", "Name"],
     pluginDesc: ["说明", "Description"],
     pluginDigest: ["指纹", "Fingerprint"],

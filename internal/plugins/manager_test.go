@@ -74,9 +74,9 @@ func TestPlugins_DiscoveryAndExecution(t *testing.T) {
 	}
 
 	// Verify catalog
-	catalog := mgr.Catalog()
-	if len(catalog) != 1 || catalog[0].ID != "test-tool" {
-		t.Fatalf("expected 1 enabled plugin in catalog, got %+v", catalog)
+	catalog, err := mgr.Catalog("")
+	if err != nil || len(catalog.Plugins) != 1 || catalog.Plugins[0].ID != "test-tool" {
+		t.Fatalf("expected 1 enabled plugin in catalog, got %+v (%v)", catalog, err)
 	}
 
 	// Execute tool with registered run and approval

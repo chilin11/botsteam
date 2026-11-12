@@ -11,14 +11,18 @@ import (
 func bundledFixture(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
+	command := "sample-plugin"
+	if runtime.GOOS == "windows" {
+		command += ".exe"
+	}
+	index, _ := json.Marshal(BundledIndex{Version: 1, Packages: []BundledPackage{{ID: "example-text", Command: command, Kind: "example"}, {ID: "example-json", Command: command, Kind: "example"}}})
+	if err := os.WriteFile(filepath.Join(root, BundledIndexName), index, 0600); err != nil {
+		t.Fatal(err)
+	}
 	for _, id := range []string{"example-text", "example-json"} {
 		dir := filepath.Join(root, id)
 		if err := os.Mkdir(dir, 0700); err != nil {
 			t.Fatal(err)
-		}
-		command := "sample-plugin"
-		if runtime.GOOS == "windows" {
-			command += ".exe"
 		}
 		// Discovery validates executability, not the executable format; never run this fixture.
 		raw, _ := json.Marshal(Manifest{Protocol: 1, ID: id, Name: id, Version: "1", Command: command, Capabilities: []string{}, Tools: []Tool{{Name: "stats", Description: "test"}}})

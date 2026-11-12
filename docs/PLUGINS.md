@@ -30,7 +30,7 @@ MCP 资源、提示词、OAuth、插件商店、自动下载/更新不在本次�
 
 导出提供 `mcpServers` / `servers` 两种 JSON。**env/headers 的值全部清空，必须在目标客户端重新填写**；不带来源启用状态，目标客户端仍可能在加载配置时启动程序。命令、参数、URL 保留原值，分享前仍须检查其中是否有人手动放了秘密。导入导出不读取其他应用的私有文件，也不写 localStorage。
 
-## 随包提供的两个样例
+## 随包插件：三款官方工具 + 两个开发样例
 
 构建：
 
@@ -38,7 +38,27 @@ MCP 资源、提示词、OAuth、插件商店、自动下载/更新不在本次�
 go run ./cmd/plugin-assets -out build/plugins
 ```
 
-macOS/Windows 原有构建入口均调用该生成器，并由 Electron 明确带入 `Resources/plugins` / `resources/plugins`。macOS 显式签署样例 helper。启动时仅补装缺失的 `example-text` / `example-json` 到应用私有数据的 plugins 目录；**默认禁用，已有包和 enabled.json 不变**。不自动升级用户副本；需要重装时先主动移走/删除样例目录，再启动。
+macOS/Windows 原有构建入口均调用该生成器，由 Electron 带入 `Resources/plugins` / `resources/plugins`。`resources/plugins/bundled.json` 是构建、安装和打包校验的唯一成员清单；macOS 按生成后的索引逐个签署 helper。启动只补装缺失包到应用私有数据目录的 `plugins/`，**默认停用，不覆盖已有副本、不写启用状态**。
+
+### 官方工具（无需安装 Node/Python 或额外 CLI）
+
+| 插件 | 工具 | 适用场景与边界 |
+| --- | --- | --- |
+| 开发工具箱 `devkit` | `calc`、`time`、`hash`、`encode`、`uuid`、`regex` | 精确有理数运算、时区/时间戳、校验和、编码/JWT 解码、UUID、RE2 正则。纯本地计算、系统时钟与随机数，无网络/项目文件操作。JWT **不验签**。详细语法见 [Devkit](../internal/officialplugins/devkit/README.md)。 |
+| 文档读取 `doc-reader` | `info`、`read` | 把项目内 `.docx/.xlsx/.pptx` 提取为模型可读文本，先看结构再按 Unicode offset 分页；Excel 可选工作表，公式只读缓存值。**近似文本提取，不是 Office 渲染器**；不支持旧格式、PDF、加密文档或 OCR。 |
+| 依赖漏洞审计 `deps-audit` | `inventory`、`scan`、`query` | 离线盘点锁文件、项目漏洞匹配、添加依赖前查询版本。不安装或升级依赖；联网仅向 `api.osv.dev` 发送生态、包名和版本，**可能包括私有包名**。公告匹配不等于可利用性结论，未查到不代表安全。 |
+
+文档与审计工具使用 `file_read`，审计另声明 `network`。当前授权粒度为插件级，因此离线 `inventory` 仍会经过该插件声明的全部授权，但实现不联网。所有调用还需 `plugin_execute`；官方身份不绕过批准。工作区读取经 `pluginkit` 限定相对路径，跳过链接和受保护数据；这属于官方实现的自约束，**不能约束任意第三方原生代码，不是 OS 沙箱**。SSH 项目仍拒绝本机原生插件，不静默落到客户端。
+
+审计支持常见 npm/package-lock（含 shrinkwrap）、pnpm 5/6/9、Yarn、Go require/replace、requirements、Poetry/uv/Pipfile、Cargo、Composer、Gemfile、Gradle lockfile、Pub；YAML/TOML 是有限格式解析，不求值。范围依赖、未解析条目和缺少锁文件的清单会提示而非猜版本。发现深度最多 5 层、128 锁文件、5000 唯一包；单锁文件 32 MiB、读取预算 64 MiB（最后一个有界读取可能跨过预算），网络阶段 35 秒。`max_vulns` 默认 50，限制详情抓取而非匹配总数；缺失详情保留 `UNKNOWN`，结果最多 500 个包/公告对，截断明确提示。Go directive 是最低/请求工具链，不代表实际运行版本；严重度仅使用数据库明确值，CVSS 向量不自行换算评分。
+
+### 启用与更新
+
+设置 → Plugins 可看版本、随包来源、指纹、能力和工具名，再手动启用。Bot 先 `plugin_list`，再 `plugin_call`。目录较小时返回完整 schema；超过约 12 KiB 时切到全插件索引，再用 `plugin_list({"plugin_id":"doc-reader"})` 按插件读取详情；不再因排在后面而静默遗漏插件。不把所有 schema 常驻塞进每轮工具定义。
+
+安装副本与当前 App 随包副本不同时，设置页提供**替换为随包版本 / 恢复随包版本**，并显示“本地副本不同”，不把同名包冒充已验证官方代码。这不做语义版本大小判断，可能是更新、降级或恢复本地修改；必须点击并确认。动作会替换该插件目录、丢弃其本地修改；启用状态保持并绑定新摘要，声明的能力仍逐次受现有项目批准检查。更新不是网络下载；失败返回可见错误。manifest+可执行文件摘要**不是整包签名**，额外动态库/脚本不在摘要覆盖范围。
+
+### 保留的开发样例
 
 | 样例 | 原生工具及输入 | MCP 工具名 |
 | --- | --- | --- |
@@ -67,6 +87,20 @@ macOS/Windows 原有构建入口均调用该生成器，并由 Electron 明确�
 Windows command 使用实际绝对路径到 `sample-plugin.exe`，JSON 反斜杠须转义。生成的 `mcp.example.json` 带构建输出路径；**包移动到安装目录后必须改为实际程序路径**，不能照抄构建机路径。不要为此开启 BotsTeam 的公网 API 或共享 App Token。
 
 MCP helper 实现标准 stdio JSON-RPC initialize、notifications/initialized、ping、tools/list、tools/call；支持协商 2024-11-05、2025-03-26、2025-06-18、2025-11-25。旧版本返回文本内容，新版本同时返回 structuredContent；工具参数错误为 isError，不回显原始秘密输入。stdout 只含协议，诊断走 stderr。它不是完整应用插件 SDK。
+
+## 原生插件开发契约
+
+`plugin.json` 仍使用 protocol 1、包内相对原生程序与一次调用一个子进程。工具现在可选声明 `input_schema`；未声明的旧插件继续工作。声明后，宿主在申请授权及启动进程**之前**校验参数，错误只指出字段与规则，不回显输入值；插件仍须自行校验。
+
+```json
+{"name":"read","description":"Read a project document","input_schema":{"type":"object","properties":{"path":{"type":"string","minLength":1},"limit":{"type":"integer","minimum":1,"maximum":100,"default":20}},"required":["path"],"additionalProperties":false}}
+```
+
+当前支持的封闭子集：`type`（object/string/integer/number/boolean/array）、`description`、`properties`、`required`、`additionalProperties:false`、string/number/integer 的 `enum`、`minimum/maximum`、`minLength/maxLength`、`items`、`minItems/maxItems`、`default`。根必须是 object；每个 object 必须关闭额外属性。最多四层、每对象 64 属性、每 schema 8 KiB。integer 当前要求 JSON 整数字面量且可放入 int64。`default` 只作描述/校验，不自动改写参数。未知关键字（包括 `$ref`、`oneOf`、`pattern`）使清单无效，避免“声明了却未校验”的错觉；不是完整 JSON Schema 实现。
+
+共享 `internal/pluginkit` 提供单次 stdin/stdout 协议、严格对象参数、有界响应和官方插件的只读文件辅助方法；stdout 只有 protocol/call_id/result/error，诊断走 stderr。宿主保留原有 Run 身份、项目权限、45 秒执行超时、进程树回收与输出限额，不引入第二套 Agent/队列/扩展运行时。**三款官方工具当前是 BotsTeam 原生协议；只有两个样例另带 `--mcp`，不要把官方工具当 MCP 服务启动。**
+
+产品设计、选型理由及后续候选见 [官方插件方案](design/official-plugins.md)。
 
 ## 验证与未覆盖
 

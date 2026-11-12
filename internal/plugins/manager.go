@@ -33,6 +33,9 @@ var validID = regexp.MustCompile(`^[a-z][a-z0-9-]{0,63}$`)
 type Tool struct {
 	Name        string `json:"name"`
 	Description string `json:"description"`
+	// Optional; schema.go documents the enforced JSON Schema subset.
+	InputSchema json.RawMessage `json:"input_schema,omitempty"`
+	schema      *schema
 }
 type Manifest struct {
 	Protocol     int      `json:"protocol"`
@@ -47,11 +50,17 @@ type Manifest struct {
 }
 type Info struct {
 	Manifest
-	Enabled    bool   `json:"enabled"`
-	Digest     string `json:"digest"`
-	Error      string `json:"error,omitempty"`
-	dir        string
-	executable string
+	Enabled bool   `json:"enabled"`
+	Digest  string `json:"digest"`
+	Error   string `json:"error,omitempty"`
+	// Bundled is "official" or "example" for packages shipped inside the app.
+	Bundled string `json:"bundled,omitempty"`
+	// UpdateAvailable means the installed copy differs from the copy shipped
+	// with this app build (older, newer, modified or invalid).
+	UpdateAvailable bool   `json:"update_available,omitempty"`
+	BundledVersion  string `json:"bundled_version,omitempty"`
+	dir             string
+	executable      string
 }
 type Manager struct {
 	mu      sync.Mutex
@@ -60,6 +69,9 @@ type Manager struct {
 	enabled map[string]string
 	broker  *permissions.Broker
 	timeout time.Duration
+	// Packages shipped inside this app build; see bundled.go.
+	bundledSource string
+	bundled       map[string]bundledPackage
 }
 
 func New(root string, broker *permissions.Broker) (*Manager, error) {
@@ -134,11 +146,18 @@ func (m *Manager) inspect(dir string) (Info, error) {
 		}
 	}
 	seen := map[string]bool{}
-	for _, tool := range p.Tools {
+	for i, tool := range p.Tools {
 		if !validID.MatchString(tool.Name) || seen[tool.Name] || tool.Description == "" || len(tool.Description) > 1024 {
 			return info, errors.New("invalid or duplicate plugin tool")
 		}
 		seen[tool.Name] = true
+		if len(tool.InputSchema) > 0 {
+			compiled, err := parseSchema(tool.InputSchema)
+			if err != nil {
+				return info, fmt.Errorf("tool %s: %w", tool.Name, err)
+			}
+			info.Manifest.Tools[i].schema = compiled
+		}
 	}
 	if p.Command == "" || filepath.IsAbs(p.Command) || !filepath.IsLocal(p.Command) {
 		return info, errors.New("command must be a package-relative executable")
@@ -178,6 +197,9 @@ func (m *Manager) inspect(dir string) (Info, error) {
 func (m *Manager) Reload() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.reloadLocked()
+}
+func (m *Manager) reloadLocked() error {
 	entries, err := os.ReadDir(m.root)
 	if err != nil {
 		return err
@@ -193,6 +215,12 @@ func (m *Manager) Reload() error {
 			info.Error = err.Error()
 		}
 		info.Enabled = err == nil && m.enabled[info.ID] == info.Digest
+		if shipped, ok := m.bundled[info.ID]; ok {
+			info.Bundled = shipped.Kind
+			if err != nil || info.Digest != shipped.digest {
+				info.UpdateAvailable, info.BundledVersion = true, shipped.version
+			}
+		}
 		found[info.ID] = info
 	}
 	m.plugins = found
@@ -225,6 +253,17 @@ func (m *Manager) Enable(id string, enable bool) error {
 	} else {
 		delete(next, id)
 	}
+	if err := m.saveEnabledLocked(next); err != nil {
+		return err
+	}
+	p.Enabled = enable
+	m.plugins[id] = p
+	return nil
+}
+
+// saveEnabledLocked publishes consent to the manager only after enabled.json
+// was replaced, so a failed write never changes future in-memory consent.
+func (m *Manager) saveEnabledLocked(next map[string]string) error {
 	raw, _ := json.MarshalIndent(next, "", "  ")
 	temp, err := os.CreateTemp(m.root, ".enabled-*")
 	if err != nil {
@@ -243,26 +282,7 @@ func (m *Manager) Enable(id string, enable bool) error {
 		return err
 	}
 	m.enabled = next
-	p.Enabled = enable
-	m.plugins[id] = p
 	return nil
-}
-func (m *Manager) Catalog() []Info {
-	all := m.List()
-	out := make([]Info, 0)
-	size := 0
-	for _, p := range all {
-		if !p.Enabled {
-			continue
-		}
-		raw, _ := json.Marshal(p)
-		if size+len(raw) > 8192 {
-			break
-		}
-		size += len(raw)
-		out = append(out, p)
-	}
-	return out
 }
 
 type call struct {
@@ -309,14 +329,20 @@ func (m *Manager) Call(ctx context.Context, run permissions.Run, callID, id, too
 	if !ok || !p.Enabled || p.Error != "" {
 		return nil, errors.New("plugin not enabled")
 	}
-	found := false
-	for _, t := range p.Tools {
-		if t.Name == tool {
-			found = true
+	var declared *Tool
+	for i := range p.Tools {
+		if p.Tools[i].Name == tool {
+			declared = &p.Tools[i]
 		}
 	}
-	if !found {
+	if declared == nil {
 		return nil, errors.New("plugin tool not declared")
+	}
+	// Reject malformed calls before asking the user or starting a process.
+	if declared.schema != nil {
+		if err := declared.schema.validateArgs(args); err != nil {
+			return nil, fmt.Errorf("invalid plugin arguments: %w (see input_schema from plugin_list)", err)
+		}
 	}
 	if m.broker == nil {
 		return nil, permissions.ErrDenied

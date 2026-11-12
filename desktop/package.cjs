@@ -38,9 +38,18 @@ async function validateWindowsInputs(root) {
 }
 
 async function validatePluginInputs(root, target) {
-  const command = target.platform === 'win32' ? 'sample-plugin.exe' : 'sample-plugin';
-  for (const id of ['example-text', 'example-json']) {
-    const dir = path.join(root, 'build/plugins', id);
+  const base = path.join(root, 'build/plugins');
+  if (!(await fs.lstat(base)).isDirectory()) throw new Error('Invalid bundled plugin root');
+  const indexPath = path.join(base, 'bundled.json');
+  const stat = await fs.lstat(indexPath);
+  if (!stat.isFile() || stat.size > 65536) throw new Error('Invalid bundled plugin index');
+  const index = JSON.parse(await fs.readFile(indexPath, 'utf8'));
+  if (index.version !== 1 || !Array.isArray(index.packages) || !index.packages.length || index.packages.length > 64) throw new Error('Invalid bundled plugin index');
+  const seen = new Set();
+  for (const {id, command, kind} of index.packages) {
+    if (!/^[a-z][a-z0-9-]{0,63}$/.test(id) || seen.has(id) || !['official', 'example'].includes(kind) || !/^[a-z][a-z0-9-]{0,63}(?:\.exe)?$/.test(command) || (target.platform === 'win32') !== command.endsWith('.exe')) throw new Error(`Invalid bundled plugin index entry: ${id}`);
+    seen.add(id);
+    const dir = path.join(base, id);
     if (!(await fs.lstat(dir)).isDirectory()) throw new Error(`Invalid bundled plugin directory: ${id}`);
     for (const file of ['plugin.json', command]) {
       if (!(await fs.lstat(path.join(dir, file))).isFile()) throw new Error(`Missing regular bundled plugin file: ${id}/${file}`);

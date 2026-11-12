@@ -156,8 +156,10 @@ func run() error {
 	if err = broker.LoadPolicies(filepath.Join(dataDir, "permissions.json")); err != nil {
 		return fmt.Errorf("permission policies: %w", err)
 	}
+	bundledPlugins := ""
 	if executable, exeErr := os.Executable(); exeErr == nil {
-		if installErr := plugins.InstallBundled(filepath.Join(filepath.Dir(executable), "plugins"), filepath.Join(dataDir, "plugins")); installErr != nil {
+		bundledPlugins = filepath.Join(filepath.Dir(executable), "plugins")
+		if installErr := plugins.InstallBundled(bundledPlugins, filepath.Join(dataDir, "plugins")); installErr != nil {
 			log.Printf("bundled plugin installation skipped: %v", installErr)
 		}
 	} else {
@@ -166,6 +168,12 @@ func run() error {
 	pluginManager, err := plugins.New(filepath.Join(dataDir, "plugins"), broker)
 	if err != nil {
 		return err
+	}
+	if bundledPlugins != "" {
+		// Labels bundled packages and enables the explicit update action; replaces nothing.
+		if bundledErr := pluginManager.SetBundled(bundledPlugins); bundledErr != nil {
+			log.Printf("bundled plugin index incomplete: %v", bundledErr)
+		}
 	}
 	mcpManager, err := mcpconfig.New(filepath.Join(dataDir, "mcp.json"))
 	if err != nil {

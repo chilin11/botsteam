@@ -56,11 +56,12 @@ codesign --verify --strict "$PI_BUNDLED"
 codesign --force --sign "$SIGN_ID" --identifier com.chi.botsteam.backend "$APP_NAME/Contents/Resources/BotsTeam-backend"
 codesign --verify --strict "$APP_NAME/Contents/Resources/BotsTeam-backend"
 test -f "$APP_NAME/Contents/Resources/remote/manifest.json"
-for id in example-text example-json; do
-    SAMPLE="$APP_NAME/Contents/Resources/plugins/$id/sample-plugin"
-    codesign --force --sign "$SIGN_ID" --identifier com.chi.botsteam.sample-plugin "$SAMPLE"
-    codesign --verify --strict "$SAMPLE"
-done
+# The generated index drives signing as well as installation and validation.
+while IFS= read -r relative; do
+    HELPER="$APP_NAME/Contents/Resources/plugins/$relative"
+    codesign --force --sign "$SIGN_ID" --identifier com.chi.botsteam.plugin-helper "$HELPER"
+    codesign --verify --strict "$HELPER"
+done < <(node -e 'const x=require("./build/plugins/bundled.json"); for(const p of x.packages) console.log(p.id+"/"+p.command)')
 
 echo "=== 5. Outer signature (local identity or ad-hoc; not notarization or TCC authorization) ==="
 codesign --force --deep --sign "$SIGN_ID" --identifier com.chi.botsteam "$APP_NAME"

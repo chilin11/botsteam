@@ -2246,71 +2246,12 @@
     }
   }
 
-  async function loadPluginsList() {
-    try {
-      const res = await apiFetch("/api/plugins");
-      const plugins = await res.json();
-      if (!res.ok || !Array.isArray(plugins)) throw new Error(plugins?.error || `HTTP ${res.status}`);
-      pluginFeedback(""); renderPluginsTable(plugins);
-    } catch (error) { pluginFeedback((currentLang === "en" ? "Could not load plugins: " : "无法加载插件：") + error.message); }
+  let pluginsUI;
+  function pluginSettings() {
+    return pluginsUI ||= new window.BotsTeamPlugins({api:apiFetch, language:()=>currentLang, notice:showNotice, capability:capabilityLabel, translate:t});
   }
-  // Failures are shown next to the table as well as in the notice bar.
-  function pluginFeedback(message) {
-    const feedback = document.getElementById("plugins-feedback");
-    if (feedback) feedback.textContent = message;
-    if (message) showNotice(message, true);
-  }
-
-  function renderPluginsTable(plugins) {
-    const tbody = document.getElementById("plugins-table-body");
-    tbody.replaceChildren();
-
-    if (!plugins || plugins.length === 0) {
-      const row = document.createElement("tr");
-      const cell = document.createElement("td");
-      cell.colSpan = 4;
-      cell.textContent = currentLang === "en" ? "No native plugins discovered in .botsteam/plugins/" : "未在 .botsteam/plugins/ 目录下发现插件";
-      cell.style.color = "var(--text-dim)";
-      cell.style.textAlign = "center";
-      cell.style.padding = "16px";
-      row.appendChild(cell);
-      tbody.appendChild(row);
-      return;
-    }
-
-    plugins.forEach(p => {
-      const tr = document.createElement("tr");
-
-      const tdName = document.createElement("td");
-      tdName.textContent = p.name || p.id;
-
-      const tdDesc = document.createElement("td");
-      tdDesc.textContent = p.error || p.description || "";
-
-      const tdDigest = document.createElement("td");
-      tdDigest.style.fontFamily = "var(--font-mono)";
-      tdDigest.style.fontSize = "10.5px";
-      tdDigest.textContent = (p.digest || "").slice(0, 12);
-
-      const tdAction = document.createElement("td");
-      const toggleBtn = document.createElement("button");
-      toggleBtn.className = "grok-btn " + (p.enabled ? "grok-btn-danger" : "grok-btn-primary");
-      toggleBtn.textContent = p.enabled ? t("pluginDisable") : t("pluginEnable"); toggleBtn.disabled = !!p.error;
-      toggleBtn.addEventListener("click", async () => {
-        if (toggleBtn.disabled) return; toggleBtn.disabled = true;
-        try {
-          const res = await apiFetch(`/api/plugins/${encodeURIComponent(p.id)}/enable`, {method:"POST", body:{enabled:!p.enabled}}), result = await res.json();
-          if (!res.ok) throw new Error(result.error || `HTTP ${res.status}`);
-          p.enabled = !p.enabled; toggleBtn.textContent = p.enabled ? t("pluginDisable") : t("pluginEnable"); await loadPluginsList();
-        } catch (error) { pluginFeedback((currentLang === "en" ? "Could not update plugin: " : "无法更改插件：") + error.message); }
-        finally { toggleBtn.disabled = !!p.error; }
-      });
-
-      tdAction.appendChild(toggleBtn);
-      tr.append(tdName, tdDesc, tdDigest, tdAction);
-      tbody.appendChild(tr);
-    });
-  }
+  function loadPluginsList() { return pluginSettings().load(); }
+  function renderPluginsTable(plugins) { return pluginSettings().render(plugins); }
 
   // Settings → Skills & memory has two sub-views; memory is loaded only while it is shown.
   let skillsView = "skills";
@@ -2327,13 +2268,7 @@
     return skillsView === "memory" && settingsManager?.tab === "skills" && document.getElementById("bot-config-modal").classList.contains("active");
   }
 
-  async function reloadPlugins() {
-    try {
-      const res = await apiFetch("/api/plugins/reload", { method: "POST" });
-      if (!res.ok) { const data = await res.json(); throw new Error(data.error || `HTTP ${res.status}`); }
-    } catch (error) { pluginFeedback((currentLang === "en" ? "Could not rescan plugins: " : "无法重新扫描插件：") + error.message); return; }
-    loadPluginsList();
-  }
+  function reloadPlugins() { return pluginSettings().reload(); }
 
   function loadKnowledgeList() {
     if (!knowledgeManager) {

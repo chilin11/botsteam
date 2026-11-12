@@ -75,7 +75,7 @@ function fixture(initialStorage = {}, markdown = false, scroll = false) {
     setProjects: p => { projects = p; }, setEmployees: e => { employees = e; }, refs: () => taskCards, activeTasks: () => activeTaskIDs, setupTimelineScroll };`);
   context.window={};
   if (scroll) { context.window.requestAnimationFrame = fn => frames.push(fn); context.ResizeObserver = class { constructor(fn) {this.fn=fn;observers.push(this);} observe() {} disconnect() {} }; }
-  vm.createContext(context);for(const file of [...(markdown?['vendor/marked.umd.js','markdown-dom.js','file-actions.js','workbench.js']:[]),'file-editor.js','remote.js','chat-state.js','chat-scroll.js','conversations.js','messages.js','activity.js','pipeline.js','team-block.js','context.js','localize.js','ssh-recovery.js','i18n.js','roles.js'])vm.runInContext(fs.readFileSync(path.join(root,'web',file),'utf8'),context);vm.runInContext(source, context);
+  vm.createContext(context);for(const file of [...(markdown?['vendor/marked.umd.js','markdown-dom.js','file-actions.js','workbench.js']:[]),'file-editor.js','remote.js','chat-state.js','chat-scroll.js','conversations.js','messages.js','activity.js','pipeline.js','team-block.js','context.js','localize.js','ssh-recovery.js','i18n.js','roles.js','plugins.js'])vm.runInContext(fs.readFileSync(path.join(root,'web',file),'utf8'),context);vm.runInContext(source, context);
   if (scroll) context.harness.setupTimelineScroll();
   context.harness.setProjects([{ id: 'A' }, { id: 'B' }]); context.harness.switchProject('A');
   return { ...context.harness, document, writes, taskWrites, cancelWrites, storage, sources, moves, setMoveResponse: fn => {moveResponse=fn;}, setFetch: fn => {fetchResponse=fn;}, setConfirm: value => { accept = value; }, setFileResponse: value => { fileResponse = value; },
@@ -1161,6 +1161,28 @@ test('plugin settings surface failed loads and failed consent writes without fli
   assert.match(f.document.getElementById('workspace-notice-text').textContent,/plugin state write failed/);
   f.renderPluginsTable([{...plugin,error:'plugin.json must be a regular file'}]);
   assert.match(tbody.children[0].children[1].textContent,/plugin.json must be a regular file/);assert.equal(tbody.children[0].children[3].children[0].disabled,true);
+});
+
+test('plugin settings show origin, grants and tools, and update a bundled package only on a confirmed click', async () => {
+  const f=fixture();const requests=[];
+  const installed={id:'devkit',name:'Dev Toolkit',version:'1.0.0',description:'Exact utilities',capabilities:['file_read','network'],tools:[{name:'calc',description:'c'},{name:'hash',description:'h'}],enabled:true,digest:'abcdef0123456789',bundled:'official',update_available:true,bundled_version:'1.1.0'};
+  f.setFetch(async(url,options)=>{requests.push({url,method:options?.method});return {ok:true,json:async()=>[{...installed,version:'1.1.0',update_available:false,bundled_version:undefined}]};});
+  f.renderPluginsTable([installed,{id:'mine',name:'Mine',version:'0.1.0',description:'Local',capabilities:[],tools:[{name:'run',description:'r'}],enabled:false,digest:'ff'}]);
+  const tbody=f.document.getElementById('plugins-table-body'),row=tbody.children[0],other=tbody.children[1];
+  assert.match(row.children[0].textContent,/Dev Toolkit/);assert.match(row.children[0].textContent,/devkit · v1\.0\.0 · Bundled ID \(local copy differs\)/);
+  assert.match(row.children[1].textContent,/Each call needs: Run a plugin, Read files, Access network/);assert.match(row.children[1].textContent,/Tools: calc, hash/);
+  assert.match(other.children[0].textContent,/mine · v0\.1\.0 · Third-party/);assert.match(other.children[1].textContent,/Each call needs: Run a plugin$|Each call needs: Run a pluginTools/);
+  assert.equal(other.children[3].children.length,1,'no update action for a package the app does not ship');
+  const update=row.children[3].children[1];assert.equal(update.textContent,'Use bundled v1.1.0');
+  f.setConfirm(false);await update.listeners.click();assert.deepEqual(requests,[],'a declined confirmation sends nothing');
+  f.setConfirm(true);await update.listeners.click();
+  assert.deepEqual(requests,[{url:'/api/plugins/devkit/update',method:'POST'}]);
+  const updated=tbody.children[0];assert.equal(tbody.children.length,1);assert.match(updated.children[0].textContent,/v1\.1\.0/);assert.equal(updated.children[3].children.length,1,'update action disappears once current');
+  f.renderPluginsTable([{...installed,bundled_version:'1.0.0'}]);
+  assert.equal(tbody.children[0].children[3].children[1].textContent,'Restore bundled copy','same version but different bytes is a restore, not an update');
+  f.setFetch(async()=>({ok:false,status:400,json:async()=>({error:'bundled package changed since startup'})}));
+  const restore=tbody.children[0].children[3].children[1];await restore.listeners.click();
+  assert.match(f.document.getElementById('workspace-notice-text').textContent,/bundled package changed since startup/);assert.equal(restore.disabled,false);
 });
 test('a slow file open rechecks edits made after the request and keeps them when discard is declined',async()=>{
   const f=fixture();await f.openFile('a.txt');let release;f.setFileResponse(()=>new Promise(resolve=>{release=resolve;}));

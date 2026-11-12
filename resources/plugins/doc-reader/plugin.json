@@ -1,0 +1,39 @@
+{
+  "protocol": 1,
+  "id": "doc-reader",
+  "name": "Document Reader / 文档读取",
+  "version": "1.0.0",
+  "description": "Read .docx/.xlsx/.pptx as text inside the project directory only; read-only, no network. Legacy .doc/.xls/.ppt, PDF and password-protected files are not supported. / 仅读取项目目录内的 .docx/.xlsx/.pptx 并提取文本；只读、无网络。不支持旧版 .doc/.xls/.ppt、PDF 和密码保护文件。",
+  "command": "plugin-doc-reader",
+  "args": [],
+  "capabilities": ["file_read"],
+  "tools": [
+    {
+      "name": "info",
+      "description": "Inspect a project-relative .docx, .xlsx or .pptx before planning reads. Returns paragraph/table/character counts for Word, worksheet names and used row/column extents for Excel, or ordered slide titles for PowerPoint. Counts can be capped on huge documents. Source size is limited to 64 MiB; never follows symlinks or reads protected paths.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {"type": "string", "minLength": 1, "maxLength": 4096, "description": "Workspace-relative Office file path. Absolute paths, '..', symlinks and protected paths are rejected."}
+        },
+        "required": ["path"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "read",
+      "description": "Extract text from a project-relative .docx, .xlsx or .pptx. Use info first for structure. For Excel choose a sheet by exact name or 1-based index string; default is the first visible worksheet. Formulas use cached values only; dates are heuristically normalized. PowerPoint includes slide notes when available. Follow next_offset with the same path and sheet to continue; offsets/counts are Unicode characters, not bytes. Extraction stops at 5,000,000 characters, with total_chars_capped=true. Text/layout fidelity is approximate: no images, charts, SmartArt or OCR. Word headers/footers/comments/footnotes are omitted. This tool is read-only, confined to the project, and does not use the network.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {"type": "string", "minLength": 1, "maxLength": 4096, "description": "Workspace-relative .docx/.xlsx/.pptx path; no absolute paths, '..', symlinks or protected paths."},
+          "sheet": {"type": "string", "minLength": 1, "maxLength": 255, "description": "Excel only: exact worksheet name or 1-based index as a string, e.g. '2'. Defaults to the first visible worksheet. Exact names take priority over numeric indices."},
+          "offset": {"type": "integer", "minimum": 0, "default": 0, "description": "Rune offset in the extracted text; use next_offset to continue."},
+          "max_chars": {"type": "integer", "minimum": 1000, "maximum": 100000, "default": 20000, "description": "Maximum Unicode characters to return. JSON/protocol limits may shorten the window."}
+        },
+        "required": ["path"],
+        "additionalProperties": false
+      }
+    }
+  ]
+}
