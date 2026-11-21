@@ -211,15 +211,16 @@ app.whenReady().then(async () => {
         for(let i=0; i<100 && button.disabled; i++) await new Promise(resolve=>setTimeout(resolve,10));
         if(button.disabled) throw new Error('Reveal did not settle');
       }
-      const result = {count:buttons.length,labels:buttons.map(button=>button.textContent),code:root.querySelector('pre code').textContent.trim(),errors: [...root.querySelectorAll('.message-download-status')].filter(el=>!el.hidden).map(el=>el.textContent),notices};
+      const result = {count:buttons.length,labels:buttons.map(button=>button.getAttribute('aria-label')||button.textContent),code:root.querySelector('pre code').textContent.trim(),errors: [...root.querySelectorAll('.message-download-status')].filter(el=>!el.hidden).map(el=>el.textContent),notices};
       root.remove(); delete window.workbench; return result;
     })()`);
-    assert.equal(localResult.count, 2); assert.equal(localResult.code, 'dist/app.apk'); assert.deepEqual(localResult.errors, []);
+    // Link + code block name the same artifact: one control per message, not two.
+    assert.equal(localResult.count, 1); assert.equal(localResult.code, 'dist/app.apk'); assert.deepEqual(localResult.errors, []);
     assert(localResult.labels.every(label=>/Show in (Finder|folder)/.test(label)), 'local action must not claim an SSH download');
-    assert.equal(localResult.notices.length, 2); assert(localResult.notices.every(row=>!row.error));
+    assert.equal(localResult.notices.length, 1); assert(localResult.notices.every(row=>!row.error));
   }
-  assert.equal(fileRequests.length, 5); assert(fileRequests.slice(1).every(row=>row.url === '/api/browser-host/file-target' && row.body.action === 'reveal' && row.body.path === 'dist/app.apk'));
-  assert.deepEqual(fileShell.slice(1), Array.from({length:4}, ()=>['reveal',fileArtifact]));
+  assert.equal(fileRequests.length, 3); assert(fileRequests.slice(1).every(row=>row.url === '/api/browser-host/file-target' && row.body.action === 'reveal' && row.body.path === 'dist/app.apk'));
+  assert.deepEqual(fileShell.slice(1), Array.from({length:2}, ()=>['reveal',fileArtifact]));
   console.log('Local artifacts: Chromium Markdown/code buttons -> trusted preload IPC -> fileAction reveal; no text reads, errors or real OS action (lexer + fallback).');
   // Actual Electron main-process SQLite + Chromium localStorage migration. All
   // source/target files are synthetic and under the launcher's disposable home.
@@ -346,7 +347,7 @@ app.whenReady().then(async () => {
     assert.equal(denied, true);
   }
   assert.equal(nativeCalls, 0);
-  assert.equal(fileRequests.length, 5); assert.equal(fileShell.length, 5);
+  assert.equal(fileRequests.length, 3); assert.equal(fileShell.length, 3);
   assert.equal(copiedTokens.length, 2);
   assert.equal(trustedAppSender({ sender: win.webContents, senderFrame: { url: baseURL } }, win, baseURL), false);
   assert.equal(await win.webContents.executeJavaScript(`window.webkit.messageHandlers.browserPanel.postMessage({op:'state',scope:'${A}'}).then(s=>s.scope)`), A);

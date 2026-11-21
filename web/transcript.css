@@ -33,3 +33,6 @@
 .chat-response-state[data-state="cleanup_unknown"] .response-dots,
 .chat-response-state[data-state="waiting_cleanup"] .response-dots { display: none; }
 .chat-response-state[data-state="cleanup_unknown"], .chat-response-state[data-state="waiting_cleanup"] { color: var(--text-secondary); }
+.chat-response-state[data-state="retry"] { color: var(--text-main); border-inline-start: 2px solid var(--accent-amber); padding-inline-start: 7px; }
+.chat-response-state[data-state="retry"] .response-dots { display: none; }
+.pi-failure-heading { border-inline-start: 2px solid var(--accent-rose); padding-inline-start: 8px; }

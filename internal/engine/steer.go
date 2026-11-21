@@ -5,15 +5,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
 	"botsteam/internal/core"
+	"botsteam/internal/store"
 )
 
 type SteerRequest struct {
-	Message       string `json:"message"`
-	ExpectedRunID string `json:"expected_run_id"`
+	Message       string   `json:"message"`
+	ExpectedRunID string   `json:"expected_run_id"`
+	AttachmentIDs []string `json:"attachment_ids,omitempty"`
 }
 
 type SteerReceipt struct {
@@ -54,10 +57,13 @@ func (e *Engine) appendQueuedSteers(ctx context.Context, taskID, runID, prompt s
 	return prompt + steerBatchMarker + string(raw), nil
 }
 
-// SteerTask sends only to the observed root task. No child is stopped or
-// redirected. Persist the chat event before acknowledging and never retry an
-// uncertain RPC. Waiting Leaders keep their queued messages until resumption.
+// SteerTask records the user's instruction on the root and, while a Leader is
+// waiting for its team, separately queues it for currently active descendants.
+// Each recipient is confirmed independently by its own Pi message boundary.
 func (e *Engine) SteerTask(ctx context.Context, taskID string, req SteerRequest) (*SteerReceipt, error) {
+	if len(req.AttachmentIDs) != 0 {
+		return nil, errors.New("attachments cannot be steered into a running task; wait and send a new turn")
+	}
 	message := strings.TrimSpace(req.Message)
 	if message == "" || len(message) > 16000 {
 		return nil, errors.New("steering message must be 1-16000 bytes")
@@ -90,15 +96,48 @@ func (e *Engine) SteerTask(ctx context.Context, taskID string, req SteerRequest)
 	if t == nil || t.ParentID != "" || t.Loop != nil || t.Kind != "" || e.fencedLocked(t.ProjectID, t.ConversationID) {
 		return nil, errors.New("steering requires an active non-Loop root conversation")
 	}
+	var recipients []store.SteerRecipient
+	if j.phase == "waiting_children" {
+		tasks, err := e.store.ListActiveTasksByProject(ctx, t.ProjectID)
+		if err != nil {
+			return nil, err
+		}
+		byID := make(map[string]core.Task, len(tasks))
+		for _, item := range tasks {
+			byID[item.ID] = item
+		}
+		for _, item := range tasks {
+			child := e.jobs[item.ID]
+			if item.ParentID == "" || child == nil || child.ctx.Err() != nil || child.runID == "" || e.activeRuns[item.ID] == nil {
+				continue
+			}
+			parent := item.ParentID
+			for n := 0; parent != "" && parent != taskID && n < len(tasks); n++ {
+				parent = byID[parent].ParentID
+			}
+			if parent == taskID {
+				recipients = append(recipients, store.SteerRecipient{ID: core.NewID("steer"), TaskID: item.ID, EmployeeID: item.AssignedEmployeeID})
+			}
+		}
+		sort.Slice(recipients, func(i, k int) bool { return recipients[i].TaskID < recipients[k].TaskID })
+	}
 	id := core.NewID("steer")
-	ev, err := e.store.QueueSteer(ctx, id, taskID, j.runID, message)
+	events, err := e.store.QueueSteerFanout(ctx, id, taskID, j.runID, message, recipients)
 	if err != nil {
 		return nil, err
 	}
-	e.publishSteer(ev)
-	if !j.steerWorker {
-		j.steerWorker = true
-		go e.driveSteers(j)
+	for i := range events {
+		e.publishSteer(&events[i])
+	}
+	startWorker := func(target *job) {
+		if !target.steerWorker {
+			target.steerWorker = true
+			go e.driveSteers(target)
+		}
+	}
+	startWorker(j)
+	for _, recipient := range recipients {
+		startWorker(e.jobs[recipient.TaskID])
 	}
 	return &SteerReceipt{ID: id, Status: "queued"}, nil
 }
@@ -130,7 +169,7 @@ func (e *Engine) driveSteers(j *job) {
 		}
 		j.steerMu.Lock()
 		e.mu.Lock()
-		valid := e.jobs[j.taskID] == j && !j.steerBlocked && j.ctx.Err() == nil && j.phase == "running"
+		valid := e.jobs[j.taskID] == j && !j.steerBlocked && j.ctx.Err() == nil
 		client, runID := e.activeRuns[j.taskID], j.runID
 		e.mu.Unlock()
 		if !valid || client == nil || runID == "" || !client.SteeringActive() {
@@ -148,7 +187,22 @@ func (e *Engine) driveSteers(j *job) {
 		if err != nil {
 			e.mu.Lock()
 			j.steerBlocked = true
+			if message != nil {
+				j.steerBlockedID, j.steerBlockedRun = message.ID, runID
+			} else {
+				j.steerBlockedID, j.steerBlockedRun = "", ""
+			}
 			e.mu.Unlock()
+			if message != nil {
+				// The boundary may have arrived just before the timeout set the
+				// block. Recheck durable evidence; never resend the same message.
+				check, stop := e.cleanupContext()
+				confirmed, checkErr := e.store.GetSteer(check, message.ID)
+				stop()
+				if checkErr == nil && confirmed != nil && confirmed.Status == "delivered" && confirmed.RunID == runID {
+					e.unblockConfirmedSteer(j.taskID, runID, message.ID)
+				}
+			}
 		}
 		j.steerMu.Unlock()
 	}
@@ -158,13 +212,27 @@ func (e *Engine) blockSteers(j *job) {
 	j.steerMu.Lock()
 	e.mu.Lock()
 	j.steerBlocked = true
+	j.steerBlockedID, j.steerBlockedRun = "", ""
 	e.mu.Unlock()
 	j.steerMu.Unlock()
 }
 func (e *Engine) enableSteers(j *job) {
 	e.mu.Lock()
 	j.steerBlocked = false
+	j.steerBlockedID, j.steerBlockedRun = "", ""
 	e.mu.Unlock()
+}
+
+// Only the exact confirmed uncertain RPC can release its own block. Attempt
+// teardown clears the identity, so a late event cannot reopen a closed run.
+func (e *Engine) unblockConfirmedSteer(taskID, runID, id string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	j := e.jobs[taskID]
+	if j != nil && j.ctx.Err() == nil && j.runID == runID && j.steerBlocked && j.steerBlockedRun == runID && j.steerBlockedID == id {
+		j.steerBlocked = false
+		j.steerBlockedID, j.steerBlockedRun = "", ""
+	}
 }
 
 func (e *Engine) finishAttemptSteers(ctx context.Context, taskID, runID string, requeue bool) error {
@@ -202,7 +270,7 @@ func (e *Engine) observeSteer(taskID, runID string, raw []byte) error {
 			inputs = append(inputs, steerInput{ID: id, Message: message})
 		}
 	} else if at := strings.LastIndex(text, steerBatchMarker); at >= 0 {
-		if json.Unmarshal([]byte(text[at+len(steerBatchMarker):]), &inputs) != nil || len(inputs) > 20 {
+		if json.NewDecoder(strings.NewReader(text[at+len(steerBatchMarker):])).Decode(&inputs) != nil || len(inputs) > 20 {
 			return nil
 		}
 	}
@@ -215,6 +283,9 @@ func (e *Engine) observeSteer(taskID, runID string, raw []byte) error {
 		recorded, err := e.store.DeliverSteer(ctx, taskID, runID, input.ID, input.Message)
 		if err != nil {
 			return fmt.Errorf("record steering delivery: %w", err)
+		}
+		if recorded != nil {
+			e.unblockConfirmedSteer(taskID, runID, input.ID)
 		}
 		e.publishSteer(recorded)
 	}

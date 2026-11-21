@@ -26,13 +26,18 @@ func checkMemorySourceProjectTx(ctx context.Context, tx *sql.Tx, m *core.MemoryE
 	return nil
 }
 
-// History deletion intentionally preserves employee experience. Only an exact
-// existing owner (or CAS replacement of it) may retain an unavailable source.
-func retainedMemorySourceTx(ctx context.Context, tx *sql.Tx, m *core.MemoryEntry, sourceTask string) bool {
-	if m.Scope != core.ScopeEmployee {
+// Existing employee experience may retain an unavailable source. For legacy
+// project facts, only user review of the exact current row in an existing
+// project may keep its missing source task; ordinary writes grant no exemption.
+func retainedMemorySourceTx(ctx context.Context, tx *sql.Tx, m *core.MemoryEntry, sourceTask string, reviewing bool) bool {
+	projectReview := reviewing && m.Scope == core.ScopeProject && m.ID != "" && m.Revision > 0 && sourceTask != "" && sourceTask == m.SourceTaskID
+	if m.Scope != core.ScopeEmployee && !projectReview {
 		return false
 	}
 	id, revision := m.ID, 0
+	if projectReview {
+		revision = m.Revision
+	}
 	if id == "" {
 		id, revision = m.ReplacesID, m.ExpectedRevision
 		if revision < 1 {

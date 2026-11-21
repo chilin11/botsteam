@@ -20,7 +20,15 @@ func retryEventPayload(kind string, raw []byte) (string, bool) {
 		if json.Unmarshal(raw, &event) != nil || event.Max < 1 || event.Max > 100 || event.Attempt < 1 || event.Attempt > event.Max || event.Delay < 0 || event.Delay > 3600000 {
 			return "", false
 		}
-		out, _ := json.Marshal(map[string]any{"attempt": event.Attempt, "max_attempts": event.Max, "delay_ms": event.Delay, "category": piruntime.RetryCategory(event.Error)})
+		category, status, detail := piruntime.RetryObservation(event.Error)
+		progress := map[string]any{"attempt": event.Attempt, "max_attempts": event.Max, "delay_ms": event.Delay, "category": category}
+		if status != 0 {
+			progress["status"] = status
+		}
+		if detail != "" {
+			progress["detail"] = detail
+		}
+		out, _ := json.Marshal(progress)
 		return string(out), true
 	case "auto_retry_end":
 		var event struct {

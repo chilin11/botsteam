@@ -35,6 +35,7 @@
       const workspaceBusy = !!this.options.workspaceBusy?.(), hasWorkspace = !!window.BotsTeamWorkspace.root(project);
       this.el("btn-composer-target").disabled=!project||view.type==="bot"||this.busy||workspaceBusy;
       this.el("composer-model-label").textContent=employee?.model_id||this.text("选择模型","Choose model");
+      window.BotsTeamModelGate?.sync({employee,project,english:this.options.language()==="en"});
       this.el("btn-composer-model").disabled=!employee||this.busy||workspaceBusy||modelReadOnly;
       this.el("btn-composer-model").title=employee?.model_id?`${employee.provider_id||""} / ${employee.model_id} · ${employee.thinking_level||"off"}`:this.text("选择模型","Choose model");
       const model=employee&&this.options.model(employee),levels=model?window.BotsTeamModelCapabilities.supported(model):[];
@@ -44,13 +45,15 @@
       this.el("btn-composer-reasoning").title=conversation?this.text("仅当前会话的后续任务推理强度，不修改全局 Bot 配置","Reasoning for this conversation's next tasks only; global Bot settings stay unchanged"):this.text("当前成员的后续任务推理强度；实际以 Pi 回读为准","Reasoning for this member's next tasks; native Pi readback is authoritative");
       const manager=this.options.permissions(),mode=manager?.mode()||"unknown";
       const labels={ask:this.text("每次询问","Ask"),files:this.text("允许编辑","Allow edits"),trusted:this.text("信任项目","Trusted"),custom:this.text("自定义权限","Custom"),unknown:this.text(manager?.busy?"读取权限…":"权限未载入",manager?.busy?"Loading…":"Permissions unavailable")};
-      this.el("composer-permission-label").textContent=hasWorkspace?labels[mode]:this.text("无工作目录","No workspace");
+      const missing=hasWorkspace&&!!project?.root_missing;
+      this.el("composer-permission-label").textContent=missing?this.text("目录不存在","Folder missing"):hasWorkspace?labels[mode]:this.text("无工作目录","No workspace");
       this.el("btn-composer-permission").dataset.mode=mode;
-      this.el("btn-composer-permission").disabled=!hasWorkspace||workspaceBusy;
+      this.el("btn-composer-permission").disabled=!hasWorkspace||workspaceBusy||missing;
       this.el("btn-composer-permission").setAttribute("aria-busy",String(!!manager?.busy));
       const root=window.BotsTeamWorkspace.root(project)||"",leaf=root.split(/[\\/]/).filter(Boolean).at(-1),name=leaf?(window.BotsTeamWorkspace.isRemote(project)?`SSH · ${leaf}`:leaf):this.text("添加工作目录","Add workspace");
-      this.el("composer-workspace-label").textContent=name;
-      this.el("btn-composer-workspace").title=root||this.text("选择本地目录","Choose a local folder");
+      this.el("composer-workspace-label").textContent=missing?`${name} · ${this.text("不存在","missing")}`:name;
+      this.el("btn-composer-workspace").classList.toggle("is-missing",missing);
+      this.el("btn-composer-workspace").title=missing?this.text(`工作目录不存在：${root}`,`Folder not found: ${root}`):root||this.text("选择本地目录","Choose a local folder");
       this.el("composer-workspace-path").textContent=root;
       this.el("btn-composer-workspace").disabled=this.busy||workspaceBusy;
       this.el("btn-bot-workspace-folder").disabled=this.busy||workspaceBusy;
@@ -90,7 +93,7 @@
       const current=this.options.project();
       const body=this.searchable(this.text("搜索名称或绝对路径","Search name or absolute path"),(query,list)=>{
         list.replaceChildren();const projects=this.options.projects().filter(p=>`${p.name} ${window.BotsTeamWorkspace.root(p)}`.toLowerCase().includes(query));
-        for(const project of projects)list.appendChild(this.row(this.options.projectName?.(project)||project.name,window.BotsTeamWorkspace.root(project),project.id===current?.id,async()=>{if(await this.options.changeWorkspace(project.id))this.close();}));
+        for(const project of projects)list.appendChild(this.row(this.options.projectName?.(project)||project.name,project.root_missing?`${window.BotsTeamWorkspace.root(project)} · ${this.text("目录不存在","folder missing")}`:window.BotsTeamWorkspace.root(project),project.id===current?.id,async()=>{if(await this.options.changeWorkspace(project.id))this.close();}));
         if(!projects.length)list.appendChild(node("p","field-hint",this.text("没有匹配的目录","No matching workspace")));
       });
       const add=node("button","composer-add-workspace",this.text("＋ 添加本地文件夹…","＋ Add local folder…"));add.type="button";

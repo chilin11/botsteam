@@ -29,10 +29,13 @@ var bundled []byte
 // Defaults are automatic metadata, never a user override. Missing fields mean
 // unknown, not a guessed model-family capacity.
 type Defaults struct {
-	ContextWindow int      `json:"contextWindow,omitempty"`
-	MaxTokens     int      `json:"maxTokens,omitempty"`
-	Source        string   `json:"source,omitempty"`
-	Providers     []string `json:"providers,omitempty"`
+	ContextWindow int `json:"contextWindow,omitempty"`
+	MaxTokens     int `json:"maxTokens,omitempty"`
+	// Input is ["text","image"] only when every matching source publishes image
+	// input; Pi drops images for models without it. Absent means unknown.
+	Input     []string `json:"input,omitempty"`
+	Source    string   `json:"source,omitempty"`
+	Providers []string `json:"providers,omitempty"`
 }
 type Status struct {
 	Source      string `json:"source"`
@@ -45,6 +48,19 @@ type Status struct {
 type record struct {
 	provider        string
 	context, output int
+	image           bool
+	hints           Hints
+}
+
+// Hints help the provider editor pre-select sensible models. They are never
+// written into model configuration and never decide runtime capabilities.
+type Hints struct {
+	Released   string `json:"released,omitempty"`
+	ToolCall   bool   `json:"toolCall"`
+	Reasoning  bool   `json:"reasoning"`
+	Family     string `json:"family,omitempty"`
+	Deprecated bool   `json:"deprecated,omitempty"`
+	TextOutput bool   `json:"textOutput"`
 }
 type provider struct{ api string }
 type snapshot struct {
@@ -94,6 +110,15 @@ func parse(b []byte) (*snapshot, error) {
 				Context int `json:"context"`
 				Output  int `json:"output"`
 			} `json:"limit"`
+			Modalities struct {
+				Input  []string `json:"input"`
+				Output []string `json:"output"`
+			} `json:"modalities"`
+			ReleaseDate string `json:"release_date"`
+			ToolCall    bool   `json:"tool_call"`
+			Reasoning   bool   `json:"reasoning"`
+			Family      string `json:"family"`
+			Status      string `json:"status"`
 		} `json:"models"`
 	}
 	if json.Unmarshal(b, &raw) != nil || len(raw) == 0 || len(raw) > 5000 {
@@ -119,7 +144,16 @@ func parse(b []byte) (*snapshot, error) {
 			if c == 0 && o == 0 {
 				continue
 			}
-			s.models[strings.ToLower(m.ID)] = append(s.models[strings.ToLower(m.ID)], record{id, c, o})
+			image := false
+			for _, kind := range m.Modalities.Input {
+				image = image || kind == "image"
+			}
+			text := len(m.Modalities.Output) == 0
+			for _, kind := range m.Modalities.Output {
+				text = text || kind == "text"
+			}
+			hints := Hints{Released: bounded(m.ReleaseDate, 32), ToolCall: m.ToolCall, Reasoning: m.Reasoning, Family: bounded(m.Family, 128), Deprecated: m.Status == "deprecated", TextOutput: text}
+			s.models[strings.ToLower(m.ID)] = append(s.models[strings.ToLower(m.ID)], record{id, c, o, image, hints})
 			s.status.Models++
 			if s.status.Models > 100000 {
 				return nil, errors.New("too many catalog models")
@@ -170,9 +204,70 @@ func (m *Manager) Lookup(providerID, baseURL, modelID string) Defaults {
 	return m.View().Lookup(providerID, baseURL, modelID)
 }
 func (v View) Lookup(providerID, baseURL, modelID string) Defaults {
+	candidates := v.candidates(providerID, baseURL, modelID)
+	if len(candidates) == 0 {
+		return Defaults{}
+	}
+	d := Defaults{ContextWindow: candidates[0].context, MaxTokens: candidates[0].output, Source: "models.dev"}
+	image := true
+	for _, r := range candidates {
+		// Per-field agreement only. Do not select an arbitrary reseller limit.
+		if d.ContextWindow != r.context {
+			d.ContextWindow = 0
+		}
+		if d.MaxTokens != r.output {
+			d.MaxTokens = 0
+		}
+		image = image && r.image
+		d.Providers = append(d.Providers, r.provider)
+	}
+	if image {
+		d.Input = []string{"text", "image"}
+	}
+	if d.ContextWindow == 0 && d.MaxTokens == 0 && d.Input == nil {
+		return Defaults{}
+	}
+	sort.Strings(d.Providers)
+	return d
+}
+
+// Hints returns selection hints for one model with the same provider matching
+// as Lookup. Boolean capabilities need every matching source to agree.
+func (m *Manager) Hints(providerID, baseURL, modelID string) (Hints, bool) {
+	return m.View().Hints(providerID, baseURL, modelID)
+}
+func (v View) Hints(providerID, baseURL, modelID string) (Hints, bool) {
+	candidates := v.candidates(providerID, baseURL, modelID)
+	if len(candidates) == 0 {
+		return Hints{}, false
+	}
+	h := candidates[0].hints
+	for _, r := range candidates[1:] {
+		h.ToolCall = h.ToolCall && r.hints.ToolCall
+		h.Reasoning = h.Reasoning && r.hints.Reasoning
+		h.TextOutput = h.TextOutput && r.hints.TextOutput
+		h.Deprecated = h.Deprecated && r.hints.Deprecated
+		if r.hints.Released > h.Released {
+			h.Released = r.hints.Released
+		}
+		if h.Family == "" {
+			h.Family = r.hints.Family
+		}
+	}
+	return h, true
+}
+
+func bounded(value string, limit int) string {
+	if len(value) > limit {
+		return ""
+	}
+	return value
+}
+
+func (v View) candidates(providerID, baseURL, modelID string) []record {
 	s := v.current
 	if s == nil {
-		return Defaults{}
+		return nil
 	}
 	preferred, best, tied := "", 0, false
 	for id, p := range s.providers {
@@ -187,7 +282,7 @@ func (v View) Lookup(providerID, baseURL, modelID string) Defaults {
 		}
 	}
 	if tied {
-		return Defaults{}
+		return nil
 	}
 	if preferred == "" {
 		if _, ok := s.providers[strings.ToLower(providerID)]; ok {
@@ -214,25 +309,7 @@ func (v View) Lookup(providerID, baseURL, modelID string) Defaults {
 			candidates = owners
 		}
 	}
-	if len(candidates) == 0 {
-		return Defaults{}
-	}
-	d := Defaults{ContextWindow: candidates[0].context, MaxTokens: candidates[0].output, Source: "models.dev"}
-	for _, r := range candidates {
-		// Per-field agreement only. Do not select an arbitrary reseller limit.
-		if d.ContextWindow != r.context {
-			d.ContextWindow = 0
-		}
-		if d.MaxTokens != r.output {
-			d.MaxTokens = 0
-		}
-		d.Providers = append(d.Providers, r.provider)
-	}
-	if d.ContextWindow == 0 && d.MaxTokens == 0 {
-		return Defaults{}
-	}
-	sort.Strings(d.Providers)
-	return d
+	return candidates
 }
 func (m *Manager) Status() Status { m.mu.RLock(); defer m.mu.RUnlock(); return m.current.status }
 

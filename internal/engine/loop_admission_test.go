@@ -48,7 +48,7 @@ func TestIntervalBusyFireSkipsWithoutQueuingOrConsumingCount(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if workspaceLanesConflict(root, lane) {
+				if root == lane {
 					t.Fatal("slot-only fixture shares the workspace")
 				}
 			}
@@ -78,6 +78,35 @@ func TestIntervalBusyFireSkipsWithoutQueuingOrConsumingCount(t *testing.T) {
 				t.Fatal("skipped tick left a queued task")
 			}
 		})
+	}
+}
+
+func TestIntervalAdmissionSharesWorkspaceWithActiveRun(t *testing.T) {
+	e := &Engine{sem: make(chan struct{}, 2), roots: map[string]*rootLease{}, changed: make(chan struct{})}
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	release, err := e.acquire(context.Background(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.mu.Lock()
+	admission, err := e.reserveLoopLaneLocked(&core.Project{RootPath: root})
+	if err != nil || admission == nil {
+		e.mu.Unlock()
+		release()
+		t.Fatalf("same workspace blocked interval: %v", err)
+	}
+	e.dropLoopAdmissionLocked(admission)
+	remaining := e.roots[root].count
+	e.mu.Unlock()
+	if remaining != 1 || len(e.sem) != 1 {
+		t.Fatal("loop release removed another run's reservation")
+	}
+	release()
+	if len(e.roots) != 0 || len(e.sem) != 0 {
+		t.Fatal("reservation leaked")
 	}
 }
 

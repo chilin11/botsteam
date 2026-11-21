@@ -1,0 +1,15 @@
+.team-templates { margin-block: 20px; padding-block: 12px; border-top: 1px solid var(--border-color, #7775); min-width: 0; }
+.team-templates [hidden] { display: none !important; }
+.team-templates p { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.6; }
+.team-templates button { margin: 4px 8px 4px 0; }
+.team-template-selection { display: flex; flex-wrap: wrap; gap: 10px 18px; margin-block: 12px; }
+.team-template-selection label, .team-template-approval { display: flex; align-items: flex-start; gap: 8px; }
+.team-template-selection input, .team-template-approval input { flex: none; width: auto; margin-top: 4px; }
+.team-template-preview article { margin-block: 14px; padding: 12px; border: 1px solid var(--border-color, #7775); border-radius: 8px; }
+.team-template-preview pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; line-height: 1.5; user-select: text; }
+.team-template-preview h4 { margin-block: 0 8px; overflow-wrap: anywhere; }
+.team-template-approval { margin-block: 12px; }
+.team-templates input[type="file"] { display: block; width: 100%; max-width: 100%; min-width: 0; }
+.team-templates button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.team-template-selection label { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.team-template-selection label span, .team-template-approval span { min-width: 0; overflow-wrap: anywhere; }

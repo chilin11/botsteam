@@ -2,6 +2,7 @@ package piruntime
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -70,7 +71,7 @@ func TestPrivateRunSnapshots(t *testing.T) {
 	}
 	for _, c := range []*Client{a, b} {
 		raw, err := os.ReadFile(filepath.Join(c.cfg.AgentDir, "settings.json"))
-		if err != nil || string(raw) != `{"fixture":"v1"}` {
+		if err != nil || string(raw) != `{"cacheWarming":"off","fixture":"v1"}` {
 			t.Fatal("run settings changed with source")
 		}
 		raw, err = os.ReadFile(c.cfg.ExtensionPath)
@@ -82,7 +83,7 @@ func TestPrivateRunSnapshots(t *testing.T) {
 		t.Fatal(err)
 	}
 	raw, _ := os.ReadFile(filepath.Join(b.cfg.AgentDir, "settings.json"))
-	if string(raw) != `{"fixture":"v1"}` {
+	if string(raw) != `{"cacheWarming":"off","fixture":"v1"}` {
 		t.Fatal("run A contaminated run B")
 	}
 	aDir := a.cfg.AgentDir
@@ -180,5 +181,82 @@ func TestPrivateCompactionOverridePreservesSourceAndUnknownSettings(t *testing.T
 	info, err := os.Stat(filepath.Join(client.cfg.AgentDir, "settings.json"))
 	if err != nil || info.Mode().Perm() != 0600 {
 		t.Fatal("snapshot is not private")
+	}
+}
+
+// Snapshot the explicit choice; never inherit Pi's paid default when unset.
+func TestRunSnapshotFreezesCacheWarmingChoice(t *testing.T) {
+	for _, mode := range []string{"off", "streaming", "idle", "unknown", ""} {
+		source := t.TempDir()
+		path := filepath.Join(source, "settings.json")
+		original := `{"unknown":{"retain":true}}`
+		if mode != "" {
+			original = `{"unknown":{"retain":true},"cacheWarming":"` + mode + `"}`
+		}
+		if err := os.WriteFile(path, []byte(original), 0600); err != nil {
+			t.Fatal(err)
+		}
+		client, err := NewClient(Config{AgentDir: source})
+		if err != nil {
+			t.Fatal(mode, err)
+		}
+		want := mode
+		if !ValidCacheWarming(mode) {
+			want = "off"
+		}
+		read := func() {
+			var settings map[string]any
+			raw, err := os.ReadFile(filepath.Join(client.cfg.AgentDir, "settings.json"))
+			if err != nil || json.Unmarshal(raw, &settings) != nil || settings["cacheWarming"] != want || settings["unknown"] == nil {
+				t.Fatalf("%s: snapshot mismatch: %s %v", mode, raw, err)
+			}
+		}
+		read()
+		if raw, err := os.ReadFile(path); err != nil || string(raw) != original {
+			t.Fatal("source configuration changed")
+		}
+		_ = os.WriteFile(path, []byte(`{"cacheWarming":"off"}`), 0600)
+		read() // Editing the template cannot alter a live Run's frozen choice.
+		client.Close()
+	}
+	client, err := NewClient(Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	config, err := ReadCacheWarming(client.cfg.AgentDir)
+	if err != nil || config.Mode != "off" {
+		t.Fatal("missing template must default off", config, err)
+	}
+}
+
+func TestSnapshotImageInputIsPrivateAndRespectsExplicitValues(t *testing.T) {
+	source := t.TempDir()
+	path := filepath.Join(source, "models.json")
+	original := `{"providers":{"CPA":{"baseUrl":"http://127.0.0.1:8317/v1","models":[{"id":"gpt-6.1-sol","compat":{"future":true}},{"id":"gpt-6.1-terra","input":["text"]},{"id":"gpt-6-astra","input":[]},{"id":"claude-opus-5-5","input":null},{"id":"unknown-model","botsteam":{"capacityDefaults":{"input":["text","image"]}}}]}}}`
+	if err := os.WriteFile(path, []byte(original), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := NewClient(Config{AgentDir: source})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	raw, err := os.ReadFile(filepath.Join(c.cfg.AgentDir, "models.json"))
+	var models ModelsFile
+	if err != nil || json.Unmarshal(raw, &models) != nil {
+		t.Fatal(string(raw), err)
+	}
+	for i, want := range []string{`["text","image"]`, `["text"]`, `[]`, `null`, ""} {
+		model := models.Providers["CPA"].Models[i]
+		if string(model.raw["input"]) != want {
+			t.Fatalf("%s input=%s want=%s", model.ID, model.raw["input"], want)
+		}
+	}
+	if !strings.Contains(string(raw), `"future":true`) {
+		t.Fatal("unknown compatibility metadata lost")
+	}
+	if raw, err := os.ReadFile(path); err != nil || string(raw) != original {
+		t.Fatal("source models changed")
 	}
 }

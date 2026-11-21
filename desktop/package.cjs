@@ -75,7 +75,7 @@ async function packageDesktop() {
   const stage = path.join(temporary, 'app');
   try {
     await fs.mkdir(path.join(stage, 'desktop'), { recursive: true });
-    for (const name of ['main.cjs', 'preload.cjs', 'ui-permissions.cjs', 'browser-host.cjs', 'bridge.cjs', 'ssh-vault.cjs', 'credential-bridge.cjs', 'external-links.cjs', 'file-actions.cjs', 'legacy-ui.cjs', 'lifecycle.cjs', 'shell-path.cjs', 'remote-access.cjs', 'transpile-vendor.cjs', 'vendor']) {
+    for (const name of ['main.cjs', 'preload.cjs', 'ui-permissions.cjs', 'browser-host.cjs', 'bridge.cjs', 'ssh-vault.cjs', 'credential-bridge.cjs', 'external-links.cjs', 'file-actions.cjs', 'text-menu.cjs', 'legacy-ui.cjs', 'lifecycle.cjs', 'shell-path.cjs', 'remote-access.cjs', 'transpile-vendor.cjs', 'vendor']) {
       await fs.cp(path.join(__dirname, name), path.join(stage, 'desktop', name), { recursive: true });
     }
     await fs.writeFile(path.join(stage, 'package.json'), JSON.stringify({ name: manifest.name, productName: 'BotsTeam', version: manifest.version, main: manifest.main }));

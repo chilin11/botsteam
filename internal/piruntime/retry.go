@@ -3,11 +3,13 @@ package piruntime
 import (
 	"encoding/json"
 	"errors"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 )
 
-// Pi is the sole retry owner: ten additional attempts at 2/4/8s, capped at 8s.
+// Pi is the sole retry owner. Spread the later attempts of concurrent Runs
+// across different caps so a busy provider does not get another synchronized burst.
 // Disable inner provider retries so they cannot multiply the native attempt cap.
 // Only the run-owned snapshot is changed; credentials and global settings stay put.
 func snapshotTransientRetry(dir string) error {
@@ -28,7 +30,8 @@ func snapshotTransientRetry(dir string) error {
 	if raw := retry["provider"]; len(raw) > 0 && (json.Unmarshal(raw, &provider) != nil || provider == nil) {
 		return errors.New("invalid private Pi provider retry policy")
 	}
-	for key, value := range map[string]any{"enabled": true, "maxRetries": 10, "baseDelayMs": 2000, "maxAgentDelayMs": 8000} {
+	capMs := 20_000 + rand.IntN(4_001) // Sample once per private Run, not per request.
+	for key, value := range map[string]any{"enabled": true, "maxRetries": 10, "baseDelayMs": 2000, "maxAgentDelayMs": capMs} {
 		retry[key], _ = json.Marshal(value)
 	}
 	provider["maxRetries"] = json.RawMessage("0")

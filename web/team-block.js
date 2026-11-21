@@ -42,9 +42,8 @@
     if (english) return h ? `${h}h ${m}m` : m ? `${m}m ${sec}s` : `${sec}s`;
     return h ? `${h} 小时 ${m} 分` : m ? `${m} 分 ${sec} 秒` : `${sec} 秒`;
   }
-  const retryReasons = {rate_limit:["服务商限流","Provider rate limit"],network:["网络中断","Network error"],overloaded:["服务暂时繁忙","Provider busy"],quota:["服务商额度限制","Provider quota limit"],unknown:["请求暂时失败","Temporary failure"]};
   function actionText(run, english, options = {}) {
-    if (run?.retry) return `${(retryReasons[run.retry.category] || retryReasons.unknown)[english ? 1 : 0]} · ${pick(english, "重试", "Retry")} ${run.retry.attempt}/${run.retry.max}`;
+    if (run?.retry) return window.BotsTeamMessageProjection.retryText(run.retry, english);
     if (run?.phase === "starting") return pick(english, "启动中", "Starting");
     const describe = window.BotsTeamActivity?.describe, last = run?.lastActivity, open = run?.tools?.size > 0;
     let text = "";
@@ -157,11 +156,22 @@
   const reconcile = (parent, desired) => { for (let i = 0; i < desired.length; i++) if (parent.children[i] !== desired[i]) parent.insertBefore(desired[i], parent.children[i] || null); for (const node of Array.from(parent.children)) if (!desired.includes(node)) node.remove(); };
 
   const svgEl = (tag, attrs = {}) => { const node = document.createElementNS("http://www.w3.org/2000/svg", tag); for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value); return node; };
+  // Orthogonal polyline with rounded corners: long links and the narrow-window gutter.
+  function rounded(points, radius = 8) {
+    let d = `M${points[0][0]},${points[0][1]}`;
+    for (let i = 1; i < points.length - 1; i++) {
+      const [px, py] = points[i - 1], [x, y] = points[i], [nx, ny] = points[i + 1];
+      const r = Math.min(radius, Math.hypot(x - px, y - py) / 2, Math.hypot(nx - x, ny - y) / 2);
+      d += ` L${x - Math.sign(x - px) * r},${y - Math.sign(y - py) * r} Q${x},${y} ${x + Math.sign(nx - x) * r},${y + Math.sign(ny - y) * r}`;
+    }
+    const last = points[points.length - 1]; return `${d} L${last[0]},${last[1]}`;
+  }
   let diagramID = 0;
   // The diagram is a task navigator, not another member list or progress estimate.
+  // It opens by default; who is working and which route is live carry the emphasis.
   class DelegationDiagram {
     constructor(options) {
-      this.o = options; this.open = false; this.items = new Map(); this.paths = new Map(); this.order = new Map(); this.lanes = [];
+      this.o = options; this.open = true; this.items = new Map(); this.paths = new Map(); this.order = new Map(); this.lanes = [];
       this.el = el("section", "team-structure");
       const header = el("div", "team-structure-header");
       this.toggle = el("button", "team-structure-toggle"); this.toggle.type = "button";
@@ -179,7 +189,13 @@
       this.legend = el("div", "team-structure-legend"); this.connection = el("span", "team-structure-key"); this.activity = el("span", "team-structure-key is-active");
       this.hint = el("span", "team-structure-hint"); this.legend.append(this.connection, this.activity, this.hint);
       this.el.append(header, this.scroll, this.legend);
-      this.toggle.addEventListener("click", () => { this.open = !this.open; this.setOpen(); this.reflow(); });
+      // Only a reader's own toggle plays the reveal; mounting history never animates.
+      this.toggle.addEventListener("click", () => { this.open = !this.open; this.el.dataset.motion = this.open ? "in" : ""; this.setOpen(); this.reflow(); });
+      this.svg.addEventListener("animationend", () => { this.el.dataset.motion = ""; });
+      // Looping light only costs GPU while someone can see it; pause it once scrolled away.
+      if (typeof IntersectionObserver === "function") new IntersectionObserver(entries => {
+        for (const entry of entries) this.el.dataset.offscreen = String(!entry.isIntersecting);
+      }, {rootMargin: "120px 0px"}).observe(this.el);
     }
     setOpen() {
       this.scroll.hidden = this.legend.hidden = !this.open; this.el.dataset.open = String(this.open);
@@ -202,17 +218,36 @@
       for (const item of this.paths.values()) if (item.edge.from === id || item.edge.to === id) { related.add(item.edge.from); related.add(item.edge.to); }
       for (const [key, item] of this.items) item.button.dataset.related = String(related.has(key));
     }
-    reflow() { if (this.input && (this.el.clientWidth < 660) !== this.vertical) this.update(this.input); }
+    reflow() { if (this.input && (this.el.clientWidth || 0) !== this.measured) this.update(this.input); }
     layout(view) {
-      this.vertical = this.el.clientWidth > 0 && this.el.clientWidth < 660;
+      const P = window.BotsTeamPipeline.DIAGRAM, measured = this.el.clientWidth || 0;
+      this.measured = measured; this.vertical = measured > 0 && measured < 660;
       this.el.dataset.axis = this.vertical ? "vertical" : "horizontal";
-      if (!this.vertical) return view;
-      const P = window.BotsTeamPipeline.DIAGRAM, positions = new Map(), lanes = []; let y = P.pad;
-      for (const [column, lane] of view.lanes.entries()) {
-        lanes.push({...lane, x:P.pad, y}); y += P.heading;
-        for (const item of view.nodes.filter(item => item.column === column)) { positions.set(item.id, {...item, x:P.pad, y}); y += P.height + P.gapY; }
+      if (!this.vertical) {
+        // Spare width goes into the lane gaps (gentler curves); CSS centres whatever is left.
+        const gaps = view.lanes.length - 1, add = gaps > 0 && measured > view.width ? Math.min(60, Math.floor((measured - view.width) / gaps)) : 0;
+        return add ? {...view, nodes: view.nodes.map(item => ({...item, x: item.x + item.column * add})), lanes: view.lanes.map((lane, index) => ({...lane, x: lane.x + index * add})), width: view.width + gaps * add} : view;
       }
-      return {...view, nodes:view.nodes.map(item => positions.get(item.id)), lanes, width:P.width + P.pad * 2 + 24, height:y + P.pad};
+      // Narrow windows flow top to bottom: each lane is a centred row of equal cards
+      // (wrapping only when too narrow), so routes leave a card's bottom for the next lane.
+      const gap = 14, minW = 140, maxW = 320, avail = Math.max(minW, measured - P.pad * 2);
+      const most = Math.max(1, ...view.lanes.map((_, column) => view.nodes.filter(item => item.column === column && !item.coordinator).length));
+      const perRow = Math.max(1, Math.min(most, Math.floor((avail + gap) / (minW + gap))));
+      const w = Math.min(maxW, Math.floor((avail - (perRow - 1) * gap) / perRow)), hubW = Math.min(avail, Math.max(w, 240));
+      const positions = new Map(), lanes = []; let y = P.pad;
+      for (const [column, lane] of view.lanes.entries()) {
+        const items = view.nodes.filter(item => item.column === column), laneY = y, rows = Math.ceil(items.length / perRow); let left = Infinity, right = -Infinity;
+        y += P.heading;
+        for (let row = 0; row < rows; row++) {
+          const chunk = items.slice(row * perRow, (row + 1) * perRow), cw = chunk[0].coordinator ? hubW : w, h = chunk[0].coordinator ? 52 : P.height;
+          const span = chunk.length * cw + (chunk.length - 1) * gap, x0 = P.pad + Math.floor((avail - span) / 2);
+          chunk.forEach((item, index) => positions.set(item.id, {...item, x: x0 + index * (cw + gap), y, w: cw, h, row, lastRow: row === rows - 1}));
+          left = Math.min(left, x0); right = Math.max(right, x0 + span); y += h + P.gapY;
+        }
+        lanes.push({...lane, x: left, y: laneY, w: right - left});
+      }
+      const nodes = view.nodes.map(item => positions.get(item.id));
+      return {...view, nodes, lanes, gap, gutter: Math.max(...nodes.map(item => item.x + item.w)) + 8, width: P.pad * 2 + avail, height: y - P.gapY + P.pad};
     }
     update(input) {
       this.input = input; const english = !!input.english, P = window.BotsTeamPipeline;
@@ -222,9 +257,12 @@
       setText(this.heading, pick(english, "任务结构图", "Task structure")); setText(this.count, pick(english, `${view.total} 项`, `${view.total} task${view.total === 1 ? "" : "s"}`));
       const sources = view.nodes.filter(node => node.reference).length;
       this.sources.hidden = !sources; setText(this.sources, pick(english, `· ${sources} 个前序来源`, `· ${sources} prior source${sources === 1 ? "" : "s"}`));
+      // Name who is working, so the answer is visible even while the graph is folded.
+      const runners = [...new Set(view.nodes.filter(node => node.state === "running" && !node.reference && !node.coordinator).map(node => node.name))];
       setText(this.signal, view.attention ? pick(english, `${view.attention} 项需关注`, `${view.attention} need attention`)
-        : view.running ? pick(english, `${view.running} 项执行中`, `${view.running} working`) : pick(english, "任务关系", "Task connections"));
-      this.signal.dataset.tone = view.attention ? "attention" : view.running ? "running" : "quiet";
+        : view.running ? runners.length && runners.length <= 2 ? `${runners.join(" · ")} ${pick(english, "执行中", "working")}` : pick(english, `${view.running} 项执行中`, `${view.running} working`)
+        : pick(english, "任务关系", "Task connections"));
+      this.signal.dataset.tone = this.el.dataset.tone = view.attention ? "attention" : view.running ? "running" : "quiet";
       this.scroll.setAttribute("aria-label", pick(english, "真实任务关系图；Tab 选择节点，Enter 查看详情", "Real task graph; Tab to a task, Enter for details"));
       setText(this.connection, pick(english, "任务关系", "Task connection")); setText(this.activity, pick(english, "执行中", "Working"));
       setText(this.hint, pick(english, "点击节点查看详情", "Select a task to inspect"));
@@ -233,7 +271,7 @@
       this.svg.setAttribute("width", view.width); this.svg.setAttribute("height", view.height);
       for (let i = 0; i < view.lanes.length; i++) {
         const lane = this.lanes[i] ||= el("div", "team-structure-lane");
-        lane.style.left = `${view.lanes[i].x}px`; lane.style.top = `${view.lanes[i].y ?? 16}px`; setText(lane, view.lanes[i].label); lane.setAttribute("aria-hidden", "true");
+        lane.style.left = `${view.lanes[i].x}px`; lane.style.top = `${view.lanes[i].y}px`; lane.style.width = `${view.lanes[i].w}px`; setText(lane, view.lanes[i].label); lane.setAttribute("aria-hidden", "true");
       }
       for (const lane of this.lanes.splice(view.lanes.length)) lane.remove();
       const positions = new Map(view.nodes.map(node => [node.id, node])), keepEdges = new Set();
@@ -242,39 +280,60 @@
         let item = this.paths.get(key);
         if (!item) {
           const group = svgEl("g", {class: `team-structure-route is-${edge.kind}`, "data-from": edge.from, "data-to": edge.to});
-          const title = svgEl("title"), path = svgEl("path", {class: "team-structure-edge"}), arrow = svgEl("path", {class: "team-structure-arrow"});
-          group.append(title, path, arrow); item = {group, title, path, arrow, edge}; this.paths.set(key, item); this.svg.append(group);
+          // The solid edge is the relation; the flow layer only moves while the route is live.
+          const title = svgEl("title"), path = svgEl("path", {class: "team-structure-edge"}), flow = svgEl("path", {class: "team-structure-flow", pathLength: 100}), arrow = svgEl("path", {class: "team-structure-arrow"});
+          const halo = svgEl("path", {class: "team-structure-halo"});
+          group.append(title, halo, path, flow, arrow); item = {group, title, halo, path, flow, arrow, edge}; this.paths.set(key, item); this.svg.append(group);
         }
-        const from = positions.get(edge.from), to = positions.get(edge.to), sx = from.x + P.DIAGRAM.width + 1, sy = from.y + P.DIAGRAM.height / 2, tx = to.x - 1, ty = to.y + P.DIAGRAM.height / 2;
+        const from = positions.get(edge.from), to = positions.get(edge.to), sx = from.x + from.w, sy = from.y + from.h / 2, ty = to.y + to.h / 2;
         const route = P.routeState(edge, from, to, english);
         item.group.setAttribute("data-state", route.state); setText(item.title, (edge.kind === "rework" ? pick(english, "审查返工 · ", "Review fixes · ") : "") + route.label);
-        const mid = (sx + tx) / 2, r = Math.min(9, Math.abs(ty - sy) / 2), direction = Math.sign(ty - sy);
-        // Adjacent columns use rounded elbow routing; long/cyclic links use a top gutter, never through a card.
-        const d = to.column === from.column + 1 ? sy === ty ? `M${sx},${sy} H${tx - 5}`
-          : `M${sx},${sy} H${mid - r} Q${mid},${sy} ${mid},${sy + direction * r} V${ty - direction * r} Q${mid},${ty} ${mid + r},${ty} H${tx - 5}`
-          : `M${sx},${sy} H${sx + 12} V${40 + index % 3 * 3} H${tx - 12} V${ty} H${tx - 5}`;
-        item.path.setAttribute("d", d); item.arrow.setAttribute("d", `M${tx - 5},${ty - 3} L${tx},${ty} L${tx - 5},${ty + 3}`);
+        let d, tip;
         if (this.vertical) {
-          const right = from.x + P.DIAGRAM.width + 1, target = to.x + P.DIAGRAM.width + 1, gutter = view.width - 8 - index % 3 * 4;
-          item.path.setAttribute("d", `M${right},${sy} H${gutter} V${ty} H${target + 5}`);
-          item.arrow.setAttribute("d", `M${target + 5},${ty - 3} L${target},${ty} L${target + 5},${ty + 3}`);
+          // Top to bottom: leave the source's bottom centre, enter the target's top centre.
+          // Next-lane links curve straight down. A link that would cross a card (wrapped
+          // rows, long links, malformed cycles) runs down the nearest clear gap between
+          // cards; only when no gap is clear does it fall back to the side gutter.
+          const bx = from.x + from.w / 2, by = from.y + from.h, tx = to.x + to.w / 2, top = to.y - 1, end = top - 5;
+          if (to.column === from.column + 1 && to.row === 0 && from.lastRow) {
+            const mid = (by + end) / 2; d = bx === tx ? `M${bx},${by} V${end}` : `M${bx},${by} C${bx},${mid} ${tx},${mid} ${tx},${end}`;
+          } else {
+            const shift = index % 3 * 2, y1 = by + 9 + shift, y2 = top - 9 - shift, low = Math.min(y1, y2), high = Math.max(y1, y2);
+            const clear = x => view.nodes.every(node => x < node.x - 2 || x > node.x + node.w + 2 || node.y + node.h < low || node.y > high);
+            const lanesX = [to.x - view.gap / 2, to.x + to.w + view.gap / 2, from.x - view.gap / 2, from.x + from.w + view.gap / 2]
+              .filter(x => x > 0 && x < view.width && clear(x)).sort((a, b) => Math.abs(a - tx) + Math.abs(a - bx) - Math.abs(b - tx) - Math.abs(b - bx));
+            const x = lanesX[0] ?? view.gutter + index % 3 * 3;
+            d = rounded([[bx, by], [bx, y1], [x, y1], [x, y2], [tx, y2], [tx, end]]);
+          }
+          tip = `M${tx - 3.5},${end} L${tx},${top} L${tx + 3.5},${end} Z`;
+        } else {
+          const tx = to.x - 1, mid = (sx + tx) / 2, lift = P.DIAGRAM.pad + 18 + index % 3 * 4;
+          // Adjacent lanes flow along a curve; long/cyclic links use the top gutter, never through a card.
+          d = to.column !== from.column + 1 ? rounded([[sx, sy], [sx + 12, sy], [sx + 12, lift], [tx - 13, lift], [tx - 13, ty], [tx - 5, ty]])
+            : sy === ty ? `M${sx},${sy} H${tx - 5}` : `M${sx},${sy} C${mid},${sy} ${mid},${ty} ${tx - 5},${ty}`;
+          tip = `M${tx - 5},${ty - 3.5} L${tx},${ty} L${tx - 5},${ty + 3.5} Z`;
         }
+        item.path.setAttribute("d", d); item.halo.setAttribute("d", d); item.flow.setAttribute("d", d); item.arrow.setAttribute("d", tip);
       }
       for (const [key, item] of this.paths) if (!keepEdges.has(key)) { item.group.remove(); this.paths.delete(key); }
       const keep = new Set();
       for (const node of view.nodes) {
         keep.add(node.id); let item = this.items.get(node.id);
         if (!item) {
-          const button = el("button", "team-structure-node"), top = el("span", "team-structure-node-top"), name = el("strong", "team-structure-name"), kind = el("span", "team-structure-kind"), title = el("span", "team-structure-task"), bottom = el("span", "team-structure-node-bottom"), mark = el("span", "team-structure-mark"), status = el("span", "team-structure-status"), inspect = el("span", "team-structure-inspect", "↗");
-          button.type = "button"; mark.setAttribute("aria-hidden", "true"); inspect.setAttribute("aria-hidden", "true"); top.append(name, kind); bottom.append(mark, status, inspect); button.append(top, title, bottom);
+          const button = el("button", "team-structure-node"), ring = el("span", "team-structure-ring"), top = el("span", "team-structure-node-top"), avatar = el("span", "team-structure-avatar"), name = el("strong", "team-structure-name"), kind = el("span", "team-structure-kind"), title = el("span", "team-structure-task"), bottom = el("span", "team-structure-node-bottom"), mark = el("span", "team-structure-mark"), status = el("span", "team-structure-status"), inspect = el("span", "team-structure-inspect", "↗");
+          button.type = "button"; for (const part of [ring, avatar, mark, inspect]) part.setAttribute("aria-hidden", "true");
+          top.append(avatar, name); bottom.append(mark, status, inspect); button.append(ring, top, kind, title, bottom);
           button.addEventListener("click", () => { if (item.button.dataset.reference === "true") this.o.locate?.(node.id); else this.o.focus?.(node.id); });
           button.addEventListener("mouseenter", () => { this.hovered = node.id; this.highlight(); }); button.addEventListener("mouseleave", () => { this.hovered = ""; this.highlight(); });
           button.addEventListener("focus", () => { this.focused = node.id; this.reveal(button); this.highlight(); }); button.addEventListener("blur", () => { this.focused = ""; this.highlight(); });
-          item = {button, name, kind, title, mark, status}; this.items.set(node.id, item);
+          item = {button, avatar, name, kind, title, mark, status}; this.items.set(node.id, item);
         }
-        item.button.style.left = `${node.x}px`; item.button.style.top = `${node.y}px`;
+        item.button.style.left = `${node.x}px`; item.button.style.top = `${node.y}px`; item.button.style.width = `${node.w}px`; item.button.style.height = `${node.h}px`;
         item.button.dataset.taskId = node.id; item.button.dataset.state = node.state; item.button.dataset.coordinator = String(!!node.coordinator); item.button.dataset.reference = String(!!node.reference);
+        item.button.dataset.column = String(node.column); item.button.dataset.out = String(view.edges.some(edge => edge.from === node.id));
         item.button.disabled = false;
+        const avatarKey = this.o.avatarKey?.(node.employeeID) ?? node.employeeID;
+        if (item.avatarKey !== avatarKey) { item.avatarKey = avatarKey; this.o.avatar?.(item.avatar, node.employeeID); }
         setText(item.name, node.name); setText(item.title, node.title || pick(english, "未命名任务", "Untitled task")); setText(item.status, node.label);
         item.kind.hidden = !node.review && !node.coordinator && !node.reference;
         setText(item.kind, node.reference ? pick(english, node.review ? "前序审查" : "前序任务", node.review ? "PRIOR REVIEW" : "PRIOR TASK") : node.coordinator ? pick(english, "调度", "LEAD") : pick(english, "审查", "REVIEW"));
@@ -322,16 +381,18 @@
       const spoken = [], pending = [], keep = new Set();
       for (const node of nodes) {
         const task = input.tasksByID.get(node.work.task_id), run = this.o.run?.(node.work.task_id);
-        const final = this.o.reply?.(node.work.task_id) ?? run?.savedReply;
+        const final = task?.status === "failed" ? run?.savedReply : this.o.reply?.(node.work.task_id) ?? run?.savedReply;
         const isFinal = terminal(task?.status) && typeof final === "string";
-        const diagnostic = task?.status === "failed" ? run?.summary || task?.result_summary : "";
-        const raw = String(isFinal ? final : diagnostic || run?.text || (terminal(task?.status) ? task.result_summary || "" : ""));
-        const source = isFinal ? "reply" : diagnostic ? "summary" : run?.text ? "stream" : "summary";
+        const diagnostic = task?.status === "failed" ? window.BotsTeamMessageProjection?.failureText(run?.failure, english, run?.lastRetry) || "" : "";
+        const legacyFailure = !diagnostic && task?.status === "failed" && (run?.summary || task.result_summary);
+        const raw = String(isFinal ? final : legacyFailure || run?.text || (!diagnostic && terminal(task?.status) ? task.result_summary || "" : ""));
+        const source = isFinal ? "reply" : legacyFailure || !run?.text ? "summary" : "stream";
         let item = root._messages.get(node.id);
         if (!item) { item = this.buildMessage(root, node.id); root._messages.set(node.id, item); }
+        setText(item.diagnostic, diagnostic); item.diagnostic.hidden = !diagnostic;
         keep.add(node.id);
         this.renderMessage(root, item, {node, task, run, raw, source, english});
-        if (raw.trim()) {
+        if (raw.trim() || diagnostic) {
           if (!root._speechOrder.has(node.id)) root._speechOrder.set(node.id, {at: Date.parse(run?.segments?.[0]?.time || (terminal(task?.status) ? run?.endedAt : "") || run?.time || task?.created_at) || 0, seq: run?.segments?.[0]?.eventID || run?.endEventID || run?.eventID || 0, index: root._speechOrder.size});
           spoken.push(item);
         } else pending.push(item);
@@ -345,7 +406,8 @@
       for (const item of root._messages?.values() || []) clearTimeout(item.timer);
       const head = el("header", "team-block-head"), title = el("span", "team-block-title"), round = el("span", "team-block-round"), progress = el("span", "team-block-progress"), fold = el("button", "team-block-fold", pick(english, "收起", "Collapse"));
       fold.type = "button"; fold.addEventListener("click", () => { root._expanded = false; this.o.refresh?.(); }); progress.setAttribute("role", "status"); head.append(title, round, progress, fold);
-      root._structure ||= new DelegationDiagram({focus: id => this.o.focus?.(id), locate:id => this.o.locate?.(id)});
+      root._structure ||= new DelegationDiagram({focus: id => this.o.focus?.(id), locate:id => this.o.locate?.(id),
+        avatar: (slot, id) => this.o.avatar?.(slot, this.o.employee(id) || {id}, 26), avatarKey: id => { const emp = this.o.employee(id); return `${id}:${emp?.avatar || ""}:${emp?.role || ""}`; }});
       const messages = el("ol", "team-chat-messages"), pending = el("ul", "team-chat-pending"), body = el("div", "team-block-body"); body.append(head, ...(root._structure ? [root._structure.el] : []), messages, pending);
       const summary = el("button", "team-block-summary"), mark = el("span", "team-block-summary-mark"), label = el("span", "team-block-summary-text"), more = el("span", "team-block-summary-more", pick(english, "展开", "Expand"));
       summary.type = "button"; mark.setAttribute("aria-hidden", "true"); summary.append(mark, label, more); summary.addEventListener("click", () => { root._expanded = true; this.o.refresh?.(); });
@@ -376,6 +438,7 @@
       setText(item.task, task?.title || node.work.title || ""); item.task.title = item.task.textContent;
       let status = node.state === "running" ? actionText(run, english, {path: this.o.path}) : node.label;
       if (node.state === "approval") { const capability = this.o.capability?.(item.taskID); if (capability) status += ` · ${capability}`; }
+      item.status.dataset.retrying = String(node.state === "running" && !!run?.retry);
       setText(item.status, status); item.status.title = status;
       const busy = node.state === "stopping" || !!this.o.interrupting?.(root._ctx.rootID, employeeID);
       item.stop.hidden = !item.taskID || root._stopOwners.get(employeeID) !== item.taskID; item.stop.disabled = busy;
@@ -411,6 +474,7 @@
       const li = el("li", "team-chat-message"), avatar = el("span", "team-chat-avatar"), content = el("div", "team-chat-content"), head = el("div", "team-chat-head"), name = el("button", "team-chat-name"), status = el("span", "team-chat-status"), task = el("div", "team-chat-task"), source = el("div", "team-chat-source"), reply = el("div", "team-chat-reply message-markdown"), expand = el("button", "team-chat-expand"), stop = el("button", "team-chat-stop", "■");
       name.type = expand.type = stop.type = "button";
       const item = {id, li, avatar, head, name, status, task, source, reply, expand, stop};
+      item.diagnostic = el("p", "team-provider-failure");
       name.addEventListener("click", () => { if (item.taskID) this.o.focus?.(item.taskID); });
       expand.addEventListener("click", () => { root._openReplies.set(id, root._openReplies.get(id) !== true); this.setExpanded(root, item); });
       stop.addEventListener("click", () => {
@@ -419,7 +483,7 @@
       });
       const actions = el("div", "team-chat-actions"), resume = el("button", "text-btn"), reassign = el("button", "text-btn"); resume.type = reassign.type = "button"; actions.hidden = true; actions.append(resume, reassign);
       resume.addEventListener("click", () => this.o.continue?.(item.taskID)); reassign.addEventListener("click", () => this.o.retry?.(item.taskID));
-      head.append(name, status, stop); content.append(head, task, source, reply, expand, actions); li.append(avatar, content); Object.assign(item, {actions, resume, reassign}); return item;
+      head.append(name, status, stop); content.append(head, task, item.diagnostic, source, reply, expand, actions); li.append(avatar, content); Object.assign(item, {actions, resume, reassign}); return item;
     }
   }
   window.BotsTeamTeamBlock = Object.freeze({model, extras, batch, taskNodes, rowContent, summary, actionText, firstSentence, plainText, issueCount, duration, DelegationDiagram, UI});

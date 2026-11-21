@@ -23,6 +23,7 @@
     init() {
       this.el("btn-save-permission-policy").addEventListener("click", () => this.save());
       this.el("btn-revoke-permissions").addEventListener("click", () => this.save([]));
+      this.el("btn-inherit-permissions")?.addEventListener("click", () => this.save(undefined, true));
       this.el("permission-capability-list").addEventListener("change", () => { this.dirty = true; this.el("permission-preset").value = modeFor(this.values()); window.BotsTeamChoices?.refresh("permission-preset"); });
       this.el("permission-preset").addEventListener("change", event => {
         if (this.busy || !this.loaded) return;
@@ -51,6 +52,8 @@
       this.el("permission-preset").disabled = disabled;
       this.el("btn-save-permission-policy").disabled = disabled;
       this.el("btn-revoke-permissions").disabled = disabled;
+      const inherit = this.el("btn-inherit-permissions"); if (inherit) inherit.disabled = disabled || (this.inherited && !this.dirty);
+      const source = this.el("permission-policy-source"); if (source) source.textContent = this.loaded ? (this.inherited ? this.text("继承全局默认权限模式", "Inheriting the global default permission mode") : this.text("此工作区使用单独设置", "This workspace uses its own policy")) : "";
       window.BotsTeamChoices?.refresh("permission-preset");
       this.options.onState?.();
     }
@@ -61,11 +64,14 @@
       this.el("permission-project-root").textContent = window.BotsTeamWorkspace.root(project) || this.text("先选择一个项目", "Select a project first");
       this.el("permission-policy-feedback").textContent = ""; this.el("permission-preset").value = "custom"; this.render();
       if (!project) return;
+      const missingText = this.text("工作目录不存在（已删除或移动），恢复该文件夹后才能管理权限。", "The working folder no longer exists (deleted or moved). Restore it to manage permissions.");
+      if (project.root_missing) { this.busy = false; this.el("permission-policy-feedback").textContent = missingText; this.render(); return; }
       try {
         const response = await this.options.api(`/api/permission-policy?project_id=${encodeURIComponent(project.id)}`), data = await response.json();
         if (sequence !== this.sequence || project.id !== this.options.project()?.id) return;
+        if (response.status === 409 && data?.code === "workspace_missing") { project.root_missing = true; this.el("permission-policy-feedback").textContent = missingText; this.options.onState?.(); return; }
         if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
-        this.saved = data.capabilities || []; this.loaded = true;
+        this.saved = data.capabilities || []; this.inherited = data.inherits_default === true; this.loaded = true;
       } catch (error) { if (sequence === this.sequence) this.el("permission-policy-feedback").textContent = error.message; }
       finally { if (sequence === this.sequence) { this.busy = false; this.render(); } }
     }
@@ -75,20 +81,23 @@
       try{
         const response=await this.options.api(`/api/permission-policy?project_id=${encodeURIComponent(projectID)}`),data=await response.json();
         if(!response.ok||sequence!==this.sequence||projectID!==this.options.project()?.id)return;
-        this.saved=data.capabilities||[];this.loaded=true;
+        this.saved=data.capabilities||[];this.inherited=data.inherits_default===true;this.loaded=true;
         if(!this.dirty)this.render();else this.options.onState?.();
       }catch{/* Keep the last authoritative policy; never optimistically grant. */}
     }
-    async save(explicit) {
+    async save(explicit, inheritDefault = false) {
       if (this.busy || !this.loaded || !this.projectID || this.projectID !== this.options.project()?.id) return;
       const values = explicit || this.values();
-      if (values.some(value => !this.saved.includes(value)) && !confirm(this.text("持续授权只应用于此项目，但终端/插件可使用你的系统账号访问项目外资源，并非沙箱。授权将保存在本机，直到你撤销。继续？", "This persistent grant applies to this project, but shell/plugins can access resources outside it as your OS account, not a sandbox. It is saved locally until revoked. Continue?"))) return;
+      if (inheritDefault) {
+        if (!confirm(this.text("放弃此工作区的单独权限设置和未保存草稿，改为继承全局默认？默认授权可能比当前更宽，终端/插件并非沙箱。", "Discard this workspace's own policy and unsaved draft, and inherit the global default? It may grant more access; shell/plugins are not sandboxed."))) return false;
+      } else if (values.some(value => !this.saved.includes(value)) && !confirm(this.text("持续授权只应用于此项目，但终端/插件可使用你的系统账号访问项目外资源，并非沙箱。授权将保存在本机，直到你撤销。继续？", "This persistent grant applies to this project, but shell/plugins can access resources outside it as your OS account, not a sandbox. It is saved locally until revoked. Continue?"))) return;
       const projectID = this.projectID, sequence = ++this.sequence; this.busy = true; this.render(values); let succeeded = false;
       try {
-        const response = await this.options.api("/api/permission-policy", {method:"POST", body:{project_id:projectID, capabilities:values}}), data = await response.json();
+        const body = inheritDefault ? {project_id:projectID, inherit_default:true} : {project_id:projectID, capabilities:values};
+        const response = await this.options.api("/api/permission-policy", {method:"POST", body}), data = await response.json();
         if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
         if (sequence !== this.sequence || projectID !== this.options.project()?.id) return;
-        this.saved = data.capabilities || []; this.dirty = false; succeeded = true;
+        this.saved = data.capabilities || []; this.inherited = data.inherits_default === true; this.dirty = false; succeeded = true;
         this.el("permission-policy-feedback").textContent = this.text("已保存，立即用于后续工具调用。撤销不会回滚已执行操作。", "Saved. Applies to subsequent tool calls immediately. Revocation does not undo completed actions.");
         this.options.onChange?.();
       } catch (error) { if (sequence === this.sequence) this.el("permission-policy-feedback").textContent = error.message; }

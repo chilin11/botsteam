@@ -9,9 +9,10 @@ import (
 )
 
 type CapacityDefaults struct {
-	ContextWindow int    `json:"contextWindow,omitempty"`
-	MaxTokens     int    `json:"maxTokens,omitempty"`
-	Source        string `json:"source,omitempty"`
+	ContextWindow int      `json:"contextWindow,omitempty"`
+	MaxTokens     int      `json:"maxTokens,omitempty"`
+	Input         []string `json:"input,omitempty"`
+	Source        string   `json:"source,omitempty"`
 }
 
 func (m ModelSpec) CapacityDefaults() CapacityDefaults {
@@ -31,6 +32,21 @@ func (m ModelSpec) EffectiveCapacity() (int, int) {
 		output = d.MaxTokens
 	}
 	return context, output
+}
+
+// EffectiveInput is the explicit Pi "input" when present (respected as-is,
+// including text-only), else the published catalog modalities. Pi treats a
+// model without "input" as text-only and drops every image, including file
+// reads and Browser/Computer Use screenshots. nil leaves the model unchanged.
+func (m ModelSpec) EffectiveInput() json.RawMessage {
+	if raw, ok := m.raw["input"]; ok {
+		return raw
+	}
+	if input := m.CapacityDefaults().Input; len(input) > 0 {
+		raw, _ := json.Marshal(input)
+		return raw
+	}
+	return nil
 }
 
 // ReadNativeCatalog reads the standalone binary's built-in registry without user

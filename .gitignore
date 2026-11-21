@@ -43,3 +43,10 @@ android/local.properties
 *.aab
 *.jks
 *.keystore
+
+# The pinned official Pi release tree is tracked whole (scripts/pi-engine.cjs verify)
+!resources/pi-engine/assets/
+!resources/pi-engine/examples/extensions/doom-overlay/doom/build/
+
+# Local Pi agent plans/state (never part of the product)
+.pi/

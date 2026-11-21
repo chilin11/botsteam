@@ -18,11 +18,27 @@ func (s *Store) GetTaskMemory(ctx context.Context, projectID, employeeID, taskID
 	if t == nil || projectID == "" || employeeID == "" || t.ProjectID != projectID || t.AssignedEmployeeID != employeeID {
 		return nil, ErrMemoryNotFound
 	}
-	m, err := scanMemory(s.db.QueryRowContext(ctx, `SELECT `+memoryColumns+` FROM memories WHERE id=? AND (scope='global' OR (scope='employee' AND employee_id=?) OR (project_id=? AND (scope='project' OR (scope='task' AND task_id=?))))`, id, employeeID, projectID, taskID))
+	m, err := scanMemory(s.db.QueryRowContext(ctx, `SELECT `+memoryColumns+` FROM memories WHERE id=? AND (`+taskMemoryScopeSQL+`)`, id, employeeID, projectID, taskID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrMemoryNotFound
 	}
 	return m, err
+}
+
+// ReadTaskMemory gives the current authorized revision only. An inactive or
+// unsafe legacy row is indistinguishable from an unknown or out-of-scope ID.
+func (s *Store) ReadTaskMemory(ctx context.Context, projectID, employeeID, taskID, id string, revision int) (*core.MemoryEntry, error) {
+	m, err := s.GetTaskMemory(ctx, projectID, employeeID, taskID, id)
+	if err != nil {
+		return nil, err
+	}
+	if (m.Verification != core.VerificationRecorded && m.Verification != core.VerificationValidated) || !runtimeMemoryTextSafe(m) {
+		return nil, ErrMemoryNotFound
+	}
+	if m.Revision != revision {
+		return nil, ErrMemoryConflict
+	}
+	return m, nil
 }
 
 // The metadata is finalized immediately before the first actual prompt. No raw

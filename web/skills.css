@@ -1,0 +1,11 @@
+/* Skills settings: card actions, import row, disabled state; slash skill menu. */
+.skill-card-actions { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px; }
+.skill-card-actions .text-btn { padding: 3px 8px; }
+.text-btn.is-danger { color: var(--accent-rose); }
+.text-btn.is-danger:hover { color: var(--accent-rose); background: color-mix(in srgb, var(--accent-rose) 12%, transparent); }
+.skill-card.is-disabled { opacity: .62; border-style: dashed; }
+.skill-card.is-disabled:hover { opacity: .85; }
+.skill-import-row { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.skill-import-row .field-hint { margin: 0; }
+#slash-skill-list .slash-command span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#btn-add-project-skill { flex-shrink: 0; white-space: nowrap; }

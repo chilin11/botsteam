@@ -111,8 +111,9 @@ func TestBundledRetryPersistsLiveSafeProgress(t *testing.T) {
 					Max      int    `json:"max_attempts"`
 					Delay    int    `json:"delay_ms"`
 					Category string `json:"category"`
+					Status   int    `json:"status"`
 				}
-				if err := json.Unmarshal([]byte(event.Payload), &payload); err != nil || payload.Attempt != 1 || payload.Max != 10 || payload.Delay != 2000 || payload.Category != "rate_limit" || strings.Contains(event.Payload, "secret-token") {
+				if err := json.Unmarshal([]byte(event.Payload), &payload); err != nil || payload.Attempt != 1 || payload.Max != 10 || payload.Delay != 2000 || payload.Category != "rate_limit" || payload.Status != 429 || strings.Contains(event.Payload, "secret-token") {
 					t.Fatalf("unsafe or incorrect retry payload: %s", event.Payload)
 				}
 				if !store.Terminal(latest.Status) {

@@ -7,6 +7,7 @@
 - **支持与验收分开**：`main.go supportedSSHTargets` 按远端 `OS/arch:shell` 定义能力；客户端 macOS/Windows/Linux 使用同一 Go SSH/SFTP，不再按“只有某个客户端验过”锁死其他客户端。`ValidatedTargets` / `BOTSTEAM_SSH_ACCEPTANCE_TARGETS` 仅供精确组合的显式验收，不是日常连接 Linux 的必要配置。安装仍核验真实远端 OS/arch、helper/Pi SHA、私有目录与协议。
 - **Linux 原生实测**：macOS arm64→Linux arm64 **55 项**、Linux arm64→Linux arm64 **56 项**有效断言通过。独立 Debian 12 容器原生运行于 Linux arm64 VM，glibc 2.36、服务端 UID10001；Linux 客户端使用真实 CGO SQLite 后端、非 root。客户端 PATH 为空，服务端无 Node/npm。容器不是公网 VPS，也不证明原生 amd64/Windows 已验。
 - **amd64 兼容性实测**：macOS arm64→Linux amd64 在 Docker 模拟执行下 **57 项**有效断言通过，包括停止、断线隔离与回执恢复；未设置 `BOTSTEAM_SSH_ACCEPTANCE_TARGETS`，验证的是默认产品路径。此组验证 x64 官方 Pi/helper 实际执行，但不是原生 x86 性能/平台验收。夹具已修正模拟环境参数首项不同导致的进程漏检，并为异常退出显式记失败。
+- **当前 pin（11-15）**：`manifest.go` 已升至官方 Pi **v1.5.2**（与 `resources/pi-engine/darwin.json`、`windows.json` 同版本，`scripts/pi-engine.test.cjs` 强制）；六个资产 hash/bytes 已核对，linux-x64 解包在现有 128MiB/300MiB 上限内（pi 117MiB）。下面的远端实测记录基于当时的 v1.4.0，v1.5.2 尚未重跑远端验收。
 - **链路已验**：固定官方 Pi v1.4.0 经应用 API 显式下载并校验；指纹核对/变更硬阻断、安装批准/复用、Provider 独立投放同意、目录/文件/CAS/穿越与 symlink 防护/Git diff、官方 Pi 远端工具与 Shell、历史续聊、停止；真实杀断 SSH→unknown 隔离且任务不落终态/阻止新任务→helper 清理 Pi→重连读取绑定回执→interrupted→恢复新 Run；离线不回退本地。历史 Mac→Mac 首版也已完整验收。
 - **本轮修复**：官方 Linux arm64 `pi/pi` 为107260048字节，超过原100MiB单文件解包上限，已调至128MiB并保留总量300MiB/计数/路径/链接防护及回归；Unix-only flags 移入 `internal/safefile` 平台适配，Windows 全树交叉编译通过；Windows 本机信任库新增受保护 DACL 创建/owner-ACE-reparse 检查与 write-through 原子替换，不把 `chmod` 当 ACL。
 - **原生 CI 入口**：Ubuntu/Windows job 构建后端并运行本机 trust/ACL/safefile 测试，推送后由 GitHub Actions 执行，运行结果单独核对。本机没有 Windows 原生运行环境，不以交叉编译冒称通过。Windows/Linux 整个桌面 App 的打包/安装/Computer Use 不随 SSH 核心改动宣称完成。
@@ -66,7 +67,7 @@ linux-x64     f2e4e4329603223d03260cdb8bd5033dbdc1f73ba58ab8939db2e56546e115d2
 windows-arm64 17ab17ee0e9088545c7dfa56d29490c45bd915425610b0db0cd937632f2df714
 windows-x64   0f7256ea8bdac3af20012b94fdc1252a31cc6dc0d2f9b9eb539555d22e3e321b
 ```
-- **Windows arm64 不能预设缺包，也不能仅见包名就宣称原生可用**：若最终兼容版本缺该资产，标 `native_asset_unavailable`；当前六目标的实际缺口是 BotsTeam 的发布清单、平台适配、Pi/RPC 集成和真机验收。现有 `resources/pi-engine/README.md:3–7` 仅承诺 macOS Mach-O，本地捆绑 Pi 与 v1.4.0 对应关系未核实。
+- **Windows arm64 不能预设缺包，也不能仅见包名就宣称原生可用**：若最终兼容版本缺该资产，标 `native_asset_unavailable`；当前六目标的实际缺口是 BotsTeam 的发布清单、平台适配、Pi/RPC 集成和真机验收。（历史：当时本地捆绑 Pi 为 v1.3.0；现已统一为 v1.5.2 完整发行目录，见 `resources/pi-engine/BOTSTEAM.md`。）
 - Windows Shell 要单独闸门：同 SHA [utils/shell.ts:80–138](https://github.com/earendil-works/pi/blob/4a080252f06caf63a525d7873c5d94d3c23887e0/packages/coding-agent/src/utils/shell.ts#L80-L138) 的 bash 路径仍找 Git Bash；但 [143–168](https://github.com/earendil-works/pi/blob/4a080252f06caf63a525d7873c5d94d3c23887e0/packages/coding-agent/src/utils/shell.ts#L143-L168) 和 [tools/powershell.ts:32–56](https://github.com/earendil-works/pi/blob/4a080252f06caf63a525d7873c5d94d3c23887e0/packages/coding-agent/src/core/tools/powershell.ts#L32-L56) 已有原生 PowerShell 工具，可回退系统 Windows PowerShell，不要求另装 PS7。[tools/index.ts:164–170](https://github.com/earendil-works/pi/blob/4a080252f06caf63a525d7873c5d94d3c23887e0/packages/coding-agent/src/core/tools/index.ts#L164-L170) 默认工具仍含 bash，故必须显式选择/授权映射 `powershell`、禁用 bash，并验启动/取消/输出编码；未通过就阻断，不让用户装 Git Bash 绕过。协议仍是同一 `shell` 能力，向模型/UI 明示方言，不翻译任意 bash 文本。
 
 ## 3. 真实接入点与组件图
@@ -191,7 +192,9 @@ Terminal 仍使用 settled/failed/aborted；Task 仍使用现有终态语义。
 
 **已实现：断线提示与重连（2026-11）**：
 - 任务因 SSH 不可达而失败时，摘要固定以 `SSH not connected: <原因>` 开头（`engine.RemoteOfflineSummaryPrefix`），不再是笼统的“Execution failed before a final result”。远端项目里这类任务卡（以及 `[WIP] The remote connection was lost…`）下方常驻「重新连接 SSH · 继续」，文件面板离线态也有「重新连接 SSH」。
-- `POST /api/ssh/reconnect {project_id}`：按项目的 authority 找到指纹已固定的已保存主机，**只用已有凭据**重连（app 密钥 / 保存的密码 / 本会话内存）。结果：200 `ready`；409 `needs_credential`（附 `profile_id`，前端打开该主机的密码框）；409 `needs_decision`（新指纹或 helper 需重装，前端打开连接详情，**不代为批准**）；502 `offline`。同一 authority 单飞，失败 20s 冷却（用户点按钮时跳过冷却）。
+- `POST /api/ssh/reconnect {project_id}`：按项目的 authority 找到指纹已固定的已保存主机，**只用已有凭据**重连（app 密钥 / 保存的密码 / 本会话内存）。结果：200 `ready`；409 `needs_credential`（附 `profile_id`，前端打开该主机的密码框）；409 `needs_decision`（新指纹或**首次**安装 helper，前端打开连接详情，**不代为批准**）；502 `offline`。同一 authority 单飞，失败 20s 冷却（用户点按钮时跳过冷却）。
+- **helper 升级自动放行（2026-11）**：App 更新后 helper 哈希变化，若该已固定指纹主机的私有安装目录已存在且已有本 App 先前的 `release-*` 目录（`InstallPlan.Upgrade`），重连自动批准，只在旁边新建经 SFTP 回读校验的新 release，不覆盖、不删除旧版本；安装目录缺失（首次安装）、新指纹、需要密码仍停下交给用户。单次重连上限 150s，覆盖 Manager 2 分钟连接预算（含约 8MB helper 上传）。
+- **短暂断网重试**：仅 `SSH TCP connection failed` 在同一次重连内等 2s、5s 再试，最多 3 次；凭据/指纹/安装决定不重试。
 - 自动重连**只在任务执行时**发生（`api.WithReconnect` 标记 ctx：`RemoteWorkspace` 打开、远端 Run 启动）；文件列表等 UI 读取保持快速失败、显示离线。重连成功不重放旧任务，用户点「继续」才开新请求。
 
 **已实现：免密登录（2026-11）**：类似 `ssh-copy-id`，但用 App 自己的密钥。

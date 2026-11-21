@@ -171,6 +171,9 @@ func (e *Engine) CompactTask(ctx context.Context, taskID, instructions string) (
 	if leading {
 		env["BOTSTEAM_TOOLSET"] = "leader"
 	}
+	if core.LoopToolsAvailable(t, p) {
+		env["BOTSTEAM_LOOP_TOOLS"] = "1" // same tool loadout as this Bot's normal runs
+	}
 	autoCompact := false // this client exclusively performs ONE native compact
 	config := piruntime.Config{PiPath: e.opts.PiPath, WorkDir: root, AgentDir: e.opts.AgentDir, SystemPrompt: system, ExtensionPath: setup.ExtensionPath, Env: env, MCPSnapshot: setup.MCPSnapshot, ProviderID: emp.ProviderID, ModelID: emp.ModelID, ThinkingLevel: emp.ThinkingLevel, AutoCompaction: &autoCompact, SessionDir: plan.dir, SessionID: plan.id, SessionFile: plan.file}
 	config.CommandTimeout = 5 * time.Minute // summaries may take longer than an ordinary control RPC
@@ -288,13 +291,26 @@ func (e *Engine) idleContextLocked(ctx context.Context, id string) (*core.Task, 
 		return fail(fmt.Errorf("%w: %v", ErrContextUnavailable, err))
 	}
 	var plan sessionPlan
+	namespace := ""
 	if remote {
 		plan = e.planLocalSSHSession(ctx, t, emp) // same local ssh- history the Runs use
+		namespace = "ssh-"
 	} else {
 		plan = e.planSession(ctx, t, emp)
 	}
+	if !plan.taskScope && (plan.file == "" || plan.marker.TaskID != t.ID) {
+		// Not yet migrated: the turn's history may still be in its legacy
+		// model-scoped location. Compact it in place; the next turn copies it.
+		legacy, found, findErr := e.findRootHistory(ctx, namespace, t, p, emp)
+		if findErr != nil {
+			return fail(findErr)
+		}
+		if found {
+			plan = legacy
+		}
+	}
 	if plan.taskScope || plan.file == "" || plan.marker.TaskID != t.ID {
-		return fail(fmt.Errorf("%w: no current session for this Bot/provider/model", ErrContextUnavailable))
+		return fail(fmt.Errorf("%w: no current session for this Bot", ErrContextUnavailable))
 	}
 	file, err := os.Open(plan.file)
 	if err != nil {
@@ -316,6 +332,9 @@ func (e *Engine) idleContextLocked(ctx context.Context, id string) (*core.Task, 
 		}
 		workDir = filepath.Clean(identity.Cwd)
 	case !core.IsDirectorylessProject(p):
+		if missing := core.LocalRootUnavailable(p); missing != nil {
+			return fail(fmt.Errorf("%w: %v; restore the folder to compact this chat", ErrContextUnavailable, missing))
+		}
 		root, rootErr := filepath.EvalSymlinks(p.RootPath)
 		if rootErr != nil || filepath.Clean(identity.Cwd) != filepath.Clean(root) {
 			return fail(fmt.Errorf("%w: session workspace changed", ErrContextUnavailable))

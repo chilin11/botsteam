@@ -28,7 +28,7 @@
   // Whitelist metadata: even the masked apiKey/baseUrl fields never enter this controller.
   const metadata = value => {
     if (!Array.isArray(value)) throw new Error("invalid-providers");
-    return value.filter(p => p && typeof p.id === "string" && p.id).map(p => ({
+    return value.filter(p => p && typeof p.id === "string" && p.id && p.kind !== "subscription").map(p => ({
       id:p.id, api:typeof p.api === "string" ? p.api : "", models:models(Array.isArray(p.models) ? p.models : [])
     }));
   };
@@ -50,7 +50,7 @@
     }
     mount(root) {
       this.root = root;
-      this.bar = node("div", "settings-save-bar imagegen-save-bar");
+      this.bar = node("div", "settings-save-bar is-bottom imagegen-save-bar");
       const actions = node("div", "settings-save-actions"); this.stateLabel = node("strong");
       this.disableButton = this.button("停用", "Disable", () => this.save(true), "grok-btn grok-btn-danger");
       this.saveButton = this.button("保存默认配置", "Save default", () => this.save(), "grok-btn grok-btn-primary");
@@ -113,7 +113,7 @@
       this.thinkingChoices = node("div", "imagegen-thinking-choices"); this.thinkingChoices.setAttribute("role", "group");
       this.thinkingHint = node("p", "field-hint"); this.thinking.append(this.thinkingChoices, this.thinkingHint);
       this.fields.append(legend, field("imagegen-provider", "已保存的服务商", "Saved provider", this.provider), protocolField, this.catalog, this.thinking);
-      root.append(this.bar, heading, tools, this.empty, this.fields);
+      root.append(heading, tools, this.empty, this.fields, this.bar);
       this.localize(); this.syncFields();
     }
     localize() {

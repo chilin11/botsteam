@@ -3,6 +3,53 @@
   "use strict";
   const terminal = status => ["completed", "failed", "cancelled", "interrupted"].includes(status);
   const parse = value => {try{return JSON.parse(value)||{};}catch{return {};}};
+  // Accept only the runtime's fixed vocabulary; never render upstream error text.
+  const failureCodes=["unknown","authentication","permission","quota","rate_limit","network","unavailable","invalid_request","not_found","image_parameter","process_exit","process_start","model_unavailable"];
+  const failureKinds=["api_error","authentication_error","permission_error","rate_limit_error","overloaded_error","invalid_request_error","not_found_error"];
+  const failureDetails=["connection_reset","connection_refused","connection_closed","timeout"];
+  const httpStatus = value => [400,401,403,404,408,429,500,502,503,504].includes(value) ? value : 0;
+  const poolDetail = (value,status) => value === "upstream_auth_unavailable" && status === 503;
+  const safeFailure = value => {
+    if(!value || !["model","agent","process"].includes(value.source) || !failureCodes.includes(value.code))return null;
+    const processCodes=["process_exit","process_start","model_unavailable"];if(value.source==="process" ? !processCodes.includes(value.code) : processCodes.includes(value.code))return null;
+    const kind=failureKinds.includes(value.kind)?value.kind:"";
+    const status=value.source==="process" ? (Number.isInteger(value.status)&&value.status>=1&&value.status<=255?value.status:0) : httpStatus(value.status);
+    const detail=(value.code==="network" && failureDetails.includes(value.detail)) || (value.code==="unavailable" && poolDetail(value.detail,status)) ? value.detail : "";
+    return {source:value.source,code:value.code,kind,detail,status};
+  };
+  const failureLabels={
+    unknown:["Pi 执行失败，原因未知","Pi execution failed; cause unknown","检查模型和服务商配置，或查看本地诊断。","Check the model and provider configuration, or inspect local diagnostics."],
+    authentication:["服务商认证失败","Provider authentication failed","检查服务商密钥和认证方式。","Check the provider credentials and authentication method."],
+    permission:["服务商拒绝访问","Provider access denied","检查账号权限和模型访问资格。","Check account permissions and model access."],
+    quota:["服务商额度不足","Provider quota exhausted","检查额度或账单，再重试。","Check quota or billing before retrying."],
+    rate_limit:["服务商限流","Provider rate limit","稍后再试，或检查服务商限流策略。","Retry later or check the provider rate limits."],
+    network:["模型请求网络中断","Model request network error","检查网络、代理或服务商连接后再试。","Check the network, proxy, or provider connection before retrying."],
+    unavailable:["服务商暂时不可用","Provider temporarily unavailable","稍后再试，并检查服务商状态。","Retry later and check the provider status."],
+    invalid_request:["服务商拒绝了请求参数","Provider rejected the request","检查模型、协议和相关参数是否受支持。","Check that the model, protocol and parameters are supported."],
+    not_found:["服务商未找到请求的资源","Provider resource not found","检查模型 ID、服务地址和账号权限。","Check the model ID, endpoint and account access."],
+    image_parameter:["图像模型参数不受支持","Unsupported image model parameter","检查上游图像工具及其参数；不要直接修改聊天推理等级。","Check upstream image tools and parameters; do not assume the chat reasoning level is at fault."],
+    process_exit:["Pi 进程意外退出","Pi process exited unexpectedly","检查本地运行环境后再试；任务可能已修改文件。","Check the local runtime before retrying; the task may have modified files."],
+    process_start:["Pi 进程启动失败","Pi process could not start","检查 Pi 可执行文件和工作目录是否可用。","Check that the Pi executable and workspace are available."],
+    model_unavailable:["所选模型已不可用","Selected model is unavailable","这个 Bot 使用的服务商或模型已不在配置中（可能已被删除）。请在 设置 → 模型与角色 重新选择模型，或重新添加服务商。","The provider or model this Bot uses is no longer configured (it may have been deleted). Choose another model in Settings → Models & roles, or add the provider again."]
+  };
+  const failureDetailLabels={connection_reset:["连接被重置","Connection reset"],connection_refused:["连接被拒绝","Connection refused"],connection_closed:["连接意外关闭","Connection closed unexpectedly"],timeout:["连接超时","Connection timed out"],upstream_auth_unavailable:["网关暂无可用的上游账号","No upstream account available at the gateway"]};
+  const retryReasons={rate_limit:["服务商限流","Provider rate limit"],network:["网络中断","Network error"],overloaded:["服务商暂时不可用","Provider unavailable"],quota:["服务商额度限制","Provider quota limit"],unknown:["模型请求暂时失败","Temporary model request failure"]};
+  const retryProgress=(r,en,last=false)=>`${last?(en?"Last automatic retry":"最后一次自动重试"):(en?"Retry":"重试")} ${r.attempt}/${r.max}` + (Number.isInteger(r.delay)?(en?` · Backoff ${Math.ceil(r.delay/1000)}s`:` · 本次间隔 ${Math.ceil(r.delay/1000)} 秒`):"");
+  function retryText(r,en) {
+    const specific = (r.category==="overloaded" && poolDetail(r.detail,r.status)) || (r.category==="network" && failureDetails.includes(r.detail));
+    const reason = specific ? failureDetailLabels[r.detail] : retryReasons[r.category] || retryReasons.unknown;
+    return [httpStatus(r.status)?`HTTP ${r.status}`:"",reason[en?1:0],retryProgress(r,en)].filter(Boolean).join(" · ");
+  }
+  function failureParts(f,en,retry) {
+    const label=failureLabels[f.code], detail=failureDetailLabels[f.detail];
+    const head=[f.source!=="process"&&f.status?`HTTP ${f.status}`:"",detail?detail[en?1:0]:label[en?1:0]].filter(Boolean).join(" · ");
+    const advice=f.detail==="upstream_auth_unavailable"?(en?"Wait for the gateway’s upstream accounts to recover, then continue the task.":"等网关恢复可用账号后，再继续任务。"):label[en?3:2];
+    return [head,retry?retryProgress(retry,en,true):"",advice].filter(Boolean);
+  }
+  const failureText=(value,en=false,retry=null)=>{const f=safeFailure(value);return f?failureParts(f,en,retry).join("\n\n"):"";};
+  // Exact Go engine status summaries (internal/engine/lifecycle.go); never rewrites model replies.
+  const engineSummaries={"Execution failed before a final result":"执行未产生最终结果，已失败","No model configured: add a model service in Settings → Providers, then send again":"未配置模型：请在 设置 → 服务商 添加模型服务后重新发送","Not executed: upstream was interrupted by the user":"未执行：上游被用户打断"};
+  const engineSummary=(text,english)=>!english&&Object.hasOwn(engineSummaries,String(text??"").trim())?engineSummaries[String(text).trim()]:text;
   // Only durable same-origin image resources, never provider URLs or tool-result base64.
   const generatedImage = (data, event) => {
     if (!data || typeof data.id !== "string" || data.id.length !== 38 || !/^image_[a-f0-9]{32}$/.test(data.id) || typeof data.task_id !== "string" ||
@@ -30,7 +77,11 @@
   const interrupted = type => ["tool_execution_start","tool_execution_end","question_pending","question_answered","question_cancelled","permission_requested","permission_pending","permission_granted","permission_denied","team_plan"].includes(type);
   function speech(run,text,continued) {
     let blocks=(run.segments||[]).map(segment=>({...segment,text:run.text.slice(segment.start,segment.end)}));
-    if(run.terminal && run.status==="failed") { if(text)blocks.push({id:`${run.id}:failure`,start:run.text.length,time:run.endedAt,text,final:true}); return blocks.filter(block=>block.text).map((block,index)=>({...block,continuation:continued||index>0})); }
+    if(run.terminal && run.status==="failed") {
+      const summary=text || failureText(run.failure);
+      if(summary)blocks.push({id:`${run.id}:failure`,start:run.text.length,time:run.endedAt,text:summary,final:true,failure:run.failure,retry:run.lastRetry,runID:run.runID});
+      return blocks.filter(block=>block.text).map((block,index)=>({...block,continuation:continued||index>0}));
+    }
     if(text!==run.text){
       const last=blocks.at(-1);
       if(text.startsWith(run.text)&&last){last.text+=text.slice(run.text.length);}
@@ -54,12 +105,18 @@
     ingest(event) {
       const state = this.state(event.task_id);
       const data=parse(event.payload);
-      if (["steer_queued","steer_delivered","steer_failed"].includes(event.type)) {
-        if (typeof data.id !== "string" || !data.id || (event.type === "steer_queued" && typeof data.message !== "string")) return false;
+      if (["steer_queued","steer_delivered","steer_failed","steer_recipient_queued","steer_recipient_delivered","steer_recipient_failed"].includes(event.type)) {
+        const recipient=event.type.startsWith("steer_recipient_");
+        if (typeof data.id !== "string" || !data.id || (event.type === "steer_queued" && typeof data.message !== "string") || (recipient && (typeof data.recipient_task_id !== "string" || !data.recipient_task_id || typeof data.employee_id !== "string" || !data.employee_id))) return false;
         if (event.id && state.steerEvents.has(event.id)) return false;
         if (event.id) state.steerEvents.add(event.id);
         let steer=state.steers.get(data.id);
-        if(!steer){steer={id:`steer:${event.task_id}:${data.id}`,kind:"steer",status:"queued",statusID:0};state.steers.set(data.id,steer);}
+        if(!steer){steer={id:`steer:${event.task_id}:${data.id}`,kind:"steer",status:"queued",statusID:0,recipients:new Map()};state.steers.set(data.id,steer);}
+        if(recipient){
+          const old=steer.recipients.get(data.recipient_task_id);
+          if(!old || !old.eventID || (event.id||0)>old.eventID)steer.recipients.set(data.recipient_task_id,{taskID:data.recipient_task_id,employeeID:data.employee_id,status:event.type.slice("steer_recipient_".length),eventID:event.id||0});
+          return true;
+        }
         if(event.type==="steer_queued" && !steer.time){
           const run=state.runs.get(event.run_id || "legacy") || [...state.runs.values()].at(-1);
           Object.assign(steer,{text:data.message,time:event.created_at,eventID:event.id,runKey:run?.id,textAt:run?.text.length||0});
@@ -87,8 +144,12 @@
       run.lastAt=event.created_at;run.lastEventID=event.id;
       if(event.type==="run_starting")run.phase="starting";
       if(event.type==="run_ready")run.phase="responding";
-      if(event.type==="auto_retry_start" && Number.isInteger(data.attempt) && Number.isInteger(data.max_attempts) && data.attempt>=1 && data.attempt<=data.max_attempts && data.max_attempts<=100 && Number.isInteger(data.delay_ms) && data.delay_ms>=0 && data.delay_ms<=3600000 && ["rate_limit","network","overloaded","quota","unknown"].includes(data.category))run.retry={attempt:data.attempt,max:data.max_attempts,delay:data.delay_ms,category:data.category};
-      if(event.type==="auto_retry_end")run.retry=null;
+      if(event.type==="auto_retry_start" && Number.isInteger(data.attempt) && Number.isInteger(data.max_attempts) && data.attempt>=1 && data.attempt<=data.max_attempts && data.max_attempts<=100 && Number.isInteger(data.delay_ms) && data.delay_ms>=0 && data.delay_ms<=3600000 && Object.hasOwn(retryReasons,data.category)) {
+        run.lastRetry=run.retry={attempt:data.attempt,max:data.max_attempts,delay:data.delay_ms,category:data.category};
+        if(httpStatus(data.status))run.retry.status=data.status;
+        if(data.category==="overloaded"&&poolDetail(data.detail,data.status) || data.category==="network"&&failureDetails.includes(data.detail))run.retry.detail=data.detail;
+      }
+      if(event.type==="auto_retry_end"){run.retry=null;if(data.success===true)run.lastRetry=null;}
       if(event.type==="loop_round" && Number.isSafeInteger(data.round) && Number.isSafeInteger(data.max_rounds) && data.round>=1 && (data.max_rounds===0 || data.round<=data.max_rounds))run.loopRound={round:data.round,max:data.max_rounds};
       messageBoundary(run,event,data);
       if(!run.messageOpen&&(interrupted(event.type)||event.type.startsWith("permission_")||event.type==="task_phase"&&data.phase==="waiting_children"))run.speechBreak=true;
@@ -114,7 +175,7 @@
       else if(event.type==="question_answered"||event.type==="question_cancelled")run.questions.delete(data.id||event.id);
       if(event.type==="task_phase"&&data.phase==="waiting_children"){run.tools.clear();run.pendingImages.clear();}
       if(event.type==="remote_execution"&&data.state==="unknown"){run.phase="cleanup_unknown";run.tools.clear();run.approvals.clear();run.questions.clear();run.pendingImages.clear();}
-      if (["task_completed","task_failed","task_cancelled","task_interrupted"].includes(event.type)) { run.status=event.type.slice(5); run.summary=data.summary || ""; run.savedReply=typeof data.reply==="string" && (event.type!=="task_failed" || data.reply) ? data.reply : undefined; run.finalText=event.type==="task_failed" ? run.summary : run.savedReply; run.terminal=true;run.endedAt=event.created_at;run.endEventID=event.id;run.tools.clear();run.approvals.clear();run.questions.clear();run.pendingImages.clear(); }
+      if (["task_completed","task_failed","task_cancelled","task_interrupted"].includes(event.type)) { run.status=event.type.slice(5); run.summary=data.summary || ""; run.failure=event.type==="task_failed"?safeFailure(data.pi_failure):null; run.savedReply=typeof data.reply==="string" && (event.type!=="task_failed" || data.reply) ? data.reply : undefined; run.finalText=event.type==="task_failed" ? run.summary : run.savedReply; run.terminal=true;run.endedAt=event.created_at;run.endEventID=event.id;run.tools.clear();run.approvals.clear();run.questions.clear();run.pendingImages.clear(); }
       return true;
     }
     response(task,run,latest=true,now=Date.now()) {
@@ -139,7 +200,7 @@
         if (task.title === "[Pivot] User requested task stop.") continue;
         const state=this.state(task.id);
         if (!task.parent_id) entries.push({id:`user:${task.id}`,kind:"user",task,time:task.created_at,eventID:0});
-        if (!task.parent_id) for(const steer of state.steers.values()) if(steer.time) entries.push({...steer,task});
+        if (!task.parent_id) for(const steer of state.steers.values()) if(steer.time) entries.push({...steer,recipients:[...steer.recipients.values()],task});
         // A plan belongs to the Leader Run that created it: delegate_tasks persists
         // team_plan inside that Run, so the owner is the last Run whose first event
         // precedes the plan. The pipeline renders as part of that message; plans
@@ -166,6 +227,8 @@
           // pipeline, then anything it said after delegating in the same Run.
           const anchor=plans.find(plan=>Number.isInteger(plan.textAt)&&state.runs.get(plan.ownerKey)===run);
           const blocks=speech(run,text,real.indexOf(run)>0&&real.slice(0,real.indexOf(run)).some(previous=>previous.text||previous.finalText));
+          // Only a failed task's own Go summary may be localized, never a model reply that happens to match.
+          if(run.finalText==null&&latest&&["failed","cancelled","interrupted"].includes(task.status)&&task.result_summary&&text===task.result_summary)for(const block of blocks)if(block.text===text)block.engine=true;
           const planAt=anchor&&blocks.some(block=>block.start+block.text.length>anchor.textAt)?anchor.textAt:undefined;
           const pendingImages=latest&&!run.terminal&&!terminal(status)?[...(run.pendingImages?.values()||[])]:[];
           const entry={...run,images:[...(run.images?.values() || [])],pendingImages,kind:"reply",task,latest,status,text,speech:blocks,activity,plans,planAt,runID:run.runID || (latest?task.run_id:"") || ""};
@@ -292,8 +355,7 @@
       labels.waiting_input=["等待你的选择","Waiting for your choice"];
       labels.cleanup_unknown=["已中断 · 清理待核验","Interrupted · cleanup unconfirmed"];
       labels.waiting_cleanup=["等待远端清理","Waiting for remote cleanup"];
-      const retryReasons={rate_limit:["服务商限流 (429)","Provider rate limit (429)"],network:["网络中断","Network error"],overloaded:["服务暂时繁忙","Provider unavailable"],quota:["服务商额度或账单限制","Provider quota or billing limit"],unknown:["请求暂时失败","Temporary request failure"]};
-      const label=state.kind==="retry" ? `${(retryReasons[state.category]||retryReasons.unknown)[english?1:0]} · ${english?"Retry":"重试"} ${state.attempt}/${state.max} · ${Math.ceil(state.delay/1000)}s` : state.kind==="tool" ? (window.BotsTeamTeamBlock?.actionText(entry,english) || window.BotsTeamActivity?.describe({name:state.tool,args:{}},english).title || (english?"Using tool":"正在使用工具")) : (labels[state.kind]||labels.responding)[english?1:0];
+      const label=state.kind==="retry" ? retryText(state,english) : state.kind==="tool" ? (window.BotsTeamTeamBlock?.actionText(entry,english) || window.BotsTeamActivity?.describe({name:state.tool,args:{}},english).title || (english?"Using tool":"正在使用工具")) : (labels[state.kind]||labels.responding)[english?1:0];
       const loop = entry.loopRound; const displayLabel = loop ? `Loop ${loop.round}${loop.max ? `/${loop.max}` : ""} · ${label}` : label;
       if(ref.presenceLabel.textContent!==displayLabel)ref.presenceLabel.textContent=displayLabel;ref.presence.dataset.state=state.kind;
       ref.presence.dataset.busy=String(["typing","thinking","responding","starting","tool","queued","waiting_children","conversation_queue","workspace_queue","run_slot_queue"].includes(state.kind));
@@ -345,8 +407,22 @@
       row._marker.hidden=!timed;row._label.hidden=true;row._label.textContent="";
       row._time.hidden=!timed;row._time.textContent="";
       if(timed){row._time.dateTime=block.time;row._time.textContent=new Date(at).toLocaleTimeString(options.english?"en-GB":"zh-CN",{hour12:false});row._time.title=block.time;}
-      const stamp=JSON.stringify([block.text,options.english,options.root,options.version]);
-      if(row._stamp!==stamp){if(window.BotsTeamMessages?.render)window.BotsTeamMessages.render(row._body,block.text,options);else row._body.textContent=block.text;row._stamp=stamp;}
+      const stamp=JSON.stringify([block.text,block.engine,block.failure,block.retry,block.runID,options.english,options.root,options.version]);
+      if(row._stamp!==stamp){
+        if(block.failure){
+          const f=block.failure,en=!!options.english,[title,...body]=failureParts(f,en,block.retry),head=node("strong","pi-failure-heading",title);
+          const details=node("details","pi-failure-details"),summary=node("summary","",en?"Diagnostics":"诊断详情"),lines=[];
+          lines.push(`${en?"Source":"来源"}: ${f.source==="model"?(en?"Pi model response":"Pi 模型响应"):f.source==="agent"?(en?"Pi agent event":"Pi Agent 事件"):(en?"Pi process":"Pi 进程")}`);
+          lines.push(`${en?"Category":"类别"}: ${f.code}`);
+          if(f.kind)lines.push(`${en?"Provider error type":"服务商错误类型"}: ${f.kind}`);
+          if(f.detail)lines.push(`${en?"Detail":"详情"}: ${failureDetailLabels[f.detail][en?1:0]}`);
+          if(f.status)lines.push(`${f.source==="process"?(en?"Exit code":"退出码"):"HTTP"}: ${f.status}`);
+          if(typeof block.runID==="string" && /^[A-Za-z0-9_-]{1,128}$/.test(block.runID))lines.push(`Run: ${block.runID}`);
+          if(block.retry)lines.push(`${en?"Last observed automatic retry":"最后观察到的自动重试"}: ${block.retry.attempt}/${block.retry.max}`);
+          details.append(summary,...lines.map(line=>node("div","",line)));row._body.replaceChildren(head,...body.map(line=>node("p","pi-failure-note",line)),details);
+        }else{const shown=block.engine?engineSummary(block.text,!!options.english):block.text;if(window.BotsTeamMessages?.render)window.BotsTeamMessages.render(row._body,shown,options);else row._body.textContent=shown;}
+        row._stamp=stamp;
+      }
       desired.push(row);
     }
     reconcile(container,desired);for(const [id,row]of rows)if(!desired.includes(row))rows.delete(id);
@@ -355,4 +431,5 @@
   Messages.speechRange=speechRange;
   window.BotsTeamMessageProjection = Messages;
   window.BotsTeamConversationUI = ConversationUI;
+  Messages.failureText=failureText;Messages.retryText=retryText;Messages.engineSummary=engineSummary;
 })();

@@ -10,27 +10,27 @@
 | Windows 10 x64 | 兼容性待原生测试；依赖最低版本不等于产品支持承诺 |
 | Windows 7 / 8 / 8.1 | 不支持；不要以旧 Electron 或修改版本检测绕过 |
 | Windows ARM64 | 上游 Pi/Electron 有资产，但本项目原生 CGO/SQLite 构建与验收通道尚未建立；脚本拒绝 ARM64，包括 ARM64 上的 x64 仿真构建 |
-| Windows 32 位 | 不支持；Pi v1.4.0 没有 32 位 Windows 资产 |
-| macOS | 现有 macOS 12+ 路径不变；仍使用受跟踪的 Mach-O Pi、`.app`、plist/icon/PkgInfo 与现有签名流程 |
+| Windows 32 位 | 不支持；Pi v1.5.2 没有 32 位 Windows 资产 |
+| macOS | 现有 macOS 12+ 路径不变；使用受跟踪的完整官方 darwin-arm64 发行目录（`darwin.json` 固定，见 [`BOTSTEAM.md`](../../resources/pi-engine/BOTSTEAM.md)）、`.app`、plist/icon/PkgInfo 与现有签名流程 |
 
 能力也须分开：**Windows 客户端连接 Linux 工作区**不等于**远端 Windows 执行**。本路径不启用远端 Windows 执行产品承诺，也不提供 Windows computer-use/桌面输入自动化。`build/remote` 的多平台 helper 元数据不是这些能力已验收的证据。插件所需外部程序、Pi shell 工具、凭据存储、进程树清理和路径/ACL 行为仍须分别在 Windows 验证。
 
 ## 依据与借鉴（固定版本）
 
 - [Electron v43.4.1 README](https://github.com/electron/electron/blob/v43.4.1/README.md)：Windows 10+，提供 ia32/x64/arm64。ia32 的移除发生在 Electron 44，**不是 43**；这里拒绝 32 位是整套资产/验收的限制。
-- [Pi v1.4.0 Windows 文档](https://github.com/earendil-works/pi/blob/4a080252f06caf63a525d7873c5d94d3c23887e0/packages/coding-agent/docs/windows.md)与[构建 workflow](https://github.com/earendil-works/pi/blob/4a080252f06caf63a525d7873c5d94d3c23887e0/.github/workflows/build-binaries.yml)：该 release 固定 Bun 1.3.14；[对应 Bun 安装文档](https://github.com/oven-sh/bun/blob/bun-v1.3.14/docs/installation.mdx)要求 Windows 10 1809+。这是依赖下限，**不是 BotsTeam 已测试的最低系统版本**。
+- [Pi v1.5.2 Windows 文档](https://github.com/earendil-works/pi/blob/b4afdddf44e059c67ccf5097e5317d913521b470/packages/coding-agent/docs/windows.md)与[构建 workflow](https://github.com/earendil-works/pi/blob/b4afdddf44e059c67ccf5097e5317d913521b470/.github/workflows/build-binaries.yml)：该 release 固定 Bun 1.4.4；[对应 Bun 安装文档](https://github.com/oven-sh/bun/blob/bun-v1.4.4/docs/installation.mdx)要求 Windows 10 1809+。这是依赖下限，**不是 BotsTeam 已测试的最低系统版本**。
 - [PI Desktop 固定提交](https://github.com/vastsa/pi-desktop/tree/ef4baeb92f68ffef5db70b82fcdab2b059774075)：其 Windows x64 NSIS/ZIP/portable 与 Electron + 原生构建 lane 可参考。BotsTeam 仅借鉴分平台资产/原生门禁模式；不复制其 scheduler/runtime，不增加 NSIS、打包框架或依赖。
 
 ## 固定 Pi 资产与来源
 
-来源清单为 [`resources/pi-engine/windows.json`](../../resources/pi-engine/windows.json)，与 `internal/remotessh/manifest.go` 保持一致。固定 release **v1.4.0**，源码提交 **`4a080252f06caf63a525d7873c5d94d3c23887e0`**，不跟随 latest 或 npm/PATH 包装器。
+来源清单为 [`resources/pi-engine/windows.json`](../../resources/pi-engine/windows.json)，与 `internal/remotessh/manifest.go` 保持一致。三处 pin（`darwin.json`、`windows.json`、`manifest.go`）同一版本，由 `scripts/pi-engine.test.cjs` 强制。固定 release **v1.5.2**，源码提交 **`b4afdddf44e059c67ccf5097e5317d913521b470`**，不跟随 latest 或 npm/PATH 包装器。
 
 | 官方完整 ZIP | bytes | SHA-256 | 本项目构建 |
 | --- | ---: | --- | --- |
-| `pi-windows-x64.zip` | 45136547 | `0f7256ea8bdac3af20012b94fdc1252a31cc6dc0d2f9b9eb539555d22e3e321b` | 原生 x64 |
-| `pi-windows-arm64.zip` | 43770747 | `17ab17ee0e9088545c7dfa56d29490c45bd915425610b0db0cd937632f2df714` | 仅记录来源，未启用 |
+| `pi-windows-x64.zip` | 61940631 | `e6adb8cb8c84eca14391ad24b363de9d2be98a89ca3ba3fdee1fa4de32b7f2e8` | 原生 x64 |
+| `pi-windows-arm64.zip` | 56616843 | `e83404bc5a6003ac950683edd9b6cf499dac91ec890d8439a8c32528de534a77` | 仅记录来源，未启用 |
 
-精确下载地址：`https://github.com/earendil-works/pi/releases/download/v1.4.0/pi-windows-x64.zip`。官方 [`SHA256SUMS`](https://github.com/earendil-works/pi/releases/download/v1.4.0/SHA256SUMS)（822 bytes，SHA-256 `8b66581fc7439ac791cfc4a7dd9b88809a5ecd30c573327b30c4fab738be2a22`）与 release API digest 是 pin 的来源，不是代码签名。
+精确下载地址：`https://github.com/earendil-works/pi/releases/download/v1.5.2/pi-windows-x64.zip`。官方 [`SHA256SUMS`](https://github.com/earendil-works/pi/releases/download/v1.5.2/SHA256SUMS)（822 bytes，SHA-256 `81ae42dab12ec3ffbe0d2e067d82b9de6d11903792cdc3a442ae7500b1a16e2b`）与 release API digest 是 pin 的来源，不是代码签名。
 
 下载器只将完整 ZIP 保存到唯一的 `PI_SCRATCH_DIR`/系统临时目录，流式限制大小并核验 bytes/SHA-256；校验失败即停止。原生 PowerShell `Expand-Archive` 解压完整目录后，再验证 Pi 版本、PE32+ AMD64、WASM、theme/assets、HTML export、docs/examples 及原生 companion；生成 `botsteam-provenance.json`，记录来源及**全部文件**的 bytes/SHA-256 清单。打包前后核验文件清单，拒绝缺文件、增文件、改文件和错误架构。
 
@@ -103,7 +103,7 @@ smoke 必须对**已打包** backend 验证 SQLite 可用、bundled Pi 能启动
 ### 已执行的 GitHub 验证
 
 - 代码提交：`b12990d37e21091170d702a0dccb4c66410488b3`；[Actions 42160882256](https://github.com/chilin11/botsteam/actions/runs/42160882256)。
-- Windows：原生 CGO/SQLite、插件/Job/ACL/SSH、Electron 浏览器、ZIP 构建全部成功；包内 smoke 实际通过 SQLite 写入/重开/integrity、认证 readiness、stdin 清理、官方 Pi **1.4.0** RPC 与控制扩展 **powershell** 激活。无模型请求。
+- Windows：原生 CGO/SQLite、插件/Job/ACL/SSH、Electron 浏览器、ZIP 构建全部成功；包内 smoke 实际通过 SQLite 写入/重开/integrity、认证 readiness、stdin 清理、官方 Pi **1.4.0** RPC 与控制扩展 **powershell** 激活。无模型请求。（历史记录：当时 pin 为 1.4.0；升级到 v1.5.2 后尚未在原生 Windows 重新验收。）
 - macOS：现有测试/race/vet、App/DMG/archive 构建成功。
 - Windows ZIP 与 macOS DMG 的上传均因 `Artifact storage quota has been hit` 失败；该次 Artifacts API 数量为 **0**，不能把 runner 上生成文件称为已交付下载。
 - 原生运行暴露并修正：同 tick/时钟回拨的记忆替换修订保护、用量测试对数组顺序的误假设、Windows 隐藏页截图缺少活动合成器，以及 packager 缺少 author 时的 CompanyName 推断失败。未放宽 deadline、截图大小或安全限制。

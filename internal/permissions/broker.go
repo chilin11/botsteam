@@ -37,6 +37,7 @@ type Run struct {
 	Context          context.Context `json:"-"`
 	MCPServers       []string        `json:"-"` // immutable Go-owned server allowlist, never model input
 	ToolCapabilities []string        `json:"-"` // frozen role-native tool groups; nil is legacy all
+	WorkspaceMissing string          `json:"-"` // deleted/moved project folder: every workspace tool is refused
 }
 type Request struct {
 	ID         string    `json:"id"`
@@ -70,16 +71,18 @@ type claim struct {
 var ErrClaimed = errors.New("file is being changed by a teammate")
 
 type Broker struct {
-	mu         sync.Mutex
-	runs       map[string]Run
-	requests   map[string]*entry
-	gates      map[string]chan struct{}
-	leases     map[string]lease
-	claims     map[string]claim // absolute file path -> owning run
-	ttl        time.Duration
-	audit      func(Request)
-	policies   map[string]Policy
-	policyPath string
+	mu          sync.Mutex
+	runs        map[string]Run
+	requests    map[string]*entry
+	gates       map[string]chan struct{}
+	leases      map[string]lease
+	claims      map[string]claim // absolute file path -> owning run
+	ttl         time.Duration
+	audit       func(Request)
+	policies    map[string]Policy
+	policyPath  string
+	defaultMode string
+	defaultPath string
 }
 
 func New(ttl time.Duration, audit func(Request)) *Broker {

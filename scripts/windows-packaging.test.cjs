@@ -83,7 +83,7 @@ test('Mac packager options preserve the existing plist, icon, version and resour
 test('desktop staging allowlist and Mac PkgInfo/icon operations are retained', async () => {
   const source = await fs.readFile(path.join(project, 'desktop/package.cjs'), 'utf8');
   const names = source.match(/for \(const name of \[(.*?)\]\) \{/)[1].match(/'([^']+)'/g).map(name => name.slice(1, -1));
-  assert.deepEqual(names, ['main.cjs', 'preload.cjs', 'ui-permissions.cjs', 'browser-host.cjs', 'bridge.cjs', 'ssh-vault.cjs', 'credential-bridge.cjs', 'external-links.cjs', 'file-actions.cjs', 'legacy-ui.cjs', 'lifecycle.cjs', 'shell-path.cjs', 'remote-access.cjs', 'transpile-vendor.cjs', 'vendor']);
+  assert.deepEqual(names, ['main.cjs', 'preload.cjs', 'ui-permissions.cjs', 'browser-host.cjs', 'bridge.cjs', 'ssh-vault.cjs', 'credential-bridge.cjs', 'external-links.cjs', 'file-actions.cjs', 'text-menu.cjs', 'legacy-ui.cjs', 'lifecycle.cjs', 'shell-path.cjs', 'remote-access.cjs', 'transpile-vendor.cjs', 'vendor']);
   assert.match(source, /resources\/packaging\/PkgInfo/);
   assert.match(source, /Contents\/PkgInfo/);
   assert.match(source, /models\.dev-LICENSE\.txt/);
@@ -93,8 +93,9 @@ test('desktop staging allowlist and Mac PkgInfo/icon operations are retained', a
 test('Windows release pins match the shared Go manifest; ARM64 is metadata only', async () => {
   const go = await fs.readFile(path.join(project, 'internal/remotessh/manifest.go'), 'utf8');
   assert.match(go, new RegExp(`PiSourceCommit = "${manifest.sourceCommit}"`));
-  assert.equal(manifest.tag, 'v1.4.0');
-  assert.equal(manifest.assets.x64.url, 'https://github.com/earendil-works/pi/releases/download/v1.4.0/pi-windows-x64.zip');
+  assert.match(go, new RegExp(`PiVersion = "${manifest.version}"`));
+  assert.equal(manifest.tag, `v${manifest.version}`);
+  assert.equal(manifest.assets.x64.url, `https://github.com/earendil-works/pi/releases/download/v${manifest.version}/pi-windows-x64.zip`);
   for (const asset of Object.values(manifest.assets)) {
     assert.ok(go.includes(`"${asset.name}", "${asset.sha256}", ${asset.bytes}, "zip"`));
     assert.equal(asset.sha256.length, 64);

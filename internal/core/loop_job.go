@@ -30,6 +30,24 @@ type LoopJob struct {
 	Workspace       *WorkspaceRef `json:"workspace,omitempty"`
 	WorkflowID      string        `json:"workflow_id"`
 	Workflow        *Workflow     `json:"workflow,omitempty"`
+	// EndsAt (optional) is the time after which no new iteration starts; an
+	// iteration already running finishes normally. Frozen like other config.
+	EndsAt *time.Time `json:"ends_at,omitempty"`
+	// CreatedByTaskID records the chat task whose Bot created this plan via
+	// loop_create; empty for plans created by the user in the Loop panel.
+	CreatedByTaskID string `json:"created_by_task_id,omitempty"`
+}
+
+// PastEnd reports whether a run due at t would start at/after the end time.
+func (j *LoopJob) PastEnd(t time.Time) bool {
+	return j != nil && j.EndsAt != nil && !t.Before(*j.EndsAt)
+}
+
+// LoopToolsAvailable: only a conversation's own main Bot (a root task outside
+// any Loop, in a project with a workspace) may create, list or stop Loop
+// plans. Members and Loop iterations never schedule further work.
+func LoopToolsAvailable(t *Task, p *Project) bool {
+	return t != nil && p != nil && t.ParentID == "" && t.Loop == nil && !IsDirectorylessProject(p)
 }
 
 // Interval never overflows a Duration. Invalid/unrepresentable intervals return

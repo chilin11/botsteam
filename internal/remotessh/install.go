@@ -151,7 +151,8 @@ func (m *Manager) install(ctx context.Context, c *connection) error {
 	helperRemote, piRemote := path.Join(remote, helperName(c.profile.OS)), path.Join(remote, asset.Name)
 	reused := !createBase && releaseReusable(ctx, sf, remote, helperRemote, piRemote, helper, asset)
 	if !reused {
-		plan := InstallPlan{ManifestHash: hash, Platform: platform, HelperSHA256: helper.SHA256, NativePath: native, SFTPPath: remote}
+		plan := InstallPlan{ManifestHash: hash, Platform: platform, HelperSHA256: helper.SHA256, NativePath: native, SFTPPath: remote,
+			Upgrade: !createBase && hasEarlierRelease(sf, base, leaf)}
 		c.mu.Lock()
 		c.status.Install = &plan
 		c.mu.Unlock()

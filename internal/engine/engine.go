@@ -46,6 +46,7 @@ type Options struct {
 	// the resumed Leader keeps its history and cached prefix. Empty = ephemeral.
 	SessionDir      string
 	RemoteWorkspace RemoteWorkspaceOpener
+	MemorySemantic  *MemorySemantic // nil: no encoder or embedding network traffic
 }
 
 var ErrProjectStopping = errors.New("project dispatch is fenced while stopping")
@@ -53,40 +54,43 @@ var ErrClosed = errors.New("engine is closing")
 var errYield = errors.New("leader yielded execution to delegated workers")
 
 type job struct {
-	taskID, projectID string
-	ctx               context.Context
-	cancel            context.CancelFunc
-	done              chan struct{}
-	yield             chan struct{}
-	err               error
-	runID, phase      string
-	questionsClosed   bool           // guarded by Engine.mu; closed before attempt teardown
-	loopAdmission     *loopAdmission // interval's non-blocking first execution reservation
-	steerMu           sync.Mutex     // fences RPC sends against attempt teardown
-	steerWorker       bool           // guarded by Engine.mu
-	steerBlocked      bool           // guarded by Engine.mu
-	memory            *memoryState   // reference checkpoints; guarded by Engine.mu
+	taskID, projectID               string
+	ctx                             context.Context
+	cancel                          context.CancelFunc
+	done                            chan struct{}
+	yield                           chan struct{}
+	err                             error
+	runID, phase                    string
+	questionsClosed                 bool           // guarded by Engine.mu; closed before attempt teardown
+	loopAdmission                   *loopAdmission // interval's non-blocking first execution reservation
+	steerMu                         sync.Mutex     // fences RPC sends against attempt teardown
+	steerWorker                     bool           // guarded by Engine.mu
+	steerBlocked                    bool           // guarded by Engine.mu
+	steerBlockedID, steerBlockedRun string         // uncertain RPC; guarded by Engine.mu
+	memory                          *memoryState   // reference checkpoints; guarded by Engine.mu
+	missingRoot                     string         // unavailable local project folder for the current attempt
 }
 type Engine struct {
-	store              *store.Store
-	opts               Options
-	sem                chan struct{}
-	mu                 sync.Mutex
-	jobs               map[string]*job // registered before dispatch, including queued tasks
-	activeRuns         map[string]*piruntime.Client
-	compactions        map[string]*chatCompaction // chat-scoped maintenance, guarded by mu
-	stopping           map[string]bool
-	roots              map[string]*rootLease
-	remoteReservations map[string]func() // unknown executions retain slots until verified cleanup
-	changed            chan struct{}
-	closed             bool
-	closeDone          chan struct{}
-	closeErr           error
-	initErr            error
-	subMu              sync.RWMutex
-	subscribers        map[chan core.Event]struct{}
-	baselines          sync.Map // runID -> piruntime.TokenCounts of a continued session at run start
-	usageUncertain     sync.Map // continued runs whose usage baseline could not be read
+	store                  *store.Store
+	opts                   Options
+	sem                    chan struct{}
+	mu                     sync.Mutex
+	jobs                   map[string]*job // registered before dispatch, including queued tasks
+	activeRuns             map[string]*piruntime.Client
+	compactions            map[string]*chatCompaction // chat-scoped maintenance, guarded by mu
+	stopping               map[string]bool
+	roots                  map[string]*rootLease
+	remoteReservations     map[string]func() // unknown executions retain slots until verified cleanup
+	remoteUnknownAuthority map[string]string // task -> fenced authority, including failed persistence
+	changed                chan struct{}
+	closed                 bool
+	closeDone              chan struct{}
+	closeErr               error
+	initErr                error
+	subMu                  sync.RWMutex
+	subscribers            map[chan core.Event]struct{}
+	baselines              sync.Map // runID -> piruntime.TokenCounts of a continued session at run start
+	usageUncertain         sync.Map // continued runs whose usage baseline could not be read
 
 	workerSessions sync.Map                    // shared member-session directory -> exclusive task ID
 	questions      map[string]*pendingQuestion // live Run-bound user decisions; guarded by mu
@@ -158,6 +162,7 @@ type SubmitTaskRequest struct {
 	ParentTaskID       string             `json:"parent_task_id,omitempty"`
 	ConversationID     string             `json:"conversation_id,omitempty"` // project chat thread; empty uses the latest
 	Loop               *core.LoopConfig   `json:"loop,omitempty"`
+	AttachmentIDs      []string           `json:"attachment_ids,omitempty"`
 }
 
 // stopKey scopes a team-stop fence: a whole project, or one conversation in it.
@@ -247,6 +252,7 @@ func (e *Engine) submit(ctx context.Context, req SubmitTaskRequest, insideFence 
 		return nil, err
 	}
 	t := &core.Task{ID: core.NewID("task"), ProjectID: p.ID, Title: req.Title, Description: req.Description, AssignedEmployeeID: id, Mode: mode, Channel: channel, ConversationID: req.ConversationID, Status: core.TaskPending, Loop: req.Loop}
+	t.AttachmentIDs = append([]string(nil), req.AttachmentIDs...)
 	if e.chatCompactingLocked(t) {
 		return nil, ErrContextBusy
 	}
@@ -661,17 +667,9 @@ func (e *Engine) Close(ctx context.Context) error {
 	}
 }
 
-// A lane identifies one canonical workspace, not every directory it contains.
-// Distinct local roots may run concurrently, including parent/child projects.
-// This is scheduling only: tool permissions and global file ownership still apply.
-// Opaque direct/remote keys keep their existing chat/authority-wide exclusivity.
-func workspaceLanesConflict(a, b string) bool { return a == b }
-
-// rootLease is one workspace lane. Sibling children of the same Leader task share a
-// lane and run in parallel (file ownership is enforced per path by the permission
-// broker); other conversations using that exact workspace wait for it to drain.
+// Roots track reservations for cleanup; they are not exclusive locks.
+// File operations retain their own authorization and ownership checks.
 type rootLease struct {
-	group string
 	count int
 }
 
@@ -679,35 +677,16 @@ func (e *Engine) acquire(ctx context.Context, root string) (func(), error) {
 	return e.acquireLane(ctx, root, "", nil)
 }
 
-// acquireLane takes a workspace lane, then a global run slot. An empty group is
-// exclusive. onSlotWait is called once if the lane is free but every run slot is busy.
-func (e *Engine) acquireLane(ctx context.Context, root, group string, onSlotWait func()) (func(), error) {
-	for {
-		e.mu.Lock()
-		blocked := false
-		for r, l := range e.roots {
-			if workspaceLanesConflict(root, r) && (group == "" || l.group != group) {
-				blocked = true
-				break
-			}
-		}
-		if !blocked {
-			if l := e.roots[root]; l != nil {
-				l.count++
-			} else {
-				e.roots[root] = &rootLease{group: group, count: 1}
-			}
-			e.mu.Unlock()
-			break
-		}
-		changed := e.changed
-		e.mu.Unlock()
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-changed:
-		}
+// Different conversations can share a workspace subject to the global run
+// limit. Same-conversation ordering is enforced separately.
+func (e *Engine) acquireLane(ctx context.Context, root, _ string, onSlotWait func()) (func(), error) {
+	e.mu.Lock()
+	if l := e.roots[root]; l != nil {
+		l.count++
+	} else {
+		e.roots[root] = &rootLease{count: 1}
 	}
+	e.mu.Unlock()
 	releaseRoot := func() {
 		e.mu.Lock()
 		if l := e.roots[root]; l != nil {

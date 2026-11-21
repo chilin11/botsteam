@@ -120,19 +120,24 @@
   function artifactButton(parent, label, href, options, code = false, source = null) {
     const path = localPath(href, options.root);
     if (!path || !downloadableArtifact(path) || !options.download) return false;
-    const button = node("button", "message-file-link message-download-link");
+    // One download control per artifact per message; later mentions stay plain links.
+    if (options.artifactsSeen?.has(path)) return false;
+    options.artifactsSeen?.add(path);
+    const button = node("button", "message-file-link message-download-link" + (label ? " has-label" : ""));
     button.type = "button"; button.dataset.artifactPath = path;
     const mode = options.artifactMode || "ssh", reveal = mode === "reveal";
     const action = reveal ? (options.english ? `Show in ${fileManager(true)}` : `在 ${fileManager(false)} 中显示`) : (options.english ? "Download" : "下载");
     button.title = reveal ? `${action}: ${path}` : mode === "ssh" ? (options.english ? `Download from SSH to this device: ${path}` : `从 SSH 主机下载到本机：${path}`) : (options.english ? `Download to this device: ${path}` : `下载到此设备：${path}`);
     if (label) button.appendChild(node(code ? "code" : "span", "", label));
-    const caption = node("span", "message-download-label", `${label ? " " : ""}${reveal ? "↗" : "↓"} ${action}`);
+    // A labelled link already says what it is ("Download the APK"); add only the icon.
+    const caption = node("span", "message-download-label", label ? (reveal ? "↗" : "↓") : `${reveal ? "↗" : "↓"} ${action}`);
+    if (label) caption.setAttribute("aria-hidden", "true"), button.setAttribute("aria-label", `${label} · ${action}`);
     const status = node("span", "message-download-status"); status.hidden = true; status.setAttribute("role", "status");
     button.appendChild(caption);
     button.addEventListener("click", async () => {
       if (button.isConnected === false || button.disabled) return;
       button.disabled = true; button.setAttribute("aria-busy", "true"); status.hidden = true;
-      const idle = caption.textContent; caption.textContent = options.english ? "Checking…" : "检查中…";
+      const idle = caption.textContent; caption.textContent = label ? "…" : options.english ? "Checking…" : "检查中…";
       try {
         const result = await options.download(path, source);
         if (result?.error) { status.textContent = result.error; status.hidden = false; }
@@ -268,6 +273,7 @@
   }
   function renderMessage(container, text, options = {}) {
     const next = node("div"), lex = markedLexer();
+    options = {...options, artifactsSeen: new Set()};
     let tokens = null;
     if (lex) { try { tokens = lex(String(text || "")); } catch { /* literal fallback */ } }
     if (tokens) renderBlocks(next, tokens, options); else renderLines(next, text, options);

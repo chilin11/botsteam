@@ -61,3 +61,13 @@
 - 本次检查使用临时 SQLite 和本地夹具；不修改正式技能/数据库，不调用付费模型。源码修复不代表已安装应用自动更新。
 - 修复前测试实际复现了 POST 404 与陈旧修订覆盖；修复后 58 项界面回归、Store 全量 race、相关 API/Engine 的 Skills/Memory race、Go vet 与项目静态检查通过。
 - 真实 Electron 43.4.1 + 隔离 Go 后端/SQLite 联调通过：表单创建归属指定 Bot，列表不返回私有正文，点击仅一次 detail 读取、正文按字面文本展示；同名再提交返回冲突、原记录仍为 r1、失败草稿和抽屉保留，页面错误 0。
+
+## 作用域、目录与 `/skill`（第二轮）
+
+- **作用域**：`skills.project_id` / `employee_id` 可为 NULL，NULL 表示"所有项目 / 所有 Bot"。旧表通过 `migrateSkillScopes` 重建（关 FK、专用连接、校验行数），唯一索引 `ux_skills_scope` 按 `ifnull(...)` 去重。可见优先级：自身（项目+Bot）> 项目 > Bot > 全局；同名时更具体的生效。
+- **Bot 自存仍是私有**：`skill_save` 必须带项目和 Bot；放宽作用域只能由用户在设置里编辑（PUT `/api/skills/{id}`，`active` + `expected_revision` CAS；DELETE 带 `expected_revision`）。
+- **名称/大小**：名称按 SKILL.md 规范正则；说明 ≤1024 字符，正文 ≤32 KB。
+- **目录不进系统提示**：首个任务消息带 `available_skills`（最多 20 条 / 4096 字节，不含内置），会话标记记录 `SkillsSHA`，后续轮次仅在 sha 变化时重发（撤销时发空列表 + 说明），保持提示缓存。
+- **`/skill-name`**：任务以 `/名称` 开头时引擎附上 `invoked_skill` 正文；输入框斜杠菜单列出当前项目+Bot 可见的技能，停用的不出现。
+- **导入/导出**：导入只读取 SKILL.md 的名称、说明、正文，脚本与附件不导入；导出为复制 SKILL.md 到剪贴板。
+- 测试：`internal/store/skills_scope_test.go`、`internal/engine/skills_context_test.go`、`internal/api/skills_test.go`（`TestSkillScopesEditAndDelete`）、`scripts/settings-regression.test.cjs`。隔离后端 + 浏览器确认作用域标签、停用样式、斜杠补全。

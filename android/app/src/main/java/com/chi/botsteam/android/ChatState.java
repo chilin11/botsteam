@@ -14,10 +14,17 @@ final class ChatState {
     final String project;
     long cursor;
     boolean streamLimited;
+    /** True once a task snapshot arrived; an empty transcript before that is "loading", not "empty". */
+    boolean loaded;
+    /** True once the event stream reached its replay boundary (or gave up waiting for it). */
+    boolean replayed;
     final LinkedHashMap<String, JSONObject> tasks = new LinkedHashMap<>();
     final LinkedHashMap<String, Run> runs = new LinkedHashMap<>();
     final LinkedHashMap<String, JSONObject> permissions = new LinkedHashMap<>();
     final LinkedHashMap<String, JSONObject> questions = new LinkedHashMap<>();
+    /** team_plan receipts keyed by the dispatching (parent) task, in event order. */
+    final LinkedHashMap<String, List<JSONObject>> plans = new LinkedHashMap<>();
+    final SteerState steering = new SteerState();
     ChatState(String project) { this.project = project; }
 
     static String string(JSONObject object, String key) {
@@ -35,7 +42,7 @@ final class ChatState {
             JSONObject task = values.optJSONObject(i);
             if (task != null && project.equals(string(task, "project_id")) && !string(task, "id").isEmpty()) replacement.put(string(task, "id"), task);
         }
-        tasks.clear(); tasks.putAll(replacement);
+        tasks.clear(); tasks.putAll(replacement); loaded = true;
     }
     boolean belongs(JSONObject task, String conversation, String bot, boolean direct) {
         if (task == null) return false;
@@ -54,32 +61,71 @@ final class ChatState {
     }
     void event(JSONObject event) {
         long id = event.optLong("id");
+        String type = string(event, "type"), task = string(event, "task_id"), runId = string(event, "run_id"), payload = string(event, "payload");
+        if (type.startsWith("steer_")) {
+            if (steering.event(event)) {
+                JSONObject owner = tasks.get(task);
+                if (owner != null) for (Run run : runs.values()) if (belongs(tasks.get(run.task), string(owner, "conversation_id"),
+                        string(owner, "assigned_employee_id"), string(owner, "channel").equals("direct"))) run.speechBreak = true;
+            }
+            return;
+        }
         if (id <= cursor) return;
         cursor = id;
-        String type = string(event, "type"), task = string(event, "task_id"), runId = string(event, "run_id"), payload = string(event, "payload");
         if (type.startsWith("permission_")) {
             JSONObject value = json(payload); if (!string(value, "id").isEmpty()) permissions.put(string(value, "id"), value); return;
         }
         if (type.startsWith("question_")) {
             JSONObject value = json(payload); if (!string(value, "id").isEmpty()) questions.put(string(value, "id"), value); return;
         }
+        if (type.equals("team_plan")) {
+            // Durable Leader plan receipt (run_id is empty): the only source of real pipeline stages.
+            JSONObject plan = json(payload);
+            if (!task.isEmpty() && plan.optJSONArray("tasks") != null && plan.optJSONArray("tasks").length() <= TeamStages.MAX_TASKS) {
+                List<JSONObject> list = plans.get(task);
+                if (list == null) { list = new ArrayList<>(); plans.put(task, list); }
+                list.add(plan);
+            }
+            return;
+        }
         if (task.isEmpty() || runId.isEmpty()) return;
         String key = task + ":" + runId;
         Run run = runs.get(key);
         if (run == null) { run = new Run(key, task, runId, id); runs.put(key, run); }
+        run.lastId = id; run.lastTime = string(event, "created_at");
+        if (run.time.isEmpty()) run.time = run.lastTime;
         switch (type) {
-            case "text_delta": run.append(run.text, payload); break;
-            case "thinking_delta": run.append(run.thinking, payload); break;
+            case "text_delta": run.append(run.text, payload, id, string(event, "created_at")); break;
+            case "thinking_delta": run.append(run.thinking, payload, id, string(event, "created_at")); break;
             case "run_starting": run.employee = payload; break;
             case "task_phase": run.phase = string(json(payload), "phase"); break;
+            case "auto_retry_start": {
+                JSONObject retry = json(payload);
+                run.retry = ProviderNotice.retry(string(retry, "category"), retry.opt("status"), string(retry, "detail"),
+                        retry.opt("attempt"), retry.opt("max_attempts"), retry.opt("delay_ms")); run.retryActive = true; break;
+            }
+            case "auto_retry_end":
+                run.retryActive = false;
+                // A failed retry cycle may be followed by task_failed. Only keep its last observed start.
+                if (!Boolean.FALSE.equals(json(payload).opt("success"))) run.retry = null;
+                break;
             case "tool_execution_start": case "tool_execution_end":
                 JSONObject tool = json(payload); String call = string(tool, "toolCallId");
-                if (!call.isEmpty()) run.tools.put(call, tool); break;
+                if (!call.isEmpty()) { run.tool(call, id, string(event, "created_at")); run.tools.put(call, tool); } break;
             case "task_completed": case "task_failed": case "task_cancelled": case "task_interrupted":
-                JSONObject result = json(payload); run.status = string(result, "status");
+                JSONObject result = json(payload); run.status = type.substring(5); run.retryActive = false;
                 String reply = string(result, "reply");
                 if (!reply.isEmpty()) run.reply = reply;
-                run.summary = string(result, "summary"); break;
+                if (type.equals("task_failed")) {
+                    JSONObject f = result.optJSONObject("pi_failure");
+                    run.failure = f == null ? ProviderNotice.legacyFailure(string(result, "summary"))
+                            : ProviderNotice.failure(string(f, "source"), string(f, "code"), f.opt("status"), string(f, "detail"));
+                    // Retain only the legacy SSH marker for the existing reconnect action, never the error text.
+                    run.summary = SshState.offlineSummary(string(result, "summary")) ? SshState.OFFLINE_PREFIX : "";
+                } else {
+                    run.summary = string(result, "summary"); run.retry = null; run.failure = null;
+                }
+                break;
             default: break;
         }
     }
@@ -88,6 +134,26 @@ final class ChatState {
         for (JSONObject task : tasks.values()) if (belongs(task, conversation, bot, direct) && !terminal(string(task, "status"))) result.add(task);
         return result;
     }
+    JSONObject steerRoot(String conversation, String bot, boolean direct) {
+        List<JSONObject> roots = new ArrayList<>();
+        for (JSONObject task : tasks.values()) if (belongs(task, conversation, bot, direct) && string(task, "parent_id").isEmpty()
+                && (string(task, "status").equals("running") || string(task, "status").equals("pending"))
+                && task.optJSONObject("loop") == null && string(task, "loop_id").isEmpty()
+                && !string(task, "phase").equals("cleanup_unknown") && !string(task, "phase").equals("waiting_cleanup")) roots.add(task);
+        roots.sort(Comparator.comparing((JSONObject task) -> string(task, "created_at")).thenComparing(task -> string(task, "id")));
+        for (JSONObject task : roots) if (string(task, "phase").equals("waiting_children") || string(task, "status").equals("running")) return task;
+        return roots.isEmpty() ? null : roots.get(0);
+    }
+    boolean teamHandover(String conversation) {
+        boolean found = false;
+        for (JSONObject task : tasks.values()) if (belongs(task, conversation, "", false) && string(task, "parent_id").isEmpty()
+                && (string(task, "status").equals("running") || string(task, "status").equals("pending"))) {
+            if (!string(task, "mode").equals("direct") || task.optJSONObject("loop") != null || !string(task, "loop_id").isEmpty()
+                    || string(task, "phase").equals("cleanup_unknown") || string(task, "phase").equals("waiting_cleanup")) return false;
+            found = true;
+        }
+        return found;
+    }
     List<Message> messages(String conversation, String bot, boolean direct) {
         List<Message> out = new ArrayList<>();
         List<JSONObject> ordered = new ArrayList<>(tasks.values());
@@ -95,32 +161,46 @@ final class ChatState {
         for (JSONObject task : ordered) {
             if (!string(task, "parent_id").isEmpty() || !belongs(task, conversation, bot, direct)) continue;
             String taskId = string(task, "id");
-            String request = string(task, "description"); if (request.isEmpty()) request = string(task, "title");
+            String request = MobileFeatures.requestDisplay(string(task, "description"), java.util.Locale.getDefault().getLanguage().equals("zh"));
+            if (request.isEmpty()) request = string(task, "title");
             out.add(new Message("user:" + taskId, taskId, "", true, request, "", "", null).at(string(task, "created_at")));
             List<Run> turn = new ArrayList<>();
             for (Run run : runs.values()) if (root(run.task).equals(taskId)) turn.add(run);
             turn.sort(Comparator.comparingLong(run -> run.firstId));
+            Map<String, Run> latest = new LinkedHashMap<>();
+            for (Run run : turn) latest.put(run.task, run);
+            java.util.Set<String> represented = new java.util.HashSet<>();
             for (Run run : turn) {
                 JSONObject owner = tasks.get(run.task);
                 if (owner == null) continue;
                 String status = run.status.isEmpty() ? string(owner, "status") : run.status;
+                String ownerRun = string(owner, "run_id");
+                boolean prior = status.equals("failed") && run.status.isEmpty()
+                        && !(ownerRun.isEmpty() ? run == latest.get(run.task) : run.id.equals(ownerRun));
                 String text = run.reply.isEmpty() ? run.text.toString() : run.reply;
-                if (text.isEmpty() && !run.summary.isEmpty()) text = run.summary;
-                if (text.isEmpty() && terminal(status) && run.tools.isEmpty() && run.thinking.length() == 0) continue;
-                out.add(new Message(run.key, run.task, run.id, false, text, string(owner, "assigned_employee_id"), status, run)
-                        .member(!run.task.equals(taskId)).at(string(owner, "created_at")));
+                if (text.isEmpty() && !status.equals("failed")) text = run.summary;
+                if (text.isEmpty() && terminal(status) && run.tools.isEmpty() && run.thinking.length() == 0
+                        && (!status.equals("failed") || prior)) continue;
+                Message message = new Message(run.key, run.task, run.id, false, text, string(owner, "assigned_employee_id"), status, run)
+                        .member(!run.task.equals(taskId)).at(run.time.isEmpty() ? string(owner, "created_at") : run.time);
+                message.historical = prior;
+                if (status.equals("failed") && message.failure == null && !prior) message.failure = ProviderNotice.legacyFailure(string(owner, "result_summary"));
+                if (!prior) represented.add(run.task);
+                message.order = run.firstId; out.add(message);
             }
             for (JSONObject member : ordered) {
                 String id = string(member, "id");
                 if (!root(id).equals(taskId)) continue;
-                boolean exists = false;
-                for (Run run : turn) if (run.task.equals(id)) { exists = true; break; }
-                if (!exists) out.add(new Message("task:" + id, id, string(member, "run_id"), false,
-                        string(member, "result_summary"), string(member, "assigned_employee_id"), string(member, "status"), null)
-                        .member(!id.equals(taskId)).at(string(member, "created_at")));
+                if (represented.contains(id)) continue;
+                String status = string(member, "status"), summary = string(member, "result_summary");
+                if (latest.containsKey(id) && !status.equals("failed")) continue;
+                Message placeholder = new Message("task:" + id, id, string(member, "run_id"), false, status.equals("failed") ? "" : summary,
+                        string(member, "assigned_employee_id"), status, null).member(!id.equals(taskId)).at(string(member, "created_at"));
+                if (status.equals("failed")) placeholder.failure = ProviderNotice.legacyFailure(summary);
+                out.add(placeholder);
             }
         }
-        return out;
+        return steering.messages(this, out, conversation, bot, direct);
     }
     static final class Run {
         final String key, task, id;
@@ -128,24 +208,65 @@ final class ChatState {
         String employee = "", phase = "", status = "", reply = "", summary = "";
         final StringBuilder text = new StringBuilder(), thinking = new StringBuilder();
         final Map<String, JSONObject> tools = new LinkedHashMap<>();
+        /** Arrival order of speech and tool calls, so tool groups fold between paragraphs. */
+        final List<Segment> segments = new ArrayList<>();
+        ProviderNotice retry, failure;
+        boolean retryActive;
         boolean truncated;
+        boolean speechBreak;
+        long lastId;
+        String time = "", lastTime = "";
         Run(String key, String task, String id, long firstId) { this.key = key; this.task = task; this.id = id; this.firstId = firstId; }
-        void append(StringBuilder builder, String delta) {
-            if (builder.length() + delta.length() <= 4 * 1024 * 1024) builder.append(delta);
+        void append(StringBuilder builder, String delta, long order, String time) {
+            if (builder.length() + delta.length() <= 4 * 1024 * 1024) {
+                builder.append(delta);
+                if (builder == text) {
+                    Segment last = segments.isEmpty() ? null : segments.get(segments.size() - 1);
+                    if (speechBreak || last == null || last.calls != null) { last = new Segment(false, order, time); segments.add(last); }
+                    speechBreak = false;
+                    last.text.append(delta);
+                }
+            }
             else truncated = true;
         }
+        void tool(String call, long order, String time) {
+            if (tools.containsKey(call)) return;
+            Segment last = segments.isEmpty() ? null : segments.get(segments.size() - 1);
+            if (speechBreak || last == null || last.calls == null) { last = new Segment(true, order, time); segments.add(last); }
+            speechBreak = false;
+            last.calls.add(call);
+        }
+    }
+    /** One stretch of consecutive speech (text) or consecutive tool calls (calls). */
+    static final class Segment {
+        final StringBuilder text = new StringBuilder();
+        final List<String> calls;
+        final long order;
+        final String time;
+        Segment(boolean tools, long order, String time) { calls = tools ? new ArrayList<>() : null; this.order = order; this.time = time; }
     }
     static final class Message {
         final String key, task, runId, text, employee, status;
         final boolean user;
         final Run run;
+        ProviderNotice failure;
         boolean member;
+        boolean historical;
+        long order;
+        SteerState.Entry steer;
         String time = "";
         Message member(boolean value) { member = value; return this; }
         Message at(String value) { time = value; return this; }
+        String notice(boolean zh) {
+            if (historical || user) return "";
+            ProviderNotice retry = run == null ? null : run.retry;
+            if (status.equals("failed")) return (failure == null ? ProviderNotice.UNKNOWN_FAILURE : failure).failureText(zh, retry);
+            return retry == null || terminal(status) ? "" : retry.retryText(zh, run.retryActive);
+        }
         Message(String key, String task, String runId, boolean user, String text, String employee, String status, Run run) {
             this.key = key; this.task = task; this.runId = runId; this.user = user; this.text = text;
             this.employee = employee; this.status = status; this.run = run;
+            this.failure = run == null ? null : run.failure;
         }
     }
 }

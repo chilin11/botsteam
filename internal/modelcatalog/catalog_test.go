@@ -89,3 +89,46 @@ func TestRefreshReplacesOnlyValidGeneration(t *testing.T) {
 		t.Fatal("redirect/error replaced catalog")
 	}
 }
+
+func TestImageInputUsesExactPublisherAndAgreement(t *testing.T) {
+	for _, id := range []string{"gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-astra", "claude-opus-5-5", "claude-haiku-5-5"} {
+		d := Default().Lookup("CPA", "http://127.0.0.1:8317/v1", id)
+		if strings.Join(d.Input, ",") != "text,image" {
+			t.Fatalf("%s: published image input missing: %+v", id, d)
+		}
+	}
+	s, err := parse([]byte(`{"openai":{"models":{"exact":{"limit":{"context":1000,"output":100},"modalities":{"input":["text","image","pdf"]}}}},"relay":{"api":"https://relay.example/v1","models":{"exact":{"limit":{"context":1000,"output":100},"modalities":{"input":["text"]}},"conflict":{"limit":{"context":1000,"output":100},"modalities":{"input":["image"]}}}},"other":{"models":{"conflict":{"limit":{"context":1000,"output":100}}}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := View{current: s}
+	for _, check := range []struct {
+		provider, base, id string
+		image              bool
+	}{
+		{"CPA", "http://local/v1", "exact", true},
+		{"custom", "https://relay.example/v1", "exact", false},
+		{"relay", "", "exact", false},
+		{"CPA", "", "conflict", false},
+		{"CPA", "", "exact-latest", false},
+	} {
+		d := v.Lookup(check.provider, check.base, check.id)
+		if (len(d.Input) > 0) != check.image || len(d.Input) > 0 && strings.Join(d.Input, ",") != "text,image" {
+			t.Fatalf("%+v: unsupported modalities or guessed image support: %+v", check, d)
+		}
+	}
+}
+
+func TestHintsDescribeModelsForPreselectionOnly(t *testing.T) {
+	m := Default()
+	h, ok := m.Hints("openai", "https://api.openai.com/v1", "gpt-5")
+	if !ok || !h.ToolCall || !h.Reasoning || !h.TextOutput || h.Family != "gpt" || h.Released != "2025-08-07" || h.Deprecated {
+		t.Fatalf("gpt-5 hints: %+v %v", h, ok)
+	}
+	if _, ok := m.Hints("openai", "https://api.openai.com/v1", "no-such-model-xyz"); ok {
+		t.Fatal("unknown models have no hints")
+	}
+	if d := m.Lookup("openai", "https://api.openai.com/v1", "gpt-5"); d.ContextWindow != 400000 || d.MaxTokens != 128000 {
+		t.Fatalf("capacity lookup unchanged by hints refactor: %+v", d)
+	}
+}

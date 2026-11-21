@@ -14,18 +14,18 @@ function fixture(){
   const ui=new c.window.BotsTeamTurnUsage({api:url=>{calls.push(url);return api(url);},project:()=>project,scope:()=>scope,language:()=>lang,name:()=>'<b>Frontend</b>'});
   return {ui,calls,timers,setScope:s=>{scope=s;project={id:s.split(':')[0]};ui.reset();},setAPI:fn=>{api=fn;},setLang:l=>{lang=l;}};
 }
-test('usage is absent until entire turn completed, collapsed, cached and single-chat appended once',async()=>{
-  const f=fixture();for(const status of ['running','pending','failed','cancelled'])assert.equal(f.ui.card(group(status)),null);
+test('usage is absent until the entire turn settles, holds its line while reading, collapsed, cached and single-chat appended once',async()=>{
+  const f=fixture();for(const status of ['running','pending'])assert.equal(f.ui.card(group(status)),null);
   assert.equal(f.ui.card(group('completed',[{id:'child',status:'running'}])),null);assert.equal(f.calls.length,0);
-  const g=group(),card=f.ui.card(g);assert.equal(card.hidden,true);assert.equal(card.open,false);assert.doesNotMatch(card.textContent,/237/);await tick();
-  assert.equal(card.hidden,false);assert.match(card.textContent,/237 Tokens · 1 Bot/);assert.match(card.textContent,/<b>Frontend<\/b>/);assert.match(card.textContent,/Cache read/);assert.match(card.textContent,/not context occupancy/);assert.equal(card.children[1].children.some(el=>el.tagName==='b'),false);
+  const g=group(),card=f.ui.card(g);assert.equal(card.hidden,false,'the line is reserved while the read is in flight');assert.equal(card.open,false);assert.doesNotMatch(card.textContent,/237/);await tick();
+  assert.equal(card.hidden,false);assert.match(card.children[0].textContent,/^Usage this turn237 Tokens · Cache 86%$/);assert.match(card.textContent,/<b>Frontend<\/b>/);assert.match(card.textContent,/Cache = cache read ÷ \(input \+ cache read \+ cache write\)/);assert.doesNotMatch(card.textContent,/Running total|Conversation total|Context at turn end|Runs/);assert.equal(card.children[1].children.some(el=>el.tagName==='b'),false);
   f.ui.card(g);await tick();assert.equal(f.calls.length,1);
-  f.setLang('zh');f.ui.card(g);assert.match(card.textContent,/本轮用量/);
+  f.setLang('zh');f.ui.card(g);assert.match(card.children[0].textContent,/^本轮用量237 Tokens · 缓存 86%$/);
   const nodes=[new Element('user'),new Element('reply')],layout=f.ui.layout([g],g.entries,nodes);assert.equal(layout.length,3);assert.equal(layout[2],card);assert.equal(layout[0],nodes[0]);
 });
-test('ready=false stays hidden through cleanup and retries without summing snapshots',async()=>{
+test('ready=false keeps the reserved line without numbers through cleanup and retries without summing snapshots',async()=>{
   const f=fixture();let settled=false;f.setAPI(async()=>({ok:true,json:async()=>settled?data():{task_id:'root',project_id:'A',ready:false}}));
-  const card=f.ui.card(group());await tick();assert.equal(card.hidden,true);assert.equal(f.timers.length,1);settled=true;f.timers[0]();await tick();assert.equal(card.hidden,false);assert.match(card.textContent,/237 Tokens/);assert.equal(f.calls.length,2);
+  const card=f.ui.card(group());await tick();assert.equal(card.hidden,false);assert.doesNotMatch(card.textContent,/Tokens/);assert.equal(f.timers.length,1);settled=true;f.timers[0]();await tick();assert.equal(card.hidden,false);assert.match(card.textContent,/237 Tokens/);assert.equal(f.calls.length,2);
 });
 test('unknown and partial usage are explicit, never presented as exact zero totals',async()=>{
   const f=fixture();f.setAPI(async()=>({ok:true,json:async()=>data('root',{complete:false,tokens:null,bots:[{employee_id:'old',models:['legacy'],runs:1,known_runs:0,missing_runs:1,partial_runs:0,tokens:{input:0,output:0,cache_read:0,cache_write:0,total:0}}]})}));
@@ -33,7 +33,7 @@ test('unknown and partial usage are explicit, never presented as exact zero tota
   const table=card.children[1].children[0].children[0],row=table.children[1].children[0];assert.match(row.children[0].children[2].title,/Unknown\/legacy runs excluded/);
 });
 test('late responses cannot cross scope and wrong identities can be retried',async()=>{
-  const f=fixture();let finish;f.setAPI(()=>new Promise(resolve=>{finish=resolve;}));const old=f.ui.card(group());f.setScope('B:project:new');finish({ok:true,json:async()=>data()});await tick();assert.equal(old.hidden,true);assert.doesNotMatch(old.textContent,/237/);
+  const f=fixture();let finish;f.setAPI(()=>new Promise(resolve=>{finish=resolve;}));const old=f.ui.card(group());f.setScope('B:project:new');finish({ok:true,json:async()=>data()});await tick();assert.doesNotMatch(old.textContent,/237/);
   f.setScope('A:project:next');f.setAPI(async()=>({ok:true,json:async()=>data('wrong')}));const card=f.ui.card(group());await tick();assert.match(card.textContent,/different task or project/);assert.doesNotMatch(card.textContent,/237/);
   f.setAPI(async()=>({ok:true,json:async()=>data()}));card.children[1].children.find(el=>el.tagName==='button').listeners.click();await tick();assert.match(card.textContent,/237/);
 });
@@ -44,12 +44,13 @@ test('final task timestamp replaces a cleanup retry timer and starts a fresh usa
   ready=true;g.root.updated_at='final-task-list-timestamp';f.ui.card(g);await tick();assert.equal(f.calls.length,2);assert.equal(card.hidden,false);assert.match(card.textContent,/237 Tokens/);
 });
 
-test('compact table has one row per Bot, five token columns and no duplicate single-Bot totals',async()=>{
+test('compact table has one row per Bot with only total tokens and cache rate, and no duplicate single-Bot total',async()=>{
   const f=fixture(),card=f.ui.card(group());await tick();
   const table=card.children[1].children[0].children[0];assert.equal(table.tagName,'table');
-  assert.equal(table.children[0].children[0].children.length,6);assert.equal(table.children[1].children.length,1);
-  assert.deepEqual(table.children[1].children[0].children.slice(1).map(cell=>cell.textContent),['30','5','200','2','237']);
-  assert.equal(table.children.some(el=>el.tagName==='tfoot'),false);assert.match(table.textContent,/actual-model · 2 Runs/);
+  assert.deepEqual(table.children[0].children[0].children.map(cell=>cell.textContent),['Bot / model','Tokens','Cache']);assert.equal(table.children[1].children.length,1);
+  const cells=table.children[1].children[0].children;assert.deepEqual(cells.slice(1).map(cell=>cell.textContent),['237','86%']);
+  assert.equal(cells[1].title,'Total 237 · Input 30 · Output 5 · Cache read 200 · Cache write 2','the exact split stays one hover away');
+  assert.equal(table.children.some(el=>el.tagName==='tfoot'),false);assert.match(table.textContent,/actual-model/);
 });
 test('multi-Bot partial totals stay a known subtotal with per-row uncertainty',async()=>{
   const f=fixture();f.setAPI(async()=>({ok:true,json:async()=>data('root',{complete:false,bots:[...data().bots,{employee_id:'qa',models:['model-b'],runs:2,known_runs:1,missing_runs:0,partial_runs:1,tokens:totals}]})}));
@@ -70,25 +71,28 @@ test('million-token turn normalizes the heading, each Bot and totals while retai
   const samples=[[13203,3102,497792,0,514097],[33271,4410,387072,0,424753],[96604,14500,1385472,0,1496576],[38298,3516,245888,0,287702]];
   const payload=data('root',{tokens:sum,bots:samples.map((values,index)=>({employee_id:`bot-${index}`,models:['actual-model'],runs:index===0?2:1,known_runs:1,tokens:Object.fromEntries(['input','output','cache_read','cache_write','total'].map((key,column)=>[key,values[column]]))}))}),original=JSON.stringify(payload);
   f.setAPI(async()=>({ok:true,json:async()=>payload}));const card=f.ui.card(group());await tick();
-  assert.match(card.children[0].textContent,/2\.72M Tokens · 4 Bots/);assert.equal(card.children[0].children[1].title,'2,723,128 Tokens');
+  assert.match(card.children[0].textContent,/2\.72M Tokens · Cache 93%$/);assert.equal(card.children[0].children[1].title,'Total 2,723,128 · Input 181,376 · Output 25,528 · Cache read 2,516,224 · Cache write 0');
   const table=card.children[1].children[0].children[0],rows=table.children[1].children;
-  assert.deepEqual(rows[0].children.slice(1).map(cell=>cell.textContent),['13.2K','3.1K','497.79K','0','514.1K']);
-  assert.equal(rows[0].children[1].title,'13,203');assert.equal(rows[2].children[3].textContent,'1.39M');
-  assert.equal(table.children[2].children[0].children.at(-1).textContent,'2.72M');assert.equal(JSON.stringify(payload),original);
+  assert.deepEqual(rows[0].children.slice(1).map(cell=>cell.textContent),['514.1K','97%']);
+  assert.match(rows[0].children[1].title,/Input 13,203 · Output 3,102 · Cache read 497,792/);assert.equal(rows[2].children[1].textContent,'1.5M');
+  assert.deepEqual(table.children[2].children[0].children.slice(1).map(cell=>cell.textContent),['2.72M','93%']);assert.equal(JSON.stringify(payload),original);
 });
 
-test('main chat is not a sub-Bot: phase count, root context and cumulative usage remain distinct',async()=>{
+test('a team turn lists every Bot the same way: name, model, total tokens and cache rate',async()=>{
   const f=fixture();f.setAPI(async()=>({ok:true,json:async()=>data('root',{main_employee_id:'fe',main_context:{tokens:23839,contextWindow:700000},bots:[...data().bots,{employee_id:'worker',models:['worker-model'],runs:1,known_runs:1,tokens:totals}]})}));
   const card=f.ui.card(group());await tick();
-  assert.match(card.textContent,/Main chat \+ 1 sub-Bot/);assert.match(card.textContent,/Main chat · <b>Frontend<\/b>/);
-  assert.match(card.textContent,/2 execution phases/);assert.match(card.textContent,/Context at turn end · 23.84K \/ 700K/);
-  const rows=card.children[1].children[0].children[0].children[1].children;
-  assert.equal(rows[0].children.at(-1).textContent,'237');assert.doesNotMatch(rows[1].textContent,/Context at turn end|Main chat/);
-  f.setLang('zh');f.ui.card(group());assert.match(card.textContent,/主会话 \+ 1 子 Bot/);assert.match(card.textContent,/2 个执行阶段/);
+  assert.match(card.children[0].textContent,/237 Tokens · Cache 86%$/);
+  const table=card.children[1].children[0].children[0],rows=table.children[1].children;assert.equal(rows.length,2);
+  for(const row of rows)assert.deepEqual(row.children.slice(1).map(cell=>cell.textContent),['237','86%']);
+  assert.match(rows[1].textContent,/worker-model/);assert.equal(table.children[2].children[0].children[0].textContent,'Total');
+  assert.doesNotMatch(card.textContent,/Main chat|sub-Bot|execution phase|Context at turn end|700K/);
 });
-test('missing main context stays unknown instead of reusing cumulative token counts',async()=>{
-  const f=fixture();f.setAPI(async()=>({ok:true,json:async()=>data('root',{main_employee_id:'fe',main_context:{tokens:null,contextWindow:700000}})}));
-  const card=f.ui.card(group());await tick();assert.match(card.textContent,/Context at turn end · — \/ 700K/);
+test('cache rate is cache read over prompt tokens, unknown without prompt tokens and never rounded to 0% or 100% on a partial hit',()=>{
+  const f=fixture(),rate=(input,read,write)=>f.ui.cache({input,output:9,cache_read:read,cache_write:write});
+  assert.equal(rate(258140,10530000,252190),'95%');assert.equal(rate(30,200,2),'86%');assert.equal(rate(100,0,0),'0%');assert.equal(rate(0,500,0),'100%');
+  assert.equal(rate(1,99999,0),'99%');assert.equal(rate(99999,1,0),'1%');assert.equal(rate(0,0,0),'—');
+  for(const tokens of [null,undefined,{},{input:1,cache_read:-1,cache_write:0},{input:1.5,cache_read:1,cache_write:0}])assert.equal(f.ui.cache(tokens),'—');
+  assert.equal(f.ui.figure({input:0,output:12,cache_read:0,cache_write:0,total:12}),'12 Tokens','no prompt tokens: the cache part is left out');
 });
 test('a usage card shown as a group-chat footer link gets its summary back in a single-chat layout',async()=>{
   // Real parent semantics: footer links move the card's live title/meta nodes.
@@ -111,4 +115,39 @@ test('a usage card shown as a group-chat footer link gets its summary back in a 
   const layout=ui.layout([g],g.entries,[new Node('user'),new Node('reply')]);
   assert.equal(layout[2],card);assert.match(card.children[0].textContent,/237 Tokens/,'back in a single-chat view the card has its summary again');
   c.window.BotsTeamTurnChanges.footer(g,[card]);assert.match(link.textContent,/237 Tokens/);assert.equal(summary.children.length,0);
+});
+
+const round=(id,status='completed')=>({id,root:{id,status,updated_at:'done'},children:[],entries:[{id:'user:'+id},{id:'reply:'+id}]});
+const tableOf=card=>card.children[1].children[0].children[0],footOf=card=>tableOf(card).children.find(el=>el.tagName==='tfoot');
+test('a stopped or failed round shows the tokens it spent; a round that never ran shows no usage line',async()=>{
+  const f=fixture();
+  for(const [status,en,zh] of [['cancelled','stopped','已停止'],['failed','failed','失败'],['interrupted','interrupted','已中断']]){
+    f.setLang('en');f.setScope('A:project:'+status);f.setAPI(async()=>({ok:true,json:async()=>data('root',{status})}));
+    const g=group(status),card=f.ui.card(g);assert.ok(card,status);await tick();
+    assert.equal(card.hidden,false);assert.match(card.children[0].textContent,new RegExp('237 Tokens · Cache 86% · '+en+'$'));
+    f.setLang('zh');f.ui.card(g);assert.match(card.children[0].textContent,new RegExp('237 Tokens · 缓存 86% · '+zh+'$'));
+  }
+  f.setLang('en');f.setScope('A:project:partial');f.setAPI(async()=>({ok:true,json:async()=>data('root',{status:'cancelled',complete:false})}));
+  let card=f.ui.card(group('cancelled'));await tick();assert.match(card.children[0].textContent,/237 Tokens · Cache 86% · stopped · incomplete$/);assert.equal(card.dataset.complete,'false');
+  f.setScope('A:project:completed');f.setAPI(async()=>({ok:true,json:async()=>data('root',{status:'completed'})}));
+  card=f.ui.card(group());await tick();assert.match(card.children[0].textContent,/237 Tokens · Cache 86%$/);
+  // Failed before any Run started: zero is real, but there is nothing to report.
+  f.setScope('A:project:idle');f.setAPI(async()=>({ok:true,json:async()=>data('root',{status:'failed',tokens:{input:0,output:0,cache_read:0,cache_write:0,total:0},bots:[{employee_id:'fe',models:[],tasks:1,runs:0,known_runs:0,missing_runs:0,partial_runs:0,tokens:{input:0,output:0,cache_read:0,cache_write:0,total:0}}]})}));
+  card=f.ui.card(group('failed'));await tick();assert.equal(card.hidden,true);
+  assert.equal(f.ui.card(group('cancelled',[{id:'child',status:'running'}])),null,'a member still running keeps the round unsettled');
+});
+test('an opened card shows this turn only: no conversation read, no running or conversation total rows',async()=>{
+  const f=fixture();f.setAPI(async url=>({ok:true,json:async()=>data(url.split('/')[3])}));
+  const g1=round('r1'),g2=round('r2','cancelled'),c1=f.ui.card(g1),c2=f.ui.card(g2);await tick();
+  for(const [g,card] of [[g1,c1],[g2,c2]]){card.open=true;f.ui.card(g);await tick();}
+  assert.deepEqual(f.calls,['/api/tasks/r1/usage','/api/tasks/r2/usage']);
+  for(const card of [c1,c2]){assert.equal(footOf(card),undefined);assert.doesNotMatch(card.textContent,/Running total|Conversation total|截至本轮累计|本会话累计|round \d+ of/);}
+  f.setLang('zh');f.ui.card(g2);assert.doesNotMatch(c2.textContent,/累计/);
+});
+test('revisiting a chat shows settled usage at once without another read',async()=>{
+  const f=fixture(),card=f.ui.card(group());await tick();assert.equal(f.calls.length,1);
+  f.setScope('A:project:other');f.setScope('A:bot:fe');const again=f.ui.card(group());
+  assert.equal(again.hidden,false);assert.match(again.textContent,/237 Tokens/);assert.equal(f.calls.length,1);
+  f.setScope('B:bot:fe');f.ui.card(group());assert.equal(f.calls.length,2,'another project never reuses the result');
+  f.setScope('A:bot:fe');f.ui.card({...group(),root:{id:'root',status:'completed',updated_at:'later'}});assert.equal(f.calls.length,3,'a changed round reads again');
 });

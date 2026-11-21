@@ -57,6 +57,9 @@ func (s *Server) projectRoot(r *http.Request, id string) (string, error) {
 	if remoteProject(p) {
 		return "", errors.New("remote workspace cannot be resolved on the local filesystem")
 	}
+	if err := core.LocalRootUnavailable(p); err != nil {
+		return "", err
+	}
 	root := p.RootPath
 	if root == "." || root == "" {
 		root = s.workspaceRoot
@@ -124,6 +127,9 @@ func (s *Server) handleListFiles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rootPath, err := s.projectRoot(r, r.URL.Query().Get("project_id"))
+	if writeRootUnavailable(w, err) {
+		return
+	}
 	if err != nil {
 		writeError(w, 400, err.Error())
 		return
@@ -312,4 +318,15 @@ func (s *Server) handleFileDiff(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, result)
+}
+
+// writeRootUnavailable answers a deleted/moved local project folder as a state
+// (409 + code), not a generic failure, so clients can keep the chat usable.
+func writeRootUnavailable(w http.ResponseWriter, err error) bool {
+	var missing *core.RootUnavailableError
+	if !errors.As(err, &missing) {
+		return false
+	}
+	writeJSON(w, 409, map[string]string{"error": missing.Error(), "code": "workspace_missing", "path": missing.Path})
+	return true
 }

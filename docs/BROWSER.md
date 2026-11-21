@@ -45,12 +45,16 @@ PI-Desktop 的 Electron/CDP 架构经过源码核对。本实现不依赖其主�
 
 ## 完成态用量
 
-`GET /api/tasks/{rootID}/usage` 只在根 completed、所有真实后代终态、所有 Run 结束且 engine job 清理完成后返回 ready 与统计。前端在回合末尾显示默认折叠的“本轮用量”，单聊和团队都适用。
+`GET /api/tasks/{rootID}/usage` 只在根进入终态（completed / cancelled / failed / interrupted）、所有真实后代终态、所有 Run 结束且 engine job 清理完成后返回 ready 与统计，并带根 `status`。**已停止/失败的轮次同样计入**：它们真实消耗了 Token（正式库只读核对时约占全部已结算用量的 28%），此前只统计 completed 会少算。前端在回合末尾显示默认折叠的“本轮用量”，停止/失败轮次在摘要后标“已停止 / 失败”；一次模型都没调用就失败的轮次不显示用量行。
 
-- 每 Run 只取最后一份 `context_usage`，绝不累加过程累计快照。
+`GET /api/tasks/{rootID}/conversation-usage`（多轮）：以该根所属会话为范围（项目会话按 `conversation_id`，单聊按该 Bot 的 direct 频道），在**同一只读事务**内对每一轮套用与上面完全相同的规则，返回逐轮 `turns`（`ready/complete/tokens/status`）以及 `rounds / counted_rounds / live_rounds / unknown_rounds`、`tokens`。会话总量**只由逐轮相加**得出（`ConversationUsage.Summarize` 是唯一求和点）；进行中或仍在清理的轮次只计数不求和，结算后无任何可用快照的轮次计为 unknown 而不是 0；仍有 engine job 的轮次被围栏为 live。
+
+显示口径（桌面与 Android 一致）：只显示**总 Token**（十进制 K/M/B，中英文相同）和**缓存率** = 缓存读 ÷（输入 + 缓存读 + 缓存写）；无输入侧 Token 时不显示缓存率，部分命中不取整成 0% 或 100%。桌面“本轮用量”只显示当前轮（如 `11.16M Tokens · 缓存 95%`），不读会话用量，也不再有“截至本轮累计 / 本会话累计”行。Android 每轮下方显示“本轮用量 X tokens · 缓存 N%”（仅本轮），点按打开后台任务并定位到该轮的各 Bot 用量；后台任务顶部保留会话累计卡（总量 + 轮数 + 缓存率 + 不完整原因）。电脑端旧版本没有会话接口（404）时 Android 退回逐轮显示，绝不在客户端自行求和。
+
+- 每 Run 只取最后一份 `context_usage`（按 `ix_events_task` 逐 Run 取最新一条，不再对整张 events 表开窗；正式库副本上最大会话 46 轮由 984ms 降到 22ms，结果逐字节一致），绝不累加过程累计快照。
 - 续聊先读取会话基线并扣除旧轮用量；基线丢失/计数回退标 unknown，不冒充零。
 - Run 记录显式 `usage_scope` / `usage_final`；旧版累计或无效记录不计入精确总量，未取得最终快照标 partial。
-- 展开列各 Bot 的输入、输出、缓存读写、Run 数和实际模型。缺失/partial 只显示已知小计与说明。
+- 展开每 Bot 一行：实际模型、总 Token、缓存率；输入/输出/缓存读写精确值在悬停提示里。缺失/partial 只显示已知小计与说明。
 - Token 消耗与上下文占用不同；不展示估算账单，不把缓存读当普通输入计费。
 
 ## 许可证与复现

@@ -142,3 +142,55 @@ func TestScheduledIterationPromptWithoutCompletionCriteria(t *testing.T) {
 		t.Fatal("explicit criteria no longer reach the model")
 	}
 }
+
+// User decision: a failed workflow step is finished by the Leader within the
+// current iteration, but the plan pauses before the next one.
+func TestWorkflowLoopFailedStepFinishesIterationThenPauses(t *testing.T) {
+	task := &core.Task{Loop: &core.LoopConfig{JobID: "loop", Iteration: 2, MaxRounds: 1, Workflow: testWorkflow()}}
+	for _, text := range []string{workflowLoopPrompt(task, 1), workflowLoopPrompt(&core.Task{Loop: &core.LoopConfig{MaxRounds: 2, Workflow: testWorkflow()}}, 1)} {
+		if !strings.Contains(text, "leader_takeover_tasks") || strings.Contains(text, "Do not do the steps yourself or use delegate_tasks") || strings.Contains(text, "Don't do the steps yourself or use delegate_tasks") {
+			t.Fatalf("workflow Loop still contradicts Leader takeover: %s", text)
+		}
+	}
+	for _, tc := range []struct {
+		name  string
+		child core.TaskStatus
+		want  string
+	}{{"completed steps continue", core.TaskCompleted, "active"}, {"failed step pauses next run", core.TaskFailed, "paused"}, {"stopped step pauses next run", core.TaskCancelled, "paused"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, s := simpleLoopEngine(t)
+			ctx := context.Background()
+			job, err := e.CreateLoopJob(ctx, CreateLoopJobRequest{ProjectID: "proj_botsteam", Goal: "Run once", AssignedEmployeeID: "bot_frontend", Mode: "count", MaxRuns: 3})
+			if err != nil {
+				t.Fatal(err)
+			}
+			now := job.NextRunAt
+			root := &core.Task{ID: core.NewID("task")}
+			if err = s.StartLoopIteration(ctx, job, root, now); err != nil {
+				t.Fatal(err)
+			}
+			child := &core.Task{ID: core.NewID("task"), ProjectID: root.ProjectID, ParentID: root.ID, ConversationID: root.ConversationID, AssignedEmployeeID: "bot_backend_senior", Mode: core.ModeDirect, Channel: core.ChannelProject, Title: "step"}
+			if err = s.CreateTask(ctx, child); err != nil {
+				t.Fatal(err)
+			}
+			for id, status := range map[string]core.TaskStatus{child.ID: tc.child, root.ID: core.TaskCompleted} {
+				if err = s.UpdateTaskStatus(ctx, id, status); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err = s.RecordEvent(ctx, root.ID, "", "loop_outcome", "COMPLETE"); err != nil {
+				t.Fatal(err)
+			}
+			if err = e.settleLoopIterationLocked(ctx, job, now.Add(time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			job, err = s.GetLoopJob(ctx, job.ID)
+			if err != nil || job.Status != tc.want || job.Runs != 1 || job.CurrentTaskID != "" || job.LastOutcome != "COMPLETE" {
+				t.Fatalf("%+v err=%v", job, err)
+			}
+			if tc.want == "paused" && !strings.Contains(job.LastError, "Leader finished this iteration") {
+				t.Fatalf("pause reason does not explain the failed step: %q", job.LastError)
+			}
+		})
+	}
+}

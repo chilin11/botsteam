@@ -21,7 +21,7 @@ function load() {
   const timers = [];
   const c = { window: {}, document: { createElement: tag => new Element(tag), createElementNS: (_, tag) => new Element(tag) }, Date, setTimeout: (fn, ms) => { const t = { fn, ms }; timers.push(t); return t; }, clearTimeout: t => { const i = timers.indexOf(t); if (i >= 0) timers.splice(i, 1); } };
   vm.createContext(c);
-  for (const file of ['activity.js', 'pipeline.js', 'todos.js', 'team-structure.js', 'team-block.js']) vm.runInContext(fs.readFileSync(path.join(__dirname, '../web', file), 'utf8'), c);
+  for (const file of ['activity.js', 'messages.js', 'pipeline.js', 'todos.js', 'team-structure.js', 'team-block.js']) vm.runInContext(fs.readFileSync(path.join(__dirname, '../web', file), 'utf8'), c);
   return { B: c.window.BotsTeamTeamBlock, G: {layout: c.window.BotsTeamPipeline.diagram}, timers };
 }
 const { B } = load();
@@ -290,7 +290,7 @@ test('a repair batch shows prior review sources without duplicate speech, counts
 test('structure fold and node identity survive live updates and language changes; inspection never stops work',()=>{
   const {block,calls}=ui(),root=block.create(),tasks=[{id:'root',assigned_employee_id:'leader',status:'pending',phase:'waiting_children'},child('c-fe','fe',{status:'running'}),child('c-be','be'),child('c-rv','rv')];
   render(block,root,tasks);const graph=root._structure,button=graph.items.get('c-fe').button;
-  assert.equal(graph.scroll.hidden,true);assert.equal(graph.toggle.getAttribute('aria-expanded'),'false');graph.toggle.listeners.click();
+  assert.equal(graph.scroll.hidden,false,'the graph opens by default');assert.equal(graph.toggle.getAttribute('aria-expanded'),'true');
   button.listeners.click();assert.deepEqual(calls.focus,['c-fe']);assert.deepEqual(calls.stop,[]);
   graph.toggle.listeners.click();render(block,root,[tasks[0],{...tasks[1],status:'completed'},...tasks.slice(2)],{english:false});
   assert.equal(root._structure,graph);assert.equal(graph.scroll.hidden,true);assert.equal(graph.toggle.getAttribute('aria-expanded'),'false');
@@ -325,8 +325,9 @@ test('routing sheet uses actual tasks only, reuses SVG edges, and preserves firs
 
 test('a hidden graph retains its overview, real stop button, and distinct task navigation',async()=>{
   const {block,calls}=ui(),root=block.create();render(block,root,[child('c-fe','fe',{status:'running'})]);
-  const graph=root._structure;
+  const graph=root._structure;assert.equal(graph.scroll.hidden,false);assert.equal(graph.legend.hidden,false);graph.toggle.listeners.click();
   assert.equal(graph.scroll.hidden,true);assert.equal(graph.legend.hidden,true);assert.equal(graph.count.textContent,'1 task');
+  assert.equal(graph.signal.textContent,'Frontend working','a folded graph still names who is working');
   const stop=root._messages.get('c-fe').stop;assert.equal(stop.hidden,false);await stop.listeners.click();
   assert.deepEqual(calls.stop,[['root','fe']]);assert.deepEqual(calls.focus,[]);
   graph.toggle.listeners.click();graph.items.get('c-fe').button.listeners.click();assert.deepEqual(calls.focus,['c-fe']);
@@ -377,6 +378,30 @@ test('route state changes in place; completion fades and hover never removes fai
   assert.match(graph.items.get('c-rv').button.getAttribute('aria-label'),/Task failed/);
 });
 
+test('the working task and its live route carry the emphasis; spare width only widens lane gaps',()=>{
+  const {block}=ui(),root=block.create();
+  const tasks=[{id:'root',assigned_employee_id:'leader',status:'pending',phase:'waiting_children'},child('c-fe','fe',{status:'running'}),child('c-be','be',{status:'completed'}),child('c-rv','rv')];
+  render(block,root,tasks);const graph=root._structure,to=id=>[...graph.paths.values()].find(item=>item.edge.to===id&&item.edge.from==='root');
+  assert.equal(to('c-fe').group.getAttribute('data-state'),'active');assert.equal(to('c-be').group.getAttribute('data-state'),'idle');
+  assert.equal(to('c-fe').flow.getAttribute('d'),to('c-fe').path.getAttribute('d'),'the flow layer rides the real route');
+  assert.equal(graph.el.dataset.tone,'running');assert.equal(graph.signal.textContent,'Frontend working');
+  assert.equal(graph.items.get('c-fe').button.dataset.state,'running');assert.equal(graph.items.get('root').button.dataset.out,'true');assert.equal(graph.items.get('c-rv').button.dataset.out,'false');
+  assert.equal(graph.el.dataset.motion,undefined,'mounting never plays the reveal');
+  graph.toggle.listeners.click();assert.equal(graph.el.dataset.motion,'');graph.toggle.listeners.click();assert.equal(graph.el.dataset.motion,'in');
+  graph.svg.listeners.animationend();assert.equal(graph.el.dataset.motion,'');
+  const button=graph.items.get('c-fe').button,left=button.style.left;graph.el.clientWidth=754;graph.reflow();
+  assert.equal(graph.el.dataset.axis,'horizontal');assert.equal(graph.items.get('c-fe').button,button);assert.notEqual(button.style.left,left);
+  assert.ok(parseFloat(graph.canvas.style.width)<=754);assert.equal(graph.items.get('root').button.style.width,'100px');
+  // Narrow: lanes stack as rows, siblings sit side by side, and routes run top to bottom.
+  graph.el.clientWidth=573;graph.reflow();assert.equal(graph.el.dataset.axis,'vertical');assert.equal(graph.items.get('c-fe').button,button);
+  const box=id=>{const s=graph.items.get(id).button.style;return {x:parseFloat(s.left),y:parseFloat(s.top),w:parseFloat(s.width),h:parseFloat(s.height)};};
+  const hub=box('root'),fe=box('c-fe'),be=box('c-be');assert.equal(fe.y,be.y,'siblings share a row');assert.ok(fe.y>hub.y+hub.h,'children sit below the coordinator');
+  const d=to('c-fe').path.getAttribute('d');assert.ok(d.startsWith(`M${hub.x+hub.w/2},${hub.y+hub.h} C`),d);assert.ok(d.endsWith(`${fe.x+fe.w/2},${fe.y-6}`),d);
+  assert.ok(parseFloat(graph.canvas.style.width)<=573);
+  render(block,root,tasks.map(task=>task.id==='c-fe'?{...task,status:'completed'}:task));
+  assert.equal(to('c-fe').group.getAttribute('data-state'),'idle');assert.equal(graph.el.dataset.tone,'quiet');assert.equal(graph.signal.textContent,'Task connections');
+});
+
 test('mounted batches never auto-fold on completion or a later dispatch; narrow reflow preserves task and edge DOM',()=>{
   const {block}=ui(),root=block.create(),task=child('c-fe','fe',{status:'running'});
   const input={plan:{tasks:[plan.tasks[0]]},batchID:'p1',batchNumber:1};
@@ -384,6 +409,13 @@ test('mounted batches never auto-fold on completion or a later dispatch; narrow 
   render(block,root,[{...task,status:'completed'}],{...input,latest:false});
   assert.equal(root.dataset.collapsed,'false');assert.equal(root._messages.get(task.id),message);assert.equal(root._batchInfo.settled,true);
   const button=graph.items.get(task.id).button;graph.el.clientWidth=360;graph.reflow();
-  assert.equal(graph.el.dataset.axis,'vertical');assert.equal(graph.items.get(task.id).button,button);assert.equal(graph.open,false);
+  assert.equal(graph.el.dataset.axis,'vertical');assert.equal(graph.items.get(task.id).button,button);assert.equal(graph.open,true);
+  assert.equal(button.style.width,'320px','a lone stacked card takes the column up to its cap');
   const width=graph.canvas.style.width;graph.el.clientWidth=900;graph.reflow();assert.equal(graph.el.dataset.axis,'horizontal');assert.equal(graph.items.get(task.id).button,button);assert.notEqual(graph.canvas.style.width,width);
+});
+
+test('a failed member keeps the provider notice visible above an existing reply',()=>{
+  const runs={'c-fe':{text:'Earlier text',failure:{source:'model',code:'unavailable',status:503,detail:'upstream_auth_unavailable'},lastRetry:{attempt:10,max:10,delay:21000}}};
+  const {block}=ui({runs,replies:{'c-fe':'Old successful run'}}),root=block.create();render(block,root,[child('c-fe','fe',{status:'failed'})]);
+  const item=root._messages.get('c-fe');assert.equal(item.diagnostic.hidden,false);assert.match(item.diagnostic.textContent,/HTTP 503 · No upstream account/);assert.match(item.diagnostic.textContent,/10\/10 · Backoff 21s/);assert.equal(item.reply.textContent,'Earlier text');
 });

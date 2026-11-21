@@ -9,7 +9,7 @@ import (
 	"botsteam/internal/core"
 )
 
-// Interval fires reserve their first lane/slot without queueing. Ownership moves
+// Interval fires reserve an execution slot without queueing. Ownership moves
 // from admission to execute; early validation/cancellation returns it in run().
 type loopAdmission struct{ root string }
 
@@ -27,23 +27,26 @@ func (e *Engine) reserveLoopLaneLocked(p *core.Project) (*loopAdmission, error) 
 			return nil, err
 		}
 	}
-	for root := range e.roots {
-		if workspaceLanesConflict(root, lane) {
-			return nil, nil
-		}
-	}
 	select {
 	case e.sem <- struct{}{}:
 	default:
 		return nil, nil
 	}
-	e.roots[lane] = &rootLease{count: 1}
+	if lease := e.roots[lane]; lease != nil {
+		lease.count++
+	} else {
+		e.roots[lane] = &rootLease{count: 1}
+	}
 	return &loopAdmission{root: lane}, nil
 }
 
 func (e *Engine) dropLoopAdmissionLocked(admission *loopAdmission) {
 	<-e.sem
-	delete(e.roots, admission.root)
+	if lease := e.roots[admission.root]; lease != nil {
+		if lease.count--; lease.count == 0 {
+			delete(e.roots, admission.root)
+		}
+	}
 	e.signalLocked()
 }
 

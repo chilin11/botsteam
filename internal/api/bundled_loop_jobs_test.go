@@ -22,6 +22,7 @@ import (
 )
 
 type scheduledModelRequest struct {
+	Model    string `json:"model"`
 	Messages []struct {
 		Role    string          `json:"role"`
 		Content json.RawMessage `json:"content"`
@@ -112,7 +113,7 @@ func newScheduledFixture(t *testing.T, reply func(scheduledModelRequest, int) sc
 		fmt.Fprint(w, "data: [DONE]\n\n")
 	}))
 	t.Cleanup(upstream.Close)
-	models := map[string]any{"providers": map[string]any{"offline-scheduled": map[string]any{"api": "openai-completions", "baseUrl": upstream.URL + "/v1", "apiKey": "offline-only", "models": []any{map[string]any{"id": "fixture", "input": []string{"text"}, "contextWindow": 65536, "maxTokens": 4096}}}}}
+	models := map[string]any{"providers": map[string]any{"offline-scheduled": map[string]any{"api": "openai-completions", "baseUrl": upstream.URL + "/v1", "apiKey": "offline-only", "models": []any{map[string]any{"id": "fixture", "input": []string{"text"}, "contextWindow": 65536, "maxTokens": 4096}, map[string]any{"id": "fixture-alt", "input": []string{"text"}, "contextWindow": 65536, "maxTokens": 4096}}}}}
 	raw, _ := json.Marshal(models)
 	os.WriteFile(filepath.Join(agent, "models.json"), raw, 0600)
 	os.WriteFile(filepath.Join(agent, "settings.json"), []byte(`{"cacheWarming":"off","enableInstallTelemetry":false}`), 0600)

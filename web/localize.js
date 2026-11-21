@@ -56,6 +56,8 @@
       pairs(root, lang);
       const skillBody = root.getElementById?.("skill-body-input");
       if (skillBody) skillBody.placeholder = lang === "en" ? "## When to use\n...\n## Guidelines\n..." : "## 何时使用\n...\n## 要点\n...";
+      // Self-rendering modules (notifications, etc.) refresh their text on this event.
+      if (root === globalThis.document && typeof CustomEvent === "function") globalThis.dispatchEvent?.(new CustomEvent("botsteam-language", {detail:{language:lang === "en" ? "en" : "zh"}}));
     }
   };
 })();

@@ -26,6 +26,17 @@ type CreateLoopJobRequest struct {
 	Mode               string `json:"mode"` // count or interval
 	MaxRuns            int    `json:"max_runs"`
 	IntervalSeconds    int    `json:"interval_seconds"`
+	// Optional: no new iteration starts at or after this time.
+	EndsAt *time.Time `json:"ends_at,omitempty"`
+	// Set only by the loop_create runtime tool, never by the HTTP API body.
+	CreatedByTaskID string `json:"-"`
+}
+
+func sameLoopEnd(a, b *time.Time) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return a.Equal(*b)
 }
 
 // A workflow already defines the work. An omitted extra instruction uses only
@@ -60,7 +71,7 @@ func (e *Engine) CreateLoopJob(ctx context.Context, req CreateLoopJobRequest) (*
 			return nil, err
 		}
 		if prior != nil {
-			if prior.ProjectID != req.ProjectID || prior.Goal != loopJobGoal(req.Goal, prior.Workflow) || prior.Criteria != strings.TrimSpace(req.Criteria) || prior.Mode != req.Mode || prior.MaxRuns != req.MaxRuns || prior.IntervalSeconds != req.IntervalSeconds || prior.WorkflowID != req.WorkflowID || req.WorkflowID == "" && prior.EmployeeID != req.AssignedEmployeeID {
+			if prior.ProjectID != req.ProjectID || prior.Goal != loopJobGoal(req.Goal, prior.Workflow) || prior.Criteria != strings.TrimSpace(req.Criteria) || prior.Mode != req.Mode || prior.MaxRuns != req.MaxRuns || prior.IntervalSeconds != req.IntervalSeconds || prior.WorkflowID != req.WorkflowID || req.WorkflowID == "" && prior.EmployeeID != req.AssignedEmployeeID || !sameLoopEnd(prior.EndsAt, req.EndsAt) || prior.CreatedByTaskID != req.CreatedByTaskID {
 				return nil, store.ErrLoopConflict
 			}
 			return prior, nil
@@ -92,7 +103,7 @@ func (e *Engine) CreateLoopJob(ctx context.Context, req CreateLoopJobRequest) (*
 		return nil, err
 	}
 	now := time.Now().UTC()
-	job := &core.LoopJob{ID: id, ProjectID: p.ID, Title: strings.TrimSpace(req.Title), Goal: loopJobGoal(req.Goal, config.Workflow), Criteria: strings.TrimSpace(req.Criteria), EmployeeID: employeeID, RunMode: mode, Mode: req.Mode, MaxRuns: req.MaxRuns, IntervalSeconds: req.IntervalSeconds, Status: "active", NextRunAt: now, RootPath: p.RootPath, Workspace: p.Workspace, WorkflowID: req.WorkflowID, Workflow: config.Workflow}
+	job := &core.LoopJob{ID: id, ProjectID: p.ID, Title: strings.TrimSpace(req.Title), Goal: loopJobGoal(req.Goal, config.Workflow), Criteria: strings.TrimSpace(req.Criteria), EmployeeID: employeeID, RunMode: mode, Mode: req.Mode, MaxRuns: req.MaxRuns, IntervalSeconds: req.IntervalSeconds, Status: "active", NextRunAt: now, RootPath: p.RootPath, Workspace: p.Workspace, WorkflowID: req.WorkflowID, Workflow: config.Workflow, CreatedByTaskID: req.CreatedByTaskID}
 	if job.Title == "" && config.Workflow != nil {
 		job.Title = config.Workflow.Name
 	}
@@ -102,6 +113,13 @@ func (e *Engine) CreateLoopJob(ctx context.Context, req CreateLoopJobRequest) (*
 			return nil, errors.New("interval must be at least 60 seconds and fit a duration")
 		}
 		job.NextRunAt = now.Add(time.Duration(job.IntervalSeconds) * time.Second)
+	}
+	if req.EndsAt != nil {
+		end := req.EndsAt.UTC()
+		if end.IsZero() || !job.NextRunAt.Before(end) {
+			return nil, fmt.Errorf("end time must be after the first run (%s)", job.NextRunAt.Local().Format("2006-01-02 15:04"))
+		}
+		job.EndsAt = &end
 	}
 	if err = e.store.CreateLoopJob(ctx, job); err != nil {
 		return nil, err
@@ -151,6 +169,10 @@ func (e *Engine) SetLoopJobActive(ctx context.Context, id string, revision int, 
 		job.Status, job.LastError, job.NextRunAt = "active", "", time.Now().UTC()
 		if job.Mode == "interval" {
 			job.NextRunAt = job.NextRunAt.Add(time.Duration(job.IntervalSeconds) * time.Second)
+		}
+		if job.PastEnd(job.NextRunAt) {
+			e.mu.Unlock()
+			return nil, errors.New("this Loop's end time has passed; create a new Loop to run more")
 		}
 	} else {
 		job.Status, job.NextRunAt, job.LastError = "paused", time.Time{}, "Stopped by user."
@@ -256,6 +278,15 @@ func (e *Engine) DispatchLoops(ctx context.Context, now time.Time) error {
 			if err = e.settleLoopIterationLocked(ctx, job, now); err != nil {
 				return err
 			}
+		}
+		// An end time stops admitting new iterations; a running one finished above.
+		// A late (busy/asleep) fire is judged by the actual start time.
+		if start := job.NextRunAt; job.Status == "active" && job.CurrentTaskID == "" && (job.PastEnd(start) || !start.After(now) && job.PastEnd(now)) {
+			job.Status, job.NextRunAt, job.LastError = "completed", time.Time{}, ""
+			if err = e.store.UpdateLoopJob(ctx, job); err != nil {
+				return err
+			}
+			continue
 		}
 		if job.Status != "active" || job.CurrentTaskID != "" || job.NextRunAt.After(now) || e.fencedLocked(job.ProjectID, job.ConversationID) {
 			continue
@@ -376,9 +407,14 @@ func (e *Engine) settleLoopIterationLocked(ctx context.Context, job *core.LoopJo
 		}
 	}
 	job.LastTaskID, job.LastOutcome, job.CurrentTaskID = task.ID, outcome, ""
-	if task.Status != core.TaskCompleted || failedStep || outcome != "COMPLETE" && outcome != "CONTINUE" {
+	if task.Status != core.TaskCompleted || outcome != "COMPLETE" && outcome != "CONTINUE" {
 		job.Status, job.NextRunAt = "paused", time.Time{}
 		job.LastError = "Execution stopped, failed or needs input. Inspect the Loop session; resuming starts a new iteration, never replays the old one."
+	} else if failedStep {
+		// The Leader may have finished a failed step itself (user default), but a
+		// repeating plan should not silently keep going past a broken step.
+		job.Status, job.NextRunAt = "paused", time.Time{}
+		job.LastError = "A workflow step did not complete; the Leader finished this iteration. Future runs are paused for your review; resuming starts a new iteration, never replays the old one."
 	} else if job.Status == "active" {
 		job.LastError = ""
 		switch {

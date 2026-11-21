@@ -28,14 +28,15 @@ import java.util.regex.Pattern;
 
 /**
  * Native, non-executable Markdown renderer building platform views (no HTML, no WebView).
- * Raw HTML stays literal text; only http(s) links are interactive and always confirmed first.
+ * Raw HTML stays literal text. Links are always confirmed or resolved by the caller: http(s)
+ * opens after confirmation; any other target (a project path) is offered as a file action.
  */
 final class MessageText {
     interface Links { void open(String url); }
 
     private static final Pattern INLINE = Pattern.compile(
             "(`[^`\\n]+`)|(\\*\\*([^*\\n]+)\\*\\*)|(__([^_\\n]+)__)|(~~([^~\\n]+)~~)|(?<![\\w*])\\*([^*\\s][^*\\n]*?)\\*(?![\\w*])"
-                    + "|\\[([^\\]\\n]+)]\\((https?://[^\\s)]+)\\)|(https?://[^\\s<>()\\[\\]`]+[^\\s<>()\\[\\]`.,;:!?'\"])");
+                    + "|\\[([^\\]\\n]+)]\\(([^\\s)]+)\\)|(https?://[^\\s<>()\\[\\]`]+[^\\s<>()\\[\\]`.,;:!?'\"])");
     private static final Pattern LIST = Pattern.compile("^(\\s*)([-*+]|\\d{1,3}[.)])\\s+(.*)$");
     private static final Pattern RULE = Pattern.compile("^\\s{0,3}([-*_])(\\s*\\1){2,}\\s*$");
     private static final Pattern TABLE_SEPARATOR = Pattern.compile("^\\s*\\|?\\s*:?-{2,}:?\\s*(\\|\\s*:?-{2,}:?\\s*)*\\|?\\s*$");
@@ -132,14 +133,14 @@ final class MessageText {
         text.clear(); text.clearSpans();
     }
     private static TextView textView(NativeUi ui, CharSequence text, float size, int color, Links links) {
-        TextView view = ui.text("", size, color); view.setText(text); view.setLineSpacing(0, 1.42f);
+        TextView view = ui.text("", size, color); view.setText(text); view.setLineSpacing(0, size >= 15.5f ? 1.44f : 1.42f);
         view.setTextIsSelectable(true);
         if (text instanceof Spanned && ((Spanned) text).getSpans(0, text.length(), ClickableSpan.class).length > 0) view.setMovementMethod(LinkMovementMethod.getInstance());
         view.setLinkTextColor(ui.accent);
         return view;
     }
     private static View code(NativeUi ui, String code, String language, float size) {
-        LinearLayout card = ui.column(0); card.setBackground(ui.outline(ui.dark ? ui.surface : ui.cardSubtle, ui.borderSubtle, 8));
+        LinearLayout card = ui.column(0); card.setBackground(ui.dark ? ui.outline(ui.surface, ui.borderSubtle, 12) : ui.shape(ui.cardSubtle, 12));
         if (!language.isEmpty()) {
             TextView label = ui.single(language, 11, ui.dim); label.setPadding(ui.dp(12), ui.dp(8), ui.dp(12), 0); card.addView(label);
         }
@@ -159,9 +160,9 @@ final class MessageText {
     }
     private static View table(NativeUi ui, List<String[]> rows, float size, int color, Links links) {
         HorizontalScrollView scroll = new HorizontalScrollView(ui.context); scroll.setHorizontalScrollBarEnabled(false);
-        TableLayout table = new TableLayout(ui.context); table.setBackground(ui.outline(0, ui.borderSubtle, 8)); table.setPadding(ui.dp(1), ui.dp(1), ui.dp(1), ui.dp(1));
+        TableLayout table = new TableLayout(ui.context); table.setBackground(ui.outline(0, ui.borderSubtle, 12)); table.setPadding(ui.dp(1), ui.dp(1), ui.dp(1), ui.dp(1));
         for (int r = 0; r < rows.size(); r++) {
-            TableRow row = new TableRow(ui.context); if (r == 0) row.setBackground(ui.shape(ui.hover, 7));
+            TableRow row = new TableRow(ui.context); if (r == 0) row.setBackground(ui.shape(ui.hover, 11));
             for (String cell : rows.get(r)) {
                 SpannableStringBuilder text = new SpannableStringBuilder(); inline(ui, text, cell, links);
                 if (r == 0) span(text, new StyleSpan(Typeface.BOLD), 0, text.length());
@@ -185,6 +186,9 @@ final class MessageText {
                 span(out, new TypefaceSpan("monospace"), start, out.length());
                 span(out, new RelativeSizeSpan(.9f), start, out.length());
                 span(out, new BackgroundColorSpan(ui.hover), start, out.length());
+                // A build artifact path in code (`build/app.apk`) is downloadable like on desktop.
+                String code = matcher.group(1).substring(1, matcher.group(1).length() - 1).trim();
+                if (links != null && MobileFeatures.downloadableArtifact(code)) span(out, new Link(code, links, ui.accent), start, out.length());
             } else if (matcher.group(3) != null || matcher.group(5) != null) {
                 out.append(matcher.group(3) != null ? matcher.group(3) : matcher.group(5));
                 span(out, new StyleSpan(Typeface.BOLD), start, out.length());

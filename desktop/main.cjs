@@ -14,6 +14,7 @@ const { SSHVault } = require('./ssh-vault.cjs');
 const { CredentialBridge } = require('./credential-bridge.cjs');
 const { webLinkMenu, openWebExternal } = require('./external-links.cjs');
 const { fileLinkMenu, fileAction } = require('./file-actions.cjs');
+const { attachTextMenu } = require('./text-menu.cjs');
 const { installUIPermissions } = require('./ui-permissions.cjs');
 
 // Downloads are limited to explicit workspace files and persisted generated images.
@@ -21,6 +22,8 @@ function downloadAllowed(url, baseURL) {
   try {
     const target = new URL(url);
     if (target.origin !== new URL(baseURL).origin || target.username || target.password) return false;
+    if (target.pathname === '/api/team-templates/export') return target.searchParams.getAll('employee_id').length > 0 && target.searchParams.getAll('employee_id').length <= 32 && [...target.searchParams].every(([key, value]) => key === 'employee_id' && /^bot_[A-Za-z0-9_-]{1,128}$/.test(value));
+    if (/^\/api\/attachments\/att_[a-f0-9]{48}$/.test(target.pathname)) return target.searchParams.getAll('project_id').length === 1 && /^[A-Za-z0-9_-]{1,128}$/.test(target.searchParams.get('project_id') || '') && target.searchParams.getAll('download').length === 1 && target.searchParams.get('download') === '1' && [...target.searchParams.keys()].every(key => key === 'project_id' || key === 'download');
     return target.pathname === '/api/files/download' || target.searchParams.get('download') === '1' && /^\/api\/tasks\/[A-Za-z0-9_-]{1,128}\/images\/image_[a-f0-9]{32}$/.test(target.pathname);
   } catch { return false; }
 }
@@ -71,15 +74,30 @@ function savePreferences() {
 function menu(language) {
   const en = language === 'en';
   prefs.language = en ? 'en' : 'zh';
+  // Shortcuts are handled by web/app-commands.js (also in the remote browser UI); the
+  // menu only shows them (registerAccelerator:false) so one key press runs once.
+  const command = (name, zh, english, accelerator) => ({ label: en ? english : zh, accelerator, registerAccelerator: false,
+    click: () => { if (win && !win.isDestroyed()) win.webContents.mainFrame.send('botsteam:command', name); } });
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     { label: 'BotsTeam', submenu: [{ role: 'about', label: en ? 'About BotsTeam' : '关于 BotsTeam' }, { type: 'separator' },
       ...(process.platform === 'darwin' ? [{ role: 'hide', label: en ? 'Hide BotsTeam' : '隐藏 BotsTeam' },
         { role: 'hideOthers', label: en ? 'Hide Others' : '隐藏其他' }, { role: 'unhide', label: en ? 'Show All' : '显示全部' }, { type: 'separator' }] : []),
       { role: 'quit', label: en ? 'Quit BotsTeam' : '退出 BotsTeam' }] },
+    { label: en ? 'File' : '文件', submenu: [
+      command('new-conversation', '新对话', 'New Conversation', 'CmdOrCtrl+N'),
+      command('open-project', '打开文件夹…', 'Open Folder…', 'CmdOrCtrl+O'), { type: 'separator' },
+      command('settings', '设置…', 'Settings…', 'CmdOrCtrl+,'),
+    ] },
     { label: en ? 'Edit' : '编辑', submenu: [
       { role: 'undo', label: en ? 'Undo' : '撤销' }, { role: 'redo', label: en ? 'Redo' : '重做' }, { type: 'separator' },
       { role: 'cut', label: en ? 'Cut' : '剪切' }, { role: 'copy', label: en ? 'Copy' : '复制' },
       { role: 'paste', label: en ? 'Paste' : '粘贴' }, { role: 'selectAll', label: en ? 'Select All' : '全选' },
+    ] },
+    { label: en ? 'View' : '显示', submenu: [
+      command('search', '搜索聊天', 'Search Chats', 'CmdOrCtrl+K'),
+      command('toggle-sidebar', '显示/隐藏侧栏', 'Toggle Sidebar', 'CmdOrCtrl+B'),
+      command('toggle-workbench', '显示/隐藏工作台', 'Toggle Workbench', 'CmdOrCtrl+J'), { type: 'separator' },
+      command('stop', '停止当前对话', 'Stop Current Chat', 'CmdOrCtrl+.'),
     ] },
     { label: en ? 'Window' : '窗口', submenu: [{ role: 'minimize', label: en ? 'Minimize' : '最小化' },
       { role: 'zoom', label: en ? 'Zoom' : '缩放' }, { role: 'togglefullscreen', label: en ? 'Toggle Full Screen' : '切换全屏' },
@@ -155,6 +173,7 @@ async function createWindow() {
   win.webContents.on('will-navigate', guard);
   win.webContents.on('will-redirect', guard);
   win.webContents.on('will-attach-webview', event => event.preventDefault());
+  attachTextMenu({ Menu, window: win, language: () => prefs.language });
   const uiSession = win.webContents.session;
   installUIPermissions(win, baseURL);
   // Only explicit workspace/generated-image downloads are allowed. No save path is preset,
@@ -246,7 +265,7 @@ async function createWindow() {
   clearTimeout(readyTimer);
   if (prefs.maximized) win.maximize();
   win.show();
-  credentialBridge = new CredentialBridge({ bridge, vault: new SSHVault({ directory: desktopHome, safeStorage }) });
+  credentialBridge = new CredentialBridge({ bridge, vault: new SSHVault({ directory: desktopHome, safeStorage, localKey: process.platform === 'darwin' }) });
   credentialBridge.start().catch(() => {});
   bridge.start().catch(() => {});
 }

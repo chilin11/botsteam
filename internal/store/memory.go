@@ -152,7 +152,7 @@ func (s *Store) SaveMemory(ctx context.Context, m *core.MemoryEntry) error {
 		return err
 	}
 	defer tx.Rollback()
-	if err = saveMemoryTx(ctx, tx, &next); err != nil {
+	if err = saveMemoryTx(ctx, tx, &next, false); err != nil {
 		return err
 	}
 	if err = tx.Commit(); err != nil {
@@ -162,7 +162,7 @@ func (s *Store) SaveMemory(ctx context.Context, m *core.MemoryEntry) error {
 	return nil
 }
 
-func saveMemoryTx(ctx context.Context, tx *sql.Tx, m *core.MemoryEntry) error {
+func saveMemoryTx(ctx context.Context, tx *sql.Tx, m *core.MemoryEntry, reviewing bool) error {
 	exists := func(table, id string) error {
 		var n int
 		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM `+table+` WHERE id=?`, id).Scan(&n); err != nil {
@@ -174,7 +174,7 @@ func saveMemoryTx(ctx context.Context, tx *sql.Tx, m *core.MemoryEntry) error {
 		return nil
 	}
 	if m.ProjectID != "" {
-		if err := exists("projects", m.ProjectID); err != nil && !retainedMemorySourceTx(ctx, tx, m, "") {
+		if err := exists("projects", m.ProjectID); err != nil && !retainedMemorySourceTx(ctx, tx, m, "", reviewing) {
 			return err
 		}
 	}
@@ -189,7 +189,7 @@ func saveMemoryTx(ctx context.Context, tx *sql.Tx, m *core.MemoryEntry) error {
 		}
 		var project, employee, convID string
 		if err := tx.QueryRowContext(ctx, `SELECT project_id,assigned_employee_id,conversation_id FROM tasks WHERE id=?`, taskID).Scan(&project, &employee, &convID); err != nil {
-			if errors.Is(err, sql.ErrNoRows) && retainedMemorySourceTx(ctx, tx, m, taskID) {
+			if errors.Is(err, sql.ErrNoRows) && retainedMemorySourceTx(ctx, tx, m, taskID, reviewing) {
 				continue
 			}
 			return err
@@ -451,7 +451,7 @@ func (s *Store) ReviewMemory(ctx context.Context, id, projectID string, revision
 	} else if len(m.Evidence) > 2048 || memorySecret.MatchString(evidence) {
 		return nil, errors.New("invalid review evidence")
 	}
-	if err = saveMemoryTx(ctx, tx, m); err != nil {
+	if err = saveMemoryTx(ctx, tx, m, true); err != nil {
 		return nil, err
 	}
 	if err = tx.Commit(); err != nil {
@@ -652,17 +652,17 @@ func (s *Store) searchMemories(ctx context.Context, where, query string, limit i
 }
 
 func (s *Store) searchMemoriesInContext(ctx context.Context, where, query, currentConvID, currentProject string, limit int, args ...any) ([]core.MemoryEntry, error) {
-	if len(query) > 4096 {
+	if len(query) > MaxMemoryQueryBytes {
 		return nil, errors.New("memory query exceeds limit")
 	}
 	tokens := memoryQueryTokens(query)
 	if len(tokens) == 0 {
 		return []core.MemoryEntry{}, nil
 	}
-	// A match must contain at least one effective token in title/content/aliases.
-	// SQL only prefilters candidates; the same matcher gates every final result.
+	// Bound the optional SQL prefilter below SQLite's expression/parameter limits.
+	// Scoped access and exact matching still gate every result without it.
 	prefilter := ""
-	if searchPrefilter {
+	if searchPrefilter && len(tokens) <= 256 {
 		terms := []string{"search_text=''"}
 		for token := range tokens {
 			terms = append(terms, "instr(search_text,?)>0")
@@ -689,8 +689,7 @@ func (s *Store) searchMemoriesInContext(ctx context.Context, where, query, curre
 		if err != nil {
 			return nil, err
 		}
-		_, aliasErr := normalizeMemoryAliases(m.Aliases)
-		if aliasErr != nil || utf8.RuneCountInString(m.Content) > MaxMemoryChars || memorySecret.MatchString(m.Title+"\n"+m.Content+"\n"+m.Evidence) {
+		if !runtimeMemoryTextSafe(m) {
 			continue
 		}
 		match, score := ExplainMemoryMatch(*m, query)
@@ -759,26 +758,6 @@ func (s *Store) SearchMemories(ctx context.Context, scope core.MemoryScope, owne
 	default:
 		return nil, errors.New("invalid memory scope")
 	}
-}
-
-func (s *Store) SearchTaskMemories(ctx context.Context, projectID, employeeID, taskID, query string, limit int) ([]core.MemoryEntry, error) {
-	if projectID == "" || employeeID == "" || taskID == "" {
-		return nil, errors.New("project, employee and task owners required")
-	}
-	if strings.TrimSpace(query) == "" {
-		return nil, errors.New("specific memory query required")
-	}
-	task, err := s.GetTask(ctx, taskID)
-	if err != nil {
-		return nil, err
-	}
-	if task == nil || task.ProjectID != projectID || task.AssignedEmployeeID != employeeID {
-		return nil, errors.New("memory search owner mismatch")
-	}
-	// A Bot's own experience follows it across every project it has worked on;
-	// project-shared facts and task notes stay in their project, and another
-	// Bot's private experience is never visible.
-	return s.searchMemoriesInContext(ctx, `scope='global' OR (scope='employee' AND employee_id=?) OR (project_id=? AND (scope='project' OR (scope='task' AND task_id=?)))`, query, task.ConversationID, projectID, limit, employeeID, projectID, taskID)
 }
 
 // RecordMemoryAccess tracks recall delivery, not adoption, success or validation.

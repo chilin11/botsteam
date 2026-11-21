@@ -138,8 +138,9 @@ func TestChatSessionPlanAndPrompts(t *testing.T) {
 	}
 	other := *leader
 	other.ModelID = "another-model"
-	if p := e.planSession(ctx, second, &other); p.dir == p1.dir {
-		t.Fatal("switching model starts a separate session")
+	other.ProviderID = "another-provider"
+	if p := e.planSession(ctx, second, &other); p.dir != p1.dir || p.kind != sessionNewTurn || p.id != p2.id {
+		t.Fatal("switching provider/model must continue the same Bot conversation history")
 	}
 	direct := e.planSession(ctx, &core.Task{ID: "dm1", Channel: core.ChannelDirect, ProjectID: "proj_botsteam", Mode: core.ModeDirect}, front)
 	if !strings.HasPrefix(filepath.Base(direct.dir), "d-") || direct.taskScope {

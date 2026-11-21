@@ -1,5 +1,7 @@
 package core
 
+import "time"
+
 // TokenUsage is usage, never context-window occupancy or a currency estimate.
 type TokenUsage struct {
 	Input      int64 `json:"input"`
@@ -28,8 +30,11 @@ type TurnContext struct {
 }
 
 type TurnUsage struct {
-	TaskID         string       `json:"task_id"`
-	ProjectID      string       `json:"project_id"`
+	TaskID    string `json:"task_id"`
+	ProjectID string `json:"project_id"`
+	// Status is the root's own state. A stopped or failed round still consumed
+	// tokens, so it is reported once settled, never only when completed.
+	Status         TaskStatus   `json:"status,omitempty"`
 	Ready          bool         `json:"ready"`
 	Complete       bool         `json:"complete"`
 	Tokens         *TokenUsage  `json:"tokens,omitempty"`
@@ -40,4 +45,77 @@ type TurnUsage struct {
 	TaskIDs        []string     `json:"-"`
 	MainEmployeeID string       `json:"main_employee_id,omitempty"`
 	MainContext    *TurnContext `json:"main_context,omitempty"`
+}
+
+// ConversationTurn is one root round of a conversation, in chronological order.
+// Tokens is nil while the round is unsettled or when no Run of it is known.
+type ConversationTurn struct {
+	TaskID      string      `json:"task_id"`
+	Status      TaskStatus  `json:"status"`
+	CreatedAt   time.Time   `json:"created_at"`
+	Ready       bool        `json:"ready"`
+	Complete    bool        `json:"complete"`
+	Tokens      *TokenUsage `json:"tokens,omitempty"`
+	Bots        int         `json:"bots,omitempty"`
+	KnownRuns   int         `json:"known_runs,omitempty"`
+	MissingRuns int         `json:"missing_runs,omitempty"`
+	PartialRuns int         `json:"partial_runs,omitempty"`
+	TaskIDs     []string    `json:"-"`
+}
+
+// ConversationUsage adds up the settled rounds of one conversation with exactly
+// the per-round rules of TurnUsage. Live rounds are counted, never estimated.
+type ConversationUsage struct {
+	TaskID         string `json:"task_id"`
+	ProjectID      string `json:"project_id"`
+	ConversationID string `json:"conversation_id,omitempty"`
+	Rounds         int    `json:"rounds"`
+	// CountedRounds contributed to Tokens; LiveRounds are still running or
+	// cleaning up; UnknownRounds settled without any usable Run snapshot.
+	CountedRounds int                `json:"counted_rounds"`
+	LiveRounds    int                `json:"live_rounds"`
+	UnknownRounds int                `json:"unknown_rounds"`
+	Complete      bool               `json:"complete"`
+	Tokens        *TokenUsage        `json:"tokens,omitempty"`
+	KnownRuns     int                `json:"known_runs,omitempty"`
+	MissingRuns   int                `json:"missing_runs,omitempty"`
+	PartialRuns   int                `json:"partial_runs,omitempty"`
+	Turns         []ConversationTurn `json:"turns"`
+}
+
+// Unsettle hides one round's numbers, e.g. while its processes are still draining.
+func (t *ConversationTurn) Unsettle() {
+	*t = ConversationTurn{TaskID: t.TaskID, Status: t.Status, CreatedAt: t.CreatedAt, TaskIDs: t.TaskIDs}
+}
+
+// Summarize recomputes the totals from Turns. It is the only place the
+// conversation total is formed, so it always equals the sum of its rounds.
+func (u *ConversationUsage) Summarize() {
+	total := TokenUsage{}
+	u.Rounds, u.CountedRounds, u.LiveRounds, u.UnknownRounds = len(u.Turns), 0, 0, 0
+	u.KnownRuns, u.MissingRuns, u.PartialRuns = 0, 0, 0
+	for _, turn := range u.Turns {
+		if !turn.Ready {
+			u.LiveRounds++
+			continue
+		}
+		u.KnownRuns += turn.KnownRuns
+		u.MissingRuns += turn.MissingRuns
+		u.PartialRuns += turn.PartialRuns
+		if turn.Tokens == nil {
+			u.UnknownRounds++
+			continue
+		}
+		u.CountedRounds++
+		total.Input += turn.Tokens.Input
+		total.Output += turn.Tokens.Output
+		total.CacheRead += turn.Tokens.CacheRead
+		total.CacheWrite += turn.Tokens.CacheWrite
+		total.Total += turn.Tokens.Total
+	}
+	u.Tokens = nil
+	if u.CountedRounds > 0 {
+		u.Tokens = &total
+	}
+	u.Complete = u.Rounds > 0 && u.LiveRounds == 0 && u.UnknownRounds == 0 && u.MissingRuns == 0 && u.PartialRuns == 0
 }

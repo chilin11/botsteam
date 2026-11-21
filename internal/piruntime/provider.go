@@ -330,7 +330,11 @@ func ListModels(agentDir string) ([]ModelInfo, error) {
 	if agentDir == "" {
 		return nil, errors.New("agent directory is required")
 	}
+	// A subscription-only setup has no models.json; that is not an error.
 	b, err := readBounded(filepath.Join(agentDir, "models.json"), maxConfigBytes)
+	if os.IsNotExist(err) {
+		b, err = []byte(`{"providers":{}}`), nil
+	}
 	if err != nil {
 		return nil, errors.New("read agent models failed")
 	}
@@ -339,7 +343,7 @@ func ListModels(agentDir string) ([]ModelInfo, error) {
 		return nil, errors.New("invalid agent models")
 	}
 	ApplyCatalogDefaults(&mf)
-	var models []ModelInfo
+	models := subscriptionModelInfos(agentDir, mf.Providers)
 	for provider, p := range mf.Providers {
 		for _, m := range p.Models {
 			if m.ID == "" {

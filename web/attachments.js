@@ -1,0 +1,153 @@
+/* Chat attachments stay in their originating scope; writes are never replayed automatically. */
+(() => {
+  "use strict";
+  const MAX_FILES = 4, MAX_BYTES = 8 * 1024 * 1024;
+  const ACCEPT = ".png,.jpg,.jpeg,.webp,.txt,.md,.csv,.tsv,.json,.yaml,.yml,.log,.xml,.docx,.xlsx,.pptx";
+  const node = (tag, cls, text) => { const el = document.createElement(tag); if (cls) el.className = cls; if (text) el.textContent = text; return el; };
+  const size = n => n < 1024 ? `${n} B` : n < 1048576 ? `${Math.ceil(n / 1024)} KB` : `${(n / 1048576).toFixed(1)} MB`;
+  const url = (item, project, download = false) => `/api/attachments/${encodeURIComponent(item.id)}?${new URLSearchParams({project_id:project, ...(download ? {download:"1"} : {})})}`;
+  function preview(item, project, english) {
+    const dialog = node("dialog", "attachment-preview"), header = node("header"), title = node("strong", "", item.name);
+    const close = node("button", "icon-btn", "×"), image = node("img"), download = node("a", "text-btn", english ? "Download original" : "下载原文件");
+    close.type = "button"; close.setAttribute("aria-label", english ? "Close" : "关闭"); close.onclick = () => dialog.close();
+    image.src = url(item, project); image.alt = item.name; download.href = url(item, project, true); download.download = item.name;
+    header.append(title, close); dialog.append(header, image, download); document.body.append(dialog);
+    dialog.addEventListener("close", () => dialog.remove());
+    dialog.addEventListener("keydown", event => { if (event.key === "Escape" && !event.isComposing) { event.preventDefault(); event.stopPropagation(); dialog.close(); } });
+    dialog.showModal(); close.focus();
+  }
+  function renderMessage(container, task, english) {
+    const signature = JSON.stringify([task.project_id, task.attachments || [], english]);
+    if (container._attachmentSignature === signature) return;
+    container._attachmentSignature = signature; container._attachmentList?.remove(); container._attachmentList = null;
+    if (!Array.isArray(task.attachments) || !task.attachments.length) return;
+    const list = node("div", "chat-attachments");
+    for (const item of task.attachments) {
+      if (!item || typeof item.id !== "string" || !item.id || !task.project_id) continue;
+      const card = node("div", "chat-attachment"), link = node("a", "attachment-name", `${item.name} · ${size(item.size || 0)}`);
+      link.href = url(item, task.project_id, true); link.download = item.name || "attachment";
+      if (item.kind === "image") {
+        const button = node("button", "attachment-thumbnail"), image = node("img"); button.type = "button";
+        image.src = url(item, task.project_id); image.alt = item.name; image.loading = "lazy";
+        button.setAttribute("aria-label", `${english ? "Preview" : "预览"} ${item.name}`);
+        button.onclick = () => preview(item, task.project_id, english); button.append(image); card.append(button);
+      }
+      card.append(link); list.append(card);
+    }
+    container._attachmentList = list; container.append(list);
+  }
+  class Attachments {
+    constructor(options) {
+      this.o = options; this.groups = new Map();
+      this.button = document.getElementById("btn-upload-attachment");
+      this.input = document.getElementById("chat-attachment-input");
+      this.list = document.getElementById("chat-attachment-drafts");
+      this.hint = document.getElementById("chat-attachment-hint");
+      this.input.accept = ACCEPT;
+      this.button.addEventListener("click", () => this.input.click());
+      this.input.addEventListener("change", () => { const files = [...this.input.files]; this.input.value = ""; this.add(files); });
+      const composer = document.getElementById("chat-input-text"), drop = document.getElementById("attachment-drop-zone");
+      composer.addEventListener("paste", event => {
+        const files = [...(event.clipboardData?.items || [])].filter(item => item.kind === "file").map(item => item.getAsFile()).filter(Boolean);
+        if (files.length && !this.disabled()) { event.preventDefault(); this.add(files); }
+      });
+      drop.addEventListener("dragover", event => {
+        if ([...(event.dataTransfer?.types || [])].includes("Files")) { event.preventDefault(); event.dataTransfer.dropEffect = this.disabled() ? "none" : "copy"; }
+      });
+      drop.addEventListener("drop", event => {
+        const files = [...(event.dataTransfer?.files || [])]; if (!files.length) return;
+        event.preventDefault(); if (!this.disabled()) this.add(files);
+      });
+      this.refresh();
+    }
+    text(zh, en) { return this.o.language() === "en" ? en : zh; }
+    scope() {
+      const scope = this.o.scope();
+      return {...scope, key: `${scope.key}:${scope.employee_id || ""}`};
+    }
+    disabled() { return !this.scope().project_id || !!this.o.disabled?.(); }
+    group(scope = this.scope()) { return this.groups.get(scope.key) || []; }
+    has() { return this.group().length > 0; }
+    changed() { this.refresh(); this.o.change?.(); }
+    async add(files) {
+      if (this.disabled()) return;
+      const scope = this.scope(), group = this.group(scope);
+      if (group.length + files.length > MAX_FILES) { this.o.notice(this.text("每条消息最多 4 个附件。", "At most 4 attachments per message."), true); return; }
+      this.groups.set(scope.key, group);
+      const added = files.map(file => ({file, name:file.name, size:file.size, status:"uploading", scope}));
+      group.push(...added); this.changed();
+      for (const item of added) await this.upload(item);
+    }
+    async upload(item) {
+      item.status = "uploading"; item.error = ""; this.changed();
+      try {
+        if (!item.size || item.size > MAX_BYTES) throw new Error(this.text("文件须非空且不超过 8 MB。", "Files must be nonempty and at most 8 MB."));
+        const params = new URLSearchParams({project_id:item.scope.project_id, conversation_id:item.scope.conversation_id || "", channel:item.scope.channel, employee_id:item.scope.employee_id || "", name:item.name});
+        const result = await this.o.api(`/api/attachments?${params}`, {method:"POST", headers:{"Content-Type":"application/octet-stream"}, body:item.file});
+        const data = await result.json();
+        if (!result.ok) throw new Error(data.error || `HTTP ${result.status}`);
+        if (!data || typeof data.id !== "string" || !data.id || !["image", "text", "document"].includes(data.kind)) throw new Error(this.text("上传回执无效；未自动重试。", "Invalid upload receipt; not retried."));
+        item.meta = data; item.status = "ready"; item.file = null;
+      } catch (error) { item.status = "error"; item.error = error.message; }
+      this.changed();
+    }
+    async remove(item) {
+      if (this.o.disabled?.() || ["uploading", "removing"].includes(item.status)) return;
+      const previous = item.status; item.status = "removing"; this.changed();
+      try {
+        if (item.meta) {
+          const params = new URLSearchParams({project_id:item.scope.project_id, conversation_id:item.scope.conversation_id || "", channel:item.scope.channel, employee_id:item.scope.employee_id || ""});
+          const response = await this.o.api(`/api/attachments/${encodeURIComponent(item.meta.id)}?${params}`, {method:"DELETE"});
+          if (!response.ok) { const data = await response.json(); throw new Error(data.error || `HTTP ${response.status}`); }
+        }
+        const group = this.group(item.scope), index = group.indexOf(item); if (index >= 0) group.splice(index, 1);
+        if (!group.length) this.groups.delete(item.scope.key);
+      } catch (error) { item.status = previous; item.error = error.message; }
+      this.changed();
+    }
+    capture() {
+      const scope = this.scope(), group = this.group(scope);
+      if (group.some(item => item.status !== "ready")) { this.o.notice(this.text("请等待附件上传完成，或移除上传失败的文件；草稿已保留。", "Wait for uploads or remove failed files; draft kept."), true); return null; }
+      return {key:scope.key, ids:group.map(item => item.meta.id)};
+    }
+    allowSend(text, running = false) {
+      if (!this.has()) return true;
+      const message = running ? this.text("附件暂不支持运行中补充，请等待本轮结束后发送；文字和附件已保留。", "Attachments cannot guide a running turn yet. Wait until it finishes; text and files are kept.")
+        : /^\/(?:compact(?:\s|$)|$)/i.test(text) ? this.text("请先移除附件再执行压缩命令；附件仍在草稿中。", "Remove attachments before compacting; files remain in the draft.") : "";
+      if (message) { this.o.notice(message, true); return false; }
+      return this.capture() !== null;
+    }
+    sent(snapshot) {
+      if (!snapshot) return;
+      const group = this.groups.get(snapshot.key) || [], sent = new Set(snapshot.ids);
+      const rest = group.filter(item => !sent.has(item.meta?.id));
+      if (rest.length) this.groups.set(snapshot.key, rest); else this.groups.delete(snapshot.key);
+      this.changed();
+    }
+    refresh() {
+      const group = this.group(), disabled = this.disabled();
+      const signature = JSON.stringify([this.scope().key, disabled, !!this.o.running?.(), this.o.language(), group.map(item => [item.name, item.size, item.status, item.error, item.meta?.id])]);
+      if (signature === this.signature) return; this.signature = signature;
+      this.button.disabled = disabled; this.button.title = this.button.ariaLabel = this.text("添加图片或文件（最多 4 个，每个 8 MB）", "Attach images or files (up to 4, 8 MB each)");
+      this.input.disabled = disabled; this.list.hidden = !group.length; this.hint.hidden = !group.length;
+      this.hint.textContent = this.o.running?.() ? this.text("附件将保留到本轮结束，请稍后发送。", "Files are kept for the next turn; send after this one finishes.") : this.text("PNG / JPEG / WebP 发送给视觉模型（每轮图片合计 ≤ 4 MB）；文本与 DOCX / XLSX / PPTX 提取全文发送（≤ 128 KB）。草稿附件仅在本页保留。", "PNG / JPEG / WebP go to a vision model (images ≤ 4 MB per turn); text and DOCX / XLSX / PPTX are sent in full (≤ 128 KB). Draft files are kept in this page only.");
+      this.list.replaceChildren();
+      for (const item of group) {
+        const card = node("div", "attachment-draft"), info = node("div", "attachment-info"), name = node("span", "attachment-name", item.name);
+        card.setAttribute("role", "listitem");
+        name.title = item.name; info.append(name);
+        const labels = {uploading:this.text("上传中…", "Uploading…"), removing:this.text("移除中…", "Removing…"), ready:this.text("待发送", "Ready"), error:this.text("上传失败", "Upload failed")};
+        const status = node("small", item.error ? "attachment-error" : "", `${size(item.size)} · ${item.error || labels[item.status]}`); info.append(status);
+        if (item.meta?.kind === "image") {
+          const button = node("button", "attachment-thumbnail"), image = node("img"); button.type = "button"; image.src = url(item.meta, item.scope.project_id); image.alt = item.name;
+          button.setAttribute("aria-label", `${this.text("预览", "Preview")} ${item.name}`);
+          button.onclick = () => preview(item.meta, item.scope.project_id, this.o.language() === "en"); button.append(image); card.append(button);
+        }
+        const remove = node("button", "icon-btn", "×"); remove.type = "button"; remove.title = this.text("移除附件", "Remove attachment"); remove.setAttribute("aria-label", `${remove.title} ${item.name}`);
+        remove.disabled = disabled || ["uploading", "removing"].includes(item.status); remove.onclick = () => this.remove(item);
+        card.append(info, remove); this.list.append(card);
+      }
+    }
+  }
+  window.BotsTeamAttachments = {Attachments, renderMessage};
+})();

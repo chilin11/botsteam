@@ -16,11 +16,14 @@ GO="$GO_BIN" ./scripts/build-remote.sh build/remote
 test -f build/remote/manifest.json
 GO="$GO_BIN" "$GO_BIN" run ./cmd/plugin-assets -out build/plugins
 
+# The engine is the complete official Pi release tree pinned by darwin.json:
+# the executable resolves package.json and photon_rs_bg.wasm beside itself.
 PI_SOURCE="resources/pi-engine/pi"
-if [ ! -f "$PI_SOURCE" ] || ! file "$PI_SOURCE" | grep -q 'Mach-O'; then
-    echo "Missing standalone macOS Pi: $PI_SOURCE; refusing a PATH/npm shim." >&2
+if [ ! -f "$PI_SOURCE" ] || ! node scripts/pi-engine.cjs verify; then
+    echo "Standalone macOS Pi does not match resources/pi-engine/darwin.json; refusing a PATH/npm shim or a partial copy." >&2
     exit 1
 fi
+PI_VERSION="$(node -p 'require("./resources/pi-engine/darwin.json").version')"
 
 echo "=== 2. Install locked Electron packaging tools and transpile LGPL module ==="
 npm ci --no-audit --no-fund
@@ -52,7 +55,17 @@ echo "Signing identity: $([ "$SIGN_ID" = "-" ] && echo "ad-hoc (run ./scripts/ma
 echo "=== 4. Explicitly sign/verify standalone Pi and backend ==="
 codesign --force --sign "$SIGN_ID" --identifier com.chi.botsteam.pi "$PI_BUNDLED"
 codesign --verify --strict "$PI_BUNDLED"
-"$PI_BUNDLED" --version
+# Native Node add-ons shipped with the release are Mach-O code too.
+while IFS= read -r -d '' NATIVE; do
+    codesign --force --sign "$SIGN_ID" "$NATIVE"
+    codesign --verify --strict "$NATIVE"
+done < <(find "$APP_NAME/Contents/Resources/pi-engine/native" -name '*.node' -type f -print0)
+BUNDLED_VERSION="$("$PI_BUNDLED" --version)"
+if [ "$BUNDLED_VERSION" != "$PI_VERSION" ]; then
+    echo "Bundled Pi reports '$BUNDLED_VERSION', expected pinned $PI_VERSION (package.json missing beside the executable?)" >&2
+    exit 1
+fi
+echo "Bundled Pi $BUNDLED_VERSION"
 codesign --force --sign "$SIGN_ID" --identifier com.chi.botsteam.backend "$APP_NAME/Contents/Resources/BotsTeam-backend"
 codesign --verify --strict "$APP_NAME/Contents/Resources/BotsTeam-backend"
 test -f "$APP_NAME/Contents/Resources/remote/manifest.json"

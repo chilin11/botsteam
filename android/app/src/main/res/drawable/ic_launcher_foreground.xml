@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Bot head whose eyes are a rising pipeline (two nodes + link); the antenna is a routed edge ending in a node.
+     Eyes/link are painted in the background colour (no even-odd seams); geometry fits the 33dp safe circle. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <group android:translateX="11.6" android:translateY="14" android:scaleX="0.8" android:scaleY="0.8">
+        <path android:fillColor="@color/launcher_glyph"
+            android:pathData="M43,40 H63 A17,17 0 0 1 80,57 V63 A17,17 0 0 1 63,80 H43 A17,17 0 0 1 26,63 V57 A17,17 0 0 1 43,40 Z" />
+        <path android:strokeColor="@color/launcher_glyph" android:strokeWidth="4.2" android:strokeLineCap="round"
+            android:pathData="M62,40 V35 Q62,31 66,29 L71,26.5" />
+        <path android:fillColor="@color/launcher_node" android:pathData="M70,24.5 a5,5 0 1,0 10,0 a5,5 0 1,0 -10,0 Z" />
+        <path android:strokeColor="@color/launcher_background" android:strokeWidth="4.8" android:strokeLineCap="round"
+            android:pathData="M42,64 L62,55" />
+        <path android:fillColor="@color/launcher_background"
+            android:pathData="M36.4,64 a5.6,5.6 0 1,0 11.2,0 a5.6,5.6 0 1,0 -11.2,0 Z M56.4,55 a5.6,5.6 0 1,0 11.2,0 a5.6,5.6 0 1,0 -11.2,0 Z" />
+    </group>
+</vector>

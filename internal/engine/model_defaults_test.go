@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -57,8 +58,8 @@ func TestEmployeeDefaultSelectionDoesNotRewriteProfiles(t *testing.T) {
 		t.Fatal("profile mutated", saved)
 	}
 	e.opts.AgentDir = t.TempDir()
-	if _, err = e.ResolveEmployeeModel(ctx, nil, &core.Employee{}); err == nil {
-		t.Fatal("missing config silently substituted")
+	if _, err = e.ResolveEmployeeModel(ctx, nil, &core.Employee{}); !errors.Is(err, ErrModelNotConfigured) {
+		t.Fatal("missing config silently substituted or not reported as unconfigured", err)
 	}
 }
 func TestReadyDeliveriesRespectSerializedBounds(t *testing.T) {

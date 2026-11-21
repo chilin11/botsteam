@@ -21,6 +21,8 @@ import (
 )
 
 func (s *Server) extraRoutes() {
+	s.mux.HandleFunc("GET /api/pi/cache-warming", s.handleCacheWarming)
+	s.mux.HandleFunc("POST /api/pi/cache-warming", s.handleCacheWarming)
 	s.mux.HandleFunc("POST /api/models/metadata", s.handleModelMetadata)
 	s.mux.HandleFunc("GET /api/models/catalog", s.handleModelCatalogStatus)
 	s.mux.HandleFunc("POST /api/models/catalog/refresh", s.handleModelCatalogRefresh)
@@ -143,6 +145,13 @@ func (s *Server) serveRuntime(w http.ResponseWriter, r *http.Request, run permis
 	defer cancel()
 	stop := context.AfterFunc(run.Context, cancel)
 	defer stop()
+	if run.WorkspaceMissing != "" {
+		switch r.URL.Path {
+		case "/api/runtime/ssh-tool", "/api/runtime/file", "/api/runtime/browser", "/api/runtime/catalog", "/api/runtime/authorize":
+			writeError(w, 403, missingWorkspaceMessage(run.WorkspaceMissing))
+			return
+		}
+	}
 	switch r.URL.Path {
 	case "/api/runtime/ssh-tool":
 		s.serveSSHTool(ctx, w, r, run)
@@ -250,6 +259,10 @@ func (s *Server) serveRuntime(w http.ResponseWriter, r *http.Request, run permis
 		}
 		if !run.AllowsTool(req.Name) {
 			writeError(w, 403, "tool category is disabled for this role")
+			return
+		}
+		if run.WorkspaceMissing != "" && workspaceRuntimeTool(req.Name, req.Args) {
+			writeError(w, 403, missingWorkspaceMessage(run.WorkspaceMissing))
 			return
 		}
 		if req.Name == "GenerateImages" {
@@ -369,6 +382,37 @@ func (s *Server) builtinPermission(run permissions.Run, tool string, input json.
 			}
 		}
 		return "", "", "", errors.New("MCP server is not enabled in this run's trusted snapshot")
+	}
+	// Native Pi MCP resource tools and tool_search (deferred servers). Read-only
+	// toward servers, but still gated: only Runs with an MCP allowlist, and a
+	// named server must be in it (control.ts enforces the same).
+	if tool == "list_mcp_resources" || tool == "list_mcp_resource_templates" || tool == "read_mcp_resource" || tool == "tool_search" {
+		var args struct {
+			Server string `json:"server"`
+			URI    string `json:"uri"`
+			Query  string `json:"query"`
+		}
+		if len(run.MCPServers) == 0 {
+			return "", "", "", errors.New("no MCP server is enabled in this run's trusted snapshot")
+		}
+		if json.Unmarshal(input, &args) != nil {
+			return "", "", "", errors.New("invalid MCP tool input")
+		}
+		known := args.Server == ""
+		for _, id := range run.MCPServers {
+			known = known || id == args.Server
+		}
+		if !known {
+			return "", "", "", errors.New("MCP server is not enabled in this run's trusted snapshot")
+		}
+		if tool == "tool_search" {
+			return "mcp_execute", "MCP tool search: " + permissions.SafeText(args.Query, 256), "Loads declarations of already-enabled MCP tools; each loaded tool call is authorized separately.", nil
+		}
+		target := args.Server
+		if target == "" {
+			target = strings.Join(run.MCPServers, ", ")
+		}
+		return "mcp_execute", "MCP " + permissions.SafeText(target, 512) + " / " + tool + " " + permissions.SafeText(args.URI, 1024), "Read-only MCP resource access through the configured server (host/network access). Not an OS sandbox.", nil
 	}
 	var args struct {
 		Path    string `json:"path"`
@@ -566,4 +610,25 @@ func (s *Server) serveComputerUse(ctx context.Context, w http.ResponseWriter, ru
 		return
 	}
 	writeJSON(w, 200, result)
+}
+
+// missingWorkspaceMessage is returned to the model for every workspace tool in a
+// Run whose project folder was deleted or moved; chat itself keeps working.
+func missingWorkspaceMessage(path string) string {
+	return "Project directory no longer exists: " + path + " (deleted or moved). File, shell, search, preview, Browser, MCP and plugin tools are unavailable in this run. Do not retry; tell the user to restore the folder or choose another directory."
+}
+
+// workspaceRuntimeTool reports bridge tools that need the project folder.
+func workspaceRuntimeTool(name string, args json.RawMessage) bool {
+	switch name {
+	case "preview_file", "BrowserPreview", "plugin_call", "computer_screenshot", "computer_action", "grep", "find", "ls":
+		return true
+	case "GenerateImages":
+		var req struct {
+			OutputPath string `json:"output_path"`
+		}
+		_ = json.Unmarshal(args, &req)
+		return strings.TrimSpace(req.OutputPath) != "" // chat-only generation needs no folder
+	}
+	return false
 }

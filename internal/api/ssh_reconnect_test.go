@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -471,5 +472,64 @@ func TestSSHPasswordlessSetupAndReconnect(t *testing.T) {
 	authorized2, _ := os.ReadFile(filepath.Join(home, ".ssh", "authorized_keys"))
 	if !bytes.Equal(authorized, authorized2) {
 		t.Fatal("authorized_keys changed after a refused setup")
+	}
+
+	// 6. An App update ships a new helper. Continuing an old conversation
+	// (task execution) upgrades it beside the earlier release, no prompt.
+	releases := func() []string {
+		t.Helper()
+		entries, err := os.ReadDir(private)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, entry := range entries {
+			if strings.HasPrefix(entry.Name(), "release-") {
+				out = append(out, entry.Name())
+			}
+		}
+		return out
+	}
+	before := releases()
+	if len(before) != 1 {
+		t.Fatalf("expected one installed release before the update: %v", before)
+	}
+	shipHelper := func(text string) {
+		t.Helper()
+		body := []byte(text)
+		os.WriteFile(filepath.Join(assets, "helper"), body, 0600)
+		sum := sha256.Sum256(body)
+		manifest, _ := json.Marshal(map[string]any{"protocol_major": remotessh.ProtocolMajor, "assets": []remotessh.HelperAsset{{OS: runtime.GOOS, Arch: runtime.GOARCH, File: "helper", Bytes: int64(len(body)), SHA256: hex.EncodeToString(sum[:])}}})
+		os.WriteFile(filepath.Join(assets, "manifest.json"), manifest, 0600)
+	}
+	shipHelper("fixture helper, next App version")
+	disconnect()
+	if _, err = svc.Workspace(WithReconnect(ctx), project.Workspace); err != nil {
+		t.Fatalf("continuing after an App update must upgrade the helper and reconnect: %v", err)
+	}
+	after := releases()
+	if len(after) != 2 || !slices.Contains(after, before[0]) {
+		t.Fatalf("upgrade must add a release beside the old one: before %v after %v", before, after)
+	}
+	if n := trustPrompts.Load(); n != 1 {
+		t.Fatalf("an upgrade must not ask host trust again: %d", n)
+	}
+
+	// 7. A first install (the private directory is gone) still needs the user.
+	shipHelper("fixture helper, a later App version")
+	disconnect()
+	if err = os.RemoveAll(private); err != nil {
+		t.Fatal(err)
+	}
+	svc.reconnect.mu.Lock()
+	clear(svc.reconnect.failed)
+	svc.reconnect.mu.Unlock()
+	_, err = svc.Workspace(WithReconnect(ctx), project.Workspace)
+	var decision *reconnectDecision
+	if !errors.As(err, &decision) || decision.Stage != "awaiting_install" {
+		t.Fatalf("a first install must not be approved automatically: %v", err)
+	}
+	if _, statErr := os.Stat(private); !os.IsNotExist(statErr) {
+		t.Fatal("nothing may be created on the host before the user approves a first install")
 	}
 }

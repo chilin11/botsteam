@@ -128,7 +128,7 @@ func (s *Server) serveSecure(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Body != nil {
-		r.Body = http.MaxBytesReader(w, r.Body, 2<<20)
+		r.Body = http.MaxBytesReader(w, r.Body, requestBodyLimit(r))
 	}
 	if strings.HasPrefix(r.URL.Path, "/api/runtime/") {
 		if s.services.Permissions == nil {

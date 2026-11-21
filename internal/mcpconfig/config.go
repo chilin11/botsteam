@@ -1,4 +1,6 @@
-// Package mcpconfig owns explicit, project-scoped MCP configuration. No discovery on save.
+// Package mcpconfig owns explicit MCP configuration: global servers shared by
+// every project plus project-scoped servers and per-project on/off overrides
+// of global servers. No discovery on save.
 package mcpconfig
 
 import (
@@ -9,32 +11,46 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strings"
 	"sync"
 )
 
 const MaxBytes = 128 * 1024
 
+// GlobalKey is the reserved top-level key of the private file. The original
+// format is map[projectID]Config; the global entry is purely additive, so old
+// files load unchanged and need no migration. Project IDs never start with "@".
+const GlobalKey = "@global"
+
+// DefaultTimeout matches native Pi's per-request default (seconds).
+const DefaultTimeout = 60
+
 var ErrConflict = errors.New("MCP configuration changed; reload before saving")
 var namePattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 var envPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 var headerPattern = regexp.MustCompile("^[A-Za-z0-9-]+$")
+var queryPattern = regexp.MustCompile(`^[A-Za-z0-9_.\-\[\]]{1,128}$`)
+var placeholderPattern = regexp.MustCompile(`\$\{(workspaceFolder|workspaceRoot)\}`)
 
 type Server struct {
-	ID      string            `json:"id"`
-	Type    string            `json:"type"`
-	Enabled bool              `json:"enabled"`
-	Command string            `json:"command,omitempty"`
-	Args    []string          `json:"args,omitempty"`
-	Cwd     string            `json:"cwd,omitempty"`
-	Env     map[string]string `json:"env,omitempty"`
-	URL     string            `json:"url,omitempty"`
-	Headers map[string]string `json:"headers,omitempty"`
+	ID       string            `json:"id"`
+	Type     string            `json:"type"`
+	Enabled  bool              `json:"enabled"`
+	Command  string            `json:"command,omitempty"`
+	Args     []string          `json:"args,omitempty"`
+	Cwd      string            `json:"cwd,omitempty"`
+	Env      map[string]string `json:"env,omitempty"`
+	URL      string            `json:"url,omitempty"`
+	Headers  map[string]string `json:"headers,omitempty"`
+	Query    map[string]string `json:"query,omitempty"`    // private URL query parameters (API keys); redacted like headers
+	Timeout  int               `json:"timeout,omitempty"`  // seconds per request, 1–600; 0 = DefaultTimeout
+	Exposure string            `json:"exposure,omitempty"` // "" or "direct" (declared), "deferred" (Pi tool_search)
 }
 type Config struct {
 	Revision int      `json:"revision"`
 	Servers  []Server `json:"servers"`
+	// Project only: explicit on/off per global server ID; absent = global default.
+	GlobalEnabled map[string]bool `json:"global_enabled,omitempty"`
 }
 type Manager struct {
 	mu   sync.Mutex
@@ -79,16 +95,24 @@ func redact(c Config) Config {
 		c.Servers = []Server{}
 	}
 	for i := range c.Servers {
-		for k := range c.Servers[i].Env {
-			c.Servers[i].Env[k] = ""
-		}
-		for k := range c.Servers[i].Headers {
-			c.Servers[i].Headers[k] = ""
+		for _, fields := range []map[string]string{c.Servers[i].Env, c.Servers[i].Headers, c.Servers[i].Query} {
+			for k := range fields {
+				fields[k] = ""
+			}
 		}
 	}
 	return c
 }
+func validProject(project string) error {
+	if project == "" || strings.HasPrefix(project, "@") {
+		return errors.New("invalid MCP project")
+	}
+	return nil
+}
 func (m *Manager) Get(project string) (Config, error) {
+	if err := validProject(project); err != nil {
+		return Config{}, err
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	all, err := m.read()
@@ -97,14 +121,55 @@ func (m *Manager) Get(project string) (Config, error) {
 	}
 	return redact(all[project]), nil
 }
-func (m *Manager) Save(project string, revision int, servers []Server) (Config, error) {
+
+// GetGlobal returns the redacted servers shared by every project.
+func (m *Manager) GetGlobal() (Config, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	all, err := m.read()
 	if err != nil {
 		return Config{}, err
 	}
-	old := all[project]
+	c := redact(all[GlobalKey])
+	c.GlobalEnabled = nil
+	return c, nil
+}
+
+// Save keeps the project's existing global overrides (backward-compatible API).
+func (m *Manager) Save(project string, revision int, servers []Server) (Config, error) {
+	return m.SaveProject(project, revision, servers, nil)
+}
+
+// SaveProject replaces project servers; a nil globalEnabled keeps the stored overrides.
+func (m *Manager) SaveProject(project string, revision int, servers []Server, globalEnabled map[string]bool) (Config, error) {
+	if err := validProject(project); err != nil {
+		return Config{}, err
+	}
+	if len(globalEnabled) > 32 {
+		return Config{}, errors.New("too many global MCP overrides")
+	}
+	for id := range globalEnabled {
+		if !namePattern.MatchString(id) {
+			return Config{}, errors.New("invalid global MCP override")
+		}
+	}
+	return m.save(project, revision, servers, globalEnabled)
+}
+
+// SaveGlobal replaces the servers shared by every project.
+func (m *Manager) SaveGlobal(revision int, servers []Server) (Config, error) {
+	c, err := m.save(GlobalKey, revision, servers, nil)
+	c.GlobalEnabled = nil
+	return c, err
+}
+func (m *Manager) save(key string, revision int, servers []Server, globalEnabled map[string]bool) (Config, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	all, err := m.read()
+	if err != nil {
+		return Config{}, err
+	}
+	old := all[key]
 	if revision != old.Revision {
 		return Config{}, ErrConflict
 	}
@@ -113,53 +178,70 @@ func (m *Manager) Save(project string, revision int, servers []Server) (Config, 
 			if prev.ID != servers[i].ID || prev.Type != servers[i].Type {
 				continue
 			}
-			for k, v := range servers[i].Env {
-				if v == "" {
-					servers[i].Env[k] = prev.Env[k]
+			keep := func(next, before map[string]string) {
+				for k, v := range next {
+					if v == "" {
+						next[k] = before[k]
+					}
 				}
 			}
-			for k, v := range servers[i].Headers {
-				if v == "" {
-					servers[i].Headers[k] = prev.Headers[k]
-				}
-			}
+			keep(servers[i].Env, prev.Env)
+			keep(servers[i].Headers, prev.Headers)
+			keep(servers[i].Query, prev.Query)
 		}
 	}
 	if err := validate(servers); err != nil {
 		return Config{}, err
 	}
-	next := Config{Revision: old.Revision + 1, Servers: servers}
-	all[project] = next
-	raw, err := json.Marshal(all)
-	if err != nil || len(raw) > MaxBytes {
-		return Config{}, errors.New("MCP configuration exceeds 128 KiB")
+	if globalEnabled == nil {
+		globalEnabled = old.GlobalEnabled
 	}
-	f, err := os.CreateTemp(filepath.Dir(m.path), ".mcp-*")
+	if len(globalEnabled) == 0 || key == GlobalKey {
+		globalEnabled = nil
+	}
+	next := Config{Revision: old.Revision + 1, Servers: servers, GlobalEnabled: globalEnabled}
+	all[key] = next
+	if err := writePrivate(m.path, all); err != nil {
+		return Config{}, err
+	}
+	return redact(next), nil
+}
+func writePrivate(path string, value any) error {
+	raw, err := json.Marshal(value)
+	if err != nil || len(raw) > MaxBytes {
+		return errors.New("MCP configuration exceeds 128 KiB")
+	}
+	f, err := os.CreateTemp(filepath.Dir(path), ".mcp-*")
 	if err != nil {
-		return Config{}, errors.New("create private MCP file failed")
+		return errors.New("create private MCP file failed")
 	}
 	defer os.Remove(f.Name())
 	defer f.Close()
 	if f.Chmod(0600) != nil {
-		return Config{}, errors.New("secure MCP file failed")
+		return errors.New("secure MCP file failed")
 	}
 	if _, err = f.Write(raw); err != nil {
-		return Config{}, errors.New("write MCP file failed")
+		return errors.New("write MCP file failed")
 	}
 	if f.Sync() != nil || f.Close() != nil {
-		return Config{}, errors.New("sync MCP file failed")
+		return errors.New("sync MCP file failed")
 	}
-	if os.Rename(f.Name(), m.path) != nil {
-		return Config{}, errors.New("replace MCP file failed")
+	if os.Rename(f.Name(), path) != nil {
+		return errors.New("replace MCP file failed")
 	}
-	return redact(next), nil
+	return nil
 }
 func literal(v string) bool {
 	return len(v) <= 8192 && !strings.ContainsAny(v, "\x00\r\n") && !strings.Contains(v, "${") && !strings.HasPrefix(strings.TrimSpace(v), "!")
 }
+
+// templated allows only the ${workspaceFolder}/${workspaceRoot} placeholders,
+// which Go replaces with the project root at snapshot time. No environment or
+// command expansion ever happens.
+func templated(v string) bool { return literal(placeholderPattern.ReplaceAllString(v, "")) }
 func validate(servers []Server) error {
 	if len(servers) > 16 {
-		return errors.New("at most 16 MCP servers per project")
+		return errors.New("at most 16 MCP servers per scope")
 	}
 	seen := map[string]bool{}
 	for _, s := range servers {
@@ -170,29 +252,37 @@ func validate(servers []Server) error {
 		if s.Type != "stdio" && s.Type != "http" {
 			return errors.New("MCP transport must be stdio or http")
 		}
-		if len(s.Args) > 64 || len(s.Env) > 64 || len(s.Headers) > 32 {
+		if s.Timeout != 0 && (s.Timeout < 1 || s.Timeout > 600) {
+			return errors.New("MCP timeout must be 1–600 seconds")
+		}
+		if s.Exposure != "" && s.Exposure != "direct" && s.Exposure != "deferred" {
+			return errors.New("MCP exposure must be direct or deferred")
+		}
+		if len(s.Args) > 64 || len(s.Env) > 64 || len(s.Headers) > 32 || len(s.Query) > 16 {
 			return errors.New("too many MCP arguments or secret fields")
 		}
 		if s.Type == "stdio" {
-			if strings.TrimSpace(s.Command) == "" || !literal(s.Command) || !literal(s.Cwd) || s.URL != "" || len(s.Headers) > 0 {
+			if strings.TrimSpace(s.Command) == "" || !literal(s.Command) || !templated(s.Cwd) || s.URL != "" || len(s.Headers) > 0 || len(s.Query) > 0 {
 				return errors.New("stdio needs a literal command and optional cwd, not an HTTP URL")
 			}
-			if s.Cwd != "" && !filepath.IsAbs(s.Cwd) {
-				return errors.New("MCP cwd must be absolute; leave blank to use the project root")
-			}
 			for _, v := range s.Args {
-				if !literal(v) {
-					return errors.New("MCP arguments must be literal single-line strings")
+				if !templated(v) {
+					return errors.New("MCP arguments must be literal single-line strings (only ${workspaceFolder} is replaced)")
 				}
 			}
 		} else {
 			u, err := url.Parse(s.URL)
 			if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.RawQuery != "" || u.Fragment != "" || !literal(s.URL) || s.Command != "" || len(s.Args) > 0 || s.Cwd != "" || len(s.Env) > 0 {
-				return errors.New("HTTP needs an http(s) URL without credentials/query/fragment; use private headers for tokens")
+				return errors.New("HTTP needs an http(s) URL without credentials/query/fragment; use private headers or query fields for tokens")
+			}
+			for k, v := range s.Query {
+				if !queryPattern.MatchString(k) || !literal(v) {
+					return errors.New("MCP query fields must be simple names with literal single-line values")
+				}
 			}
 		}
 		for k, v := range s.Env {
-			if !envPattern.MatchString(k) || strings.HasPrefix(k, "BOTSTEAM_") || strings.HasPrefix(k, "PI_") || !literal(v) {
+			if !envPattern.MatchString(k) || strings.HasPrefix(k, "BOTSTEAM_") || strings.HasPrefix(k, "PI_") || !templated(v) {
 				return errors.New("MCP environment fields must be literal; runtime identity variables are reserved")
 			}
 		}
@@ -206,51 +296,4 @@ func validate(servers []Server) error {
 		}
 	}
 	return nil
-}
-
-// Snapshot is immutable JSON for native Pi; no private/global/project config is imported.
-// With testID only that explicitly selected (even disabled) server is probed.
-func (m *Manager) Snapshot(project, root, testID string, revision int) (json.RawMessage, []string, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	all, err := m.read()
-	if err != nil {
-		return nil, nil, err
-	}
-	c := all[project]
-	if testID != "" && revision != c.Revision {
-		return nil, nil, ErrConflict
-	}
-	entries := map[string]any{}
-	ids := []string{}
-	for _, s := range c.Servers {
-		if testID != "" {
-			if s.ID != testID {
-				continue
-			}
-		} else if !s.Enabled {
-			continue
-		}
-		entry := map[string]any{"type": s.Type, "enabled": true, "exposure": "direct", "timeout": 15}
-		if s.Type == "stdio" {
-			cwd := s.Cwd
-			if cwd == "" {
-				cwd = root
-			}
-			entry["command"], entry["args"], entry["env"], entry["cwd"] = s.Command, s.Args, s.Env, cwd
-		} else {
-			entry["url"], entry["headers"] = s.URL, s.Headers
-		}
-		entries[s.ID] = entry
-		ids = append(ids, s.ID)
-	}
-	if testID != "" && len(ids) != 1 {
-		return nil, nil, errors.New("save the MCP server before testing")
-	}
-	sort.Strings(ids)
-	if len(ids) == 0 {
-		return nil, ids, nil
-	}
-	raw, err := json.Marshal(map[string]any{"mcpServers": entries, "autoEnableCodemode": false})
-	return raw, ids, err
 }

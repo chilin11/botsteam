@@ -227,7 +227,7 @@ func (s *Server) serveRemote(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Body != nil {
-		r.Body = http.MaxBytesReader(w, r.Body, 2<<20)
+		r.Body = http.MaxBytesReader(w, r.Body, requestBodyLimit(r))
 	}
 	if r.Method == "GET" && strings.HasPrefix(r.URL.Path, "/preview/") {
 		s.handlePreviewAsset(w, r)

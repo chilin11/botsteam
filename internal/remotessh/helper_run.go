@@ -171,6 +171,12 @@ func (s *helperServer) start(ctx context.Context, req StartRequest) (run *helper
 			return nil, e
 		}
 	}
+	// Pi 1.5.1+ defaults cacheWarming to "idle" (extra paid keep-alive requests);
+	// BotsTeam never sends warming traffic. Pi reads it from this agent dir only.
+	if e = os.WriteFile(filepath.Join(dir, "settings.json"), []byte(`{"cacheWarming":"off"}`), 0600); e != nil {
+		os.RemoveAll(dir)
+		return nil, e
+	}
 	extension := filepath.Join(dir, "control.ts")
 	if e = os.WriteFile(extension, req.Extension, 0600); e != nil {
 		os.RemoveAll(dir)

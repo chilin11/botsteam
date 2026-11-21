@@ -103,7 +103,8 @@
 
   // Diagram-only model: a plan entry is not a node until its persisted task exists.
   // Status never participates in geometry; first-seen order can be supplied by the UI.
-  const DIAGRAM = Object.freeze({width: 196, height: 112, gapX: 48, gapY: 20, pad: 20, heading: 32});
+  // The coordinator is a narrow hub so the usual four lanes fit a 760px chat column.
+  const DIAGRAM = Object.freeze({width: 170, height: 108, hub: 100, gapX: 36, gapY: 18, pad: 16, heading: 30});
   function diagram(nodes, root, tasksByID, nameOf, english = false, order = new Map()) {
     const seen = new Set(), real = nodes.filter(node => {
       const id = node.work?.task_id;
@@ -150,14 +151,16 @@
       else if (root.phase === "waiting_children" && !terminal(root.status) && !root.control?.user_interrupted) state.label = pick(english, "等待成员", "Waiting for team");
       groups.unshift([{id: root.id, work: {task_id: root.id}, ...state, coordinator: true}]);
     }
-    const {width, height, gapX, gapY, pad, heading} = DIAGRAM, rows = Math.max(1, ...groups.map(group => group.length));
+    const {width, height, hub, gapX, gapY, pad, heading} = DIAGRAM, rows = Math.max(1, ...groups.map(group => group.length));
+    const widths = groups.map(group => group[0].coordinator ? hub : width), lefts = [];
+    widths.reduce((x, w, index) => { lefts[index] = x; return x + w + gapX; }, pad);
     const placed = groups.flatMap((group, column) => group.map((node, row) => {
       const task = node.coordinator ? root : tasksByID.get(node.id);
-      return {...node, name: nameOf(task.assigned_employee_id || node.work.assigned_employee_id || ""),
-        title: task.title || node.work.title || "", review: (task.kind || node.work.kind) === "review", column,
-        x: pad + column * (width + gapX), y: pad + heading + row * (height + gapY) + (rows - group.length) * (height + gapY) / 2};
+      return {...node, employeeID: task.assigned_employee_id || node.work.assigned_employee_id || "", name: nameOf(task.assigned_employee_id || node.work.assigned_employee_id || ""),
+        title: task.title || node.work.title || "", review: (task.kind || node.work.kind) === "review", column, w: widths[column], h: height,
+        x: lefts[column], y: pad + heading + row * (height + gapY) + (rows - group.length) * (height + gapY) / 2};
     }));
-    const lanes = groups.map((group, index) => ({x: pad + index * (width + gapX),
+    const lanes = groups.map((group, index) => ({x: lefts[index], y: pad, w: widths[index],
       label: group[0].coordinator ? pick(english, "调度", "COORDINATE")
         : group.every(node => node.reference) ? pick(english, "前序任务", "PRIOR TASKS")
         : group.every(node => (tasksByID.get(node.id)?.kind || node.work.kind) === "review") ? pick(english, "审查", "REVIEW")
@@ -165,7 +168,7 @@
     return {nodes: placed, edges, lanes, total: real.length,
       running: real.filter(node => node.state === "running").length,
       attention: real.filter(node => ["approval", "blocked", "changes", "failed"].includes(node.state)).length,
-      width: pad * 2 + Math.max(0, groups.length - 1) * (width + gapX) + width,
+      width: groups.length ? lefts[groups.length - 1] + widths[groups.length - 1] + pad : pad * 2 + width,
       height: pad * 2 + heading + rows * (height + gapY) - gapY};
   }
 

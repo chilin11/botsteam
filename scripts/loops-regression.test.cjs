@@ -225,3 +225,48 @@ test('app keeps Loop on the existing conversation projection, blocks sends, and 
   f.$('chat-input-text').value='should never send';await app.submit();await app.send();
   f.c.select('normal');assert.equal(f.$('chat-input-text').value,'Unsent normal draft');assert.equal(f.$('chat-input-text').disabled,false);assert.equal(f.$('loop-conversation-banner').hidden,true);
 });
+test('a background Loop waiting for an answer or approval is marked on its card and the sidebar entry, never ordinary chats', async()=>{
+  const f=fixture(), sync=f.context.window.BotsTeamLoops.syncAttention, loops=new Map([['private-loop',{}]]), button=f.$('btn-new-loop');
+  f.setHandler(async()=>response([job({current_task_id:'t1'})]));f.m.open();await tick();await tick();
+  assert.match(f.$('loops-list').textContent,/Running/);
+  const tasks=[{id:'t1',conversation_id:'private-loop'},{id:'child',conversation_id:'private-loop'},{id:'n1',conversation_id:'normal'}];
+  sync({loops,questions:[{id:'q',conversation_id:'normal'}],permissions:[{id:'p',status:'pending',task_id:'n1'}],tasks});
+  assert.equal(button.classes.has('has-attention'),false,'ordinary chats keep their own inline prompts');
+  sync({loops,questions:[],permissions:[{id:'p',status:'pending',task_id:'child'}],tasks,english:true});
+  assert.equal(button.classes.has('has-attention'),true);assert.match(button.title,/1 Loop plan/);assert.match(f.$('loops-list').textContent,/Needs your input.*waiting for your answer or approval/);
+  sync({loops,questions:[{id:'q2',conversation_id:'private-loop'}],permissions:[{id:'p',status:'resolved',task_id:'child'}],tasks});
+  assert.equal(button.classes.has('has-attention'),true);
+  sync({loops,questions:[],permissions:[],tasks});
+  assert.equal(button.classes.has('has-attention'),false);assert.equal(button.title,'');assert.equal(button.attributes['aria-description'],undefined);assert.match(f.$('loops-list').textContent,/Running/);assert.doesNotMatch(f.$('loops-list').textContent,/Needs your input/);
+  assert.equal(f.writes().length,0,'marking never answers or approves');
+});
+test('optional end time is sent as an instant after the first run; cards show it and Bot-created plans', async()=>{
+  const f=fixture();f.prepare();await tick();f.$('loop-task-schedule').value='interval';f.$('loop-task-minutes').value='60';f.m.syncForm();
+  assert.equal(f.m.body().ends_at,undefined,'no end time by default');
+  const pad=n=>String(n).padStart(2,'0'), local=d=>`${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  f.$('loop-task-ends').value=local(new Date(Date.now()+30*60000));assert.throws(()=>f.m.body(),/after the first run/);
+  const later=new Date(Date.now()+5*3600000);f.$('loop-task-ends').value=local(later);const body=f.m.body();
+  assert.equal(Math.abs(Date.parse(body.ends_at)-later.getTime())<60000,true);
+  const node=new f.Element('article'),end=new Date(Date.now()+3600000).toISOString();
+  f.m.renderJob(node,job({mode:'interval',interval_seconds:3600,criteria:'',ends_at:end,created_by_task_id:'task_chat'}));
+  assert.match(node.textContent,/until the end time/);assert.match(node.textContent,/End time/);assert.match(node.textContent,/A Bot, from a chat/);
+  f.m.renderJob(node,job({status:'completed',ends_at:new Date(Date.now()-1000).toISOString()}));assert.match(node.textContent,/End time reached/);
+  assert.equal(f.context.window.BotsTeamLoops.resumable(job({status:'paused',mode:'interval',ends_at:new Date(Date.now()-1000).toISOString()})),false);
+});
+
+test('sidebar lists only current plans of the selected project and opens their conversation; ended plans fold away in the panel',async()=>{
+  const f=fixture(),jobs=[job({id:'loop-a',conversation_id:'loop-c-a',title:'Running plan',current_task_id:'t1'}),job({id:'loop-b',conversation_id:'loop-c-b',title:'Paused plan',status:'paused'}),job({id:'loop-c',conversation_id:'loop-c-c',title:'Ended plan',status:'exhausted'}),job({id:'loop-x',project_id:'B',conversation_id:'loop-c-x',title:'Other project'})];
+  f.setHandler(async url=>url.startsWith('/api/loops')?response(jobs):response([]));
+  await f.c.load();await tick();
+  assert.deepEqual(f.c.loops.current('A').map(item=>item.id),['loop-a','loop-b'],'ended and other-project plans stay out of the sidebar');
+  const rail=new f.Element();f.c.render(rail);
+  const rows=rail.querySelectorAll('*').filter(node=>node.dataset.conversationId?.startsWith('loop-c-'));
+  assert.deepEqual(rows.map(row=>row.dataset.conversationId),['loop-c-a','loop-c-b']);
+  assert.match(rail.textContent,/Running plan.*Running.*Paused plan.*Paused/);
+  rows[1].children[0].listeners.click();assert.equal(f.c.selected,'loop-c-b');assert.deepEqual(f.selections,['loop-c-b']);
+  const reads=f.calls.length;await f.c.loops.load();assert.equal(f.calls.length,reads,'status polls are throttled');
+  f.m.open();await tick();await tick();
+  const [none,live,ended]=f.$('loops-list').children;
+  assert.equal(none.hidden,true);assert.equal(live.children.length,2,'current plans stay in view');
+  assert.equal(ended.hidden,false);assert.match(ended.children[0].textContent,/Ended 1/);assert.match(ended.textContent,/Ended plan/);assert.doesNotMatch(live.textContent,/Ended plan/);
+});

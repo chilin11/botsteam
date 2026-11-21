@@ -96,3 +96,66 @@ test('forget removes all purposes, identities and host fingerprints for one acco
   for (const s of [scope, sudo, old]) assert.equal(vault.get(s), null);
   assert.equal(vault.get(other), 'fixture');
 });
+
+// macOS local-key mode: the OS store (Keychain) must not be touched for new
+// credentials, and older Keychain entries move over on their first read.
+function guarded() {
+  const calls = { count: 0 }, locked = { value: false };
+  const count = fn => (...args) => { calls.count++; if (locked.value) throw Error('keychain locked'); return fn(...args); };
+  return { calls, locked, storage: { isEncryptionAvailable: count(() => true), getSelectedStorageBackend: () => 'gnome_libsecret',
+    encryptString: count(safeStorage.encryptString), decryptString: count(safeStorage.decryptString) } };
+}
+
+test('local key vault stores and reads credentials without the OS store', t => {
+  const { dir, file } = fixture(t), os = guarded();
+  const vault = new SSHVault({ directory: dir, safeStorage: os.storage, localKey: true });
+  assert.equal(vault.available(), true);
+  vault.set(scope, 'local-secret');
+  assert.equal(new SSHVault({ directory: dir, safeStorage: os.storage, localKey: true }).get(scope), 'local-secret');
+  assert.equal(vault.get({ ...scope, user: 'bob' }), null);
+  vault.forget({ ...scope, hostKey: 'forget-only' });
+  assert.equal(vault.get(scope), null);
+  assert.equal(os.calls.count, 0);
+  assert.ok(!fs.readFileSync(file, 'utf8').includes('local-secret'));
+  const keyFile = path.join(dir, 'ssh-vault.key');
+  assert.equal(fs.statSync(keyFile).size, 32);
+  if (process.platform !== 'win32') assert.equal(fs.statSync(keyFile).mode & 0o777, 0o600);
+});
+
+test('legacy OS-store entries migrate on first successful read and then stay off the OS store', t => {
+  const { dir, file, vault: legacy } = fixture(t), os = guarded();
+  const sudo = { ...scope, kind: 'sudo-password' };
+  legacy.set(scope, 'old-password'); legacy.set(sudo, 'old-sudo');
+  const vault = new SSHVault({ directory: dir, safeStorage: os.storage, localKey: true });
+  os.locked.value = true;
+  assert.throws(() => vault.get(scope), /could not be decrypted/);
+  assert.ok(Object.values(JSON.parse(fs.readFileSync(file, 'utf8')).entries).every(v => !v.startsWith('local:')));
+  os.locked.value = false;
+  assert.equal(vault.get(scope), 'old-password');
+  assert.ok(Object.values(JSON.parse(fs.readFileSync(file, 'utf8')).entries).every(v => v.startsWith('local:')));
+  os.locked.value = true; os.calls.count = 0;
+  assert.equal(vault.get(sudo), 'old-sudo');
+  assert.equal(vault.get(scope), 'old-password');
+  assert.equal(os.calls.count, 0);
+});
+
+test('a missing or unsafe local key never replaces existing ciphertext', t => {
+  const { dir, file } = fixture(t), os = guarded();
+  const vault = new SSHVault({ directory: dir, safeStorage: os.storage, localKey: true });
+  vault.set(scope, 'kept');
+  const before = fs.readFileSync(file, 'utf8'), keyFile = path.join(dir, 'ssh-vault.key');
+  fs.writeFileSync(keyFile, 'short');
+  const broken = new SSHVault({ directory: dir, safeStorage: os.storage, localKey: true });
+  assert.equal(broken.available(), false);
+  assert.throws(() => broken.set(scope, 'other'), /unavailable/);
+  assert.equal(fs.readFileSync(file, 'utf8'), before);
+  assert.equal(fs.readFileSync(keyFile, 'utf8'), 'short');
+  fs.unlinkSync(keyFile);
+  assert.equal(vault.available(), false);
+  assert.throws(() => vault.set(scope, 'other'), /unavailable/);
+  const fresh = new SSHVault({ directory: dir, safeStorage: os.storage, localKey: true });
+  assert.throws(() => fresh.get(scope), /unavailable/);
+  assert.throws(() => fresh.set(scope, 'other'), /unavailable/);
+  assert.equal(fs.existsSync(keyFile), false);
+  assert.equal(fs.readFileSync(file, 'utf8'), before);
+});

@@ -67,6 +67,9 @@ func (s *Store) GetTask(ctx context.Context, id string) (*core.Task, error) {
 	if t.Control, err = controlAt(ctx, s.db, t.ID); err != nil {
 		return nil, err
 	}
+	if t.Attachments, err = taskAttachmentsAt(ctx, s.db, t.ID); err != nil {
+		return nil, err
+	}
 	var h core.HandoffContract
 	var files string
 	err = s.db.QueryRowContext(ctx, `SELECT task_id,source_employee_id,commit_sha,summary,headline,api_spec,changed_files_json,test_evidence,unresolved_issues,revision,created_at FROM handoffs WHERE task_id=?`, id).Scan(&h.SourceTaskID, &h.SourceEmployeeID, &h.CommitSHA, &h.Summary, &h.Headline, &h.APISpec, &files, &h.TestEvidence, &h.UnresolvedIssues, &h.Revision, &h.CreatedAt)
@@ -103,6 +106,9 @@ func (s *Store) listTasks(ctx context.Context, where string, args ...any) ([]cor
 	}
 	rows.Close()
 	for i := range list {
+		if list[i].Attachments, err = taskAttachmentsAt(ctx, s.db, list[i].ID); err != nil {
+			return nil, err
+		}
 		if list[i].Loop, err = loopAt(ctx, s.db, list[i].ID); err != nil {
 			return nil, err
 		}
@@ -184,16 +190,20 @@ func (s *Store) SaveHandoff(ctx context.Context, h *core.HandoffContract) error 
 
 // FinalizeTask commits the task, run and output together; terminal tasks are never rewritten.
 func (s *Store) FinalizeTask(ctx context.Context, taskID, runID string, status core.TaskStatus, runStatus core.RunStatus, summary, errMsg string, h *core.HandoffContract) error {
-	return s.finalizeTask(ctx, taskID, runID, status, runStatus, summary, errMsg, h, "")
+	return s.finalizeTask(ctx, taskID, runID, status, runStatus, summary, errMsg, h, "", nil)
 }
 
 // FinalizeTaskWithReply preserves the authoritative final assistant text in the
 // same terminal event transaction; bounded handoff summaries remain unchanged.
-func (s *Store) FinalizeTaskWithReply(ctx context.Context, taskID, runID string, status core.TaskStatus, runStatus core.RunStatus, summary, errMsg string, h *core.HandoffContract, reply string) error {
-	return s.finalizeTask(ctx, taskID, runID, status, runStatus, summary, errMsg, h, reply)
+func (s *Store) FinalizeTaskWithReply(ctx context.Context, taskID, runID string, status core.TaskStatus, runStatus core.RunStatus, summary, errMsg string, h *core.HandoffContract, reply string, failures ...*core.PiFailure) error {
+	var failure *core.PiFailure
+	if len(failures) > 0 {
+		failure = failures[0]
+	}
+	return s.finalizeTask(ctx, taskID, runID, status, runStatus, summary, errMsg, h, reply, failure)
 }
 
-func (s *Store) finalizeTask(ctx context.Context, taskID, runID string, status core.TaskStatus, runStatus core.RunStatus, summary, errMsg string, h *core.HandoffContract, reply string) error {
+func (s *Store) finalizeTask(ctx context.Context, taskID, runID string, status core.TaskStatus, runStatus core.RunStatus, summary, errMsg string, h *core.HandoffContract, reply string, failure *core.PiFailure) error {
 	if !Terminal(status) {
 		return errors.New("terminal task status required")
 	}
@@ -253,6 +263,9 @@ func (s *Store) finalizeTask(ctx context.Context, taskID, runID string, status c
 		}
 	}
 	output := map[string]any{"status": status, "summary": summary}
+	if status == core.TaskFailed && runStatus == core.RunFailed && failure != nil {
+		output["pi_failure"] = failure
+	}
 	// User interruption wins above. Never present an unverified/failed run as a
 	// complete reply, even if FinalResult arrived immediately before cancellation.
 	if runStatus == core.RunSettled && (status == core.TaskCompleted || status == core.TaskFailed) && reply != "" {

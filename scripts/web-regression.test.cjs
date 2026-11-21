@@ -67,7 +67,7 @@ function fixture(initialStorage = {}, markdown = false, scroll = false) {
     apiFetch, startSSE, pollStatus, focusTask, copyReply, setClipboard: fn => {navigator.clipboard={writeText:fn};}, flushDrafts: () => composerDrafts.flush?.(),
     setWorkbench: value => {workbench=value;}, connection: () => streamState, simulateStartup: () => {viewSwitchSequence=0;},
     setupFileActions: postMessage => {window.webkit={messageHandlers:{fileAction:{postMessage}}};workbench=new window.BotsTeamWorkbench({project:()=>currentProject,language:()=>currentLang,notice:showNotice,browserContext});},
-    hasUnsavedChanges, handleBeforeUnload, retryTimelineLoad, timelineLoadState:()=>timelineLoad?.status, setupConversations: () => { conversationsUI = new window.BotsTeamConversations({api:conversationHistoryAPI,project:()=>currentProject,language:()=>currentLang,icon:()=>{},onSelect:selectConversation,notice:showNotice,rerender:renderConversationRail});conversationsUI.reset();return conversationsUI; },
+    hasUnsavedChanges, handleBeforeUnload, retryTimelineLoad, refreshRemoteTimeline, timelineLoadState:()=>timelineLoad?.status, setupConversations: () => { conversationsUI = new window.BotsTeamConversations({api:conversationHistoryAPI,project:()=>currentProject,language:()=>currentLang,icon:()=>{},onSelect:selectConversation,onLoaded:timelineConversationsLoaded,onLoadFailure:timelineConversationsFailed,notice:showNotice,rerender:renderConversationRail});conversationsUI.reset();return conversationsUI; },
     renderFileList, downloadRemote, markdownOptions, loadPluginsList, renderPluginsTable, loadFiles, loadTasks, loadProjects, updateWorkspaceUI, handleComposerKeydown, handleSendOrStop, saveComposerDraft, submitCurrentTask, submitSteer, currentSteerRoot, updateSendStopButton, stopCurrentTasks, openLoopTask,
     renderTargetPicker, renderSidebarBots, selectConversation, employeeDisplayName, projectDisplayName, updateModelContextTip: (...args) => roleEditor().updateModelContextTip(...args), updateContextUI, changeBotWorkspace, openBotSettings, renderBotSwitcher: (...args) => roleEditor().renderList(...args), loadBotConfigIntoForm: id => roleEditor().load(id), saveBotConfiguration: () => roleEditor().save(), loadEmployees, employees: () => employees, renderHeroTeam, contextMeter: mainContextUI,
     setLanguageForTest: value => { currentLang = value; }, setProviders: value => { configuredProviders = value; },
@@ -78,7 +78,7 @@ function fixture(initialStorage = {}, markdown = false, scroll = false) {
   vm.createContext(context);for(const file of [...(markdown?['vendor/marked.umd.js','markdown-dom.js','file-actions.js','workbench.js']:[]),'file-editor.js','remote.js','chat-state.js','chat-scroll.js','conversations.js','messages.js','activity.js','pipeline.js','team-block.js','context.js','localize.js','ssh-recovery.js','i18n.js','roles.js','plugins.js'])vm.runInContext(fs.readFileSync(path.join(root,'web',file),'utf8'),context);vm.runInContext(source, context);
   if (scroll) context.harness.setupTimelineScroll();
   context.harness.setProjects([{ id: 'A' }, { id: 'B' }]); context.harness.switchProject('A');
-  return { ...context.harness, document, writes, taskWrites, cancelWrites, storage, sources, moves, setMoveResponse: fn => {moveResponse=fn;}, setFetch: fn => {fetchResponse=fn;}, setConfirm: value => { accept = value; }, setFileResponse: value => { fileResponse = value; },
+  return { ...context.harness, document, writes, taskWrites, cancelWrites, storage, sources, moves, streamReady: () => sources.at(-1)?.listeners.stream_ready?.(), setMoveResponse: fn => {moveResponse=fn;}, setFetch: fn => {fetchResponse=fn;}, setConfirm: value => { accept = value; }, setFileResponse: value => { fileResponse = value; },
     setURLExtractor: fn => {context.window.BotsTeamMessages={...context.window.BotsTeamMessages,extractWebUrl:fn};},
     setListResponse: value => { listResponse = value; }, setSaveResponse: value => { saveResponse = value; }, setTaskResponse: value => { taskResponse = value; }, flushTimers: async delay => { for(const timer of [...timers].filter(timer=>timer.delay===delay)){timers.delete(timer);await timer.callback();} }, flushFrames: () => { for(const frame of frames.splice(0)) frame(); }, resizeTimeline: () => { for(const observer of observers) observer.fn(); } };
 }
@@ -87,32 +87,36 @@ const task = status => ({ id: 'task', assigned_employee_id: 'bot', status, title
 
 const scrollTasks = (conversation, count = 4, extra = {}) => Array.from({length:count}, (_, i) => ({...task('completed'), id:`${conversation}-${i}`, project_id:'A', conversation_id:conversation, ...extra}));
 const scrollTo = (timeline, top) => { timeline.dispatchEvent({type:'wheel',deltaY:top-timeline.scrollTop}); timeline.scrollTop = top; timeline.dispatchEvent({type:'scroll'}); timeline.dispatchEvent({type:'scrollend'}); };
-const assertBottom = timeline => assert.equal(timeline.scrollTop, timeline.scrollHeight - timeline.clientHeight);
+const assertBottom = (timeline, message) => assert.equal(timeline.scrollTop, timeline.scrollHeight - timeline.clientHeight, message);
 
-test('switching conversations always opens the latest message', () => {
+test('returning to a conversation restores where it was read; a followed chat opens at the latest', () => {
   const f=fixture({},false,true), timeline=f.document.getElementById('chat-timeline');
   const tasks=[...scrollTasks('one'),...scrollTasks('two')];
   f.selectConversation('one'); f.filterAndRenderTimeline(tasks); assertBottom(timeline);
-  f.selectConversation('two'); assertBottom(timeline); scrollTo(timeline, 250);
+  f.selectConversation('two'); assertBottom(timeline, 'a chat never read before opens at the latest'); scrollTo(timeline, 250);
+  f.selectConversation('one'); assertBottom(timeline, 'a chat left while following opens at the latest');
+  f.selectConversation('two'); assert.equal(timeline.scrollTop, 250, 'the reading position comes back');
+  assert.equal(f.document.getElementById('btn-new-messages').hidden, false, 'a restored reader can jump to the latest');
   f.selectConversation('one'); assertBottom(timeline);
-  f.selectConversation('two'); assertBottom(timeline);
-  f.selectConversation('one'); assertBottom(timeline);
-  f.filterAndRenderTimeline([...tasks,...scrollTasks('one',1,{id:'new-one'})]); assertBottom(timeline);
+  f.filterAndRenderTimeline([...tasks,...scrollTasks('one',1,{id:'new-one'})]); assertBottom(timeline, 'a followed chat keeps following new output');
+  f.selectConversation('two'); assert.equal(timeline.scrollTop, 250);
+  f.document.getElementById('btn-new-messages').dispatchEvent({type:'click'}); assertBottom(timeline);
+  f.selectConversation('one'); f.selectConversation('two'); assertBottom(timeline, 'returning to the latest is remembered too');
 });
 
-test('project and directoryless bot switches open the latest message through empty and delayed snapshots', async () => {
+test('project and directoryless bot switches restore each chat through empty and delayed snapshots', async () => {
   const f=fixture({},false,true), timeline=f.document.getElementById('chat-timeline');
   f.selectConversation('one'); f.filterAndRenderTimeline(scrollTasks('one')); scrollTo(timeline, 500);
-  f.switchProject('B'); f.filterAndRenderTimeline(scrollTasks('one',4,{project_id:'B'})); assertBottom(timeline);
-  f.switchProject('A'); f.selectConversation('one');
+  f.switchProject('B'); f.streamReady(); f.filterAndRenderTimeline(scrollTasks('one',4,{project_id:'B'})); assertBottom(timeline, 'another project opens at its own latest');
+  f.switchProject('A'); f.streamReady(); f.selectConversation('one');
   let complete; f.setFetch(url => url.startsWith('/api/tasks?') ? new Promise(resolve => {complete=resolve;}) : new Promise(()=>{}));
-  const loading=f.loadTasks(); complete({ok:true,json:async()=>scrollTasks('one')}); await loading;
-  assertBottom(timeline);
+  const loading=f.loadTasks(); assert.equal(timeline.scrollTop <= 500, true); complete({ok:true,json:async()=>scrollTasks('one')}); await loading;
+  assert.equal(timeline.scrollTop, 500, 'the delayed snapshot restores the earlier reading position');
   f.setFetch(async (url,options) => url==='/api/direct' ? {ok:true,json:async()=>({id:'direct_'+JSON.parse(options.body).employee_id,root_path:''})} : new Promise(()=>{}));
-  await f.switchView({type:'bot',id:'bot'}); f.filterAndRenderTimeline(scrollTasks('direct',4,{channel:'direct',assigned_employee_id:'bot'})); assertBottom(timeline);
+  await f.switchView({type:'bot',id:'bot'}); f.streamReady(); f.filterAndRenderTimeline(scrollTasks('direct',4,{channel:'direct',assigned_employee_id:'bot'})); assertBottom(timeline);
   scrollTo(timeline, 350);
-  f.switchProject('A'); f.selectConversation('one'); f.filterAndRenderTimeline(scrollTasks('one')); assertBottom(timeline);
-  await f.switchView({type:'bot',id:'bot'}); f.filterAndRenderTimeline(scrollTasks('direct',4,{channel:'direct',assigned_employee_id:'bot'})); assertBottom(timeline);
+  f.switchProject('A'); f.streamReady(); f.selectConversation('one'); f.filterAndRenderTimeline(scrollTasks('one')); assert.equal(timeline.scrollTop, 500);
+  await f.switchView({type:'bot',id:'bot'}); f.streamReady(); f.filterAndRenderTimeline(scrollTasks('direct',4,{channel:'direct',assigned_employee_id:'bot'})); assert.equal(timeline.scrollTop, 350);
 });
 
 test('replay, queued SSE frames and late layout respect a newer user scroll', () => {
@@ -562,7 +566,7 @@ test('later dispatches get distinct pipelines at their own Leader messages; earl
   f.renderTimeline([root, ...members]);
   const blocks = () => descendants(f.document.getElementById('chat-timeline')).filter(node => node.className==='team-block');
   const original = blocks()[0], graph = original._structure, button = graph.items.get('c1').button;
-  assert.equal(graph.scroll.hidden,true,'graphs initially show a summary');graph.toggle.listeners.click();
+  assert.equal(graph.scroll.hidden,false,'graphs open by default');
   f.handleStreamEvent(event(6,'run2','run_starting',{}));
   f.handleStreamEvent(event(7,'run2','text_delta','Follow-up dispatch.'));
   const dispatch = event(8,'','team_plan',later); f.handleStreamEvent(dispatch);
@@ -570,7 +574,7 @@ test('later dispatches get distinct pipelines at their own Leader messages; earl
   f.renderTimeline([root, ...current]);
   const boards = blocks(); assert.equal(boards.length,2); assert.equal(boards[0],original);
   assert.deepEqual(boards.map(board=>[...board._messages.keys()]),[['c1','c2'],['c3']]);
-  assert.equal(boards[0]._structure,graph); assert.equal(graph.items.get('c1').button,button); assert.equal(graph.items.has('c3'),false); assert.equal(graph.scroll.hidden,false,'the reader-opened graph stays open when a later batch arrives');
+  assert.equal(boards[0]._structure,graph); assert.equal(graph.items.get('c1').button,button); assert.equal(graph.items.has('c3'),false); assert.equal(graph.scroll.hidden,false,'an earlier graph stays open when a later batch arrives');assert.equal(boards[1]._structure.scroll.hidden,false,'the later batch opens its own graph too');
   assert.equal(graph.items.get('task').button.dataset.state,'done'); assert.equal(graph.items.get('task').status.textContent,'Batch ended');
   assert.equal(boards[0]._refs.title.textContent,'Team conversation · Batch 1'); assert.equal(boards[1]._refs.title.textContent,'Team conversation · Batch 2');
   const host = board => { let node=board; while(node&&!String(node.className).startsWith('chat-card '))node=node.parentElement; return node; };
@@ -759,12 +763,38 @@ test('empty moved conversation retains its Bot after reloading local preferences
   assert.equal(f.document.getElementById('dispatch-target-select').value,'frontend');
 });
 
-test('Enter while running queues a follow-up, never cancels; empty Enter does nothing', async () => {
-  const f=fixture();await f.switchView({type:'bot',id:'frontend'});f.filterAndRenderTimeline([{...task('running'),channel:'direct',assigned_employee_id:'frontend'}]);
+test('switching a running direct Leader chat to Team hands the next message to a Leader-mode root instead of steering it', async () => {
+  const f=fixture({botsteam_conversation_targets:JSON.stringify({c1:'team'})});
+  f.setEmployees([{id:'bot_leader',role:'leader',model_id:'m'},{id:'frontend',role:'frontend',model_id:'m'}]);
+  f.setCurrentProject({id:'A',leader_employee_id:'bot_leader'});f.selectConversation('c1');
+  const running={...task('running'),id:'direct-root',project_id:'A',conversation_id:'c1',channel:'project',mode:'direct',assigned_employee_id:'bot_leader',created_at:'2026-01-01T00:00:00Z'};
+  f.filterAndRenderTimeline([running]);f.updateSendStopButton();
+  assert.equal(f.document.getElementById('dispatch-target-select').value,'team');
+  assert.equal(f.document.getElementById('dispatcher-hint-text').textContent,'Enter to hand over to Team');
+  const calls=[];let stopped=false;
+  f.setFetch(async(url,options={})=>{calls.push({url,body:options.body?JSON.parse(options.body):null});
+    if(url==='/api/team/stop'){stopped=true;return {ok:true,json:async()=>({ok:true,stopped_count:1})};}
+    if(url.startsWith('/api/tasks?'))return {ok:true,json:async()=>[{...running,status:stopped?'cancelled':'running'}]};
+    if(url==='/api/tasks')return {ok:true,json:async()=>({id:'team-root',project_id:'A',conversation_id:'c1'})};
+    return new Promise(()=>{});});
   const input=f.document.getElementById('chat-input-text');
+  f.setConfirm(false);input.value='delegate to frontend';f.handleComposerKeydown({key:'Enter',preventDefault(){}});for(let i=0;i<10;i++)await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(calls.length,0,'declining keeps the direct run untouched and never steers it');assert.equal(input.value,'delegate to frontend');
+  f.setConfirm(true);f.handleComposerKeydown({key:'Enter',preventDefault(){}});for(let i=0;i<20;i++)await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(calls.some(call=>/\/steer$/.test(call.url)),false,'the frozen direct run is not steered');
+  assert.deepEqual(calls[0],{url:'/api/team/stop',body:{project_id:'A',conversation_id:'c1'}});
+  const submit=calls.find(call=>call.url==='/api/tasks');
+  assert.ok(submit,'the message is resent as a new root');
+  assert.equal(submit.body.mode,'leader');assert.equal(submit.body.assigned_employee_id,'bot_leader');assert.equal(submit.body.conversation_id,'c1');assert.equal(submit.body.description,'delegate to frontend');
+});
+
+test('Bot view Enter steers instead of queuing; empty Enter does nothing', async () => {
+  const f=fixture();await f.switchView({type:'bot',id:'frontend'});f.filterAndRenderTimeline([{...task('running'),project_id:'direct_frontend',channel:'direct',assigned_employee_id:'frontend'}]);
+  const input=f.document.getElementById('chat-input-text'),calls=[];
   f.handleComposerKeydown({key:'Enter',preventDefault(){}});assert.equal(f.cancelWrites.length,0);assert.equal(f.taskWrites.length,0);
-  input.value='next request';f.saveComposerDraft();assert.equal(f.document.getElementById('btn-stop-current').hidden,false);assert.match(f.document.getElementById('action-btn-label').textContent,/Queue/);
-  await f.handleSendOrStop();assert.equal(f.cancelWrites.length,0);assert.equal(f.taskWrites[0].description,'next request');
+  f.setFetch(async(url,options)=>{calls.push({url,body:JSON.parse(options.body)});return {ok:true,json:async()=>({id:'s',status:'queued'})};});
+  input.value='next request';f.saveComposerDraft();assert.equal(f.document.getElementById('btn-stop-current').hidden,false);assert.equal(f.document.getElementById('action-btn-label').textContent,'Guide');
+  f.handleComposerKeydown({key:'Enter',preventDefault(){}});for(let i=0;i<5;i++)await new Promise(resolve=>setImmediate(resolve));assert.equal(f.cancelWrites.length,0);assert.equal(calls[0].url,'/api/tasks/task/steer');assert.equal(calls[0].body.message,'next request');
   assert.equal(input.value,'');assert.equal(f.document.getElementById('btn-stop-current').hidden,true);
 });
 
@@ -775,12 +805,33 @@ test('project-bound single Bot keeps direct layout and stops only this conversat
   assert.deepEqual([...f.activeTasks()],['own']);await f.stopCurrentTasks();assert.deepEqual(f.taskWrites,[{url:'/api/direct/stop',project_id:'A',assigned_employee_id:'frontend',conversation_id:'solo'}],f.document.getElementById('workspace-notice-text').textContent);assert.equal(f.cancelWrites.length,0);
 });
 
+test('successful direct and team stops do not create a top notice', async () => {
+  for (const single of [true, false]) {
+    const f = fixture();
+    if (single) await f.switchView({type:'bot', id:'frontend'});
+    const notice = f.document.getElementById('workspace-notice');
+    const text = f.document.getElementById('workspace-notice-text');
+    notice.hidden = true; text.textContent = '';
+    await f.stopCurrentTasks();
+    assert.equal(f.taskWrites[0].url, single ? '/api/direct/stop' : '/api/team/stop');
+    assert.equal(notice.hidden, true); assert.equal(text.textContent, '');
+  }
+});
+
 test('a completed team turn does not prevent the selected single Bot from being the main chat',async()=>{
  const f=fixture({botsteam_conversation_targets:JSON.stringify({solo:'frontend'})});f.selectConversation('solo');
  f.filterAndRenderTimeline([{...task('completed'),id:'old-team',mode:'leader',conversation_id:'solo'},{...task('running'),id:'own',mode:'direct',conversation_id:'solo',assigned_employee_id:'frontend'}]);
  assert.equal(f.document.getElementById('chat-timeline').dataset.view,'bot');
  assert.equal(f.document.getElementById('btn-steer').hidden,false);
- await f.stopCurrentTasks();assert.equal(f.taskWrites[0].url,'/api/direct/stop');
+ // The backend rejects a Direct stop once Team/Loop roots exist in the conversation.
+ await f.stopCurrentTasks();assert.deepEqual(f.taskWrites,[{url:'/api/team/stop',project_id:'A',conversation_id:'solo'}]);
+});
+
+test('Leader picked alone after a team turn still stops through the conversation scope',async()=>{
+ const f=fixture({botsteam_conversation_targets:JSON.stringify({solo:'bot_leader'})});f.selectConversation('solo');
+ f.filterAndRenderTimeline([{...task('cancelled'),id:'old-team',mode:'leader',assigned_employee_id:'bot_leader',conversation_id:'solo'},{...task('running'),id:'own',mode:'direct',conversation_id:'solo',assigned_employee_id:'bot_leader'}]);
+ assert.deepEqual([...f.activeTasks()],['own']);
+ await f.handleSendOrStop();assert.deepEqual(f.taskWrites,[{url:'/api/team/stop',project_id:'A',conversation_id:'solo'}]);
 });
 
 test('composer drafts persist per scope and successful sends remove only the submitted draft', async () => {
@@ -1253,10 +1304,40 @@ test('persisted steer events render in the visible timeline and update without d
  f.handleStreamEvent(event(1,'steer_queued',{id:'s',message:'<unsafe>'}));f.filterAndRenderTimeline([root]);let text=f.document.getElementById('chat-timeline').textContent;assert.match(text,/<unsafe>/);assert.match(text,/Queued · not yet delivered/);
  f.handleStreamEvent(event(2,'steer_delivered',{id:'s'}));f.handleStreamEvent(event(2,'steer_delivered',{id:'s'}));f.filterAndRenderTimeline([root]);text=f.document.getElementById('chat-timeline').textContent;assert.equal(text.split('<unsafe>').length,2);assert.match(text,/Delivered to Bot context/);
 });
-test('single Bot exposes steer separately while the primary action still queues',async()=>{
+test('running single Bot: Enter and main send steer; empty main action stops',async()=>{
  const f=fixture();f.selectConversation('solo');const root={...task('running'),project_id:'A',channel:'project',conversation_id:'solo',mode:'direct',run_id:'run',created_at:'2026-01-01T00:00:00Z'};f.filterAndRenderTimeline([root]);
- const input=f.document.getElementById('chat-input-text');input.value='guide';f.updateSendStopButton();assert.equal(f.document.getElementById('btn-steer').hidden,false);assert.equal(f.document.getElementById('action-btn-label').textContent,'Queue follow-up');
- const calls=[];f.setFetch(async(url,options)=>{calls.push({url,body:JSON.parse(options.body)});return {ok:true,json:async()=>({id:'s',status:'queued'})};});await f.submitSteer();assert.equal(calls[0].url,'/api/tasks/task/steer');assert.equal(calls[0].body.expected_run_id,'run');assert.equal(input.value,'');
+ const input=f.document.getElementById('chat-input-text'),calls=[];f.setFetch(async(url,options)=>{calls.push({url,body:JSON.parse(options.body)});return {ok:true,json:async()=>url.endsWith('/steer')?({id:'s',status:'queued'}):({ok:true,task_ids:['task']})};});
+ input.value='enter guide';f.updateSendStopButton();assert.equal(f.document.getElementById('action-btn-label').textContent,'Guide');assert.equal(f.document.getElementById('dispatcher-hint-text').textContent,'Enter to guide');
+ f.handleComposerKeydown({key:'Enter',preventDefault(){}});for(let i=0;i<5;i++)await new Promise(resolve=>setImmediate(resolve));assert.equal(calls[0].url,'/api/tasks/task/steer');assert.equal(calls[0].body.message,'enter guide');assert.equal(calls[0].body.expected_run_id,'run');assert.equal(input.value,'');
+ input.value='button guide';await f.handleSendOrStop();assert.equal(calls[1].url,'/api/tasks/task/steer');assert.equal(calls[1].body.message,'button guide');assert.equal(input.value,'');
+ await f.handleSendOrStop();assert.equal(calls[2].url,'/api/direct/stop');
+});
+
+test('stopped unconfirmed steer can be restored after replay, without overwriting drafts or crossing conversations',async()=>{
+ const events=[{id:1,type:'steer_queued',task_id:'task',run_id:'r',payload:JSON.stringify({id:'s',message:'Keep this steer'}),created_at:'2026-01-01T00:00:01Z'},{id:2,type:'steer_failed',task_id:'task',run_id:'r',payload:JSON.stringify({id:'s'}),created_at:'2026-01-01T00:00:02Z'}];
+ for(const replay of [false,true]){
+  const live=fixture(),running={...task('running'),project_id:'A',channel:'project',conversation_id:'one',mode:'leader',created_at:'2026-01-01T00:00:00Z'},root={...running,status:'cancelled'};
+  live.selectConversation('one');live.filterAndRenderTimeline([running]);live.handleStreamEvent(events[0]);await live.handleSendOrStop();assert.equal(live.taskWrites[0].url,'/api/team/stop');live.handleStreamEvent(events[1]);live.filterAndRenderTimeline([root]);
+  const f=replay?fixture(Object.fromEntries(live.storage)):live,input=f.document.getElementById('chat-input-text');
+  if(replay){f.selectConversation('one');f.filterAndRenderTimeline([root]);for(const event of events)f.handleStreamEvent(event,true);f.filterAndRenderTimeline([root]);}
+  const writesBefore=f.taskWrites.length;
+  const find=(node,predicate)=>predicate(node)?node:node.children.map(child=>find(child,predicate)).find(Boolean),timeline=f.document.getElementById('chat-timeline');
+  const button=find(timeline,node=>node.textContent==='Restore to draft');assert.ok(button);assert.equal(button.hidden,false);assert.match(timeline.textContent,/Keep this steer/);assert.match(timeline.textContent,/Delivery unconfirmed · not automatically resent/);
+  input.value='my existing draft';f.saveComposerDraft();button.dispatchEvent({type:'click'});assert.equal(input.value,'my existing draft');assert.match(f.document.getElementById('workspace-notice-text').textContent,/draft was kept/i);
+  f.selectConversation('two');input.value='other conversation';f.saveComposerDraft();button.dispatchEvent({type:'click'});assert.equal(input.value,'other conversation');
+  f.selectConversation('one');assert.equal(input.value,'my existing draft');input.value='';f.saveComposerDraft();button.dispatchEvent({type:'click'});assert.equal(input.value,'Keep this steer');assert.equal(f.taskWrites.length,writesBefore);assert.match(f.document.getElementById('workspace-notice-text').textContent,/delivery was unconfirmed/i);
+  f.flushDrafts();assert.equal(JSON.parse(f.storage.get('botsteam_chat_drafts')).drafts.find(([key])=>key==='A:project:one')[1],'Keep this steer');
+ }
+});
+
+test('recipient outcomes are visible separately and a failed member can restore the steer',()=>{
+ const f=fixture(),root={...task('running'),project_id:'A',channel:'project',conversation_id:'one',mode:'leader',created_at:'2026-01-01T00:00:00Z'};
+ f.selectConversation('one');f.setEmployees([{id:'frontend',name:'Frontend',role:'frontend'}]);f.filterAndRenderTimeline([root]);
+ const event=(id,type,payload)=>({id,type,task_id:'task',run_id:'r',payload:JSON.stringify(payload),created_at:`2026-01-01T00:00:0${id}Z`}),recipient={id:'s',recipient_task_id:'child',employee_id:'frontend'};
+ for(const e of [event(1,'steer_queued',{id:'s',message:'Shared instruction'}),event(2,'steer_recipient_queued',recipient),event(3,'steer_delivered',{id:'s'}),event(4,'steer_recipient_failed',recipient)])f.handleStreamEvent(e);
+ f.filterAndRenderTimeline([root]);const timeline=f.document.getElementById('chat-timeline'),find=(node,predicate)=>predicate(node)?node:node.children.map(child=>find(child,predicate)).find(Boolean);
+ assert.match(timeline.textContent,/Leader: Delivered to Bot context/);assert.match(timeline.textContent,/Frontend: Delivery unconfirmed/);
+ const button=find(timeline,node=>node.textContent==='Restore to draft');assert.ok(button);assert.equal(button.hidden,false);button.dispatchEvent({type:'click'});assert.equal(f.document.getElementById('chat-input-text').value,'Shared instruction');
 });
 
 test('native retry events repaint live chat and replay without invented attempts', () => {
@@ -1265,9 +1346,9 @@ test('native retry events repaint live chat and replay without invented attempts
     f.filterAndRenderTimeline([root]);
     const event=(id,type,payload)=>({id,type,task_id:'task',run_id:'r',payload:JSON.stringify(payload),created_at:`2026-01-01T00:00:0${id}Z`});
     f.handleStreamEvent(event(1,'auto_retry_start',{attempt:1,max_attempts:10,delay_ms:2000,category:'rate_limit'}),replay);
-    let text=f.document.getElementById('chat-timeline').textContent;assert.match(text,/Provider rate limit \(429\).*Retry 1\/10.*2s/);
-    f.handleStreamEvent(event(2,'auto_retry_start',{attempt:7,max_attempts:10,delay_ms:8000,category:'rate_limit'}),replay);
-    text=f.document.getElementById('chat-timeline').textContent;assert.match(text,/Retry 7\/10/);assert.doesNotMatch(text,/Retry 1\/10/);
+    let text=f.document.getElementById('chat-timeline').textContent;assert.match(text,/Provider rate limit.*Retry 1\/10.*2s/);assert.doesNotMatch(text,/429/,'legacy category alone is not an observed status');
+    f.handleStreamEvent(event(2,'auto_retry_start',{attempt:7,max_attempts:10,delay_ms:21800,category:'overloaded',status:503,detail:'upstream_auth_unavailable'}),replay);
+    text=f.document.getElementById('chat-timeline').textContent;assert.match(text,/HTTP 503 · No upstream account.*Retry 7\/10 · Backoff 22s/);assert.doesNotMatch(text,/Retry 1\/10/);
     f.handleStreamEvent(event(3,'auto_retry_end',{attempt:7,success:true}),replay);
     assert.doesNotMatch(f.document.getElementById('chat-timeline').textContent,/Retry 7\/10/);
   }
@@ -1320,7 +1401,7 @@ async function scrollChromiumRegression() {
       if (url.pathname === '/app.js') data = Buffer.from(data.toString().replace('  initSession();', `
         window.scrollTest = {switchProject, loadTasks, select:id=>conversationsUI.select(id), render:tasks=>{lastLoadedTasks=tasks;filterAndRenderTimeline(tasks);},
           event:ev=>handleStreamEvent(ev,true), controller:()=>timelineScroll, state:()=>({project:currentProject?.id,conversation:currentConversationId,count:lastLoadedTasks.length,replayed:Object.values(taskStreams).some(s=>s.lastID>0)}),
-          init:()=>{setupTimelineScroll();projects=[{id:'A'},{id:'B'}];conversationsUI=new window.BotsTeamConversations({api:conversationHistoryAPI,project:()=>currentProject,language:()=>currentLang,icon:()=>{},onSelect:selectConversation,notice:showNotice,rerender:renderConversationRail});}};
+          init:()=>{setupTimelineScroll();projects=[{id:'A'},{id:'B'}];conversationsUI=new window.BotsTeamConversations({api:conversationHistoryAPI,project:()=>currentProject,language:()=>currentLang,icon:()=>{},onSelect:selectConversation,onLoaded:timelineConversationsLoaded,onLoadFailure:timelineConversationsFailed,notice:showNotice,rerender:renderConversationRail});}};
       `));
       res.writeHead(200,{'Content-Type':file.endsWith('.js')?'text/javascript':file.endsWith('.css')?'text/css':file.endsWith('.html')?'text/html':'application/octet-stream'});res.end(data);
     } catch {res.writeHead(404).end();}
@@ -1365,9 +1446,10 @@ async function scrollChromiumRegression() {
     const clip = `(()=>{const old=Array.from(t.children).slice(1),short=old.map(el=>{const n=el.cloneNode(true);Object.assign(n.style,{height:'2px',minHeight:'0',overflow:'hidden'});return n;});old.forEach((el,i)=>el.replaceWith(short[i]));const clipped=t.scrollTop;short.forEach((el,i)=>el.replaceWith(old[i]));return clipped;})()`;
     const clipped = await js(clip); assert.ok(clipped<(await position()).max-100);
     await bottom('layout clipping is not user intent');
-    await go('B','one'); await bottom('B opens latest again, not its old offset');
-    await go('A','two'); await bottom('A two opens latest');
-    await js(`scrollTest.select('one')`); await bottom('A one opens latest, not its old offset');
+    const at = async (label, top) => {await settle();const s=await position();assert.ok(Math.abs(s.top-top)<2,`${label}: ${JSON.stringify({...s,expected:top})}`);};
+    await go('B','one'); await at('B returns to where it was read', bTop);
+    await go('A','two'); await bottom('A two, left at the latest, opens latest');
+    await js(`scrollTest.select('one')`); await at('A one returns to where it was read', aTop);
     // Non-wheel native scrolling (scrollbar/selection/programmatic) is never pulled back,
     // even while output keeps growing: no back-and-forth scroll events (flicker).
     const {x:px,y:py} = await js(`(()=>{const r=t.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()`);
@@ -1385,8 +1467,8 @@ async function scrollChromiumRegression() {
     await js(`document.getElementById('btn-new-messages').click()`); await bottom('explicit bottom resumes following');
     win.setSize(950,800); await bottom('native viewport resize follows bottom'); win.setSize(1100,720); await bottom('viewport restored');
     await js(`t.scrollTop=40`); await settle();
-    await go('B','one'); await bottom('B still opens latest after all replay/layout changes');
-    await go('A','one'); await bottom('A opens latest even though it was left scrolled up');
+    await go('B','one'); await at('B keeps its reading position through all replay/layout changes', bTop);
+    await go('A','one'); await bottom('a programmatic scroll is not reading intent: A, left following, opens latest');
     const following = await require(path.join(process.env.BOTSTEAM_SCROLL_ROOT,'scripts/chat-scroll-browser.cjs')).verify({js,tasks:snapshots.A.filter(task=>task.conversation_id==='one'),settle,key:async(key,code)=>{win.webContents.focus();for(const type of ['keyDown','keyUp'])await win.webContents.debugger.sendCommand('Input.dispatchKeyEvent',{type,key,code:key,windowsVirtualKeyCode:code,nativeVirtualKeyCode:code,...(type==='keyDown'&&key==='Enter'?{text:'\r',unmodifiedText:'\r'}:{})});}});
     const result = await js(`({nativeScrolls,nativeWheels,replayed:scrollTest.state().replayed})`); assert.ok(result.replayed); console.log(JSON.stringify({...result,following}));
   } catch (error) {failed=true;console.error(error.stack || error);}
@@ -1518,17 +1600,56 @@ test('cold project restore distinguishes loading, failure and true empty, and re
   f.switchProject('B');assert.equal(f.timelineLoadState(),'loading');assert.match(timeline.textContent,/Loading conversation/);assert.doesNotMatch(timeline.textContent,/Original A body/);
   const b=pending.splice(0);const bTask=b.find(item=>item.url.startsWith('/api/tasks?'));bTask.resolve({ok:true,json:async()=>scrollTasks('one',4,{project_id:'B',result_summary:'B history'})});await settle();
   assert.equal(f.timelineLoadState(),'loading','tasks arriving before the conversation list must not reveal a welcome screen');assert.match(timeline.textContent,/Loading conversation/);
-  complete(b.filter(item=>item!==bTask),'B','B history');await settle();assert.equal(f.timelineLoadState(),'ready');assert.match(timeline.textContent,/B history/);assertBottom(timeline);
+  complete(b.filter(item=>item!==bTask),'B','B history');await settle();assert.equal(f.timelineLoadState(),'loading','history is not painted before its SSE replay boundary');assert.doesNotMatch(timeline.textContent,/B history/);
+  f.streamReady();await settle();assert.equal(f.timelineLoadState(),'ready');assert.match(timeline.textContent,/B history/);assertBottom(timeline);
   f.switchProject('A');const oldA=pending.splice(0);f.switchProject('B');const oldB=pending.splice(0);f.switchProject('A');const newA=pending.splice(0);
-  complete(newA,'A','Current A history');await settle();assert.equal(input.value,'A draft');complete(oldA,'A','STALE A');complete(oldB,'B','STALE B');await settle();
+  complete(newA,'A','Current A history');await settle();f.streamReady();await settle();assert.equal(input.value,'A draft');complete(oldA,'A','STALE A');complete(oldB,'B','STALE B');await settle();
   assert.match(timeline.textContent,/Current A history/);assert.doesNotMatch(timeline.textContent,/STALE|B history/);assertBottom(timeline);
   f.switchProject('B');const failing=pending.splice(0);for(const item of failing)item.resolve({ok:false,status:500,json:async()=>({error:'unavailable'})});await settle();
   assert.equal(f.timelineLoadState(),'error');assert.match(timeline.textContent,/Could not load.*Retry/);assert.doesNotMatch(timeline.textContent,/Current A history/);
-  input.value='B draft';f.setFetch(async()=>({ok:true,json:async()=>[]}));await f.retryTimelineLoad();assert.equal(f.timelineLoadState(),'ready');assert.equal(input.value,'B draft');assert.equal(timeline.firstElementChild.style.display,'');
+  input.value='B draft';f.setFetch(async()=>({ok:true,json:async()=>[]}));f.streamReady();await f.retryTimelineLoad();assert.equal(f.timelineLoadState(),'ready');assert.equal(input.value,'B draft');assert.equal(timeline.firstElementChild.style.display,'');
+});
+test('a slow SSE replay never holds a loaded project behind the loading mask', async () => {
+  const f=fixture({},false,true), timeline=f.document.getElementById('chat-timeline');
+  f.setFetch(async url => ({ok:true,json:async()=>url.startsWith('/api/tasks?')?scrollTasks('one',4,{project_id:'B',result_summary:'B history'}):[]}));
+  f.switchProject('B');for(let i=0;i<5;i++)await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(f.timelineLoadState(),'loading');await f.flushTimers(2500);assert.equal(f.timelineLoadState(),'ready');
 });
 test('a hung cold restore ends in a retryable target error rather than an indefinite mask', async () => {
   const f=fixture();f.switchProject('B');await f.flushTimers(12000);
   assert.equal(f.timelineLoadState(),'error');assert.match(f.document.getElementById('chat-timeline').textContent,/Could not load.*Retry/);
+});
+test('late valid snapshots recover a timed-out SSH conversation without a manual retry', async () => {
+  const f=fixture({},false,true), timeline=f.document.getElementById('chat-timeline'); f.setupConversations();
+  const requests=[]; f.setFetch(url=>new Promise(resolve=>{if(url.startsWith('/api/tasks?')||url.startsWith('/api/conversations?'))requests.push({url,resolve});}));
+  f.switchProject('B'); f.streamReady(); await f.flushTimers(2500); await f.flushTimers(12000);
+  assert.equal(f.timelineLoadState(),'error');
+  for(const item of requests) item.resolve({ok:true,json:async()=>item.url.startsWith('/api/tasks?')?scrollTasks('one',4,{project_id:'B',result_summary:'Recovered history'}):item.url.includes('archived=')?[]:[{id:'one',project_id:'B'}]});
+  for(let i=0;i<6;i++) await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(f.timelineLoadState(),'ready'); assert.match(timeline.textContent,/Recovered history/); assert.equal(f.taskWrites.length,0);
+});
+
+test('SSH ready refreshes only the matching failed view and keeps the draft without sending', async () => {
+  const f=fixture({},false,true), timeline=f.document.getElementById('chat-timeline'); f.setupConversations();
+  f.setProjects([{id:'A'},{id:'B',workspace:{kind:'ssh',authority_id:'host-B'}}]);
+  f.setFetch(async url=>url.startsWith('/api/tasks?')||url.startsWith('/api/conversations?')?{ok:false,status:503,json:async()=>({error:'unavailable'})}:new Promise(()=>{}));
+  f.switchProject('B'); f.streamReady(); for(let i=0;i<6;i++) await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(f.timelineLoadState(),'error'); f.document.getElementById('chat-input-text').value='keep my draft';
+  let reads=0; f.setFetch(async url=>{if(url.startsWith('/api/tasks?')||url.startsWith('/api/conversations?')){reads++;return {ok:true,json:async()=>url.startsWith('/api/tasks?')?scrollTasks('one',4,{project_id:'B',result_summary:'SSH history'}):url.includes('archived=')?[]:[{id:'one',project_id:'B'}]};}return new Promise(()=>{});});
+  f.refreshRemoteTimeline({authority_id:'other'}); assert.equal(reads,0); assert.equal(f.timelineLoadState(),'error');
+  f.refreshRemoteTimeline({authority_id:'host-B'}); for(let i=0;i<6;i++) await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(f.timelineLoadState(),'ready'); assert.match(timeline.textContent,/SSH history/); assert.equal(f.document.getElementById('chat-input-text').value,'keep my draft'); assert.equal(f.taskWrites.length,0);
+});
+
+test('a superseded conversation list cannot unlock the first paint before the winning read', async () => {
+  const f=fixture({},false,true), c=f.setupConversations(), pending=[];
+  f.setFetch(url=>url.startsWith('/api/tasks?')?Promise.resolve({ok:true,json:async()=>[]}):url.startsWith('/api/conversations?')?new Promise(resolve=>pending.push(resolve)):new Promise(()=>{}));
+  f.switchProject('B'); f.streamReady(); const newer=c.load();
+  for(const resolve of pending.slice(0,2)) resolve({ok:true,json:async()=>[]});
+  for(let i=0;i<5;i++) await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(f.timelineLoadState(),'loading');
+  for(const resolve of pending.slice(2)) resolve({ok:true,json:async()=>[]}); await newer;
+  assert.equal(f.timelineLoadState(),'ready');
 });
 
 test('memory management reaches all projects for one Bot and reference opening is version-honest and race-safe', async () => {

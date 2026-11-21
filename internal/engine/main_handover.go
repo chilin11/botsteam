@@ -16,9 +16,15 @@ import (
 
 // prepareMainHandover branches only the latest settled root chat's Pi history,
 // never a member's work-item history. It runs after root-turn and workspace
-// fences have acquired exclusive ownership; legacy files are left untouched.
+// fences have acquired exclusive ownership. Histories are Bot-scoped, so a
+// Provider/model switch keeps the same Bot history; a legacy model-scoped
+// history is copied into the Bot location once and left untouched.
 func (e *Engine) prepareMainHandover(ctx context.Context, t *core.Task, p *core.Project, emp *core.Employee, plan sessionPlan, namespace string) (sessionPlan, error) {
-	if e.opts.SessionDir == "" || t.ParentID != "" || t.Kind != "" || t.Channel != core.ChannelProject || t.ConversationID == "" || plan.taskScope {
+	if e.opts.SessionDir == "" || t.ParentID != "" || t.Kind != "" || plan.taskScope {
+		return plan, nil
+	}
+	direct := t.Channel == core.ChannelDirect
+	if !direct && (t.Channel != core.ChannelProject || t.ConversationID == "") {
 		return plan, nil
 	}
 	// A yielded Leader resumes its own current task, not an older root.
@@ -35,7 +41,11 @@ func (e *Engine) prepareMainHandover(ctx context.Context, t *core.Task, p *core.
 		if getErr != nil {
 			return plan, getErr
 		}
-		if candidate == nil || candidate.ParentID != "" || candidate.ProjectID != t.ProjectID || candidate.ConversationID != t.ConversationID || !store.Terminal(candidate.Status) {
+		sameChat := candidate != nil && candidate.ConversationID == t.ConversationID
+		if direct {
+			sameChat = candidate != nil && candidate.Channel == core.ChannelDirect && candidate.AssignedEmployeeID == t.AssignedEmployeeID
+		}
+		if candidate == nil || candidate.ParentID != "" || candidate.ProjectID != t.ProjectID || !sameChat || !store.Terminal(candidate.Status) {
 			return plan, errors.New("previous main conversation turn is unavailable")
 		}
 		run, getErr := e.store.GetLatestRunByTask(ctx, candidate.ID)
@@ -43,6 +53,17 @@ func (e *Engine) prepareMainHandover(ctx context.Context, t *core.Task, p *core.
 			return plan, getErr
 		}
 		if run != nil {
+			// A turn none of whose Runs confirmed Pi startup (e.g. its provider was
+			// deleted, or it was stopped while starting) sent no prompt and wrote no
+			// history; inheriting it would wedge the chat. Any started Run — even an
+			// earlier one of a yielded task — keeps the turn as the source.
+			started, getErr := e.store.TaskStartedPi(ctx, candidate.ID)
+			if getErr != nil {
+				return plan, getErr
+			}
+			if !started {
+				continue
+			}
 			previous = candidate
 			break
 		}
@@ -64,15 +85,22 @@ func (e *Engine) prepareMainHandover(ctx context.Context, t *core.Task, p *core.
 	if err != nil {
 		return plan, err
 	}
-	key := "c-" + shortHash(previous.ConversationID, previousEmployee.ID, previousEmployee.ProviderID, previousEmployee.ModelID)
-	source := e.loadPlan(namespace+key, false, previous, false)
-	if source.marker.TaskID != previous.ID || source.file == "" || source.kind != sessionDelegated {
+	source, found, err := e.findRootHistory(ctx, namespace, previous, p, previousEmployee)
+	if err != nil {
+		return plan, err
+	}
+	if !found {
+		if direct {
+			// A standalone Direct chat has no "new conversation" escape; keep the
+			// Bot's own retained history (or a fresh one) rather than wedge it.
+			return plan, nil
+		}
 		return plan, errors.New("previous main conversation history is unavailable; start a new conversation rather than silently losing context")
 	}
 	if err = e.forkMainSession(source, plan.dir); err != nil {
 		return plan, fmt.Errorf("main conversation handover: %w", err)
 	}
-	plan = e.loadPlan(namespace+"c-"+shortHash(t.ConversationID, emp.ID, emp.ProviderID, emp.ModelID), false, t, false)
+	plan = e.loadPlan(namespace+rootSessionKey(t, p, emp.ID), false, t, false)
 	if plan.kind != sessionNewTurn || plan.marker.TaskID != previous.ID || plan.file == "" {
 		return plan, errors.New("main conversation handover checkpoint is unavailable")
 	}

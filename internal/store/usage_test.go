@@ -171,3 +171,159 @@ func TestTurnContextSnapshotKeepsUnknownSeparateFromUsage(t *testing.T) {
 		t.Fatalf("invented occupancy from usage: %+v", c)
 	}
 }
+
+func TestConversationUsageSumsSettledRoundsIncludingStoppedOnes(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	a, err := s.CreateConversation(ctx, "proj_botsteam", "A")
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := func(id, conversation, employee, channel string) {
+		t.Helper()
+		if err := s.CreateTask(ctx, &core.Task{ID: id, ProjectID: "proj_botsteam", AssignedEmployeeID: employee, Mode: core.ModeDirect, Title: id, ConversationID: conversation, Channel: channel}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Each finished Run contributes n+2n+3n+4n = 10n tokens.
+	run := func(id, task, employee string, n int, final bool, status core.RunStatus) {
+		t.Helper()
+		if err := s.CreateRun(ctx, &core.Run{ID: id, TaskID: task, EmployeeID: employee, ModelID: "m", Status: core.RunStarting}); err != nil {
+			t.Fatal(err)
+		}
+		if n > 0 {
+			raw := fmt.Sprintf(`{"usage_scope":"run","usage_final":%t,"tokens":{"input":%d,"output":%d,"cacheRead":%d,"cacheWrite":%d}}`, final, n, 2*n, 3*n, 4*n)
+			if _, err := s.RecordEvent(ctx, task, id, "context_usage", raw); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if status != core.RunStarting {
+			if err := s.FinishRun(ctx, id, status, 0, ""); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	settle := func(id string, status core.TaskStatus) {
+		t.Helper()
+		if err := s.UpdateTaskStatus(ctx, id, status); err != nil {
+			t.Fatal(err)
+		}
+	}
+	root("r1", a.ID, "bot_leader", "")
+	if err := s.CreateTask(ctx, &core.Task{ID: "r1-member", ParentID: "r1", ProjectID: "proj_botsteam", AssignedEmployeeID: "bot_frontend", Mode: core.ModeDirect, Title: "member"}); err != nil {
+		t.Fatal(err)
+	}
+	run("r1-run", "r1", "bot_leader", 1, true, core.RunSettled)
+	run("r1-member-run", "r1-member", "bot_frontend", 5, true, core.RunSettled)
+	settle("r1-member", core.TaskCompleted)
+	settle("r1", core.TaskCompleted)
+	root("r2", a.ID, "bot_leader", "")
+	run("r2-run", "r2", "bot_leader", 2, true, core.RunAborted)
+	settle("r2", core.TaskCancelled)
+	root("r3", a.ID, "bot_leader", "")
+	run("r3-run", "r3", "bot_leader", 3, false, core.RunAborted)
+	settle("r3", core.TaskInterrupted)
+	root("r4", a.ID, "bot_leader", "")
+	settle("r4", core.TaskFailed) // failed before any Run: exactly zero, not unknown
+	root("r5", a.ID, "bot_leader", "")
+	run("r5-run", "r5", "bot_leader", 0, false, core.RunStarting)
+	b, err := s.CreateConversation(ctx, "proj_botsteam", "B")
+	if err != nil || b.ID == a.ID {
+		t.Fatal(b, err)
+	}
+	root("other", b.ID, "bot_leader", "")
+	run("other-run", "other", "bot_leader", 100, true, core.RunSettled)
+	settle("other", core.TaskCompleted)
+	root("dm-fe", "", "bot_frontend", core.ChannelDirect)
+	run("dm-fe-run", "dm-fe", "bot_frontend", 7, true, core.RunSettled)
+	settle("dm-fe", core.TaskCompleted)
+	root("dm-qa", "", "bot_reviewer", core.ChannelDirect)
+	run("dm-qa-run", "dm-qa", "bot_reviewer", 9, true, core.RunSettled)
+	settle("dm-qa", core.TaskCompleted)
+
+	// A stopped round reports the tokens it really spent.
+	stopped, err := s.TurnUsage(ctx, "r2")
+	if err != nil || !stopped.Ready || !stopped.Complete || stopped.Status != core.TaskCancelled || stopped.Tokens == nil || stopped.Tokens.Total != 20 {
+		t.Fatalf("stopped round hidden: %+v %v", stopped, err)
+	}
+	check := func(id string, rounds, counted, live, unknown int, total int64, complete bool) *core.ConversationUsage {
+		t.Helper()
+		u, err := s.ConversationUsage(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if u.Rounds != rounds || u.CountedRounds != counted || u.LiveRounds != live || u.UnknownRounds != unknown || u.Complete != complete || len(u.Turns) != rounds {
+			t.Fatalf("%s: %+v", id, u)
+		}
+		if (u.Tokens == nil) != (counted == 0) || (u.Tokens != nil && u.Tokens.Total != total) {
+			t.Fatalf("%s total: %+v", id, u.Tokens)
+		}
+		// The conversation total is exactly the sum of what each round's own endpoint reports.
+		var sum core.TokenUsage
+		for _, turn := range u.Turns {
+			single, err := s.TurnUsage(ctx, turn.TaskID)
+			if err != nil || single.Ready != turn.Ready || single.Status != turn.Status || (single.Tokens == nil) != (turn.Tokens == nil) {
+				t.Fatalf("round %s differs from its own endpoint: %+v %+v %v", turn.TaskID, turn, single, err)
+			}
+			if turn.Tokens != nil {
+				if *turn.Tokens != *single.Tokens {
+					t.Fatalf("round %s: %+v != %+v", turn.TaskID, turn.Tokens, single.Tokens)
+				}
+				addUsage(&sum, *turn.Tokens)
+			}
+		}
+		if u.Tokens != nil && *u.Tokens != sum {
+			t.Fatalf("%s: total %+v is not the sum of rounds %+v", id, u.Tokens, sum)
+		}
+		return u
+	}
+	// r1=10+50, r2=20, r3=30 (partial), r4=0, r5 live.
+	u := check("r3", 5, 4, 1, 0, 110, false)
+	if u.ConversationID != a.ID || u.PartialRuns != 1 || u.MissingRuns != 0 || u.Tokens.Input != 11 || u.Tokens.CacheWrite != 44 {
+		t.Fatalf("conversation A: %+v %+v", u, u.Tokens)
+	}
+	byID := map[string]core.ConversationTurn{}
+	for _, turn := range u.Turns {
+		byID[turn.TaskID] = turn
+	}
+	if byID["r1"].Bots != 2 || byID["r1"].Tokens.Total != 60 || !byID["r1"].Complete || byID["r3"].Complete || byID["r4"].Tokens == nil || byID["r4"].Tokens.Total != 0 || !byID["r4"].Complete || byID["r5"].Ready || byID["r5"].Tokens != nil {
+		t.Fatalf("rounds: %+v", u.Turns)
+	}
+	if _, leaked := byID["other"]; leaked {
+		t.Fatal("another conversation leaked into the total")
+	}
+	// A settled round without any usable snapshot stays unknown, never zero.
+	if err := s.FinishRun(ctx, "r5-run", core.RunAborted, 0, ""); err != nil {
+		t.Fatal(err)
+	}
+	settle("r5", core.TaskCancelled)
+	if u = check("r1", 5, 4, 0, 1, 110, false); u.MissingRuns != 1 {
+		t.Fatalf("unknown round: %+v", u)
+	}
+	check("other", 1, 1, 0, 0, 1000, true)
+	// Direct chats are scoped by their Bot, not by the (empty) conversation id.
+	if u = check("dm-fe", 1, 1, 0, 0, 70, true); u.Turns[0].TaskID != "dm-fe" {
+		t.Fatalf("direct scope: %+v", u.Turns)
+	}
+	check("dm-qa", 1, 1, 0, 0, 90, true)
+	if _, err := s.ConversationUsage(ctx, "r1-member"); !errors.Is(err, ErrUsageRootRequired) {
+		t.Fatal(err)
+	}
+	if _, err := s.ConversationUsage(ctx, "missing"); !errors.Is(err, ErrUsageTaskNotFound) {
+		t.Fatal(err)
+	}
+	// Unsettling one round (the engine's live-job fence) removes exactly its share.
+	u = check("r1", 5, 4, 0, 1, 110, false)
+	for i := range u.Turns {
+		if u.Turns[i].TaskID == "r1" {
+			u.Turns[i].Unsettle()
+		}
+	}
+	if u.Summarize(); u.LiveRounds != 1 || u.CountedRounds != 3 || u.Tokens.Total != 50 {
+		t.Fatalf("fenced round still counted: %+v %+v", u, u.Tokens)
+	}
+}

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Night launcher icon: near-black with a white glyph, used when the system is in dark mode. -->
+<resources>
+    <color name="launcher_background">#FF26282C</color>
+    <color name="launcher_glyph">#FFF2F2F2</color>
+    <color name="launcher_node">#FFF2F2F2</color>
+</resources>

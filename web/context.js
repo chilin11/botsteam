@@ -119,16 +119,51 @@
         return false;
       } finally { this.busyScope = ""; this.options.onBusy?.(); this.render(); }
     }
+    // Skills this Bot can use here, for /skill-name completion. Cached per scope;
+    // a failed read only disables completion, the server still decides.
+    skills() {
+      const state = this.state(), key = `${state.project || ""}:${state.employee?.id || ""}`;
+      if (!state.project || !state.employee?.id) return [];
+      if (this.skillKey !== key) {
+        this.skillKey = key; this.skillList = []; this.skillsLoaded = false;
+        const url = `/api/skills?project_id=${encodeURIComponent(state.project)}&employee_id=${encodeURIComponent(state.employee.id)}`;
+        this.skillLoad = Promise.resolve(this.options.api(url)).then(response => response.ok ? response.json() : []).then(list => {
+          if (this.skillKey !== key) return;
+          this.skillList = (Array.isArray(list) ? list : []).filter(item => item && typeof item.name === "string" && item.name !== "compact").map(item => ({ name: item.name, description: String(item.description || "") }));
+          this.skillsLoaded = true; this.suggest();
+        }).catch(() => {});
+      }
+      return this.skillList || [];
+    }
+    matches(text) {
+      const lower = text.toLowerCase(), out = [];
+      if ("/compact".startsWith(lower)) out.push({ name: "compact", description: this.text("压缩主会话上下文 · 可附保留重点", "Compact main-chat context · optional retention instructions") });
+      for (const skill of this.skills()) if (`/${skill.name}`.startsWith(lower) && out.length < 7) out.push(skill);
+      return out;
+    }
     suggest() {
       const input = this.el("chat-input-text"), text = input.value.trim();
-      const visible = !input.disabled && /^\/[a-z]*$/i.test(text) && "/compact".startsWith(text.toLowerCase()) && text !== this.dismissed;
+      const items = !input.disabled && /^\/[a-z0-9-]*$/i.test(text) && text !== this.dismissed ? this.matches(text) : [];
+      const visible = items.length > 0 && !(items.length === 1 && `/${items[0].name}` === text.toLowerCase() && items[0].name !== "compact");
       this.el("slash-commands").hidden = !visible;
       input.setAttribute("aria-expanded", String(visible));
+      this.el("btn-slash-compact").hidden = !items.some(item => item.name === "compact");
       this.el("slash-compact-description").textContent = this.text("压缩主会话上下文 · 可附保留重点", "Compact main-chat context · optional retention instructions");
+      const list = this.el("slash-skill-list");
+      if (list?.replaceChildren) {
+        list.replaceChildren(...items.filter(item => item.name !== "compact").map(item => {
+          const button = document.createElement("button"), code = document.createElement("code"), detail = document.createElement("span");
+          button.type = "button"; button.className = "slash-command"; code.textContent = `/${item.name}`;
+          detail.textContent = `${this.text("技能", "Skill")} · ${item.description}`; button.append(code, detail);
+          button.addEventListener("click", () => this.complete(item.name));
+          return button;
+        }));
+      }
+      this.visibleItems = visible ? items : [];
       if (text !== this.dismissed) this.dismissed = "";
     }
-    complete() {
-      this.el("chat-input-text").value = "/compact "; this.dismissed = "/compact";
+    complete(name = "compact") {
+      this.el("chat-input-text").value = `/${name} `; this.dismissed = `/${name}`;
       this.options.onDraft?.(); this.el("chat-input-text").focus(); this.suggest();
     }
     keydown(event) {
@@ -136,17 +171,23 @@
       if (!this.el("slash-commands").hidden && event.key === "Escape") {
         event.preventDefault(); event.stopPropagation(); this.dismissed = this.el("chat-input-text").value.trim(); this.suggest(); return true;
       }
-      const text = this.el("chat-input-text").value.trim();
-      if (!this.el("slash-commands").hidden && (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey && text.toLowerCase() !== "/compact"))) {
-        event.preventDefault(); this.complete(); return true;
+      const text = this.el("chat-input-text").value.trim().toLowerCase(), first = this.visibleItems?.[0];
+      if (!this.el("slash-commands").hidden && first && (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey && !this.visibleItems.some(item => `/${item.name}` === text)))) {
+        event.preventDefault(); this.complete(first.name); return true;
       }
       return false;
     }
+    // Returns null when the text is a /skill-name message to send normally.
     async submit(text) {
       if (!text.trim().startsWith("/")) return null;
       const parsed = command(text);
-      if (!parsed) { this.options.notice(this.text("可用命令：/compact [保留重点]", "Available command: /compact [what to retain]"), true); return false; }
-      return this.compact(parsed.instructions);
+      if (parsed) return this.compact(parsed.instructions);
+      const name = /^\/([a-z0-9]+(?:-[a-z0-9]+)*)(?:\s|$)/.exec(text.trim())?.[1];
+      this.skills(); await this.skillLoad;
+      if (name && this.skillList.some(skill => skill.name === name)) return null;
+      const names = ["/compact [保留重点]", ...this.skillList.slice(0, 8).map(skill => `/${skill.name}`)].join(", ");
+      this.options.notice(this.text(`可用命令：${names}`, `Available commands: ${names.replace("保留重点", "what to retain")}`), true);
+      return false;
     }
   }
   window.BotsTeamContext = { Context, usage, command };

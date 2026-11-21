@@ -72,10 +72,15 @@ func (s *Store) migrateV2() error {
  CREATE TABLE IF NOT EXISTS conversation_model_settings (conversation_id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE, models_json TEXT NOT NULL DEFAULT '{}', revision INTEGER NOT NULL DEFAULT 0);
  CREATE TABLE IF NOT EXISTS task_model_snapshots (task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE, selection_json TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS steer_messages (id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE, message TEXT NOT NULL, status TEXT NOT NULL, run_id TEXT NOT NULL DEFAULT '', created_at DATETIME NOT NULL, updated_at DATETIME NOT NULL);
+ CREATE TABLE IF NOT EXISTS steer_recipients (root_steer_id TEXT NOT NULL REFERENCES steer_messages(id) ON DELETE CASCADE, child_steer_id TEXT PRIMARY KEY REFERENCES steer_messages(id) ON DELETE CASCADE, task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE, employee_id TEXT NOT NULL, UNIQUE(root_steer_id,task_id));
+ CREATE INDEX IF NOT EXISTS ix_steer_recipients_root ON steer_recipients(root_steer_id);
  CREATE INDEX IF NOT EXISTS ix_steer_task_status ON steer_messages(task_id,status,created_at);
  CREATE INDEX IF NOT EXISTS ix_tasks_conversation ON tasks(conversation_id, created_at);
  `)
 	if err != nil {
+		return err
+	}
+	if _, err = tx.Exec(attachmentSchema); err != nil {
 		return err
 	}
 	if version < 2 {

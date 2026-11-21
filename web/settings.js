@@ -48,9 +48,9 @@
     get dirty() { return !!this._dirty || !!this.imageGeneration?.dirty; }
     set dirty(value) {
       this._dirty = !!value;
-      if (typeof document !== "undefined") document.querySelector?.("#pane-providers .settings-save-bar")?.classList.toggle("is-dirty", this._dirty);
+      if (typeof document !== "undefined") document.querySelector?.("#pane-providers .provider-save-bar")?.classList.toggle("is-dirty", this._dirty);
     }
-    get busy() { return !!this._busy || !!this.imageGeneration?.busy; }
+    get busy() { return !!this._busy || !!this.imageGeneration?.busy || !!this.cacheWarming?.busy || !!this.permissionDefaults?.busy; }
     set busy(value) { this._busy = !!value; }
     el(id) { return document.getElementById(id); }
     setChoice(id, value) {
@@ -71,6 +71,8 @@
       return data;
     }
     init() {
+      if(window.BotsTeamCacheWarming){this.cacheWarming=new window.BotsTeamCacheWarming({api:this.options.api,language:this.options.language});this.cacheWarming.mount(this.el("cache-warming-settings"));}
+      if (window.BotsTeamPermissionDefaults) { this.permissionDefaults = new window.BotsTeamPermissionDefaults({api: this.options.api, language: this.options.language, onChange: () => this.options.onPermissionDefaults?.()}); this.permissionDefaults.mount(); }
       if (window.BotsTeamImageGeneration) {
         this.imageGeneration = new window.BotsTeamImageGeneration({api:this.options.api, language:this.options.language, openProviders:() => { if (this.selectTab("providers")) this.el("tab-btn-providers").focus(); }});
         this.imageGeneration.mount(this.el("image-generation-settings"));
@@ -82,7 +84,6 @@
       });
       this.renderPresets();
       this.el("prov-model-search").addEventListener("input", event => { this.modelQuery = event.target.value.toLowerCase().trim(); this.modelLimit = 60; this.renderModels(); });
-      this.el("prov-preset-search").addEventListener("input", () => this.renderPresetButtons());
       this.el("btn-close-model-editor").addEventListener("click", () => { this.editingModelId=""; this.renderModels(); });
       this.el("btn-model-select-all").addEventListener("click", () => this.selectModels("all"));
       this.el("btn-model-select-none").addEventListener("click", () => this.selectModels("none"));
@@ -100,7 +101,8 @@
           if (this.selectTab(next)) this.el(`tab-btn-${next}`).focus();
         });
       });
-      this.el("btn-provider-new").addEventListener("click", () => this.edit(null));
+      this.el("btn-provider-new").addEventListener("click", () => this.openChooser ? this.openChooser() : this.edit(null));
+      this.bindWizard?.(); // web/provider-wizard.js
       this.el("prov-preset-select").addEventListener("change", e => this.applyPreset(e.target.value));
       ["prov-id-input", "prov-url-input", "prov-api-select", "prov-key-input"].forEach(id => {
         this.el(id).addEventListener("input", () => { this.dirty = true; });
@@ -120,13 +122,12 @@
       this.el("prov-model-add-input").addEventListener("keydown", event => {
         if (event.key === "Enter" && !event.isComposing && event.keyCode !== 229) { event.preventDefault(); this.addModel(); }
       });
-      const skillForm = this.el("skill-editor-form");
-      skillForm?.addEventListener("submit", event => { event.preventDefault(); return this.saveSkill(); });
-      for (const event of ["input", "change"]) skillForm?.addEventListener(event, () => { this.skillDraftEpoch++; });
+      this.bindSkillEditor?.(); // web/skills.js
       this.el("appearance-language").value = this.options.language();
       this.el("appearance-language").addEventListener("change", event => this.options.onLanguage(event.target.value));
       this.el("appearance-theme").value = window.BotsTeamTheme.preference();
       this.el("appearance-theme").addEventListener("change", event => this.setTheme(event.target.value));
+      window.BotsTeamTypography?.mount();
     }
     renderPresets() {
       const select = this.el("prov-preset-select"), previous = select.value;
@@ -143,15 +144,7 @@
         select.appendChild(group);
       }
       select.value = presets[previous] ? previous : "custom";
-      this.renderPresetButtons();
-    }
-    renderPresetButtons() {
-      const list=this.el("provider-preset-options"),query=this.el("prov-preset-search").value.toLowerCase().trim();list.replaceChildren();
-      for(const preset of Object.values(presets).filter(item=>item.group&&`${item.name} ${item.id}`.toLowerCase().includes(query))){
-        const button=node("button","provider-preset-button",this.options.language()==="en"?preset.name.split(" / ").at(-1):preset.name);button.type="button";button.disabled=this.busy;button.title=preset.baseUrl;
-        button.addEventListener("click",()=>{this.applyPreset(preset.id);this.el("provider-template-picker").open=false;});list.appendChild(button);
-      }
-      if(!list.children.length)list.appendChild(node("p","field-hint",this.text("没有匹配的预设","No matching preset")));
+      if (this.el("provider-chooser")?.hidden === false) this.renderChooser?.();
     }
     renderProtocolHint() {
       const api = this.el("prov-api-select").value;
@@ -159,7 +152,7 @@
       this.el("provider-protocol-hint").textContent = api === "anthropic-messages"
         ? this.text("Anthropic 支持根地址或 /v1。官方使用 x-api-key；要求 Authorization 的兼容网关可显式选择 Bearer。部分服务不开放模型列表，仍可手动添加。", "Anthropic accepts a root URL or /v1. Use x-api-key for the official API; explicitly choose Bearer for compatible gateways requiring Authorization. Some services require manual model IDs.")
         : api === "google-generative-ai" ? this.text("Gemini 使用 Google 原生模型接口与 x-goog-api-key，不使用 OpenAI 路径。", "Gemini uses Google's native model endpoint and x-goog-api-key, not an OpenAI endpoint.")
-        : this.text("Base URL 使用服务商提供的兼容 API 地址。获取列表不会自动选择或启用模型。", "Use the provider's compatible API base URL. Fetching a catalog does not select or enable new models.");
+        : this.text("Base URL 使用服务商提供的兼容 API 地址，也可直接粘贴完整接口地址。填好 Key 后自动获取模型；新服务商会预选推荐模型，已有服务商不会自动勾选新模型。", "Use the provider's compatible API base URL, or paste a full endpoint URL. Models load once the key is entered; a new provider pre-selects recommended models, an existing one never auto-selects new models.");
     }
     setTheme(value) {
       window.BotsTeamTheme.apply(value);
@@ -184,10 +177,8 @@
         this.el(`pane-${key}`).style.display = active ? "block" : "none";
       });
       this.el("pane-providers").parentElement?.scrollTo(0, 0);
-      // "Applies to subsequent tasks" is only true of providers and roles.
-      const nextTaskHint = this.el("settings-next-task-hint");
-      if (nextTaskHint?.style) nextTaskHint.style.visibility = ["providers", "bots"].includes(this.tab) ? "" : "hidden";
-      if (this.tab === "permissions") this.options.onPermissions?.();
+      if (this.tab === "permissions") { this.permissionDefaults?.load(); this.options.onPermissions?.(); }
+      if(this.tab==="providers"){this.cacheWarming?.load();this.focusChooser?.();}
       if(this.tab==="skills"){this.loadSkills();this.options.onSkills?.();}
       if(this.tab==="plugins")this.options.onPlugins?.();
       if(this.tab==="mcp")this.options.onMCP?.();
@@ -197,19 +188,20 @@
       return true;
     }
     // Call only after the app's unsaved-settings guard permits closing.
-    hide() { this.remoteSSH?.hideManager(); this.remoteAccess?.leave(); this.imageGeneration?.hide(); }
+    hide() { this.remoteSSH?.hideManager(); this.remoteAccess?.leave(); this.imageGeneration?.hide(); this.cacheWarming?.hide(); this.backToProviders?.(true); }
     async load() {
       const sequence = ++this.sequence;
       try {
+        this.cacheWarming?.load();
         this.catalogStatus().catch(()=>{});
-        const providers = await this.json("/api/providers");
+        const [providers] = await Promise.all([this.json("/api/providers"), this.loadSubscriptions?.()]);
         if (sequence !== this.sequence) return;
         this.providers = Array.isArray(providers) ? providers : [];
         this.options.onProviders(this.providers);
         this.renderProviders();
         if (!this.loaded) {
           // A slow initial load must not erase a draft typed in the meantime.
-          if (!this._dirty) this.edit(this.providers[0] || null, true);
+          if (!this._dirty) { this.edit(null, true); this.setProviderView?.("list"); }
           this.loaded = true;
         }
       } catch (error) {
@@ -220,9 +212,13 @@
       return !this.busy && (!this._dirty || confirm(this.text("放弃尚未保存的服务商修改？", "Discard unsaved provider changes?"))) && (!this.imageGeneration || this.imageGeneration.canDiscard());
     }
     edit(provider, force = false) {
+      if (provider?.kind === "subscription" && this.openSubscription) return this.openSubscription(provider.id, force); // web/provider-subscriptions.js
       if (this.busy || (!force && !this.canDiscard())) return false;
+      this.closeSubscription?.();
       this.modelEpoch=(this.modelEpoch||0)+1;
       this.selected = provider ? provider.id : null;
+      this.idAuto = !provider; this.lastDiscovery = ""; this.catalogHints = {}; this.pendingRecommend = false; clearTimeout(this.discoveryTimer);
+      if (this.el("provider-chooser")?.hidden === false) this.closeChooser?.();
       this.models = clone(provider?.models || []);
       this.catalog = clone(this.models);
       this.modelQuery = "";
@@ -244,6 +240,7 @@
       this.el("prov-preset-select").value = "custom";
       this.el("btn-prov-delete").disabled = !provider;
       this.el("btn-prov-delete").hidden = !provider; // nothing to delete before the first save
+      this.el("btn-prov-duplicate").hidden = !provider;
       this.el("prov-model-add-input").value = "";
       this.dirty = false;
       this.feedback();
@@ -272,18 +269,28 @@
     renderProviders() {
       const list = this.el("providers-cards-list");
       list.replaceChildren();
-      if (!this.providers.length) list.appendChild(node("p", "settings-empty", this.text("暂无服务商。添加一个连接开始使用。", "No providers yet. Add a connection to get started.")));
+      const count = this.el("provider-count"); if (count) count.textContent = this.providers.length ? String(this.providers.length) : "";
+      if (!this.providers.length) {
+        const empty = node("div", "provider-empty"), add = node("button", "grok-btn grok-btn-primary", this.text("＋ 添加服务商", "+ Add provider"));
+        add.type = "button"; add.disabled = this.busy; add.addEventListener("click", () => this.openChooser?.());
+        empty.append(node("strong", "", this.text("还没有服务商", "No providers yet")), node("p", "", this.text("用 ChatGPT、Claude 等订阅直接登录，或填写 API Key 连接任意兼容服务。", "Sign in with a ChatGPT, Claude or other subscription, or connect any compatible service with an API key.")), add);
+        list.appendChild(empty);
+      }
       for (const provider of this.providers) {
         const button = node("button", "provider-card-item" + (this.selected === provider.id ? " is-active" : ""));
         button.type = "button";
         button.setAttribute("aria-pressed", String(this.selected === provider.id));
-        const mark = node("span", "provider-monogram", provider.id.slice(0, 1).toUpperCase());
+        const subscription = provider.kind === "subscription";
+        const title = subscription ? window.BotsTeamProviderSubscriptions?.services[provider.id]?.name || provider.id : provider.id;
+        const mark = node("span", "provider-monogram", title.slice(0, 1).toUpperCase());
         const info = node("span", "provider-card-info");
-        const protocol = {"openai-completions":"Chat", "openai-responses":"Responses", "anthropic-messages":"Anthropic", "google-generative-ai":"Gemini"}[provider.api] || provider.api;
-        info.append(node("span", "provider-card-name", provider.id), node("span", "provider-card-sub", `${protocol} · ${provider.models?.length || 0} ${this.text("个模型", "models")}`));
-        button.append(mark, info);
+        let host = ""; try { host = new URL(provider.baseUrl).host; } catch { /* subscriptions have no URL */ }
+        const protocol = subscription ? this.text("订阅登录", "Subscription") : {"openai-completions":"Chat", "openai-responses":"Responses", "anthropic-messages":"Anthropic", "google-generative-ai":"Gemini"}[provider.api] || provider.api;
+        info.append(node("span", "provider-card-name", title), node("span", "provider-card-sub", [protocol, host, `${provider.models?.length || 0} ${this.text("个模型", "models")}`].filter(Boolean).join(" · ")));
+        const chevron = node("span", "provider-card-chevron"); window.BotsTeamAppearance?.mountIcon(chevron, "chevron-right", 16);
+        button.append(mark, info, chevron);
         button.disabled = this.busy;
-        button.addEventListener("click", () => this.edit(provider));
+        button.addEventListener("click", () => this.openProvider ? this.openProvider(provider) : this.edit(provider));
         list.appendChild(button);
       }
     }
@@ -433,14 +440,20 @@
       window.BotsTeamChoices?.refresh("prov-api-select");
       window.BotsTeamChoices?.refresh("prov-auth-select");
     }
-    async discover() {
+    // options.auto: quiet background fetch (web/provider-wizard.js) that keeps
+    // the form editable and drops results for input that has since changed.
+    async discover(options = {}) {
+      const auto = options.auto === true;
       if (this.busy) return;
+      const run = this.discoveryRun = (this.discoveryRun || 0) + 1, selected = this.selected;
+      const stale = () => auto && (run !== this.discoveryRun || selected !== this.selected || this.busy || options.signature !== this.discoverySignature?.());
       try {
         const draft = this.draft();
         this.validate(draft);
-        this.setBusy(true);
+        if (!auto) this.setBusy(true);
         this.feedback(this.text("正在获取模型…", "Fetching models…"));
         const data = await this.json("/api/providers/test", { method: "POST", body: draft });
+        if (stale()) return;
         const existing = new Map(this.catalog.map(model => [model.id, model]));
         for (const model of data.models || []) {
           const previous=existing.get(model.id);
@@ -451,11 +464,17 @@
         this.catalog = [...existing.values()];
         this.models=this.models.map(model=>clone(existing.get(model.id)||model));
         this.dirty = true;
+        // Only a brand-new provider with nothing chosen yet gets recommendations.
+        this.pendingRecommend = !this.selected && !this.models.length; this.lastPicked = 0;
         this.renderModels();
         await this.fillCatalogDefaults();
-        this.feedback(this.text(`接口可达，返回 ${data.models?.length || 0} 个模型；新模型未勾选，请自行选择后保存。这不是推理测试。`, `Endpoint reachable: ${data.models?.length || 0} models returned. New models remain unselected; choose models and save. This is not an inference test.`));
-      } catch (error) { this.feedback(error.message, true); }
-      finally { this.setBusy(false); }
+        if (stale()) return;
+        const count = data.models?.length || 0;
+        this.feedback(this.lastPicked
+          ? this.text(`已连接 · 获取到 ${count} 个模型，已勾选推荐的 ${this.lastPicked} 个，可再调整；保存后生效。`, `Connected · ${count} models found; ${this.lastPicked} recommended models selected. Adjust if needed, then save.`)
+          : this.text(`已连接 · 获取到 ${count} 个模型。${this.models.length ? "已勾选的模型保持不变。" : "请勾选要使用的模型后保存。"}`, `Connected · ${count} models found. ${this.models.length ? "Your selection is unchanged." : "Select the models to use, then save."}`));
+      } catch (error) { if (!stale()) this.feedback(window.BotsTeamProviderWizard?.friendlyError(error.message, this.text.bind(this)) || error.message, true); }
+      finally { if (!auto) this.setBusy(false); }
     }
     async save() {
       if (this.busy) return;
@@ -472,6 +491,7 @@
         this.el("btn-prov-toggle-key").setAttribute("aria-pressed", "false");
         this.el("provider-editing-label").textContent = draft.id;
         this.el("btn-prov-delete").hidden = false;
+        this.el("btn-prov-duplicate").hidden = false;
         await this.load();
         this.el("prov-key-input").placeholder = this.text("留空保留已保存的密钥", "Leave blank to keep the saved key");
         this.feedback(this.text("已保存。新配置用于后续任务。", "Saved. Changes apply to subsequent tasks."));
@@ -493,6 +513,8 @@
           return {...model,botsteam:app};
         };
         this.catalog=this.catalog.map(fill);this.models=this.models.map(model=>clone(this.catalog.find(item=>item.id===model.id)||model));
+        this.catalogHints={...this.catalogHints,...data.hints};
+        if(this.pendingRecommend&&!this.selected&&!this.models.length&&window.BotsTeamProviderWizard){const ids=window.BotsTeamProviderWizard.recommend(this.catalog,this.catalogHints);this.models=ids.map(id=>clone(this.catalog.find(item=>item.id===id)));this.lastPicked=ids.length;this.pendingRecommend=false;if(ids.length){this.editingModelId=ids[0];this.dirty=true;}}
         this.renderCatalogStatus(data.catalog);
         const editor=this.el("model-editor");if(!editor.contains?.(document.activeElement))this.renderModels();
         else editor.querySelectorAll("input[data-model-field]").forEach(input=>{const model=this.catalog.find(item=>item.id===this.editingModelId);if(document.activeElement!==input&&model?.[input.dataset.modelField]===undefined)input.value=capacity(model,input.dataset.modelField);});
@@ -512,147 +534,6 @@
       try{const status=await this.json("/api/models/catalog/refresh",{method:"POST",body:{}});this.renderCatalogStatus(status);await this.fillCatalogDefaults();await this.load();this.feedback(this.text("公开资料已刷新，手动值未变；新任务采用自动值。","Catalog refreshed; manual values unchanged. Future runs use automatic values."));}
       catch(error){this.feedback(error.message,true);}finally{this.setBusy(false);}
     }
-    syncSkillProject() {
-      const id = this.options.project?.()?.id || "";
-      if (id !== this.skillProjectId) { this.skillProjectId = id; this.skillProjectEpoch++; }
-      return id;
-    }
-    async skillJSON(url, options) {
-      const res = await this.options.api(url, options);
-      let data;
-      try { data = await res.json(); }
-      catch { throw new Error(res.ok ? `Invalid JSON response (HTTP ${res.status}).` : `HTTP ${res.status}: ${this.text("请求失败，请重试。", "Request failed. Please retry.")}`); }
-      if (!res.ok) throw new Error(`HTTP ${res.status}${typeof data?.error === "string" ? `: ${data.error}` : ""}`);
-      return data;
-    }
-    skillDraft() {
-      return {
-        employee_id: this.el("skill-employee-select")?.value || "",
-        name: this.el("skill-name-input").value,
-        description: this.el("skill-desc-input").value,
-        body: this.el("skill-body-input").value
-      };
-    }
-    async saveSkill() {
-      if (this.skillSaving) return;
-      const id = this.syncSkillProject(), feedback = this.el("skill-save-feedback");
-      if (!id) { if (feedback) feedback.textContent = this.text("请先选择项目。", "Select a project first."); return; }
-      const draft = this.skillDraft(), body = Object.fromEntries(Object.entries(draft).map(([key, value]) => [key, value.trim()]));
-      if (Object.values(body).some(value => !value)) { if (feedback) feedback.textContent = this.text("请选择成员并填写技能名称、说明和正文。", "Select a Bot and enter a name, description and instructions."); return; }
-      const projectEpoch = this.skillProjectEpoch, draftEpoch = this.skillDraftEpoch;
-      const drawer = this.el("skill-editor-drawer"), wasOpen = drawer?.open;
-      const button = this.el("skill-editor-form")?.querySelector?.('button[type="submit"]');
-      const pending = this.text("正在保存技能…", "Saving skill…");
-      const current = () => id === this.options.project?.()?.id && projectEpoch === this.skillProjectEpoch
-        && draftEpoch === this.skillDraftEpoch && JSON.stringify(draft) === JSON.stringify(this.skillDraft())
-        && drawer?.open === wasOpen && (!feedback || feedback.textContent === pending);
-      this.skillSaving = true;
-      if (button) button.disabled = true;
-      if (feedback) feedback.textContent = pending;
-      try {
-        const skill = await this.skillJSON("/api/skills", { method: "POST", body: { project_id: id, ...body } });
-        if (!skill || typeof skill.id !== "string" || !skill.id || skill.name !== body.name || typeof skill.body !== "string") throw new Error(this.text("技能保存响应无效，请刷新列表确认。", "Invalid skill response. Refresh the list to confirm."));
-        if (!current()) return;
-        for (const field of ["skill-name-input", "skill-desc-input", "skill-body-input"]) this.el(field).value = "";
-        if (feedback) feedback.textContent = this.text("技能已保存。", "Skill saved.");
-        if (drawer) drawer.open = false;
-        this.loadSkills();
-      } catch (error) {
-        if (current() && feedback) feedback.textContent = error.message;
-      } finally {
-        this.skillSaving = false;
-        if (button) button.disabled = false;
-      }
-    }
-    async loadSkills() {
-      const previousProject = this.skillProjectId, id = this.syncSkillProject();
-      const epoch = ++this.skillsEpoch, view = this.el("settings-skills-list");
-      const current = () => epoch === this.skillsEpoch && id === this.options.project?.()?.id;
-      if (!view) return;
-      if (previousProject !== id) view.replaceChildren();
-      const empSelect = this.el("skill-employee-select"), employees = this.options.employees?.() || [];
-      if (empSelect) {
-        const selected = empSelect.value, initialized = empSelect.children.length > 0;
-        empSelect.replaceChildren();
-        employees.forEach(emp => {
-          const opt = document.createElement("option");
-          opt.value = emp.id;
-          opt.textContent = this.options.employeeName?.(emp) || emp.name;
-          empSelect.appendChild(opt);
-        });
-        // A removed owner must require an explicit choice, not silently become the first Bot.
-        empSelect.value = employees.some(emp => emp.id === selected) ? selected : initialized ? "" : (employees[0]?.id || "");
-      }
-      if (!id) {
-        view.textContent = this.text("先选择项目", "Select a project first");
-        return;
-      }
-      try {
-        const skills = await this.skillJSON(`/api/skills?project_id=${encodeURIComponent(id)}`);
-        if (!current()) return;
-        if (!Array.isArray(skills)) throw new Error(this.text("技能列表响应无效。", "Invalid skills list response."));
-        view.replaceChildren();
-        if (!skills.length) {
-          view.textContent = this.text(
-            "暂无项目技能。成员可按需学习和保存工程规范，不会自动注入完整技能库。",
-            "No project skills yet. Bots learn and save on demand; the full catalog is not injected into tasks."
-          );
-          return;
-        }
-        for (const skill of skills) {
-          if (!skill || typeof skill.id !== "string" || !skill.id || typeof skill.name !== "string" || !skill.name) continue;
-          const member = employees.find(item => item.id === skill.employee_id);
-          const card = node("article", "skill-card");
-          const top = node("div", "skill-card-top");
-          const title = node("strong", "skill-card-title", skill.name);
-          const meta = node("span", "skill-card-meta", skill.builtin ? this.text("全体成员 · 按需加载", "All members · loaded on demand") : `r${skill.revision} · ${(member && (this.options.employeeName?.(member) || member.name)) || skill.employee_id}`);
-          if (skill.builtin) { card.className += " is-builtin"; title.appendChild(node("span", "skill-builtin-badge", this.text("内置", "Built-in"))); }
-          top.append(title, meta);
-          const builtinDescriptions = {
-            builtin_imagegen: ["使用默认图像生成配置创建图片，并在对话中查看与下载。实际生成可能产生服务商费用。", "Create images using the default image generation configuration, then view and download them in the conversation. Actual generation may incur provider charges."],
-            builtin_computer_use: ["截屏观察并操作 macOS 应用：点击、拖拽、滚动、输入、按键和打开应用。", "Observe and operate macOS apps with screenshots: click, drag, scroll, type, press keys and open apps."],
-            builtin_browser_use: ["会话隔离的后台 Chromium：导航、无障碍快照、点击与填写、网页截图、JavaScript 与控制台。", "Session-isolated background Chromium: navigate, accessibility snapshots, click and fill, page screenshots, JavaScript and console."]
-          };
-          const localized = skill.builtin && (builtinDescriptions[skill.id] || (skill.name === "imagegen" ? builtinDescriptions.builtin_imagegen : null));
-          const desc = node("p", "skill-card-desc", localized ? this.text(...localized) : skill.description);
-          card.append(top, desc);
-          const preview = node("pre", "skill-card-body-preview");
-          preview.hidden = true;
-          let loaded = !!skill.builtin && typeof skill.body === "string", loading = false;
-          if (loaded) preview.textContent = skill.body;
-          const toggle = node("button", "text-btn", this.text("展开指令正文 ↓", "View instructions ↓"));
-          toggle.type = "button";
-          toggle.addEventListener("click", async () => {
-            if (loading || !current()) return;
-            if (!loaded) {
-              loading = true;
-              toggle.disabled = true;
-              try {
-                const detail = await this.skillJSON(`/api/skills/${encodeURIComponent(skill.id)}?project_id=${encodeURIComponent(id)}&employee_id=${encodeURIComponent(skill.employee_id || "")}`);
-                if (!current()) return;
-                if (!detail || typeof detail !== "object" || Array.isArray(detail) || detail.id !== skill.id || typeof detail.body !== "string") throw new Error(this.text("技能正文响应无效，请重试。", "Invalid skill detail response. Please retry."));
-                preview.textContent = detail.body;
-                preview.hidden = true;
-                loaded = true;
-              } catch (error) {
-                if (current()) {
-                  preview.textContent = error.message;
-                  preview.hidden = false;
-                  toggle.textContent = this.text("重试加载正文 ↓", "Retry instructions ↓");
-                }
-                return;
-              } finally { loading = false; toggle.disabled = false; }
-            }
-            preview.hidden = !preview.hidden;
-            toggle.textContent = preview.hidden ? this.text("展开指令正文 ↓", "View instructions ↓") : this.text("收起指令正文 ↑", "Collapse instructions ↑");
-          });
-          card.append(toggle, preview);
-          view.appendChild(card);
-        }
-      } catch (error) {
-        if (current()) view.textContent = error.message;
-      }
-    }
     async remove() {
       if (this.busy || !this.selected) return;
       const id = this.selected;
@@ -664,11 +545,12 @@
         this.selected = null;
         await this.load();
         this.setBusy(false);
-        this.edit(this.providers[0] || null, true);
+        if (this.backToProviders) this.backToProviders(true); else this.edit(this.providers[0] || null, true);
         this.feedback(this.text("服务商已删除。", "Provider deleted."));
       } catch (error) { this.feedback(error.message, true); }
       finally { this.setBusy(false); }
     }
   }
+  Object.assign(Settings.prototype, window.BotsTeamSkills?.methods || {}, window.BotsTeamProviderWizard?.methods || {}, window.BotsTeamProviderSubscriptions?.methods || {});
   window.BotsTeamSettings = Settings;
 })();

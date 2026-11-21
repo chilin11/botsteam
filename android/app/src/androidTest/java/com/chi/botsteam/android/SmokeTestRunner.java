@@ -2,6 +2,8 @@ package com.chi.botsteam.android;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.Dialog;
+import android.net.Uri;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.app.Instrumentation;
@@ -15,6 +17,8 @@ import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
 import org.json.JSONArray;
@@ -54,10 +58,33 @@ public final class SmokeTestRunner extends Instrumentation {
     private static final String COOKIE = "botsteam_remote_session=fixture-session; Path=/; Max-Age=60; HttpOnly; Secure; SameSite=Strict";
     private static final Object LOCK = new Object();
     private static final List<JSONObject> requests = new ArrayList<>(), events = new ArrayList<>(), tasks = new ArrayList<>();
-    private static volatile boolean permission, question, failWrite, revoked;
+    private static volatile boolean permission, question, failWrite, revoked, usageCurrent;
+    private static volatile boolean holdUsageSettlement;
+    private static volatile JSONArray policy = new JSONArray();
+    // Permission/SSH fixtures: one remote project whose reconnect answer is chosen by sshMode.
+    private static volatile boolean sshFixture, policyFail, sshConnected, sudoPending;
+    private static volatile String sshMode = "ready", sshStage = "";
     private static volatile boolean directStopConflict;
     private static volatile boolean oversizedEvents;
+    private static volatile boolean computerConversation, pickedProject;
+    private static volatile boolean folderCreated, legacyFolders, lostFolder, steerLost;
+    private static int steerSequence;
+    // Desktop-parity fixtures: conversation model override (CAS), attachments, continue, context, search, inbox, downloads.
+    private static volatile boolean compacted, notifyPending;
+    private static volatile String loopStatus = "active";
+    private static volatile int loopRevision = 1;
+    private static int convRevision, attachmentSequence, continueSequence;
+    private static JSONObject convOverride;
+    private static final Map<String, JSONObject> uploaded = new java.util.HashMap<>();
+    private static final Map<String, String> attachmentIds = new java.util.HashMap<>();
+    private static final String EPOCH = "0123456789abcdef0123456789abcdef";
+    private static final byte[] ARTIFACT = new byte[2500];
+    private static final byte[] FOLDER_ZIP = {'P', 'K', 3, 4, 20, 0, 0, 0, 8, 0, 'z', 'i', 'p'};
+    static { for (int i = 0; i < ARTIFACT.length; i++) ARTIFACT[i] = (byte) (i * 31 + 7); }
     private static volatile int streamStatus;
+    /** expireOnce: next authenticated request answers 401 once; loginOffline: login fails as unreachable. */
+    private static volatile boolean expireOnce, loginOffline;
+    private static final java.util.concurrent.atomic.AtomicInteger offlineLogins = new java.util.concurrent.atomic.AtomicInteger();
     private static volatile String failHomePath = "";
     private static volatile CountDownLatch loginEntered, loginRelease, attachEntered, attachRelease;
     private static int taskSequence;
@@ -65,9 +92,17 @@ public final class SmokeTestRunner extends Instrumentation {
     private boolean connectionOnly;
     private File evidence;
 
-    @Override public void onCreate(Bundle args) { connectionOnly = args != null && "true".equals(args.getString("connectionOnly")); super.onCreate(args); start(); }
+    private Bundle arguments;
+    @Override public void onCreate(Bundle args) { arguments = args; connectionOnly = args != null && "true".equals(args.getString("connectionOnly")); super.onCreate(args); start(); }
     @Override public void onStart() {
         Bundle result = new Bundle();
+        String shots = arguments == null ? null : arguments.getString("shots");
+        if (shots != null) {
+            // Visual walkthrough only: offline fixture server on a private LAN address, no URL fixtures.
+            try { result.putString("stream", "\n" + new RedesignShots(this, shots, arguments.getString("origin", "http://10.0.2.2:8765"), arguments.getString("lang")).run() + "\n"); finish(Activity.RESULT_OK, result); }
+            catch (Throwable failure) { result.putString("stream", "\nFAILED: " + android.util.Log.getStackTraceString(failure)); finish(Activity.RESULT_CANCELED, result); }
+            return;
+        }
         try {
             Locale.setDefault(Locale.US);
             evidence = new File(getTargetContext().getFilesDir(), "native-acceptance"); check(evidence.mkdirs() || evidence.isDirectory(), "Evidence directory");
@@ -79,6 +114,11 @@ public final class SmokeTestRunner extends Instrumentation {
             new CredentialStore(getTargetContext()).clear(); new DraftStore(getTargetContext()).clear();
             activity = startActivitySync(new Intent(getTargetContext(), MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             await(() -> field("connectButton", TextView.class).isEnabled()); capture("00-connect");
+            if (arguments != null && "true".equals(arguments.getString("providerOnly"))) {
+                providerChat(); onMain(activity::finish); activity = null;
+                result.putString("stream", "\nOK: Native Android provider chat acceptance passed (fixture SSE).\n");
+                finish(Activity.RESULT_OK, result); return;
+            }
             connectionImportsAndRestore();
             connectionEdges();
             onMain(() -> {
@@ -89,6 +129,7 @@ public final class SmokeTestRunner extends Instrumentation {
                 url.setText(ORIGIN); field("connectButton", TextView.class).performClick();
             });
             await(() -> findInDrawer("Native workspace") != null); Thread.sleep(300); capture("01-sidebar");
+            checkDrawerProjectPaths();
             clickInDrawer("Native workspace"); await(() -> allText().contains("A native response")); Thread.sleep(300); capture("02-chat");
             connectionLifecycle();
             if (connectionOnly) {
@@ -113,6 +154,7 @@ public final class SmokeTestRunner extends Instrumentation {
             capture("04-pending-actions");
             clickText("Allow once"); await(() -> !permission);
             clickText("Use existing backend"); await(() -> !question);
+            steeringAcceptance("task_current1");
             JSONObject answer = last("/api/questions/question_native/answer").getJSONObject("body");
             check(answer.getInt("choice_index") == 0 && answer.getString("run_id").equals("run_current") && answer.getString("task_id").startsWith("task_current"), "Question identity/choice contract");
             onMain(() -> {
@@ -120,10 +162,25 @@ public final class SmokeTestRunner extends Instrumentation {
                 ((InputMethodManager) activity.getSystemService(Activity.INPUT_METHOD_SERVICE)).showSoftInput(composer, InputMethodManager.SHOW_IMPLICIT);
             });
             Thread.sleep(1000); geometry(); capture("05-keyboard");
+            // Repeated renders and a taller composer re-pin without animation and never steal the composer's focus.
+            for (int i = 0; i < 6; i++) {
+                final boolean force = i == 0;
+                onMain(() -> invokeWith("renderMessages", new Class<?>[]{boolean.class}, force));
+                if (i == 2) onMain(() -> field("composer", EditText.class).append("\nsecond line\nthird line"));
+                waitForIdleSync(); Thread.sleep(120);
+                onMain(() -> check(field("composer", EditText.class).hasFocus(), "Transcript render stole composer focus"));
+            }
+            onMain(() -> {
+                ScrollView scroll = field("messageScroll", ScrollView.class); LinearLayout list = field("timeline", LinearLayout.class);
+                int end = Math.max(0, list.getHeight() + scroll.getPaddingTop() + scroll.getPaddingBottom() - scroll.getHeight());
+                check(Math.abs(scroll.getScrollY() - end) <= 2, "Transcript not pinned to the latest line: " + scroll.getScrollY() + " vs " + end);
+                check(field("composer", EditText.class).getText().toString().endsWith("third line"), "Typing was lost during renders");
+            });
             onMain(() -> ((InputMethodManager) activity.getSystemService(Activity.INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(field("composer", EditText.class).getWindowToken(), 0));
             onMain(() -> field("stopButton", TextView.class).performClick()); await(() -> count("/api/team/stop", "POST") == 1);
             check(last("/api/team/stop").getJSONObject("body").getString("conversation_id").equals("conv_a"), "Stop omitted conversation fence");
             await(() -> allText().contains("Stopped") || allText().contains("已停止"));
+            usageAcceptance();
             failWrite = true;
             onMain(() -> { field("composer", EditText.class).setText("preserve after lost response"); field("sendButton", View.class).performClick(); });
             await(() -> allText().contains("Not retried") || allText().contains("未自动重发")); Thread.sleep(400);
@@ -139,13 +196,20 @@ public final class SmokeTestRunner extends Instrumentation {
             await(() -> count("/api/tasks", "POST") == 3);
             JSONObject direct = lastPost("/api/tasks").getJSONObject("body");
             check(direct.getString("channel").equals("direct") && direct.getString("assigned_employee_id").equals("bot_frontend") && !direct.has("conversation_id"), "Direct chat contract");
+            steeringAcceptance("task_current3");
             standaloneDirectStop();
             invoke("goBack"); await(() -> findInDrawer("Native project") != null && field("drawerOpen", Boolean.class)); Thread.sleep(300); capture("10-sidebar-direct");
             onMain(() -> check(field("drawerFromBack", Boolean.class), "Back did not open sidebar"));
             onMain(() -> check(!containsClass(activity.getWindow().getDecorView(), "android.webkit.WebView"), "WebView appeared after navigation"));
-            conversationDirectStop(); restorationAndLateAttach(); oversizedStream();
+            readingPosition(); conversationDirectStop(); restorationAndLateAttach(); oversizedStream();
+            permissionModes(); sshReconnect(); folderPickerAndListSync();
+            handoverAcceptance();
+            parityAcceptance();
+            onMain(() -> MobileProjectionChecks.run(activity));
             JSONObject summary = obj("ok", true, "sdk", android.os.Build.VERSION.SDK_INT, "native_views", true, "requests", requests.size(), "paid_model_calls", 0,
-                    "checks", "Keystore, transport/CSRF/redirects, SSE cancel+replay+terminal limit, native Markdown, task/run projection, drafts, double-send, approvals, questions, fenced stop, lost-write handling, keyboard, files/diff, Bot/project navigation, clear/login+destroy races, initialization retry, target restoration, late attach navigation");
+                    "checks", "Keystore, transport/CSRF/redirects, SSE cancel+replay+terminal limit, native Markdown, task/run projection, drafts, double-send, approvals, questions, fenced stop, lost-write handling, keyboard, files/diff, Bot/project navigation, clear/login+destroy races, initialization retry, target restoration, late attach navigation, project permission modes (escalation confirm, downgrade, failed save, custom capabilities), SSH reconnect (ready, credential, first/changed host key, helper install, vault unavailable, sudo prompt)");
+            summary.put("steer", true).put("new_folder", true).put("haptics_contract", true).put("team_handover", true)
+                    .put("desktop_parity", "continue, conversation model CAS, context+/compact, attachments, notifications inbox, history search, artifact download");
             try (FileOutputStream output = new FileOutputStream(new File(evidence, "result.json"))) { output.write(summary.toString(2).getBytes(StandardCharsets.UTF_8)); }
             onMain(activity::finish); activity = null;
             result.putString("stream", "\nOK: Native Android acceptance passed. Evidence: " + evidence + "\n"); finish(Activity.RESULT_OK, result);
@@ -155,6 +219,228 @@ public final class SmokeTestRunner extends Instrumentation {
         }
     }
 
+    /** Direct chat has no identity line: assert the actual multiline transcript view, not just parsed data. */
+    private void providerChat() throws Exception {
+        MobileProjectionChecks.providerEvents();
+        String id = "task_provider", run = "run_current", secret = "RAW_FIXTURE_SECRET";
+        JSONObject owner = task(id, "direct_fixture", "", "direct", "running", "Provider fixture");
+        synchronized (LOCK) { tasks.add(owner); }
+        event(id, run, "text_delta", "Partial assistant reply");
+        onMain(() -> { field("urlInput", EditText.class).setText(ORIGIN); field("tokenInput", EditText.class).setText(TOKEN); field("connectButton", View.class).performClick(); });
+        clickInDrawer("Frontend"); await(() -> findText("Partial assistant reply") != null);
+        event(id, run, "auto_retry_start", obj("attempt", 1, "max_attempts", 4, "delay_ms", 250, "category", "rate_limit", "errorMessage", secret).toString());
+        String legacy = "Retrying model request 1/4 · Provider rate limit · Retry interval: 250 ms";
+        await(() -> findText(legacy) != null && findText(legacy).isShown());
+        event(id, run, "auto_retry_end", obj("success", true, "attempt", 1).toString());
+        await(() -> !allText().contains("Retrying model request"));
+        event(id, run, "auto_retry_start", obj("attempt", 2, "max_attempts", 4, "delay_ms", 2000, "category", "overloaded", "status", 503, "detail", "upstream_auth_unavailable").toString());
+        await(() -> allText().contains("Retrying model request 2/4 · Upstream credential pool unavailable · HTTP 503 · Retry interval: 2 s"));
+        event(id, run, "auto_retry_end", obj("success", false, "attempt", 2, "finalError", secret).toString());
+        synchronized (LOCK) { put(owner, "status", "failed"); put(owner, "result_summary", secret); }
+        event(id, run, "task_failed", obj("status", "failed", "summary", secret, "pi_failure", obj("source", "model", "code", "unavailable", "status", 503, "detail", "upstream_auth_unavailable", "error", secret)).toString());
+        String label = "Task failed: Upstream credential pool unavailable · HTTP 503\nLast retry 2/4 · Retry interval: 2 s\nCheck the provider’s upstream credential pool or retry later.";
+        await(() -> findText(label) != null && findText(label).isShown() && findText(label).getLineCount() >= 3);
+        onMain(() -> check(findText("Partial assistant reply").isShown() && !allText().contains(secret) && !allText().contains("1/4"), "Failed run hid partial reply, exposed raw data or retained stale retry"));
+    }
+
+    private void checkDrawerProjectPaths() throws Exception {
+        onMain(() -> {
+            JSONArray projects = field("projects", JSONArray.class);
+            int original = projects.length();
+            View drawer = field("drawer", View.class);
+            EditText search = findEdit(drawer);
+            String name = "Native project", local = "/fixture/project", remote = "/srv/remote/project";
+            projects.put(obj("id", "remote-twin", "name", name, "workspace", obj("kind", "ssh", "canonical_root", remote)));
+            projects.put(obj("id", "unique", "name", "Unique folder", "root_path", "/unique"));
+            try {
+                invokeNow("refreshDrawer");
+                check(findInDrawer(local) != null && findInDrawer(remote) != null, "Duplicate project paths missing");
+                check(findInDrawer("/unique") == null, "Unique project should stay compact");
+                ViewGroup rows = field("drawerList", ViewGroup.class);
+                View a = find(drawer, name + " · " + local, true), b = find(drawer, name + " · " + remote, true);
+                check(a != null && b != null && rows.indexOfChild(a) >= 0 && rows.indexOfChild(a) < rows.indexOfChild(b), "Accessible project rows out of server order");
+                for (String query : new String[]{"/srv/remote", "Native workspace"}) {
+                    search.setText(query);
+                    check(find(drawer, name, true) != null && findInDrawer(local) == null && findInDrawer(remote) == null, "Single search match needs no path: " + query);
+                }
+                search.setText("");
+                check(findInDrawer(local) != null && findInDrawer(remote) != null, "Clearing search must restore both paths");
+            } finally {
+                while (projects.length() > original) projects.remove(projects.length() - 1);
+                search.setText(""); invokeNow("refreshDrawer");
+            }
+        });
+    }
+
+    /** Desktop features on the phone, each through its real server contract (fixtures, no paid model). */
+    private void parityAcceptance() throws Exception {
+        openDrawer(); clickInDrawer("Native workspace"); await(() -> field("composer", EditText.class) != null && field("chat", ChatState.class).loaded);
+        // Settle conv_a: the latest root was interrupted, which is when the desktop offers Continue.
+        String latest;
+        synchronized (LOCK) {
+            JSONObject last = null;
+            for (JSONObject task : tasks) {
+                if (!ChatState.terminal(task.optString("status"))) { put(task, "status", "completed"); event(task.optString("id"), "run_current", "task_completed", obj("status", "completed", "reply", "Done.").toString()); }
+                if (task.optString("conversation_id").equals("conv_a") && task.optString("parent_id").isEmpty() && (last == null || (task.optString("created_at") + task.optString("id")).compareTo(last.optString("created_at") + last.optString("id")) > 0)) last = task;
+            }
+            latest = last.optString("id");
+            put(last, "status", "interrupted"); put(last, "control", obj("task_id", latest, "revision", 2, "user_interrupted", false));
+            event(latest, "run_current", "task_interrupted", obj("status", "interrupted", "summary", "[WIP] half").toString());
+        }
+        int creates = count("/api/tasks", "POST");
+        onMain(() -> field("composer", EditText.class).setText(""));
+        // Re-read until the phone sees the settled state (a refresh may already be in flight).
+        await(() -> { invokeWith("refreshScope", new Class<?>[]{boolean.class}, true); JSONObject seen = field("chat", ChatState.class).tasks.get(latest);
+            return seen != null && "interrupted".equals(seen.optString("status")) && field("chat", ChatState.class).active("conv_a", "bot_leader", false).isEmpty(); });
+        // 1. Continue: revision-fenced retry, never a disguised new message.
+        clickText("Continue");
+        await(() -> count("/api/tasks/" + latest + "/retry", "POST") == 1);
+        JSONObject retry = lastPost("/api/tasks/" + latest + "/retry").getJSONObject("body");
+        check(retry.getInt("revision") == 2 && retry.getString("assigned_employee_id").equals("bot_leader") && retry.getString("instructions").isEmpty(), "Continue contract: " + retry);
+        await(() -> allText().contains("Continue the unfinished work") && findText("Continue") == null);
+        check(count("/api/tasks", "POST") == creates, "Continue posted a new task");
+        capture("20-continued");
+        // 2. Conversation model/reasoning override: CAS write to the conversation, never the global Bot.
+        onMain(() -> field("modelChip", TextView.class).performClick());
+        await(() -> inDialog("modelSheet", "High") != null);
+        capture("21-model-sheet");
+        onMain(() -> { View high = inDialog("modelSheet", "High"); check(high.performClick(), "Reasoning chip not clickable"); });
+        await(() -> count("/api/conversations/conv_a/model", "POST") == 1);
+        JSONObject model = lastPost("/api/conversations/conv_a/model").getJSONObject("body");
+        check(model.getInt("revision") == 0 && model.getString("employee_id").equals("bot_leader") && model.getString("project_id").equals("proj_native")
+                && model.getJSONObject("selection").getString("thinking_level").equals("high") && model.getJSONObject("selection").getString("model_id").equals("fixture-model"), "Conversation model contract: " + model);
+        check(count("/api/employees/bot_leader", "POST") == 0, "Project conversation changed the global Bot");
+        await(() -> field("modelSheet", Dialog.class) == null && String.valueOf(field("modelChip", TextView.class).getContentDescription()).contains("this conversation only"));
+        // 3. Context ring from the root's session stats, then /compact as a local command.
+        await(() -> "25%".contentEquals(field("contextChip", TextView.class).getText()));
+        // Slash suggestions: /compact plus this Bot's active skills; tapping completes the command.
+        onMain(() -> field("composer", EditText.class).setText("/"));
+        await(() -> findText("/release-notes") != null && findText("/compact") != null && findText("/retired") == null);
+        check(param(last("/api/skills").getString("query"), "employee_id").equals("bot_leader"), "Skills read for the wrong Bot");
+        clickText("/compact"); await(() -> "/compact ".contentEquals(field("composer", EditText.class).getText()) && findText("/release-notes") == null);
+        onMain(() -> { field("composer", EditText.class).append("keep API notes"); field("sendButton", View.class).performClick(); });
+        String root = "task_continue1";
+        await(() -> count("/api/tasks/" + root + "/compact", "POST") == 1);
+        check(lastPost("/api/tasks/" + root + "/compact").getJSONObject("body").getString("instructions").equals("keep API notes"), "Compact instructions");
+        await(() -> field("composer", EditText.class).length() == 0 && String.valueOf(field("contextChip", TextView.class).getText()).matches("~?6%"));
+        check(count("/api/tasks", "POST") == creates, "/compact was sent as a model task");
+        // 4. Attachments: raw upload per draft scope, remove one, attachment-only send binds the rest.
+        long stamp = System.nanoTime() % 1000000;
+        String imageName = "parity-" + stamp + ".png", noteName = "notes-" + stamp + ".txt";
+        Uri image = mediaFile(imageName, ARTIFACT), note = mediaFile(noteName, "hello".getBytes(StandardCharsets.UTF_8));
+        onMain(() -> {
+            try {
+                Method scope = MainActivity.class.getDeclaredMethod("pickScope"); scope.setAccessible(true); Object picked = scope.invoke(activity);
+                Method queue = MainActivity.class.getDeclaredMethod("queueAttachments", picked.getClass(), List.class); queue.setAccessible(true);
+                queue.invoke(activity, picked, java.util.Arrays.asList(image, note));
+            } catch (Exception error) { throw new RuntimeException(error); }
+        });
+        await(() -> count("/api/attachments", "POST") == 2 && findText(imageName) != null && findText(noteName) != null && findText("Uploading…") == null);
+        JSONObject upload = lastPost("/api/attachments");
+        check(upload.getString("type").equals("application/octet-stream") && param(upload.getString("query"), "channel").equals("project") && param(upload.getString("query"), "conversation_id").equals("conv_a")
+                && param(upload.getString("query"), "project_id").equals("proj_native"), "Attachment scope: " + upload);
+        capture("22-attachments");
+        // Uploads run in parallel, so IDs are looked up by name rather than assumed by order.
+        String noteId, imageId; synchronized (LOCK) { noteId = attachmentIds.get(noteName); imageId = attachmentIds.get(imageName); }
+        clickDescription("Remove attachment " + noteName);
+        await(() -> count("/api/attachments/" + noteId, "DELETE") == 1 && findText(noteName) == null);
+        onMain(() -> field("sendButton", View.class).performClick());
+        await(() -> count("/api/tasks", "POST") == creates + 1);
+        JSONObject sent = lastPost("/api/tasks").getJSONObject("body");
+        check(sent.getJSONArray("attachment_ids").length() == 1 && sent.getJSONArray("attachment_ids").getString(0).equals(imageId)
+                && sent.getString("description").equals("Please review the attached files."), "Attachment task contract: " + sent);
+        await(() -> findText(imageName) == null && allText().contains(imageName + " · "));
+        // 5. Notification inbox: baseline first (no replay), then one finished root; tap opens its chat.
+        onMain(() -> notificationPrefs().edit().clear().commit());
+        await(() -> !field("notificationsLoading", Boolean.class));
+        onMain(() -> invokeNow("pollNotifications")); await(() -> !field("notificationsLoading", Boolean.class) && count("/api/task-notifications", "GET") >= 1);
+        check(((java.util.Set<?>) field("notificationUnread", java.util.Set.class)).isEmpty(), "Baseline replayed old history");
+        notifyPending = true;
+        onMain(() -> invokeNow("pollNotifications")); await(() -> ((java.util.Set<?>) field("notificationUnread", java.util.Set.class)).size() == 1);
+        onMain(() -> invokeWith("showPanel", new Class<?>[]{String.class}, "notifications"));
+        await(() -> findText("Completed · Native project · Native workspace") != null); capture("23-notifications");
+        clickText("Completed · Native project · Native workspace");
+        await(() -> field("panel", String.class).isEmpty() && field("inChat", Boolean.class) && "conv_a".equals(ChatState.string(field("conversation", JSONObject.class), "id")) && field("locateTask", String.class).isEmpty());
+        check(((java.util.Set<?>) field("notificationUnread", java.util.Set.class)).isEmpty() && count("/api/tasks/task_old", "GET") >= 1, "Notification navigation did not re-read ownership");
+        // 6. Chat history search: body search across projects, then open and locate the hit.
+        onMain(() -> invokeWith("openSearch", new Class<?>[]{String.class}, "native"));
+        await(() -> findText("1 results") != null); capture("24-search");
+        check(param(last("/api/history/search").getString("query"), "q").equals("native"), "Search query");
+        clickText("…Your native project is ready…");
+        await(() -> field("panel", String.class).isEmpty() && field("inChat", Boolean.class) && field("locateTask", String.class).isEmpty());
+        // 7. Artifact download: preflight + system save panel (cancel writes nothing), then a streamed save.
+        onMain(() -> invokeWith("startDownload", new Class<?>[]{String.class, String.class}, "proj_native", "build/app-release.apk"));
+        await(() -> field("pendingDownload", String[].class) != null);
+        check(param(last("/api/files/download").getString("query"), "check").equals("1"), "Download skipped the preflight");
+        onMain(() -> activity.finishActivity(53)); await(() -> field("pendingDownload", String[].class) == null && field("foreground", Boolean.class));
+        Uri target = mediaFile("artifact-" + stamp + ".apk", new byte[0]);
+        onMain(() -> {
+            try {
+                Field pending = MainActivity.class.getDeclaredField("pendingDownload"); pending.setAccessible(true);
+                pending.set(activity, new String[]{"proj_native", "build/app-release.apk", "file", "app-release.apk", String.valueOf(ARTIFACT.length)});
+            } catch (Exception error) { throw new RuntimeException(error); }
+            invokeWith("finishDownload", new Class<?>[]{Uri.class}, target);
+        });
+        await(() -> allText().contains("Saved to phone: app-release.apk"));
+        try (InputStream in = getTargetContext().getContentResolver().openInputStream(target)) {
+            ByteArrayOutputStream copy = new ByteArrayOutputStream(); byte[] buffer = new byte[4096]; int n; while ((n = in.read(buffer)) > 0) copy.write(buffer, 0, n);
+            check(java.util.Arrays.equals(copy.toByteArray(), ARTIFACT), "Downloaded bytes differ");
+        }
+        // 7b. Folder ZIP: folder=1&check=1 preflight names the zip, then folder=1 streams it.
+        onMain(() -> invokeWith("startFolderDownload", new Class<?>[]{String.class, String.class}, "proj_native", "build"));
+        await(() -> field("pendingDownload", String[].class) != null);
+        JSONObject folderCheck = last("/api/files/download");
+        check(param(folderCheck.getString("query"), "folder").equals("1") && param(folderCheck.getString("query"), "check").equals("1") && param(folderCheck.getString("query"), "path").equals("build"), "Folder download skipped the folder preflight");
+        String[] zipRequest = field("pendingDownload", String[].class);
+        check(zipRequest[2].equals("folder") && zipRequest[3].equals("build.zip"), "Folder preflight name not used");
+        onMain(() -> activity.finishActivity(53)); await(() -> field("foreground", Boolean.class));
+        Uri zipTarget = mediaFile("folder-" + stamp + ".zip", new byte[0]);
+        onMain(() -> {
+            try { Field pending = MainActivity.class.getDeclaredField("pendingDownload"); pending.setAccessible(true); pending.set(activity, zipRequest); }
+            catch (Exception error) { throw new RuntimeException(error); }
+            invokeWith("finishDownload", new Class<?>[]{Uri.class}, zipTarget);
+        });
+        await(() -> allText().contains("Saved to phone: build.zip"));
+        check(param(last("/api/files/download").getString("query"), "folder").equals("1") && param(last("/api/files/download").getString("query"), "check").isEmpty(), "Folder stream not requested as folder=1");
+        try (InputStream in = getTargetContext().getContentResolver().openInputStream(zipTarget)) {
+            ByteArrayOutputStream copy = new ByteArrayOutputStream(); byte[] buffer = new byte[4096]; int n; while ((n = in.read(buffer)) > 0) copy.write(buffer, 0, n);
+            check(java.util.Arrays.equals(copy.toByteArray(), FOLDER_ZIP), "Folder zip bytes differ");
+        }
+        for (Uri uri : new Uri[]{image, note, target, zipTarget}) getTargetContext().getContentResolver().delete(uri, null, null);
+        // 8. Loop plans (all projects): view, stop after confirmation with the shown revision, resume, open the read-only Loop chat.
+        loopStatus = "active"; loopRevision = 1;
+        onMain(() -> invokeWith("showPanel", new Class<?>[]{String.class}, "loops"));
+        await(() -> inPanel("Net watch") != null && allText().contains("Every 1 hour · until the end time") && allText().contains("A Bot, from a chat") && allText().contains("Native project") && inPanel("Waiting") != null);
+        capture("25-loops");
+        int loopPosts = count("/api/loops/loop-fixture", "POST");
+        clickInPanel("Stop"); uiSee("Stop this Loop?"); uiClick("OK");
+        await(() -> count("/api/loops/loop-fixture", "POST") == loopPosts + 1 && inPanel("Paused") != null && inPanel("Resume") != null);
+        JSONObject stopBody = lastPost("/api/loops/loop-fixture").getJSONObject("body");
+        check(stopBody.getInt("revision") == 1 && !stopBody.getBoolean("active"), "Loop stop contract: " + stopBody);
+        clickInPanel("Resume");
+        await(() -> count("/api/loops/loop-fixture", "POST") == loopPosts + 2 && inPanel("Waiting") != null);
+        JSONObject resumeBody = lastPost("/api/loops/loop-fixture").getJSONObject("body");
+        check(resumeBody.getInt("revision") == 2 && resumeBody.getBoolean("active"), "Loop resume contract: " + resumeBody);
+        clickInPanel("View conversation");
+        await(() -> field("panel", String.class).isEmpty() && field("inChat", Boolean.class) && "conv_loop".equals(ChatState.string(field("conversation", JSONObject.class), "id"))
+                && field("composer", EditText.class) != null && !field("composer", EditText.class).isEnabled());
+        // 9. Saved workflows: read-only steps with members, order and parallel starts.
+        onMain(() -> invokeWith("showPanel", new Class<?>[]{String.class}, "workflows"));
+        await(() -> inPanel("Build & review") != null && allText().contains("1. Frontend · Build the app · starts together") && allText().contains("3. Frontend · Check the build · after steps 1, 2"));
+        capture("26-workflows");
+        invoke("closePanel");
+    }
+    private android.content.SharedPreferences notificationPrefs() { return getTargetContext().getSharedPreferences("botsteam_notifications", 0); }
+    private View inDialog(String name, String text) { Dialog dialog = field(name, Dialog.class); return dialog == null || dialog.getWindow() == null ? null : find(dialog.getWindow().getDecorView(), text, false); }
+    private Uri mediaFile(String name, byte[] data) throws Exception {
+        android.content.ContentValues values = new android.content.ContentValues();
+        values.put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, name);
+        values.put(android.provider.MediaStore.MediaColumns.MIME_TYPE, name.endsWith(".png") ? "image/png" : name.endsWith(".apk") ? "application/vnd.android.package-archive" : "text/plain");
+        Uri uri = getTargetContext().getContentResolver().insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+        check(uri != null, "MediaStore insert failed");
+        try (OutputStream out = getTargetContext().getContentResolver().openOutputStream(uri, "wt")) { out.write(data); }
+        return uri;
+    }
     private void share(String text) {
         callActivityOnNewIntent(activity, new Intent(getTargetContext(), MainActivity.class)
                 .setAction(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text));
@@ -222,9 +508,14 @@ public final class SmokeTestRunner extends Instrumentation {
         onMain(() -> check(field("tokenInput", EditText.class).getText().toString().equals(importedToken), "Late load undid import"));
         // Cold launch, not recreation: one foreground automatic login with saved credentials.
         onMain(activity::finish); await(() -> field("destroyed", Boolean.class));
+        // The computer is unreachable at launch: saved credentials retry on their own (backoff), then recover.
+        offlineLogins.set(0); loginOffline = true;
         activity = startActivitySync(new Intent(getTargetContext(), MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        await(() -> offlineLogins.get() >= 1 && field("connectionStatus", TextView.class).getText().toString().contains("Retrying automatically"));
+        check(field("api", ApiClient.class) == null && field("connectButton", TextView.class).isEnabled(), "Offline restore must stay on the form with Connect available");
+        loginOffline = false;
         await(() -> findInDrawer("Native workspace") != null);
-        check(count("/api/remote-access/login", "POST") == logins + 1, "Saved cold start did not restore exactly once");
+        check(count("/api/remote-access/login", "POST") == logins + 1, "Saved cold start did not restore exactly once after the computer came back");
         clickInDrawer("Native workspace"); onMain(() -> field("composer", EditText.class).setText("keep draft on cancelled share"));
         ApiClient original = field("api", ApiClient.class);
         onMain(() -> { share(details); field("connectionDialog", AlertDialog.class).getButton(AlertDialog.BUTTON_NEGATIVE).performClick();
@@ -265,8 +556,10 @@ public final class SmokeTestRunner extends Instrumentation {
         streamStatus = 403; invoke("stopStream"); invoke("startStream");
         await(() -> field("connectionPolicy", ConnectionPolicy.class).state() == ConnectionPolicy.State.FAILED);
         int deniedStreams = count("/api/events", "GET");
+        onMain(() -> invokeNow("startStream")); Thread.sleep(600);
+        check(count("/api/events", "GET") == deniedStreams, "403 stream retried without leaving the app");
         onMain(() -> { callActivityOnPause(activity); callActivityOnResume(activity); invokeNow("startStream"); }); Thread.sleep(1200);
-        check(count("/api/events", "GET") == deniedStreams && field("chatStatus", TextView.class).getText().toString().contains("failed"), "403 stream retried or failed state missing");
+        check(count("/api/events", "GET") == deniedStreams + 1 && field("chatStatus", TextView.class).getText().toString().contains("failed"), "403 stream not re-evaluated exactly once on return, or failed state missing");
         streamStatus = 0; invoke("goBack"); clickInDrawer("Native workspace");
         await(() -> field("connectionPolicy", ConnectionPolicy.class).state() == ConnectionPolicy.State.LIVE);
         oversizedEvents = true; invoke("stopStream"); invoke("startStream");
@@ -275,6 +568,11 @@ public final class SmokeTestRunner extends Instrumentation {
         check(count("/api/events", "GET") == limitedStreams, "Oversized SSE reopened after resume");
         oversizedEvents = false; invoke("goBack"); clickInDrawer("Native workspace");
         await(() -> field("connectionPolicy", ConnectionPolicy.class).state() == ConnectionPolicy.State.LIVE);
+        ApiClient live = field("api", ApiClient.class); int beforeExpiry = count("/api/remote-access/login", "POST"), renewed = live.reauthentications();
+        expireOnce = true; invoke("stopStream"); invoke("startStream");
+        await(() -> !expireOnce && field("connectionPolicy", ConnectionPolicy.class).state() == ConnectionPolicy.State.LIVE && count("/api/remote-access/login", "POST") == beforeExpiry + 1);
+        check(field("api", ApiClient.class) == live && live.reauthentications() == renewed + 1, "Expired session was not renewed silently in place");
+        // Still rejected after signing in again (device removed): back to the form, no login loop.
         streamStatus = 401; invoke("stopStream"); invoke("startStream");
         await(() -> field("api", ApiClient.class) == null && field("connectionStatus", TextView.class).getText().toString().contains("expired"));
         int expiredLogins = count("/api/remote-access/login", "POST");
@@ -324,6 +622,9 @@ public final class SmokeTestRunner extends Instrumentation {
     }
     private void restorationAndLateAttach() throws Exception {
         clickInDrawer("Native workspace");
+        // This case tests a fresh dispatch target after recreation, not steering a live run.
+        await(() -> field("chat", ChatState.class).loaded); invoke("stopCurrent");
+        await(() -> field("chat", ChatState.class).active("conv_a", "bot_frontend", false).isEmpty());
         onMain(() -> {
             try {
                 Field team = MainActivity.class.getDeclaredField("team"), bot = MainActivity.class.getDeclaredField("botId"); team.setAccessible(true); bot.setAccessible(true);
@@ -360,6 +661,216 @@ public final class SmokeTestRunner extends Instrumentation {
         check(count("/api/events", "GET") == before, "Oversized event caused infinite reconnect");
         onMain(() -> check(field("chat", ChatState.class).streamLimited, "Oversized stream not marked terminal"));
         oversizedEvents = false;
+    }
+    // ---------------------------------------------------------------- Permission modes and SSH reconnect
+    // Sheets and confirmation dialogs are separate windows, so these checks read and click the
+    // focused window through the accessibility tree, as a user would.
+    private static boolean uiMatches(android.view.accessibility.AccessibilityNodeInfo node, String value) {
+        CharSequence text = node.getText(), description = node.getContentDescription();
+        return (text != null && value.equalsIgnoreCase(text.toString())) || (description != null && description.toString().startsWith(value + " · "));
+    }
+    private static android.view.accessibility.AccessibilityNodeInfo uiNode(android.view.accessibility.AccessibilityNodeInfo node, String value, String type) {
+        if (node == null) return null;
+        if (type != null ? type.contentEquals(node.getClassName() == null ? "" : node.getClassName()) : uiMatches(node, value)) return node;
+        for (int i = 0; i < node.getChildCount(); i++) { android.view.accessibility.AccessibilityNodeInfo found = uiNode(node.getChild(i), value, type); if (found != null) return found; }
+        return null;
+    }
+    private static void uiCollect(android.view.accessibility.AccessibilityNodeInfo node, StringBuilder out) {
+        if (node == null) return;
+        if (node.getText() != null && !node.isPassword()) out.append(node.getText()).append('\n');
+        for (int i = 0; i < node.getChildCount(); i++) uiCollect(node.getChild(i), out);
+    }
+    private android.view.accessibility.AccessibilityNodeInfo uiRoot() { try { return getUiAutomation().getRootInActiveWindow(); } catch (RuntimeException unavailable) { return null; } }
+    private String uiText() { StringBuilder out = new StringBuilder(); uiCollect(uiRoot(), out); return out.toString(); }
+    private void uiAwait(String what, BooleanSupplier condition) throws Exception {
+        for (int i = 0; i < 200; i++) { waitForIdleSync(); if (condition.getAsBoolean()) return; Thread.sleep(50); }
+        throw new AssertionError("Timed out waiting for " + what + " in the focused window:\n" + uiText());
+    }
+    private void uiSee(String value) throws Exception { uiAwait("\"" + value + "\"", () -> uiText().contains(value)); }
+    private void uiGone(String value) throws Exception { uiAwait("no \"" + value + "\"", () -> uiRoot() != null && !uiText().contains(value)); }
+    private android.view.accessibility.AccessibilityNodeInfo uiTarget(String value) {
+        android.view.accessibility.AccessibilityNodeInfo node = uiNode(uiRoot(), value, null);
+        while (node != null && !node.isClickable()) node = node.getParent();
+        return node != null && node.isEnabled() ? node : null;
+    }
+    private void uiClick(String value) throws Exception {
+        // A sheet can re-render between lookup and click (e.g. after a save reply); look up and click as one step.
+        for (int i = 0; i < 200; i++) {
+            waitForIdleSync();
+            android.view.accessibility.AccessibilityNodeInfo target = uiTarget(value);
+            if (target != null && target.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)) { waitForIdleSync(); return; }
+            Thread.sleep(50);
+        }
+        throw new AssertionError("Could not click \"" + value + "\" in the focused window:\n" + uiText());
+    }
+    private void uiEnter(String text) throws Exception {
+        uiAwait("editable input", () -> uiNode(uiRoot(), null, "android.widget.EditText") != null);
+        Bundle arguments = new Bundle(); arguments.putCharSequence(android.view.accessibility.AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
+        check(uiNode(uiRoot(), null, "android.widget.EditText").performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_SET_TEXT, arguments), "Could not enter text"); waitForIdleSync();
+    }
+    private String chip(String name) throws Exception { AtomicReference<String> out = new AtomicReference<>(""); onMain(() -> { TextView view = field(name, TextView.class); out.set(view == null || view.getVisibility() != View.VISIBLE ? "<hidden>" : view.getText().toString()); }); return out.get(); }
+    private void awaitChip(String label) throws Exception { try { await(() -> { TextView view = field("permissionChip", TextView.class); return view != null && label.contentEquals(view.getText()); }); } catch (AssertionError late) { throw new AssertionError("Permission chip is \"" + chip("permissionChip") + "\", expected \"" + label + "\"", late); } }
+    private static JSONArray savedCapabilities() throws Exception { return lastPost("/api/permission-policy").getJSONObject("body").getJSONArray("capabilities"); }
+
+    private void permissionModes() throws Exception {
+        final String path = "/api/permission-policy";
+        policy = new JSONArray(); sshFixture = true;
+        // A directoryless direct chat has no project policy and therefore no chip.
+        invoke("goBack"); invoke("loadHome"); openDrawer(); clickInDrawer("Frontend"); await(() -> field("composer", EditText.class) != null && field("permissionChip", TextView.class) != null);
+        check(chip("permissionChip").equals("<hidden>"), "A directoryless chat shows a permission chip");
+        invoke("goBack"); openDrawer(); clickInDrawer("Native workspace"); awaitChip("Ask");
+        check(!allText().contains("SSH not connected"), "A local project shows the SSH banner");
+        int posts = count(path, "POST");
+        // Escalation: confirm first, one whole-list POST, chip follows the acknowledged policy.
+        onMain(() -> check(field("permissionChip", TextView.class).performClick(), "Permission chip is not tappable"));
+        uiSee("Project permissions"); uiSee("/fixture/project"); uiSee("Trust this project"); capture("12-permission-sheet");
+        uiClick("Allow project edits"); uiSee("Raise project permissions?");
+        check(count(path, "POST") == posts && chip("permissionChip").equals("Ask"), "Policy was written or shown before the confirmation");
+        uiClick("OK"); await(() -> count(path, "POST") == posts + 1);
+        check(savedCapabilities().toString().equals("[\"file_write\"]"), "Allow edits saved " + savedCapabilities()); awaitChip("Edits");
+        // Downgrade: no confirmation.
+        uiClick("Ask each time"); await(() -> count(path, "POST") == posts + 2);
+        check(savedCapabilities().length() == 0, "Ask saved " + savedCapabilities()); awaitChip("Ask");
+        check(!uiText().contains("Raise project permissions?"), "A downgrade asked for confirmation");
+        // A failed save keeps the old mode, is not resent, and the real policy is read again.
+        policyFail = true; uiClick("Trust this project"); uiSee("Raise project permissions?"); uiClick("OK");
+        await(() -> count(path, "POST") == posts + 3); uiSee("Save not confirmed and not retried"); Thread.sleep(700);
+        check(count(path, "POST") == posts + 3, "A failed permission save was sent again"); awaitChip("Ask");
+        // Custom capabilities: the saved list plus one ticked capability.
+        uiClick("Custom capabilities & revoke…"); uiSee("Save project permissions"); uiSee("Desktop control"); capture("13-capability-sheet");
+        uiClick("SSH sudo elevation"); uiClick("Save project permissions"); uiSee("Raise project permissions?"); uiClick("OK");
+        await(() -> count(path, "POST") == posts + 4);
+        check(savedCapabilities().toString().equals("[\"sudo\"]"), "Custom saved " + savedCapabilities()); awaitChip("Custom");
+        uiSee("Custom permissions"); invoke("closePolicy");
+    }
+    private void sshOffline() throws Exception { sshConnected = false; sshStage = ""; invoke("loadSsh"); uiSee("SSH not connected"); uiAwait("idle Reconnect", () -> uiTarget("Reconnect") != null); }
+    /** Connected as the server reports it: the attempt finished and the workspace chip says so. */
+    private void sshUp() throws Exception {
+        try { await(() -> !field("sshBusy", Boolean.class) && String.valueOf(field("workspaceChip", TextView.class).getContentDescription()).endsWith("Connected")); }
+        catch (AssertionError late) { throw new AssertionError("SSH did not reach Connected; focused window:\n" + uiText(), late); }
+        check(!allText().contains("SSH not connected") && !allText().contains("SSH connecting"), "Banner still shown while connected");
+    }
+    private void sshReconnect() throws Exception {
+        final String reconnect = "/api/ssh/reconnect", connect = "/api/ssh/connections", trust = "/api/ssh/connections/conn-1/trust", sudo = "/api/ssh/credentials/requests/sudo-1";
+        final String secret = "fixture-ssh-password-not-real";
+        invoke("goBack"); openDrawer(); clickInDrawer("Remote project"); clickInDrawer("Remote workspace"); await(() -> field("composer", EditText.class) != null && "proj_ssh".equals(field("project", JSONObject.class).optString("id")));
+        uiSee("SSH not connected"); check(chip("permissionChip").equals("Custom"), "SSH project permission chip: " + chip("permissionChip"));
+        // Saved credentials are enough.
+        sshMode = "ready"; uiClick("Reconnect"); sshUp();
+        check(count(reconnect, "POST") == 1 && lastPost(reconnect).getJSONObject("body").getString("project_id").equals("proj_ssh"), "Reconnect request");
+        // A password is needed: typed once, sent once to the saved profile, never kept.
+        sshOffline(); sshMode = "credential"; uiClick("Reconnect"); uiSee("SSH login password"); uiSee("deploy@build.example.com:22");
+        android.view.accessibility.AccessibilityNodeInfo input = uiNode(uiRoot(), "", "android.widget.EditText");
+        check(input != null && input.isPassword(), "Secret field is missing or not a password field");
+        Bundle typed = new Bundle(); typed.putCharSequence(android.view.accessibility.AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, secret);
+        check(input.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_SET_TEXT, typed), "Could not type the secret");
+        onMain(() -> check((field("sshDialog", android.app.Dialog.class).getWindow().getAttributes().flags & WindowManager.LayoutParams.FLAG_SECURE) != 0, "Secret sheet is not a secure window"));
+        uiClick("Connect"); await(() -> count(connect, "POST") == 1); sshUp();
+        JSONObject sent = lastPost(connect).getJSONObject("body");
+        check(sent.getString("profile_id").equals("prof-1") && sent.getInt("profile_revision") == 3 && sent.getString("credential").equals(secret), "SSH connect body " + sent.names());
+        Thread.sleep(600); check(count(connect, "POST") == 1, "The SSH credential was sent again");
+        onMain(() -> check(field("sshDialog", android.app.Dialog.class) == null && !allText().contains(secret), "The secret sheet or its text is still present"));
+        check(!getTargetContext().getSharedPreferences("native_drafts", 0).getAll().toString().contains(secret), "The secret reached stored drafts");
+        // First contact: the user may trust the offered key.
+        sshOffline(); sshMode = "hostkey"; uiClick("Reconnect"); uiSee("Verify the host key"); uiSee("SHA256:fixtureOfferedKey"); capture("14-host-key-first");
+        uiClick("Trust & continue"); await(() -> count(trust, "POST") == 1); sshUp();
+        JSONObject accepted = lastPost(trust).getJSONObject("body");
+        check(accepted.getBoolean("accept") && accepted.getString("attempt_id").equals("conn-1") && accepted.getString("challenge_id").equals("ch-1") && accepted.getString("fingerprint").equals("SHA256:fixtureOfferedKey"), "Trust body " + accepted);
+        // A changed key can only be refused on the phone.
+        sshOffline(); sshMode = "hostkey_changed"; uiClick("Reconnect"); uiSee("Host key changed"); uiSee("SHA256:fixturePinnedKey"); capture("15-host-key-changed");
+        check(uiNode(uiRoot(), "Trust & continue", null) == null, "A changed host key can be accepted on the phone");
+        uiClick("Reject"); await(() -> count(trust, "POST") == 2);
+        check(!lastPost(trust).getJSONObject("body").getBoolean("accept"), "Reject accepted the host key"); uiSee("SSH not connected");
+        // Helper install needs explicit consent for the offered plan.
+        sshOffline(); sshMode = "install"; uiClick("Reconnect"); uiSee("Install remote tool helper"); uiSee("/home/deploy/.botsteam-remote");
+        uiClick("Install & continue"); await(() -> count("/api/ssh/connections/conn-1/install", "POST") == 1); sshUp();
+        JSONObject plan = lastPost("/api/ssh/connections/conn-1/install").getJSONObject("body");
+        check(plan.getString("manifest_hash").equals("mh-1") && plan.getString("platform").equals("linux/amd64"), "Install body " + plan);
+        // The computer could not read its saved credentials.
+        sshOffline(); sshMode = "vault"; int attempts = count(reconnect, "POST"); uiClick("Reconnect"); uiSee("Credential vault unavailable on the computer"); uiSee("Retry");
+        Thread.sleep(500); check(count(reconnect, "POST") == attempts + 1, "Reconnect was repeated automatically");
+        onMain(() -> field("sshDialog", android.app.Dialog.class).dismiss()); uiSee("SSH not connected");
+        // Managed sudo: only this project's prompt, cancelled with one request.
+        sudoPending = true; invoke("loadSsh"); uiSee("Sudo password required"); uiSee("apt-get update");
+        check(!uiText().contains("other-project-command"), "Another project's sudo prompt is shown"); capture("16-sudo-prompt");
+        uiClick("Cancel"); await(() -> count(sudo, "POST") == 1);
+        check(lastPost(sudo).getJSONObject("body").optBoolean("cancel") && !lastPost(sudo).getJSONObject("body").has("secret"), "Sudo cancel body"); uiGone("Sudo password required");
+        sshMode = "ready";
+    }
+    // ---------------------------------------------------------------- Sidebar sync and folder picker
+    private void folderPickerAndListSync() throws Exception {
+        // No refresh button: a conversation created on the computer shows up in the open sidebar by itself.
+        invoke("goBack"); openDrawer(); onMain(() -> { @SuppressWarnings("unchecked") java.util.Set<String> open = field("expandedProjects", java.util.Set.class); open.add("proj_native"); });
+        await(() -> findInDrawer("Native workspace") != null);
+        onMain(() -> check(find(field("drawer", View.class), "Refresh", true) == null && find(field("drawer", View.class), "刷新", true) == null, "The sidebar still has a refresh button"));
+        check(findInDrawer("Created on the computer") == null, "Fixture conversation leaked early");
+        computerConversation = true;
+        await(() -> findInDrawer("Created on the computer") != null);
+        // Adding a folder browses the computer instead of asking for a typed path.
+        invoke("addProject"); uiSee("/Users/fixture"); uiSee("Code");
+        check(!uiText().contains(".config"), "Hidden folders are listed by default");
+        uiClick("Code"); uiSee("/Users/fixture/Code"); uiClick("picked-app"); uiSee("No subfolders"); capture("17-folder-picker");
+        uiClick("Use this folder"); await(() -> count("/api/projects", "POST") == 1);
+        check(lastPost("/api/projects").getJSONObject("body").getString("root_path").equals("/Users/fixture/Code/picked-app"), "Picked folder body " + lastPost("/api/projects"));
+        await(() -> findInDrawer("picked-app") != null);
+        invoke("addProject"); uiSee("/Users/fixture"); uiClick("Code"); uiSee("/Users/fixture/Code"); uiClick("New folder"); uiSee("Create on the computer inside");
+        uiEnter("../escape"); uiClick("Create");
+        check(uiNode(uiRoot(), null, "android.widget.EditText").getError() != null, "Invalid folder name accepted"); check(count("/api/local/directories/create", "POST") == 0, "Invalid folder name posted");
+        uiEnter("picked-app"); uiClick("Create"); uiSee("already has that name");
+        check(uiNode(uiRoot(), null, "android.widget.EditText").getText().toString().equals("picked-app"), "Conflict lost folder name");
+        lostFolder = true;
+        uiEnter("mobile-app"); uiClick("Create"); uiSee("Creation not confirmed; not retried");
+        check(count("/api/local/directories/create", "POST") == 2, "Lost folder creation was replayed");
+        uiClick("View parent"); uiSee("mobile-app"); uiClick("mobile-app"); uiSee("/Users/fixture/Code/mobile-app");
+        uiClick("New folder"); uiSee("Create on the computer inside"); uiEnter("新项目"); uiClick("Create"); uiSee("/Users/fixture/Code/mobile-app/新项目"); capture("18-new-folder");
+        uiClick("Use this folder"); await(() -> count("/api/projects", "POST") == 2);
+        check(lastPost("/api/projects").getJSONObject("body").optString("root_path").equals("/Users/fixture/Code/mobile-app/新项目"), "New folder not used as project root");
+        legacyFolders = true; invoke("addProject"); uiSee("Update the computer App to create folders");
+        check(!uiNode(uiRoot(), "New folder", null).isEnabled(), "Old computer still offers creation"); invoke("closeFolderPicker"); legacyFolders = false;
+    }
+    private void steeringAcceptance(String taskID) throws Exception {
+        String endpoint = "/api/tasks/" + taskID + "/steer";
+        int tasksBefore = count("/api/tasks", "POST"), posts = count(endpoint, "POST");
+        await(() -> !field("sending", Boolean.class));
+        onMain(() -> {
+            check(field("composer", EditText.class).getHint().toString().contains("Steer"), "Missing visible Steer mode");
+            field("composer", EditText.class).setText("Phone steering " + taskID); field("sendButton", View.class).performClick(); field("sendButton", View.class).performClick();
+        });
+        await(() -> count(endpoint, "POST") == posts + 1 && field("composer", EditText.class).length() == 0);
+        await(() -> allText().contains("Queued · not yet delivered"));
+        JSONObject request = lastPost(endpoint).getJSONObject("body"); check(request.optString("expected_run_id").equals("run_current") && request.optString("message").equals("Phone steering " + taskID), "Steer root/run contract");
+        String id = "steer_fixture_" + steerSequence;
+        event(taskID, "run_current", "steer_delivered", obj("id", id).toString());
+        event(taskID, "run_current", "steer_recipient_failed", obj("id", id, "recipient_task_id", "task_child", "employee_id", "bot_frontend").toString());
+        await(() -> allText().contains("Delivered to Bot context") && findText("Restore to draft") != null);
+        onMain(() -> field("composer", EditText.class).setText("keep my new draft")); clickText("Restore to draft");
+        onMain(() -> check(field("composer", EditText.class).getText().toString().equals("keep my new draft"), "Steer restore overwrote a new draft"));
+        onMain(() -> field("composer", EditText.class).setText("")); clickText("Restore to draft");
+        onMain(() -> check(field("composer", EditText.class).getText().toString().equals("Phone steering " + taskID), "Steer could not restore the exact message"));
+        steerLost = true;
+        onMain(() -> { field("composer", EditText.class).setText("steer response lost"); field("sendButton", View.class).performClick(); });
+        await(() -> !field("sending", Boolean.class)); Thread.sleep(200);
+        check(count(endpoint, "POST") == posts + 2 && count("/api/tasks", "POST") == tasksBefore, "Steer created a new task or replayed a write");
+        onMain(() -> check(field("composer", EditText.class).getText().toString().equals("steer response lost"), "Lost Steer response erased draft"));
+        onMain(() -> field("composer", EditText.class).setText(""));
+    }
+    private void handoverAcceptance() throws Exception {
+        synchronized (LOCK) {
+            for (JSONObject task : tasks) if (task.optString("project_id").equals("proj_native") && task.optString("conversation_id").equals("conv_a")) task.put("status", "cancelled");
+            tasks.add(task("task_handover", "proj_native", "conv_a", "project", "running", "Old direct run").put("mode", "direct").put("assigned_employee_id", "bot_frontend"));
+        }
+        openDrawer(); clickInDrawer("Native workspace"); await(() -> field("chat", ChatState.class).loaded);
+        int posts = count("/api/tasks", "POST"), stops = count("/api/team/stop", "POST");
+        onMain(() -> {
+            try { Field target = MainActivity.class.getDeclaredField("team"); target.setAccessible(true); target.set(activity, true);
+                Field bot = MainActivity.class.getDeclaredField("botId"); bot.setAccessible(true); bot.set(activity, "bot_leader"); }
+            catch (Exception error) { throw new RuntimeException(error); }
+            field("composer", EditText.class).setText("Hand this to the team"); field("sendButton", View.class).performClick();
+        });
+        uiSee("Hand over to Team?"); uiClick("OK");
+        await(() -> count("/api/tasks", "POST") == posts + 1 && !field("sending", Boolean.class));
+        check(count("/api/team/stop", "POST") == stops + 1 && count("/api/tasks/task_handover/steer", "POST") == 0, "Handover steered or failed to stop the direct run");
+        check(lastPost("/api/tasks").getJSONObject("body").optString("mode").equals("leader"), "Handover did not create a Leader turn");
     }
     private void encryption() throws Exception {
         String preference = "native_smoke_connection";
@@ -476,10 +987,134 @@ public final class SmokeTestRunner extends Instrumentation {
         });
     }
     private void capture(String name) throws Exception {
-        onMain(() -> { activity.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE); android.app.Dialog sheet = field("detailSheet", android.app.Dialog.class); if (sheet != null) sheet.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE); }); waitForIdleSync(); Thread.sleep(150);
+        onMain(() -> secure(false)); waitForIdleSync(); Thread.sleep(150);
         Bitmap image = getUiAutomation().takeScreenshot();
         try { check(image != null, "Screenshot unavailable"); try (FileOutputStream out = new FileOutputStream(new File(evidence, name + ".png"))) { image.compress(Bitmap.CompressFormat.PNG, 100, out); } }
-        finally { if (image != null) image.recycle(); onMain(() -> { activity.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE); android.app.Dialog sheet = field("detailSheet", android.app.Dialog.class); if (sheet != null) sheet.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE); }); }
+        finally { if (image != null) image.recycle(); onMain(() -> secure(true)); }
+    }
+    private void secure(boolean on) {
+        List<android.view.Window> windows = new ArrayList<>(); windows.add(activity.getWindow());
+        for (String name : new String[]{"detailSheet", "tasksSheet", "policySheet", "capabilitySheet", "sshDialog"}) { android.app.Dialog sheet = field(name, android.app.Dialog.class); if (sheet != null && sheet.getWindow() != null) windows.add(sheet.getWindow()); }
+        for (android.view.Window window : windows) { if (on) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE); else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE); }
+    }
+    private String sheetText() {
+        android.app.Dialog sheet = field("tasksSheet", android.app.Dialog.class); StringBuilder out = new StringBuilder();
+        if (sheet != null && sheet.getWindow() != null) collect(sheet.getWindow().getDecorView(), out);
+        return out.toString();
+    }
+    private static int usageReads() { synchronized (LOCK) { int count = 0; for (JSONObject request : requests) if (request.optString("path").endsWith("/conversation-usage")) count++; return count; } }
+    /** Token usage: an older computer falls back per round; a current one reports the whole conversation. */
+    /**
+     * Each conversation reopens where it was read: never drawn at the latest first and then moved.
+     * A conversation left at the latest still opens at the latest.
+     */
+    private void readingPosition() throws Exception {
+        synchronized (LOCK) {
+            taskSequence++; JSONObject history = task("task_long", "proj_native", "conv_b", "project", "completed", "Long history");
+            try { history.put("mode", "direct").put("assigned_employee_id", "bot_frontend"); } catch (Exception impossible) { throw new RuntimeException(impossible); }
+            tasks.add(history);
+            StringBuilder reply = new StringBuilder(); for (int i = 1; i <= 80; i++) reply.append("Paragraph ").append(i).append(" of the long reply.\n\n");
+            event("task_long", "run_long", "run_starting", "bot_frontend");
+            event("task_long", "run_long", "task_completed", obj("status", "completed", "reply", reply.toString()).toString());
+        }
+        clickInDrawer("Second conversation"); await(() -> allText().contains("Paragraph 80")); waitForIdleSync(); Thread.sleep(300);
+        int[] read = new int[1];
+        onMain(() -> {
+            ScrollView scroll = field("messageScroll", ScrollView.class); LinearLayout list = field("timeline", LinearLayout.class);
+            int end = Math.max(0, list.getHeight() + scroll.getPaddingTop() + scroll.getPaddingBottom() - scroll.getHeight());
+            check(end > 1500 && Math.abs(scroll.getScrollY() - end) <= 2, "A new conversation must open at the latest: " + scroll.getScrollY() + " vs " + end);
+            scroll.scrollTo(0, end / 3); read[0] = scroll.getScrollY();
+        });
+        waitForIdleSync(); Thread.sleep(200);
+        invoke("goBack"); clickInDrawer("Native workspace"); await(() -> allText().contains("A native response")); waitForIdleSync(); Thread.sleep(200);
+        onMain(() -> {
+            ScrollView scroll = field("messageScroll", ScrollView.class); LinearLayout list = field("timeline", LinearLayout.class);
+            int end = Math.max(0, list.getHeight() + scroll.getPaddingTop() + scroll.getPaddingBottom() - scroll.getHeight());
+            check(Math.abs(scroll.getScrollY() - end) <= 2, "A conversation left at the latest reopens at the latest");
+        });
+        // Record every frame drawn while returning: the remembered position must be the first one shown.
+        List<Integer> drawn = new java.util.ArrayList<>(); android.view.ViewTreeObserver.OnDrawListener recorder = () -> {
+            ScrollView scroll = field("messageScroll", ScrollView.class); LinearLayout list = field("timeline", LinearLayout.class);
+            if (scroll != null && list != null && find(list, "Paragraph 80 of the long reply.", false) != null) drawn.add(scroll.getScrollY());
+        };
+        onMain(() -> activity.getWindow().getDecorView().getViewTreeObserver().addOnDrawListener(recorder));
+        invoke("goBack"); clickInDrawer("Second conversation"); await(() -> allText().contains("Paragraph 80")); waitForIdleSync(); Thread.sleep(400);
+        onMain(() -> {
+            activity.getWindow().getDecorView().getViewTreeObserver().removeOnDrawListener(recorder);
+            ScrollView scroll = field("messageScroll", ScrollView.class);
+            check(Math.abs(scroll.getScrollY() - read[0]) <= 2, "Reading position not restored: " + scroll.getScrollY() + " vs " + read[0]);
+            check(!drawn.isEmpty(), "No transcript frame recorded");
+            for (int y : drawn) check(Math.abs(y - read[0]) <= 2, "Transcript drawn away from its reading position first: " + drawn + " vs " + read[0]);
+            check(field("newMessages", View.class).getVisibility() == View.VISIBLE, "A restored reader can jump to the latest");
+        });
+        invoke("goBack"); await(() -> field("drawerOpen", Boolean.class));
+    }
+    private void usageAcceptance() throws Exception {
+        // Older computer: no conversation endpoint and no usage for a stopped round. The phone must not add anything up itself.
+        int probes = usageReads();
+        onMain(() -> invokeNow("backgroundTasks"));
+        await(() -> sheetText().contains("2.72M tokens"));
+        check(!sheetText().contains("Conversation usage") && !sheetText().contains("Round 1") && !allText().contains("This round"), "An older computer got a phone-side total:\n" + sheetText());
+        check(usageReads() == probes, "An unsupported endpoint was probed again inside the same chat");
+        onMain(() -> invokeNow("closeTasks"));
+        // Current computer: the next chat entry probes again.
+        usageCurrent = true; holdUsageSettlement = true;
+        invoke("goBack"); clickInDrawer("Second conversation"); await(() -> field("composer", EditText.class) != null);
+        invoke("goBack"); clickInDrawer("Native workspace");
+        await(() -> allText().contains("This round 2.72M tokens · cache 93%"));
+        check(!allText().contains("This round ~4.5K"), "The draining round must not expose a number yet");
+        invoke("goBack"); clickInDrawer("Second conversation");
+        holdUsageSettlement = false; // No task fields change when the last process finishes cleanup.
+        invoke("goBack"); clickInDrawer("Native workspace");
+        await(() -> allText().contains("This round 2.72M tokens · cache 93%") && allText().contains("This round ~4.5K tokens · cache 90%"));
+        check(!allText().contains("conversation ~"), "A chat line shows this round only, not the conversation total:\n" + allText());
+        capture("03a-usage-lines");
+        int reads = usageReads();
+        // The line under a round opens the sheet at that round with its per-Bot usage expanded.
+        onMain(() -> { View line = find(activity.getWindow().getDecorView(), "This round 2.72M tokens · cache 93%", false); check(line != null && line.performClick(), "Usage line is not tappable"); });
+        String[] wanted = {"Conversation usage", "~2.73M", "2 rounds · cache 93%", "Workflow · Round 1", "Workflow · Round 2 · Stopped", "~4.5K tokens · cache 90%", "2.72M tokens · cache 93%",
+                "fixture-model", "514.1K · 97%", "2.21M · 92%", "1 run was interrupted"};
+        // Read one consistent snapshot: the sheet may still be rebuilding as the second round's usage arrives.
+        AtomicReference<String> seen = new AtomicReference<>("");
+        try { await(() -> { String text = sheetText(); seen.set(text); for (String expected : wanted) if (!text.contains(expected)) return false; return true; }); }
+        catch (AssertionError late) { for (String expected : wanted) check(seen.get().contains(expected), "Usage sheet misses \"" + expected + "\" in:\n" + seen.get()); throw late; }
+        String sheet = seen.get();
+        // Only total tokens and cache rate: no four-way split, phases, context snapshot or running total.
+        for (String gone : new String[]{"181,376", "2,516,224", "Cache read", "main chat", "phases", "23.84K / 700K", "Running total"})
+            check(!sheet.contains(gone), "Usage sheet still shows \"" + gone + "\" in:\n" + sheet);
+        Thread.sleep(400); capture("03b-usage-sheet");
+        // Streaming re-renders the chat many times a second; an unchanged sheet keeps its views (and the tap).
+        AtomicReference<View> kept = new AtomicReference<>();
+        onMain(() -> kept.set(field("tasksBody", LinearLayout.class).getChildAt(1)));
+        for (int i = 0; i < 5; i++) { onMain(() -> { invokeWith("renderMessages", new Class<?>[]{boolean.class}, false); invokeNow("refreshTasks"); }); Thread.sleep(60); }
+        onMain(() -> check(field("tasksBody", LinearLayout.class).getChildAt(1) == kept.get(), "The tasks sheet was rebuilt without any change"));
+        // Expanding the stopped round shows its Bot with the same two figures and where its "~" comes from.
+        onMain(() -> { android.app.Dialog dialog = field("tasksSheet", android.app.Dialog.class); View row = find(dialog.getWindow().getDecorView(), "~4.5K tokens · cache 90%", false);
+            check(row != null, "Stopped round has no token row"); while (!row.isClickable() && row.getParent() instanceof View) row = (View) row.getParent(); check(row.performClick(), "Token row is not tappable"); });
+        try { await(() -> sheetText().contains("~4.5K · 90%")); } catch (AssertionError missing) { throw new AssertionError("Stopped round has no per-Bot usage:\n" + sheetText(), missing); }
+        check(!sheetText().contains("Running total") && !sheetText().contains("4,000"), "Stopped round shows more than total and cache rate:\n" + sheetText());
+        check(usageReads() == reads, "The conversation total was read again without any round changing");
+        // The grab handle is real: a short drag springs back, a long one dismisses.
+        AtomicReference<View> grip = new AtomicReference<>(), frame = new AtomicReference<>();
+        onMain(() -> { android.app.Dialog dialog = field("tasksSheet", android.app.Dialog.class); ViewGroup content = dialog.getWindow().getDecorView().findViewById(android.R.id.content);
+            frame.set(content.getChildAt(0)); grip.set(((ViewGroup) content.getChildAt(0)).getChildAt(0)); });
+        float density = getTargetContext().getResources().getDisplayMetrics().density;
+        drag(grip.get(), 60 * density); Thread.sleep(500);
+        onMain(() -> check(field("tasksSheet", android.app.Dialog.class) != null && Math.abs(frame.get().getTranslationY()) < 1, "A short drag dismissed or displaced the sheet"));
+        drag(grip.get(), 220 * density);
+        await(() -> field("tasksSheet", android.app.Dialog.class) == null);
+    }
+    private void drag(View grip, float distance) throws Exception {
+        long start = android.os.SystemClock.uptimeMillis(); float x = grip.getWidth() / 2f, y = grip.getHeight() / 2f;
+        for (int step = 0; step <= 6; step++) {
+            final int index = step;
+            onMain(() -> {
+                int action = index == 0 ? android.view.MotionEvent.ACTION_DOWN : android.view.MotionEvent.ACTION_MOVE;
+                android.view.MotionEvent event = android.view.MotionEvent.obtain(start, start + index * 40L, action, x, y + distance * index / 6f, 0);
+                grip.dispatchTouchEvent(event); event.recycle();
+            });
+        }
+        onMain(() -> { android.view.MotionEvent up = android.view.MotionEvent.obtain(start, start + 400, android.view.MotionEvent.ACTION_UP, x, y + distance, 0); grip.dispatchTouchEvent(up); up.recycle(); });
     }
     private void invoke(String method) throws Exception { onMain(() -> invokeNow(method)); }
     private void invokeWith(String method, Class<?>[] types, Object... args) { try { Method call = MainActivity.class.getDeclaredMethod(method, types); call.setAccessible(true); call.invoke(activity, args); } catch (Exception error) { throw new RuntimeException(error); } }
@@ -493,6 +1128,12 @@ public final class SmokeTestRunner extends Instrumentation {
     }
     private void invokeNow(String method) { try { Method call = MainActivity.class.getDeclaredMethod(method); call.setAccessible(true); call.invoke(activity); } catch (Exception error) { throw new RuntimeException(error); } }
     private <T> T field(String name, Class<T> type) { try { Field field = MainActivity.class.getDeclaredField(name); field.setAccessible(true); return type.cast(field.get(activity)); } catch (Exception error) { throw new RuntimeException(error); } }
+    /** Workbench panels cover the chat; scope lookups to the panel layer so hidden chat text cannot match. */
+    private TextView inPanel(String value) { View layer = field("panelLayer", View.class); View view = layer == null ? null : find(layer, value, false); return view instanceof TextView ? (TextView) view : null; }
+    private void clickInPanel(String value) throws Exception {
+        await(() -> { TextView view = inPanel(value); return view != null && view.isEnabled(); });
+        onMain(() -> check(inPanel(value).performClick(), "Could not click " + value)); waitForIdleSync();
+    }
     private void clickText(String value) throws Exception { await(() -> findText(value) != null); onMain(() -> { View target = findText(value); while (!target.isClickable() && target.getParent() instanceof View) target = (View) target.getParent(); check(target.performClick(), "Could not click " + value); }); waitForIdleSync(); }
     private String localized(String value) { switch (value) { case "Files": return "文件"; case "Bots": return "Bot"; case "Projects": return "项目"; case "Allow once": return "允许一次"; default: return value; } }
     private void clickDescription(String value) throws Exception { onMain(() -> { View view = find(activity.getWindow().getDecorView(), value, true); if (view == null) view = find(activity.getWindow().getDecorView(), localized(value), true); check(view != null, "Missing navigation: " + value); view.performClick(); }); waitForIdleSync(); }
@@ -515,11 +1156,73 @@ public final class SmokeTestRunner extends Instrumentation {
     private static int count(String path, String method) { synchronized (LOCK) { int count = 0; for (JSONObject request : requests) if (request.optString("path").equals(path) && request.optString("method").equals(method)) count++; return count; } }
     private static JSONObject lastPost(String path) { synchronized (LOCK) { for (int i = requests.size() - 1; i >= 0; i--) if (requests.get(i).optString("path").equals(path) && requests.get(i).optString("method").equals("POST")) return requests.get(i); } throw new AssertionError("No POST " + path); }
     private static JSONObject last(String path) { synchronized (LOCK) { for (int i = requests.size() - 1; i >= 0; i--) if (requests.get(i).optString("path").equals(path)) return requests.get(i); } throw new AssertionError("No request " + path); }
+    private static JSONObject fixtureLoop() {
+        boolean active = loopStatus.equals("active");
+        return obj("id", "loop-fixture", "project_id", "proj_native", "conversation_id", "conv_loop", "title", "Net watch", "goal", "Run the hourly network check and report stalls",
+                "criteria", "", "employee_id", "bot_frontend", "run_mode", "direct", "mode", "interval", "max_runs", 0, "interval_seconds", 3600, "runs", 2, "status", loopStatus,
+                "current_task_id", "", "next_run_at", active ? "2099-01-01T10:00:00Z" : "0001-01-01T00:00:00Z", "ends_at", "2099-01-01T18:00:00Z", "created_by_task_id", "task_old",
+                "revision", loopRevision, "last_error", active ? "" : "Stopped by user.", "workflow_id", "");
+    }
+    private static JSONObject conversationA() {
+        JSONObject overrides = new JSONObject(); if (convOverride != null) put(overrides, "bot_leader", convOverride);
+        return obj("id", "conv_a", "project_id", "proj_native", "title", "Native workspace", "turn_count", 1, "model_overrides", overrides, "model_revision", convRevision);
+    }
+    private static void put(JSONObject target, String key, Object value) { try { target.put(key, value); } catch (Exception impossible) { throw new RuntimeException(impossible); } }
+    private static String param(String query, String key) {
+        if (query == null) return "";
+        for (String part : query.split("&")) { int eq = part.indexOf('='); if (eq > 0 && part.substring(0, eq).equals(key)) { try { return java.net.URLDecoder.decode(part.substring(eq + 1), "UTF-8"); } catch (Exception bad) { return ""; } } }
+        return "";
+    }
     private static JSONObject task(String id, String project, String conv, String channel, String status, String description) { return obj("id", id, "project_id", project, "conversation_id", conv, "channel", channel, "assigned_employee_id", channel.equals("direct") ? "bot_frontend" : "bot_leader", "mode", channel.equals("direct") ? "direct" : "leader", "status", status, "description", description, "title", description, "created_at", "2026-11-01T10:0" + taskSequence + ":00Z", "run_id", "run_current"); }
     private static void event(String task, String run, String type, String payload) { synchronized (LOCK) { events.add(obj("id", events.size() + 1, "task_id", task, "run_id", run, "type", type, "payload", payload)); LOCK.notifyAll(); } }
+    private static JSONObject counts(long input, long output, long read, long write) { return obj("input", input, "output", output, "cache_read", read, "cache_write", write, "total", input + output + read + write); }
+    /** One round as the computer reports it: settled with its Bots, or ready=false. Fixture numbers only. */
+    private static JSONObject fixtureUsage(JSONObject root, boolean legacy) {
+        String id = root.optString("id"), state = root.optString("status"), employee = root.optString("assigned_employee_id");
+        JSONObject out = obj("task_id", id, "project_id", root.optString("project_id"), "ready", false, "complete", false);
+        if (!ChatState.terminal(state) || (legacy && !state.equals("completed"))) return out;
+        try {
+            out.put("ready", true); if (!legacy) out.put("status", state);
+            JSONArray model = new JSONArray().put("fixture-model");
+            if (id.equals("task_old")) {
+                out.put("complete", true).put("known_runs", 3).put("tokens", counts(181376, 25528, 2516224, 0)).put("main_employee_id", "bot_leader")
+                        .put("main_context", obj("tokens", 23839, "contextWindow", 700000))
+                        .put("bots", new JSONArray().put(obj("employee_id", "bot_leader", "models", model, "tasks", 1, "runs", 2, "known_runs", 2, "missing_runs", 0, "partial_runs", 0, "tokens", counts(13203, 3102, 497792, 0)))
+                                .put(obj("employee_id", "bot_frontend", "models", model, "tasks", 1, "runs", 1, "known_runs", 1, "missing_runs", 0, "partial_runs", 0, "tokens", counts(168173, 22426, 2018432, 0))));
+            } else {
+                // A stopped round: its only Run was interrupted, so the last sample is not final.
+                out.put("complete", false).put("known_runs", 1).put("partial_runs", 1).put("tokens", counts(120, 80, 4000, 300)).put("main_employee_id", employee)
+                        .put("bots", new JSONArray().put(obj("employee_id", employee, "models", model, "tasks", 1, "runs", 1, "known_runs", 1, "missing_runs", 0, "partial_runs", 1, "tokens", counts(120, 80, 4000, 300))));
+            }
+        } catch (Exception impossible) { throw new RuntimeException(impossible); }
+        return out;
+    }
+    private static JSONObject fixtureConversationUsage(JSONObject root) {
+        JSONArray turns = new JSONArray(); long[] sum = new long[4]; int counted = 0, live = 0, partial = 0;
+        String[] keys = {"input", "output", "cache_read", "cache_write"};
+        try {
+            for (JSONObject task : tasks) {
+                if (!task.optString("parent_id").isEmpty() || !task.optString("project_id").equals(root.optString("project_id"))
+                        || !task.optString("conversation_id").equals(root.optString("conversation_id")) || !task.optString("channel").equals(root.optString("channel"))) continue;
+                JSONObject usage = fixtureUsage(task, false);
+                if (holdUsageSettlement && task.optString("id").equals("task_current1")) usage = obj("ready", false);
+                JSONObject turn = obj("task_id", task.optString("id"), "status", task.optString("status"), "ready", usage.optBoolean("ready"), "complete", usage.optBoolean("complete"));
+                if (usage.optBoolean("ready")) {
+                    JSONObject spent = usage.getJSONObject("tokens"); counted++; partial += usage.optInt("partial_runs");
+                    for (int i = 0; i < keys.length; i++) sum[i] += spent.getLong(keys[i]);
+                    turn.put("tokens", spent).put("bots", usage.getJSONArray("bots").length()).put("known_runs", usage.optInt("known_runs")).put("partial_runs", usage.optInt("partial_runs"));
+                } else live++;
+                turns.put(turn);
+            }
+            JSONObject out = obj("task_id", root.optString("id"), "project_id", root.optString("project_id"), "conversation_id", root.optString("conversation_id"), "rounds", turns.length(),
+                    "counted_rounds", counted, "live_rounds", live, "unknown_rounds", 0, "partial_runs", partial, "complete", counted > 0 && live == 0 && partial == 0, "turns", turns);
+            if (counted > 0) out.put("tokens", counts(sum[0], sum[1], sum[2], sum[3]));
+            return out;
+        } catch (Exception impossible) { throw new RuntimeException(impossible); }
+    }
     private static void reset() {
         synchronized (LOCK) {
-            events.clear(); tasks.clear(); requests.clear(); permission = false; question = false; failWrite = false; revoked = false; taskSequence = 0;
+            events.clear(); tasks.clear(); requests.clear(); permission = false; question = false; failWrite = false; revoked = false; expireOnce = false; loginOffline = false; usageCurrent = false; taskSequence = 0; computerConversation = false; pickedProject = false;
             tasks.add(task("task_old", "proj_native", "conv_a", "project", "completed", "Review the project"));
             event("task_old", "run_old", "run_starting", "bot_leader"); event("task_old", "run_old", "text_delta", "partial");
             event("task_old", "run_old", "task_completed", obj("status", "completed", "summary", "short summary", "reply", "**A native response**\n\nYour project is ready.\n- Native navigation\n- Live updates\n\n`No embedded webpage.`").toString());
@@ -543,32 +1246,148 @@ public final class SmokeTestRunner extends Instrumentation {
             synchronized (LOCK) {
                 if (response != null) return;
                 String path = url.getPath(); JSONObject body = ChatState.json(sent.toString());
-                requests.add(obj("path", path, "method", getRequestMethod(), "body", body));
+                requests.add(obj("path", path, "method", getRequestMethod(), "body", body, "query", url.getQuery() == null ? "" : url.getQuery(), "type", String.valueOf(getRequestProperty("Content-Type")), "size", sent.size()));
                 check(!getInstanceFollowRedirects(), "Redirects enabled"); check(getRequestProperty("Authorization") == null, "Raw token sent as Bearer");
                 if (path.equals("/api/remote-access/login")) { check(TOKEN.equals(body.optString("token")), "Login token body"); response = obj("csrf", "fixture-csrf", "remote", true).toString().getBytes(StandardCharsets.UTF_8); return; }
                 check("botsteam_remote_session=fixture-session".equals(getRequestProperty("Cookie")), "Session cookie missing/unsafe");
                 if (!getRequestMethod().equals("GET")) check("fixture-csrf".equals(getRequestProperty("X-Botsteam-CSRF")), "CSRF missing");
                 if (revoked) { status = 401; response = "{}".getBytes(StandardCharsets.UTF_8); return; }
+                if (expireOnce && !path.equals("/api/session")) { expireOnce = false; status = 401; response = "{}".getBytes(StandardCharsets.UTF_8); return; }
                 if (path.equals("/api/events") && streamStatus != 0) { status = streamStatus; response = "{}".getBytes(StandardCharsets.UTF_8); return; }
                 if (path.equals(failHomePath)) { failHomePath = ""; status = 503; response = "{}".getBytes(StandardCharsets.UTF_8); return; }
+                if (path.startsWith("/api/tasks/") && path.endsWith("/steer")) {
+                    String owner = path.split("/")[3]; String id = "steer_fixture_" + (++steerSequence);
+                    event(owner, "run_current", "steer_queued", obj("id", id, "message", body.optString("message")).toString());
+                    if (steerLost) { steerLost = false; throw new IOException("Simulated lost steer receipt"); }
+                    response = obj("id", id, "status", "queued").toString().getBytes(StandardCharsets.UTF_8); return;
+                }
+                if (path.startsWith("/api/tasks/") && (path.endsWith("/usage") || path.endsWith("/conversation-usage"))) {
+                    String id = path.split("/")[3]; JSONObject owner = null; boolean whole = path.endsWith("/conversation-usage");
+                    for (JSONObject task : tasks) if (task.optString("id").equals(id)) owner = task;
+                    // An older computer has no conversation endpoint and reports completed rounds only.
+                    if (owner == null || (whole && !usageCurrent)) { status = 404; response = "{}".getBytes(StandardCharsets.UTF_8); return; }
+                    response = (whole ? fixtureConversationUsage(owner) : fixtureUsage(owner, !usageCurrent)).toString().getBytes(StandardCharsets.UTF_8); return;
+                }
+                if (path.startsWith("/api/tasks/")) {
+                    String[] parts = path.split("/"); String id = parts[3], tail = parts.length > 4 ? parts[4] : "";
+                    JSONObject owner = null; for (JSONObject task : tasks) if (task.optString("id").equals(id)) owner = task;
+                    if (owner != null && tail.isEmpty() && getRequestMethod().equals("GET")) { response = owner.toString().getBytes(StandardCharsets.UTF_8); return; }
+                    if (owner != null && tail.equals("stats")) { response = obj("contextUsage", obj("tokens", compacted ? 12000 : 50000, "contextWindow", 200000, "percent", compacted ? 6 : 25)).toString().getBytes(StandardCharsets.UTF_8); return; }
+                    if (owner != null && tail.equals("compact")) { compacted = true; response = obj("summary", "fixture summary", "tokensBefore", 50000, "estimatedTokensAfter", 12000).toString().getBytes(StandardCharsets.UTF_8); return; }
+                    if (owner != null && tail.equals("retry")) {
+                        JSONObject control = owner.optJSONObject("control");
+                        if (control == null || body.optInt("revision", -1) != control.optInt("revision")) { status = 409; response = obj("error", "control revision conflict").toString().getBytes(StandardCharsets.UTF_8); return; }
+                        String next = "task_continue" + (++continueSequence);
+                        JSONObject created = task(next, owner.optString("project_id"), owner.optString("conversation_id"), owner.optString("channel"), "completed",
+                                owner.optString("description") + "\n\nExplicit user continuation of " + id + ". Inspect current files.\nPrior WIP (unverified):\nhalf\nUser changes:\n" + body.optString("instructions"));
+                        put(created, "created_at", "2026-11-02T00:00:0" + continueSequence + "Z"); put(created, "assigned_employee_id", body.optString("assigned_employee_id")); put(control, "replacement_task_id", next);
+                        tasks.add(created); event(next, "run_continue", "run_starting", body.optString("assigned_employee_id"));
+                        event(next, "run_continue", "task_completed", obj("status", "completed", "reply", "Continued and finished.").toString());
+                        status = 201; response = created.toString().getBytes(StandardCharsets.UTF_8); return;
+                    }
+                }
+                if (path.equals("/api/attachments") && getRequestMethod().equals("POST")) {
+                    check("application/octet-stream".equals(getRequestProperty("Content-Type")), "Attachment upload must be one raw octet-stream body");
+                    String name = param(url.getQuery(), "name"), id = "att_fixture" + (++attachmentSequence); boolean image = name.endsWith(".png");
+                    JSONObject meta = obj("id", id, "name", name, "mime_type", image ? "image/png" : "text/plain", "size", sent.size(), "kind", image ? "image" : "text");
+                    uploaded.put(id, meta); attachmentIds.put(name, id); status = 201; response = meta.toString().getBytes(StandardCharsets.UTF_8); return;
+                }
+                if (path.startsWith("/api/attachments/")) { if (getRequestMethod().equals("DELETE")) uploaded.remove(path.substring(17)); response = getRequestMethod().equals("DELETE") ? "{}".getBytes(StandardCharsets.UTF_8) : ARTIFACT; return; }
+                if (path.equals("/api/files/download") && param(url.getQuery(), "folder").equals("1")) {
+                    check(param(url.getQuery(), "path").equals("build") && param(url.getQuery(), "project_id").equals("proj_native"), "Folder download scope");
+                    response = param(url.getQuery(), "check").equals("1") ? obj("name", "build.zip", "files", 3, "bytes", 4096).toString().getBytes(StandardCharsets.UTF_8) : FOLDER_ZIP; return;
+                }
+                if (path.equals("/api/files/download")) {
+                    check(param(url.getQuery(), "path").equals("build/app-release.apk") && param(url.getQuery(), "project_id").equals("proj_native"), "Download scope");
+                    response = param(url.getQuery(), "check").equals("1") ? obj("name", "app-release.apk", "files", 1, "bytes", ARTIFACT.length).toString().getBytes(StandardCharsets.UTF_8) : ARTIFACT; return;
+                }
                 Object value = new JSONObject();
                 switch (path) {
                     case "/api/session": value = obj("remote", true, "csrf", "fixture-csrf"); break;
-                    case "/api/projects": value = new JSONArray().put(obj("id", "proj_native", "name", "Native project", "root_path", "/fixture/project", "mode", "leader", "leader_employee_id", "bot_leader", "default_employee_id", "bot_frontend")); break;
-                    case "/api/employees": value = new JSONArray().put(obj("id", "bot_leader", "name", "Leader", "role", "Coordinator", "model_id", "fixture-model")).put(obj("id", "bot_frontend", "name", "Frontend", "role", "Mobile engineer", "model_id", "fixture-model")); break;
-                    case "/api/conversations": value = new JSONArray().put(obj("id", "conv_a", "project_id", "proj_native", "title", "Native workspace", "turn_count", 1)).put(obj("id", "conv_b", "project_id", "proj_native", "title", "Second conversation", "turn_count", 0)); break;
+                    case "/api/projects":
+                        if (getRequestMethod().equals("POST")) {
+                            pickedProject = true;
+                            value = obj("id", "proj_picked", "name", "picked-app", "root_path", body.optString("root_path"), "mode", "leader", "leader_employee_id", "bot_leader", "default_employee_id", "bot_frontend"); break;
+                        }
+                        JSONArray listed = new JSONArray().put(obj("id", "proj_native", "name", "Native project", "root_path", "/fixture/project", "mode", "leader", "leader_employee_id", "bot_leader", "default_employee_id", "bot_frontend"));
+                        if (sshFixture) listed.put(obj("id", "proj_ssh", "name", "Remote project", "root_path", "", "mode", "leader", "leader_employee_id", "bot_leader", "default_employee_id", "bot_frontend", "workspace", obj("kind", "ssh", "authority_id", "auth-1", "canonical_root", "/srv/app")));
+                        if (pickedProject) listed.put(obj("id", "proj_picked", "name", "picked-app", "root_path", "/Users/fixture/Code/picked-app", "mode", "leader", "leader_employee_id", "bot_leader", "default_employee_id", "bot_frontend"));
+                        value = listed; break;
+                    // Folder picker: the computer lists real folder names only, starting at its home.
+                    case "/api/local/directories": {
+                        String query = url.getQuery() == null ? "" : java.net.URLDecoder.decode(url.getQuery(), "UTF-8");
+                        String at = query.startsWith("path=") ? query.substring(5) : "/Users/fixture";
+                        JSONArray entries = new JSONArray();
+                        if (at.equals("/Users/fixture")) entries.put(obj("name", ".config", "path", "/Users/fixture/.config", "hidden", true)).put(obj("name", "Code", "path", "/Users/fixture/Code", "hidden", false));
+                        else if (at.equals("/Users/fixture/Code")) entries.put(obj("name", "picked-app", "path", "/Users/fixture/Code/picked-app", "hidden", false));
+                        if (folderCreated && at.equals("/Users/fixture/Code")) entries.put(obj("name", "mobile-app", "path", "/Users/fixture/Code/mobile-app", "hidden", false));
+                        value = obj("path", at, "parent", at.substring(0, Math.max(1, at.lastIndexOf('/'))), "home", "/Users/fixture", "entries", entries, "truncated", false, "can_create", !legacyFolders); break;
+                    }
+                    case "/api/local/directories/create": {
+                        String name = body.optString("name"), parent = body.optString("parent");
+                        if (name.equals("picked-app")) { status = 409; value = obj("error", "exists"); break; }
+                        if (name.equals("mobile-app")) folderCreated = true;
+                        if (lostFolder) { lostFolder = false; throw new IOException("Simulated lost creation receipt"); }
+                        status = 201; value = obj("path", parent + "/" + name, "created", true); break;
+                    }
+                    case "/api/ssh/connections":
+                        if (getRequestMethod().equals("POST")) { sshConnected = true; status = 202; value = obj("id", "conn-1", "profile_id", "prof-1", "stage", "connecting"); }
+                        else value = sshConnected ? new JSONArray().put(obj("id", "conn-1", "profile_id", "prof-1", "stage", "ready", "authority_id", "auth-1", "profile_label", "deploy@build.example.com:22")) : new JSONArray();
+                        break;
+                    case "/api/ssh/connections/conn-1":
+                        JSONObject view = obj("id", "conn-1", "profile_id", "prof-1", "stage", sshConnected ? "ready" : sshStage);
+                        try {
+                            if (sshConnected) view.put("authority_id", "auth-1");
+                            else if (sshStage.equals("awaiting_host_key")) view.put("challenge", obj("challenge_id", "ch-1", "attempt_id", "conn-1", "target", "build.example.com:22", "algorithm", "ssh-ed25519", "fingerprint", "SHA256:fixtureOfferedKey",
+                                    "known_fingerprints", sshMode.equals("hostkey_changed") ? new JSONArray().put("SHA256:fixturePinnedKey") : new JSONArray()));
+                            else if (sshStage.equals("awaiting_install")) view.put("install", obj("manifest_hash", "mh-1", "platform", "linux/amd64", "helper_sha256", "0f0f", "native_path", "/home/deploy/.botsteam-remote"));
+                        } catch (Exception impossible) { throw new RuntimeException(impossible); }
+                        value = view; break;
+                    case "/api/ssh/reconnect":
+                        check(body.optString("project_id").equals("proj_ssh"), "Reconnect for the wrong project");
+                        switch (sshMode) {
+                            case "ready": sshConnected = true; value = obj("status", "ready"); break;
+                            case "credential": status = 409; value = obj("status", "needs_credential", "profile_id", "prof-1", "error", "remote connection offline: SSH login needs your password"); break;
+                            case "hostkey": case "hostkey_changed": sshStage = "awaiting_host_key"; status = 409; value = obj("status", "needs_decision", "connection_id", "conn-1", "stage", sshStage, "error", "SSH reconnect needs your decision"); break;
+                            case "install": sshStage = "awaiting_install"; status = 409; value = obj("status", "needs_decision", "connection_id", "conn-1", "stage", sshStage, "error", "SSH reconnect needs your decision"); break;
+                            default: status = 502; value = obj("status", "offline", "error", "remote connection offline: secure desktop credential storage unavailable");
+                        }
+                        break;
+                    case "/api/ssh/profiles": value = new JSONArray().put(obj("id", "prof-1", "revision", 3, "config", obj("hostname", "build.example.com", "user", "deploy", "port", 22, "auth_method", "password"))); break;
+                    case "/api/ssh/connections/conn-1/trust": if (body.optBoolean("accept")) sshConnected = true; else sshStage = ""; value = obj("ok", true); break;
+                    case "/api/ssh/connections/conn-1/install": sshConnected = true; status = 202; value = obj("accepted", true); break;
+                    case "/api/ssh/credentials/pending":
+                        value = !sudoPending ? new JSONArray() : new JSONArray()
+                                .put(obj("id", "sudo-1", "scope", obj("host", "build.example.com", "port", 22, "user", "deploy", "hostKey", "SHA256:fixtureOfferedKey", "kind", "sudo-password"), "task_id", "task_ssh", "run_id", "run_ssh", "project_id", "proj_ssh", "command", "apt-get update", "rejected", false))
+                                .put(obj("id", "sudo-2", "scope", obj("host", "other.example.com", "port", 22, "user", "root", "hostKey", "SHA256:other", "kind", "sudo-password"), "task_id", "task_x", "run_id", "run_x", "project_id", "proj_other", "command", "other-project-command", "rejected", false));
+                        break;
+                    case "/api/ssh/credentials/requests/sudo-1": sudoPending = false; value = obj("ok", true); break;
+                    case "/api/employees": value = new JSONArray().put(obj("id", "bot_leader", "name", "Leader", "role", "Coordinator", "provider_id", "cpa", "model_id", "fixture-model", "thinking_level", "medium")).put(obj("id", "bot_frontend", "name", "Frontend", "role", "Mobile engineer", "provider_id", "cpa", "model_id", "fixture-model", "thinking_level", "medium")); break;
+                    case "/api/conversations":
+                        if (url.getQuery() != null && url.getQuery().contains("proj_ssh")) { value = new JSONArray().put(obj("id", "conv_ssh", "project_id", "proj_ssh", "title", "Remote workspace", "turn_count", 0)); break; }
+                        JSONArray native_ = new JSONArray().put(conversationA()).put(obj("id", "conv_b", "project_id", "proj_native", "title", "Second conversation", "turn_count", 0));
+                        if (computerConversation) native_.put(obj("id", "conv_computer", "project_id", "proj_native", "title", "Created on the computer", "turn_count", 0));
+                        value = native_; break;
+                    // Saved project permission policy: GET reads it, POST replaces the whole list.
+                    case "/api/permission-policy":
+                        if (getRequestMethod().equals("POST") && policyFail) { policyFail = false; status = 500; value = obj("error", "fixture save failure"); break; }
+                        if (getRequestMethod().equals("POST")) policy = body.optJSONArray("capabilities") == null ? new JSONArray() : body.optJSONArray("capabilities");
+                        value = obj("project_id", "proj_native", "root", "/fixture/project", "capabilities", policy); break;
                     case "/api/direct": value = obj("id", "direct_fixture", "name", "Frontend", "root_path", "", "mode", "direct", "default_employee_id", "bot_frontend"); break;
                     case "/api/direct/attach": value = obj("conversation_id", "conv_attached"); break;
                     case "/api/tasks":
                         if (getRequestMethod().equals("POST")) {
                             taskSequence++; String project = body.optString("project_id"), conv = body.optString("conversation_id");
                             String id = "task_current" + taskSequence; JSONObject created = task(id, project, conv, body.optString("channel"), "running", body.optString("description")); tasks.add(created); value = created; status = 201;
+                            JSONArray bound = new JSONArray(); JSONArray ids = body.optJSONArray("attachment_ids");
+                            if (ids != null) for (int i = 0; i < ids.length(); i++) { JSONObject meta = uploaded.remove(ids.optString(i)); check(meta != null, "Unknown attachment bound"); bound.put(meta); }
+                            put(created, "attachments", bound);
                             event(id, "run_current", "run_starting", body.optString("assigned_employee_id")); event(id, "run_current", "text_delta", "Streaming from the API. ");
                             event(id, "run_current", "thinking_delta", "Inspecting the native implementation.");
                             event(id, "run_current", "tool_execution_end", obj("toolName", "read", "toolCallId", "call_1", "args", obj("path", "README.md"), "summary", "Read complete").toString());
                             permission = taskSequence == 1; question = taskSequence == 1;
                             if (failWrite) { failWrite = false; throw new IOException("Simulated lost response after server acceptance"); }
-                        } else { JSONArray filtered = new JSONArray(); String project = url.getQuery().contains("direct_fixture") ? "direct_fixture" : "proj_native"; for (JSONObject task : tasks) if (task.optString("project_id").equals(project)) filtered.put(task); value = filtered; }
+                        } else { JSONArray filtered = new JSONArray(); String project = url.getQuery().contains("direct_fixture") ? "direct_fixture" : url.getQuery().contains("proj_ssh") ? "proj_ssh" : "proj_native"; for (JSONObject task : tasks) if (task.optString("project_id").equals(project)) filtered.put(task); value = filtered; }
                         break;
                     case "/api/events": response = new byte[0]; break;
                     case "/api/permissions": value = permission ? new JSONArray().put(obj("id", "permission_native", "task_id", "task_current1", "run_id", "run_current", "employee_id", "bot_leader", "project_id", "proj_native", "capability", "files", "resource", "/fixture/project", "reason", "Read project files", "status", "pending")) : new JSONArray(); break;
@@ -597,7 +1416,36 @@ public final class SmokeTestRunner extends Instrumentation {
                         // No terminal SSE event: Android must read back state even after a 409.
                         status = directStopConflict ? 409 : 200; directStopConflict = false;
                         value = obj("ok", status == 200, "task_ids", stopped, "error", status == 409 ? "cleanup incomplete" : ""); break;
-                    case "/api/files": value = new JSONArray().put("README.md").put("src/main.go"); break;
+                    case "/api/files": value = new JSONArray().put("README.md").put("src/main.go").put("build/app-release.apk"); break;
+                    case "/api/skills": value = new JSONArray().put(obj("name", "release-notes", "description", "Write release notes", "active", true)).put(obj("name", "retired", "description", "", "active", false)); break;
+                    case "/api/models": value = obj("models", new JSONArray()
+                            .put(obj("id", "fixture-model", "provider", "cpa", "reasoning", true, "supportedThinkingLevels", new JSONArray().put("low").put("medium").put("high"), "contextWindow", 200000))
+                            .put(obj("id", "fixture-fast", "provider", "cpa", "reasoning", false, "supportedThinkingLevels", new JSONArray().put("off"), "contextWindow", 128000))); break;
+                    case "/api/conversations/conv_a/model":
+                        if (body.optInt("revision", -1) != convRevision) { status = 409; value = obj("error", "conversation model revision changed"); break; }
+                        convRevision++; convOverride = body.isNull("selection") ? null : body.optJSONObject("selection"); value = conversationA(); break;
+                    case "/api/conversations/conv_a": value = conversationA(); break;
+                    case "/api/history/projects/proj_native": value = obj("id", "proj_native", "name", "Native project", "root_path", "/fixture/project", "mode", "leader", "leader_employee_id", "bot_leader", "default_employee_id", "bot_frontend"); break;
+                    case "/api/history/search":
+                        check(!param(url.getQuery(), "q").isEmpty() && param(url.getQuery(), "before").equals("0"), "Search query/cursor");
+                        value = obj("hits", new JSONArray().put(obj("task_id", "task_old", "project_id", "proj_native", "project_name", "Native project", "conversation_id", "conv_a", "conversation_title", "Native workspace",
+                                "channel", "project", "employee_id", "bot_leader", "employee_name", "Leader", "title", "Review the project", "source", "reply", "snippet", "…Your native project is ready…", "archived", false, "loop_id", "")), "next_before", 0, "scanned", 3); break;
+                    case "/api/task-notifications": {
+                        String cursor = param(url.getQuery(), "cursor");
+                        if (cursor.isEmpty()) { value = obj("items", new JSONArray(), "cursor", EPOCH + ":5", "more", false, "reset", true, "gap", false); break; }
+                        JSONArray items = new JSONArray();
+                        if (notifyPending) { notifyPending = false; items.put(obj("id", EPOCH + ":6", "task_id", "task_old", "project_id", "proj_native", "conversation_id", "conv_a", "status", "completed", "created_at", "2026-11-01T10:00:00Z")); }
+                        value = obj("items", items, "cursor", items.length() > 0 ? EPOCH + ":6" : cursor, "more", false, "reset", false, "gap", false); break;
+                    }
+                    case "/api/loops": value = new JSONArray().put(fixtureLoop()); break;
+                    case "/api/loops/loop-fixture":
+                        if (body.optInt("revision", -1) != loopRevision) { status = 409; value = obj("error", "loop changed or is not ready; reload before scheduling"); break; }
+                        loopRevision++; loopStatus = body.optBoolean("active") ? "active" : "paused"; value = fixtureLoop(); break;
+                    case "/api/conversations/conv_loop": value = obj("id", "conv_loop", "project_id", "proj_native", "title", "Loop · Net watch", "loop_id", "loop-fixture", "turn_count", 0); break;
+                    case "/api/workflows": value = new JSONArray().put(obj("id", "wf_fixture", "name", "Build & review", "description", "Release changes", "revision", 1, "steps", new JSONArray()
+                            .put(obj("key", "build", "employee_id", "bot_frontend", "title", "Build the app"))
+                            .put(obj("key", "notes", "employee_id", "bot_leader", "title", "Update release notes"))
+                            .put(obj("key", "check", "employee_id", "bot_frontend", "title", "Check the build", "depends_on", new JSONArray().put("build").put("notes"))))); break;
                     case "/api/file": value = obj("path", "README.md", "content", "# Native file contents\n\nThis content came from the file API.\n", "version", "fixture"); break;
                     case "/api/diff": value = obj("path", "README.md", "diff", "@@ -0,0 +1 @@\n+native diff line", "baseline", "git_head", "additions", 1, "deletions", 0); break;
                     case "/api/redirect": status = 302; break;
@@ -607,6 +1455,7 @@ public final class SmokeTestRunner extends Instrumentation {
             }
         }
         @Override public int getResponseCode() throws IOException {
+            if (loginOffline && url.getPath().equals("/api/remote-access/login")) { offlineLogins.incrementAndGet(); throw new java.net.ConnectException("Fixture computer offline"); }
             route();
             CountDownLatch entered = url.getPath().equals("/api/remote-access/login") ? loginEntered : url.getPath().equals("/api/direct/attach") ? attachEntered : null;
             CountDownLatch release = url.getPath().equals("/api/remote-access/login") ? loginRelease : url.getPath().equals("/api/direct/attach") ? attachRelease : null;
@@ -619,6 +1468,7 @@ public final class SmokeTestRunner extends Instrumentation {
         }
         @Override public String getContentType() { return url.getPath().equals("/api/events") ? "text/event-stream" : "application/json"; }
         @Override public long getContentLengthLong() { return -1; }
+        @Override public InputStream getErrorStream() { return status >= 400 && response != null ? new java.io.ByteArrayInputStream(response) : null; }
         @Override public OutputStream getOutputStream() { return sent; }
         @Override public InputStream getInputStream() throws IOException {
             if (url.getPath().equals("/api/events") && oversizedEvents) return new java.io.ByteArrayInputStream(("data: " + new String(new char[SseReader.MAX_LINE_BYTES]).replace('\0', 'x')).getBytes(StandardCharsets.UTF_8));

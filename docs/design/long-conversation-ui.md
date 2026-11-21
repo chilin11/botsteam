@@ -259,7 +259,7 @@
 ## 14. 实施结果与验收边界
 
 - `web/long-conversation.js/css`：只负责真实批次目录、活动定位与同槽位相邻旧批次外壳，不再挂行内 Todo。仅初次挂载计算历史默认，不随完成/新批次折起正在看的内容。
-- `web/team-block.js`：结构图默认摘要、直接来源数、来源回原发言、窄窗纵向几何；节点/边继续按真实 ID 复用，来源不复制正文/Todo/停止。
+- `web/team-block.js`：结构图默认展开（读者收起后保持收起；标题栏仍点名执行者）、直接来源数、来源回原发言、窄窗纵向几何；执行中节点流光描边、活跃连线流动光点，其余状态静止；节点/边继续按真实 ID 复用，来源不复制正文/Todo/停止。
 - `web/prompts.js/css`：当前 scope 的原问题卡片自动直接弹出，无 Pending items 入口；回答与取消只作用原问题，不授权或新建聊天。原审批卡片回到输入框上方；成功处理即移除快照，后续 GET 失败不能复活。`pending-inbox.js/css` 已删除。
 - `web/member-history.js/css`、`web/workbench.js`、`web/activity.js`：身份吸顶并显示真实批次；初次挂载按 Run/完整记录边界收纳较早执行，后续不重新分桶；仍由原独立 FollowController 与一个原生纵向容器负责阅读。
 - `web/chat-scroll.js` 只补有界显式 reveal；`web/layout.js` 在 ≤1100px 使用原工作台覆盖层与焦点约束；两个“最新”入口占各自位置。`web/chat-state.js` 尊重 CSS 高度且长草稿保持可滚动。

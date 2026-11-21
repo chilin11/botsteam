@@ -3,92 +3,48 @@ package engine
 import (
 	"context"
 	"errors"
-	"path/filepath"
 	"testing"
 	"time"
 )
 
-func TestWorkspaceLocksSerializeSameRootOnly(t *testing.T) {
-	e := &Engine{sem: make(chan struct{}, 2), roots: map[string]*rootLease{}, changed: make(chan struct{})}
-	root := t.TempDir()
-	project := filepath.Join(root, "project")
-	release, err := e.acquire(context.Background(), project)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, other := range []string{project} {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
-		if unlock, err := e.acquire(ctx, other); !errors.Is(err, context.DeadlineExceeded) {
-			if unlock != nil {
-				unlock()
+func TestWorkspaceReservationsAllowIndependentRuns(t *testing.T) {
+	for _, root := range []string{t.TempDir(), "remote:fixture-authority"} {
+		t.Run(root, func(t *testing.T) {
+			e := &Engine{sem: make(chan struct{}, 3), roots: map[string]*rootLease{}, changed: make(chan struct{})}
+			first, err := e.acquireLane(context.Background(), root, "team:first", nil)
+			if err != nil {
+				t.Fatal(err)
 			}
-			t.Fatalf("same workspace ran twice: %s %v", other, err)
-		}
-		cancel()
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	independent, err := e.acquire(ctx, filepath.Join(root, "other-project"))
-	if err != nil {
-		t.Fatal("distinct root blocked", err)
-	}
-	independent()
-	release()
-	nested, err := e.acquire(ctx, filepath.Join(project, "nested"))
-	if err != nil {
-		t.Fatal("released root still blocks", err)
-	}
-	nested()
-}
-
-func TestTeamSiblingsShareLaneButOtherConversationsWait(t *testing.T) {
-	e := &Engine{sem: make(chan struct{}, 3), roots: map[string]*rootLease{}, changed: make(chan struct{})}
-	root := t.TempDir()
-	first, err := e.acquireLane(context.Background(), root, "team:a", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	second, err := e.acquireLane(context.Background(), root, "team:a", nil)
-	if err != nil {
-		t.Fatal("sibling could not run in parallel", err)
-	}
-	for _, group := range []string{"", "team:b"} {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
-		if unlock, err := e.acquireLane(ctx, root, group, nil); !errors.Is(err, context.DeadlineExceeded) {
-			if unlock != nil {
-				unlock()
+			second, err := e.acquireLane(context.Background(), root, "team:other", nil)
+			if err != nil {
+				t.Fatal(err)
 			}
-			t.Fatalf("group %q entered a busy team lane", group)
-		}
-		cancel()
+			third, err := e.acquire(context.Background(), root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if e.roots[root].count != 3 || len(e.sem) != 3 {
+				t.Fatal("same workspace did not admit three runs")
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+			defer cancel()
+			waited := false
+			_, err = e.acquireLane(ctx, root, "", func() { waited = true })
+			if !errors.Is(err, context.DeadlineExceeded) || !waited {
+				t.Fatalf("slot limit not enforced: %v", err)
+			}
+			if e.roots[root].count != 3 {
+				t.Fatal("cancelled waiter leaked reservation")
+			}
+			second()
+			if e.roots[root].count != 2 {
+				t.Fatal("release removed other reservations")
+			}
+			first()
+			third()
+			if len(e.roots) != 0 || len(e.sem) != 0 {
+				t.Fatal("reservations leaked")
+			}
+		})
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	independent, err := e.acquireLane(ctx, filepath.Join(root, "nested"), "team:a", nil)
-	cancel()
-	if err != nil {
-		t.Fatal("a distinct nested workspace was blocked", err)
-	}
-	independent()
-	// Lane free but slots exhausted: the waiter reports run_slot_queue once.
-	other, _ := e.acquireLane(context.Background(), filepath.Join(t.TempDir(), "x"), "", nil)
-	waited := make(chan struct{}, 1)
-	done := make(chan func(), 1)
-	go func() {
-		unlock, _ := e.acquireLane(context.Background(), root, "team:a", func() { waited <- struct{}{} })
-		done <- unlock
-	}()
-	select {
-	case <-waited:
-	case <-time.After(time.Second):
-		t.Fatal("slot wait not reported")
-	}
-	first()
-	(<-done)()
-	second()
-	other()
-	exclusive, err := e.acquireLane(context.Background(), root, "", nil)
-	if err != nil {
-		t.Fatal("drained lane still busy", err)
-	}
-	exclusive()
 }

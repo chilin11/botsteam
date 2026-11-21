@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Day launcher icon: warm paper, ink glyph, coral live node (matches the Day theme accent). -->
+<resources>
+    <color name="launcher_background">#FFF4F1EC</color>
+    <color name="launcher_glyph">#FF1A1A1A</color>
+    <color name="launcher_node">#FFD97757</color>
+</resources>

@@ -1,13 +1,45 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!-- Launch theme follows the system; MainActivity then applies AppTheme.Day/Night from Settings. -->
     <style name="AppTheme.Base" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:fontFamily">sans</item>
-        <item name="android:colorAccent">#365F82</item>
+        <item name="android:colorAccent">#B85A3A</item>
         <item name="android:windowLightStatusBar">true</item>
-        <item name="android:statusBarColor">#E9E8E4</item>
-        <item name="android:navigationBarColor">#E9E8E4</item>
+        <item name="android:statusBarColor">#FAF9F7</item>
+        <item name="android:navigationBarColor">#FAF9F7</item>
         <item name="android:windowActionModeOverlay">true</item>
-        <item name="android:windowBackground">#E9E8E4</item>
+        <item name="android:windowBackground">#FAF9F7</item>
     </style>
     <style name="AppTheme" parent="AppTheme.Base" />
+
+    <style name="AppTheme.Day" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:colorAccent">#B85A3A</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:statusBarColor">#FAF9F7</item>
+        <item name="android:navigationBarColor">#FAF9F7</item>
+        <item name="android:windowActionModeOverlay">true</item>
+        <item name="android:windowBackground">#FAF9F7</item>
+        <item name="android:alertDialogTheme">@style/AppDialog.Day</item>
+    </style>
+    <style name="AppTheme.Night" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:colorAccent">#ACBFD5</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:statusBarColor">#1B1C1E</item>
+        <item name="android:navigationBarColor">#1B1C1E</item>
+        <item name="android:windowActionModeOverlay">true</item>
+        <item name="android:windowBackground">#1B1C1E</item>
+        <item name="android:alertDialogTheme">@style/AppDialog.Night</item>
+    </style>
+    <style name="AppDialog.Day" parent="android:style/Theme.Material.Light.Dialog.Alert">
+        <item name="android:colorAccent">#B85A3A</item>
+        <item name="android:colorBackground">#FFFFFF</item>
+        <item name="android:textColorPrimary">#1F1E1D</item>
+    </style>
+    <style name="AppDialog.Night" parent="android:style/Theme.Material.Dialog.Alert">
+        <item name="android:colorAccent">#ACBFD5</item>
+        <item name="android:colorBackground">#222326</item>
+        <item name="android:textColorPrimary">#ECECEE</item>
+    </style>
 </resources>

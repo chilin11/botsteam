@@ -47,13 +47,46 @@ final class TaskCommands {
 
     static Request create(String project, String conversation, String bot, boolean directoryless,
                           boolean team, String text) {
+        return create(project, conversation, bot, directoryless, team, text, Collections.emptyList());
+    }
+
+    /** attachmentIds are uploaded drafts of exactly this scope; the server binds them in the same transaction. */
+    static Request create(String project, String conversation, String bot, boolean directoryless,
+                          boolean team, String text, java.util.List<String> attachmentIds) {
         Map<String, Object> payload = payload("project_id", required(project),
                 "channel", directoryless ? "direct" : "project",
                 "mode", team && !directoryless ? "leader" : "direct",
                 "assigned_employee_id", required(bot),
                 "title", text.substring(0, Math.min(60, text.length())), "description", text);
         if (!directoryless) payload.put("conversation_id", required(conversation));
+        if (attachmentIds != null && !attachmentIds.isEmpty()) {
+            if (attachmentIds.size() > 4) throw new IllegalArgumentException("At most four attachments.");
+            payload.put("attachment_ids", Collections.unmodifiableList(new java.util.ArrayList<>(attachmentIds)));
+        }
         return new Request("/api/tasks", payload);
+    }
+
+    /**
+     * Explicit continuation of a stopped root (desktop "Continue" / "Adjust and continue"):
+     * revision-fenced, a new root linked by retry_of; never disguised as a new message.
+     */
+    static Request retry(String task, int revision, String bot, String instructions) {
+        String extra = instructions == null ? "" : instructions.trim();
+        if (extra.length() > 12000) throw new IllegalArgumentException("Continuation instructions exceed 12000 characters.");
+        String id;
+        try { id = URLEncoder.encode(required(task), StandardCharsets.UTF_8.name()); }
+        catch (java.io.UnsupportedEncodingException impossible) { throw new IllegalStateException(impossible); }
+        return new Request("/api/tasks/" + id + "/retry", payload("revision", Math.max(0, revision), "assigned_employee_id", required(bot), "instructions", extra));
+    }
+
+    static Request steer(String task, String run, String text) {
+        String message = text == null ? "" : text.trim();
+        if (message.isEmpty() || message.getBytes(StandardCharsets.UTF_8).length > 16000)
+            throw new IllegalArgumentException("Steer requires 1–16000 UTF-8 bytes.");
+        String id;
+        try { id = URLEncoder.encode(required(task), StandardCharsets.UTF_8.name()); }
+        catch (java.io.UnsupportedEncodingException impossible) { throw new IllegalStateException(impossible); }
+        return new Request("/api/tasks/" + id + "/steer", payload("message", message, "expected_run_id", run == null ? "" : run));
     }
 
     static Request stop(String project, String conversation, String bot, boolean directoryless,

@@ -72,6 +72,9 @@ func ValidateLoopJob(j *core.LoopJob) error {
 	default:
 		return errors.New("loop mode must be count or interval")
 	}
+	if j.EndsAt != nil && j.EndsAt.IsZero() || len(j.CreatedByTaskID) > 128 {
+		return errors.New("invalid loop end time or creator")
+	}
 	if j.Status != "" && !validLoopStatus(j.Status) {
 		return errors.New("invalid loop status")
 	}
@@ -110,6 +113,7 @@ func scanLoopJob(row scanner) (*core.LoopJob, error) {
 	j.RunMode, j.Mode, j.MaxRuns, j.IntervalSeconds = config.RunMode, config.Mode, config.MaxRuns, config.IntervalSeconds
 	j.RootPath, j.Workspace = config.RootPath, config.Workspace
 	j.WorkflowID, j.Workflow = config.WorkflowID, config.Workflow
+	j.EndsAt, j.CreatedByTaskID = config.EndsAt, config.CreatedByTaskID
 	return &j, nil
 }
 

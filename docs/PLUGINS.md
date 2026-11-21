@@ -6,29 +6,29 @@
 
 | 来源 / 能力 | 当前支持 | 限制 |
 | --- | --- | --- |
-| 标准 MCP stdio 服务 | 已有程序命令、参数、工作目录和私密 env；原生 Pi 握手、工具发现与调用 | 程序及其 Node/Python/uv 等依赖须已安装；保存/导入不自动安装或运行 |
-| 标准 MCP Streamable HTTP | HTTP(S) URL 和私密 headers | 不含 OAuth、URL Token/查询参数、旧 HTTP+SSE 传输；第三方行为需逐项验收 |
+| 标准 MCP stdio 服务 | 已有程序命令、参数、工作目录和私密 env；`~/`、`${workspaceFolder}`、相对 cwd；原生 Pi 握手、工具发现、调用与资源 | 程序及其 Node/Python/uv 等依赖须已安装；保存/导入不自动安装或运行；Windows 仅单元测试 |
+| 标准 MCP Streamable HTTP | HTTP(S) URL、私密 headers 与私密 URL 查询参数；无 Authorization 头时可在设置中 OAuth 登录 | 不支持旧 HTTP+SSE 传输（提示改用 /mcp）；第三方行为需逐项验收 |
 | Claude Desktop / Claude Code / Cursor 风格 | 显式粘贴 `{"mcpServers":{...}}` JSON 导入与导出 | 兼容配置形状，不代表这些产品的所有插件均已实测 |
-| VS Code 风格 | `{"servers":{...}}` 或 `{"mcp":{"servers":{...}}}` JSON；可导出 servers 形状 | 不求值 `${input:...}` / `${env:...}`；请在私密字段手动填写 |
-| OpenCode 风格 | `{"mcp":{name:{type:"local",command:[...],environment:{...}}}}`；remote URL/headers | OAuth、特殊宿主字段拒绝导入；不是 OpenCode JS 插件兼容层 |
+| VS Code 风格 | `{"servers":{...}}` 或 `{"mcp":{"servers":{...}}}` JSON；可导出 servers 形状 | 不求值 `${input:...}` / `${env:...}`：导入后该私密字段留空，需手动填写 |
+| OpenCode 风格 | `{"mcp":{name:{type:"local",command:[...],environment:{...}}}}`；remote URL/headers | `{env:X}` 留空待填；OAuth 等宿主字段忽略并提示；不是 OpenCode JS 插件兼容层 |
 | BotsTeam 原生插件 | `plugin.json` + 包内原生程序，JSON stdin/stdout protocol 1 | 受信任宿主程序，不是 OS 沙箱；本地项目使用，SSH 不静默回退本机 |
 | PI-Desktop / VS Code 等专有插件 | 可复用其独立 MCP 服务或适配工具逻辑 | 面板、扩展 API、hook、常驻服务及专有清单不能直接安装 |
 
-MCP 资源、提示词、OAuth、插件商店、自动下载/更新不在本次新增范围；当前接入目标是 **tools 工具生态**。不提供“兼容全部 MCP 服务/所有客户端”的保证。
+MCP 工具、资源（list/read）、全局服务、按需搜索（deferred + tool_search）与 OAuth 登录见 [MCP 兼容设计](design/mcp-compat.md)。提示词、插件商店、自动下载/更新不在范围内。不提供“兼容全部 MCP 服务/所有客户端”的保证。
 
 ## 导入已有服务
 
 设置 → MCP → **导入配置**：
 
 1. 粘贴完整 JSON（最多 128 KiB）；当前不解析 JSONC 注释、尾逗号或 TOML。不要把含密钥 JSON 发进聊天或日志。
-2. 点“预览导入”。显示可新增服务、规范化 ID、重名/不支持项及跳过原因；最多每项目 16 个服务。
-3. 检查后点“保存导入项（全部禁用）”并确认。使用现有 revision/CAS 保存；不覆盖同名服务，不启动程序、不联网，也不导入来源的 autoApprove。
+2. 点“预览导入”。显示可新增服务、规范化 ID、需手动填写的私密字段、忽略字段及跳过原因；项目与全局各最多 16 个服务。
+3. 检查后点“保存导入项（全部禁用）”并确认。使用现有 revision/CAS 保存；不覆盖同名服务，不启动程序、不联网；来源 `timeout` 会导入，`alwaysAllow/autoApprove` 被忽略（BotsTeam 权限照常生效）。
 4. 打开服务，核对程序/地址/私密字段。可显式“测试已保存连接”，只做握手及工具发现，不调用模型或工具。
 5. 确认可信后再启用，后续 Run 冻结配置；连接及工具调用继续经过项目 MCP 授权。
 
-来源服务名按小写字母/数字/下划线规范化；冲突项跳过，不自动覆盖或偷偷改现有服务。动态 `!command` / `${变量}`、保留环境身份变量、未知关键字段和旧 SSE 声明均不会被猜测转换。
+来源服务名按小写字母/数字/下划线规范化；冲突项跳过，不自动覆盖或偷偷改现有服务。`${VAR}`/`${env:…}`/`${input:…}`/`{env:…}`/`Bearer ${TOKEN}` 从不导入字面量：对应私密字段留空并提示填写；命令/参数中的变量、`!command`、保留环境身份变量与 `type:"sse"` 跳过；URL 中的 `?apiKey=` 转为私密查询字段。
 
-导出提供 `mcpServers` / `servers` 两种 JSON。**env/headers 的值全部清空，必须在目标客户端重新填写**；不带来源启用状态，目标客户端仍可能在加载配置时启动程序。命令、参数、URL 保留原值，分享前仍须检查其中是否有人手动放了秘密。导入导出不读取其他应用的私有文件，也不写 localStorage。
+导出提供 `mcpServers` / `servers` 两种 JSON。**env/headers/查询参数的值全部清空，必须在目标客户端重新填写**；不带来源启用状态，目标客户端仍可能在加载配置时启动程序。命令、参数、URL 保留原值，分享前仍须检查其中是否有人手动放了秘密。导入导出不读取其他应用的私有文件，也不写 localStorage。
 
 ## 随包插件：三款官方工具 + 两个开发样例
 

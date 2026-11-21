@@ -20,7 +20,7 @@ func ApplyCatalogDefaults(file *ModelsFile) {
 			}
 			delete(app, "capacityDefaults")
 			d := catalog.Lookup(id, provider.BaseURL, model.ID)
-			if d.ContextWindow > 0 || d.MaxTokens > 0 {
+			if d.ContextWindow > 0 || d.MaxTokens > 0 || len(d.Input) > 0 {
 				app["capacityDefaults"], _ = json.Marshal(d)
 			}
 			model.raw = copyObject(model.raw)

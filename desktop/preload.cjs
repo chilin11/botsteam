@@ -26,4 +26,12 @@ if (process.isMainFrame) {
       args: [state],
     });
   });
+  const commands = new Set(['new-conversation', 'open-project', 'settings', 'search', 'toggle-sidebar', 'toggle-workbench', 'stop']);
+  ipcRenderer.on('botsteam:command', (_event, name) => {
+    if (!commands.has(name)) return;
+    contextBridge.executeInMainWorld({
+      func: detail => window.dispatchEvent(new CustomEvent('botsteam-command', { detail })),
+      args: [name],
+    });
+  });
 }

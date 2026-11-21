@@ -1,0 +1,103 @@
+package com.chi.botsteam.android;
+
+import android.app.Activity;
+import android.os.SystemClock;
+import android.view.View;
+import android.view.ViewGroup;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import java.util.List;
+
+/** Native runtime checks (real Android JSON/views), without networking or a physical vibrator. */
+final class MobileProjectionChecks {
+    private static void check(boolean ok, String message) { if (!ok) throw new AssertionError(message); }
+    private static JSONObject obj(Object... values) {
+        JSONObject out = new JSONObject();
+        try { for (int i = 0; i < values.length; i += 2) out.put((String) values[i], values[i + 1]); }
+        catch (Exception impossible) { throw new IllegalArgumentException(impossible); }
+        return out;
+    }
+    private static String at(int second) { return "2026-11-16T10:00:" + String.format(java.util.Locale.ROOT, "%02d", second) + "Z"; }
+    private static JSONObject task(String id, String status, int second) {
+        return obj("id", id, "project_id", "p", "conversation_id", "c", "channel", "project", "mode", "leader", "assigned_employee_id", "leader", "status", status, "created_at", at(second), "description", id);
+    }
+    private static JSONObject event(int id, String task, String type, Object data) {
+        return obj("id", id, "task_id", task, "run_id", "run_" + task, "type", type, "payload", data.toString(), "created_at", at(id));
+    }
+    static void providerEvents() {
+        ChatState state = new ChatState("p");
+        state.tasks(new JSONArray().put(task("finished", "completed", 0)).put(task("failed", "failed", 2)).put(task("legacy", "failed", 3)));
+        JSONObject retry = obj("category", "quota", "attempt", 1, "max_attempts", 3, "delay_ms", 0);
+        state.event(event(1, "finished", "auto_retry_start", retry));
+        state.event(event(2, "finished", "task_completed", obj("reply", "Done")));
+        state.event(event(3, "failed", "text_delta", "Before steer"));
+        state.event(event(4, "failed", "steer_queued", obj("id", "s", "message", "New direction")));
+        state.event(event(5, "failed", "auto_retry_start", retry));
+        state.event(event(6, "failed", "auto_retry_start", obj("category", "rate_limit", "attempt", 2, "max_attempts", 3, "delay_ms", 1500)));
+        JSONObject failed = event(7, "failed", "task_failed", obj("pi_failure", obj("source", "agent", "code", "network", "detail", "connection_reset")));
+        state.event(failed); state.event(failed);
+        state.event(event(8, "legacy", "task_failed", obj("summary", "RAW_FIXTURE_SECRET 503")));
+        int notices = 0;
+        for (ChatState.Message m : state.messages("c", "", false)) {
+            String notice = m.notice(true);
+            check(!notice.contains("HTTP") && !m.text.contains("RAW_FIXTURE_SECRET") && !notice.contains("RAW_FIXTURE_SECRET"), "Inferred HTTP or leaked raw summary");
+            if (m.task.equals("finished")) check(notice.isEmpty(), "Completed run kept retry");
+            if (m.task.equals("failed") && !notice.isEmpty()) {
+                notices++;
+                check(m.order > 4 && notice.contains("连接被重置") && notice.contains("最近一次重试 2/3") && notice.contains("1500 毫秒") && !notice.contains("1/3"), "Lost last retry or attached failure to historical slice");
+            }
+            if (m.task.equals("legacy") && !m.user) { notices++; check(m.text.isEmpty() && notice.contains("原因未知"), "Failed run without speech was suppressed or unsafe"); }
+        }
+        check(notices == 2 && state.runs.get("finished:run_finished").retry == null, "Missing/duplicate failure or stale successful retry");
+    }
+    static void run(Activity activity) {
+        providerEvents();
+        ChatState state = new ChatState("p");
+        state.tasks(new JSONArray().put(task("old", "completed", 0)).put(task("active", "running", 2)).put(task("new", "pending", 4)));
+        state.event(event(1, "old", "task_completed", obj("status", "completed", "reply", "OLD")));
+        state.event(event(3, "active", "text_delta", "Before"));
+        JSONObject queued = event(5, "active", "steer_queued", obj("id", "s1", "message", "Change direction"));
+        state.event(queued); state.event(event(6, "active", "text_delta", "After"));
+        state.event(event(10, "active", "thinking_delta", "Still working"));
+        // Published below the ordinary SSE cursor, then replayed queue must not downgrade delivery.
+        state.event(event(8, "active", "steer_delivered", obj("id", "s1"))); state.event(queued);
+        state.event(event(11, "active", "steer_recipient_failed", obj("id", "s1", "recipient_task_id", "child", "employee_id", "frontend")));
+        List<ChatState.Message> messages = state.messages("c", "", false);
+        int next = -1, steer = -1, before = -1, after = -1, copies = 0;
+        for (int i = 0; i < messages.size(); i++) {
+            ChatState.Message message = messages.get(i);
+            if (message.user && message.task.equals("new")) next = i;
+            if (message.steer != null) { steer = i; copies++; check(message.steer.status.equals("delivered") && message.steer.failed(), "Steer receipt/recipient status lost or downgraded"); }
+            if (!message.user && message.text.equals("Before")) before = i;
+            if (!message.user && message.text.equals("After")) after = i;
+        }
+        check(copies == 1 && before < next && next < steer && steer < after, "Steer was duplicated, inserted into an old round, or did not split the reply");
+        check(ChatState.string(state.steerRoot("c", "", false), "id").equals("active"), "Steer chose a queued root over the active root");
+        check(state.messages("other", "", false).isEmpty() && state.steerRoot("other", "", false) == null, "Steer crossed conversations");
+        state.event(event(12, "active", "task_completed", obj("status", "completed", "reply", "BeforeAfter")));
+        StringBuilder finalText = new StringBuilder();
+        for (ChatState.Message message : state.messages("c", "", false)) if (!message.user && message.task.equals("active")) finalText.append(message.text);
+        check(finalText.toString().equals("BeforeAfter"), "Terminal reply duplicated or lost a steer slice: " + finalText);
+        ChatState loop = new ChatState("p"); loop.tasks(new JSONArray().put(obj("id", "loop", "project_id", "p", "conversation_id", "c", "channel", "project", "status", "running", "loop_id", "scheduled")));
+        check(loop.steerRoot("c", "", false) == null, "Loop became steerable");
+        ChatState handover = new ChatState("p");
+        JSONObject directRoot = obj("id", "direct", "project_id", "p", "conversation_id", "c", "channel", "project", "mode", "direct", "status", "running");
+        handover.tasks(new JSONArray().put(directRoot)); check(handover.teamHandover("c"), "Direct-only roots cannot hand over");
+        handover.tasks(new JSONArray().put(directRoot).put(task("team", "pending", 2))); check(!handover.teamHandover("c"), "Mixed roots incorrectly trigger a handover");
+        handover.tasks(new JSONArray().put(directRoot).put(task("team", "completed", 2))); check(handover.teamHandover("c"), "Completed team history blocks a direct handover");
+
+        boolean previous = NativeHaptics.enabled(activity);
+        ViewGroup parent = (ViewGroup) activity.getWindow().getDecorView();
+        final int[] count = {0};
+        View probe = new View(activity) { @Override public boolean performHapticFeedback(int constant) { count[0]++; return true; } };
+        parent.addView(probe, new ViewGroup.LayoutParams(1, 1));
+        try {
+            NativeHaptics.setEnabled(activity, false); NativeHaptics.tick(probe); NativeHaptics.confirm(probe); NativeHaptics.reject(probe);
+            check(count[0] == 0, "Haptics ignored phone preference");
+            SystemClock.sleep(170); NativeHaptics.setEnabled(activity, true); NativeHaptics.tick(probe); NativeHaptics.tick(probe);
+            check(count[0] == 1, "Nested click haptics were not coalesced");
+            NativeHaptics.confirm(probe); check(count[0] == 2, "Acknowledgement was swallowed by the earlier click");
+            NativeHaptics.reject(probe); check(count[0] == 2, "Duplicate outcome was not coalesced");
+        } finally { parent.removeView(probe); NativeHaptics.setEnabled(activity, previous); }
+    }
+}

@@ -302,7 +302,7 @@ func (c *Client) Start(ctx context.Context) error {
 	if err != nil {
 		_ = stdin.Close()
 		_ = stdout.Close()
-		return errors.New("start Pi subprocess failed (check executable and workspace)")
+		return &Failure{Source: "process", Code: "process_start", text: "start Pi subprocess failed (check executable and workspace)", cause: err}
 	}
 	c.cmd, c.stdin, c.stdout = cmd, stdin, stdout
 	c.supervisor = supervisor
@@ -350,10 +350,10 @@ func (c *Client) supervise() {
 		c.mu.Unlock()
 	}
 	if waitErr != nil {
-		c.setRunError(fmt.Errorf("Pi subprocess terminated unsuccessfully: %w", waitErr))
+		c.setRunError(exitFailure(waitErr, c.stderr.String()))
 	}
 	<-c.readDone
-	c.setRunError(errors.New("Pi subprocess exited"))
+	c.setRunError(processFailure(nil))
 	close(c.doneCh)
 }
 
@@ -370,7 +370,7 @@ func (c *Client) processError() error {
 	if c.runErr != nil {
 		return c.runErr
 	}
-	return errors.New("Pi subprocess exited")
+	return processFailure(nil)
 }
 
 func (c *Client) readLoop() {
@@ -549,7 +549,7 @@ func (c *Client) Call(ctx context.Context, cmdType string, extra map[string]any,
 	if !resp.Success {
 		// Provider errors can contain keys, URLs, headers, or shell output. Keep
 		// these out of returned errors rather than attempting partial redaction.
-		return resp, fmt.Errorf("Pi RPC %s failed", cmdType)
+		return resp, providerFailure(resp.Error, "agent", fmt.Sprintf("Pi RPC %s failed", cmdType))
 	}
 	return resp, nil
 }
@@ -682,41 +682,7 @@ func (c *Client) notifyResultLocked() {
 // Prompt accepts only a new, accepted turn. Queued/steered prompts cannot be
 // attributed to one FinalResult and are explicitly rejected by this client.
 func (c *Client) Prompt(ctx context.Context, message string) (string, error) {
-	c.promptMu.Lock()
-	defer c.promptMu.Unlock()
-	c.resultMu.Lock()
-	if c.prompted && !c.settled {
-		c.resultMu.Unlock()
-		return "", errors.New("Pi already has an unsettled prompt")
-	}
-	c.prompted, c.settled, c.terminal = true, false, false
-	c.accepted = false
-	c.finalText, c.finalErr = "", nil
-	c.notifyResultLocked()
-	c.resultMu.Unlock()
-	r, err := c.Call(ctx, "prompt", map[string]any{"message": message})
-	var data struct {
-		Disposition string `json:"disposition"`
-	}
-	if err == nil && json.Unmarshal(r.Data, &data) != nil {
-		err = errors.New("invalid Pi prompt response")
-	}
-	// Standalone releases use started; other Pi builds use accepted. Both mean
-	// a new turn, unlike queued/steered prompts which must never be attributed here.
-	if err == nil && data.Disposition != "accepted" && data.Disposition != "started" {
-		err = errors.New("Pi prompt was not explicitly accepted (unsupported disposition)")
-	}
-	if err != nil {
-		c.resultMu.Lock()
-		c.finalErr, c.terminal = err, true
-		c.notifyResultLocked()
-		c.resultMu.Unlock()
-		return data.Disposition, err
-	}
-	c.resultMu.Lock()
-	c.accepted = true
-	c.resultMu.Unlock()
-	return "accepted", nil // normalized internal disposition across supported Pi builds
+	return c.PromptWithImages(ctx, message, nil)
 }
 
 func (c *Client) Abort(ctx context.Context) error {
@@ -788,7 +754,7 @@ func (c *Client) trackResult(rec EventRecord) {
 		if json.Unmarshal(rec.Raw, &e) != nil {
 			c.finalErr = errors.New("invalid Pi agent_end")
 		} else if len(e.Error) > 0 && !bytes.Equal(e.Error, []byte("null")) {
-			c.finalErr = errors.New("Pi agent failed")
+			c.finalErr = resolveAgentFailure(c.finalErr, e.Messages, e.Error)
 		} else if text, ok, err := lastAssistant(e.Messages); ok || err != nil {
 			c.finalText, c.finalErr = text, err
 		}

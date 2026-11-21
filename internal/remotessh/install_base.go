@@ -55,6 +55,24 @@ func inspectInstallBase(fs installBaseFS, base string) (missing bool, err error)
 	return false, nil
 }
 
+// hasEarlierRelease reports whether the private install directory already
+// contains a different helper release directory (a plain directory, never a
+// link). That is evidence of an earlier, user-approved install on this host.
+func hasEarlierRelease(fs interface {
+	ReadDir(string) ([]os.FileInfo, error)
+}, base, leaf string) bool {
+	entries, err := fs.ReadDir(base)
+	if err != nil {
+		return false
+	}
+	for _, entry := range entries {
+		if name := entry.Name(); name != leaf && strings.HasPrefix(name, "release-") && entry.IsDir() && entry.Mode()&os.ModeSymlink == 0 {
+			return true
+		}
+	}
+	return false
+}
+
 func createInstallBase(fs installBaseFS, base string) error {
 	missing, err := inspectInstallBase(fs, base)
 	if err != nil {

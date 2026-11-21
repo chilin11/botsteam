@@ -100,8 +100,10 @@ func TestDirectorylessSessionGenerationAndCleanupFence(t *testing.T) {
 	}
 	otherModel := *emp
 	otherModel.ModelID = "different"
-	if next := e2.planSession(ctx, &second, &otherModel); next.dir == plan.dir || next.dir == fresh.dir {
-		t.Fatal("model sessions not independently fenced")
+	// History is Bot-scoped: a model switch keeps the reset generation's location
+	// and still never resurrects the pre-attachment history.
+	if next := e2.planSession(ctx, &second, &otherModel); next.dir == plan.dir || next.dir != fresh.dir {
+		t.Fatal("model switch must keep the Bot's generation-fenced direct session")
 	}
 }
 

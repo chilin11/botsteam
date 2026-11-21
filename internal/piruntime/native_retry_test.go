@@ -33,11 +33,15 @@ func TestBundledPiNativeTransientRetry(t *testing.T) {
 	}{
 		{"recover after three resets", "recover", 5, 3, true},
 		{"stop after ten rate limits", "exhausted", 12, 10, false},
+		{"recover when gateway pool returns after old retry window", "cooldown", 0, 0, true},
+		{"missing resource is not retried", "missing", 2, 0, false},
 		{"authentication is not retried", "auth", 2, 0, false},
 		{"insufficient quota is not retried", "quota", 2, 0, false},
 		{"cancel during backoff", "cancel", 2, 1, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel() // Independent loopback providers, private agents and temporary workspaces.
+			var outageStart atomic.Int64
 			var requests, toolCalls atomic.Int32
 			bridge := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Header.Get("Authorization") != "Bearer retry-fixture-token" {
@@ -77,6 +81,15 @@ func TestBundledPiNativeTransientRetry(t *testing.T) {
 				if n > 1 && !bytes.Contains(raw, []byte("fixture executed once")) {
 					t.Error("successful tool result was lost on model retry")
 				}
+				if tc.mode == "cooldown" && n > 1 {
+					outageStart.CompareAndSwap(0, time.Now().UnixMilli())
+					if time.Now().UnixMilli()-outageStart.Load() < 80_000 {
+						w.Header().Set("Content-Type", "application/json")
+						w.WriteHeader(503)
+						fmt.Fprint(w, `{"error":{"type":"server_error","message":"auth_unavailable: no auth available"}}`)
+						return
+					}
+				}
 				if n > 1 && tc.mode == "exhausted" {
 					w.Header().Set("Content-Type", "application/json")
 					w.WriteHeader(429)
@@ -86,10 +99,13 @@ func TestBundledPiNativeTransientRetry(t *testing.T) {
 				if n > 2 && bytes.Contains(raw, []byte("incomplete-generation")) {
 					t.Error("incomplete failed response was reused on retry")
 				}
-				if n > 1 && (tc.mode == "auth" || tc.mode == "quota") {
+				if n > 1 && (tc.mode == "auth" || tc.mode == "quota" || tc.mode == "missing") {
 					status, kind, message := 401, "authentication_error", "invalid fixture key"
 					if tc.mode == "quota" {
 						status, kind, message = 429, "rate_limit_error", "insufficient_quota: available balance exhausted"
+					}
+					if tc.mode == "missing" {
+						status, kind, message = 404, "not_found_error", "requested resource was not found"
 					}
 					w.Header().Set("Content-Type", "application/json")
 					w.WriteHeader(status)
@@ -109,7 +125,7 @@ func TestBundledPiNativeTransientRetry(t *testing.T) {
 					send(map[string]any{"type": "content_block_delta", "index": 0, "delta": map[string]string{"type": "input_json_delta", "partial_json": `{"command":"fixture-side-effect"}`}})
 					send(map[string]any{"type": "content_block_stop", "index": 0})
 					stop = "tool_use"
-				case tc.mode != "recover" || n < 5:
+				case tc.mode != "cooldown" && (tc.mode != "recover" || n < 5):
 					send(map[string]any{"type": "content_block_start", "index": 0, "content_block": map[string]string{"type": "text", "text": ""}})
 					send(map[string]any{"type": "content_block_delta", "index": 0, "delta": map[string]string{"type": "text_delta", "text": "incomplete-generation"}})
 					send(map[string]any{"type": "content_block_stop", "index": 0})
@@ -143,7 +159,7 @@ func TestBundledPiNativeTransientRetry(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer client.Close()
-			ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 			defer cancel()
 			if err = client.Start(ctx); err != nil {
 				t.Fatal(err)
@@ -156,7 +172,7 @@ func TestBundledPiNativeTransientRetry(t *testing.T) {
 			}
 			settled := make(chan error, 1)
 			go func() { settled <- client.WaitSettled(ctx) }()
-			retries := 0
+			retries, runCap := 0, 0
 		wait:
 			for {
 				select {
@@ -170,8 +186,17 @@ func TestBundledPiNativeTransientRetry(t *testing.T) {
 						Max     int `json:"maxAttempts"`
 						Delay   int `json:"delayMs"`
 					}
-					wantDelay := 2000 << min(retries-1, 2)
-					if json.Unmarshal(e.Raw, &retry) != nil || retry.Attempt != retries || retry.Max != 10 || retry.Delay != wantDelay {
+					if json.Unmarshal(e.Raw, &retry) != nil || retry.Attempt != retries || retry.Max != 10 {
+						t.Fatalf("unexpected retry identity %s", e.Raw)
+					}
+					wantDelay := 2000 << (retries - 1)
+					if retries >= 5 {
+						if retries == 5 {
+							runCap = retry.Delay
+						}
+						wantDelay = runCap
+					}
+					if retry.Delay != wantDelay || (retries >= 5 && (runCap < 20_000 || runCap > 24_000)) {
 						t.Fatalf("unexpected native retry %s", e.Raw)
 					}
 					if tc.mode == "cancel" {
@@ -197,6 +222,12 @@ func TestBundledPiNativeTransientRetry(t *testing.T) {
 			}
 			if tc.mode == "exhausted" && !strings.Contains(finalErr.Error(), "rate limit (HTTP 429)") {
 				t.Fatalf("lost rate limit cause: %v", finalErr)
+			}
+			if tc.mode == "cooldown" {
+				if retries < 1 || retries > 10 {
+					t.Fatalf("unexpected cooldown retry count: %d", retries)
+				}
+				tc.wantRetries, tc.wantRequests = retries, 2+retries // One tool response, one failed generation, then native retries.
 			}
 			if got := int(requests.Load()); got != tc.wantRequests || retries != tc.wantRetries || toolCalls.Load() != 1 {
 				t.Fatalf("requests=%d retries=%d tools=%d; want %d/%d/1", got, retries, toolCalls.Load(), tc.wantRequests, tc.wantRetries)

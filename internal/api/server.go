@@ -10,7 +10,6 @@ import (
 	"io/fs"
 	"net/http"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -85,6 +84,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/projects", s.handleListProjects)
 	s.mux.HandleFunc("POST /api/projects", s.handleUpsertProject)
 	s.mux.HandleFunc("DELETE /api/projects/{id}", s.handleDeleteProject)
+	s.mux.HandleFunc("GET /api/local/directories", s.handleLocalDirectories)
+	s.mux.HandleFunc("POST /api/local/directories/create", s.handleCreateLocalDirectory)
 	s.mux.HandleFunc("POST /api/direct", s.handleResolveDirect)
 	s.mux.HandleFunc("POST /api/direct/attach", s.handleAttachDirect)
 
@@ -94,10 +95,13 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("PUT /api/employees/{id}", s.handleUpdateEmployee)
 	s.mux.HandleFunc("POST /api/employees/{id}", s.handleUpdateEmployee)
 	s.mux.HandleFunc("DELETE /api/employees/{id}", s.handleDeleteEmployee)
+	s.registerTeamTemplateRoutes()
+	s.registerAttachmentRoutes()
+	s.registerTaskNotificationRoutes()
 	s.mux.HandleFunc("GET /api/models", s.handleGetModels)
-	// Provider and Model Management (like PI-Desktop)
+	s.registerSubscriptionRoutes() // provider_subscriptions.go; Provider management like PI-Desktop
 	s.mux.HandleFunc("GET /api/providers", s.handleListProviders)
-	s.mux.HandleFunc("POST /api/providers", s.handleSaveProvider)
+	s.mux.HandleFunc("POST /api/providers", s.guardSubscriptionProviderID(s.handleSaveProvider))
 	s.mux.HandleFunc("DELETE /api/providers/{id}", s.handleDeleteProvider)
 	s.mux.HandleFunc("POST /api/providers/test", s.handleTestProvider)
 	// Tasks
@@ -105,10 +109,16 @@ func (s *Server) routes() {
 	s.routeLoopJobs()
 	s.mux.HandleFunc("GET /api/tasks", s.handleListTasks)
 	s.mux.HandleFunc("POST /api/tasks", s.handleSubmitTask)
+	s.mux.HandleFunc("PUT /api/skills/{id}", s.handleUpdateSkill)
+	s.mux.HandleFunc("DELETE /api/skills/{id}", s.handleDeleteSkill)
 	s.mux.HandleFunc("GET /api/tasks/{id}", s.handleGetTask)
 	s.mux.HandleFunc("GET /api/tasks/{id}/changes", s.handleTurnChanges)
 	s.mux.HandleFunc("GET /api/tasks/{id}/usage", s.handleTurnUsage)
+	s.mux.HandleFunc("GET /api/tasks/{id}/conversation-usage", s.handleConversationUsage)
 	s.mux.HandleFunc("GET /api/conversations", s.handleListConversations)
+	s.mux.HandleFunc("GET /api/history/search", s.handleHistorySearch)
+	s.mux.HandleFunc("GET /api/history/projects/{id}", s.handleHistoryProject)
+	s.mux.HandleFunc("GET /api/conversations/{id}", s.handleGetConversation)
 	s.mux.HandleFunc("POST /api/conversations", s.handleCreateConversation)
 	s.mux.HandleFunc("POST /api/conversations/{id}", s.handleUpdateConversation)
 	s.mux.HandleFunc("DELETE /api/conversations/{id}", s.handleDeleteConversation)
@@ -153,6 +163,7 @@ func (s *Server) handleListProjects(w http.ResponseWriter, r *http.Request) {
 	visible := make([]core.Project, 0, len(projects))
 	for _, p := range projects {
 		if !core.IsDirectorylessProject(&p) {
+			p.RootMissing = core.LocalRootUnavailable(&p) != nil
 			visible = append(visible, p)
 		}
 	}
@@ -607,15 +618,6 @@ func writeError(w http.ResponseWriter, status int, msg string) {
 
 // Runtime helpers and project-scoped files/events live in separate files.
 
-type providerView struct {
-	ID         string                `json:"id"`
-	API        string                `json:"api"`
-	BaseURL    string                `json:"baseUrl"`
-	APIKey     string                `json:"apiKey"`
-	Models     []piruntime.ModelSpec `json:"models"`
-	AuthHeader *bool                 `json:"authHeader,omitempty"`
-}
-
 func (s *Server) agentDir() string {
 	if s.engine != nil && s.engine.AgentDir() != "" {
 		return s.engine.AgentDir()
@@ -624,32 +626,6 @@ func (s *Server) agentDir() string {
 		return filepath.Join(s.services.DataDir, "agent")
 	}
 	return ".botsteam/agent"
-}
-
-func (s *Server) handleListProviders(w http.ResponseWriter, r *http.Request) {
-	mf, err := piruntime.ReadModelsFile(s.agentDir())
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	piruntime.ApplyCatalogDefaults(&mf)
-	views := make([]providerView, 0, len(mf.Providers))
-	for id, p := range mf.Providers {
-		maskedKey := ""
-		if p.APIKey != "" {
-			maskedKey = "••••••••"
-		}
-		views = append(views, providerView{
-			ID:         id,
-			API:        p.API,
-			BaseURL:    p.BaseURL,
-			APIKey:     maskedKey,
-			Models:     p.Models,
-			AuthHeader: p.AuthHeader,
-		})
-	}
-	sort.Slice(views, func(i, j int) bool { return views[i].ID < views[j].ID })
-	writeJSON(w, http.StatusOK, views)
 }
 
 func (s *Server) handleSaveProvider(w http.ResponseWriter, r *http.Request) {

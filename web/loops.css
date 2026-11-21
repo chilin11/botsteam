@@ -12,6 +12,10 @@
 .loop-job h3 { flex: 1 1 240px; margin: 0; font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
 .loop-job-status { padding: 2px 8px; border: 1px solid var(--border-medium); border-radius: var(--radius-sm); color: var(--text-muted); font-size: 12px; }
 .loop-job-status[data-status="active"] { color: var(--text-main); background: var(--bg-active); }
+.loop-job-status[data-status="attention"] { color: var(--accent-rose); border-color: currentColor; }
+/* A background Loop run is waiting for an answer/approval: a static dot, no motion. */
+#btn-new-loop { position: relative; }
+#btn-new-loop.has-attention::after { content: ""; position: absolute; top: 7px; left: 23px; width: 7px; height: 7px; border-radius: 50%; background: var(--accent-rose); box-shadow: 0 0 0 2px var(--bg-surface); }
 .loop-job-info { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px 16px; margin: 12px 0; font-size: 12px; }
 .loop-job-info > div { min-width: 0; overflow-wrap: anywhere; }
 .loop-job-info dt { color: var(--text-dim); }
@@ -41,3 +45,9 @@
   #loop-task-form .grok-modal-footer { flex-wrap: wrap; }
 }
 @media (prefers-reduced-motion: reduce) { .loop-job.is-new { animation: none; } }
+
+/* Loop panel: ended plans fold away under the current ones. */
+.loops-current { display: grid; gap: 10px; }
+.loops-ended { margin-top: 14px; }
+.loops-ended > summary { cursor: pointer; padding: 6px 2px; font-size: 12.5px; color: var(--text-muted); }
+.loops-ended-list { display: grid; gap: 10px; margin-top: 8px; opacity: .85; }

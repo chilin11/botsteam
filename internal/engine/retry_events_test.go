@@ -36,3 +36,25 @@ func TestRetryEventPayloadUsesActualProgressAndNeverExposesProviderText(t *testi
 		t.Fatal(payload)
 	}
 }
+
+func TestRetryObservationReportsOnlyObservedHTTPAndSafeDetail(t *testing.T) {
+	for _, tc := range []struct {
+		message, wantCategory, wantDetail string
+		status                            int
+	}{
+		{"Fixture API error (503): auth_unavailable: no auth available; retry 429 private", "overloaded", "upstream_auth_unavailable", 503},
+		{"rate limit: private", "rate_limit", "", 0},
+		{"https://private.test/429", "unknown", "", 0},
+		{"ECONNRESET private", "network", "connection_reset", 0},
+	} {
+		raw, _ := json.Marshal(map[string]any{"attempt": 2, "maxAttempts": 10, "delayMs": 4000, "errorMessage": tc.message})
+		out, ok := retryEventPayload("auto_retry_start", raw)
+		var got struct {
+			Category, Detail string
+			Status           int
+		}
+		if !ok || json.Unmarshal([]byte(out), &got) != nil || got.Category != tc.wantCategory || got.Detail != tc.wantDetail || got.Status != tc.status || strings.Contains(out, "private") {
+			t.Fatal(out)
+		}
+	}
+}

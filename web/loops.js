@@ -5,14 +5,66 @@
   const $ = id => document.getElementById(id);
   const el = (tag, cls, text) => { const node = document.createElement(tag); node.className = cls; if (text !== undefined) node.textContent = text; return node; };
   const pendingKey = "botsteam_pending_loops";
-  const resumable = job => job.status === "paused" && !job.current_task_id && (job.mode === "interval" || job.runs < job.max_runs);
+  const ended = job => !!job.ends_at && Date.parse(job.ends_at) <= Date.now();
+  const resumable = job => job.status === "paused" && !job.current_task_id && (job.mode === "interval" || job.runs < job.max_runs) && !ended(job);
   const validJob = (job, scope, id) => job?.id === id && job.project_id === scope && !!job.conversation_id && Number.isInteger(job.revision) && ["active", "paused", "completed", "exhausted"].includes(job.status);
+  // Loop conversations are not ordinary chats, so their pending questions and
+  // approvals never pop up elsewhere. Only mark where an iteration is waiting.
+  let attention = new Set(), instance = null, rail = null;
+  const current = job => job.status === "active" || job.status === "paused";
+  function syncAttention({loops, questions = [], permissions = [], tasks = [], english = false} = {}) {
+    const next = new Set();
+    if (loops?.size) {
+      for (const q of questions) if (loops.has(q?.conversation_id)) next.add(q.conversation_id);
+      for (const req of permissions) { if (req?.status !== "pending") continue; const task = tasks.find(item => item.id === req.task_id); if (task && loops.has(task.conversation_id)) next.add(task.conversation_id); }
+    }
+    const button = $("btn-new-loop"), label = english ? `${next.size} Loop plan(s) waiting for your answer or approval` : `${next.size} 个 Loop 计划正在等待你回答或授权`;
+    if (button) { button.classList.toggle("has-attention", next.size > 0); button.title = next.size ? label : ""; if (next.size) button.setAttribute("aria-description", label); else button.removeAttribute("aria-description"); }
+    if ([...next].join("\n") === [...attention].join("\n")) return next;
+    attention = next; if (instance?.visible) instance.render(); rail?.o.onChange?.();
+    return next;
+  }
+
+  // Sidebar list of the selected project's current plans (active or paused), so a
+  // Loop conversation is one click away. Read-only; driven by the app's status poll.
+  class Rail {
+    constructor(options) { this.o = options; this.scope = ""; this.jobs = []; this.sequence = 0; this.readAt = 0; this.signature = ""; rail = this; }
+    text(zh, en) { return this.o.language() === "en" ? en : zh; }
+    current(scope) { return scope && scope === this.scope ? this.jobs.filter(current) : []; }
+    waiting(job) { return !!job.current_task_id && attention.has(job.conversation_id); }
+    status(job) {
+      if (this.waiting(job)) return this.text("等你处理", "Needs you");
+      if (job.status === "paused") return this.text("已暂停", "Paused");
+      if (job.current_task_id) return this.text("运行中", "Running");
+      const next = job.next_run_at && !job.next_run_at.startsWith("0001") ? new Date(job.next_run_at) : null;
+      return next && !Number.isNaN(next.getTime()) ? next.toLocaleTimeString(this.o.language() === "en" ? "en" : "zh-CN", {hour: "2-digit", minute: "2-digit"}) : this.text("等待", "Waiting");
+    }
+    update(scope, list) {
+      if (!scope || scope !== this.o.project()?.id) return;
+      const jobs = list.filter(job => job?.project_id === scope && job.conversation_id), signature = JSON.stringify([scope, jobs.map(job => [job.id, job.status, job.revision, job.current_task_id, job.next_run_at, job.title])]);
+      this.scope = scope; this.jobs = jobs; this.readAt = Date.now();
+      if (signature !== this.signature) { this.signature = signature; this.o.onChange?.(); }
+    }
+    // force: project switch or a known change; otherwise at most every 15 s.
+    async load(force = false) {
+      const scope = this.o.project()?.id || "";
+      if (!scope) { if (this.jobs.length) { this.scope = ""; this.jobs = []; this.signature = ""; this.o.onChange?.(); } return; }
+      if (typeof document !== "undefined" && document.hidden) return;
+      if (!force && scope === this.scope && Date.now() - this.readAt < 15000) return;
+      const sequence = ++this.sequence; this.readAt = Date.now();
+      try {
+        const response = await this.o.api(`/api/loops?project_id=${encodeURIComponent(scope)}`);
+        const data = await response.json();
+        if (response.ok && Array.isArray(data) && sequence === this.sequence) this.update(scope, data);
+      } catch { /* keep the last list; the next poll retries */ }
+    }
+  }
 
   class Manager {
     // options: api, project, language, employees, name, avatar, show/hide,
     // available(), viewConversation(job). show/hide reuse the app's focus trap.
     constructor(options) {
-      this.o = options; this.scope = ""; this.generation = 0; this.sequence = 0;
+      this.o = options; this.scope = ""; this.generation = 0; this.sequence = 0; instance = this;
       this.list = []; this.cards = new Map(); this.pending = new Map();
       this.visible = false; this.formOpen = false; this.busy = false; this.loading = false; this.fresh = false;
       this.message = ""; this.error = false; this.timer = null; this.resetting = false;
@@ -91,7 +143,7 @@
       try {
         const list = await this.read(scope);
         if (!this.validScope(scope, generation) || sequence !== this.sequence || this.busy || !this.visible || document.hidden) return;
-        this.list = list; this.fresh = true;
+        this.list = list; this.fresh = true; rail?.update(scope, list);
         if (this.reconcile(scope, list)) { this.message = this.text("已确认计划已保存。", "Plan confirmed saved."); this.error = false; }
         else if (this.readFailed) { this.message = ""; this.error = false; }
         this.readFailed = false;
@@ -116,12 +168,22 @@
         host.replaceChildren(el("p", "empty-state", this.loading ? this.text("正在载入计划…", "Loading plans…") : !this.fresh ? this.text("列表尚未确认，请刷新重试。", "List not confirmed yet. Refresh to retry.") : this.text("还没有 Loop 计划。新建一个按次数或定时重复的计划。", "No Loop plans yet. Create a plan that repeats by count or on an interval.")));
         return;
       }
-      if (!this.cards.size) host.replaceChildren();
+      // Current plans (active/paused) stay in view; ended plans fold away below.
+      if (!this.sections) {
+        const live = el("div", "loops-current"), none = el("p", "empty-state"), ended = el("details", "loops-ended"), done = el("div", "loops-ended-list");
+        live.setAttribute("role", "list"); done.setAttribute("role", "list"); ended.append(el("summary", ""), done);
+        this.sections = {live, none, ended, done};
+      }
+      const {live, none, ended, done} = this.sections;
+      if (!host.contains(live)) host.replaceChildren(none, live, ended);
+      const now = this.list.filter(current), old = this.list.filter(job => !current(job));
+      none.hidden = now.length > 0; none.textContent = this.text("没有进行中的计划。", "No plans are running.");
+      ended.hidden = !old.length; ended.firstElementChild.textContent = this.text(`已结束 ${old.length}`, `Ended ${old.length}`);
       this.list.forEach((job, index) => {
-        const signature = JSON.stringify([job, this.busy, this.fresh, this.o.language()]);
+        const signature = JSON.stringify([job, attention.has(job.conversation_id), this.busy, this.fresh, this.o.language()]);
         let card = this.cards.get(job.id);
         if (card?.signature === signature) return;
-        if (!card) { card = {node: el("article", "loop-job is-new")}; card.node.setAttribute("role", "listitem"); card.node.style.setProperty("--loop-delay", `${Math.min(index, 5) * 24}ms`); this.cards.set(job.id, card); host.appendChild(card.node); }
+        if (!card) { card = {node: el("article", "loop-job is-new")}; card.node.setAttribute("role", "listitem"); card.node.style.setProperty("--loop-delay", `${Math.min(index, 5) * 24}ms`); this.cards.set(job.id, card); }
         else card.node.classList.remove("is-new");
         const focus = card.node.contains(document.activeElement) ? document.activeElement.dataset.action : "";
         const expanded = card.node.querySelector("details")?.open;
@@ -129,22 +191,30 @@
         if (expanded) card.node.querySelector("details").open = true;
         if (focus) card.node.querySelector(`[data-action="${focus}"]`)?.focus();
       });
+      // Move nodes only when the order changed, so periodic refreshes keep focus.
+      for (const [box, jobs] of [[live, now], [done, old]]) {
+        const nodes = jobs.map(job => this.cards.get(job.id).node);
+        if (nodes.length !== box.children.length || nodes.some((node, i) => box.children[i] !== node)) box.replaceChildren(...nodes);
+      }
     }
     renderJob(node, job) {
-      const running = !!job.current_task_id;
-      const status = job.status === "active" ? running ? this.text("正在执行", "Running") : this.text("等待", "Waiting") : ({paused:this.text("暂停", "Paused"), completed:this.text("完成", "Completed"), exhausted:this.text("次数已用完", "Runs exhausted")}[job.status] || job.status);
-      const head = el("div", "loop-job-head"), badge = el("span", "loop-job-status", status); badge.dataset.status = job.status;
+      const running = !!job.current_task_id, waiting = running && attention.has(job.conversation_id);
+      const status = waiting ? this.text("等待你处理", "Needs your input") : job.status === "active" ? running ? this.text("正在执行", "Running") : this.text("等待", "Waiting") : job.status === "completed" && ended(job) ? this.text("已到结束时间", "End time reached") : ({paused:this.text("暂停", "Paused"), completed:this.text("完成", "Completed"), exhausted:this.text("次数已用完", "Runs exhausted")}[job.status] || job.status);
+      const head = el("div", "loop-job-head"), badge = el("span", "loop-job-status", status); badge.dataset.status = waiting ? "attention" : job.status;
       head.append(el("h3", "", job.title || job.goal), badge);
       const info = el("dl", "loop-job-info");
       const next = job.next_run_at && !job.next_run_at.startsWith("0001") ? new Date(job.next_run_at) : null;
       const time = job.status === "active" && next && !Number.isNaN(next.getTime()) ? next.toLocaleString(this.o.language() === "en" ? "en" : "zh-CN") : "—";
       const worker = this.o.employees().find(emp => emp.id === job.employee_id);
+      const locale = this.o.language() === "en" ? "en" : "zh-CN", end = job.ends_at ? new Date(job.ends_at).toLocaleString(locale) : "";
       const runs = job.mode === "interval" ? this.text(`已运行 ${job.runs} 次`, `${job.runs} runs so far`) : this.text(`运行 ${job.runs}/${job.max_runs}`, `Run ${job.runs}/${job.max_runs}`);
       for (const [label, value] of [
         [this.text("进度", "Progress"), runs],
-        [this.text("重复方式", "Repeat"), job.mode === "interval" ? this.text(`每 ${job.interval_seconds / 60} 分钟 · 直到手动停止`, `Every ${job.interval_seconds / 60} min · until stopped manually`) : job.criteria?.trim() ? this.text("按次数 · 达标可提前结束", "By count · can finish early") : this.text("按次数 · 跑满设定次数", "By count · run all scheduled runs")],
+        [this.text("重复方式", "Repeat"), job.mode === "interval" ? end ? this.text(`每 ${job.interval_seconds / 60} 分钟 · 到结束时间为止`, `Every ${job.interval_seconds / 60} min · until the end time`) : this.text(`每 ${job.interval_seconds / 60} 分钟 · 直到手动停止`, `Every ${job.interval_seconds / 60} min · until stopped manually`) : job.criteria?.trim() ? this.text("按次数 · 达标可提前结束", "By count · can finish early") : this.text("按次数 · 跑满设定次数", "By count · run all scheduled runs")],
         [this.text("执行者", "Runs with"), job.workflow_id ? `${this.text("工作流", "Workflow")} · ${job.workflow?.name || job.workflow_id}` : worker ? this.o.name(worker) : job.employee_id],
-        [this.text("下一次（本地时间）", "Next run (local time)"), time]
+        [this.text("下一次（本地时间）", "Next run (local time)"), time],
+        ...(end ? [[this.text("结束时间", "End time"), end]] : []),
+        ...(job.created_by_task_id ? [[this.text("创建方式", "Created by"), this.text("Bot 在对话中创建", "A Bot, from a chat")]] : [])
       ]) { const group = el("div", ""); group.append(el("dt", "", label), el("dd", "", value)); info.appendChild(group); }
       const detail = el("details", "loop-job-details");
       const criteria = job.criteria?.trim();
@@ -154,11 +224,12 @@
       if (criteria) detail.append(el("h4", "", job.mode === "interval" ? this.text("本轮完成条件", "Per-run completion condition") : this.text("停止条件", "Stop condition")), el("p", "", job.criteria));
       const actions = el("div", "loop-job-actions");
       const button = (key, label, action, disabled) => { const b = el("button", "grok-btn grok-btn-subtle", label); b.type = "button"; b.dataset.action = key; b.disabled = disabled; b.addEventListener("click", action); actions.appendChild(b); return b; };
-      button("view", this.text("查看专属会话", "View conversation"), () => { if (this.validScope() && this.o.viewConversation(job) !== false) this.o.hide("loops-modal"); }, this.busy || !job.conversation_id);
+      button("view", this.text("打开会话", "Open conversation"), () => { if (this.validScope() && this.o.viewConversation(job) !== false) this.o.hide("loops-modal"); }, this.busy || !job.conversation_id);
       if (job.status === "active") button("stop", this.text("停止", "Stop"), () => this.control(job.id, false), this.busy || !this.fresh).title = this.text("先暂停未来运行，再停止当前整个会话", "Pause future runs, then stop the entire current conversation");
       if (job.status === "paused") button("resume", this.text("恢复", "Resume"), () => this.control(job.id, true), this.busy || !this.fresh || !resumable(job)).title = running ? this.text("等待当前会话停止后才能恢复", "Wait for the current conversation to stop") : job.mode === "interval" ? this.text("恢复后再等待一个间隔，不立即运行", "Wait one full interval after resuming; no immediate run") : this.text("继续剩余次数", "Continue remaining runs");
       node.replaceChildren(head, info);
       if (job.last_error) node.appendChild(el("p", "loop-job-error", job.last_error));
+      if (waiting) node.appendChild(el("p", "field-hint", this.text("本次执行正在等待你回答提问或授权；打开专属会话处理，计划不会自动代答。", "This run is waiting for your answer or approval. Open its conversation to respond; nothing is answered for you.")));
       if (job.status === "paused" && running) node.appendChild(el("p", "field-hint", this.text("未来运行已暂停，当前会话正在停止。", "Future runs paused; the current conversation is stopping.")));
       node.append(detail, actions);
     }
@@ -167,7 +238,7 @@
       this.o.hide("loops-modal"); this.formOpen = true;
       $("loop-task-goal").value = ""; $("loop-task-workflow-goal").value = ""; $("loop-task-criteria").value = "";
       $("loop-task-stop-early").checked = false; $("loop-task-advanced").open = false;
-      $("loop-task-rounds").value = "3"; $("loop-task-minutes").value = "5"; $("loop-task-schedule").value = "count";
+      $("loop-task-rounds").value = "3"; $("loop-task-minutes").value = "5"; $("loop-task-ends").value = ""; $("loop-task-schedule").value = "count";
       $("loop-task-error").textContent = "";
       const select = $("loop-task-bot"), placeholder = el("option", "", this.text("选择一个 Bot", "Choose one Bot")); placeholder.value = ""; select.replaceChildren(placeholder);
       for (const employee of this.o.employees()) { const option = el("option", "", this.o.name(employee)); option.value = employee.id; select.appendChild(option); }
@@ -190,11 +261,12 @@
       $("loop-task-stop-early-group").hidden = interval; $("loop-task-criteria-group").hidden = !early;
       $("loop-task-goal-label").textContent = this.text("每轮执行什么", "Task for each run");
       $("loop-task-rounds-label").textContent = this.text("运行次数", "Runs");
+      $("loop-task-ends-label").textContent = this.text("结束时间（可选，本地时间）", "End time (optional, local time)");
       $("loop-task-advanced-label").textContent = this.text("高级设置（可选）", "Advanced settings (optional)");
       $("loop-task-workflow-goal-label").textContent = this.text("补充说明（可选）", "Additional instructions (optional)");
       $("loop-task-stop-early-label").textContent = this.text("满足条件后提前结束", "Stop early when a condition is met");
       $("loop-task-criteria-label").textContent = this.text("停止条件", "Stop condition");
-      $("loop-task-schedule-hint").textContent = interval ? this.text("至少 1 分钟。第一轮在首个间隔后执行；每次成功只结束本轮，计划一直按间隔执行，直到你手动停止。恢复后也等待一个间隔。", "At least 1 minute. The first run waits one interval. Each success ends only that run; the plan keeps running on the interval until you stop it manually. Resuming also waits a full interval.") : early ? this.text("填写正整数，无固定次数上限。满足停止条件可提前结束，否则跑满设定次数。", "Enter a positive integer; there is no fixed run cap. The plan can finish early when its stop condition is met; otherwise it runs all scheduled runs.") : this.text("填写正整数，无固定次数上限。默认跑满设定次数；可在高级设置中启用达标提前结束。", "Enter a positive integer; there is no fixed run cap. By default, the plan runs all scheduled runs. Enable an optional stop condition in advanced settings to finish early.");
+      $("loop-task-schedule-hint").textContent = interval ? this.text("至少 1 分钟。第一轮在首个间隔后执行；每次成功只结束本轮，计划一直按间隔执行（设了结束时间则到点为止），直到你手动停止。恢复后也等待一个间隔。", "At least 1 minute. The first run waits one interval. Each success ends only that run; the plan keeps running on the interval until its end time (if set) or until you stop it manually. Resuming also waits a full interval.") : early ? this.text("填写正整数，无固定次数上限。满足停止条件可提前结束，否则跑满设定次数。", "Enter a positive integer; there is no fixed run cap. The plan can finish early when its stop condition is met; otherwise it runs all scheduled runs.") : this.text("填写正整数，无固定次数上限。默认跑满设定次数；可在高级设置中启用达标提前结束。", "Enter a positive integer; there is no fixed run cap. By default, the plan runs all scheduled runs. Enable an optional stop condition in advanced settings to finish early.");
       $("loop-task-runtime").textContent = this.runtime();
       $("btn-start-loop").textContent = this.busy ? this.text("正在保存…", "Saving…") : this.text("保存并启动", "Save & start");
       $("btn-start-loop").disabled = locked || (workflow && (this.picker.loading || !!this.picker.loadError || !this.picker.list.length));
@@ -212,6 +284,9 @@
       if (early && (!criteria || new TextEncoder().encode(criteria).length > 4096)) throw new Error(this.text("请填写停止条件（最多 4096 字节），或关闭提前结束。", "Enter a stop condition (up to 4096 bytes), or turn off early stopping."));
       if (!["count", "interval"].includes(mode) || !(mode === "count" ? Number.isSafeInteger(count) && count > 0 : Number.isSafeInteger(minutes * 60) && Number.isInteger(minutes) && minutes >= 1)) throw new Error(this.text("次数须为正整数；定时间隔须为至少 1 分钟的整数。", "Runs must be a positive integer; the interval must be a whole number of minutes, at least 1."));
       const body = {project_id: this.scope, title: goal.slice(0, 80), goal, criteria, mode, max_runs: mode === "count" ? count : 0, interval_seconds: mode === "interval" ? minutes * 60 : 0};
+      const endsRaw = $("loop-task-ends").value, ends = endsRaw ? new Date(endsRaw) : null; // datetime-local = local time
+      if (ends && (Number.isNaN(ends.getTime()) || ends.getTime() <= Date.now() + (mode === "interval" ? minutes * 60000 : 0))) throw new Error(this.text("结束时间须晚于第一次运行的时间。", "The end time must be after the first run."));
+      if (ends) body.ends_at = ends.toISOString();
       if (workflow) {
         const flow = this.picker.list.find(item => item.id === $("loop-task-workflow").value);
         if (this.picker.loading || this.picker.loadError || !flow || !this.picker.leader()) throw new Error(this.text("请选择已保存工作流，并为项目配置 Leader。", "Choose a saved workflow and configure this project's Leader."));
@@ -246,7 +321,7 @@
         if (created || definite) { this.pending.delete(scope); this.persistPending(); }
         this.busy = false;
         if (this.validScope(scope, generation)) {
-          if (created) { this.message = this.text("计划已保存。查看专属会话可跟进每次运行。", "Plan saved. View its dedicated conversation to follow each run."); this.error = false; this.o.hide("loop-task-modal"); }
+          if (created) { this.message = this.text("计划已保存。左侧项目下的 Loop 列表可随时打开它的会话。", "Plan saved. Open its conversation anytime from the Loop list under the project in the sidebar."); this.error = false; this.o.hide("loop-task-modal"); }
           else { $("loop-task-error").textContent = definite ? problem : this.uncertain(); this.syncForm(); }
           if (this.visible) this.load();
         } else if (this.visible) { this.render(); this.load(); }
@@ -277,5 +352,5 @@
       }
     }
   }
-  window.BotsTeamLoops = Object.freeze({Manager, resumable});
+  window.BotsTeamLoops = Object.freeze({Manager, Rail, resumable, syncAttention});
 })();

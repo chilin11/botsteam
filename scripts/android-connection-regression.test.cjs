@@ -56,7 +56,8 @@ test('cold restore is foreground-only and stale form loads/saves are fenced', ()
 });
 
 test('pause removes poll/reconnect and resume cannot duplicate a stream or late-open it', () => {
-  assert.match(between('@Override protected void onPause()', '@Override protected void onSaveInstanceState('), /main.removeCallbacks\(poll\); stopStream\(\)/);
+  const paused = between('@Override protected void onPause()', '@Override protected void onSaveInstanceState(');
+  for (const expected of [/foreground = false/, /main.removeCallbacks\(poll\)/, /main.removeCallbacks\(listSync\)/, /stopStream\(\)/, /closeFolderPicker\(\)/]) assert.match(paused, expected);
   assert.match(between('private void stopStream()', 'private void updateStreamStatus()'), /main.removeCallbacks\(streamReconnect\)/);
   assert.match(between('private void startStream()', 'private void reconnectStream('), /streamRunning \|\| streamReconnect != null/);
   assert.match(activity, /connectionPolicy.ready\(\)/);

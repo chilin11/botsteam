@@ -44,7 +44,7 @@ func TestPlanTopologyAndValidation(t *testing.T) {
 	}
 }
 
-// Hold the real root lease so tests inspect dispatch atomically without launching Pi.
+// Hold the only execution slot so dispatch can be inspected without launching Pi.
 func planFixture(t *testing.T) (*Engine, *store.Store, *core.Task, *job) {
 	return planFixtureAs(t, core.ModeLeader, "bot_leader")
 }
@@ -63,7 +63,7 @@ func planFixtureAs(t *testing.T, mode core.ExecutionMode, member string) (*Engin
 	if err := s.UpsertEmployee(ctx, leader); err != nil {
 		t.Fatal(err)
 	}
-	e := NewEngine(s, Options{PiPath: "/nonexistent/offline-pi"})
+	e := NewEngine(s, Options{PiPath: "/nonexistent/offline-pi", MaxConcurrentRuns: 1})
 	root, _ := filepath.EvalSymlinks(t.TempDir())
 	p, _ := s.GetProject(ctx, "proj_botsteam")
 	p.RootPath = root

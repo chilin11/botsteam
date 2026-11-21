@@ -10,15 +10,30 @@ import (
 func (s *Server) handleTurnUsage(w http.ResponseWriter, r *http.Request) {
 	usage, err := s.engine.GetTurnUsage(r.Context(), r.PathValue("id"))
 	if err != nil {
-		status := http.StatusInternalServerError
-		if errors.Is(err, store.ErrUsageTaskNotFound) {
-			status = 404
-		}
-		if errors.Is(err, store.ErrUsageRootRequired) {
-			status = 400
-		}
-		writeError(w, status, err.Error())
+		writeUsageError(w, err)
 		return
 	}
 	writeJSON(w, 200, usage)
+}
+
+// handleConversationUsage reports all rounds of the conversation that owns the
+// given root task, so clients need no separate project/direct scope identifier.
+func (s *Server) handleConversationUsage(w http.ResponseWriter, r *http.Request) {
+	usage, err := s.engine.GetConversationUsage(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeUsageError(w, err)
+		return
+	}
+	writeJSON(w, 200, usage)
+}
+
+func writeUsageError(w http.ResponseWriter, err error) {
+	status := http.StatusInternalServerError
+	if errors.Is(err, store.ErrUsageTaskNotFound) {
+		status = 404
+	}
+	if errors.Is(err, store.ErrUsageRootRequired) {
+		status = 400
+	}
+	writeError(w, status, err.Error())
 }

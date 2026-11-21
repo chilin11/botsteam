@@ -178,7 +178,7 @@ test('empty-project reset rejects late GET/POST, including leave-and-return to t
 test('app stream-ready recovery, question scheduling, language and empty workspace hooks stay connected',()=>{
   const html=web('index.html');
   assert.ok(html.indexOf('src="questions.js"')<html.indexOf('src="app.js"'));assert.match(html,/<dialog class="question-dialog"[^]*?<section class="question-stack"/);assert.doesNotMatch(html,/pending-inbox/);
-  assert.match(app,/changed:\(\)=>questionDialog\?\.refresh\(\)/);assert.match(app,/new window\.BotsTeamPrompts\.QuestionDialog/);
+  assert.match(app,/changed:\(\)=>\{questionDialog\?\.refresh\(\);window\.BotsTeamLoops\?\.syncAttention\(\{loops:conversationsUI\?\.loopConversations,questions:/);assert.match(app,/new window\.BotsTeamPrompts\.QuestionDialog/);
   assert.match(app,/stream_ready[^]*?questionInbox\?\.refresh\(\)/);assert.match(app,/questionInbox\?\.event\(ev,replay\)/);
   assert.match(app,/ev\.type\.startsWith\("question_"\)[^\n]*scheduleTaskRefresh\(\)/);assert.match(app,/ev\.type\.startsWith\("question_"\)[^\n]*scheduleTimelineRender\(\)/);
   assert.match(app,/function updateWorkspaceUI\(\)[^]*?questionInbox\?\.render\(\)/);assert.match(app,/function applyI18n\(\)[^]*?questionInbox\?\.render\(\)/);assert.match(app,/function activateProject\([^]*?questionInbox\?\.reset\(\)/);
@@ -196,7 +196,7 @@ test('waiting-input is distinct from capability approvals in message/activity/Pi
 
 test('actual SSE wiring suppresses replay, refreshes on stream_ready and ignores superseded sources',async()=>{
   const f=fixture(),sources=[],scheduled={tasks:0,timeline:0},q=question();
-  Object.assign(f.context,{eventSource:null,taskStreams:{},streamState:'',statusReachable:false,messageProjection:null,activityProjection:null,lastLoadedTasks:[],taskCards:{},workbench:null,renderConnectionStatus(){},loadTasks(){},pollPermissions(){},scheduleWorkspaceRefresh(){},scheduleTaskRefresh(){scheduled.tasks++;},scheduleTimelineRender(){scheduled.timeline++;},EventSource:class{constructor(url){this.url=url;this.listeners={};sources.push(this);}addEventListener(type,fn){this.listeners[type]=fn;}close(){this.closed=true;}}});
+  Object.assign(f.context,{timelineLoad:null,timelineReplayed(){},eventSource:null,taskStreams:{},streamState:'',statusReachable:false,messageProjection:null,activityProjection:null,lastLoadedTasks:[],taskCards:{},workbench:null,renderConnectionStatus(){},loadTasks(){},pollPermissions(){},scheduleWorkspaceRefresh(){},scheduleTaskRefresh(){scheduled.tasks++;},scheduleTimelineRender(){scheduled.timeline++;},EventSource:class{constructor(url){this.url=url;this.listeners={};sources.push(this);}addEventListener(type,fn){this.listeners[type]=fn;}close(){this.closed=true;}}});
   for(const name of ['startSSE','handleStreamEvent']){
     const fn=app.match(new RegExp(`  function ${name}\\([^]*?\\n  \\}`))?.[0];assert.ok(fn);vm.runInContext(fn,f.context);
   }

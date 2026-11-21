@@ -6,7 +6,7 @@
   const storageKey = projectID => `botsteam_conversation:${projectID}`;
   class Conversations {
     // options: api(url, init), project(), language(), icon(el, name, size), onSelect(id), notice(message, error)
-    constructor(options) { this.o = options; this.list = []; this.archived = []; this.loopConversations = new Map(); this.selected = ""; this.scope = ""; this.sequence = 0; this.navigation = 0; this.showArchived = false; this.editing = ""; this.editDrafts = new Map(); this.busy = false; this.deleted = new Set(); }
+    constructor(options) { this.o = options; this.loops = window.BotsTeamLoops?.Rail ? new window.BotsTeamLoops.Rail({api: options.api, project: options.project, language: options.language, onChange: () => options.rerender?.()}) : null; this.list = []; this.archived = []; this.loopConversations = new Map(); this.selected = ""; this.scope = ""; this.sequence = 0; this.navigation = 0; this.showArchived = false; this.editing = ""; this.editDrafts = new Map(); this.busy = false; this.deleted = new Set(); }
     text(zh, en) { return this.o.language() === "en" ? en : zh; }
     reset() { this.sequence++; this.navigation++; this.list = []; this.archived = []; this.loopConversations.clear(); this.selected = ""; this.scope = this.o.project()?.id || ""; this.showArchived = false; this.editing = ""; this.editDrafts.clear(); }
     current() { return this.loopConversations.get(this.selected) || this.list.find(item => item.id === this.selected) || null; }
@@ -71,10 +71,20 @@
         const response = await this.o.api(`/api/conversations?project_id=${encodeURIComponent(scope)}${archived ? "&archived=1" : ""}`);
         const data = await response.json();
         if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
-        return Array.isArray(data) ? data.filter(item => item.project_id === scope && !this.deleted.has(`${scope}:${item.id}`)) : [];
+        if (!Array.isArray(data)) throw new Error("Invalid conversation list");
+        return data.filter(item => item.project_id === scope && !this.deleted.has(`${scope}:${item.id}`));
       };
       try {
         const [all, allArchived] = await Promise.all([fetchList(false), fetchList(true)]);
+        // Search can open history older than the sidebar's 200-row window.
+        const wanted = preferred || this.selected;
+        if (wanted && !this.loopConversations.has(wanted) && ![...all, ...allArchived].some(item => item.id === wanted) && !this.deleted.has(`${scope}:${wanted}`)) {
+          const response = await this.o.api(`/api/conversations/${encodeURIComponent(wanted)}?project_id=${encodeURIComponent(scope)}`);
+          if (response.ok) {
+            const item = await response.json();
+            if (item?.id === wanted && item.project_id === scope) (item.archived ? allArchived : all).push(item);
+          } else if (response.status !== 404) throw new Error(`HTTP ${response.status}`);
+        }
         if (sequence !== this.sequence || this.o.project()?.id !== scope) return;
         for (const item of [...all, ...allArchived]) if (item.loop_id) this.loopConversations.set(item.id, item);
         const list = all.filter(item => !item.loop_id), archived = allArchived.filter(item => !item.loop_id);
@@ -83,9 +93,18 @@
         const next = preferred && list.some(item => item.id === preferred) ? preferred : this.loopConversations.has(this.selected) ? this.selected : [this.selected, saved].find(id => id && list.some(item => item.id === id)) || list[0]?.id || "";
         if (next !== this.selected) { this.selected = next; this.remember(); this.o.onSelect(next, selection); }
         else this.o.rerender?.(); // titles/order may change without a selection change
-      } catch (error) { if (sequence === this.sequence) this.o.notice(error.message, true); }
+        this.o.onLoaded?.(scope); this.loops?.load(true);
+      } catch (error) { if (sequence === this.sequence && this.o.project()?.id === scope) { this.o.onLoadFailure?.(scope); this.o.notice(error.message, true); } }
     }
     select(id) { if (!id || id === this.selected || !this.list.some(item => item.id === id)) return; this.sequence++; this.navigation++; this.selected = id; this.remember(); this.o.onSelect(id); }
+    openHistory(item) {
+      if (!item?.id || item.archived || item.project_id !== this.o.project()?.id || this.busy) return false;
+      if (this.scope !== item.project_id) this.reset();
+      this.sequence++; this.navigation++;
+      if (item.loop_id) this.loopConversations.set(item.id, item);
+      else this.list = [item, ...this.list.filter(value => value.id !== item.id)];
+      this.selected = item.id; this.remember(); this.o.onSelect(item.id); this.o.onLoaded?.(item.project_id); return true;
+    }
     // Loop IDs are known, but never become ordinary navigation candidates.
     observe(ids) { if ([...ids].some(id => id && !this.loopConversations.has(id) && !this.deleted.has(`${this.scope}:${id}`) && !this.list.some(item => item.id === id) && !this.archived.some(item => item.id === id))) this.load(); }
     async request(url, body) {
@@ -156,6 +175,7 @@
       for (const item of this.list) list.appendChild(this.row(item, live.has(item.id), cleanup.has(item.id)));
       if (!this.list.length) list.appendChild(node("p", "conversation-empty", this.text("发送第一条消息即开始对话", "Send a message to start a conversation")));
       container.appendChild(list);
+      this.renderLoops(container, live);
       if (this.archived.length) {
         const toggle = node("button", "conversation-archived-toggle", `${this.showArchived ? "▾" : "▸"} ${this.text("已归档", "Archived")} ${this.archived.length}`); toggle.type = "button";
         toggle.setAttribute("aria-expanded", String(this.showArchived));
@@ -172,6 +192,26 @@
           container.appendChild(archivedList);
         }
       }
+    }
+    // Current Loop plans of this project: one click opens the plan's own conversation.
+    renderLoops(container, live) {
+      const jobs = this.loops?.current(this.scope) || [];
+      if (!jobs.length) return;
+      container.appendChild(node("div", "conversation-head conversation-loop-head", "")).appendChild(node("span", "conversation-head-title", "Loop"));
+      const list = node("div", "conversation-list is-loops"); list.setAttribute("role", "list");
+      for (const job of jobs) {
+        const waiting = this.loops.waiting(job), running = live.has(job.conversation_id) || !!job.current_task_id;
+        const row = node("div", "conversation-row is-loop" + (job.conversation_id === this.selected ? " is-active" : "") + (waiting ? " is-attention" : running ? " is-running" : "") + (job.status === "paused" ? " is-paused" : ""));
+        row.setAttribute("role", "listitem"); row.dataset.conversationId = job.conversation_id;
+        const main = node("button", "conversation-main"); main.type = "button"; main.setAttribute("aria-current", job.conversation_id === this.selected ? "true" : "false");
+        const icon = node("span", "conversation-loop-icon"); icon.setAttribute("aria-hidden", "true"); this.o.icon(icon, "refresh", 12);
+        const status = node("span", "conversation-loop-status", this.loops.status(job)), name = node("span", "conversation-title", job.title || job.goal || "Loop");
+        main.title = `${job.title || job.goal || "Loop"} · ${status.textContent}`;
+        main.append(icon, name, status);
+        main.addEventListener("click", () => { if (job.conversation_id !== this.selected && this.selectLoop(job)) this.o.onLoopOpen?.(); });
+        row.appendChild(main); list.appendChild(row);
+      }
+      container.appendChild(list);
     }
     row(item, live, cleanup = false) {
       const cleanupOnly = cleanup && !live, blocked = live || cleanup || item.active_count > 0;

@@ -22,4 +22,50 @@ public class ConnectionPolicyTest {
         policy.fail(); policy.pause(); policy.starting(); assertEquals(ConnectionPolicy.State.FAILED, policy.state());
         assertEquals(6000, policy.pollDelay(true)); policy.reset(); policy.starting(); assertEquals(1000, policy.disconnected());
     }
+    @Test public void networkReturnRestartsBackoffWithoutChangingState() {
+        ConnectionPolicy policy = new ConnectionPolicy();
+        policy.disconnected(); policy.disconnected(); policy.disconnected();
+        policy.networkReturned(); assertEquals(ConnectionPolicy.State.RECONNECTING, policy.state());
+        assertEquals(1000, policy.disconnected());
+        policy.fail(); policy.networkReturned(); assertEquals("network return must not clear a terminal failure", ConnectionPolicy.State.FAILED, policy.state());
+    }
+    @Test public void restoreBackoffIsBoundedAndPositive() {
+        assertEquals(2000, ConnectionPolicy.restoreDelay(0));
+        assertEquals(2000, ConnectionPolicy.restoreDelay(1));
+        assertEquals(4000, ConnectionPolicy.restoreDelay(2));
+        assertEquals(30000, ConnectionPolicy.restoreDelay(5));
+        assertEquals(30000, ConnectionPolicy.restoreDelay(500));
+    }
+    @Test public void classifiesNetworkFailuresAsRetryable() {
+        assertProblem(ConnectionPolicy.Problem.UNREACHABLE, new java.net.ConnectException("refused"));
+        assertProblem(ConnectionPolicy.Problem.UNREACHABLE, new java.net.NoRouteToHostException("route"));
+        assertProblem(ConnectionPolicy.Problem.NO_ADDRESS, new java.net.UnknownHostException("bots.example.com"));
+        assertProblem(ConnectionPolicy.Problem.TIMEOUT, new java.net.SocketTimeoutException("read"));
+        assertProblem(ConnectionPolicy.Problem.NETWORK, new java.io.EOFException());
+        assertProblem(ConnectionPolicy.Problem.NETWORK, new ApiClient.Failure(0, "The HTTPS API connection failed.", "", true));
+        assertProblem(ConnectionPolicy.Problem.TIMEOUT, new ApiClient.Failure(0, "The API request timed out.", "", true));
+        // A tunnel/proxy answering for an offline computer.
+        for (int status : new int[]{502, 503, 504, 521, 522, 530}) assertProblem(ConnectionPolicy.Problem.SERVER_DOWN, new ApiClient.Failure(status, "x"));
+        assertProblem(ConnectionPolicy.Problem.SERVER_DOWN, new NativeClient.Failure(502, "x"));
+        for (ConnectionPolicy.Problem problem : new ConnectionPolicy.Problem[]{ConnectionPolicy.Problem.UNREACHABLE, ConnectionPolicy.Problem.NO_ADDRESS,
+                ConnectionPolicy.Problem.TIMEOUT, ConnectionPolicy.Problem.NETWORK, ConnectionPolicy.Problem.SERVER_DOWN}) assertTrue(problem.name(), ConnectionPolicy.retryable(problem));
+    }
+    @Test public void rejectionsAndCertificatesAreNeverRetried() {
+        assertProblem(ConnectionPolicy.Problem.REJECTED, new ApiClient.Failure(401, "x"));
+        assertProblem(ConnectionPolicy.Problem.REJECTED, new ApiClient.Failure(403, "x"));
+        assertProblem(ConnectionPolicy.Problem.REJECTED, new ApiClient.Failure(500, "x"));
+        assertProblem(ConnectionPolicy.Problem.REJECTED, new NativeClient.Failure(401, "x"));
+        assertProblem(ConnectionPolicy.Problem.REJECTED, new NativeClient.Failure(429, "x"));
+        assertProblem(ConnectionPolicy.Problem.REJECTED, new NativeClient.PairRejected(409));
+        assertProblem(ConnectionPolicy.Problem.REJECTED, new NativeClient.Failure("The server did not return a JSON login response."));
+        assertProblem(ConnectionPolicy.Problem.REJECTED, new ApiClient.Failure(0, "The server returned an invalid JSON response."));
+        assertProblem(ConnectionPolicy.Problem.CERTIFICATE, new javax.net.ssl.SSLHandshakeException("untrusted"));
+        assertProblem(ConnectionPolicy.Problem.CERTIFICATE, new javax.net.ssl.SSLPeerUnverifiedException("hostname"));
+        assertProblem(ConnectionPolicy.Problem.CERTIFICATE, new ApiClient.Failure(0, "HTTPS certificate verification failed.", "", false));
+        assertFalse(ConnectionPolicy.retryable(ConnectionPolicy.Problem.REJECTED));
+        assertFalse(ConnectionPolicy.retryable(ConnectionPolicy.Problem.CERTIFICATE));
+    }
+    private static void assertProblem(ConnectionPolicy.Problem expected, Exception error) {
+        assertEquals(error.getClass().getSimpleName() + ": " + error.getMessage(), expected, ConnectionPolicy.classify(error));
+    }
 }

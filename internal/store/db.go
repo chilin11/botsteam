@@ -197,6 +197,9 @@ func (s *Store) migrate() error {
 	if err := s.migrateWorkflows(); err != nil {
 		return err
 	}
+	if err := s.migrateSkillScopes(); err != nil {
+		return err
+	}
 	return s.migrateLoopJobs()
 }
 
@@ -583,7 +586,8 @@ func (s *Store) ListProjects(ctx context.Context) ([]core.Project, error) {
 
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, name, root_path, mode, default_employee_id, leader_employee_id, settings_json, created_at, updated_at, workspace_json
-		FROM projects ORDER BY created_at DESC
+		FROM projects p
+		ORDER BY COALESCE((SELECT MAX(t.created_at) FROM tasks t WHERE t.project_id = p.id), p.created_at) DESC, p.created_at DESC, p.id
 	`)
 	if err != nil {
 		return nil, err

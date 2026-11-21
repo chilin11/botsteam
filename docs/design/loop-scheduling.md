@@ -14,6 +14,8 @@ BotsTeam provides two explicit modes, rather than conflating periodic checks wit
 | `count` | Immediately | After the previous task and all its children/processes settle | User-selected maximum consumed, optional early-stop condition reported met, manual stop, or an execution/cleanup problem |
 | `interval` | After the selected interval (minimum one minute) | Next future cadence slot; no overlapping or catch-up iterations | Manual stop or an execution/cleanup problem; a successful individual check does **not** end the schedule |
 
+Both modes accept an optional end time (`ends_at`): no iteration starts at or after it (a late fire after busy/sleep is judged by its actual start time); an iteration already running finishes normally, then the plan becomes `completed`. Creation rejects an end time not after the first run; an expired plan cannot be resumed.
+
 There is no hard-coded 3/100-round cap or hidden schedule expiry. Count is a positive integer selected by the user; interval mode has no count cap. A stopped/cancelled iteration consumes its admitted count. Increasing an exhausted plan's budget means creating a new plan, not silently rewriting a frozen one.
 
 The default is simple repetition, not goal-seeking: choose a saved workflow and a count/interval, or give a single Bot one per-run task. Workflow plans need no extra goal text; the server derives their iteration instruction from the frozen workflow name and steps. Optional workflow context can still be supplied. No completion criteria are required. The count-mode advanced option “stop early when a condition is met” sends nonempty `criteria`; otherwise `criteria` is empty. The new UI never sends a hidden condition for interval mode. Existing plans keep their saved criteria and behavior.
@@ -27,8 +29,12 @@ The backend must be running and the machine awake. Missed intervals while busy, 
 - Every fire creates a new root task in that conversation. `loop_job_runs` links task, plan and iteration, with uniqueness on task and plan/iteration. Task creation, audit, pointer, count and revision update commit in one transaction.
 - An iteration uses the existing Pi execution, permissions, approvals, questions, workspace lanes, usage accounting, handoffs and cancellation paths. Waiting for a timer holds no Pi process, run slot or workspace lane.
 - A workflow fire runs exactly one full frozen DAG. Go fixes members and dependencies; the Leader may give optional contextual notes but cannot substitute a different workflow or start overlapping rounds. Subsequent fires are owned by the scheduler, not model promises.
-- Ordinary conversation lists/default latest selection exclude Loop ownership, and the backend rejects ordinary root requests targeting a Loop conversation. Explicitly opening a Loop session is for viewing and answering pending decisions, not unrelated chat messages.
+- Ordinary conversation lists/default latest selection exclude Loop ownership, and the backend rejects ordinary root requests and steer targeting a Loop conversation. Explicitly opening a Loop session is for viewing, answering pending decisions and stopping, not unrelated chat messages. Because Loop sessions are not in the ordinary list, a run waiting for a question/approval is marked on its Loop card ("Needs your input") and with a static dot on the sidebar Loop entry; nothing is answered automatically. Android lists Loop sessions with a "Loop" tag, read-only composer and no rename/archive actions, while still allowing questions, approvals and stop.
 - `POST /api/loops` accepts a UUID `request_id`, mapped to `loop-<UUID>`. The same request returns its existing plan without another conversation or execution. Changed input with the same ID conflicts. After an uncertain response the UI only queries the result; it does not blindly repeat the write.
+
+## Bot-created plans
+
+A conversation's main Bot (root task in a project with a workspace; Leader or single Bot, local or SSH) gets `loop_list`, `loop_create` and `loop_stop` runtime tools, registered only when Go sets `BOTSTEAM_LOOP_TOOLS=1` and rechecked in Go on every call. Delegated members and Loop iterations never get them, so a plan cannot replicate itself. `loop_create` uses the same `CreateLoopJob` path as the panel: a single Bot (default: the caller) with a per-run task, or a saved workflow (name/ID) that runs in full each time; `every_minutes` or `runs`; optional `ends_at` (local time without offset, or RFC 3339) and `stop_when` (count only). The request ID is derived from task + arguments, so a replayed call returns the same plan. The plan records `created_by_task_id` (the panel shows "Created by a Bot"); the HTTP API cannot set it. `loop_stop` pauses and stops a plan of the same project; only the user resumes. The tool description restricts creation to explicit user requests; this is model guidance, not an approval gate.
 
 ## Outcome and control
 
@@ -37,6 +43,7 @@ A settled iteration emits a durable `loop_outcome` enum based on the exact final
 - `COMPLETE`: the model reports this iteration finished (or the configured criteria met). A count plan ends early **only when it has nonempty criteria**; without them it continues until its count is consumed. An interval plan always waits for its next fire.
 - `CONTINUE`: the pass ended but more work remains. Count continues within the user's budget; interval waits for the next fire.
 - `BLOCKED`, missing/invalid marker, execution failure or cancellation: pause for inspection. No automatic replay of tools or partially executed releases.
+- A workflow step that fails or is stopped: the Leader still finishes that iteration (failed scope via the normal Leader takeover; the scheduled prompt explicitly allows only this exception to "do not do the steps yourself"). The plan then pauses **before the next iteration** with a reason naming the failed step, even if the Leader reported `COMPLETE`. Resume is explicit and starts a new iteration.
 
 Model completion is explicitly **not independent verification**. A local fixture release is not evidence that a real GitHub release succeeded.
 
@@ -51,7 +58,7 @@ Active plans protect their conversation/project from deletion or archiving even 
 ## API and verification
 
 - `GET /api/loops[?project_id=...]`
-- `POST /api/loops`: `{request_id, project_id, goal, criteria, assigned_employee_id|workflow_id, mode, max_runs|interval_seconds}`
+- `POST /api/loops`: `{request_id, project_id, goal, criteria, assigned_employee_id|workflow_id, mode, max_runs|interval_seconds, ends_at?}`
 - `POST /api/loops/{id}`: `{revision, active}` for stop/resume.
 
 For `/api/loops`, `goal` is required for a single Bot but optional with `workflow_id`; `criteria` is optional. Empty criteria never imply a model-chosen stopping condition. Omitted workflow instructions are normalized against the frozen snapshot, including request-ID reconciliation after a template rename. The older single-task `POST /api/tasks` Loop contract is unchanged.
@@ -59,7 +66,7 @@ For `/api/loops`, `goal` is required for a single Bot but optional with `workflo
 Focused checks:
 
 ```sh
-go test -race -count=1 ./internal/store ./internal/engine -run 'LoopJob|LoopSchedule|ScheduledIteration'
+go test -race -count=1 ./internal/store ./internal/engine -run 'LoopJob|LoopSchedule|ScheduledIteration|LoopTools|LoopEndTime'
 go test -race -count=1 ./internal/api -run TestBundledScheduled
 node --test scripts/loops-regression.test.cjs
 ```

@@ -27,7 +27,10 @@ final class NativeClient {
     private volatile boolean cancelled;
 
     static final class Failure extends IOException {
-        Failure(String message) { super(message); }
+        /** Rejected HTTP status, or zero for a response-format/local failure. */
+        final int status;
+        Failure(String message) { this(0, message); }
+        Failure(int status, String message) { super(message); this.status = status; }
     }
 
     /** A pairing request the server answered with an error status (wrong/expired code, limit, rate). */
@@ -187,10 +190,11 @@ final class NativeClient {
 
     private void checkStatus(int status) throws Failure {
         if (status == 200) return;
-        if (status == 401) throw new Failure("Session or token rejected (401). Reconnect with a valid remote token.");
-        if (status == 403) throw new Failure("Remote access is disabled or denied (403). Check the server settings locally.");
-        if (status >= 300 && status < 400) throw new Failure("Redirects are not allowed. Use the final HTTPS server origin.");
-        throw new Failure("The server rejected the request (HTTP " + status + ").");
+        if (status == 401) throw new Failure(401, "Session or token rejected (401). Reconnect with a valid remote token.");
+        if (status == 403) throw new Failure(403, "Remote access is disabled or denied (403). Check the server settings locally.");
+        if (status == 429) throw new Failure(429, "Too many login attempts (429). Try again in a minute.");
+        if (status >= 300 && status < 400) throw new Failure(status, "Redirects are not allowed. Use the final HTTPS server origin.");
+        throw new Failure(status, "The server rejected the request (HTTP " + status + ").");
     }
 
     private ScheduledExecutorService watchdog(int seconds) {

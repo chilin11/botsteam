@@ -91,6 +91,10 @@ type InstallPlan struct {
 	HelperSHA256 string `json:"helper_sha256"`
 	NativePath   string `json:"native_path"`
 	SFTPPath     string `json:"sftp_path"`
+	// Upgrade: the private install directory already holds an earlier helper
+	// release of this App, so only a new verified helper version is missing.
+	// A first install (missing directory) is never an upgrade.
+	Upgrade bool `json:"upgrade,omitempty"`
 }
 type InstallConsent struct {
 	ManifestHash string

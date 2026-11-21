@@ -12,6 +12,7 @@ import (
 
 	"botsteam/internal/core"
 	"botsteam/internal/safefile"
+	"botsteam/internal/store"
 )
 
 // Only fixed policy and the selected role belong in system. Project/task/handoff
@@ -21,10 +22,12 @@ type promptPayload struct {
 	system, context, full string
 	instructions          []instructionSnapshot
 
-	assignment     *assignmentContext
-	dependencies   []dependencyOutcome
-	deliveryCursor map[string]string
-	workflows      *workflowCatalog // Leader only; resent with the team directory when changed
+	assignment       *assignmentContext
+	dependencies     []dependencyOutcome
+	deliveryCursor   map[string]string
+	workflows        *workflowCatalog // Leader only; resent with the team directory when changed
+	workspaceMissing string           // unavailable local project folder for this run
+	skills           skillContext
 }
 type instructionSnapshot struct {
 	Path    string `json:"path"`
@@ -56,7 +59,11 @@ func (e *Engine) assemble(ctx context.Context, task *core.Task, project *core.Pr
 	workspace := root
 	workspaceNote := ""
 	var err error
-	if core.IsDirectorylessProject(project) {
+	if missing := MissingWorkspace(ctx); missing != "" {
+		// The folder is gone: no rules snapshot, no temporary path as chat input.
+		workspace = ""
+		workspaceNote = missingWorkspaceNote(missing)
+	} else if core.IsDirectorylessProject(project) {
 		workspace = ""
 		workspaceNote = "No workspace directory is selected. This is a single-Bot chat, not project work. Execution uses a private empty temporary directory, removed after this run; files do not persist between turns. Select a directory before using workspace, file, shell, preview, permission or MCP operations."
 	} else if remoteProject(project) {
@@ -134,6 +141,10 @@ func (e *Engine) assemble(ctx context.Context, task *core.Task, project *core.Pr
 	if err != nil {
 		return promptPayload{}, nil, nil, err
 	}
+	skills, err := e.skillContext(ctx, task, project, emp)
+	if err != nil {
+		return promptPayload{}, nil, nil, err
+	}
 	// Structured data prevents project names or instruction-file delimiters from
 	// masquerading as a newly inserted system section.
 	// Field order is a prompt-cache contract: content shared by many tasks (team
@@ -152,6 +163,8 @@ func (e *Engine) assemble(ctx context.Context, task *core.Task, project *core.Pr
 		Workspace         string                `json:"workspace"`
 		WorkspaceNote     string                `json:"workspace_note,omitempty"`
 		Instructions      []instructionSnapshot `json:"project_instruction_snapshots"`
+		Skills            []store.SkillMetadata `json:"available_skills,omitempty"`
+		SkillsNote        string                `json:"available_skills_note,omitempty"`
 		Recap             []priorTurn           `json:"conversation_recap,omitempty"`
 		TaskID            string                `json:"task_id"`
 		ParentTaskID      string                `json:"parent_task_id,omitempty"`
@@ -165,14 +178,15 @@ func (e *Engine) assemble(ctx context.Context, task *core.Task, project *core.Pr
 		OmittedTakeovers  []string              `json:"omitted_takeover_task_ids,omitempty"`
 		Dependencies      []dependencyOutcome   `json:"dependency_deliveries,omitempty"`
 		Control           *core.TaskControl     `json:"task_control"`
-	}{team, reviewGate, workflows, project.ID, project.Name, workspace, workspaceNote, instructions, recap, task.ID, task.ParentID, task.InputVersion, assignment, task.InputHandoff, children, deliveries, omittedDeliveries, takeovers, omittedTakeovers, dependencies, control})
+		InvokedSkill      *invokedSkill         `json:"invoked_skill,omitempty"`
+	}{team, reviewGate, workflows, project.ID, project.Name, workspace, workspaceNote, instructions, skills.catalog, skills.note, recap, task.ID, task.ParentID, task.InputVersion, assignment, task.InputHandoff, children, deliveries, omittedDeliveries, takeovers, omittedTakeovers, dependencies, control, skills.invoked})
 	if err != nil {
 		return promptPayload{}, nil, nil, err
 	}
 	dynamic := "Task-local context (JSON; project rules are startup snapshots, not permission grants):\n" + string(data) + "\n\n"
 	// Do not truncate the actual goal to make reference material fit.
 	full := dynamic + fmt.Sprintf("Task goal: %s\n%s\n", task.Title, task.Description)
-	return promptPayload{system: system, context: dynamic, full: full, instructions: instructions, assignment: assignment, dependencies: dependencies, deliveryCursor: deliveryCursor, workflows: workflows}, nil, []core.InputReference{}, nil
+	return promptPayload{system: system, context: dynamic, full: full, instructions: instructions, assignment: assignment, dependencies: dependencies, deliveryCursor: deliveryCursor, workflows: workflows, workspaceMissing: MissingWorkspace(ctx), skills: skills}, nil, []core.InputReference{}, nil
 }
 
 // No ancestor/global discovery or hot reload. Existing root rules are read once

@@ -43,15 +43,17 @@ type sessionPlan struct {
 
 // Delivery cursors are committed only after a settled turn, not prompt acceptance.
 type sessionMarker struct {
-	TaskID     string            `json:"task_id"`
-	SessionID  string            `json:"session_id,omitempty"`
-	TeamSHA    string            `json:"team_sha,omitempty"`
-	ConfigKey  string            `json:"config_key,omitempty"`
-	RulesSHA   string            `json:"rules_sha,omitempty"`
-	Workflows  bool              `json:"workflows,omitempty"` // a saved_workflows catalog is in this session
-	Deliveries map[string]string `json:"deliveries,omitempty"`
-	Memory     *memoryCheckpoint `json:"memory,omitempty"` // reference delivery only, never content
-	UpdatedAt  string            `json:"updated_at"`
+	TaskID           string            `json:"task_id"`
+	SessionID        string            `json:"session_id,omitempty"`
+	TeamSHA          string            `json:"team_sha,omitempty"`
+	ConfigKey        string            `json:"config_key,omitempty"`
+	RulesSHA         string            `json:"rules_sha,omitempty"`
+	Workflows        bool              `json:"workflows,omitempty"`         // a saved_workflows catalog is in this session
+	SkillsSHA        string            `json:"skills_sha,omitempty"`        // catalog of visible custom skills this session saw
+	WorkspaceMissing bool              `json:"workspace_missing,omitempty"` // the session was last told its folder is missing
+	Deliveries       map[string]string `json:"deliveries,omitempty"`
+	Memory           *memoryCheckpoint `json:"memory,omitempty"` // reference delivery only, never content
+	UpdatedAt        string            `json:"updated_at"`
 }
 
 const markerFile = "botsteam-turn.json"
@@ -132,14 +134,13 @@ func (e *Engine) planSessionNamespace(ctx context.Context, t *core.Task, emp *co
 			release = func() { e.workerSessions.CompareAndDelete(dir, t.ID) }
 		}
 	case t.Channel == core.ChannelDirect:
-		key = "d-" + shortHash(t.ProjectID, emp.ID, emp.ProviderID, emp.ModelID)
-		if p, err := e.store.GetProject(ctx, t.ProjectID); err != nil {
+		p, err := e.store.GetProject(ctx, t.ProjectID)
+		if err != nil {
 			return sessionPlan{reason: "checkpoint_missing", workItemID: workItemID, remote: remote}
-		} else if core.IsDirectorylessProject(p) {
-			key = "d-" + shortHash(t.ProjectID, emp.ID, emp.ProviderID, emp.ModelID, core.DirectorylessSessionGeneration(p))
 		}
+		key = directSessionKey(p, t.ProjectID, emp.ID)
 	case t.ConversationID != "":
-		key = "c-" + shortHash(t.ConversationID, emp.ID, emp.ProviderID, emp.ModelID)
+		key = conversationSessionKey(t.ConversationID, emp.ID)
 	case leaderTurn:
 		key, taskScope = "t-"+t.ID, true
 	default:
@@ -149,7 +150,9 @@ func (e *Engine) planSessionNamespace(ctx context.Context, t *core.Task, emp *co
 	configKey := promptCacheKey(emp, systemPrompt(emp, leaderTurn && core.AllowsToolCapability(emp.ToolCapabilities, "planning")))
 	if key != "t-"+t.ID {
 		private := load("t-"+t.ID, true)
-		if private.kind == sessionDelegated && private.marker.ConfigKey == configKey && (t.ParentID == "" || !private.memberExpired(time.Now())) {
+		// A root task's private history belongs to its Bot; model/system changes
+		// continue it. Member work items stay bound to their exact configuration.
+		if private.kind == sessionDelegated && (t.ParentID == "" || private.marker.ConfigKey == configKey && !private.memberExpired(time.Now())) {
 			// A yielded private task must not switch into another turn's chat
 			// history merely because that earlier turn has just completed.
 			if release != nil {
@@ -165,7 +168,7 @@ func (e *Engine) planSessionNamespace(ctx context.Context, t *core.Task, emp *co
 			isolation = "previous_turn_active"
 		}
 	}
-	if plan.taskScope && plan.marker.ConfigKey != "" && plan.marker.ConfigKey != configKey {
+	if t.ParentID != "" && plan.taskScope && plan.marker.ConfigKey != "" && plan.marker.ConfigKey != configKey {
 		plan.id, plan.file, plan.kind, plan.marker = core.NewID("bt"), "", sessionFresh, sessionMarker{}
 		plan.reason, isolation = "configuration_changed", ""
 	}
@@ -449,12 +452,32 @@ func newTurnPrompt(task *core.Task, prompt promptPayload, team []teamMember, rev
 		Dependencies []dependencyOutcome    `json:"dependency_deliveries"`
 		Handoff      *core.HandoffContract  `json:"upstream_handoff"`
 		Control      *core.TaskControl      `json:"task_control,omitempty"`
+		Workspace    string                 `json:"workspace_status,omitempty"`
+		Skills       *[]store.SkillMetadata `json:"available_skills,omitempty"`
+		SkillsNote   string                 `json:"available_skills_note,omitempty"`
+		Invoked      *invokedSkill          `json:"invoked_skill,omitempty"`
 	}{TaskID: task.ID, ParentTaskID: task.ParentID, InputVersion: task.InputVersion, Assignment: prompt.assignment, Dependencies: prompt.dependencies, Handoff: task.InputHandoff, Control: control}
 	if len(team) > 0 && teamSHA != marker.TeamSHA {
 		update.Team, update.ReviewGate, update.Workflows = team, reviewGate, prompt.workflows // membership or workflows changed
 		if prompt.workflows == nil && marker.Workflows {
 			update.Workflows = &workflowCatalog{Note: workflowCatalogNote, Workflows: []workflowCard{}} // all removed: revoke the earlier list
 		}
+	}
+	update.Invoked = prompt.skills.invoked
+	if prompt.skills.sha != marker.SkillsSHA {
+		catalog := prompt.skills.catalog
+		if catalog == nil {
+			catalog = []store.SkillMetadata{} // all removed: revoke the earlier list
+		}
+		update.Skills, update.SkillsNote = &catalog, prompt.skills.note
+		if len(catalog) == 0 {
+			update.SkillsNote = "No custom skills are available any more; do not use previously listed ones."
+		}
+	}
+	if prompt.workspaceMissing != "" {
+		update.Workspace = missingWorkspaceNote(prompt.workspaceMissing)
+	} else if marker.WorkspaceMissing {
+		update.Workspace = "The project directory is available again; workspace tools work normally in this run."
 	}
 	if rulesSHA != marker.RulesSHA {
 		instructions := prompt.instructions

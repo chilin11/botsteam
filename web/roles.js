@@ -41,6 +41,7 @@
       el("cfg-model").addEventListener("input", () => { this.renderModelPicker(); this.updateModelContextTip(); });
       el("cfg-model").addEventListener("change", () => this.updateModelContextTip());
       el("cfg-compact-threshold").addEventListener("input", event => { el("cfg-threshold-val").textContent = `${event.target.value}%`; });
+      this.templates = window.BotsTeamTemplates?.init(this);
     }
 
     // --- Draft state -------------------------------------------------------------------
@@ -53,7 +54,7 @@
     draftChanged() {
       const dirty = this.hasChanges();
       document.querySelector("#pane-bots .settings-save-bar")?.classList.toggle("is-dirty", dirty);
-      if (!this.saving) el("bot-save-feedback").textContent = dirty ? this.text("有未保存的修改", "Unsaved changes") : "";
+      if (!this.saving && dirty) el("bot-save-feedback").textContent = ""; // the bar itself shows the unsaved state
     }
     markLoaded(isNew = false) {
       this.newDraft = isNew;
@@ -127,7 +128,7 @@
       this.renderCards();
       if (refreshForm && this.editingID && !preserveDraft) this.load(this.editingID);
     }
-    localize() { this.renderList(false); this.updateModelContextTip(); }
+    localize() { this.renderList(false); this.updateModelContextTip(); this.templates?.localize(); }
 
     // --- Form --------------------------------------------------------------------------
     // Keep legacy/custom roles intact instead of silently blanking the select.

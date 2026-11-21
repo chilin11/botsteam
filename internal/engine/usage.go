@@ -23,6 +23,34 @@ func (e *Engine) GetTurnUsage(ctx context.Context, id string) (*core.TurnUsage, 
 	return u, nil
 }
 
+// GetConversationUsage sums the settled rounds of the conversation owning root
+// task id. A round whose jobs are still draining is counted as live, not summed.
+func (e *Engine) GetConversationUsage(ctx context.Context, id string) (*core.ConversationUsage, error) {
+	u, err := e.store.ConversationUsage(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	fenced := false
+	for i := range u.Turns {
+		if !u.Turns[i].Ready {
+			continue
+		}
+		for _, task := range u.Turns[i].TaskIDs {
+			if _, live := e.jobs[task]; live {
+				u.Turns[i].Unsettle()
+				fenced = true
+				break
+			}
+		}
+	}
+	if fenced {
+		u.Summarize()
+	}
+	return u, nil
+}
+
 // Scope is explicit so older cumulative session snapshots are never mistaken for
 // run deltas. Missing/reset baselines are unknown instead of over-counting.
 func (e *Engine) emitRunUsage(ctx context.Context, taskID, runID string, stats *piruntime.SessionStats, final bool) {

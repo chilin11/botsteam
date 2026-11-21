@@ -51,9 +51,12 @@ jobs:
       - name: Ensure Pi Engine Executable
         run: |
           chmod +x resources/pi-engine/pi
-          ./resources/pi-engine/pi --version
+          node scripts/pi-engine.cjs verify
+          test "$(./resources/pi-engine/pi --version)" = "$(node -p 'require("./resources/pi-engine/darwin.json").version')"
 
       - name: Run Web & Settings Regressions
+        env:
+          BOTSTEAM_SIDEBAR_SCROLL_TEST: '1'
         run: |
           node --check web/app.js
           node --check web/settings.js

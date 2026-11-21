@@ -86,3 +86,37 @@ func TestTurnUsageWaitsForJobsAndMarksUncertainBaselines(t *testing.T) {
 		t.Fatal(last)
 	}
 }
+
+func TestConversationUsageFencesRoundsWithLiveJobs(t *testing.T) {
+	e, s := offlineEngine(t, nil)
+	ctx := context.Background()
+	task := &core.Task{ID: "conversation-usage", ProjectID: "proj_botsteam", AssignedEmployeeID: "bot_frontend", Title: "usage", Mode: core.ModeDirect}
+	if err := s.CreateTask(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CreateRun(ctx, &core.Run{ID: "conversation-run", TaskID: task.ID, EmployeeID: "bot_frontend", Status: core.RunStarting}); err != nil {
+		t.Fatal(err)
+	}
+	e.emitRunUsage(ctx, task.ID, "conversation-run", &piruntime.SessionStats{Tokens: piruntime.TokenCounts{Input: 4, Output: 3, CacheRead: 20, CacheWrite: 1}}, true)
+	if err := s.FinishRun(ctx, "conversation-run", core.RunAborted, 0, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpdateTaskStatus(ctx, task.ID, core.TaskCancelled); err != nil {
+		t.Fatal(err)
+	}
+	e.mu.Lock()
+	e.jobs[task.ID] = &job{}
+	e.mu.Unlock()
+	u, err := e.GetConversationUsage(ctx, task.ID)
+	e.mu.Lock()
+	delete(e.jobs, task.ID)
+	e.mu.Unlock()
+	if err != nil || u.Rounds != 1 || u.LiveRounds != 1 || u.CountedRounds != 0 || u.Tokens != nil || u.Complete || u.Turns[0].Tokens != nil {
+		t.Fatalf("live cleanup leaked a conversation total: %+v %v", u, err)
+	}
+	// Once the job is gone, the stopped round counts with its real usage.
+	u, err = e.GetConversationUsage(ctx, task.ID)
+	if err != nil || !u.Complete || u.LiveRounds != 0 || u.CountedRounds != 1 || u.Tokens == nil || u.Tokens.Total != 28 || u.Turns[0].Status != core.TaskCancelled {
+		t.Fatalf("stopped round missing from the conversation: %+v %v", u, err)
+	}
+}

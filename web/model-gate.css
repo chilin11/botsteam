@@ -1,0 +1,15 @@
+/* First-run "no model yet" card above the composer (web/model-gate.js). */
+.model-setup-card { display: flex; align-items: center; gap: var(--space-3); margin: 0 0 var(--space-2); padding: 12px 14px;
+  border: 1px solid var(--border-medium); border-radius: var(--radius-md); background: var(--bg-card-subtle); }
+.model-setup-card[hidden] { display: none; }
+.model-setup-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.model-setup-title { color: var(--text-main); font-size: 13.5px; font-weight: 600; }
+.model-setup-hint { color: var(--text-muted); font-size: 12.5px; line-height: 1.45; }
+.model-setup-action { flex-shrink: 0; border: 0; border-radius: var(--radius-sm); padding: 8px 14px; cursor: pointer;
+  background: var(--button-bg); color: var(--button-text); font: inherit; font-size: 13px; font-weight: 600; }
+.model-setup-action:hover { filter: brightness(1.06); }
+.model-setup-action:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
+.model-setup-card.is-attention { animation: model-setup-attention 420ms var(--ease-enter); border-color: var(--accent-amber); }
+@keyframes model-setup-attention { 0%, 100% { transform: none; } 30% { transform: translateX(-4px); } 60% { transform: translateX(3px); } }
+@media (prefers-reduced-motion: reduce) { .model-setup-card.is-attention { animation: none; } }
+@media (max-width: 640px) { .model-setup-card { flex-direction: column; align-items: stretch; } }

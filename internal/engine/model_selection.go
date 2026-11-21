@@ -7,6 +7,9 @@ import (
 	"errors"
 )
 
+// ErrModelNotConfigured: no explicit, Leader or default model can serve this Bot.
+var ErrModelNotConfigured = errors.New("configure and enable a model in Settings before starting this Bot")
+
 // Only the old seed pair is a placeholder; explicit user selections stay intact.
 func unconfiguredModel(emp *core.Employee) bool {
 	return emp.ProviderID == "" || emp.ModelID == "" || (emp.ProviderID == "default" && emp.ModelID == "claude-sonnet-4")
@@ -29,7 +32,7 @@ func (e *Engine) ResolveEmployeeModel(ctx context.Context, project *core.Project
 		if resolved.ModelID == "" {
 			model, err := piruntime.DefaultModel(e.opts.AgentDir)
 			if err != nil {
-				return &resolved, errors.New("configure and enable a model in Settings before starting this Bot")
+				return &resolved, ErrModelNotConfigured
 			}
 			resolved.ProviderID, resolved.ModelID = model.Provider, model.ID
 		}

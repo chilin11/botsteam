@@ -15,18 +15,22 @@ func (s *Server) handleModelMetadata(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "bounded exact model IDs and provider context required")
 		return
 	}
-	defaults := map[string]modelcatalog.Defaults{}
+	defaults, hints := map[string]modelcatalog.Defaults{}, map[string]modelcatalog.Hints{}
+	view := modelcatalog.Default().View()
 	for _, id := range req.IDs {
 		if id == "" || len(id) > 1024 {
 			writeError(w, 400, "invalid model ID")
 			return
 		}
-		d := modelcatalog.Default().Lookup(req.ProviderID, req.BaseURL, id)
-		if d.ContextWindow > 0 || d.MaxTokens > 0 {
+		d := view.Lookup(req.ProviderID, req.BaseURL, id)
+		if d.ContextWindow > 0 || d.MaxTokens > 0 || len(d.Input) > 0 {
 			defaults[id] = d
 		}
+		if h, ok := view.Hints(req.ProviderID, req.BaseURL, id); ok {
+			hints[id] = h
+		}
 	}
-	writeJSON(w, 200, map[string]any{"defaults": defaults, "catalog": modelcatalog.Default().Status()})
+	writeJSON(w, 200, map[string]any{"defaults": defaults, "hints": hints, "catalog": modelcatalog.Default().Status()})
 }
 func (s *Server) handleModelCatalogStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, modelcatalog.Default().Status())

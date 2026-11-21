@@ -90,6 +90,8 @@ type Project struct {
 	Workspace *WorkspaceRef `json:"workspace,omitempty"`
 	CreatedAt time.Time     `json:"created_at"`
 	UpdatedAt time.Time     `json:"updated_at"`
+	// RootMissing is computed by the project list API, never persisted.
+	RootMissing bool `json:"root_missing,omitempty"`
 }
 
 // HandoffContract holds versioned outcome data passed from an upstream task to downstream tasks.
@@ -189,6 +191,8 @@ type Task struct {
 	Control           *TaskControl     `json:"control,omitempty"`
 	RunID             string           `json:"run_id,omitempty"`
 	Phase             string           `json:"phase,omitempty"`
+	Attachments       []Attachment     `json:"attachments"`
+	AttachmentIDs     []string         `json:"-"` // creation-only, transactionally consumed
 
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
@@ -204,6 +208,15 @@ type TaskControl struct {
 	BlockedBy       string `json:"blocked_by,omitempty"`
 	RetryOf         string `json:"retry_of,omitempty"`
 	ReplacementID   string `json:"replacement_task_id,omitempty"`
+}
+
+// PiFailure is a bounded, allowlisted diagnosis, not an upstream error payload.
+type PiFailure struct {
+	Source string `json:"source"`
+	Code   string `json:"code"`
+	Kind   string `json:"kind,omitempty"`
+	Detail string `json:"detail,omitempty"`
+	Status int    `json:"status,omitempty"`
 }
 
 // Run records one specific Pi execution attempt for a task.
@@ -223,7 +236,7 @@ type Run struct {
 	FinishedAt        *time.Time `json:"finished_at,omitempty"`
 }
 
-// MemoryMatch describes lexical evidence, never verification or adoption.
+// MemoryMatch describes retrieval, never verification or adoption.
 type MemoryMatch struct {
 	Method       string   `json:"method"`
 	Fields       []string `json:"fields"`

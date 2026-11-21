@@ -75,6 +75,22 @@ func TestBundledProjectMainBotHandoverKeepsConversationHistory(t *testing.T) {
 			t.Fatalf("return to team lost %q", want)
 		}
 	}
+	// History belongs to the Bot, not the model: switching the Leader's model
+	// continues the same conversation history with the new model.
+	leader, err := f.db.GetEmployee(f.ctx, "bot_leader")
+	if err != nil {
+		t.Fatal(err)
+	}
+	leader.ModelID = "fixture-alt"
+	if err = f.db.UpsertEmployee(f.ctx, leader); err != nil {
+		t.Fatal(err)
+	}
+	fifth := run("bot_leader", core.ModeLeader, "fifth user request")
+	for _, want := range []string{"first user request", "real-answer-1", "third user request", "fourth user request", "real-answer-4", "fifth user request", `"model":"fixture-alt"`} {
+		if !strings.Contains(fifth.body, want) {
+			t.Fatalf("model switch lost %q", want)
+		}
+	}
 	if !strings.Contains(first.system, "=== Team Leader ===") || strings.Contains(second.system, "=== Team Leader ===") || strings.Contains(third.system, "=== Team Leader ===") || !strings.Contains(fourth.system, "=== Team Leader ===") {
 		t.Fatal("the selected Bot's current system role was not applied")
 	}

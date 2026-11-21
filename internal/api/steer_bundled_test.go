@@ -114,6 +114,7 @@ func TestBundledSteerWaitsForLeaderResumption(t *testing.T) {
 	var childOnce, releaseOnce sync.Once
 	defer releaseOnce.Do(func() { close(release) })
 	resumed := make(chan string, 1)
+	childSteered := make(chan string, 1)
 	f := newScheduledFixture(t, func(body scheduledModelRequest, n int) scheduledReply {
 		system, _, _ := body.text()
 		raw, _ := json.Marshal(body)
@@ -130,6 +131,12 @@ func TestBundledSteerWaitsForLeaderResumption(t *testing.T) {
 				return scheduledReply{Tool: "delegate_task", Args: map[string]any{"assigned_employee_id": "bot_frontend", "title": "Child marker", "description": "fixture child", "assessment": map[string]any{"work_class": "routine", "selection_reason": "fixture"}}}
 			}
 			return scheduledReply{Text: "delegating"}
+		}
+		if strings.Contains(text, "Use the new direction") {
+			select {
+			case childSteered <- text:
+			default:
+			}
 		}
 		childOnce.Do(func() { close(childStarted) })
 		select {
@@ -172,7 +179,47 @@ func TestBundledSteerWaitsForLeaderResumption(t *testing.T) {
 	if err != nil || m.Status != "queued" {
 		t.Fatalf("steer while waiting: %+v %v", m, err)
 	}
+	// Do not release the model until the child's Pi has actually accepted the
+	// separate steer; merely seeing the root queue event proves neither.
+	var recipientID string
+	for time.Now().Before(deadline) {
+		events, eventErr := f.db.ListEvents(f.ctx, task.ID, 0, 1000)
+		if eventErr != nil {
+			t.Fatal(eventErr)
+		}
+		for _, event := range events {
+			if event.Type != "steer_recipient_queued" {
+				continue
+			}
+			var payload struct {
+				ID          string `json:"id"`
+				RecipientID string `json:"recipient_steer_id"`
+			}
+			if json.Unmarshal([]byte(event.Payload), &payload) == nil && payload.ID == receipt.ID {
+				recipientID = payload.RecipientID
+			}
+		}
+		if recipientID != "" {
+			child, getErr := f.db.GetSteer(f.ctx, recipientID)
+			if getErr != nil {
+				t.Fatal(getErr)
+			}
+			if child != nil && child.Status == "sent" {
+				break
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	child, getErr := f.db.GetSteer(f.ctx, recipientID)
+	if getErr != nil || child == nil || child.Status != "sent" {
+		t.Fatalf("child steer not accepted: %+v %v", child, getErr)
+	}
 	releaseOnce.Do(func() { close(release) })
+	select {
+	case <-childSteered:
+	case <-f.ctx.Done():
+		t.Fatal("active child did not receive steering")
+	}
 	select {
 	case request := <-resumed:
 		if !strings.Contains(request, "Use the new direction") {

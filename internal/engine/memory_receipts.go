@@ -38,21 +38,24 @@ func (e *Engine) observeMemoryReceipt(taskID, runID, kind string, raw json.RawMe
 	if json.Unmarshal(raw, &receipt) != nil || receipt.ToolName != "memory_search" || receipt.IsError || receipt.Result.IsError {
 		return
 	}
-	refs := []core.InputReference{}
+	type item struct {
+		core.InputReference
+		Representation string `json:"representation"`
+		Done           bool   `json:"done"`
+	}
+	refs := []item{}
 	for _, c := range receipt.Result.Content {
 		if c.Type != "text" || len(c.Text) > knowledgeBudget {
 			continue
 		}
-		var rows []struct {
-			ID       string `json:"id"`
-			Revision int    `json:"revision"`
-		}
+		var rows []item
 		if json.Unmarshal([]byte(c.Text), &rows) != nil {
 			continue
 		}
 		for _, row := range rows {
 			if row.ID != "" && len(row.ID) <= 128 && row.Revision > 0 && len(refs) < 5 {
-				refs = append(refs, core.InputReference{Kind: "memory", ID: row.ID, Revision: row.Revision})
+				row.Kind = "memory"
+				refs = append(refs, row)
 			}
 		}
 	}
@@ -65,6 +68,7 @@ func (e *Engine) observeMemoryReceipt(taskID, runID, kind string, raw json.RawMe
 		e.mu.Unlock()
 		return
 	}
+	delivered := []core.InputReference{}
 	for _, ref := range refs {
 		addMemoryPin(&j.memory.checkpoint, ref.ID, ref.Revision)
 		if _, exists := j.memory.receipts[ref.ID]; exists || len(j.memory.receipts) < memoryCheckpointLimit {
@@ -72,9 +76,22 @@ func (e *Engine) observeMemoryReceipt(taskID, runID, kind string, raw json.RawMe
 		} else {
 			j.memory.receiptsOverflow = true
 		}
+		switch ref.Representation {
+		case "deferred": // pin exposure, but do not count a card as a delivered body
+			continue
+		case "parts":
+			if !ref.Done || j.memory.completedPages[ref.InputReference] || len(j.memory.completedPages) >= memoryCheckpointLimit {
+				continue
+			}
+			if j.memory.completedPages == nil {
+				j.memory.completedPages = map[core.InputReference]bool{}
+			}
+			j.memory.completedPages[ref.InputReference] = true
+		}
+		delivered = append(delivered, ref.InputReference)
 	}
 	e.mu.Unlock()
-	e.recordMemoryDelivery(taskID, runID, refs)
+	e.recordMemoryDelivery(taskID, runID, delivered)
 }
 func (e *Engine) recordMemoryDelivery(taskID, runID string, refs []core.InputReference) {
 	if len(refs) == 0 {

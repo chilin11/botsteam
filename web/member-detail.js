@@ -83,8 +83,9 @@
       const label = typeof ctx.reply === "string" ? T("完整回复", "Full reply") : T("仅保存摘要 · 非完整回复", "Saved summary · not the full reply");
       folds.appendChild(fold("reply", label, body, ctx, terminal(task.status)).box);
     }
-    // While the member still works, its execution is what you came to see.
-    const trace = fold("trace", T("执行过程", "Execution"), ctx.trace, ctx, !terminal(task.status));
+    // Opening a member, running or finished, is how you reach its actual process:
+    // the execution stays open by default (a reader's own fold is still remembered).
+    const trace = fold("trace", T("执行过程", "Execution"), ctx.trace, ctx, true);
     folds.appendChild(trace.box); root.appendChild(folds);
     return {traceTitle: trace.title};
   }

@@ -41,6 +41,8 @@
 
 ## 明确仍缺的基础能力（未宣称完成）
 
+后续状态：跨会话内容搜索已在 [实用功能对照](useful-feature-comparison.md) 对应迭代实现；以下第 2 项保留当时缺口背景，不再代表当前未完成状态。聊天输入附件仍未实现。
+
 1. **聊天图片／文件附件**：PI 有 `features/chat/composer/hooks/useComposerAttachments.ts`、`image-attachments.ts`、`directory-attachments.ts`。BotsTeam 当前文本任务创建链未提供完整上传／附件快照协议；生图、输出图片下载、文件路径链接不等于输入附件。优先级高，需要冻结附件所有权、大小／类型限制、私有存储、模型多模态协议、SSH／无目录兼容，再做 UI；不能仅往提示词拼本机路径。
 2. **跨会话正文搜索**：PI 有 `components/SearchDialog.tsx`、`hooks/use-session-search.ts`、`lib/session-search.ts`。BotsTeam 当前侧栏仅搜索项目／成员，不是持久化会话内容搜索。应复用 SQLite 的现有真实消息／事件，给有界分页结果和原会话定位；不额外复制一份聊天数据库。
 
@@ -53,3 +55,27 @@
 本轮只改本地源码；没有提交、推送、打包替换、操作正式数据库、调用真实模型或连接 VPS。真实 Electron 的隔离页面键盘／剪贴板冒烟与完整正式 App 验收分开记录。
 
 结果：172 项定向 Node 回归全部通过，机械检查、3 份 JS 语法及 diff 空白检查通过。真实 Electron 隔离 HTML 使用原生键盘事件验证 ↑ 召回／Alt+↓ 返回草稿，真实 clipboard 内容与 Unicode／HTML 字面量源码一致；320px 代码区域按钮可见且不越界、无脚本节点。夹具最初有多行字符串转义错误，修正后通过；临时窗口已退出。未截图或宣称完整 App UI／多主题验收。
+
+## 交付就绪对照（第二轮）
+
+对照 PI-Desktop 安装包内置界面文案（menu / nav / chat / session / onboarding）逐项核对，并在隔离后端 + 假 OpenAI 流式上游 + 无头 Chrome（CDP，不发系统输入）实测。
+
+### 实测通过（未改代码）
+
+发送与流式渲染（Markdown 表格、代码块复制、列表、本轮用量）；运行中追加为「已排队 · 尚未送达」；停止后标「已停止 · 未完成」、未送达追加可「恢复到草稿」；刷新后历史保留；重命名／归档／删除会话；失败任务「继续 / 调整改派」；斜杠命令；跨会话搜索；附件；全项目通知。
+
+### 本轮补齐
+
+| 缺口 | 处理 |
+| --- | --- |
+| 无快捷键与菜单（仅 `⌘⇧F`） | `web/app-commands.js`：`⌘N/⌘O/⌘,/⌘K/⌘B/⌘J/⌘.`，与 PI-Desktop 默认绑定一致；只按已有按钮，模态框打开时仅保留停止。桌面菜单新增「文件／显示」，`registerAccelerator:false` + 页面已处理时 400ms 去重，避免 macOS 菜单再触发一次 |
+| 首次无模型：发送后只得到英文 “Execution failed before a final result” | `web/model-gate.js`：目标 Bot 解析不到模型时输入框上方显示「添加模型服务」卡片，发送被拦截、草稿保留、按钮直达「添加服务商」；`onProviders` 重新拉取成员，添加服务商后卡片即时消失。引擎 `ErrModelNotConfigured` 给出明确摘要 |
+| 删除服务商后：失败显示「Pi 进程意外退出」，且该会话之后每条消息都失败 | Pi 退出时只匹配其两条固定 CLI 错误签名，归类为 `model_unavailable`（不回显 stderr）；主会话交接跳过从未确认启动（无 `effective_model` 且未结算）的 Run，真实历史仍由会话 marker 校验保护。`bundled_missing_model_test.go` 用真实 Pi 覆盖：删除→明确失败→恢复→同会话带上下文继续；去掉修复时该测试失败 |
+| 通知按钮切换语言后最多 5 秒仍是旧语言 | `localize.js` 广播 `botsteam-language`，通知模块即时重绘 |
+| 引擎固定英文摘要在中文界面原样显示 | `messages.js` 仅按完整句精确匹配本地化，不改写模型回复 |
+
+### 仍缺（未宣称完成）
+
+- 当前会话导出 Markdown、表格复制为 Markdown／导出 CSV、Mermaid 渲染、`@文件` 引用、编辑已发送消息／分叉、会话置顶。原生选择 + `⌘C`、单条回复复制、↑ 召回可部分替代。
+- 应用内检查更新；macOS 公证（当前为本机自签名 + ad-hoc DMG，换机安装会触发 Gatekeeper 提示）。
+- 设置里保存角色会把 API 解析出的默认模型写成显式选择（既有行为）；之后删除该服务商时依靠上面的 `model_unavailable` 提示引导改选。

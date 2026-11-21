@@ -41,6 +41,9 @@ func remoteToolNames(t *core.Task, emp *core.Employee, remoteOS string) []string
 	if emp.Role == "leader" && t.Mode == core.ModeLeader && t.ParentID == "" && core.AllowsToolCapability(caps, "planning") {
 		tools = append(tools, "team_list", "delegate_tasks", "delegate_task", "workflow_list", "workflow_run")
 	}
+	if t.ParentID == "" && t.Loop == nil { // same rule as core.LoopToolsAvailable; SSH projects have a workspace
+		tools = append(tools, "loop_list", "loop_create", "loop_stop")
+	}
 	return tools
 }
 

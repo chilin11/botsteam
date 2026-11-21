@@ -1,0 +1,66 @@
+const {test} = require('node:test');
+const assert = require('node:assert/strict'), fs = require('node:fs'), vm = require('node:vm'), path = require('node:path');
+class Element {
+  constructor(tag) { this.tagName = tag; this.children = []; this.listeners = {}; this.attributes = {}; }
+  append(...nodes) { this.children.push(...nodes); } replaceChildren(...nodes) { this.children = nodes; }
+  addEventListener(name, fn) { this.listeners[name] = fn; } setAttribute(name, value) { this.attributes[name] = value; }
+  showModal() { this.open = true; } close() { this.open = false; this.listeners.close?.(); } remove() {} focus() {}
+}
+const ok = data => ({ok:true, status:200, json:async()=>data});
+function fixture(api) {
+  const elements = new Map(), notices = [], calls = [];
+  const document = {body:new Element('body'), createElement:tag=>new Element(tag), getElementById:id=>{ if (!elements.has(id)) elements.set(id, new Element('div')); return elements.get(id); }};
+  const context = {window:{}, document, URLSearchParams}; vm.createContext(context);
+  vm.runInContext(fs.readFileSync(path.join(__dirname,'../web/attachments.js'),'utf8'), context);
+  let scope = {key:'A:conv', project_id:'A', conversation_id:'conv', channel:'project', employee_id:'bot_a'}, disabled = false, running = false, language = 'en';
+  const attachments = new context.window.BotsTeamAttachments.Attachments({scope:()=>scope, disabled:()=>disabled, running:()=>running, language:()=>language, notice:text=>notices.push(text), api:async(...args)=>{calls.push(args); return api(...args);}});
+  return {attachments, elements, notices, calls, context, scope:value=>scope=value, disabled:value=>disabled=value, running:value=>running=value, language:value=>language=value};
+}
+const file = (name='note.txt', size=12) => ({name,size});
+const meta = (id='att_1', kind='text') => ({id,kind,name:'note.txt',size:12,mime_type:'text/plain'});
+test('attachment upload carries raw body and original scope; late response cannot enter another conversation', async()=>{
+  let resolve; const f=fixture(()=>new Promise(done=>resolve=done)), original=file();
+  const adding=f.attachments.add([original]);
+  assert.equal(f.calls.length,1); assert.equal(f.calls[0][1].body,original); assert.equal(f.calls[0][1].headers['Content-Type'],'application/octet-stream');
+  assert.match(f.calls[0][0],/project_id=A&conversation_id=conv&channel=project&employee_id=bot_a/);
+  assert.equal(f.attachments.capture(),null);
+  f.scope({key:'B:other',project_id:'B',conversation_id:'other',channel:'project',employee_id:'bot_b'});
+  resolve(ok(meta())); await adding;
+  assert.equal(f.attachments.has(),false); assert.equal(f.elements.get('chat-attachment-drafts').hidden,true);
+  f.scope({key:'A:conv',project_id:'A',conversation_id:'conv',channel:'project',employee_id:'bot_a'});
+  assert.deepEqual(Array.from(f.attachments.capture().ids),['att_1']);
+});
+test('failed writes are not replayed, cannot send, and keep drafts until explicitly removed',async()=>{
+  const f=fixture(async()=>{throw new Error('offline');}); await f.attachments.add([file()]);
+  assert.equal(f.calls.length,1);assert.equal(f.attachments.allowSend('hello'),false);assert.equal(f.attachments.has(),true);
+  assert.equal(f.attachments.group()[0].error,'offline');await f.attachments.remove(f.attachments.group()[0]);
+  assert.equal(f.calls.length,1);assert.equal(f.attachments.has(),false);
+});
+test('running guide and compact refuse to drop ready attachments; sent receipt clears only captured scope',async()=>{
+  let id=0;const f=fixture(async()=>ok(meta(`att_${++id}`)));
+  await f.attachments.add([file()]);const snapshot=f.attachments.capture();
+  assert.equal(f.attachments.allowSend('hello',true),false);assert.equal(f.attachments.allowSend('/compact keep goals'),false);assert.equal(f.attachments.allowSend('/my-skill'),true);
+  f.scope({key:'B:conv',project_id:'B',conversation_id:'conv',channel:'project',employee_id:'bot_a'});await f.attachments.add([file()]);
+  f.attachments.sent(snapshot);assert.deepEqual(Array.from(f.attachments.capture().ids),['att_2']);
+  f.scope({key:'A:conv',project_id:'A',conversation_id:'conv',channel:'project',employee_id:'bot_a'});assert.equal(f.attachments.has(),false);
+});
+test('size/count limits reject before request; delete conflicts preserve the attachment',async()=>{
+  const f=fixture(async(_url,opts)=>opts.method==='DELETE'?{ok:false,status:409,json:async()=>({error:'already sent'})}:ok(meta()));
+  await f.attachments.add([file('large.txt',8*1024*1024+1)]);assert.equal(f.calls.length,0);
+  await f.attachments.remove(f.attachments.group()[0]);await f.attachments.add([file()]);await f.attachments.remove(f.attachments.group()[0]);
+  assert.equal(f.attachments.has(),true);assert.equal(f.attachments.group()[0].error,'already sent');
+  await f.attachments.add([file(),file(),file(),file()]);assert.equal(f.calls.length,2);assert.match(f.notices.at(-1),/At most 4/);
+});
+test('history image renders safe URLs and literal names, with preview and download',()=>{
+  const f=fixture(), container=new Element('div'), item={...meta('att_safe','image'),name:'<img onerror=bad()>.png'};
+  f.context.window.BotsTeamAttachments.renderMessage(container,{project_id:'A',attachments:[item]},true);
+  const card=container.children[0].children[0], thumbnail=card.children[0], link=card.children[1];
+  assert.equal(thumbnail.children[0].src,'/api/attachments/att_safe?project_id=A');assert.equal(link.href,'/api/attachments/att_safe?project_id=A&download=1');
+  assert.match(link.textContent, /^<img onerror=bad\(\)>/);assert.equal(link.children.length,0);
+  thumbnail.onclick();assert.equal(f.context.document.body.children[0].open,true);
+});
+test('unchanged drafts preserve DOM and running status refreshes its hint',async()=>{
+  const f=fixture(async()=>ok(meta()));await f.attachments.add([file()]);
+  const card=f.elements.get('chat-attachment-drafts').children[0];f.attachments.refresh();assert.equal(f.elements.get('chat-attachment-drafts').children[0],card);
+  f.running(true);f.attachments.refresh();assert.match(f.elements.get('chat-attachment-hint').textContent,/next turn/);
+});

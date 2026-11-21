@@ -20,14 +20,27 @@ func RetryCategory(raw string) string {
 	switch {
 	case strings.Contains(lower, "insufficient_quota"), strings.Contains(lower, "available balance"), strings.Contains(lower, "billing"), strings.Contains(lower, "out of budget"):
 		return "quota"
-	case strings.Contains(lower, "429"), strings.Contains(lower, "rate_limit"), strings.Contains(lower, "rate limit"), strings.Contains(lower, "too many requests"):
+	case strings.Contains(lower, "rate_limit"), strings.Contains(lower, "rate limit"), strings.Contains(lower, "too many requests"):
 		return "rate_limit"
 	case strings.Contains(lower, "connection reset"), strings.Contains(lower, "econnreset"), strings.Contains(lower, "connection refused"), strings.Contains(lower, "econnrefused"), strings.Contains(lower, "socket hang up"), strings.Contains(lower, "unexpected eof"), strings.Contains(lower, "timeout"), strings.Contains(lower, "timed out"), strings.Contains(lower, "connection error"):
 		return "network"
-	case strings.Contains(lower, "overloaded"), strings.Contains(lower, "server_busy"), strings.Contains(lower, "503"), strings.Contains(lower, "502"), strings.Contains(lower, "504"):
+	case strings.Contains(lower, "overloaded"), strings.Contains(lower, "server_busy"):
 		return "overloaded"
 	default:
 		return "unknown"
+	}
+}
+
+// RetryObservation is display-only; it does not decide whether Pi issues a retry.
+func RetryObservation(raw string) (category string, status int, detail string) {
+	f := providerFailure(raw, "model", "")
+	switch f.Code {
+	case "unavailable":
+		return "overloaded", f.Status, f.Detail
+	case "network", "quota", "rate_limit":
+		return f.Code, f.Status, f.Detail
+	default:
+		return RetryCategory(raw), f.Status, ""
 	}
 }
 
@@ -58,13 +71,25 @@ func providerErrorHint(raw string) string {
 		kind = ""
 	}
 	if kind == "" {
-		switch RetryCategory(raw) {
+		diagnosis := providerFailure(raw, "model", "")
+		switch diagnosis.Code {
 		case "rate_limit":
-			kind = "provider rate limit (HTTP 429)"
+			kind = "provider rate limit"
+			if diagnosis.Status == 429 {
+				kind += " (HTTP 429)"
+			}
 		case "quota":
 			kind = "provider quota or billing limit"
-		case "overloaded":
+		case "unavailable":
 			kind = "provider temporarily unavailable"
+			if diagnosis.Detail == "upstream_auth_unavailable" {
+				kind = "provider temporarily unavailable (HTTP 503: upstream credential pool unavailable)"
+			}
+		case "not_found":
+			kind = "provider resource not found"
+			if diagnosis.Status == 404 {
+				kind += " (HTTP 404)"
+			}
 		}
 	}
 	message = strings.ToLower(message)
@@ -112,9 +137,9 @@ func assistantText(raw json.RawMessage) (text string, assistant bool, err error)
 	if m.StopReason == "error" || m.StopReason == "aborted" {
 		if m.StopReason == "error" {
 			if hint := providerErrorHint(m.ErrorMessage); hint != "" {
-				return "", true, fmt.Errorf("Pi assistant stopped: error (%s)", hint)
+				return "", true, providerFailure(m.ErrorMessage, "model", fmt.Sprintf("Pi assistant stopped: error (%s)", hint))
 			}
-			return "", true, errors.New("Pi assistant stopped: model request failed (provider did not return a recognized error; check provider configuration and logs)")
+			return "", true, providerFailure(m.ErrorMessage, "model", "Pi assistant stopped: model request failed (provider did not return a recognized error; check provider configuration and logs)")
 		}
 		return "", true, fmt.Errorf("Pi assistant stopped: %s", m.StopReason)
 	}

@@ -48,6 +48,12 @@ func (e *Engine) RuntimeTool(ctx context.Context, taskID, name string, args json
 		return e.workflowList(ctx, t)
 	case "workflow_run":
 		return e.workflowRun(ctx, t, args)
+	case "loop_list":
+		return e.loopListTool(ctx, t)
+	case "loop_create":
+		return e.loopCreateTool(ctx, t, args)
+	case "loop_stop":
+		return e.loopStopTool(ctx, t, args)
 	case "memory_search":
 		return e.recallMemory(ctx, t, args)
 	case "memory_save":

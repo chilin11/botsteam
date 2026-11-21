@@ -72,6 +72,14 @@ test('diagram geometry is independent of statuses and task snapshot order',()=>{
   const after=P.diagram([{...graphNode('b'),state:'running'}, {...graphNode('a'),state:'done'}],root,tasks,id=>id,true,order);
   const positions=v=>JSON.stringify(v.nodes.map(n=>[n.id,n.x,n.y]));assert.equal(positions(before),positions(after));assert.equal(after.running,1);
 });
+test('the coordinator is a narrow hub and the usual four lanes fit a 760px chat column',()=>{
+  const root=graphTask('root'),tasks=new Map([root,graphTask('a'),graphTask('b',{dependency_task_ids:['a']}),graphTask('c',{dependency_task_ids:['b'],kind:'review'})].map(task=>[task.id,task]));
+  const view=P.diagram(['a','b','c'].map(id=>graphNode(id)),root,tasks,id=>id,true),hub=view.nodes.find(node=>node.coordinator),card=view.nodes.find(node=>node.id==='a');
+  assert.equal(hub.w,P.DIAGRAM.hub);assert.equal(card.w,P.DIAGRAM.width);assert.ok(hub.w<card.w);assert.equal(card.x,hub.x+hub.w+P.DIAGRAM.gapX);
+  assert.deepEqual(Array.from(view.lanes,lane=>[lane.label,lane.w]),[['COORDINATE',hub.w],['EXECUTE',card.w],['FOLLOW-ON',card.w],['REVIEW',card.w]]);
+  assert.ok(view.width<=754,'chat card 760 - padding - border');assert.equal(card.employeeID,'a','nodes carry the real assignee for their avatar');
+  assert.equal(view.width,view.nodes.at(-1).x+card.w+P.DIAGRAM.pad);
+});
 test('settled batch coordination stays quiet during later Leader work, but missing task snapshots cannot end a batch',()=>{
   const root=graphTask('root',{status:'running'}),done=graphTask('a',{status:'completed'}),tasks=new Map([root,done].map(task=>[task.id,task]));
   const layout=nodes=>P.diagram(nodes,root,tasks,id=>id,true).nodes.find(node=>node.id==='root');

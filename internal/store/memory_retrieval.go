@@ -10,6 +10,9 @@ import (
 	"botsteam/internal/core"
 )
 
+// MaxMemoryQueryBytes bounds internal recall; manual tools keep their smaller budgets.
+const MaxMemoryQueryBytes = 16 * 1024
+
 // Aliases are authored search hints, not inferred facts or a semantic index.
 func normalizeMemoryAliases(values []string) ([]string, error) {
 	if len(values) > 8 {

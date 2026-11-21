@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -42,8 +43,12 @@ func (e *Engine) execute(j *job) (result error) {
 		reason := ""
 		if result != nil {
 			reason = result.Error()
+			// Pre-run failures have no run row for the reason; keep it in the local log.
+			log.Printf("task %s: failed: %v", t.ID, result)
 			summary = offlineOr(result, reason, summary)
-			if errors.Is(result, errDependencyInterrupted) {
+			if errors.Is(result, ErrModelNotConfigured) {
+				summary = "No model configured: add a model service in Settings → Providers, then send again"
+			} else if errors.Is(result, errDependencyInterrupted) {
 				summary = "Not executed: upstream was interrupted by the user"
 			} else if errors.Is(result, errDependencyFailed) {
 				summary = "Not executed: " + strings.TrimPrefix(reason, errDependencyFailed.Error()+": ")
@@ -117,40 +122,41 @@ func (e *Engine) execute(j *job) (result error) {
 				return getErr
 			}
 		}
+		missing := ""
 		if !remote {
-			root, getErr = filepath.EvalSymlinks(root)
-			if getErr != nil {
-				return fmt.Errorf("workspace: %w", getErr)
-			}
-			info, getErr := os.Stat(root)
-			if getErr != nil {
+			var cleanupRoot func()
+			if root, missing, cleanupRoot, getErr = resolveLocalRunRoot(p, root); getErr != nil {
 				return getErr
 			}
-			if !info.IsDir() {
-				return errors.New("workspace is not a directory")
-			}
-		}
-		e.setPhase(j, "workspace_queue")
-		group := ""
-		if t.ParentID != "" {
-			group = "team:" + t.ParentID // siblings of one Leader turn run in parallel
+			defer cleanupRoot() // after Pi close, stream drain and run cleanup
 		}
 		lane := root
 		if core.IsDirectorylessProject(p) {
-			lane = "direct:" + p.ID // serialize one chat, not random temporary paths
+			lane = "direct:" + p.ID // track the chat, not random temporary paths
 		}
+		if missing != "" {
+			lane = "missing:" + p.ID
+		}
+		j.missingRoot = missing
 		if remote {
-			// Opaque, conservative: remote roots cannot be compared locally.
+			// Retain authority identity for cleanup tracking, not normal exclusion.
 			lane = "remote:" + p.Workspace.AuthorityID
 		}
-		release, getErr := e.acquireTaskLane(j, lane, group, func() { e.setPhase(j, "run_slot_queue") })
+		release, getErr := e.acquireTaskLane(j, lane, "", func() { e.setPhase(j, "run_slot_queue") })
 		if getErr != nil {
 			return getErr
 		}
+		// A remote run may become unconfirmed while this task waits for a slot.
+		if remote {
+			if getErr = e.checkRemoteTaskTarget(j.ctx, t, p); getErr != nil {
+				release()
+				return getErr
+			}
+		}
 		attemptErr := e.attempt(j, t, p, emp, root)
 		if errors.Is(attemptErr, errRemoteQuarantined) {
-			// The remote process may still run: keep its lane and slot reserved
-			// until a confirmed receipt or audited user acknowledgement.
+			// The remote process may still run: retain its reservation until a
+			// confirmed receipt or audited user acknowledgement.
 			e.retainRemoteReservation(t.ID, release)
 			return attemptErr
 		}
@@ -251,7 +257,7 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 		return err
 	}
 	runID := core.NewID("run")
-	prompt, _, refs, err := e.assemble(j.ctx, t, p, emp, root)
+	prompt, _, refs, err := e.assemble(WithMissingWorkspace(j.ctx, j.missingRoot), t, p, emp, root)
 	if err != nil {
 		return err
 	}
@@ -280,6 +286,9 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 			}
 		}()
 	}
+	// Registered before the teardown defer below: rebinds history after Pi closes.
+	missing := &missingSession{root: j.missingRoot, cwd: j.missingRoot}
+	defer missing.restore(&plan, t.ID)
 	leaderTurn := emp.Role == "leader" && t.Mode == core.ModeLeader
 	var team []teamMember
 	reviewGate := ""
@@ -317,6 +326,10 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 		}
 	}
 	nextMarker := nextSessionMarker(t, plan, teamSHA, rulesSHA, promptCacheKey(emp, prompt.system), prompt.workflows != nil)
+	nextMarker.WorkspaceMissing, nextMarker.SkillsSHA = prompt.workspaceMissing != "", prompt.skills.sha
+	if plan.kind == sessionDelegated { // a resume prompt carries no workspace status or skills catalog
+		nextMarker.WorkspaceMissing, nextMarker.SkillsSHA = plan.marker.WorkspaceMissing, plan.marker.SkillsSHA
+	}
 	e.beginMemoryContext(j, plan)
 	run := &core.Run{ID: runID, TaskID: t.ID, EmployeeID: emp.ID, ModelID: emp.ModelID, ThinkingLevel: emp.ThinkingLevel, Status: core.RunStarting, InputPrompt: runInput(t, prompt, refs, plan)}
 	e.mu.Lock()
@@ -396,6 +409,9 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 				proofErr = e.store.SetRemoteExecutionState(cleanup, runID, setup.RemoteEpoch, "cleaned", proof)
 			}
 			remoteUnknown = proofErr != nil
+			if remoteUnknown {
+				e.markRemoteUnknown(t.ID, p.Workspace.AuthorityID)
+			}
 		}
 		wip := ""
 		if finishEvents != nil {
@@ -484,7 +500,12 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 		if status != core.TaskCompleted {
 			h.UnresolvedIssues = store.BoundText(unresolved+" "+reason, 2048)
 		}
-		persistErr := e.store.FinalizeTaskWithReply(cleanup, t.ID, runID, status, rs, summary, reason, h, finalText)
+		var diagnosis *core.PiFailure
+		var failure *piruntime.Failure
+		if status == core.TaskFailed && errors.As(result, &failure) {
+			diagnosis = &core.PiFailure{Source: failure.Source, Code: failure.Code, Kind: failure.Kind, Detail: failure.Detail, Status: failure.Status}
+		}
+		persistErr := e.store.FinalizeTaskWithReply(cleanup, t.ID, runID, status, rs, summary, reason, h, finalText, diagnosis)
 		// The full final reply and bounded handoff commit with the terminal event.
 		result = errors.Join(result, cleanupErr, persistErr)
 	}()
@@ -492,12 +513,12 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 		// Hosts register permission/MCP roots through PrepareRun. Give them the
 		// actual private CWD, never an empty path that resolves to the app source.
 		runtimeProject := *p
-		if core.IsDirectorylessProject(p) {
+		if core.IsDirectorylessProject(p) || missing.root != "" {
 			runtimeProject.RootPath = root
 		}
-		setup, err = e.opts.PrepareRun(j.ctx, t, &runtimeProject, emp, runID)
-		if core.IsDirectorylessProject(p) {
-			setup.MCPSnapshot = nil // no project MCP configuration in directoryless chats
+		setup, err = e.opts.PrepareRun(WithMissingWorkspace(j.ctx, missing.root), t, &runtimeProject, emp, runID)
+		if core.IsDirectorylessProject(p) || missing.root != "" {
+			setup.MCPSnapshot = nil // no project MCP configuration without a usable folder
 		}
 		if err != nil {
 			return fmt.Errorf("prepare run: %w", err)
@@ -527,9 +548,13 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 	if emp.Role == "leader" && t.Mode == core.ModeLeader && t.ParentID == "" && core.AllowsToolCapability(emp.ToolCapabilities, "planning") {
 		env["BOTSTEAM_TOOLSET"] = "leader" // only team Leaders may delegate (enforced in Go too)
 	}
+	if core.LoopToolsAvailable(t, p) {
+		env["BOTSTEAM_LOOP_TOOLS"] = "1" // main Bot may schedule Loops (rechecked in Go)
+	}
 	sessionFile := ""
-	if core.IsDirectorylessProject(p) {
+	if core.IsDirectorylessProject(p) || missing.root != "" {
 		sessionFile = plan.file // Pi's --session-id lookup is scoped to CWD
+		missing.remember(plan.file)
 		if err = rebaseDirectorylessSession(sessionFile, root); err != nil {
 			return err
 		}
@@ -660,7 +685,7 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 		}
 		prompted = true // a failed acknowledgement may still have started work
 		usageSettled = false
-		disposition, promptErr := client.Prompt(j.ctx, turnPrompt)
+		disposition, promptErr := e.promptWithAttachments(j.ctx, client, t.ID, turnPrompt, round == 1 && plan.kind != sessionDelegated)
 		if promptErr != nil {
 			e.markMemoryRefresh(t.ID, runID) // a lost ACK is not delivery evidence
 			return promptErr

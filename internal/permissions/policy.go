@@ -37,6 +37,11 @@ func (b *Broker) LoadPolicies(path string) error {
 	} else if !os.IsNotExist(err) {
 		return err
 	}
+	mode, err := loadDefaultMode(path + ".default")
+	if err != nil {
+		return err
+	}
+	b.defaultMode, b.defaultPath = mode, path+".default"
 	b.policies, b.policyPath = policies, path
 	return nil
 }
@@ -56,18 +61,12 @@ func validatePolicy(caps []string) error {
 func (b *Broker) Policy(projectID, root string) Policy {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	p := b.policies[projectID]
-	if p.Root != policyRoot(root) {
-		return Policy{projectID, policyRoot(root), []string{}}
-	}
+	p := b.effectivePolicyLocked(projectID, root)
 	p.Capabilities = append([]string{}, p.Capabilities...)
 	return p
 }
 func (b *Broker) grantedLocked(run Run, capability string) bool {
-	p := b.policies[run.ProjectID]
-	if p.Root != policyRoot(run.Root) {
-		return false
-	}
+	p := b.effectivePolicyLocked(run.ProjectID, run.Root)
 	for _, cap := range p.Capabilities {
 		if cap == capability {
 			return true
@@ -90,6 +89,9 @@ func (b *Broker) savePolicyLocked(p Policy) error {
 	p.Capabilities = append([]string{}, p.Capabilities...)
 	sort.Strings(p.Capabilities)
 	next[p.ProjectID] = p
+	return b.persistPoliciesLocked(next)
+}
+func (b *Broker) persistPoliciesLocked(next map[string]Policy) error {
 	raw, err := json.Marshal(next)
 	if err != nil {
 		return err
@@ -176,10 +178,8 @@ func (b *Broker) ResolveScope(id string, allow bool, scope string) error {
 		return ErrInactive
 	}
 	if scope == "project" {
-		p := b.policies[live.ProjectID]
-		if p.Root != policyRoot(live.Root) {
-			p = Policy{live.ProjectID, policyRoot(live.Root), []string{}}
-		}
+		p := b.effectivePolicyLocked(live.ProjectID, live.Root)
+		p.Capabilities = append([]string{}, p.Capabilities...)
 		if !b.grantedLocked(*live, e.request.Capability) {
 			p.Capabilities = append(p.Capabilities, e.request.Capability)
 		}

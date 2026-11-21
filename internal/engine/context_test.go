@@ -458,6 +458,18 @@ func TestContextCompactionRejectsQueuedCleanupAndSessionMismatch(t *testing.T) {
 	}
 	emp, _ := s.GetEmployee(ctx, task.AssignedEmployeeID)
 	original := *emp
+	targetPlan := func() (sessionPlan, error) {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		_, _, _, plan, _, err := e.idleContextLocked(ctx, task.ID)
+		return plan, err
+	}
+	current, err := targetPlan()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// History is Bot-scoped: after a provider/model change, compaction still
+	// targets this Bot's own session (it then runs with the current selection).
 	for _, mismatch := range []string{"provider", "model"} {
 		*emp = original
 		switch mismatch {
@@ -469,8 +481,8 @@ func TestContextCompactionRejectsQueuedCleanupAndSessionMismatch(t *testing.T) {
 		if err := s.UpsertEmployee(ctx, emp); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := e.CompactTask(ctx, task.ID, ""); !errors.Is(err, ErrContextUnavailable) {
-			t.Fatalf("%s mismatch: %v", mismatch, err)
+		if plan, err := targetPlan(); err != nil || plan.dir != current.dir || plan.id != current.id {
+			t.Fatalf("%s change left the Bot's session: %v %+v", mismatch, err, plan)
 		}
 	}
 	if err := s.UpsertEmployee(ctx, &original); err != nil {

@@ -12,21 +12,24 @@ class Element {
   set textContent(value) { this._text = value; this.children = []; }
   get textContent() { return (this._text || '') + this.children.map(child => child.textContent).join(''); }
   setAttribute(key, value) { this.attrs[key] = value; }
-  addEventListener(key, callback) { this.listeners[key] = callback; }
+  addEventListener(key, callback) { const previous = this.listeners[key]; this.listeners[key] = previous ? (...args) => { previous(...args); return callback(...args); } : callback; }
   querySelectorAll() { return []; }
 }
 function fixture() {
-  const elements = new Map(), requests = [], storage = new Map();
+  const elements = new Map(), requests = [], storage = new Map(), timers = new Map(); let timerID = 0;
   const document = { documentElement: new Element(), createElement: tag => new Element(tag), getElementById(id) { if (!elements.has(id)) elements.set(id, new Element()); return elements.get(id); } };
   let handler = async (url) => ({ ok: true, json: async () => url === '/api/providers' ? [] : { ok: true, models: [] } });
-  const context = { window: {addEventListener(){}}, document, URL, localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) }, confirm: () => true, getComputedStyle:()=>({}), requestAnimationFrame:()=>0, cancelAnimationFrame(){} };
+  const context = { window: {addEventListener(){}}, document, URL, localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) }, confirm: () => true, getComputedStyle:()=>({}), requestAnimationFrame:()=>0, cancelAnimationFrame(){}, setTimeout: (fn) => { timers.set(++timerID, fn); return timerID; }, clearTimeout: id => timers.delete(id) };
   vm.createContext(context);
   vm.runInContext(fs.readFileSync(path.join(root, 'web/theme.js'), 'utf8'), context);
   vm.runInContext(fs.readFileSync(path.join(root, 'web/provider-presets.js'), 'utf8'), context);
+  vm.runInContext(fs.readFileSync(path.join(root, 'web/skills.js'), 'utf8'), context);
+  vm.runInContext(fs.readFileSync(path.join(root, 'web/provider-wizard.js'), 'utf8'), context);
   vm.runInContext(fs.readFileSync(path.join(root, 'web/settings.js'), 'utf8'), context);
   const controller = new context.window.BotsTeamSettings({ api: (url, options) => { requests.push({ url, options }); return handler(url, options); }, language: () => 'en', onProviders() {}, onLanguage() {}, openKnowledge() {}, openPlugins() {} });
   controller.init();
-  return { controller, document, requests, storage, elements, capabilities:context.window.BotsTeamModelCapabilities, setHandler: value => { handler = value; } };
+  const flushTimers = async () => { const due = [...timers.values()]; timers.clear(); for (const fn of due) await fn(); };
+  return { controller, document, requests, storage, elements, timers, flushTimers, wizard: context.window.BotsTeamProviderWizard, capabilities:context.window.BotsTeamModelCapabilities, setHandler: value => { handler = value; } };
 }
 const provider = { id: 'gateway', api: 'openai-responses', baseUrl: 'https://gateway.example/v1', apiKey: '••••••••', models: [{ id: 'model-a', name: 'Model A', contextWindow: 200000, reasoning: true, compat: { streamUsage: true } }] };
 test('editing a saved provider never puts its masked key into the input or storage', () => {
@@ -116,11 +119,129 @@ test('all settings IDs are present in real HTML and demo generation is absent', 
   assert.equal(html.includes('btn-generate-test-image'), false);
 });
 
-test('fetching a new provider catalog never opts models in automatically', async () => {
+test('without catalog hints a new provider guesses nothing and asks the user to choose', async () => {
   const f = fixture(); f.controller.applyPreset('anthropic');
   f.setHandler(async () => ({ ok: true, json: async () => ({ models: [{ id: 'claude-a' }, { id: 'claude-b' }] }) }));
   await f.controller.discover(); assert.equal(f.controller.catalog.length, 2); assert.equal(f.controller.draft().models.length, 0);
-  assert.match(f.document.getElementById('prov-test-feedback').textContent, /unselected/);
+  assert.match(f.document.getElementById('prov-test-feedback').textContent, /Select the models to use/);
+});
+
+const hintedCatalog = (url) => url === '/api/models/metadata'
+  ? { defaults: {}, hints: {
+      'gpt-new': { released: '2026-05-01', toolCall: true, reasoning: true, family: 'gpt', textOutput: true },
+      'gpt-old': { released: '2025-01-01', toolCall: true, reasoning: true, family: 'gpt', textOutput: true },
+      'gpt-new-preview': { released: '2026-05-01', toolCall: true, reasoning: true, family: 'gpt', textOutput: true },
+      'mini-x': { released: '2026-03-01', toolCall: true, reasoning: false, family: 'gpt-mini', textOutput: true },
+      'claude-z': { released: '2026-04-01', toolCall: true, reasoning: true, family: 'claude', textOutput: true },
+      'retired': { released: '2026-06-01', toolCall: true, family: 'retired', textOutput: true, deprecated: true },
+      'no-tools': { released: '2026-06-02', toolCall: false, family: 'plain', textOutput: true },
+      'text-embedding-9': { released: '2026-06-03', toolCall: true, family: 'embed', textOutput: true },
+      'painter': { released: '2026-06-04', toolCall: true, family: 'img', textOutput: false } } }
+  : { models: ['gpt-new', 'gpt-old', 'gpt-new-preview', 'mini-x', 'claude-z', 'retired', 'no-tools', 'text-embedding-9', 'painter', 'unknown-model'].map(id => ({ id })) };
+
+test('a new provider pre-selects the newest tool-calling chat model of up to three families', async () => {
+  const f = fixture(); f.controller.applyPreset('openai');
+  f.setHandler(async (url) => ({ ok: true, json: async () => hintedCatalog(url) }));
+  await f.controller.discover();
+  assert.equal(f.controller.draft().models.map(m => m.id).join(), 'gpt-new,claude-z,mini-x');
+  assert.equal(f.controller.catalog.length, 10, 'everything else stays available to select by hand');
+  assert.match(f.document.getElementById('prov-test-feedback').textContent, /Connected · 10 models found; 3 recommended/);
+});
+
+test('an existing provider never gets new models selected automatically', async () => {
+  const f = fixture(); f.controller.providers = [provider]; f.controller.edit(provider);
+  f.setHandler(async (url) => ({ ok: true, json: async () => hintedCatalog(url) }));
+  await f.controller.discover();
+  assert.equal(f.controller.draft().models.map(m => m.id).join(), 'model-a');
+  assert.match(f.document.getElementById('prov-test-feedback').textContent, /selection is unchanged/);
+});
+
+test('a pasted full endpoint URL is trimmed, its protocol detected and a known service recognised', () => {
+  const f = fixture();
+  const P = [{ id: 'openai', api: 'openai-responses', baseUrl: 'https://api.openai.com/v1' }, { id: 'deepseek', api: 'openai-completions', baseUrl: 'https://api.deepseek.com/v1' }];
+  assert.equal(JSON.stringify(f.wizard.detectEndpoint('https://gw.example.com/v1/chat/completions', P)), JSON.stringify({ baseUrl: 'https://gw.example.com/v1', api: 'openai-completions', preset: null, trimmed: true }));
+  assert.equal(f.wizard.detectEndpoint('https://gw.example.com/anthropic/v1/messages/', P).api, 'anthropic-messages');
+  assert.equal(f.wizard.detectEndpoint('https://gw.example.com/v1/responses', P).api, 'openai-responses');
+  const known = f.wizard.detectEndpoint('https://api.deepseek.com/v1/models', P);
+  assert.equal(known.preset.id, 'deepseek'); assert.equal(known.api, 'openai-completions'); assert.equal(known.baseUrl, 'https://api.deepseek.com/v1');
+  assert.equal(f.wizard.detectEndpoint('https://generativelanguage.googleapis.com/v1beta', []).api, 'google-generative-ai');
+  assert.equal(f.wizard.detectEndpoint('https://user:pw@gw.example.com/v1', P), null, 'credentials in URLs are never accepted');
+  assert.equal(f.wizard.detectEndpoint('https://gw.example.com/v1?key=x', P), null);
+  assert.equal(f.wizard.hostName('https://api.my-gateway.io/v1'), 'my-gateway');
+  assert.equal(f.wizard.hostName('http://localhost:8000/v1'), 'local-8000');
+});
+
+test('pasting into a custom endpoint fills protocol and a unique provider ID; a typed ID is kept', () => {
+  const f = fixture(); f.controller.providers = [{ ...provider, id: 'deepseek' }];
+  f.controller.openChooser(); f.controller.chooseService(null);
+  const url = f.document.getElementById('prov-url-input'); url.value = 'https://api.deepseek.com/v1/chat/completions';
+  f.controller.applyEndpoint();
+  assert.equal(url.value, 'https://api.deepseek.com/v1');
+  assert.equal(f.document.getElementById('prov-api-select').value, 'openai-completions');
+  assert.equal(f.document.getElementById('prov-id-input').value, 'deepseek-2', 'never collides with a saved provider');
+  f.document.getElementById('prov-id-input').value = 'mine'; f.document.getElementById('prov-id-input').listeners.input();
+  url.value = 'https://other.example.com/v1/messages'; f.controller.applyEndpoint();
+  assert.equal(f.document.getElementById('prov-id-input').value, 'mine');
+  assert.equal(f.document.getElementById('prov-api-select').value, 'anthropic-messages');
+});
+
+test('models load by themselves once the key is entered, without locking the form or repeating', async () => {
+  const f = fixture(); f.controller.openChooser();
+  f.controller.chooseService({ id: 'openai', name: 'OpenAI', group: 'global', api: 'openai-responses', baseUrl: 'https://api.openai.com/v1' });
+  f.setHandler(async (url) => ({ ok: true, json: async () => hintedCatalog(url) }));
+  await f.flushTimers(); assert.equal(f.requests.filter(r => r.url === '/api/providers/test').length, 0, 'no request before a key exists');
+  const key = f.document.getElementById('prov-key-input'); key.value = 'sk-live'; key.listeners.input();
+  assert.equal(f.timers.size, 1, 'debounced');
+  await f.flushTimers();
+  assert.equal(f.requests.filter(r => r.url === '/api/providers/test').length, 1);
+  assert.equal(f.controller.busy, false, 'the form stays editable');
+  assert.equal(f.controller.draft().models.length, 3);
+  key.listeners.input(); await f.flushTimers();
+  assert.equal(f.requests.filter(r => r.url === '/api/providers/test').length, 1, 'unchanged input is not fetched again');
+});
+
+test('a late automatic result for input that has since changed is dropped', async () => {
+  const f = fixture(); f.controller.openChooser();
+  f.controller.chooseService({ id: 'openai', name: 'OpenAI', group: 'global', api: 'openai-responses', baseUrl: 'https://api.openai.com/v1' });
+  let release; const gate = new Promise(resolve => { release = resolve; });
+  f.setHandler(async (url) => { if (url === '/api/providers/test') await gate; return { ok: true, json: async () => hintedCatalog(url) }; });
+  const key = f.document.getElementById('prov-key-input'); key.value = 'sk-old';
+  const pending = f.controller.autoDiscover();
+  key.value = 'sk-new'; release(); await pending;
+  assert.equal(f.controller.catalog.length, 0); assert.equal(f.controller.draft().models.length, 0);
+});
+
+test('automatic fetch errors are explained in plain words', async () => {
+  const f = fixture(); f.controller.openChooser();
+  f.controller.chooseService({ id: 'openai', name: 'OpenAI', group: 'global', api: 'openai-responses', baseUrl: 'https://api.openai.com/v1' });
+  f.setHandler(async () => ({ ok: false, json: async () => ({ error: 'Model discovery failed: model list endpoint /models returned HTTP 401; check the API key' }) }));
+  f.document.getElementById('prov-key-input').value = 'sk-bad'; await f.controller.autoDiscover();
+  const box = f.document.getElementById('prov-test-feedback');
+  assert.match(box.textContent, /API key is invalid or lacks access/); assert.match(box.className, /is-error/);
+});
+
+test('the chooser lists services by group, searches aliases, and a local service connects keyless', async () => {
+  const f = fixture(); f.controller.openChooser();
+  assert.equal(f.document.getElementById('provider-chooser').hidden, false);
+  const names = () => f.document.getElementById('provider-chooser-groups').textContent;
+  assert.match(names(), /OpenAI/); assert.match(names(), /Custom endpoint/);
+  const search = f.document.getElementById('prov-chooser-search'); search.value = 'doubao'; search.listeners.input();
+  assert.match(names(), /Volcengine/); assert.doesNotMatch(names(), /api\.openai\.com/);
+  f.setHandler(async (url) => ({ ok: true, json: async () => url === '/api/models/metadata' ? {} : { models: [{ id: 'llama' }] } }));
+  f.controller.chooseService({ id: 'ollama', name: 'Ollama', group: 'local', api: 'openai-completions', baseUrl: 'http://localhost:11434/v1' });
+  await Promise.resolve(); await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.document.getElementById('provider-chooser').hidden, true);
+  assert.equal(f.requests.filter(r => r.url === '/api/providers/test').length, 1, 'local services need no key');
+});
+
+test('duplicating a provider copies endpoint and models but never the key', () => {
+  const f = fixture(); f.controller.providers = [provider]; f.controller.edit(provider);
+  assert.equal(f.document.getElementById('btn-prov-duplicate').hidden, false);
+  f.controller.duplicateProvider();
+  const draft = f.controller.draft();
+  assert.equal(draft.id, 'gateway-copy'); assert.equal(draft.baseUrl, provider.baseUrl); assert.equal(draft.api, provider.api);
+  assert.equal(draft.models.map(m => m.id).join(), 'model-a'); assert.equal(draft.apiKey, '');
+  assert.equal(f.controller.selected, null, 'saved as a new provider');
 });
 
 test('all, none, invert and individual selection operate only on current filtered results', () => {
@@ -300,7 +421,8 @@ test('skills cards use metadata, lazy private instructions and static built-in i
   assert.equal(skillPreview(builtin).hidden, false);
   assert.equal(skillPreview(builtin).textContent, '# Computer Use');
   assert.equal(f.requests.length, 2, 'built-in preview needs no extra request');
-  assert.equal(f.field('employee_id').children.length, 2);
+  assert.equal(f.field('employee_id').children.length, 3, 'All Bots plus each Bot');
+  assert.equal(f.field('employee_id').children[0].value, '*');
 });
 
 test('same-project skills refresh renders only the newest response without duplicate cards', async () => {
@@ -342,7 +464,7 @@ test('skills refresh preserves the selected Bot, and a removed owner never silen
   f.field('employee_id').value = 'bot_leader';
   await f.controller.loadSkills(); await f.controller.loadSkills();
   assert.equal(f.field('employee_id').value, 'bot_leader');
-  assert.equal(f.field('employee_id').children.length, 2);
+  assert.equal(f.field('employee_id').children.length, 3);
   f.employees = [f.employees[0]];
   await f.controller.loadSkills(); await f.controller.loadSkills();
   assert.equal(f.field('employee_id').value, '');
@@ -513,7 +635,7 @@ test('late skill save success never overwrites newer feedback even with an uncha
 
 test('Delete is offered only for saved providers and the save bar marks unsaved drafts', () => {
   const f = fixture(), bar = new Element();
-  f.document.querySelector = selector => selector === '#pane-providers .settings-save-bar' ? bar : null;
+  f.document.querySelector = selector => selector === '#pane-providers .provider-save-bar' ? bar : null;
   f.controller.edit(null, true);
   assert.equal(f.document.getElementById('btn-prov-delete').hidden, true, 'nothing to delete before the first save');
   assert.equal(bar.classList.contains('is-dirty'), false);
@@ -539,4 +661,59 @@ test('Remote SSH has its own managed settings tab and closes UI without closing 
   const html = fs.readFileSync(path.join(root, 'web/index.html'), 'utf8');
   assert.match(html, /id="tab-btn-remote-ssh"[^>]*aria-controls="pane-remote-ssh"/);
   assert.match(html, /id="remote-ssh-settings"/);
+});
+
+test('new skills default to all Bots; global scope and all Bots send empty owners', async () => {
+  const f = skillFixture(); await f.controller.loadSkills();
+  assert.equal(f.field('employee_id').value, '*', 'first load defaults to All Bots');
+  f.fill(); f.field('employee_id').value = '*'; f.document.getElementById('skill-project-scope').value = 'global';
+  f.setHandler(async (url, options) => options?.method === 'POST' ? createdSkill() : response([]));
+  await f.submit();
+  const sent = f.requests.find(r => r.options?.method === 'POST').options.body;
+  assert.deepEqual(JSON.parse(JSON.stringify(sent)), { project_id: '', employee_id: '', name: 'gui-automation', description: 'Desk observation and clicks', body: 'Step 1: observe\n  Step 2: <act>' });
+});
+
+test('edit loads the current revision, saves with PUT + expected_revision, and enable/disable/delete use CAS', async () => {
+  const f = skillFixture(), detail = { ...skillMetadata, project_id: '', employee_id: '', active: true, body: 'Old steps' };
+  f.setHandler(async (url, options) => url.startsWith('/api/skills?') ? response([{ ...skillMetadata, project_id: '', employee_id: '', active: true }]) : !options ? response(detail) : response({ ...detail, name: 'gui-automation', body: 'New steps', revision: 3 }));
+  await f.controller.loadSkills();
+  const card = f.list.children[0], actions = card.children.find(child => child.className === 'skill-card-actions');
+  assert.match(card.textContent, /All projects · All Bots · r2/);
+  const [edit, active] = actions.children;
+  await edit.listeners.click();
+  assert.equal(f.field('body').value, 'Old steps');
+  assert.equal(f.document.getElementById('skill-project-scope').value, 'global');
+  assert.equal(f.field('employee_id').value, '*');
+  assert.match(f.document.getElementById('skill-editor-title').textContent, /Edit skill/);
+  f.field('body').value = 'New steps';
+  await f.submit();
+  const put = f.requests.find(r => r.options?.method === 'PUT');
+  assert.equal(put.url, '/api/skills/s1');
+  assert.equal(put.options.body.expected_revision, 2);
+  assert.equal(put.options.body.active, true);
+  assert.equal(put.options.body.project_id, '');
+  assert.equal(f.controller.skillEditing, null, 'a saved edit returns the editor to new-skill mode');
+  assert.equal(f.requests.filter(r => r.options?.method === 'PUT').length, 1);
+  await active.listeners.click();
+  assert.equal(f.requests.filter(r => r.options?.method === 'PUT').length, 1, 'a card from an older list generation cannot act');
+  await new Promise(done => setImmediate(done));
+  const fresh = f.list.children[0].children.find(child => child.className === 'skill-card-actions').children;
+  await fresh[1].listeners.click();
+  const toggle = f.requests.filter(r => r.options?.method === 'PUT').at(-1).options.body;
+  assert.equal(toggle.active, false); assert.equal(toggle.expected_revision, 2); assert.equal(toggle.body, 'Old steps');
+  await new Promise(done => setImmediate(done));
+  await f.list.children[0].children.find(child => child.className === 'skill-card-actions').children[3].listeners.click();
+  assert.ok(f.requests.some(r => r.options?.method === 'DELETE' && r.url === '/api/skills/s1?expected_revision=2'));
+});
+
+test('SKILL.md import parses frontmatter leniently and export round-trips', () => {
+  const vmContext = { window: {}, document: {} }; vm.createContext(vmContext);
+  vm.runInContext(fs.readFileSync(path.join(root, 'web/skills.js'), 'utf8'), vmContext);
+  const { parseSkillMarkdown, formatSkillMarkdown } = vmContext.window.BotsTeamSkills;
+  const parsed = parseSkillMarkdown('\uFEFF---\r\nname: pdf-tools\r\ndescription: >\r\n  Extract text: tables\r\n  and forms.\r\nlicense: MIT\r\n---\r\n\r\n# PDF\r\nSteps\r\n');
+  assert.deepEqual({ ...parsed }, { name: 'pdf-tools', description: 'Extract text: tables and forms.', body: '# PDF\nSteps' });
+  assert.equal(parseSkillMarkdown("---\nname: 'a-b'\ndescription: \"Use \\\"quoted\\\" when: x\"\n---\nBody").description, 'Use "quoted" when: x');
+  assert.deepEqual({ ...parseSkillMarkdown('just a body') }, { name: '', description: '', body: 'just a body' });
+  const skill = { name: 'deploy', description: 'Deploy: staging "safely"', body: 'Step 1\n---\nStep 2' };
+  assert.deepEqual({ ...parseSkillMarkdown(formatSkillMarkdown(skill)) }, skill);
 });

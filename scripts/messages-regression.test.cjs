@@ -272,6 +272,14 @@ test('a late queued steer cannot duplicate the final assistant message',()=>{
  const rows=p.project([{...task,status:'completed'}]);assert.equal(rows.filter(r=>r.kind==='reply').map(r=>r.text).join(''),'I will check.The result is 42.');assert.equal(rows.find(r=>r.kind==='steer').status,'failed');
 });
 
+test('steer recipients replay independently and never regress or duplicate the user message',()=>{
+ const p=create(), payload=(id,employee='frontend')=>JSON.stringify({id:'s',recipient_task_id:id,employee_id:employee});
+ const events=[ev(8,'steer_recipient_delivered','childrun',payload('child')),ev(2,'steer_queued','leader',JSON.stringify({id:'s',message:'Guide all'})),ev(3,'steer_recipient_queued','childrun',payload('child')),ev(4,'steer_recipient_queued','other',payload('other','reviewer')),ev(9,'steer_recipient_failed','other',payload('other','reviewer')),ev(10,'steer_failed','leader',JSON.stringify({id:'s'}))];
+ for(const event of events){p.ingest(event);p.ingest(event);}
+ const rows=p.project([{...task,status:'cancelled'}]).filter(row=>row.kind==='steer');assert.equal(rows.length,1);assert.equal(rows[0].text,'Guide all');assert.equal(rows[0].status,'failed');
+ assert.deepEqual(Array.from(rows[0].recipients,r=>[r.taskID,r.status]),[['child','delivered'],['other','failed']]);
+});
+
 test('actual native retry events show 429 attempt and clear on settlement',()=>{
  const p=create();p.ingest(ev(1,'run_starting','r',''));p.ingest(ev(2,'auto_retry_start','r',JSON.stringify({attempt:3,max_attempts:10,delay_ms:8000,category:'rate_limit'})));
  let run=p.state(task.id).runs.get('r'),state=p.response(task,run);assert.equal(state.kind,'retry');assert.equal(state.attempt,3);assert.equal(state.max,10);assert.equal(state.category,'rate_limit');

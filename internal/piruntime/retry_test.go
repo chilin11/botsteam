@@ -28,7 +28,10 @@ func TestTransientRetrySnapshotIsBoundedAndPrivate(t *testing.T) {
 		t.Fatal(err)
 	}
 	retry := settings["retry"].(map[string]any)
-	for key, want := range map[string]any{"enabled": true, "maxRetries": float64(10), "baseDelayMs": float64(2000), "maxAgentDelayMs": float64(8000), "keep": true} {
+	if cap, ok := retry["maxAgentDelayMs"].(float64); !ok || cap < 20_000 || cap > 24_000 {
+		t.Fatalf("unexpected per-run retry cap: %v", retry["maxAgentDelayMs"])
+	}
+	for key, want := range map[string]any{"enabled": true, "maxRetries": float64(10), "baseDelayMs": float64(2000), "keep": true} {
 		if retry[key] != want {
 			t.Fatalf("retry.%s=%v; want %v", key, retry[key], want)
 		}
@@ -49,8 +52,13 @@ func TestTransientRetrySnapshotIsBoundedAndPrivate(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer unchanged.Close()
-	if raw, err = os.ReadFile(filepath.Join(unchanged.cfg.AgentDir, "settings.json")); err != nil || string(raw) != original {
-		t.Fatal("retry settings changed without an explicit run policy")
+	// Only the always-on cacheWarming pin may differ; retry stays the template's.
+	var want, got map[string]json.RawMessage
+	_ = json.Unmarshal([]byte(original), &want)
+	want["cacheWarming"] = json.RawMessage(`"off"`)
+	wantRaw, _ := json.Marshal(want)
+	if raw, err = os.ReadFile(filepath.Join(unchanged.cfg.AgentDir, "settings.json")); err != nil || json.Unmarshal(raw, &got) != nil || string(got["retry"]) != string(want["retry"]) || string(raw) != string(wantRaw) {
+		t.Fatalf("retry settings changed without an explicit run policy: %s", raw)
 	}
 }
 

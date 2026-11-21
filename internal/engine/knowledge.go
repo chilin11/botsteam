@@ -25,8 +25,8 @@ type recalledMemory struct {
 	ConversationID    string                  `json:"conversation_id,omitempty"`
 	Trust             string                  `json:"trust"`
 	Kind              string                  `json:"kind"`
-	Title             string                  `json:"title"`
-	Content           string                  `json:"content"`
+	Title             string                  `json:"title,omitempty"`
+	Content           string                  `json:"content,omitempty"`
 	Verification      core.VerificationStatus `json:"verification"`
 	Source            string                  `json:"source,omitempty"`
 	SourceTaskID      string                  `json:"source_task_id,omitempty"`
@@ -35,45 +35,69 @@ type recalledMemory struct {
 	Retrieval         *core.MemoryMatch       `json:"retrieval,omitempty"`
 	SourceEnvironment string                  `json:"source_environment,omitempty"`
 	Applicability     string                  `json:"applicability,omitempty"`
+	Representation    string                  `json:"representation,omitempty"`
+	ReadRequired      bool                    `json:"read_required,omitempty"`
 }
 
 // budgetMemories omits ownership IDs equal to the current run (project, Bot, task):
 // scope still states the ownership, and the saved bytes leave room for content.
-func budgetMemories(mems []core.MemoryEntry, budget int, run *core.Task, projectNames ...map[string]string) ([]recalledMemory, []core.InputReference) {
+func memoryForRecall(m core.MemoryEntry, run *core.Task, projectNames map[string]string) (recalledMemory, bool) {
+	trust := "confirmed; see source and evidence"
+	if m.Verification == core.VerificationRecorded {
+		trust = "bot_recorded_unverified"
+	} else if m.Verification != core.VerificationValidated {
+		return recalledMemory{}, false
+	}
+	row := recalledMemory{
+		ID: m.ID, Revision: m.Revision, Scope: m.Scope,
+		ProjectID: m.ProjectID, EmployeeID: m.EmployeeID, TaskID: m.TaskID, Trust: trust,
+		Kind: m.Kind, Title: m.Title, Content: m.Content, Verification: m.Verification,
+		Source: m.Source, SourceTaskID: m.SourceTaskID, Evidence: m.Evidence,
+		ConversationID: m.ConversationID, Aliases: m.Aliases, Retrieval: m.Retrieval,
+		SourceEnvironment: m.SourceEnvironment,
+	}
+	if run != nil {
+		if row.ProjectID == run.ProjectID {
+			row.ProjectID = ""
+		} else {
+			row.LearnedIn = projectNames[row.ProjectID]
+		}
+		if row.EmployeeID == run.AssignedEmployeeID {
+			row.EmployeeID = ""
+		}
+		if row.TaskID == run.ID {
+			row.TaskID = ""
+		}
+		if row.ConversationID == run.ConversationID {
+			row.ConversationID = ""
+		}
+	}
+	return row, true
+}
+
+type memoryPacking struct {
+	names         map[string]string
+	currentEnv    *string
+	allowDeferred bool
+}
+
+func packMemories(mems []core.MemoryEntry, budget int, run *core.Task, opts memoryPacking) ([]recalledMemory, []core.InputReference) {
 	out, refs := []recalledMemory{}, []core.InputReference{}
 	used := 2 // JSON array brackets
 	for _, m := range mems {
-		trust := "confirmed; see source and evidence"
-		if m.Verification == core.VerificationRecorded {
-			trust = "bot_recorded_unverified"
-		} else if m.Verification != core.VerificationValidated {
+		row, ok := memoryForRecall(m, run, opts.names)
+		if !ok {
 			continue
 		}
-		row := recalledMemory{
-			ID: m.ID, Revision: m.Revision, Scope: m.Scope,
-			ProjectID: m.ProjectID, EmployeeID: m.EmployeeID, TaskID: m.TaskID, Trust: trust,
-			Kind: m.Kind, Title: m.Title, Content: m.Content, Verification: m.Verification,
-			Source: m.Source, SourceTaskID: m.SourceTaskID, Evidence: m.Evidence,
-			ConversationID: m.ConversationID, Aliases: m.Aliases, Retrieval: m.Retrieval,
-			SourceEnvironment: m.SourceEnvironment,
-		}
-		if run != nil {
-			if row.ProjectID == run.ProjectID {
-				row.ProjectID = ""
-			} else if len(projectNames) > 0 {
-				row.LearnedIn = projectNames[0][row.ProjectID]
-			}
-			if row.EmployeeID == run.AssignedEmployeeID {
-				row.EmployeeID = ""
-			}
-			if row.TaskID == run.ID {
-				row.TaskID = ""
-			}
-			if row.ConversationID == run.ConversationID {
-				row.ConversationID = ""
-			}
+		if opts.currentEnv != nil {
+			row.Applicability = memoryApplicability(row.SourceEnvironment, *opts.currentEnv)
 		}
 		b, _ := json.Marshal(row)
+		if len(b)+2 > budget && opts.allowDeferred {
+			row = recalledMemory{ID: row.ID, Revision: row.Revision, Scope: row.Scope, Title: row.Title, Trust: row.Trust,
+				Verification: row.Verification, Retrieval: row.Retrieval, Representation: "deferred", ReadRequired: true}
+			b, _ = json.Marshal(row)
+		}
 		size := len(b)
 		if len(out) > 0 {
 			size++
@@ -91,17 +115,37 @@ func budgetMemories(mems []core.MemoryEntry, budget int, run *core.Task, project
 	return out, refs
 }
 
+func budgetMemories(mems []core.MemoryEntry, budget int, run *core.Task) ([]recalledMemory, []core.InputReference) {
+	return packMemories(mems, budget, run, memoryPacking{})
+}
+
 func (e *Engine) recallMemory(ctx context.Context, t *core.Task, args json.RawMessage) (any, error) {
 	var req struct {
-		Query string `json:"query"`
+		Query         string           `json:"query"`
+		Ref           *memoryReference `json:"ref"`
+		Cursor        string           `json:"cursor"`
+		AllowDeferred bool             `json:"allow_deferred"`
 	}
 	if err := decodeArgs(args, &req); err != nil {
 		return nil, err
+	}
+	if req.Ref != nil {
+		if strings.TrimSpace(req.Query) != "" {
+			return nil, errors.New("use either a query or a memory ref, not both")
+		}
+		return e.readMemoryPage(ctx, t, *req.Ref, req.Cursor)
+	}
+	if req.Cursor != "" {
+		return nil, errMemoryCursor
 	}
 	if len(req.Query) > 1024 || strings.TrimSpace(req.Query) == "" {
 		return nil, errors.New("specific query of 1-1024 bytes required")
 	}
 	mems, err := e.store.SearchTaskMemories(ctx, t.ProjectID, t.AssignedEmployeeID, t.ID, req.Query, 100)
+	if err != nil {
+		return nil, err
+	}
+	mems, err = e.hybridMemory(ctx, t, req.Query, mems)
 	if err != nil {
 		return nil, err
 	}
@@ -119,18 +163,11 @@ func (e *Engine) recallMemory(ctx context.Context, t *core.Task, args json.RawMe
 			}
 		}
 	}
-	out, refs := budgetMemories(mems, knowledgeBudget, t, names)
 	current, envErr := e.taskMemoryEnvironment(ctx, t)
 	if envErr != nil {
 		return nil, envErr
 	}
-	for i := range out {
-		out[i].Applicability = memoryApplicability(out[i].SourceEnvironment, current)
-	}
-	// Applicability is part of the actual result budget, not free metadata.
-	for b, _ := json.Marshal(out); len(b) > knowledgeBudget && len(out) > 0; b, _ = json.Marshal(out) {
-		out, refs = out[:len(out)-1], refs[:len(refs)-1]
-	}
+	out, _ := packMemories(mems, knowledgeBudget, t, memoryPacking{names: names, currentEnv: &current, allowDeferred: req.AllowDeferred})
 	return out, nil
 }
 

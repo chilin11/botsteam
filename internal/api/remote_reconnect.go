@@ -25,8 +25,11 @@ import (
 // key profiles use their key file (passphrase from the credential vault);
 // password profiles use the password saved after a successful login. Any step
 // that needs a human
-// decision (new host key, helper (re)install, a password) stops and is reported
-// so the UI can open the right dialog. Nothing is approved automatically.
+// decision (new host key, a first helper install, a password) stops and is
+// reported so the UI can open the right dialog. The one automatic approval is a
+// helper upgrade: after an App update the pinned host's existing private
+// install directory only lacks the new verified helper release, which is added
+// beside the old one without overwriting anything.
 
 var errNeedsCredential = fmt.Errorf("%w: SSH login needs your password", remotessh.ErrOffline)
 
@@ -49,7 +52,10 @@ type reconnectState struct {
 	lastErr  map[string]error
 }
 
-const reconnectCooldown = 20 * time.Second
+const (
+	reconnectCooldown       = 20 * time.Second
+	reconnectAttemptTimeout = 150 * time.Second
+)
 
 func (s *Server) profileForAuthority(ctx context.Context, authority string) (*store.SSHProfileRecord, sshProfileConfig, error) {
 	svc := s.services.Remote
@@ -110,8 +116,9 @@ func (s *Server) reconnectAuthority(ctx context.Context, authority string, force
 	st.inflight[authority] = call
 	st.mu.Unlock()
 	// The attempt outlives this request: other callers may be waiting on it.
-	attempt, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	call.err = s.runReconnect(attempt, authority)
+	// Covers the Manager's whole connect budget, including a helper upgrade upload.
+	attempt, cancel := context.WithTimeout(context.Background(), reconnectAttemptTimeout)
+	call.err = s.reconnectWithRetry(attempt, authority)
 	cancel()
 	st.mu.Lock()
 	delete(st.inflight, authority)
@@ -127,6 +134,30 @@ func (s *Server) reconnectAuthority(ctx context.Context, authority string, force
 		return ctx.Err()
 	}
 	return call.err
+}
+
+// reconnectRetryDelays are brief waits for a host that is momentarily
+// unreachable (Wi-Fi waking, VPN coming up). Only a failed TCP dial is retried;
+// credentials, host keys and first installs never are.
+var reconnectRetryDelays = []time.Duration{2 * time.Second, 5 * time.Second}
+
+// reconnectAttempt is one reconnect try; replaced only by tests.
+var reconnectAttempt = (*Server).runReconnect
+
+func (s *Server) reconnectWithRetry(ctx context.Context, authority string) error {
+	err := reconnectAttempt(s, ctx, authority)
+	for _, delay := range reconnectRetryDelays {
+		if err == nil || !strings.Contains(err.Error(), "SSH TCP connection failed") {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(delay):
+		}
+		err = reconnectAttempt(s, ctx, authority)
+	}
+	return err
 }
 
 func (s *Server) runReconnect(ctx context.Context, authority string) error {
@@ -148,6 +179,7 @@ func (s *Server) runReconnect(ctx context.Context, authority string) error {
 	svc.mu.Unlock()
 	tick := time.NewTicker(200 * time.Millisecond)
 	defer tick.Stop()
+	upgradeApproved := false
 	for {
 		status, _ := svc.Manager.Status(id)
 		switch status.Stage {
@@ -157,7 +189,18 @@ func (s *Server) runReconnect(ctx context.Context, authority string) error {
 				return fmt.Errorf("%w: the SSH host identity no longer matches this project", remotessh.ErrOffline)
 			}
 			return nil
-		case "awaiting_host_key", "awaiting_install":
+		case "awaiting_install":
+			plan := status.Install
+			if plan == nil || !plan.Upgrade {
+				return &reconnectDecision{ConnectionID: id, Stage: status.Stage}
+			}
+			if !upgradeApproved {
+				if err := svc.Manager.ApproveInstall(ctx, id, remotessh.InstallConsent{ManifestHash: plan.ManifestHash, Platform: plan.Platform}); err != nil {
+					return fmt.Errorf("%w: helper update: %v", remotessh.ErrOffline, err)
+				}
+				upgradeApproved = true
+			}
+		case "awaiting_host_key":
 			return &reconnectDecision{ConnectionID: id, Stage: status.Stage}
 		case "error", "blocked", "lost", "disconnected":
 			reason := status.Reason

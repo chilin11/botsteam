@@ -539,20 +539,21 @@ test('dense inspector removes only duplicate briefs and empty live delivery sect
   task.status='completed';task.result_summary='Build remains blocked';await w.renderMember(task.id);assert.match(root.textContent,/Deliverables & Output.*Build remains blocked/);
 });
 
-test('SSH build artifact paths render explicit downloads without text reads or trusting the file listing', async () => {
+test('SSH build artifact paths render one explicit download per message without text reads or trusting the file listing', async () => {
   const f=fixture(),root='/home/chi/workspace/skislope',relative='app/build/outputs/apk/debug/app-debug.apk',downloads=[];
   f.setProject({id:'R',workspace:{kind:'ssh',canonical_root:root}});f.options.download=p=>downloads.push(p);
   const w=f.workbench();w.reset(f.options.project());w.setFiles([]);
   const container=new Element();
   f.context.window.BotsTeamMessages.render(container,`已生成：\n\n\`${root}/${relative}\`\n\n[APK](${root}/${relative})\n\n路径 ${root}/${relative}。`,w.messageOptions(false));
   const buttons=descendants(container).filter(el=>el.className?.includes('message-download-link'));
-  assert.equal(buttons.length,3);assert.equal(downloads.length,0,'rendering never downloads automatically');
-  for(const b of buttons){assert.match(b.textContent,/下载/);assert.match(b.title,/SSH/);b.listeners.click();}
-  assert.deepEqual(downloads,[relative,relative,relative]);assert.equal(f.requests.length,0);
+  // The same artifact mentioned three times gets one download control, not three.
+  assert.equal(buttons.length,1);assert.equal(downloads.length,0,'rendering never downloads automatically');
+  for(const b of buttons){assert.match(b.attributes['aria-label'],/下载/);assert.doesNotMatch(b.textContent,/↓ 下载/,'a labelled link does not repeat the action');assert.match(b.title,/SSH/);b.listeners.click();}
+  assert.deepEqual(downloads,[relative]);assert.equal(f.requests.length,0);
   await w.openArtifact(root+'/'+relative);assert.equal(downloads.at(-1),relative);assert.ok(!f.notices.some(n=>n[0]==='source'),'APK never opened as text');
   const rejected=new Element();f.context.window.BotsTeamMessages.render(rejected,'`/outside/app.apk` [escape](../app.apk) `javascript:app.apk`',w.messageOptions());
   assert.equal(descendants(rejected).filter(el=>el.className?.includes('message-download-link')).length,0);
-  f.setProject({id:'other',root_path:'/other'});buttons[0].listeners.click();assert.equal(downloads.length,4,'stale project download is ignored');
+  f.setProject({id:'other',root_path:'/other'});buttons[0].listeners.click();assert.equal(downloads.length,2,'stale project download is ignored');
 });
 
 for (const fallback of [false, true]) test(`SSH code block artifacts keep literal code and offer scoped downloads (${fallback ? 'fallback' : 'marked'})`, () => {
@@ -723,13 +724,14 @@ test('a team member opens as conclusion, files, verification and open items; bri
   const diff=descendants(view()).filter(el=>el.className==='text-btn member-handoff-diff');assert.equal(diff.length,2,'changed files are de-duplicated');
   diff[0].listeners.click();assert.deepEqual(f.notices.at(-1),['source','web/Orders.tsx']);
   const folds=()=>descendants(view()).filter(el=>el.tagName==='details');
-  assert.deepEqual(folds().map(el=>[el.className,!!el.open]),[['member-fold member-fold-brief',false],['member-fold member-fold-reply',true],['member-fold member-fold-trace',false]],'a settled member opens the full reply, not a bounded conclusion');
+  assert.deepEqual(folds().map(el=>[el.className,!!el.open]),[['member-fold member-fold-brief',false],['member-fold member-fold-reply',true],['member-fold member-fold-trace',true]],'a settled member opens the full reply and still leads to its actual execution');
   folds()[1].open=true;folds()[1].listeners.toggle();
   task.result_summary='## Report\nFull member reply text, revised.';await w.renderMember('m1');await settle();
   assert.equal(folds()[1].open,true,'a fold the user opened stays open across re-renders');
   descendants(view()).find(el=>el.tagName==='button'&&el.textContent==='Let it continue').listeners.click();assert.deepEqual(cont,['m1']);
+  const traceFold=()=>folds().find(el=>el.className==='member-fold member-fold-trace');traceFold().open=false;traceFold().listeners.toggle();
   task.status='running';task.updated_at='2026-01-01T00:04:00Z';await w.renderMember('m1');
-  assert.equal(folds().find(el=>el.className==='member-fold member-fold-trace').open,false,'same-task status changes retain the initial execution disclosure; a fresh working member still opens execution');
+  assert.equal(traceFold().open,false,'same-task status changes retain the reader\'s own execution disclosure');
 });
 
 test('member detail shows one short conclusion, not another copy of the bounded summary',()=>{
@@ -796,7 +798,7 @@ test('desktop-local artifacts reveal via the restricted bridge with truthful cap
   const w=f.workbench();w.reset(f.options.project());w.setFiles([]);f.options.download=p=>w.revealFile(p);
   const el=new Element();f.context.window.BotsTeamMessages.render(el,'[下载 APK](dist/app.apk)',w.messageOptions(false));
   const button=descendants(el).find(child=>child.className?.includes('message-download-link'));
-  assert.match(button.textContent,/在 Finder 中显示/);assert.doesNotMatch(button.title,/SSH/);await button.listeners.click();
+  assert.match(button.attributes['aria-label'],/在 Finder 中显示/);assert.match(button.title,/在 Finder 中显示/);assert.match(button.textContent,/^下载 APK ?↗$/);assert.doesNotMatch(button.title,/SSH/);await button.listeners.click();
   assert.deepEqual(JSON.parse(JSON.stringify(calls)),[{project_id:'A',path:'dist/app.apk',action:'reveal',remote:false}]);
   assert.deepEqual(f.requests,[]);assert.equal((await w.revealFile('../escape.apk')).error,'Cannot reveal this local file.');
   f.context.window.webkit.messageHandlers.fileAction.postMessage=async()=>{throw new Error('project file not found');};

@@ -62,7 +62,14 @@ func run() error {
 	concurrency := flag.Int("concurrency", 4, "Maximum concurrent Pi runs")
 	openFlag := flag.Bool("open", false, "Open authenticated workbench in browser")
 	parentEOF := flag.Bool("shutdown-on-stdin-eof", false, "Desktop host only: drain workers when the private parent stdin pipe closes")
+	memEmbedAddr := flag.String("memory-embedding-addr", os.Getenv("BOTSTEAM_MEMORY_EMBEDDING_ADDR"), "Optional numeric loopback address of a trusted offline E5 embedding service")
+	memEmbedModel := flag.String("memory-embedding-model", os.Getenv("BOTSTEAM_MEMORY_EMBEDDING_MODEL"), "Optional alias of the local E5 embedding model")
+	memEmbedMin := flag.Float64("memory-embedding-min-similarity", engine.DefaultMemorySemanticFloor, "Experimental semantic similarity floor; calibrate for the configured model")
 	flag.Parse()
+	memorySemantic, err := engine.NewLoopbackMemorySemantic(*memEmbedAddr, *memEmbedModel, *memEmbedMin)
+	if err != nil {
+		return err
+	}
 	var parentClosed <-chan struct{}
 	if *parentEOF {
 		parentClosed = parentShutdown(os.Stdin)
@@ -203,7 +210,7 @@ func run() error {
 			piPath = resolved
 		}
 	}
-	eng := engine.NewEngine(db, engine.Options{PiPath: piPath, AgentDir: agentDir, MaxConcurrentRuns: *concurrency, SessionDir: filepath.Join(dataDir, "sessions"), RemoteWorkspace: func(ctx context.Context, w *core.WorkspaceRef) (remotessh.WorkspaceIO, error) {
+	eng := engine.NewEngine(db, engine.Options{PiPath: piPath, AgentDir: agentDir, MaxConcurrentRuns: *concurrency, MemorySemantic: memorySemantic, SessionDir: filepath.Join(dataDir, "sessions"), RemoteWorkspace: func(ctx context.Context, w *core.WorkspaceRef) (remotessh.WorkspaceIO, error) {
 		return remote.Workspace(api.WithReconnect(ctx), w)
 	},
 		PrepareRun: func(ctx context.Context, task *core.Task, project *core.Project, employee *core.Employee, runID string) (engine.RunSetup, error) {
@@ -222,11 +229,18 @@ func run() error {
 			if err != nil {
 				return engine.RunSetup{}, err
 			}
-			snapshot, servers, err := mcpManager.Snapshot(project.ID, root, "", 0)
-			if err != nil {
-				return engine.RunSetup{}, err
+			missing := engine.MissingWorkspace(ctx) // project.RootPath is then a private temporary CWD
+			var snapshot json.RawMessage
+			var servers []string
+			// Directoryless chats (RootPath here is their private CWD) and missing
+			// folders get no MCP at all, including global servers.
+			directoryless := project.Mode == core.ModeDirect && project.DefaultEmployeeID != "" && project.ID == core.DirectorylessProjectID(project.DefaultEmployeeID)
+			if missing == "" && !directoryless {
+				if snapshot, servers, err = mcpManager.Snapshot(project.ID, root, "", 0); err != nil {
+					return engine.RunSetup{}, err
+				}
 			}
-			token, cleanup := broker.Register(ctx, permissions.Run{RunID: runID, TaskID: task.ID, ProjectID: project.ID, EmployeeID: employee.ID, Root: root, MCPServers: servers, ToolCapabilities: employee.ToolCapabilities})
+			token, cleanup := broker.Register(ctx, permissions.Run{RunID: runID, TaskID: task.ID, ProjectID: project.ID, EmployeeID: employee.ID, Root: root, MCPServers: servers, ToolCapabilities: employee.ToolCapabilities, WorkspaceMissing: missing})
 			if len(servers) > 0 {
 				run, lookupErr := broker.Lookup(token)
 				if lookupErr == nil {

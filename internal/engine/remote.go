@@ -73,6 +73,27 @@ func (e *Engine) remoteInstructions(ctx context.Context, p *core.Project) ([]ins
 
 // Quarantine retains the in-memory scheduler reservation. Persistent records are
 // restored separately at startup, so restarting is not a way to free unknown work.
+func (e *Engine) markRemoteUnknown(taskID, authority string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.remoteUnknownAuthority == nil {
+		e.remoteUnknownAuthority = make(map[string]string)
+	}
+	e.remoteUnknownAuthority[taskID] = authority
+	e.signalLocked()
+}
+
+func (e *Engine) remoteAuthorityQuarantined(authority string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, unknown := range e.remoteUnknownAuthority {
+		if unknown == authority {
+			return true
+		}
+	}
+	return false
+}
+
 func (e *Engine) retainRemoteReservation(taskID string, release func()) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -95,6 +116,10 @@ func (e *Engine) restoreRemoteReservations(ctx context.Context) error {
 		default:
 		}
 		e.remoteReservations[x.TaskID] = release
+		if e.remoteUnknownAuthority == nil {
+			e.remoteUnknownAuthority = make(map[string]string)
+		}
+		e.remoteUnknownAuthority[x.TaskID] = x.AuthorityID
 	}
 	return nil
 }
@@ -102,6 +127,7 @@ func (e *Engine) releaseRemoteReservation(taskID string) {
 	e.mu.Lock()
 	release, exists := e.remoteReservations[taskID]
 	delete(e.remoteReservations, taskID)
+	delete(e.remoteUnknownAuthority, taskID)
 	if exists && release != nil {
 		// Transfer the slot to an excess restored quarantine before making it free.
 		transferred := false
@@ -219,6 +245,9 @@ func (e *Engine) checkRemoteTaskTarget(ctx context.Context, t *core.Task, p *cor
 		return fmt.Errorf("task execution target changed; open the intended workspace in a new task")
 	}
 	if remoteProject(p) {
+		if e.remoteAuthorityQuarantined(p.Workspace.AuthorityID) {
+			return store.ErrRemoteQuarantined
+		}
 		return e.store.CheckRemoteAvailable(ctx, p.Workspace.AuthorityID)
 	}
 	return nil

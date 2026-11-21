@@ -306,8 +306,8 @@ func TestYieldedTaskKeepsPrivateHistoryAfterEarlierTurnCompletes(t *testing.T) {
 	otherModel := *emp
 	otherModel.ModelID = "different-model"
 	changed := e.planSession(ctx, &second, &otherModel)
-	if changed.kind != sessionFresh || changed.id == private.id {
-		t.Fatal("configuration change reused the old private model history")
+	if changed.kind != sessionDelegated || changed.id != private.id || changed.dir != private.dir {
+		t.Fatal("a root task's private history must survive the Bot's model change")
 	}
 }
 

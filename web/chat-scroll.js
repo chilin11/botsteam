@@ -1,8 +1,12 @@
 // One owner for transcript scrolling. Positioning a newly selected chat is
-// separate from following its output; no reading positions are persisted.
+// separate from following its output. With `remember`, each chat keeps its last
+// reading position in memory (anchored to a real message, not a pixel offset)
+// and gets it back before the first paint when it is selected again.
 (function () {
   "use strict";
-  const REPIN = 48, GESTURE_MS = 250, ANCHOR_MS = 1500;
+  const REPIN = 48, GESTURE_MS = 250, ANCHOR_MS = 1500, SAVED = 200;
+  const CANDIDATES = "summary,.message-markdown > *, .activity-heading, .member-inspector-card-title";
+  const OWNERS = ["data-message-id", "data-task-id"];
   const editable = target => target?.closest?.("input,textarea,select,[contenteditable=true]");
   class FollowController {
     constructor(scroller, options = {}) {
@@ -10,6 +14,7 @@
       this.now = options.now || Date.now; this.scope = null; this.active = false;
       this.state = {bottom:true, initial:true, hasContent:false};
       this.expected = scroller.scrollTop; this.gestureUntil = 0; this.pointer = false;
+      this.saved = options.remember ? new Map() : null; this.restoring = null;
       this.anchor = null; this.targets = new Set(); this.listeners = [];
       const Observer = options.ResizeObserver || (typeof ResizeObserver === "function" ? ResizeObserver : null);
       this.observer = Observer ? new Observer(() => { if (!this.rendering) this.correct(); }) : null;
@@ -71,16 +76,43 @@
       }
       return false;
     }
-    input() { this.gestureUntil = this.now() + GESTURE_MS; this.anchor = null; }
+    input() { this.gestureUntil = this.now() + GESTURE_MS; this.anchor = null; this.restoring = null; }
     release() { this.state.bottom = false; if (!this.active) this.pendingRelease = true; this.updateJump(); }
     leave() {
-      this.active = false; this.scope = null; this.anchor = null;
+      this.save();
+      this.active = false; this.scope = null; this.anchor = null; this.restoring = null;
       this.pointer = false; this.gestureUntil = 0; this.pendingRelease = false;
     }
+    // Remember where this chat was being read. Following the latest is stored as
+    // such; otherwise the first visible reading node, keyed by its message owner.
+    save() {
+      if (!this.saved || !this.active || this.scope === null || !this.state.hasContent) return;
+      if (this.restoring) return; // never overwrite a position that was not applied yet
+      let spot = {bottom:true};
+      if (!this.state.bottom) {
+        if (!this.anchor || this.anchor.node.isConnected === false || !this.el.contains?.(this.anchor.node)) this.capture();
+        const node = this.anchor?.node, viewport = this.el.getBoundingClientRect();
+        const gap = Math.max(0, this.el.scrollHeight - this.el.clientHeight - this.el.scrollTop);
+        spot = {bottom:false, gap, owner:null, index:-1, offset:0};
+        for (const name of OWNERS) {
+          const owner = node?.closest?.(`[${name}]`);
+          if (!owner || !this.el.contains?.(owner)) continue;
+          spot.owner = [name, owner.getAttribute(name)];
+          spot.index = owner === node ? -1 : Array.from(owner.querySelectorAll(CANDIDATES)).indexOf(node);
+          spot.offset = node.getBoundingClientRect().top - viewport.top;
+          break;
+        }
+      }
+      this.saved.delete(this.scope); this.saved.set(this.scope, spot);
+      if (this.saved.size > SAVED) this.saved.delete(this.saved.keys().next().value);
+    }
+    forget(scope) { this.saved?.delete(scope); }
     begin(scope) {
       if (!this.active || this.scope !== scope) {
+        const spot = this.pendingRelease ? null : this.saved?.get(scope);
         this.scope = scope; this.active = true; this.anchor = null;
-        Object.assign(this.state, {bottom:!this.pendingRelease, initial:true, hasContent:false});
+        this.restoring = spot && !spot.bottom ? spot : null;
+        Object.assign(this.state, {bottom:!this.pendingRelease && !this.restoring, initial:true, hasContent:false});
         this.pendingRelease = false; this.pointer = false; this.gestureUntil = 0; this.expected = this.el.scrollTop;
       } else { this.scrolled(); if (!this.state.bottom && !this.anchor) this.capture(); }
       this.rendering = true;
@@ -91,7 +123,22 @@
       if (hasContent) this.state.initial = false;
       // DOM clamping is not evidence of the user moving the scrollbar.
       this.expected = this.el.scrollTop;
+      // Restore in the same task as the render, i.e. before the first paint.
+      if (hasContent && this.restoring) this.restore();
       this.observe(); this.correct(); this.updateJump();
+    }
+    restore() {
+      const spot = this.restoring; this.restoring = null;
+      const [name, value] = spot.owner || [], owner = name ? Array.from(this.el.querySelectorAll?.(`[${name}]`) || []).find(el => el.getAttribute(name) === value) : null;
+      const node = owner && spot.index >= 0 ? owner.querySelectorAll(CANDIDATES)[spot.index] || owner : owner;
+      if (node) {
+        const viewport = this.el.getBoundingClientRect();
+        this.write(this.el.scrollTop + node.getBoundingClientRect().top - viewport.top - spot.offset);
+        this.anchor = {node, offset:node.getBoundingClientRect().top - this.el.getBoundingClientRect().top};
+      } else {
+        // The anchored message is gone: keep the same distance from the latest.
+        this.write(this.el.scrollHeight - this.el.clientHeight - spot.gap); this.capture();
+      }
     }
     // Only a locally accepted send may adopt a server-assigned conversation ID
     // without becoming a new navigation intent. ACKs never resume following.
@@ -126,7 +173,7 @@
     capture() {
       if (!this.active || this.state.bottom || !this.el.querySelectorAll) return;
       const viewport = this.el.getBoundingClientRect();
-      const nodes = this.el.querySelectorAll("summary,.message-markdown > *, .activity-heading, .member-inspector-card-title");
+      const nodes = this.el.querySelectorAll(CANDIDATES);
       const candidates = Array.from(nodes).map(node => ({node, rect:node.getBoundingClientRect()})).filter(item => item.rect.height > 0 && item.rect.bottom > viewport.top && item.rect.top < viewport.bottom);
       const node = (candidates.find(item => item.rect.top >= viewport.top) || candidates[0])?.node;
       this.anchor = node ? {node, offset:node.getBoundingClientRect().top - viewport.top} : null;
@@ -174,7 +221,7 @@
       this.updateJump(); return true;
     }
     resume() {
-      this.anchor = null; this.state.bottom = true;
+      this.anchor = null; this.state.bottom = true; this.restoring = null;
       this.gestureUntil = 0; this.pointer = false;
       this.correct(); this.updateJump();
     }

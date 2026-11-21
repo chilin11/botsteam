@@ -1,0 +1,198 @@
+package store
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"errors"
+	"image"
+	"image/png"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"botsteam/internal/core"
+)
+
+func attachmentStore(t *testing.T) (*Store, string) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "state.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return s, path
+}
+func attachmentTask(ids ...string) *core.Task {
+	return &core.Task{ID: core.NewID("task"), ProjectID: "proj_botsteam", Title: "Read attachment", AssignedEmployeeID: "bot_frontend", Channel: core.ChannelProject, Mode: core.ModeDirect, AttachmentIDs: ids}
+}
+func TestAttachmentTransactionAndScope(t *testing.T) {
+	s, _ := attachmentStore(t)
+	ctx := context.Background()
+	scope := core.AttachmentScope{ProjectID: "proj_botsteam", Channel: core.ChannelProject}
+	old, err := s.CreateConversation(ctx, scope.ProjectID, "old")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := s.CreateAttachment(ctx, scope, "note.txt", []byte("PRIVATE COMPLETE TEXT"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrong := attachmentTask(a.ID)
+	wrong.ConversationID = old.ID
+	if err = s.CreateTask(ctx, wrong); !errors.Is(err, ErrAttachmentNotFound) {
+		t.Fatalf("cross conversation: %v", err)
+	}
+	if got, _ := s.GetTask(ctx, wrong.ID); got != nil {
+		t.Fatal("failed transaction left task")
+	}
+	failed := attachmentTask(a.ID)
+	failed.Loop = &core.LoopConfig{MaxRounds: 0}
+	if err = s.CreateTask(ctx, failed); err == nil {
+		t.Fatal("expected late transaction failure")
+	}
+	var taskID any
+	if err = s.db.QueryRow(`SELECT task_id FROM attachments WHERE id=?`, a.ID).Scan(&taskID); err != nil || taskID != nil {
+		t.Fatalf("failed transaction bound attachment: %v %v", taskID, err)
+	}
+	task := attachmentTask(a.ID)
+	if err = s.CreateTask(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	if task.ConversationID == "" || task.ConversationID == old.ID {
+		t.Fatal("no-conversation draft must create a new thread")
+	}
+	got, err := s.GetTask(ctx, task.ID)
+	if err != nil || len(got.Attachments) != 1 || got.Attachments[0].ID != a.ID {
+		t.Fatalf("history metadata: %+v %v", got, err)
+	}
+	inputs, err := s.TaskAttachmentInputs(ctx, task.ID)
+	if err != nil || len(inputs) != 1 || inputs[0].Text != "PRIVATE COMPLETE TEXT" {
+		t.Fatalf("complete input: %+v %v", inputs, err)
+	}
+	scope.ConversationID = task.ConversationID
+	if err = s.DeleteAttachment(ctx, a.ID, scope); !errors.Is(err, ErrAttachmentBound) {
+		t.Fatalf("delete sent: %v", err)
+	}
+	again := attachmentTask(a.ID)
+	again.ConversationID = task.ConversationID
+	if err = s.CreateTask(ctx, again); !errors.Is(err, ErrAttachmentBound) {
+		t.Fatalf("reuse: %v", err)
+	}
+	// Current task ownership, not original upload project, authorizes downloads.
+	if _, err = s.db.Exec(`INSERT INTO projects(id,name,root_path,mode,leader_employee_id,default_employee_id,created_at,updated_at) SELECT 'moved',name,root_path,mode,leader_employee_id,default_employee_id,created_at,updated_at FROM projects WHERE id='proj_botsteam'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.db.Exec(`UPDATE tasks SET project_id='moved' WHERE id=?`, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = s.ReadAttachment(ctx, a.ID, "proj_botsteam"); !errors.Is(err, ErrAttachmentNotFound) {
+		t.Fatalf("old scope still readable: %v", err)
+	}
+	if _, data, err := s.ReadAttachment(ctx, a.ID, "moved"); err != nil || string(data) != "PRIVATE COMPLETE TEXT" {
+		t.Fatalf("moved download: %v", err)
+	}
+}
+
+func TestAttachmentValidationAndPrivateFiles(t *testing.T) {
+	s, path := attachmentStore(t)
+	ctx := context.Background()
+	scope := core.AttachmentScope{ProjectID: "proj_botsteam", Channel: core.ChannelDirect, EmployeeID: "bot_frontend"}
+	for _, tc := range []struct {
+		name string
+		body []byte
+	}{
+		{"../escape.txt", []byte("text")}, {"evil.pdf", []byte("%PDF-1.7")}, {"evil.exe", []byte("MZ")}, {"fake.png", []byte("<html>bad</html>")}, {"binary.txt", []byte{0, 1, 2}}, {"huge.txt", bytes.Repeat([]byte("x"), core.MaxAttachmentTextBytes+1)},
+	} {
+		if _, err := s.CreateAttachment(ctx, scope, tc.name, tc.body); err == nil {
+			t.Fatalf("accepted %s", tc.name)
+		}
+	}
+	a, err := s.CreateAttachment(ctx, scope, "safe.txt", []byte("safe"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := path + ".attachments"
+	info, err := os.Stat(dir)
+	if err != nil || info.Mode().Perm() != 0700 {
+		t.Fatalf("directory permissions: %v", err)
+	}
+	info, err = os.Stat(filepath.Join(dir, a.ID))
+	if err != nil || info.Mode().Perm() != 0600 {
+		t.Fatalf("file permissions: %v", err)
+	}
+	task := attachmentTask(a.ID)
+	task.Channel = core.ChannelDirect
+	task.AssignedEmployeeID = "bot_leader"
+	if err = s.CreateTask(ctx, task); !errors.Is(err, ErrAttachmentNotFound) {
+		t.Fatalf("other direct bot: %v", err)
+	}
+	task = attachmentTask(a.ID, a.ID)
+	task.Channel = core.ChannelDirect
+	if err = s.CreateTask(ctx, task); err == nil {
+		t.Fatal("duplicate accepted")
+	}
+	if _, _, err = s.ReadAttachment(ctx, "../state.db", scope.ProjectID); err == nil {
+		t.Fatal("traversal accepted")
+	}
+	if err = os.Remove(filepath.Join(dir, a.ID)); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Symlink(path, filepath.Join(dir, a.ID)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = s.ReadAttachment(ctx, a.ID, scope.ProjectID); err == nil {
+		t.Fatal("symlink read accepted")
+	}
+	if err = s.DeleteAttachment(ctx, a.ID, scope); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = os.Stat(path); err != nil {
+		t.Fatal("deleting symlink damaged target")
+	}
+}
+
+func TestAttachmentImagesAndOfficeExtraction(t *testing.T) {
+	var picture bytes.Buffer
+	if err := png.Encode(&picture, image.NewRGBA(image.Rect(0, 0, 2, 2))); err != nil {
+		t.Fatal(err)
+	}
+	a, text, err := validateAttachment("tiny.png", picture.Bytes())
+	if err != nil || a.Kind != "image" || text != "" {
+		t.Fatalf("PNG: %+v %v", a, err)
+	}
+	var doc bytes.Buffer
+	z := zip.NewWriter(&doc)
+	part, _ := z.Create("word/document.xml")
+	part.Write([]byte(`<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>UNIQUE OFFICE TEXT</w:t></w:r></w:p></w:body></w:document>`))
+	z.Close()
+	a, text, err = validateAttachment("report.docx", doc.Bytes())
+	if err != nil || a.Kind != "document" || !strings.Contains(text, "UNIQUE OFFICE TEXT") {
+		t.Fatalf("DOCX: %s %v", text, err)
+	}
+	s, _ := attachmentStore(t)
+	ctx := context.Background()
+	scope := core.AttachmentScope{ProjectID: "proj_botsteam", Channel: core.ChannelProject}
+	var ids []string
+	for range 5 {
+		a, err := s.CreateAttachment(ctx, scope, "tiny.png", picture.Bytes())
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, a.ID)
+	}
+	if err = s.CreateTask(ctx, attachmentTask(ids...)); err == nil {
+		t.Fatal("five attachments accepted")
+	}
+	// Enforce combined image budget inside the task transaction as well.
+	for _, id := range ids[:2] {
+		if _, err = s.db.Exec(`UPDATE attachments SET size=? WHERE id=?`, core.MaxAttachmentImageBytes, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err = s.CreateTask(ctx, attachmentTask(ids[:2]...)); err == nil {
+		t.Fatal("combined image budget bypassed")
+	}
+}

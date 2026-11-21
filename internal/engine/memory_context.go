@@ -6,6 +6,7 @@ import (
 	"errors"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"botsteam/internal/core"
 	"botsteam/internal/store"
@@ -24,6 +25,7 @@ type memoryCheckpoint struct {
 type memoryState struct {
 	checkpoint       memoryCheckpoint
 	receipts         map[string]int
+	completedPages   map[core.InputReference]bool // one detail delivery per revision per run
 	compactions      uint64
 	receiptsOverflow bool
 }
@@ -126,21 +128,19 @@ func (e *Engine) prepareMemoryBoundary(ctx context.Context, j *job, t *core.Task
 		env := memoryEnvironment(p)
 		query := specificMemoryGoal(t)
 		if env != "" && env != "no-workspace" && query != "" {
-			mems, err := e.store.SearchTaskMemories(ctx, t.ProjectID, t.AssignedEmployeeID, t.ID, query, 100)
+			pins := cp.Pins
+			if cp.Refresh {
+				pins = nil
+			}
+			mems, err := e.store.SearchStartupMemories(ctx, t.ProjectID, t.AssignedEmployeeID, t.ID, env, query, pins)
 			if err != nil {
 				return packet, err
 			}
-			eligible := []core.MemoryEntry{}
 			for _, m := range mems {
-				if m.ProjectID == t.ProjectID && m.SourceEnvironment == env {
-					if cp.Pins[m.ID] == m.Revision && !cp.Refresh {
-						continue
-					}
-					eligible = append(eligible, m)
+				row, ok := memoryForRecall(m, t, nil)
+				if !ok {
+					continue
 				}
-			}
-			rows, _ := budgetMemories(eligible, memoryStartupBudget, t)
-			for _, row := range rows {
 				row.Applicability = memoryApplicability(row.SourceEnvironment, env)
 				packet.References = append(packet.References, row)
 				b, _ := json.Marshal(packet)
@@ -197,5 +197,15 @@ func specificMemoryGoal(t *core.Task) string {
 		}
 		parts = append(parts, value)
 	}
-	return strings.Join(parts, "\n")
+	query := strings.Join(parts, "\n")
+	// Only the optional recall query is bounded, never the actual task goal.
+	// Share the store limit so long briefs cannot fail prompt preparation.
+	if len(query) > store.MaxMemoryQueryBytes {
+		end := store.MaxMemoryQueryBytes
+		for end > 0 && !utf8.RuneStart(query[end]) {
+			end--
+		}
+		query = query[:end]
+	}
+	return query
 }

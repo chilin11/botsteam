@@ -18,23 +18,29 @@ import (
 func (s *Server) workbenchRoutes() {
 	s.mux.HandleFunc("GET /api/permission-policy", s.handlePermissionPolicy)
 	s.mux.HandleFunc("POST /api/permission-policy", s.handlePermissionPolicy)
+	s.mux.HandleFunc("GET /api/permission-default", s.handlePermissionDefault)
+	s.mux.HandleFunc("POST /api/permission-default", s.handlePermissionDefault)
 	s.mux.HandleFunc("GET /api/preview", s.handlePreviewURL)
 	s.previewServiceRoutes()
 }
 func (s *Server) handlePermissionPolicy(w http.ResponseWriter, r *http.Request) {
 	projectID := r.URL.Query().Get("project_id")
 	var req struct {
-		ProjectID    string   `json:"project_id"`
-		Capabilities []string `json:"capabilities"`
+		ProjectID      string   `json:"project_id"`
+		Capabilities   []string `json:"capabilities"`
+		InheritDefault bool     `json:"inherit_default"`
 	}
 	if r.Method == http.MethodPost {
-		if decode(r, &req) != nil || req.Capabilities == nil {
-			writeError(w, 400, "explicit project_id and capabilities array required")
+		if decode(r, &req) != nil || (req.Capabilities == nil && !req.InheritDefault) || (req.Capabilities != nil && req.InheritDefault) {
+			writeError(w, 400, "explicit capabilities or inherit_default required")
 			return
 		}
 		projectID = req.ProjectID
 	}
 	root, err := s.projectPermissionRoot(r, projectID)
+	if writeRootUnavailable(w, err) {
+		return
+	}
 	if err != nil {
 		writeError(w, 400, err.Error())
 		return
@@ -45,14 +51,19 @@ func (s *Server) handlePermissionPolicy(w http.ResponseWriter, r *http.Request) 
 	}
 	if r.Method == http.MethodPost {
 		p := permissions.Policy{ProjectID: projectID, Root: root, Capabilities: req.Capabilities}
-		if err = s.services.Permissions.SetPolicy(p); err != nil {
+		if req.InheritDefault {
+			err = s.services.Permissions.ResetPolicy(projectID, root)
+		} else {
+			err = s.services.Permissions.SetPolicy(p)
+		}
+		if err != nil {
 			writeError(w, 400, err.Error())
 			return
 		}
-		raw, _ := json.Marshal(p)
+		raw, _ := json.Marshal(s.services.Permissions.PolicyState(projectID, root))
 		_, _ = s.store.RecordEvent(r.Context(), "", "", "permission_policy_changed", string(raw))
 	}
-	writeJSON(w, 200, s.services.Permissions.Policy(projectID, root))
+	writeJSON(w, 200, s.services.Permissions.PolicyState(projectID, root))
 }
 func (s *Server) previewToken(projectID string) string {
 	mac := hmac.New(sha256.New, []byte(s.security.preview))

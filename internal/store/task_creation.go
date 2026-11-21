@@ -104,6 +104,9 @@ func insertPendingTask(ctx context.Context, tx *sql.Tx, t *core.Task, scheduled 
 	if n != 1 {
 		return errors.New("assigned employee not found")
 	}
+	if err := prepareTaskAttachmentsTx(ctx, tx, t); err != nil {
+		return err
+	}
 	if t.ParentID != "" {
 		var project, conversation string
 		var status core.TaskStatus
@@ -146,6 +149,9 @@ func insertPendingTask(ctx context.Context, tx *sql.Tx, t *core.Task, scheduled 
 	deps, _ := json.Marshal(t.DependencyTaskIDs)
 	_, err = tx.ExecContext(ctx, `INSERT INTO tasks (`+taskColumns+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, t.ID, t.ProjectID, t.ParentID, t.Title, t.Description, t.AssignedEmployeeID, t.Mode, t.Status, t.ResultSummary, t.ResultCommitSHA, t.CreatedAt, t.UpdatedAt, string(input), t.InputVersion, string(deps), t.Channel, t.Kind, t.ConversationID)
 	if err != nil {
+		return err
+	}
+	if err = bindTaskAttachmentsTx(ctx, tx, t); err != nil {
 		return err
 	}
 	if err = freezeConversationModelTx(ctx, tx, t); err != nil {

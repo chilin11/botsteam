@@ -33,6 +33,16 @@ This is **connection material containing a long-lived Token**, not an expiring p
 - Android: successful login stores origin/Token with the existing Keystore encryption; Cookie/CSRF remain in memory. Stored connections can restore on a foreground launch. Import does not overwrite saved credentials until login succeeds. Explicit clear still invalidates pending work and preserves server data.
 - One foreground SSE owner, actual `stream_ready` gate, cursor replay, generation fencing, bounded reconnect backoff and lower-frequency authoritative snapshots while live. Backgrounding stops streaming/polling; it never stops a server task. Writes are never automatically replayed.
 
+## Stability (APK 3.9)
+
+- **Keep-alive**: a fully read, successful GET returns its socket to the platform pool instead of `disconnect()`, so polling and list sync no longer pay a TCP+TLS handshake per request. Writes, uploads, downloads and SSE still close their exchange; writes are never retried by the client or by the platform (fixed-length streaming).
+- **Silent session renewal**: `401` is produced only by the remote authentication layer, before any handler runs. `ApiClient` keeps the device Token in memory (cleared on close) and, after a `401`, signs in once with `/api/remote-access/login`, reloads CSRF and repeats that exchange exactly once. Concurrent `401`s share one login (generation fence). A second `401` (device removed / Token reset) still returns to the connection form; the initial login after Connect never re-logs in.
+- **Saved-credential retry**: when signing in with the saved, unedited credentials fails for a network reason (DNS, refused/unreachable, timeout, reset, or a tunnel `502/503/504/52x/530` for an offline computer), the form explains the cause and retries on its own (2 s → 4 s → 8 s → 15 s → 30 s, foreground only). Rejections (wrong Token, remote access off, `4xx`) and certificate failures are never retried. Editing/importing/clearing cancels the retry; *Connect* retries immediately.
+- **Network changes**: a foreground-only default-network callback (`ACCESS_NETWORK_STATE`, no background work) restarts SSE and refreshes snapshots as soon as the phone switches or regains a network, instead of waiting out the backoff or a stale socket's 40 s read timeout.
+- **Quiet blips**: background snapshot failures caused by the network only show in the title status (amber *Disconnected · Reconnecting*); tapping the title while disconnected reconnects now. A read-only network notice disappears when live sync is back. A `403` stream is re-evaluated once each time the app returns to the foreground; an oversized event stays paused.
+- **No rebuild on rotation**: orientation, split-screen/foldable resizing, keyboards and night mode are handled in place (`configChanges`), so the live session is not torn down and signed in again.
+- **Diagnostics**: Settings → Connection shows HTTPS vs cleartext LAN and *Test connection* (three authenticated reads: first vs warm round trip).
+
 ## Hermes findings and design borrowing
 
 Read-only audit of official [NousResearch/hermes-agent](https://github.com/NousResearch/hermes-agent/tree/bf0203a794a07aac3ff764972ab9087baa4e4f4e) v0.22.5:
