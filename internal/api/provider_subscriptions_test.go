@@ -111,7 +111,9 @@ func TestSubscriptionProvidersAPI(t *testing.T) {
 		t.Fatalf("replaced sign-in still running: %+v", previous)
 	}
 	deadline := time.Now().Add(30 * time.Second)
-	for state.AuthURL == "" && time.Now().Before(deadline) {
+	// Pi prints the authorization URL and the paste prompt as separate PTY lines; the state
+	// is updated as each arrives, so wait for both rather than racing the second line.
+	for (state.AuthURL == "" || !strings.Contains(state.Prompt, "paste")) && time.Now().Before(deadline) {
 		time.Sleep(100 * time.Millisecond)
 		_ = json.Unmarshal(call("GET", "/api/subscription-logins/"+state.ID, nil).Body.Bytes(), &state)
 	}
