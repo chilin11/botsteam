@@ -293,11 +293,12 @@ jobs:
           java-version: '17'
           cache: gradle
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
       - name: Install SDK Platform 36 and Build Tools 36.0.0
-        run: sdkmanager "platforms;android-36" "build-tools;36.0.0"
+        # Use the runner's preinstalled SDK and newest cmdline-tools; no legacy 'tools' package.
+        run: |
+          SDKMANAGER="$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -1)"
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" --install "platforms;android-36" "build-tools;36.0.0"
 
       - name: Build APK, JVM tests, instrumentation APK and lint
         run: ./gradlew --no-daemon assembleDebug assembleDebugAndroidTest testDebugUnitTest lintDebug

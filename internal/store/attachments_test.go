@@ -9,6 +9,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -116,11 +117,11 @@ func TestAttachmentValidationAndPrivateFiles(t *testing.T) {
 	}
 	dir := path + ".attachments"
 	info, err := os.Stat(dir)
-	if err != nil || info.Mode().Perm() != 0700 {
+	if err != nil || !info.IsDir() || (runtime.GOOS != "windows" && info.Mode().Perm() != 0700) {
 		t.Fatalf("directory permissions: %v", err)
 	}
 	info, err = os.Stat(filepath.Join(dir, a.ID))
-	if err != nil || info.Mode().Perm() != 0600 {
+	if err != nil || !info.Mode().IsRegular() || (runtime.GOOS != "windows" && info.Mode().Perm() != 0600) {
 		t.Fatalf("file permissions: %v", err)
 	}
 	task := attachmentTask(a.ID)

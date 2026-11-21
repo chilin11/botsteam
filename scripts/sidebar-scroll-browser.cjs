@@ -17,6 +17,8 @@ const root = path.resolve(__dirname, '..');
 const output = fs.mkdtempSync(path.join(process.env.PI_SCRATCH_DIR || os.tmpdir(), 'sidebar-scroll-'));
 const home = path.join(output, 'user-data');
 app.setPath('userData', home);
+// Deterministic wheel handling on slow CI VMs: no smooth-scroll animation to wait out.
+app.commandLine.appendSwitch('disable-smooth-scrolling');
 app.whenReady().then(async () => {
   let server, win;
   try {
@@ -38,6 +40,8 @@ app.whenReady().then(async () => {
     win.webContents.debugger.attach('1.3');
     const js = source => win.webContents.executeJavaScript(source);
     const settle = () => new Promise(resolve => setTimeout(resolve, 120));
+    // A slow runner may deliver the wheel a few frames later; wait for the effect, bounded.
+    const until = async (source, ms = 3000) => { const end = Date.now() + ms; while (Date.now() < end) { if (await js(source)) return true; await new Promise(resolve => setTimeout(resolve, 50)); } return false; };
     const reports = [];
     for (const [width, height, bots, theme] of [[1280, 960, 7, 'dark'], [1100, 600, 7, 'light'], [860, 580, 20, 'light'], [390, 720, 20, 'dark']]) {
       win.setContentSize(width, height); await settle();
@@ -69,7 +73,7 @@ app.whenReady().then(async () => {
       const before = await js('snapshot()');
       const point = await js('({x:projects.getBoundingClientRect().x+60,y:projects.getBoundingClientRect().y+projects.clientHeight/2})');
       await win.webContents.debugger.sendCommand('Input.dispatchMouseEvent', {type: 'mouseWheel', ...point, deltaX: 0, deltaY: 360});
-      await settle();
+      await until('projects.scrollTop > 0'); await settle();
       const after = await js('snapshot()');
       assert.ok(after.projectTop > 0, 'native wheel must scroll workspaces: '+JSON.stringify({before, after}));
       for (const field of ['projectHeader', 'botHeader', 'botY', 'toolsY', 'botTop', 'outer', 'page']) assert.equal(after[field], before[field], field+' moved with workspaces');

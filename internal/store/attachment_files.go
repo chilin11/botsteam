@@ -46,7 +46,7 @@ func (s *Store) attachmentRoot(ctx context.Context) (*os.Root, error) {
 		return nil, errors.New("cannot create private attachment storage")
 	}
 	info, err := parent.Lstat(dir)
-	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || info.Mode().Perm()&0077 != 0 {
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || !privateAttachmentMode(info.Mode()) {
 		return nil, errors.New("attachment directory must be private (0700) and not a symlink")
 	}
 	root, err := parent.OpenRoot(dir)
@@ -95,7 +95,7 @@ func (s *Store) readAttachmentBytes(ctx context.Context, a core.Attachment) ([]b
 	}
 	defer root.Close()
 	before, err := root.Lstat(a.ID)
-	if err != nil || !before.Mode().IsRegular() || before.Mode().Perm()&0077 != 0 || before.Size() != a.Size {
+	if err != nil || !before.Mode().IsRegular() || !privateAttachmentMode(before.Mode()) || before.Size() != a.Size {
 		return nil, errors.New("private attachment missing or unsafe")
 	}
 	f, err := root.Open(a.ID)
