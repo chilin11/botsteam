@@ -319,7 +319,10 @@ final class NativeUi {
     }
 
     /** Bottom sheet: rounded top, grab handle, a close circle at the left and a centred title. */
+    /** Runs whenever a bottom sheet is created (the Activity uses it to clear a lingering system toast). */
+    Runnable onSheet;
     Dialog sheet(String title, View content, boolean tall) {
+        if (onSheet != null) onSheet.run();
         Dialog dialog = new Dialog(context);
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
         LinearLayout frame = column(0); frame.setBackground(topRounded(dark ? card : canvas, 26));

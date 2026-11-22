@@ -183,7 +183,7 @@ public final class SmokeTestRunner extends Instrumentation {
             usageAcceptance();
             failWrite = true;
             onMain(() -> { field("composer", EditText.class).setText("preserve after lost response"); field("sendButton", View.class).performClick(); });
-            await(() -> allText().contains("Not retried") || allText().contains("未自动重发")); Thread.sleep(400);
+            await(() -> allText().contains("was not resent") || allText().contains("没有自动重发")); Thread.sleep(400);
             check(count("/api/tasks", "POST") == 2, "Ambiguous write was replayed");
             onMain(() -> check(field("composer", EditText.class).getText().toString().equals("preserve after lost response"), "Failed send erased draft"));
             invoke("goBack"); clickDescription("Files"); await(() -> findText("README.md") != null); Thread.sleep(200); capture("06-files"); clickText("README.md");
@@ -364,7 +364,7 @@ public final class SmokeTestRunner extends Instrumentation {
         check(((java.util.Set<?>) field("notificationUnread", java.util.Set.class)).isEmpty() && count("/api/tasks/task_old", "GET") >= 1, "Notification navigation did not re-read ownership");
         // 6. Chat history search: body search across projects, then open and locate the hit.
         onMain(() -> invokeWith("openSearch", new Class<?>[]{String.class}, "native"));
-        await(() -> findText("1 results") != null); capture("24-search");
+        await(() -> findText("1 result") != null); capture("24-search");
         check(param(last("/api/history/search").getString("query"), "q").equals("native"), "Search query");
         clickText("…Your native project is ready…");
         await(() -> field("panel", String.class).isEmpty() && field("inChat", Boolean.class) && field("locateTask", String.class).isEmpty());
@@ -724,6 +724,10 @@ public final class SmokeTestRunner extends Instrumentation {
         // Escalation: confirm first, one whole-list POST, chip follows the acknowledged policy.
         onMain(() -> check(field("permissionChip", TextView.class).performClick(), "Permission chip is not tappable"));
         uiSee("Project permissions"); uiSee("/fixture/project"); uiSee("Trust this project"); capture("12-permission-sheet");
+        // While a sheet is open a toast is drawn inside it (top), not as a system toast over its buttons.
+        onMain(() -> invokeWith("toast", new Class<?>[]{String.class}, "Fixture sheet toast"));
+        onMain(() -> { android.app.Dialog sheet = field("policySheet", android.app.Dialog.class); check(sheet != null && find(sheet.getWindow().getDecorView(), "Fixture sheet toast", false) != null, "Sheet toast not shown inside the open sheet"); });
+        capture("12a-sheet-toast");
         uiClick("Allow project edits"); uiSee("Raise project permissions?");
         check(count(path, "POST") == posts && chip("permissionChip").equals("Ask"), "Policy was written or shown before the confirmation");
         uiClick("OK"); await(() -> count(path, "POST") == posts + 1);
@@ -927,7 +931,7 @@ public final class SmokeTestRunner extends Instrumentation {
             TextView stop = field("stopButton", TextView.class); stop.performClick();
             check(!stop.isEnabled(), "Stop button did not become busy"); stop.performClick();
         });
-        await(() -> allText().contains("Not retried") && "cancelled".equals(ChatState.string(field("chat", ChatState.class).tasks.get("direct_queued"), "status")));
+        await(() -> allText().contains("was not resent") && "cancelled".equals(ChatState.string(field("chat", ChatState.class).tasks.get("direct_queued"), "status")));
         drainWork();
         check(count("/api/direct/stop", "POST") == before + 1, "Direct stop conflict was replayed or multi-task stop fanned out");
         JSONObject body = lastPost("/api/direct/stop").getJSONObject("body");
@@ -987,14 +991,35 @@ public final class SmokeTestRunner extends Instrumentation {
         });
     }
     private void capture(String name) throws Exception {
-        onMain(() -> secure(false)); waitForIdleSync(); Thread.sleep(150);
-        Bitmap image = getUiAutomation().takeScreenshot();
+        // A sheet that was just dismissed keeps its secure window during the exit animation, which
+        // blacks out the whole screenshot: retake a few times until the frame is not all black.
+        Bitmap image = null;
+        for (int attempt = 0; attempt < 6; attempt++) {
+            if (image != null) { image.recycle(); image = null; Thread.sleep(300); }
+            onMain(() -> secure(false)); waitForIdleSync(); Thread.sleep(150);
+            image = getUiAutomation().takeScreenshot();
+            onMain(() -> secure(true));
+            if (image != null && !blackFrame(image)) break;
+        }
         try { check(image != null, "Screenshot unavailable"); try (FileOutputStream out = new FileOutputStream(new File(evidence, name + ".png"))) { image.compress(Bitmap.CompressFormat.PNG, 100, out); } }
-        finally { if (image != null) image.recycle(); onMain(() -> secure(true)); }
+        finally { if (image != null) image.recycle(); }
     }
+    private static boolean blackFrame(Bitmap image) {
+        int w = image.getWidth(), h = image.getHeight();
+        for (int y = 1; y < 8; y++) for (int x = 1; x < 8; x++) if ((image.getPixel(w * x / 8, h * y / 8) & 0xFFFFFF) != 0) return false;
+        return true;
+    }
+    /** Every dialog window seen while capturing, so a sheet being dismissed (field already null) is included. */
+    private final java.util.Set<android.view.Window> seenWindows = java.util.Collections.newSetFromMap(new java.util.WeakHashMap<>());
     private void secure(boolean on) {
         List<android.view.Window> windows = new ArrayList<>(); windows.add(activity.getWindow());
-        for (String name : new String[]{"detailSheet", "tasksSheet", "policySheet", "capabilitySheet", "sshDialog"}) { android.app.Dialog sheet = field(name, android.app.Dialog.class); if (sheet != null && sheet.getWindow() != null) windows.add(sheet.getWindow()); }
+        for (String name : new String[]{"detailSheet", "tasksSheet", "policySheet", "capabilitySheet", "sshDialog", "modelSheet", "contextSheetDialog", "connectionDialog"}) { android.app.Dialog sheet = field(name, android.app.Dialog.class); if (sheet != null && sheet.getWindow() != null) windows.add(sheet.getWindow()); }
+        Object picker = field("folderPicker", Object.class);
+        if (picker != null) for (String name : new String[]{"sheet", "inputDialog"}) {
+            try { Field dialog = picker.getClass().getDeclaredField(name); dialog.setAccessible(true); Object value = dialog.get(picker); if (value instanceof android.app.Dialog && ((android.app.Dialog) value).getWindow() != null) windows.add(((android.app.Dialog) value).getWindow()); }
+            catch (ReflectiveOperationException error) { throw new RuntimeException(error); }
+        }
+        seenWindows.addAll(windows); windows.addAll(seenWindows);
         for (android.view.Window window : windows) { if (on) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE); else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE); }
     }
     private String sheetText() {

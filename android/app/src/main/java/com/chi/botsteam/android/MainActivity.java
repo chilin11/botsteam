@@ -103,6 +103,7 @@ public final class MainActivity extends Activity {
     private ScrollView messageScroll, inboxScroll;
     private View scrim, statusDot;
     private EditText urlInput, tokenInput, composer;
+    private TextView connectionGuide;
     private TextView connectionStatus, connectButton, notice, chatStatus, targetButton, stopButton, modelChip, teamLabel;
     private View newMessages, statusCircle;
     /** Follow the newest message until the user scrolls away (replayed history keeps following). */
@@ -194,7 +195,7 @@ public final class MainActivity extends Activity {
 
     @Override public void onCreate(Bundle state) {
         // Theme mode (System / Day / Night) is chosen in Settings and applied before any view exists.
-        ui = new NativeUi(this); setTheme(ui.themeStyle());
+        ui = new NativeUi(this); setTheme(ui.themeStyle()); ui.onSheet = this::clearSystemToast;
         super.onCreate(state);
         credentials = new CredentialStore(this); drafts = new DraftStore(this);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
@@ -241,7 +242,31 @@ public final class MainActivity extends Activity {
         catch (Exception impossible) { throw new IllegalArgumentException(impossible); }
         return out;
     }
-    private void toast(String message) { Toast.makeText(this, message, Toast.LENGTH_SHORT).show(); }
+    private TextView sheetToast;
+    private Toast systemToast;
+    /** A toast shown just before a sheet opens would otherwise sit on the sheet's buttons. */
+    private void clearSystemToast() { if (systemToast != null) { systemToast.cancel(); systemToast = null; } }
+    /**
+     * A system toast sits at the bottom of the screen, right over a bottom sheet's action buttons.
+     * While a sheet is open the message appears as a pill at the sheet's top instead.
+     */
+    private void toast(String message) {
+        android.view.Window window = openSheetWindow();
+        View decor = window == null ? null : window.getDecorView();
+        if (!(decor instanceof FrameLayout)) { if (systemToast != null) systemToast.cancel(); systemToast = Toast.makeText(this, message, Toast.LENGTH_SHORT); systemToast.show(); return; }
+        if (sheetToast != null && sheetToast.getParent() != null) ((ViewGroup) sheetToast.getParent()).removeView(sheetToast);
+        TextView pill = ui.text(message, 13.5f, ui.ink); pill.setGravity(Gravity.CENTER);
+        pill.setBackground(ui.pillBackground(18)); ui.floating(pill, 4); pill.setPadding(ui.dp(16), ui.dp(10), ui.dp(16), ui.dp(10));
+        FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        params.topMargin = ui.dp(14); params.leftMargin = params.rightMargin = ui.dp(24);
+        ((FrameLayout) decor).addView(pill, params); pill.announceForAccessibility(message); sheetToast = pill;
+        pill.postDelayed(() -> { if (pill.getParent() != null) ((ViewGroup) pill.getParent()).removeView(pill); if (sheetToast == pill) sheetToast = null; }, 2400);
+    }
+    private android.view.Window openSheetWindow() {
+        for (Dialog dialog : new Dialog[]{sshDialog, capabilitySheet, policySheet, modelSheet, contextSheetDialog, folderPicker == null ? null : folderPicker.openSheet(), detailSheet, tasksSheet})
+            if (dialog != null && dialog.isShowing() && dialog.getWindow() != null) return dialog.getWindow();
+        return null;
+    }
     /** Only acknowledgements of explicit actions, never background stream/poll/replay updates. */
     private void haptic(boolean confirm) {
         if (!foreground || destroyed) return;
@@ -255,15 +280,15 @@ public final class MainActivity extends Activity {
             int status = ((ApiClient.Failure) error).status;
             if (status == 401) { connectionScreen(t("连接已过期或 Token 已重置，请重新连接。", "Session expired or Token reset. Please reconnect."), false); return; }
             message = status == 403 ? t("操作被拒绝，请检查电脑端的远程访问或权限。", "Access denied. Check remote access and permissions on the computer.")
-                    : status == 409 ? t("状态已变化，请刷新后重试。", "State changed. Refresh before trying again.")
+                    : status == 409 ? t("电脑上的状态已变化，等界面同步后再试。", "State changed on the computer. Wait for it to sync, then try again.")
                     : t("服务器未接受请求", "Server rejected the request") + " (HTTP " + status + ")";
         } else {
             ConnectionPolicy.Problem problem = ConnectionPolicy.classify(error);
-            message = problem == ConnectionPolicy.Problem.REJECTED ? t("服务器返回了无法识别的响应，请刷新后重试。", "The server returned an unexpected response. Refresh and retry.")
-                    : problem == ConnectionPolicy.Problem.NETWORK ? t("连接中断，请检查网络后刷新。", "Connection interrupted. Check the network and refresh.")
+            message = problem == ConnectionPolicy.Problem.REJECTED ? t("服务器返回了无法识别的响应，请稍后重试。", "The server returned an unexpected response. Try again shortly.")
+                    : problem == ConnectionPolicy.Problem.NETWORK ? (mutation ? t("连接中断。", "Connection interrupted.") : t("连接中断，恢复后会自动同步。", "Connection interrupted; it syncs again once the network is back."))
                     : problemText(problem, api != null && SecurityRules.isLan(api.origin()));
         }
-        if (mutation) message += t(" 未自动重发；请先核对服务器状态。", " Not retried; check the server state first.");
+        if (mutation) message += t(" 这次操作没有自动重发，恢复后请先确认结果再重试。", " The action was not resent; once reconnected, check the result before retrying.");
         showNotice(message, true);
         // A read-only network notice disappears by itself once live sync is back.
         transportNotice = !mutation && error instanceof ApiClient.Failure && ((ApiClient.Failure) error).transport;
@@ -315,7 +340,15 @@ public final class MainActivity extends Activity {
         BotAvatar mark = new BotAvatar(this, "leader"); content.addView(mark, new LinearLayout.LayoutParams(ui.dp(64), ui.dp(64))); ui.gap(content, 18);
         TextView brand = ui.strong("BotsTeam", 26); brand.setGravity(Gravity.CENTER); content.addView(brand); ui.gap(content, 8);
         TextView tagline = ui.text(t("连接电脑上的团队工作台，在手机上继续对话、查看项目和处理授权。", "Connect your computer's team workbench. Continue chats, browse projects and handle approvals."), 14, ui.muted);
-        tagline.setGravity(Gravity.CENTER); content.addView(tagline, new LinearLayout.LayoutParams(-1, -2)); ui.gap(content, 26);
+        tagline.setGravity(Gravity.CENTER); content.addView(tagline, new LinearLayout.LayoutParams(-1, -2)); ui.gap(content, 22);
+        // First connection only: the three things to do on the computer. Hidden once a connection is saved.
+        connectionGuide = ui.text(t("首次连接，三步完成：\n1. 电脑上打开「设置 → 远程访问」，开启「允许手机远程访问」\n2. 同一 Wi‑Fi 打开「同一 Wi‑Fi 直连」（外出用 HTTPS 地址），点「生成配对二维码」\n3. 用手机相机扫码，选「在 BotsTeam App 中打开」",
+                "First connection in three steps:\n1. On the computer, open Settings → Remote access and turn on phone & remote access\n2. On the same Wi‑Fi turn on “Same Wi‑Fi (LAN)” (or save an HTTPS address), then tap “Show pairing QR code”\n3. Scan it with the phone camera and choose “Open in the BotsTeam App”"), 13, ui.muted);
+        connectionGuide.setLineSpacing(ui.dp(3), 1f); connectionGuide.setPadding(ui.dp(16), ui.dp(14), ui.dp(16), ui.dp(14));
+        connectionGuide.setBackground(ui.dark ? ui.outline(ui.card, ui.borderSubtle, 18) : ui.shape(ui.cardSubtle, 18));
+        connectionGuide.setVisibility(View.GONE);
+        LinearLayout.LayoutParams guideParams = new LinearLayout.LayoutParams(-1, -2); guideParams.bottomMargin = ui.dp(16);
+        content.addView(connectionGuide, guideParams);
         LinearLayout card = ui.column(20); card.setBackground(ui.pillBackground(24)); ui.floating(card, 3);
         content.addView(card, new LinearLayout.LayoutParams(-1, -2));
         card.addView(label(t("服务器地址", "Server"))); ui.gap(card, 7);
@@ -339,12 +372,11 @@ public final class MainActivity extends Activity {
         card.addView(tokenRow, new LinearLayout.LayoutParams(-1, ui.dp(50))); ui.gap(card, 18);
         connectButton = ui.button(t("连接工作台", "Connect"), NativeUi.Kind.PRIMARY, this::connect); card.addView(connectButton, new LinearLayout.LayoutParams(-1, ui.dp(50)));
         ui.gap(card, 10);
-        LinearLayout imports = ui.row();
-        TextView paste = ui.button(t("粘贴连接资料", "Paste details"), NativeUi.Kind.SUBTLE, this::pasteConnectionDetails); ui.setStartIcon(paste, "copy", ui.ink, 16); paste.setCompoundDrawablePadding(ui.dp(6));
-        TextView manual = ui.button(t("手动输入", "Enter details"), NativeUi.Kind.SUBTLE, this::enterConnectionDetails); ui.setStartIcon(manual, "pencil", ui.ink, 16); manual.setCompoundDrawablePadding(ui.dp(6));
-        paste.setContentDescription(t("粘贴连接资料", "Paste connection details")); manual.setContentDescription(t("手动粘贴多行资料", "Enter connection details"));
-        LinearLayout.LayoutParams half = new LinearLayout.LayoutParams(0, ui.dp(44), 1); half.rightMargin = ui.dp(8);
-        imports.addView(paste, half); imports.addView(manual, new LinearLayout.LayoutParams(0, ui.dp(44), 1)); card.addView(imports);
+        // The shared-Token "three-line details" is a fallback: one quiet entry. With nothing valid on
+        // the clipboard it opens manual entry instead of failing.
+        TextView paste = ui.button(t("其他方式：粘贴连接资料", "Other way: paste connection details"), NativeUi.Kind.GHOST, this::pasteConnectionDetails); ui.setStartIcon(paste, "copy", ui.dim, 15); paste.setCompoundDrawablePadding(ui.dp(6));
+        paste.setTextColor(ui.muted); paste.setTextSize(13); paste.setContentDescription(t("粘贴连接资料", "Paste connection details"));
+        card.addView(paste, new LinearLayout.LayoutParams(-1, ui.dp(40)));
         ui.gap(content, 16); connectionStatus = ui.text(message == null ? t("正在读取已保存连接…", "Loading saved connection…") : message, 13.5f, ui.muted);
         connectionStatus.setGravity(Gravity.CENTER); connectionStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         content.addView(connectionStatus, new LinearLayout.LayoutParams(-1, -2)); ui.gap(content, 22);
@@ -369,7 +401,8 @@ public final class MainActivity extends Activity {
             if (generation != formGeneration || clearing) return;
             if (saved != null) { fillConnectionForm(saved.origin, saved.token); restoreReady = true; savedForm = true; }
             else autoRestorePending = false;
-            if (message == null) connectionStatus.setText(saved == null ? t("在电脑「设置 → 远程访问 → 连接手机」扫码，或填地址和 6 位配对码。", "Scan the code in computer Settings → Remote access → Connect a phone, or enter the address and 6-digit code.") : t("连接已保存，点击连接即可继续。", "Saved connection ready. Tap Connect to continue."));
+            connectionGuide.setVisibility(saved == null ? View.VISIBLE : View.GONE);
+            if (message == null) connectionStatus.setText(saved == null ? t("扫不了码？在上面填电脑地址和二维码旁的 6 位配对码，再点连接。", "Can't scan? Enter the computer's address and the 6-digit code shown next to the QR, then tap Connect.") : t("连接已保存，点击连接即可继续。", "Saved connection ready. Tap Connect to continue."));
             maybeAutoRestore();
         }, error -> {
             if (generation != formGeneration || clearing) return;
@@ -483,8 +516,12 @@ public final class MainActivity extends Activity {
         try {
             ClipboardManager clipboard = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
             ClipData clip = clipboard.getPrimaryClip(); // Explicit user gesture; exactly one read, never at startup.
-            importConnectionDetails(clip != null && clip.getItemCount() == 1 ? clip.getItemAt(0).getText() : null);
-        } catch (RuntimeException ignored) { importError(); }
+            CharSequence text = clip != null && clip.getItemCount() == 1 ? clip.getItemAt(0).getText() : null;
+            final ConnectionDetails details;
+            try { details = ConnectionDetails.parse(text); }
+            catch (IllegalArgumentException invalid) { enterConnectionDetails(); return; } // nothing usable copied: let the user paste by hand
+            confirmConnectionDetails(details);
+        } catch (RuntimeException ignored) { enterConnectionDetails(); }
     }
     private void enterConnectionDetails() {
         beginConnectionImport();
@@ -1352,6 +1389,8 @@ public final class MainActivity extends Activity {
         meta.addView(where, new LinearLayout.LayoutParams(-2, ui.dp(32))); workspaceFooter = where; workspaceChip = where; metaStamp = "";
         // A 360dp phone cannot always fit four chips: spare width goes to the model chip, overflow scrolls sideways.
         HorizontalScrollView metaScroll = new HorizontalScrollView(this); metaScroll.setFillViewport(true); metaScroll.setHorizontalScrollBarEnabled(false); metaScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        // On a narrow phone the last chips are cut off: a soft fading edge shows the row scrolls sideways.
+        metaScroll.setHorizontalFadingEdgeEnabled(true); metaScroll.setFadingEdgeLength(ui.dp(28));
         metaScroll.addView(meta, new FrameLayout.LayoutParams(-2, -2));
         dock.addView(metaScroll, new LinearLayout.LayoutParams(-1, -2));
         shell.addView(dock, new LinearLayout.LayoutParams(-1, -2));
@@ -1807,13 +1846,18 @@ public final class MainActivity extends Activity {
         }
         boolean bottom = applySpot == null && (forceBottom || followBottom);
         int oldY = messageScroll.getScrollY(), oldHeight = timeline.getHeight();
-        Set<String> wanted = new HashSet<>(), lines = new HashSet<>(); int index = 0; String round = "";
+        Set<String> wanted = new HashSet<>(), lines = new HashSet<>(); int index = 0; String round = ""; MessageRow tail = null;
         for (int i = 0; i <= messages.size(); i++) {
             ChatState.Message message = i < messages.size() ? messages.get(i) : null;
             // A user message opens the next round, so the finished round's usage line goes before it.
             if ((message == null || message.user && message.steer == null) && !round.isEmpty()) {
                 View line = usageLine(round);
-                if (line != null) { lines.add(round); index = place(line, index); }
+                if (line != null) {
+                    lines.add(round);
+                    // Same row as the last reply's copy button when there is one: one line per round, not two.
+                    if (tail != null && tail.footer.getVisibility() == View.VISIBLE) tail.dock(line);
+                    else { undock(line); index = place(line, index); }
+                }
             }
             if (message == null) break;
             if (message.user && message.steer == null) round = message.task;
@@ -1821,12 +1865,13 @@ public final class MainActivity extends Activity {
             if (row == null) { row = new MessageRow(message); messageRows.put(message.key, row); }
             row.update(message);
             index = place(row.root, index);
+            tail = message.user ? null : row;
         }
         JSONObject resumable = ready ? continuableRoot() : null;
         if (resumable != null) index = place(recoveryRow(resumable), index);
         else if (recoveryView != null) { timeline.removeView(recoveryView); recoveryView = null; recoveryStamp = ""; }
         for (String key : new ArrayList<>(messageRows.keySet())) if (!wanted.contains(key)) { timeline.removeView(messageRows.remove(key).root); }
-        for (String key : new ArrayList<>(usageLines.keySet())) if (!lines.contains(key)) { timeline.removeView(usageLines.remove(key)); }
+        for (String key : new ArrayList<>(usageLines.keySet())) if (!lines.contains(key)) { View gone = usageLines.remove(key); if (gone.getParent() != null) ((ViewGroup) gone.getParent()).removeView(gone); }
         View placeholder = timeline.findViewWithTag("empty");
         // Before the first snapshot an empty list means "not loaded", not "no messages": showing the
         // welcome there flashes it on every conversation entry.
@@ -1953,9 +1998,12 @@ public final class MainActivity extends Activity {
                 userText.setContentDescription(t("你：", "You: ") + value.text + (clock(value.time).isEmpty() ? "" : " · " + clock(value.time)));
                 if (value.steer == null && chat != null) bindUserAttachments(attachments, chat.tasks.get(value.task));
                 if (value.steer != null && steerReceipt != null) {
-                    StringBuilder receipt = new StringBuilder("Steer · ").append(steerLabel(value.steer.status));
-                    for (SteerState.Recipient recipient : value.steer.recipients.values()) receipt.append("\n").append(name(recipient.employee)).append(" · ").append(steerLabel(recipient.status));
-                    steerReceipt.setText(receipt); steerReceipt.setTextColor(value.steer.failed() ? ui.rose : ui.dim);
+                    // Each line keeps its own colour: a delivered copy must not look like a failure
+                    // just because another recipient is unconfirmed.
+                    SpannableStringBuilder receipt = new SpannableStringBuilder();
+                    appendSteerLine(receipt, "Steer", value.steer.status);
+                    for (SteerState.Recipient recipient : value.steer.recipients.values()) { receipt.append("\n"); appendSteerLine(receipt, name(recipient.employee), recipient.status); }
+                    steerReceipt.setText(receipt); steerReceipt.setTextColor(ui.dim);
                     steerRestore.setVisibility(value.steer.failed() ? View.VISIBLE : View.GONE);
                 }
                 return;
@@ -1994,6 +2042,13 @@ public final class MainActivity extends Activity {
             sshAction.setVisibility(offline ? View.VISIBLE : View.GONE);
             if (offline) { sshAction.setText(sshBusy ? t("正在重新连接…", "Reconnecting…") : t("重新连接 SSH · 继续", "Reconnect SSH · Continue")); lock(sshAction, sshBusy); }
         }
+        /** Puts the round's usage line beside the copy button (moved only when it is elsewhere). */
+        void dock(View line) {
+            if (line.getParent() == footer) return;
+            if (line.getParent() != null) ((ViewGroup) line.getParent()).removeView(line);
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-2, ui.dp(34)); params.leftMargin = ui.dp(2);
+            footer.addView(line, params);
+        }
         /** Long member replies keep a bounded height with a fade and an explicit expand, like desktop. */
         void applyClamp() {
             if (message == null || !message.member) return;
@@ -2014,6 +2069,11 @@ public final class MainActivity extends Activity {
     @SuppressWarnings("unchecked")
     private static List<String> castCalls(Object block) { return (List<String>) block; }
     /** Speech paragraphs and folded tool groups in real arrival order (falls back to tools-then-reply). */
+    private void appendSteerLine(SpannableStringBuilder out, String who, String status) {
+        int start = out.length(); out.append(who).append(" · ").append(steerLabel(status));
+        int color = status.equals("failed") ? ui.rose : status.equals("delivered") ? ui.emerald : ui.dim;
+        out.setSpan(new ForegroundColorSpan(color), start, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+    }
     private String steerLabel(String status) {
         return status.equals("delivered") ? t("已送达 Bot 上下文", "Delivered to Bot context") : status.equals("failed")
                 ? t("送达未确认 · 不会自动重发", "Delivery unconfirmed · not automatically resent") : t("已排队 · 尚未送达", "Queued · not yet delivered");
@@ -2051,9 +2111,9 @@ public final class MainActivity extends Activity {
             else label = t("正在处理…", "Working…");
             // A queued member without a Run already shows its state in the identity line (team chats).
             if (run != null || direct) blocks.add(new StateLine(label, ui.dim, run != null && (run.thinking.length() > 0 || !run.tools.isEmpty())));
-        } else if (!value.historical && !live && !value.status.equals("completed")) {
-            blocks.add(new StateLine(statusLabel(value.status), value.status.equals("failed") ? ui.rose : ui.dim, run != null && (!run.tools.isEmpty() || run.thinking.length() > 0)));
         }
+        // A stopped/failed round already says so next to the Bot's name; tool rows and "View thinking"
+        // still open the execution details, so no second grey status row is added here.
         return blocks;
     }
     private static boolean runningTool(ChatState.Run run, List<String> calls) {
@@ -2466,6 +2526,12 @@ public final class MainActivity extends Activity {
         }
         return box;
     }
+    /** Back to its own timeline row (no copy button to share): tucked under the reply above it. */
+    private void undock(View line) {
+        if (line.getParent() == timeline) return;
+        if (line.getParent() != null) ((ViewGroup) line.getParent()).removeView(line);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-2, -2); params.setMargins(-ui.dp(4), -ui.dp(10), 0, ui.dp(10)); line.setLayoutParams(params);
+    }
     /** One dim line under a settled round: this round's total tokens and cache rate, nothing cumulative. */
     private View usageLine(String root) {
         UsageModel.Round round = totals == null ? null : totals.round(root);
@@ -2475,7 +2541,6 @@ public final class MainActivity extends Activity {
             line = ui.single("", 12.5f, ui.dim); line.setGravity(Gravity.CENTER_VERTICAL); line.setMinHeight(ui.dp(32));
             line.setPadding(ui.dp(4), 0, ui.dp(6), 0); line.setCompoundDrawablePadding(ui.dp(3)); ui.setEndIcon(line, "chevron_right", ui.dim, 12);
             ui.press(line, 0, 10); line.setOnClickListener(view -> backgroundTasks(root));
-            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-2, -2); params.setMargins(-ui.dp(4), -ui.dp(10), 0, ui.dp(10)); line.setLayoutParams(params);
             usageLines.put(root, line);
         }
         String text = t("本轮用量 ", "This round ") + (round.tokens == null ? t("未知", "unknown") : usageText(round.tokens, round.complete));
@@ -3545,8 +3610,8 @@ public final class MainActivity extends Activity {
         card.addView(change);
         body.addView(ui.sectionTitle(t("手机端", "On this phone")));
         LinearLayout about = settingsCard(body);
-        TextView text = ui.text(t("消息、附件、项目、授权、提问、权限模式、会话模型与推理、继续中断任务、Context 压缩、聊天记录搜索、全项目通知、Loop 计划（查看/停止/恢复）、保存的工作流（查看）、产物与文件夹（ZIP）下载和已有远程项目的 SSH 重连都复用电脑端 API；Provider、技能编辑、新建 Loop 与工作流编辑、新建 SSH 主机与免密登录仍在电脑端设置。通知仅在 App 打开时同步，不提供后台推送。\nToken 只在本机加密保存，远程不能读取或重置服务器 Token。",
-                "Messages, attachments, projects, approvals, questions, permission modes, conversation model & reasoning, continuing stopped work, context compaction, chat search, all-project notifications, Loop plans (view/stop/resume), saved workflows (view), artifact and folder (ZIP) downloads and SSH reconnect use the same server APIs. Providers, skill editing, creating Loops and editing workflows, new SSH hosts and passwordless login stay on your computer. Notifications sync only while the app is open; there is no background push.\nThe Token stays encrypted on this device and cannot be read or reset remotely."), 14, ui.muted);
+        TextView text = ui.text(t("对话、授权、文件、Loop 等日常操作都可以在手机上直接处理，任务始终在电脑上运行。服务商、技能、新建 Loop/工作流、新 SSH 主机等配置请在电脑上完成。\n通知只在 App 打开时同步；凭据只在本机加密保存。",
+                "Chats, approvals, files, Loops and other everyday actions work right here; tasks always run on the computer. Configure providers, skills, new Loops/workflows and new SSH hosts on the computer.\nNotifications sync only while the app is open; credentials stay encrypted on this phone."), 14, ui.muted);
         text.setLineSpacing(0, 1.45f); text.setPadding(ui.dp(16), ui.dp(14), ui.dp(16), ui.dp(14)); about.addView(text);
         TextView version = ui.single("BotsTeam " + BuildConfig.VERSION_NAME + " · Android " + Build.VERSION.RELEASE, 12.5f, ui.dim); version.setGravity(Gravity.CENTER);
         version.setPadding(0, ui.dp(18), 0, 0); body.addView(version, new LinearLayout.LayoutParams(-1, -2));
@@ -3585,7 +3650,7 @@ public final class MainActivity extends Activity {
     }
     /** Rebuilds the visible UI in the selected palette without reconnecting or touching drafts/state. */
     private void applyTheme() {
-        ui = new NativeUi(this); setTheme(ui.themeStyle()); ui.applySystemBars(getWindow());
+        ui = new NativeUi(this); setTheme(ui.themeStyle()); ui.applySystemBars(getWindow()); ui.onSheet = this::clearSystemToast;
         root.setBackgroundColor(ui.canvas);
         closeDetail(); closeTasks();
         if (api != null) showShell();
@@ -4352,7 +4417,7 @@ public final class MainActivity extends Activity {
         input.setOnEditorActionListener((view, action, event) -> { main.removeCallbacks(searchDebounce); runSearch(false); hideKeyboard(); return true; });
         if (searchHits.isEmpty() && !searchQuery.trim().isEmpty()) runSearch(false);
         else if (searchHits.isEmpty()) { input.requestFocus(); main.postDelayed(() -> ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE)).showSoftInput(input, 0), 200); }
-        else searchStatus.setText(t("找到 " + searchHits.size() + " 条", searchHits.size() + " results"));
+        else searchStatus.setText(t("找到 " + searchHits.size() + " 条", searchHits.size() + (searchHits.size() == 1 ? " result" : " results")));
         if (!searchHits.isEmpty()) searchMore.setVisibility(searchBefore > 0 && searchHits.size() < 200 ? View.VISIBLE : View.GONE);
     }
     private void runSearch(boolean append) {
@@ -4375,7 +4440,7 @@ public final class MainActivity extends Activity {
             searchMore.setText(t("继续搜索较早记录", "Search older history")); searchMore.setVisibility(next > 0 && searchHits.size() < 200 ? View.VISIBLE : View.GONE);
             int count = searchHits.size();
             searchStatus.setText(count >= 200 ? t("已显示 200 条，请缩小关键词或项目范围。", "200 results shown; narrow your query or project scope.")
-                    : count > 0 ? t("找到 " + count + " 条" + (next > 0 ? "，还有较早记录可查" : ""), count + " results" + (next > 0 ? "; older history remains" : ""))
+                    : count > 0 ? t("找到 " + count + " 条" + (next > 0 ? "，还有较早记录可查" : ""), count + (count == 1 ? " result" : " results") + (next > 0 ? "; older history remains" : ""))
                     : next > 0 ? t("本批未命中，可继续搜索较早记录。", "No match in this batch. Continue into older history.") : t("没有匹配的记录。", "No matching history."));
         }, error -> {
             if (generation != searchGeneration || !panel.equals("search")) return;
@@ -4590,8 +4655,7 @@ public final class MainActivity extends Activity {
         loopsLoading = workflowsLoading = loopBusy = false; loopsStamp = workflowsStamp = ""; loopNote = "";
     }
     private void loopsPanel() {
-        ImageView refresh = ui.circleButton("refresh", t("刷新", "Refresh"), this::loadLoops);
-        LinearLayout frame = panelFrame("Loop", t("全部项目 · 打开时自动刷新", "All projects · refreshes while open"), this::closePanel, refresh);
+        LinearLayout frame = panelFrame("Loop", t("全部项目 · 打开时自动刷新", "All projects · refreshes while open"), this::closePanel);
         ScrollView scroll = new ScrollView(this); loopsBody = ui.column(0); loopsBody.setPadding(ui.dp(12), ui.dp(4), ui.dp(12), ui.dp(24));
         scroll.addView(loopsBody); frame.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         loopsStamp = ""; fillLoops(); loadLoops();
@@ -4615,11 +4679,11 @@ public final class MainActivity extends Activity {
         String stamp = (loopJobs == null ? "-" : loopJobs.toString()) + "|" + loopsLoading + loopsFailed + loopBusy + loopNote + zh() + projects.length() + (System.currentTimeMillis() / 60000);
         if (stamp.equals(loopsStamp)) return;
         loopsStamp = stamp; loopsBody.removeAllViews();
-        TextView hint = ui.text(t("App 必须在电脑上保持运行；睡眠或退出时不执行，忙时不重叠、不补跑。手机可查看、停止和恢复；新建计划请用电脑端 Loop 面板，或在项目会话里让 Bot 帮你设置。",
-                "The App must stay running on the computer; nothing runs while it sleeps or is closed, and busy runs never overlap or catch up. Here you can view, stop and resume plans; create them in the desktop Loop panel or ask a Bot in a project chat."), 12.5f, ui.dim);
+        TextView hint = ui.text(t("Loop 只在电脑上的 App 运行时执行。这里可以查看、停止和恢复；新建请在电脑端，或在项目会话里让 Bot 设置。",
+                "Loops run only while the App is running on the computer. View, stop and resume them here; create them on the computer or ask a Bot in a project chat."), 12.5f, ui.dim);
         hint.setLineSpacing(0, 1.3f); hint.setPadding(ui.dp(8), ui.dp(4), ui.dp(8), ui.dp(10)); loopsBody.addView(hint);
         if (!loopNote.isEmpty()) { TextView note = ui.text(loopNote, 13, loopNoteError ? ui.rose : ui.emerald); note.setPadding(ui.dp(8), 0, ui.dp(8), ui.dp(10)); note.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE); loopsBody.addView(note); }
-        if (loopsFailed) { TextView stale = ui.text(t("刷新失败，显示的是上次读取的结果。", "Refresh failed; showing the last loaded list."), 12.5f, ui.amber); stale.setPadding(ui.dp(8), 0, ui.dp(8), ui.dp(8)); loopsBody.addView(stale); }
+        if (loopsFailed) { TextView stale = ui.text(t("暂时无法更新，显示的是上次读取的结果；会自动重试。", "Could not update; showing the last loaded list. Retrying automatically."), 12.5f, ui.amber); stale.setPadding(ui.dp(8), 0, ui.dp(8), ui.dp(8)); loopsBody.addView(stale); }
         if (loopJobs == null) { TextView wait = ui.text(loopsFailed ? t("无法读取 Loop 计划。", "Could not load Loop plans.") : t("正在读取 Loop 计划…", "Loading Loop plans…"), 14, ui.muted); wait.setPadding(ui.dp(8), ui.dp(12), ui.dp(8), 0); loopsBody.addView(wait); return; }
         if (loopJobs.length() == 0) {
             TextView none = ui.text(t("还没有 Loop 计划。", "No Loop plans yet."), 14, ui.muted); none.setPadding(ui.dp(8), ui.dp(12), ui.dp(8), 0); loopsBody.addView(none); return;
@@ -4724,8 +4788,7 @@ public final class MainActivity extends Activity {
     }
 
     private void workflowsPanel() {
-        ImageView refresh = ui.circleButton("refresh", t("刷新", "Refresh"), this::loadWorkflows);
-        LinearLayout frame = panelFrame(t("工作流", "Workflows"), t("全局 · 在电脑端编辑", "Global · edit on your computer"), this::closePanel, refresh);
+        LinearLayout frame = panelFrame(t("工作流", "Workflows"), t("全局 · 在电脑端编辑", "Global · edit on your computer"), this::closePanel);
         ScrollView scroll = new ScrollView(this); workflowsBody = ui.column(0); workflowsBody.setPadding(ui.dp(12), ui.dp(4), ui.dp(12), ui.dp(24));
         scroll.addView(workflowsBody); frame.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         workflowsStamp = ""; fillWorkflows(); loadWorkflows();
@@ -4746,11 +4809,15 @@ public final class MainActivity extends Activity {
         String stamp = (workflowRows == null ? "-" : workflowRows.toString()) + "|" + workflowsLoading + workflowsFailed + zh() + bots.length();
         if (stamp.equals(workflowsStamp)) return;
         workflowsStamp = stamp; workflowsBody.removeAllViews();
-        TextView hint = ui.text(t("保存的固定流程：每步指定 Bot 做什么、等哪几步。Leader 会在合适时自动选用；Loop 也可以按工作流重复执行。新建和编辑请在电脑端进行。",
-                "Saved fixed processes: each step names a Bot, what it does and which steps it waits for. The Leader uses one when it fits, and a Loop can repeat one. Create and edit them on your computer."), 12.5f, ui.dim);
+        TextView hint = ui.text(t("固定流程模板：每步写明哪个 Bot、做什么、等哪几步。Leader 会在合适时选用，Loop 也能重复执行。",
+                "Fixed process templates: each step names a Bot, what it does and what it waits for. The Leader uses one when it fits; a Loop can repeat one."), 12.5f, ui.dim);
         hint.setLineSpacing(0, 1.3f); hint.setPadding(ui.dp(8), ui.dp(4), ui.dp(8), ui.dp(10)); workflowsBody.addView(hint);
-        if (workflowsFailed) { TextView stale = ui.text(t("刷新失败，显示的是上次读取的结果。", "Refresh failed; showing the last loaded list."), 12.5f, ui.amber); stale.setPadding(ui.dp(8), 0, ui.dp(8), ui.dp(8)); workflowsBody.addView(stale); }
-        if (workflowRows == null) { TextView wait = ui.text(workflowsFailed ? t("无法读取工作流。", "Could not load workflows.") : t("正在读取工作流…", "Loading workflows…"), 14, ui.muted); wait.setPadding(ui.dp(8), ui.dp(12), ui.dp(8), 0); workflowsBody.addView(wait); return; }
+        if (workflowsFailed && workflowRows != null) { TextView stale = ui.text(t("读取失败，显示的是上次的结果 · 点按重试", "Could not reload; showing the last list · tap to retry"), 12.5f, ui.amber); stale.setPadding(ui.dp(8), ui.dp(4), ui.dp(8), ui.dp(8)); ui.press(stale, 0, 10); stale.setOnClickListener(view -> loadWorkflows()); workflowsBody.addView(stale); }
+        if (workflowRows == null) {
+            TextView wait = ui.text(workflowsFailed ? t("无法读取工作流 · 点按重试", "Could not load workflows · tap to retry") : t("正在读取工作流…", "Loading workflows…"), 14, ui.muted); wait.setPadding(ui.dp(8), ui.dp(12), ui.dp(8), ui.dp(12));
+            if (workflowsFailed) { ui.press(wait, 0, 10); wait.setOnClickListener(view -> loadWorkflows()); }
+            workflowsBody.addView(wait); return;
+        }
         if (workflowRows.length() == 0) { TextView none = ui.text(t("还没有保存的工作流。", "No saved workflows yet."), 14, ui.muted); none.setPadding(ui.dp(8), ui.dp(12), ui.dp(8), 0); workflowsBody.addView(none); return; }
         for (int i = 0; i < workflowRows.length(); i++) {
             JSONObject flow = workflowRows.optJSONObject(i); if (flow == null) continue;

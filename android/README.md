@@ -3,7 +3,7 @@
 A **native Android client** using Java/platform views and the existing BotsTeam HTTPS APIs. No embedded WebView, JavaScript bridge, Compose/runtime dependencies, background service, or model runtime on the phone.
 
 - App/package: **BotsTeam** / `com.chi.botsteam.android`
-- Version: **3.9-native**, versionCode **12**
+- Version: **3.10-native**, versionCode **13**
 - Android 8.0+ (min SDK 26), compile/target SDK **36**
 - Gradle **8.14.3**, Android Gradle Plugin **8.13.2**, Java **17**, Build Tools **36.0.0**
 - Permissions: `android.permission.INTERNET` and `ACCESS_NETWORK_STATE` (foreground network-change callback only)

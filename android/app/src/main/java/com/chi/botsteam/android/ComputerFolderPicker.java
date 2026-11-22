@@ -57,6 +57,8 @@ final class ComputerFolderPicker {
         return new JSONObject().put(key, value).put(key2, value2);
     }
     private boolean active() { return valid.getAsBoolean() && sheet != null && sheet.isShowing(); }
+    /** The picker sheet while it is on screen, else null. */
+    Dialog openSheet() { return sheet != null && sheet.isShowing() ? sheet : null; }
     void close() {
         generation++;
         if (inputDialog != null) { inputDialog.dismiss(); inputDialog = null; }

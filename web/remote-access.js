@@ -17,41 +17,55 @@
         root.append(node("p", "field-hint", this.text("你正在远程访问。Token 只能在电脑本地的「设置 → 远程访问」查看或重置；其他工作台功能保持共用。", "You are connected remotely. View or reset the Token only in the computer's local Settings → Remote access. Other workbench features are shared.")));
         return false;
       }
-      const card = node("section", "remote-access-card"), row = node("div", "setting-row"), description = node("div"), label = node("label", "", this.text("允许远程访问", "Allow remote access"));
+      // Order follows what a user actually does: turn on → choose how the phone
+      // reaches this computer → scan → manage devices. The shared Token is an
+      // advanced fallback, so it lives in a collapsed section at the end.
+      const card = node("section", "remote-access-card"), row = node("div", "setting-row"), description = node("div"), label = node("label", "", this.text("允许手机远程访问", "Allow phone & remote access"));
       this.toggle = node("input", "switch-input"); this.toggle.id = "remote-access-enabled"; this.toggle.type = "checkbox"; label.htmlFor = this.toggle.id;
-      description.append(label, node("p", "field-hint", this.text("关闭后立即断开远程连接，本地使用不受影响。", "Turning this off disconnects remote sessions without affecting local use.")));
+      description.append(label, node("p", "field-hint", this.text("手机连上后可继续对话、看项目、处理授权；任务仍在这台电脑上运行。关闭后立即断开远程连接，本地使用不受影响。", "Continue chats, browse projects and handle approvals from your phone; tasks still run on this computer. Turning this off disconnects remote sessions; local use is unaffected.")));
       row.append(description, this.toggle);
-      const tokenLabel = node("label", "", "Token"); tokenLabel.htmlFor = "remote-access-token";
-      this.token = node("input", "grok-input"); this.token.id = "remote-access-token"; this.token.type = "password"; this.token.readOnly = true; this.token.autocomplete = "off"; this.token.spellcheck = false; this.token.setAttribute("aria-label", this.text("远程访问 Token", "Remote access Token"));
-      this.show = node("button", "grok-btn grok-btn-subtle", this.text("显示", "Show")); this.show.type = "button"; this.show.setAttribute("aria-pressed", "false");
-      const tokenRow = node("div", "remote-token-row"); tokenRow.append(this.token, this.show);
-      const actions = node("div", "remote-token-actions");
-      this.copy = node("button", "grok-btn grok-btn-primary", this.text("复制 Token", "Copy Token"));
-      this.rotate = node("button", "grok-btn grok-btn-subtle", this.text("重置 Token", "Reset Token"));
-      this.refresh = node("button", "grok-btn grok-btn-subtle", this.text("刷新", "Refresh"));
-      for (const button of [this.copy, this.rotate, this.refresh]) button.type = "button";
-      actions.append(this.copy, this.rotate, this.refresh);
-      const note = node("p", "remote-access-note", this.text("推荐用下方「连接手机」扫码：每台设备有独立凭据，可单独移除。连接使用 HTTPS；Mac 和 BotsTeam 需保持运行。Token 等同工作台钥匙，请勿公开分享。", "Prefer “Connect a phone” below: each device gets its own credential and can be removed separately. HTTPS is required. Keep the Mac and BotsTeam running. The Token is your workbench key; never share it publicly."));
       this.status = node("p", "remote-access-feedback"); this.status.setAttribute("role", "status"); this.status.setAttribute("aria-live", "polite");
-      card.append(row, tokenLabel, tokenRow, actions, note, this.status); root.append(card);
-      const pairing = node("section", "remote-connection-card"), addressLabel = node("label", "", this.text("手机连接地址（只设置一次）", "Phone connection address (set once)"));
+      card.append(row, this.status);
+      // Step 2: routes. LAN first — zero setup at home; HTTPS for use away from it.
+      const pairing = node("section", "remote-connection-card");
+      pairing.append(node("h4", "remote-pairing-title", this.text("手机怎么连到这台电脑", "How the phone reaches this computer")));
+      const lanRow = node("div", "setting-row"), lanText = node("div"), lanLabel = node("label", "", this.text("同一 Wi‑Fi 直连", "Same Wi‑Fi (LAN)"));
+      this.lanToggle = node("input", "switch-input"); this.lanToggle.id = "remote-lan-enabled"; this.lanToggle.type = "checkbox"; lanLabel.htmlFor = this.lanToggle.id;
+      lanText.append(lanLabel, node("p", "field-hint", this.text("在家或办公室最省事：无需反代，扫码即连。明文 HTTP，只在信任的网络打开；仅已配对设备可登录，且不能输入密钥。", "Easiest at home or the office: no proxy, just scan. Cleartext HTTP, trusted networks only. Only paired devices can sign in, and secrets cannot be entered.")));
+      lanRow.append(lanText, this.lanToggle); this.lanToggle.addEventListener("change", () => this.mutateLAN());
+      const addressLabel = node("label", "", this.text("外出使用：HTTPS 地址（可选，只设一次）", "Away from home: HTTPS address (optional, set once)"));
       addressLabel.htmlFor = "remote-public-url";
       this.address = node("input", "grok-input"); this.address.id = "remote-public-url"; this.address.type = "url"; this.address.placeholder = "https://bots.example.com"; this.address.autocomplete = "off"; this.address.spellcheck = false; this.address.maxLength = 2048;
       const addressRow = node("div", "remote-token-row");
       this.saveAddress = node("button", "grok-btn grok-btn-subtle", this.text("保存地址", "Save address")); this.saveAddress.type = "button";
       addressRow.append(this.address, this.saveAddress);
-      this.copyConnectionButton = node("button", "grok-btn grok-btn-subtle", this.text("复制手机连接资料", "Copy phone connection details")); this.copyConnectionButton.type = "button";
-      this.bundle = node("textarea", "grok-input remote-connection-bundle"); this.bundle.readOnly = true; this.bundle.hidden = true; this.bundle.setAttribute("aria-label", this.text("连接资料（含 Token，请勿分享）", "Connection details (contains Token; keep private)"));
-      const hint = node("p", "field-hint", this.text("填手机能访问的 HTTPS 根地址，不填 /api。入口（cloudflared、Tailscale 或局域网 HTTPS 反代）需自行配置，BotsTeam 不会自动创建公网隧道。", "Use an HTTPS origin the phone can reach, without /api. Set up the entry yourself (cloudflared, Tailscale or a LAN HTTPS proxy); BotsTeam never creates a public tunnel."));
-      const legacy = node("details", "remote-access-note"); legacy.append(node("summary", "", this.text("其他方式：复制连接资料（含共用 Token）", "Other way: copy connection details (shared Token)")), node("p", "", this.text("三行资料包含所有设备共用的长期 Token，只能通过重置 Token 撤销。在 APK 选择「粘贴连接资料」导入。", "The three lines contain the long-lived shared Token, revocable only by resetting it. Import with “Paste details” in the APK.")), this.copyConnectionButton, this.bundle);
-      const technical = node("details", "remote-access-note"); technical.append(node("summary", "", this.text("局域网与反向代理说明", "LAN & reverse proxy setup")), node("p", "", this.text("本机与局域网默认监听 8099；手机仍须经可信 HTTPS 连接。本机 cloudflared 指向 127.0.0.1:8099，其他设备反代用本机局域网 IP。保留外部 Host，不改写为 localhost。", "The server listens on port 8099 locally and on the LAN; phones still use trusted HTTPS. Local cloudflared targets 127.0.0.1:8099; a proxy on another device uses this computer's LAN IP. Preserve the external Host; never rewrite it to localhost.")));
+      const hint = node("p", "field-hint", this.text("填手机能访问的 HTTPS 根地址，不带 /api。入口（cloudflared、Tailscale 或局域网 HTTPS 反代）需自行配置，BotsTeam 不会自动创建公网隧道。", "An HTTPS origin the phone can reach, without /api. Set up the entry yourself (cloudflared, Tailscale or a LAN HTTPS proxy); BotsTeam never creates a public tunnel."));
+      pairing.append(lanRow, addressLabel, addressRow, hint);
+      // Step 3: QR pairing and the device list.
       this.phone?.close(true);
       this.phone = window.BotsTeamRemotePairing ? new window.BotsTeamRemotePairing({ request: (path, options) => this.request(path, options), language: this.options.language }) : null;
-      const lanRow = node("div", "setting-row"), lanText = node("div"), lanLabel = node("label", "", this.text("允许局域网直连", "Allow LAN access"));
-      this.lanToggle = node("input", "switch-input"); this.lanToggle.id = "remote-lan-enabled"; this.lanToggle.type = "checkbox"; lanLabel.htmlFor = this.lanToggle.id;
-      lanText.append(lanLabel, node("p", "field-hint", this.text("同一 Wi‑Fi 下扫码即连，无需反代。明文 HTTP，只在信任的网络打开；仅已配对设备可登录，且不能输入密钥。", "Scan and connect on the same Wi‑Fi, no proxy needed. Cleartext HTTP: trusted networks only. Only paired devices can sign in, and secrets cannot be entered.")));
-      lanRow.append(lanText, this.lanToggle); this.lanToggle.addEventListener("change", () => this.mutateLAN());
-      pairing.append(addressLabel, addressRow, hint, lanRow); this.phone?.mount(pairing); pairing.append(legacy, technical); card.appendChild(pairing);
+      this.phone?.mount(pairing);
+      card.append(pairing);
+      // Advanced: shared Token, three-line details and proxy notes.
+      const advanced = node("details", "remote-access-advanced");
+      advanced.append(node("summary", "", this.text("高级：共用 Token 与其他连接方式", "Advanced: shared Token & other ways to connect")));
+      const tokenLabel = node("label", "", this.text("共用 Token", "Shared Token")); tokenLabel.htmlFor = "remote-access-token";
+      this.token = node("input", "grok-input"); this.token.id = "remote-access-token"; this.token.type = "password"; this.token.readOnly = true; this.token.autocomplete = "off"; this.token.spellcheck = false; this.token.setAttribute("aria-label", this.text("远程访问 Token", "Remote access Token"));
+      this.show = node("button", "grok-btn grok-btn-subtle", this.text("显示", "Show")); this.show.type = "button"; this.show.setAttribute("aria-pressed", "false");
+      const tokenRow = node("div", "remote-token-row"); tokenRow.append(this.token, this.show);
+      const actions = node("div", "remote-token-actions");
+      this.copy = node("button", "grok-btn grok-btn-subtle", this.text("复制 Token", "Copy Token"));
+      this.rotate = node("button", "grok-btn grok-btn-subtle", this.text("重置 Token", "Reset Token"));
+      this.refresh = node("button", "grok-btn grok-btn-subtle", this.text("刷新", "Refresh"));
+      for (const button of [this.copy, this.rotate, this.refresh]) button.type = "button";
+      actions.append(this.copy, this.rotate, this.refresh);
+      const note = node("p", "remote-access-note", this.text("扫码配对更好：每台设备独立凭据，可单独移除。共用 Token 等同工作台钥匙，所有使用它的设备只能通过「重置 Token」一起撤销，请勿公开分享。", "Prefer QR pairing: each device gets its own credential and can be removed separately. The shared Token is your workbench key; devices using it can only be revoked together by resetting it. Never share it publicly."));
+      this.copyConnectionButton = node("button", "grok-btn grok-btn-subtle", this.text("复制手机连接资料", "Copy phone connection details")); this.copyConnectionButton.type = "button";
+      this.bundle = node("textarea", "grok-input remote-connection-bundle"); this.bundle.readOnly = true; this.bundle.hidden = true; this.bundle.setAttribute("aria-label", this.text("连接资料（含 Token，请勿分享）", "Connection details (contains Token; keep private)"));
+      const legacy = node("p", "remote-access-note", this.text("连接资料是「地址 + 共用 Token」三行文本，需先保存 HTTPS 地址；在 APK 连接页点「其他方式：粘贴连接资料」导入。", "Connection details are three lines (address + shared Token) and need a saved HTTPS address. Import them with “Other way: paste connection details” on the APK connection screen."));
+      const technical = node("p", "remote-access-note", this.text("端口与反代：默认监听 8099（本机与局域网）。本机 cloudflared 指向 127.0.0.1:8099，其他设备上的反代指向本机局域网 IP:8099；保留外部 Host，不要改写成 localhost。", "Port & proxy: the server listens on 8099 (local and LAN). Local cloudflared targets 127.0.0.1:8099; a proxy on another device targets this computer's LAN IP:8099. Preserve the external Host; never rewrite it to localhost."));
+      advanced.append(tokenLabel, tokenRow, actions, note, legacy, this.copyConnectionButton, this.bundle, technical);
+      card.append(advanced); root.append(card);
       this.address.addEventListener("input", () => { this.hide(); this.lock(this.busy); });
       this.saveAddress.addEventListener("click", () => this.savePublicURL());
       this.copyConnectionButton.addEventListener("click", () => this.copyConnection());
@@ -85,7 +99,7 @@
     async mutate(rotate) {
       if (this.busy || !this.config) return;
       const enabled = this.toggle.checked;
-      if ((rotate || enabled && !this.config.enabled) && !confirm(rotate ? this.text("重置后旧 Token 和所有远程会话会立即失效，确定继续？", "Reset the Token and immediately revoke all remote sessions?") : this.text("开启后，持有 Token 的人可远程操作当前工作台，包括项目文件与命令。确定开启？", "Anyone holding the Token can operate this workbench remotely, including project files and commands. Enable?"))) { this.toggle.checked = this.config.enabled; return; }
+      if ((rotate || enabled && !this.config.enabled) && !confirm(rotate ? this.text("重置后旧 Token 和所有远程会话会立即失效，确定继续？", "Reset the Token and immediately revoke all remote sessions?") : this.text("开启后，已配对的设备和持有共用 Token 的人可远程操作当前工作台，包括项目文件与命令。确定开启？", "Paired devices and anyone holding the shared Token can operate this workbench remotely, including project files and commands. Enable?"))) { this.toggle.checked = this.config.enabled; return; }
       this.lock(true); this.hide(); this.feedback(this.text("正在保存…", "Saving…"));
       try { const data = await this.request(rotate ? "/api/remote-access/rotate" : "/api/remote-access", {method: rotate ? "POST" : "PUT", body: rotate ? {revision: this.config.revision} : {revision: this.config.revision, enabled}}); this.apply(data); this.feedback(rotate ? this.text("Token 已重置，旧远程连接已失效。", "Token reset; previous remote sessions revoked.") : data.enabled ? this.text("远程访问已开启。", "Remote access enabled.") : this.text("远程访问已关闭，本地不受影响。", "Remote access disabled; local access unaffected.")); }
       catch (error) {
