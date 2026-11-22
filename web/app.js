@@ -2225,7 +2225,7 @@
 
   // --- Modals & Drawer Management ---
   let workflowsManager = null, loopsManager = null;
-  const workflowView = {api: apiFetch, language: () => currentLang, employees: () => employees, name: employeeDisplayName, avatar: mountBotAvatar, project: () => currentProject};
+  const workflowView = {api: apiFetch, language: () => currentLang, employees: () => employees, name: employeeDisplayName, avatar: mountBotAvatar, project: () => currentProject, projectName: () => projectDisplayName(currentProject)};
   function getWorkflows() { if (!workflowsManager && window.BotsTeamWorkflows) workflowsManager = new window.BotsTeamWorkflows.Manager({...workflowView, onChange: list => loopsManager?.picker.setList(list)}); return workflowsManager; }
   function getLoops() {
     if (!loopsManager && window.BotsTeamLoops) loopsManager = new window.BotsTeamLoops.Manager({...workflowView, show:showModal, hide:hideModal, available:()=>!!currentProject && !isDirectoryless() && currentView.type === "project" && !historyMutationBusy(), viewConversation:job=>{ if (!conversationsUI?.selectLoop(job)) return false; loadTasks(); return true; }});

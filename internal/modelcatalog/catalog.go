@@ -257,6 +257,20 @@ func (v View) Hints(providerID, baseURL, modelID string) (Hints, bool) {
 	return h, true
 }
 
+// NoReasoning reports that every matching catalog source publishes the model as
+// non-reasoning. Discovery uses it so a new model such as gpt-4.1-mini is not
+// saved with reasoning on (Pi would then send an unsupported reasoning field).
+// Unknown or disputed models keep the generic default; saved choices win.
+func (v View) NoReasoning(providerID, baseURL, modelID string) bool {
+	candidates := v.candidates(providerID, baseURL, modelID)
+	for _, r := range candidates {
+		if r.hints.Reasoning {
+			return false
+		}
+	}
+	return len(candidates) > 0
+}
+
 func bounded(value string, limit int) string {
 	if len(value) > limit {
 		return ""

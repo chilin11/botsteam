@@ -2,6 +2,7 @@ package api
 
 import (
 	"botsteam/internal/browserhost"
+	"botsteam/internal/modelcatalog"
 	"botsteam/internal/piruntime"
 	"context"
 	"encoding/json"
@@ -757,6 +758,14 @@ func (s *Server) handleTestProvider(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("Model discovery failed: %v", err))
 		return
+	}
+	// Model lists rarely say whether a model reasons; use published catalog
+	// metadata only to turn it off. The editor keeps any saved value.
+	view := modelcatalog.Default().View()
+	for i := range models {
+		if models[i].Reasoning && view.NoReasoning(req.ID, req.BaseURL, models[i].ID) {
+			models[i].Reasoning = false
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":     true,

@@ -128,6 +128,13 @@ func TestHintsDescribeModelsForPreselectionOnly(t *testing.T) {
 	if _, ok := m.Hints("openai", "https://api.openai.com/v1", "no-such-model-xyz"); ok {
 		t.Fatal("unknown models have no hints")
 	}
+	v := m.View()
+	if !v.NoReasoning("openai", "https://api.openai.com/v1", "gpt-4.1-mini") {
+		t.Fatal("gpt-4.1-mini is published as non-reasoning")
+	}
+	if v.NoReasoning("openai", "https://api.openai.com/v1", "gpt-5") || v.NoReasoning("openai", "https://api.openai.com/v1", "no-such-model-xyz") {
+		t.Fatal("reasoning and unknown models must not be turned off")
+	}
 	if d := m.Lookup("openai", "https://api.openai.com/v1", "gpt-5"); d.ContextWindow != 400000 || d.MaxTokens != 128000 {
 		t.Fatalf("capacity lookup unchanged by hints refactor: %+v", d)
 	}

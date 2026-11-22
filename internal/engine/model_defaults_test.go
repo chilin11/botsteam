@@ -47,6 +47,13 @@ func TestEmployeeDefaultSelectionDoesNotRewriteProfiles(t *testing.T) {
 	if err != nil || resolved.ProviderID != "explicit" || resolved.ModelID != "leader-model" || resolved.ThinkingLevel != "off" || !resolved.AutoCompact || resolved.Instructions != "keep" || child.ProviderID != "default" {
 		t.Fatal(resolved, err)
 	}
+	// A directoryless chat has no project Leader but still follows the team
+	// Leader, matching the Bot list, instead of the first sorted model.
+	direct := &core.Project{ID: core.DirectorylessProjectID(child.ID), Mode: core.ModeDirect, DefaultEmployeeID: child.ID}
+	resolved, err = e.ResolveEmployeeModel(ctx, direct, child)
+	if err != nil || resolved.ProviderID != "explicit" || resolved.ModelID != "leader-model" {
+		t.Fatal("directoryless chat did not follow the team Leader", resolved, err)
+	}
 	child.ProviderID = "user"
 	child.ModelID = "chosen-by-user"
 	resolved, err = e.ResolveEmployeeModel(ctx, p, child)

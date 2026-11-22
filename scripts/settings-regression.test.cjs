@@ -169,6 +169,12 @@ test('a pasted full endpoint URL is trimmed, its protocol detected and a known s
   assert.equal(f.wizard.detectEndpoint('https://gw.example.com/v1?key=x', P), null);
   assert.equal(f.wizard.hostName('https://api.my-gateway.io/v1'), 'my-gateway');
   assert.equal(f.wizard.hostName('http://localhost:8000/v1'), 'local-8000');
+  // Bare hosts get a scheme (http only for loopback); Gemini operation URLs keep only the API root.
+  const bare = f.wizard.detectEndpoint('api.deepseek.com/v1', P);
+  assert.equal(bare.baseUrl, 'https://api.deepseek.com/v1'); assert.equal(bare.schemed, true); assert.equal(bare.preset.id, 'deepseek');
+  assert.equal(f.wizard.detectEndpoint('localhost:11434/v1/chat/completions', []).baseUrl, 'http://localhost:11434/v1');
+  assert.equal(f.wizard.detectEndpoint('openai', P), null, 'a word is not a host');
+  assert.equal(f.wizard.detectEndpoint('https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:streamGenerateContent', []).baseUrl, 'https://generativelanguage.googleapis.com/v1beta');
 });
 
 test('pasting into a custom endpoint fills protocol and a unique provider ID; a typed ID is kept', () => {

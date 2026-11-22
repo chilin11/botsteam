@@ -79,3 +79,20 @@
 - 当前会话导出 Markdown、表格复制为 Markdown／导出 CSV、Mermaid 渲染、`@文件` 引用、编辑已发送消息／分叉、会话置顶。原生选择 + `⌘C`、单条回复复制、↑ 召回可部分替代。
 - 应用内检查更新；macOS 公证（当前为本机自签名 + ad-hoc DMG，换机安装会触发 Gatekeeper 提示）。
 - 设置里保存角色会把 API 解析出的默认模型写成显式选择（既有行为）；之后删除该服务商时依靠上面的 `model_unavailable` 提示引导改选。
+
+## 上线前基础场景（第三轮）
+
+隔离后端 + 假 OpenAI 兼容上游 + 无头 Chrome（CDP）+ 用户级 sshd（127.0.0.1，独立 host key 与远端 HOME），按真实 UI 操作走 Provider / Role / Remote SSH / Loop；对照 PI-Desktop 最新源码（Provider 端点归一、SSH bootstrap `uname` 探测）。
+
+| 问题 | 处理 |
+| --- | --- |
+| 无目录单聊里未单独设模型的 Bot：侧栏/设置显示跟随 Leader，实际运行却用按字母序第一个模型 | `ResolveEmployeeModel`：项目没有 Leader（无目录单聊）时跟随团队 Leader `bot_leader` |
+| 新服务商自动发现的 `gpt-4.1-mini` 等非推理模型被存成 `reasoning:true`，请求带 `reasoning_effort`（官方 API 会 400） | `/api/providers/test` 仅当 models.dev 所有匹配来源都发布为非推理时设 `reasoning:false`；已保存的值不改 |
+| 裸域名 / `localhost:端口` 不补协议；Gemini 完整接口 URL 不去 `/models/...` | `detectEndpoint` 补 `https://`（回环为 `http://`），Gemini 去掉操作路径 |
+| SSH 选错系统/架构（默认 Linux x64）只显示 “Failed · EOF” | 认证后、安装前执行 `uname -s; uname -m`；不一致给出 `remote_platform_mismatch` 与「改为探测到的平台并编辑」按钮，不自动改已保存配置；探测失败或输出不可信时保持原流程 |
+| Loop 最后一行写成 `**LOOP_STATUS: COMPLETE**` 等 Markdown 形式即被判无效并暂停 | 仍要求独立最后一行、不能带正文前缀，但容忍 `*`/`` ` ``/`_` 包裹、末尾句号、大小写与冒号空格 |
+| Loop 弹窗英文显示 “Project：botsteam (当前工作区)” | 与侧栏共用 `projectDisplayName`，英文用半角冒号 |
+
+实测通过：Provider 添加/自动发现/推荐/保存/401·不通·404 提示；Role 改模型、新建、删除；SSH 指纹确认→安装批准→Ready→远端 read/授权后 bash→sshd 重启后发消息自动重连；Loop 按次数（暂停后恢复跑完）、按间隔到结束时间自动完成、手动停止、侧栏 Loop 组。
+
+观察（未改）：新建 Bot 与「Match team lead」都把 Leader 当前模型显式写入，之后改 Leader 模型不会跟随；预置成员留空才跟随。

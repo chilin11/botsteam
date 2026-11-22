@@ -405,6 +405,10 @@ func (m *Manager) connect(c *connection, credentials Credentials) {
 		failure(fmt.Errorf("%w: windows_DACL_nofollow_CAS_and_native_PowerShell_validation_pending", ErrUnsupported))
 		return
 	}
+	if e = checkRemotePlatform(ctx, client, c.profile); e != nil {
+		failure(e)
+		return
+	}
 	if !targetAvailable(m.opts, c.profile, runtime.GOOS, runtime.GOARCH) {
 		failure(fmt.Errorf("%w: client_or_remote_capability_unavailable: %s", ErrUnsupported, ValidationKey(c.profile)))
 		return

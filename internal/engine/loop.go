@@ -17,12 +17,17 @@ func loopStatus(text string) string {
 	if i := strings.LastIndexByte(text, '\n'); i >= 0 {
 		text = strings.TrimSpace(text[i+1:])
 	}
+	// Still the whole final line, but tolerate Markdown wrapping models often
+	// add (**…**, `…`), a trailing period and spacing around the colon, so one
+	// formatting slip does not pause an unattended plan.
+	text = strings.TrimRight(strings.Trim(text, "*_` \t"), ".。")
+	text = strings.ReplaceAll(strings.ToUpper(strings.Trim(text, "*_` \t")), " ", "")
 	switch text {
-	case "LOOP_STATUS: COMPLETE":
+	case "LOOP_STATUS:COMPLETE":
 		return "COMPLETE"
-	case "LOOP_STATUS: CONTINUE":
+	case "LOOP_STATUS:CONTINUE":
 		return "CONTINUE"
-	case "LOOP_STATUS: BLOCKED":
+	case "LOOP_STATUS:BLOCKED":
 		return "BLOCKED"
 	default:
 		return ""

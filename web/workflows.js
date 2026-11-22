@@ -322,7 +322,7 @@
       for (const button of this.ui.modes) { const on = button.dataset.mode === this.mode; button.setAttribute("aria-checked", String(on)); button.tabIndex = on ? 0 : -1; }
       this.ui.botGroup.hidden = this.mode !== "bot"; this.ui.group.hidden = this.mode !== "workflow";
       const project = this.options.project(), en = this.english, leader = this.leader(), who = leader ? this.options.name(leader) : "Leader";
-      this.ui.scope.textContent = `${en ? "Project" : "项目"}：${project?.name || project?.id || ""} · ${this.mode === "workflow" ? (en ? `Dedicated Loop conversation; ${who} runs the frozen DAG once per run. Go controls repetition.` : `Loop 专属会话；${who} 每次执行完整冻结 DAG 一遍，由 Go 控制重复。`) : (en ? "Dedicated Loop conversation for one Bot; Go controls repetition." : "单 Bot 的 Loop 专属会话，由 Go 控制重复。")}`;
+      this.ui.scope.textContent = `${en ? "Project: " : "项目："}${this.options.projectName?.() || project?.name || project?.id || ""} · ${this.mode === "workflow" ? (en ? `Dedicated Loop conversation; ${who} runs the frozen DAG once per run. Go controls repetition.` : `Loop 专属会话；${who} 每次执行完整冻结 DAG 一遍，由 Go 控制重复。`) : (en ? "Dedicated Loop conversation for one Bot; Go controls repetition." : "单 Bot 的 Loop 专属会话，由 Go 控制重复。")}`;
       if (this.mode === "workflow") this.render();
       this.options.onChange?.();
     }

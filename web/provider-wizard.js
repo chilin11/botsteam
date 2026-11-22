@@ -29,11 +29,21 @@
     return url ? `${url.protocol}//${url.host}${url.pathname.replace(/\/+$/, "")}` : "";
   }
   // detectEndpoint(raw, presets) → {baseUrl, api, preset, trimmed} or null.
+  // Like PI-Desktop: a bare host ("api.deepseek.com", "localhost:11434/v1") is
+  // completed inside the origin the user named — http for loopback, else https.
+  function withScheme(raw) {
+    const text = String(raw || "").trim();
+    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(text) || !/^(localhost|\[::1\]|[a-z0-9-]+(\.[a-z0-9-]+)+)(:\d{1,5})?(\/\S*)?$/i.test(text)) return text;
+    return (/^(localhost|127\.\d+\.\d+\.\d+|\[::1\])(:|\/|$)/i.test(text) ? "http://" : "https://") + text;
+  }
   function detectEndpoint(raw, presets) {
-    const url = parseURL(raw);
+    const schemedText = withScheme(raw), schemed = schemedText !== String(raw || "").trim();
+    const url = parseURL(schemedText);
     if (!url || url.search || url.hash) return null;
     let path = url.pathname.replace(/\/+$/, ""), api = "";
     for (const [pattern, kind] of suffixes) if (pattern.test(path)) { path = path.replace(pattern, ""); api = kind; break; }
+    // Gemini operation URLs: …/v1beta/models/<model>:generateContent → …/v1beta
+    if (url.hostname === "generativelanguage.googleapis.com") path = path.replace(/\/models(\/[^/]*)?$/i, "");
     const baseUrl = `${url.protocol}//${url.host}${path}`;
     let preset = null, best = 0;
     for (const item of presets) {
@@ -41,7 +51,7 @@
       if (prefix && (baseUrl === prefix || baseUrl.startsWith(prefix + "/") || prefix.startsWith(baseUrl + "/")) && prefix.length > best) { preset = item; best = prefix.length; }
     }
     if (!api && url.hostname === "generativelanguage.googleapis.com") api = "google-generative-ai";
-    return { baseUrl, api: api || preset?.api || "", preset, trimmed: baseUrl !== String(raw).trim().replace(/\/+$/, "") };
+    return { baseUrl, api: api || preset?.api || "", preset, trimmed: baseUrl !== schemedText.replace(/\/+$/, ""), ...(schemed ? { schemed: true } : {}) };
   }
   // English UI drops the Chinese half of "中文 / English" names only.
   function displayName(preset, english) { return english && /[\u3400-\u9fff]/.test(preset.name.split(" / ")[0]) ? preset.name.split(" / ").at(-1) : preset.name; }
@@ -197,6 +207,7 @@
       const input = this.el("prov-url-input"), found = detectEndpoint(input.value, window.BotsTeamProviderPresets || []);
       if (!found) return;
       const notes = [];
+      if (found.schemed) { input.value = found.baseUrl; notes.push(this.text(`已补全 ${found.baseUrl.split("://")[0]}://`, `added ${found.baseUrl.split("://")[0]}://`)); }
       if (found.trimmed) { input.value = found.baseUrl; notes.push(this.text("已去掉接口路径", "endpoint path removed")); }
       if (found.api && found.api !== this.el("prov-api-select").value) { this.setChoice("prov-api-select", found.api); this.renderProtocolHint(); }
       if (found.api) notes.push(this.text(`已识别协议：${protocolNames[found.api]}`, `Detected protocol: ${protocolNames[found.api]}`));

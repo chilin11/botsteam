@@ -12,6 +12,8 @@ import (
 func TestLoopStatusRequiresExactFinalLine(t *testing.T) {
 	for _, tc := range []struct{ input, want string }{
 		{"proof\nLOOP_STATUS: COMPLETE", "COMPLETE"}, {"LOOP_STATUS: COMPLETE\nnot done", ""}, {"prefix LOOP_STATUS: COMPLETE", ""}, {"LOOP_STATUS: BLOCKED", "BLOCKED"}, {"LOOP_STATUS: CONTINUE", "CONTINUE"},
+		// Markdown wrapping and punctuation on the final line are tolerated; prose is not.
+		{"done\n\n**LOOP_STATUS: COMPLETE**", "COMPLETE"}, {"`LOOP_STATUS: CONTINUE`", "CONTINUE"}, {"LOOP_STATUS:BLOCKED.", "BLOCKED"}, {"Loop_Status: complete", "COMPLETE"}, {"**Status:** LOOP_STATUS: COMPLETE", ""}, {"LOOP_STATUS: DONE", ""},
 	} {
 		if got := loopStatus(tc.input); got != tc.want {
 			t.Errorf("%q: %q != %q", tc.input, got, tc.want)

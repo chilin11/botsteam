@@ -112,7 +112,7 @@
     }
     localize() {
       $("loops-title").textContent = this.text("Loop 计划", "Loop plans");
-      $("loops-scope").textContent = `${this.text("当前项目", "Current project")} · ${this.o.project()?.name || this.scope}`;
+      $("loops-scope").textContent = `${this.text("当前项目", "Current project")} · ${this.o.projectName?.() || this.o.project()?.name || this.scope}`;
       $("loops-runtime").textContent = this.runtime();
       $("btn-create-loop").textContent = this.text("新建计划", "New plan");
       $("btn-refresh-loops").textContent = this.text("刷新列表", "Refresh list");

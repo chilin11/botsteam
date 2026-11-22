@@ -530,6 +530,22 @@
       if (status.stage === "ready") this.renderReady(status);
       if (["lost", "error", "blocked"].includes(status.stage)) {
         this.body.appendChild(node("p", "ssh-note", this.text("聊天、草稿与历史仍保留。重连不会重放旧任务；清理未确认的 Run 继续隔离。", "Chats, drafts and history remain. Reconnecting never replays work; Runs without confirmed cleanup stay quarantined.")));
+        const detected = /remote_platform_mismatch: host reports (linux|darwin)\/(amd64|arm64)/.exec(status.reason || "");
+        if (detected) {
+          const name = `${detected[1] === "darwin" ? "macOS" : "Linux"} ${detected[2] === "amd64" ? "x64" : "arm64"}`;
+          this.body.appendChild(node("p", "ssh-note", this.text(`远端实际是 ${name}，与主机配置的系统/架构不一致，未安装任何文件。`, `The host is actually ${name}, which differs from the configured OS/architecture. Nothing was installed.`)));
+          this.body.appendChild(this.button(this.text(`改为 ${name} 并编辑`, `Switch to ${name} and edit`), async () => {
+            const generation = this.seq, record = await this.findProfile(status);
+            if (generation !== this.seq) return;
+            if (!record) throw new Error(this.text("无法读取原主机配置，请在设置中刷新后编辑。", "The original host profile is unavailable. Refresh in Settings to edit it."));
+            const config = { ...record.config, os: detected[1], arch: detected[2] };
+            // A path that was only the old OS default is recomputed for the new OS.
+            const oldDefault = `${homeFor(record.config.user || "", record.config.os)}/.botsteam-remote`;
+            if (cleanPath(config.install_path) === oldDefault) config.install_path = "";
+            if (cleanPath(config.sftp_path) === oldDefault) config.sftp_path = "";
+            this.form({ ...record, config }, true);
+          }, true));
+        }
         if (/private_install_base_is_account_home/.test(status.reason || "")) this.body.appendChild(this.button(this.text("编辑运行目录", "Edit runtime directory"), async () => {
           const generation = this.seq, record = await this.findProfile(status);
           if (generation !== this.seq) return;
