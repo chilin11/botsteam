@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -68,6 +69,7 @@ type Employee struct {
 	TaskLevel        string    `json:"task_level"`     // e.g. "senior", "mid", "junior"
 	ProviderID       string    `json:"provider_id"`    // provider name in Pi models.json or CPA gateway
 	ModelID          string    `json:"model_id"`       // model identifier
+	Disabled         bool      `json:"-"`              // explicit local opt-out, independent of model configuration
 	ThinkingLevel    string    `json:"thinking_level"` // off, minimal, low, medium, high, xhigh, max
 	Instructions     string    `json:"instructions"`   // system prompt guidance
 	AutoCompact      bool      `json:"auto_compact"`
@@ -75,6 +77,19 @@ type Employee struct {
 	ToolCapabilities []string  `json:"tool_capabilities"` // nil preserves legacy defaults; empty disables all groups
 	CreatedAt        time.Time `json:"created_at"`
 	UpdatedAt        time.Time `json:"updated_at"`
+}
+
+// HasConfiguredModel checks the stored selection, not runtime or conversation defaults.
+func (e *Employee) HasConfiguredModel() bool {
+	if e == nil {
+		return false
+	}
+	p, m := strings.TrimSpace(e.ProviderID), strings.TrimSpace(e.ModelID)
+	return p != "" && m != "" && !(p == "default" && m == "claude-sonnet-4")
+}
+
+func (e *Employee) IsEnabled() bool {
+	return e.HasConfiguredModel() && !e.Disabled
 }
 
 // Project represents a codebase work target.

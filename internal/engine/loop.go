@@ -57,7 +57,7 @@ func (e *Engine) freezeLoop(ctx context.Context, req SubmitTaskRequest, mode cor
 		return &loop, nil
 	}
 	if mode != core.ModeLeader || channel != core.ChannelProject || !core.AllowsToolCapability(emp.ToolCapabilities, "planning") {
-		return nil, errors.New("workflow loop requires the project's Leader in team mode with planning tools enabled")
+		return nil, errors.New("workflow loop requires the project's coordinator in team mode with planning tools enabled")
 	}
 	w, err := e.store.GetWorkflow(ctx, loop.WorkflowID)
 	if err != nil {

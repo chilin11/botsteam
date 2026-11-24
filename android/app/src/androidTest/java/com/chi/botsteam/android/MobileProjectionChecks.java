@@ -38,7 +38,7 @@ final class MobileProjectionChecks {
         state.event(failed); state.event(failed);
         state.event(event(8, "legacy", "task_failed", obj("summary", "RAW_FIXTURE_SECRET 503")));
         int notices = 0;
-        for (ChatState.Message m : state.messages("c", "", false)) {
+        for (ChatState.Message m : state.messages("c", "", false, true)) {
             String notice = m.notice(true);
             check(!notice.contains("HTTP") && !m.text.contains("RAW_FIXTURE_SECRET") && !notice.contains("RAW_FIXTURE_SECRET"), "Inferred HTTP or leaked raw summary");
             if (m.task.equals("finished")) check(notice.isEmpty(), "Completed run kept retry");
@@ -49,6 +49,31 @@ final class MobileProjectionChecks {
             if (m.task.equals("legacy") && !m.user) { notices++; check(m.text.isEmpty() && notice.contains("原因未知"), "Failed run without speech was suppressed or unsafe"); }
         }
         check(notices == 2 && state.runs.get("finished:run_finished").retry == null, "Missing/duplicate failure or stale successful retry");
+        startupEvents();
+    }
+    private static void startupEvents() {
+        ChatState state = new ChatState("p");
+        String secret = "RAW_FIXTURE_SECRET";
+        JSONObject known = obj("id", 1, "task_id", "known", "type", "task_failed", "payload", obj("summary", secret,
+                "pre_run_failure", obj("stage", "workspace", "reason", "prepare_failed", "detail", secret)).toString());
+        state.event(known); state.event(known);
+        state.event(obj("id", 2, "task_id", "future", "type", "task_failed", "payload", obj("pre_run_failure", obj("stage", "workspace", "reason", secret)).toString()));
+        state.event(obj("id", 3, "task_id", "legacy", "type", "task_failed", "payload", obj("summary", secret).toString()));
+        state.event(obj("id", 4, "task_id", "cancel", "type", "task_cancelled", "payload", obj("pre_run_failure", obj("stage", "workspace", "reason", "prepare_failed")).toString()));
+        state.tasks(new JSONArray().put(task("known", "failed", 0)).put(task("future", "failed", 1)).put(task("legacy", "failed", 2)).put(task("cancel", "cancelled", 3)));
+        int count = 0;
+        for (ChatState.Message m : state.messages("c", "", false, false)) {
+            if (m.user) continue;
+            String en = m.notice(false), zh = m.notice(true);
+            check(!en.contains(secret) && !zh.contains(secret) && !m.text.contains(secret), "Startup notice exposed raw data");
+            if (m.task.equals("known")) check(en.equals("Task did not start: Could not prepare the task’s working directory.") && zh.equals("任务未启动：无法准备任务的工作目录。"), "Missing bilingual startup notice");
+            if (m.task.equals("future")) check(en.equals("Task did not start: Cause unknown."), "Unrecognized startup reason was inferred");
+            if (m.task.equals("legacy")) check(!en.contains("did not start") && zh.contains("原因未知"), "Legacy failure was reclassified");
+            if (m.task.equals("cancel")) check(en.isEmpty(), "Cancellation became a startup failure");
+            count++;
+        }
+        check(count == 4 && state.runs.isEmpty(), "Startup failure invented a Run or duplicated a row");
+        check(state.messages("other", "", false, false).isEmpty(), "Startup notice crossed conversations");
     }
     static void run(Activity activity) {
         providerEvents();
@@ -62,7 +87,7 @@ final class MobileProjectionChecks {
         // Published below the ordinary SSE cursor, then replayed queue must not downgrade delivery.
         state.event(event(8, "active", "steer_delivered", obj("id", "s1"))); state.event(queued);
         state.event(event(11, "active", "steer_recipient_failed", obj("id", "s1", "recipient_task_id", "child", "employee_id", "frontend")));
-        List<ChatState.Message> messages = state.messages("c", "", false);
+        List<ChatState.Message> messages = state.messages("c", "", false, false);
         int next = -1, steer = -1, before = -1, after = -1, copies = 0;
         for (int i = 0; i < messages.size(); i++) {
             ChatState.Message message = messages.get(i);
@@ -73,10 +98,10 @@ final class MobileProjectionChecks {
         }
         check(copies == 1 && before < next && next < steer && steer < after, "Steer was duplicated, inserted into an old round, or did not split the reply");
         check(ChatState.string(state.steerRoot("c", "", false), "id").equals("active"), "Steer chose a queued root over the active root");
-        check(state.messages("other", "", false).isEmpty() && state.steerRoot("other", "", false) == null, "Steer crossed conversations");
+        check(state.messages("other", "", false, false).isEmpty() && state.steerRoot("other", "", false) == null, "Steer crossed conversations");
         state.event(event(12, "active", "task_completed", obj("status", "completed", "reply", "BeforeAfter")));
         StringBuilder finalText = new StringBuilder();
-        for (ChatState.Message message : state.messages("c", "", false)) if (!message.user && message.task.equals("active")) finalText.append(message.text);
+        for (ChatState.Message message : state.messages("c", "", false, false)) if (!message.user && message.task.equals("active")) finalText.append(message.text);
         check(finalText.toString().equals("BeforeAfter"), "Terminal reply duplicated or lost a steer slice: " + finalText);
         ChatState loop = new ChatState("p"); loop.tasks(new JSONArray().put(obj("id", "loop", "project_id", "p", "conversation_id", "c", "channel", "project", "status", "running", "loop_id", "scheduled")));
         check(loop.steerRoot("c", "", false) == null, "Loop became steerable");

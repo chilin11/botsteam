@@ -40,7 +40,6 @@ import java.security.cert.Certificate;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -65,6 +64,7 @@ public final class SmokeTestRunner extends Instrumentation {
     private static volatile boolean sshFixture, policyFail, sshConnected, sudoPending;
     private static volatile String sshMode = "ready", sshStage = "";
     private static volatile boolean directStopConflict;
+    private static volatile boolean coordinatorEnabled = true;
     private static volatile boolean oversizedEvents;
     private static volatile boolean computerConversation, pickedProject;
     private static volatile boolean folderCreated, legacyFolders, lostFolder, steerLost;
@@ -94,6 +94,24 @@ public final class SmokeTestRunner extends Instrumentation {
 
     private Bundle arguments;
     @Override public void onCreate(Bundle args) { arguments = args; connectionOnly = args != null && "true".equals(args.getString("connectionOnly")); super.onCreate(args); start(); }
+    private static JSONObject fixtureCoordinator() { return obj("id", "bot_leader", "name", "Leader", "role", "leader", "provider_id", "cpa", "model_id", "fixture-model", "thinking_level", "medium", "enabled", coordinatorEnabled, "preset_copy", obj("summary", obj("zh", "安排团队交接。", "en", "Coordinates team handoffs."))); }
+    private void roleAvailability() throws Exception {
+        onMain(() -> { field("urlInput", EditText.class).setText(ORIGIN); field("tokenInput", EditText.class).setText(TOKEN); field("connectButton", View.class).performClick(); });
+        clickInDrawer("Native workspace"); await(() -> allText().contains("A native response"));
+        onMain(() -> field("composer", EditText.class).setText("preserve this draft"));
+        for (boolean enable : new boolean[]{false,true}) {
+            onMain(() -> invokeWith("showPanel", new Class<?>[]{String.class}, "settings"));
+            onMain(() -> invokeWith("openAvailability", new Class<?>[]{String.class}, "Member availability"));
+            String action = enable ? "Enable" : "Disable";
+            await(() -> inDialog("availabilitySheet", action) != null);
+            onMain(() -> check(inDialog("availabilitySheet", action).performClick(), "Role control unavailable"));
+            await(() -> { View v = inDialog("availabilitySheet", enable ? "Disable" : "Enable"); return coordinatorEnabled == enable && v != null && v.isEnabled(); });
+            onMain(() -> field("availabilitySheet", Dialog.class).dismiss()); invoke("closePanel");
+            onMain(() -> { check(field("sendButton", View.class).isEnabled() == enable, "Incorrect composer admission"); check(field("composer", EditText.class).getText().toString().equals("preserve this draft"), "Toggle lost draft"); });
+            if (!enable) { int before = count("/api/tasks", "POST"); invoke("send"); check(count("/api/tasks", "POST") == before, "Disabled coordinator accepted a task"); }
+        }
+        check(count("/api/employees/bot_leader", "POST") == 2, "Unexpected writes");
+    }
     @Override public void onStart() {
         Bundle result = new Bundle();
         String shots = arguments == null ? null : arguments.getString("shots");
@@ -104,7 +122,8 @@ public final class SmokeTestRunner extends Instrumentation {
             return;
         }
         try {
-            Locale.setDefault(Locale.US);
+            String language = arguments == null ? null : arguments.getString("localization");
+            check(getTargetContext().getResources().getBoolean(R.bool.ui_chinese) == "zh".equals(language), "Set the emulator app locale to the requested test language first");
             evidence = new File(getTargetContext().getFilesDir(), "native-acceptance"); check(evidence.mkdirs() || evidence.isDirectory(), "Evidence directory");
             encryption(); projection();
             URL.setURLStreamHandlerFactory(protocol -> "https".equals(protocol) ? new URLStreamHandler() {
@@ -114,6 +133,15 @@ public final class SmokeTestRunner extends Instrumentation {
             new CredentialStore(getTargetContext()).clear(); new DraftStore(getTargetContext()).clear();
             activity = startActivitySync(new Intent(getTargetContext(), MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             await(() -> field("connectButton", TextView.class).isEnabled()); capture("00-connect");
+            if (arguments != null && "true".equals(arguments.getString("roleAvailability"))) {
+                roleAvailability(); onMain(activity::finish); activity = null;
+                result.putString("stream", "\nOK: role availability passed\n"); finish(Activity.RESULT_OK, result); return;
+            }
+            if (language != null) {
+                localization("zh".equals(language)); onMain(activity::finish); activity = null;
+                result.putString("stream", "\nOK: Native Android localization passed: " + language + "\n");
+                finish(Activity.RESULT_OK, result); return;
+            }
             if (arguments != null && "true".equals(arguments.getString("providerOnly"))) {
                 providerChat(); onMain(activity::finish); activity = null;
                 result.putString("stream", "\nOK: Native Android provider chat acceptance passed (fixture SSE).\n");
@@ -241,6 +269,14 @@ public final class SmokeTestRunner extends Instrumentation {
         String label = "Task failed: Upstream credential pool unavailable · HTTP 503\nLast retry 2/4 · Retry interval: 2 s\nCheck the provider’s upstream credential pool or retry later.";
         await(() -> findText(label) != null && findText(label).isShown() && findText(label).getLineCount() >= 3);
         onMain(() -> check(findText("Partial assistant reply").isShown() && !allText().contains(secret) && !allText().contains("1/4"), "Failed run hid partial reply, exposed raw data or retained stale retry"));
+        String beforeRun = "task_startup_fixture";
+        JSONObject startup = task(beforeRun, "direct_fixture", "", "direct", "failed", "Startup fixture");
+        startup.remove("run_id");
+        synchronized (LOCK) { put(startup, "result_summary", secret); tasks.add(startup); }
+        event(beforeRun, "", "task_failed", obj("status", "failed", "summary", secret, "pre_run_failure", obj("stage", "workspace", "reason", "prepare_failed")).toString());
+        String startupLabel = "Task did not start: Could not prepare the task’s working directory.";
+        await(() -> findText(startupLabel) != null && findText(startupLabel).isShown());
+        onMain(() -> check(!allText().contains(secret), "Startup UI exposed raw diagnostic"));
     }
 
     private void checkDrawerProjectPaths() throws Exception {
@@ -426,9 +462,27 @@ public final class SmokeTestRunner extends Instrumentation {
                 && field("composer", EditText.class) != null && !field("composer", EditText.class).isEnabled());
         // 9. Saved workflows: read-only steps with members, order and parallel starts.
         onMain(() -> invokeWith("showPanel", new Class<?>[]{String.class}, "workflows"));
-        await(() -> inPanel("Build & review") != null && allText().contains("1. Frontend · Build the app · starts together") && allText().contains("3. Frontend · Check the build · after steps 1, 2"));
+        await(() -> inPanel("Build & review") != null && allText().contains("1. Frontend · Build the app · starts together") && allText().contains("2. Coordinator · Update release notes") && allText().contains("3. Frontend · Check the build · after steps 1, 2"));
         capture("26-workflows");
         invoke("closePanel");
+    }
+    private void localization(boolean zh) throws Exception {
+        String coordinator = zh ? "协调员" : "Coordinator";
+        onMain(() -> {
+            field("urlInput", EditText.class).setText(ORIGIN); field("tokenInput", EditText.class).setText(TOKEN);
+            field("connectButton", TextView.class).performClick();
+        });
+        await(() -> findInDrawer(coordinator) != null && findInDrawer("Frontend") != null);
+        clickInDrawer("Native workspace");
+        await(() -> allText().contains("A native response") && find(field("timeline", LinearLayout.class), coordinator, false) != null);
+        onMain(() -> invokeWith("showPanel", new Class<?>[]{String.class}, "workflows"));
+        await(() -> allText().contains("2. " + coordinator + " · Update release notes") && allText().contains("1. Frontend · Build the app"));
+        onMain(() -> invokeWith("showPanel", new Class<?>[]{String.class}, "settings"));
+        onMain(() -> invokeWith("openAvailability", new Class<?>[]{String.class}, zh ? "成员启用状态" : "Member availability"));
+        await(() -> inDialog("availabilitySheet", zh ? "安排团队交接。" : "Coordinates team handoffs.") != null);
+        onMain(() -> field("availabilitySheet", Dialog.class).dismiss());
+        onMain(() -> invokeWith("openSearch", new Class<?>[]{String.class}, "native"));
+        await(() -> allText().contains(coordinator + " · " + (zh ? "最终回复" : "Final reply")));
     }
     private android.content.SharedPreferences notificationPrefs() { return getTargetContext().getSharedPreferences("botsteam_notifications", 0); }
     private View inDialog(String name, String text) { Dialog dialog = field(name, Dialog.class); return dialog == null || dialog.getWindow() == null ? null : find(dialog.getWindow().getDecorView(), text, false); }
@@ -894,9 +948,9 @@ public final class SmokeTestRunner extends Instrumentation {
         String complete = new String(new char[10000]).replace('\0', 'a') + "FULL_REPLY_END";
         state.event(obj("id", 2, "task_id", "task", "run_id", "r1", "type", "task_completed", "payload", obj("status", "completed", "reply", complete).toString()));
         state.event(obj("id", 3, "task_id", "task", "run_id", "r2", "type", "text_delta", "payload", "next run"));
-        List<ChatState.Message> messages = state.messages("c", "", false);
+        List<ChatState.Message> messages = state.messages("c", "", false, false);
         check(messages.size() == 3 && messages.get(1).text.equals(complete) && messages.get(2).text.equals("next run"), "Run separation or full reply projection");
-        check(state.messages("other", "", false).isEmpty(), "Conversation leakage");
+        check(state.messages("other", "", false, false).isEmpty(), "Conversation leakage");
     }
     private void transport() throws Exception {
         ApiClient client = ApiClient.connect(ORIGIN, TOKEN);
@@ -1387,7 +1441,10 @@ public final class SmokeTestRunner extends Instrumentation {
                                 .put(obj("id", "sudo-2", "scope", obj("host", "other.example.com", "port", 22, "user", "root", "hostKey", "SHA256:other", "kind", "sudo-password"), "task_id", "task_x", "run_id", "run_x", "project_id", "proj_other", "command", "other-project-command", "rejected", false));
                         break;
                     case "/api/ssh/credentials/requests/sudo-1": sudoPending = false; value = obj("ok", true); break;
-                    case "/api/employees": value = new JSONArray().put(obj("id", "bot_leader", "name", "Leader", "role", "Coordinator", "provider_id", "cpa", "model_id", "fixture-model", "thinking_level", "medium")).put(obj("id", "bot_frontend", "name", "Frontend", "role", "Mobile engineer", "provider_id", "cpa", "model_id", "fixture-model", "thinking_level", "medium")); break;
+                    case "/api/employees": value = new JSONArray().put(fixtureCoordinator()).put(obj("id", "bot_frontend", "name", "Frontend", "role", "Mobile engineer", "provider_id", "cpa", "model_id", "fixture-model", "thinking_level", "medium")); break;
+                    case "/api/employees/bot_leader":
+                        check(getRequestMethod().equals("POST") && body.length() == 1 && body.opt("enabled") instanceof Boolean, "Toggle sent unrelated configuration");
+                        coordinatorEnabled = body.optBoolean("enabled"); value = fixtureCoordinator(); break;
                     case "/api/conversations":
                         if (url.getQuery() != null && url.getQuery().contains("proj_ssh")) { value = new JSONArray().put(obj("id", "conv_ssh", "project_id", "proj_ssh", "title", "Remote workspace", "turn_count", 0)); break; }
                         JSONArray native_ = new JSONArray().put(conversationA()).put(obj("id", "conv_b", "project_id", "proj_native", "title", "Second conversation", "turn_count", 0));

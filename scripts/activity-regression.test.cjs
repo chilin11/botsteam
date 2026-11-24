@@ -17,6 +17,16 @@ const event=(type,payload,extra={})=>({task_id:'task',run_id:'run',type,payload:
 const session=(extra={})=>({mode:'resume',reason:'same_task',work_item_id:'SECRET DO NOT DISPLAY',baseline:'known',remote:false,prompt_bytes:50,...extra});
 const entry=p=>p.tasks.get('task').runs.get('run').entries.find(e=>e.kind==='diagnostic');
 
+test('memory errors show only recognized categories and never replay private args or result text',()=>{
+  const A=load();
+  const failure=code=>A.merge(null,event('tool_execution_end',{toolName:'memory_search',toolCallId:'c',isError:true,memoryErrorCode:code,args:{query:'PRIVATE query'},summary:'PRIVATE error',result:{content:[{type:'text',text:'PRIVATE body'}]}}));
+  for(const en of [true,false]) {
+    const view=A.describe(failure('invalid_cursor'),en);assert.match(view.output,en?/Invalid page cursor/:/分页游标无效/);
+    for(const code of ['invalid_cursor','unclassified','PRIVATE code','__proto__',undefined])assert.doesNotMatch(JSON.stringify(A.describe(failure(code),en)),/PRIVATE/);
+    assert.equal(A.describe(failure('arbitrary'),en).output,'');
+  }
+});
+
 test('one Projection diagnostic per Run deduplicates replay and late calls do not replace latest',()=>{
   const A=load(),p=new A.Projection();
   p.ingest(event('model_observation',obs(3),{id:1}));p.ingest(event('model_observation',obs(1),{id:2}));p.ingest(event('model_observation',obs(3,{gap_ms:999}),{id:3}));

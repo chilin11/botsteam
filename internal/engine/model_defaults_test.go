@@ -32,9 +32,8 @@ func TestEmployeeDefaultSelectionDoesNotRewriteProfiles(t *testing.T) {
 		t.Fatal("hardcoded seed", leader)
 	}
 	leader.ThinkingLevel = "" // exercise undeclared preference, not the explicit seed level
-	resolved, err := e.ResolveEmployeeModel(ctx, p, leader)
-	if err != nil || resolved.ProviderID != "enabled" || resolved.ModelID != "chosen" || resolved.ThinkingLevel != "medium" {
-		t.Fatal(resolved, err)
+	if _, err := e.ResolveEmployeeModel(ctx, p, leader); !errors.Is(err, ErrModelNotConfigured) {
+		t.Fatal("unconfigured coordinator inherited a catalog default", err)
 	}
 	leader.ProviderID = "explicit"
 	leader.ModelID = "leader-model"
@@ -43,22 +42,15 @@ func TestEmployeeDefaultSelectionDoesNotRewriteProfiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	child := &core.Employee{ID: "child", ProviderID: "default", ModelID: "claude-sonnet-4", ThinkingLevel: "off", Instructions: "keep", AutoCompact: true, CompactThreshold: 81}
-	resolved, err = e.ResolveEmployeeModel(ctx, p, child)
-	if err != nil || resolved.ProviderID != "explicit" || resolved.ModelID != "leader-model" || resolved.ThinkingLevel != "off" || !resolved.AutoCompact || resolved.Instructions != "keep" || child.ProviderID != "default" {
-		t.Fatal(resolved, err)
+	for _, project := range []*core.Project{p, {ID: core.DirectorylessProjectID(child.ID), Mode: core.ModeDirect, DefaultEmployeeID: child.ID}} {
+		if _, err := e.ResolveEmployeeModel(ctx, project, child); !errors.Is(err, ErrModelNotConfigured) {
+			t.Fatal("placeholder inherited a model", err)
+		}
 	}
-	// A directoryless chat has no project Leader but still follows the team
-	// Leader, matching the Bot list, instead of the first sorted model.
-	direct := &core.Project{ID: core.DirectorylessProjectID(child.ID), Mode: core.ModeDirect, DefaultEmployeeID: child.ID}
-	resolved, err = e.ResolveEmployeeModel(ctx, direct, child)
-	if err != nil || resolved.ProviderID != "explicit" || resolved.ModelID != "leader-model" {
-		t.Fatal("directoryless chat did not follow the team Leader", resolved, err)
-	}
-	child.ProviderID = "user"
-	child.ModelID = "chosen-by-user"
-	resolved, err = e.ResolveEmployeeModel(ctx, p, child)
-	if err != nil || resolved.ModelID != child.ModelID {
-		t.Fatal(resolved, err)
+	child.ProviderID, child.ModelID, child.ThinkingLevel = "enabled", "chosen", ""
+	resolved, err := e.ResolveEmployeeModel(ctx, p, child)
+	if err != nil || resolved.ModelID != child.ModelID || resolved.ThinkingLevel != "medium" || child.ThinkingLevel != "" {
+		t.Fatal("explicit selection should resolve thinking on a copy", resolved, err)
 	}
 	saved, _ := s.GetEmployee(ctx, leader.ID)
 	if saved.ProviderID != "explicit" {

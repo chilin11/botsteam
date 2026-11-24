@@ -12,12 +12,32 @@ import (
 )
 
 func (s *Store) CreateTask(ctx context.Context, t *core.Task) error {
-	return s.createTasks(ctx, []*core.Task{t}, "")
+	return s.createTasks(ctx, []*core.Task{t}, "", false)
 }
 
 // CreateTaskPlan commits all children and the visible plan together, or none.
 // Children must be topologically ordered: dependencies are prior siblings.
 func (s *Store) CreateTaskPlan(ctx context.Context, tasks []*core.Task, payload string) error {
+	if err := validateTaskPlan(tasks, payload); err != nil {
+		return err
+	}
+	return s.createTasks(ctx, tasks, payload, false)
+}
+
+// CreateDispatchTasks is the live engine path. Recheck the roster in the same
+// transaction as task/receipt creation; raw CreateTask remains usable for history.
+func (s *Store) CreateDispatchTasks(ctx context.Context, tasks []*core.Task, payload string) error {
+	if payload != "" {
+		if err := validateTaskPlan(tasks, payload); err != nil {
+			return err
+		}
+	} else if len(tasks) != 1 || tasks[0] == nil {
+		return errors.New("a single task or a delegation plan is required")
+	}
+	return s.createTasks(ctx, tasks, payload, true)
+}
+
+func validateTaskPlan(tasks []*core.Task, payload string) error {
 	if len(tasks) == 0 || len(tasks) > 9 || tasks[0] == nil || tasks[0].ParentID == "" || payload == "" || len(payload) > 64*1024 || !json.Valid([]byte(payload)) {
 		return errors.New("bounded delegation plan required")
 	}
@@ -29,9 +49,9 @@ func (s *Store) CreateTaskPlan(ctx context.Context, tasks []*core.Task, payload 
 			return errors.New("plan children must share one project and parent")
 		}
 	}
-	return s.createTasks(ctx, tasks, payload)
+	return nil
 }
-func (s *Store) createTasks(ctx context.Context, tasks []*core.Task, payload string) error {
+func (s *Store) createTasks(ctx context.Context, tasks []*core.Task, payload string, dispatch bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -39,7 +59,17 @@ func (s *Store) createTasks(ctx context.Context, tasks []*core.Task, payload str
 		return err
 	}
 	defer tx.Rollback()
+	if dispatch && tasks[0].ParentID != "" {
+		if err := checkDispatchOwner(ctx, tx, tasks[0].ParentID, tasks[0].ProjectID); err != nil {
+			return err
+		}
+	}
 	for _, task := range tasks {
+		if dispatch {
+			if err := checkTaskTarget(ctx, tx, task); err != nil {
+				return err
+			}
+		}
 		if err = insertPendingTask(ctx, tx, task, false); err != nil {
 			return err
 		}
@@ -56,6 +86,74 @@ func (s *Store) createTasks(ctx context.Context, tasks []*core.Task, payload str
 		}
 	}
 	return tx.Commit()
+}
+
+var ErrModelNotConfigured = errors.New("configure and enable a model in Settings before starting this Bot")
+var ErrEmployeeDisabled = errors.New("Bot is disabled; enable it before starting new work")
+
+func CheckDispatchEmployee(emp *core.Employee) error {
+	if emp == nil {
+		return errors.New("Bot not found")
+	}
+	if emp.Disabled {
+		return fmt.Errorf("%s: %w", emp.ID, ErrEmployeeDisabled)
+	}
+	if !emp.HasConfiguredModel() {
+		return fmt.Errorf("%s: %w", emp.ID, ErrModelNotConfigured)
+	}
+	return nil
+}
+
+func dispatchEmployee(ctx context.Context, q rowQuerier, id string) (*core.Employee, error) {
+	emp := &core.Employee{ID: id}
+	err := q.QueryRowContext(ctx, `SELECT role,provider_id,model_id,disabled FROM employees WHERE id=?`, id).Scan(&emp.Role, &emp.ProviderID, &emp.ModelID, &emp.Disabled)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("Bot %q not found", id)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return emp, CheckDispatchEmployee(emp)
+}
+
+func checkDispatchOwner(ctx context.Context, q rowQuerier, taskID, projectID string) error {
+	var id string
+	if err := q.QueryRowContext(ctx, `SELECT assigned_employee_id FROM tasks WHERE id=? AND project_id=?`, taskID, projectID).Scan(&id); err != nil {
+		return err
+	}
+	_, err := dispatchEmployee(ctx, q, id)
+	return err
+}
+
+func checkTaskTarget(ctx context.Context, q rowQuerier, task *core.Task) error {
+	if task == nil {
+		return errors.New("task required")
+	}
+	var workflow *core.Workflow
+	if task.Loop != nil {
+		workflow = task.Loop.Workflow
+	}
+	return checkExecutionTarget(ctx, q, task.ProjectID, task.Mode, task.AssignedEmployeeID, workflow)
+}
+
+func checkExecutionTarget(ctx context.Context, q rowQuerier, projectID string, mode core.ExecutionMode, id string, workflow *core.Workflow) error {
+	emp, err := dispatchEmployee(ctx, q, id)
+	if err != nil {
+		return err
+	}
+	if mode == core.ModeLeader {
+		var leader string
+		if err := q.QueryRowContext(ctx, `SELECT leader_employee_id FROM projects WHERE id=?`, projectID).Scan(&leader); err != nil {
+			return err
+		}
+		if leader != id || emp.Role != "leader" {
+			return errors.New("leader mode requires project's configured leader")
+		}
+	}
+	if workflow != nil {
+		return checkMembers(ctx, q, workflow)
+	}
+	return nil
 }
 
 // scheduled is set only by StartLoopIteration, never inferred from caller-supplied IDs.

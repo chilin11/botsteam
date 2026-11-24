@@ -162,3 +162,58 @@ func TestMemoryPageReceiptsPinExposureWithoutCountingEveryPage(t *testing.T) {
 	receipt("parts", true, 1)
 	receipt("parts", true, 1)
 }
+
+// Strict function calling fills optional ref with placeholders; real sessions
+// sent {"id":"","revision":1} or a stale ID beside a fresh query and every call
+// failed with "use either a query or a memory ref, not both".
+func TestMemorySearchIgnoresPlaceholderRef(t *testing.T) {
+	e, _, task := memoryFixture(t)
+	ctx := context.Background()
+	invoke := func(args any) (any, error) {
+		t.Helper()
+		raw, err := json.Marshal(args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e.RuntimeTool(ctx, task.ID, "memory_search", raw)
+	}
+	saved, err := invoke(nil)
+	if err == nil {
+		t.Fatalf("empty request accepted: %v", saved)
+	}
+	raw, _ := json.Marshal(map[string]any{"title": "placeholdervault toolchain", "content": "Use Go 1.24 on the Linux host."})
+	out, err := e.RuntimeTool(ctx, task.ID, "memory_save", raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := out.(map[string]any)["id"].(string)
+	for _, ref := range []map[string]any{{"id": "", "revision": 1}, {"id": " ", "revision": 1}, {"id": ":none", "revision": 1}, {"id": id, "revision": 1}} {
+		got, err := invoke(map[string]any{"query": "placeholdervault toolchain", "ref": ref, "cursor": ""})
+		if err != nil {
+			t.Fatalf("ref %v: %v", ref, err)
+		}
+		rows, ok := got.([]recalledMemory)
+		if !ok || len(rows) != 1 || rows[0].ID != id {
+			t.Fatalf("ref %v did not run the query: %#v", ref, got)
+		}
+	}
+	// A fresh search must not return a different record's page (or fail on a
+	// stale cursor) when a strict client also fills both optional fields.
+	rows, staleErr := invoke(map[string]any{"query": "no_such_fixture_term", "ref": map[string]any{"id": id, "revision": 1}, "cursor": "stale_cursor"})
+	if list, ok := rows.([]recalledMemory); staleErr != nil || !ok || len(list) != 0 {
+		t.Fatalf("fresh search was routed to a stale page: %T, %v", rows, staleErr)
+	}
+	got, err := invoke(map[string]any{"query": "", "ref": map[string]any{"id": id, "revision": 1}, "cursor": ""})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pages, ok := got.([]memoryPage); !ok || len(pages) != 1 || pages[0].ID != id {
+		t.Fatalf("real ref without query did not read the detail: %#v", got)
+	}
+	if got, err := invoke(map[string]any{"query": "placeholdervault toolchain", "ref": map[string]any{"id": "", "revision": 1}, "cursor": " "}); err != nil || len(got.([]recalledMemory)) != 1 {
+		t.Fatalf("blank cursor placeholder blocked the query: %v", err)
+	}
+	if _, err := invoke(map[string]any{"query": "", "ref": map[string]any{"id": "", "revision": 1}, "cursor": ""}); err == nil || !strings.Contains(err.Error(), "query") {
+		t.Fatalf("placeholder-only request should ask for a query: %v", err)
+	}
+}

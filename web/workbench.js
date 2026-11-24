@@ -661,7 +661,7 @@
       const role = emp?.role || (task.kind === "review" ? "reviewer" : "backend");
       const planWork = this.options.planWork?.(taskID);
       const reply=this.options.reply?.(task.id),todos=this.options.todos?.(task.id)||null;
-      const parentTask=task.parent_id?this.options.task?.(task.parent_id):null,stamp=JSON.stringify([projectID,task.id,task.status,task.phase,task.control,task.title,task.description,task.acceptance,task.result_summary,reply,todos,english,name,emp?.role,planWork,parentTask?.title,parentTask?.project_id,parentTask?.conversation_id]);
+      const canContinue = window.BotsTeamTargets?.available(emp) !== false, parentTask=task.parent_id?this.options.task?.(task.parent_id):null,stamp=JSON.stringify([projectID,task.id,task.status,task.phase,task.control,task.title,task.description,task.acceptance,task.result_summary,reply,todos,english,name,emp?.role,canContinue,planWork,parentTask?.title,parentTask?.project_id,parentTask?.conversation_id]);
       if(this.memberView?.stamp===stamp){this.renderTrace(task);return;}
       const previous = this.memberView?.scope === scope ? this.memberView : null;
       if (previous) this.memberScroll?.begin(scope);
@@ -673,7 +673,7 @@
       if (this.options.avatar) this.options.avatar(avatarWrap, emp || { id: task.assigned_employee_id, role }, 32);
       const meta = node("div", "member-inspector-meta");
       const nameRow = node("div", "member-inspector-name-row");
-      nameRow.append(node("strong", "member-inspector-name", name), node("span", `chat-author-role ${role}`, role));
+      nameRow.append(node("strong", "member-inspector-name", name), node("span", `chat-author-role ${role}`, this.options.roleLabel?.(role) || role));
       const cleanup=["cleanup_unknown","waiting_cleanup"].includes(task.phase);
       const statusBadge = node("span", `card-status-badge badge-${cleanup?"interrupted":task.status}`, this.statusText(task.status, english, task.phase));
       nameRow.appendChild(statusBadge);
@@ -698,9 +698,10 @@
         briefBody.textContent = this.text("暂无任务描述", "No brief provided");
       }
       if (planWork?.assessment) {
-        const assessment=planWork.assessment, classes={routine:this.text("常规 / Junior 优先","Routine / junior preferred"),standard:this.text("标准 / Mid 优先","Standard / mid preferred"),complex:this.text("复杂 / Senior 优先","Complex / senior preferred")};
+        const assessment=planWork.assessment, classes={routine:this.text("常规任务","Routine work"),standard:this.text("标准任务","Standard work"),complex:this.text("复杂任务","Complex work")};
+        const level=planWork.member_level||emp?.task_level||"", levelKey={junior:"levelJunior",mid:"levelMid",senior:"levelSenior",principal:"levelPrincipal"}[level];
         const assignmentBox=node("div","member-inspector-acceptance member-assignment");
-        assignmentBox.append(node("strong","",this.text("分级与选人（Leader 判断）：","Assignment (Leader assessment): ")),node("span","",`${classes[assessment.work_class]||assessment.work_class} · ${planWork.member_level||emp?.task_level||"—"}\n${assessment.selection_reason||""}`));
+        assignmentBox.append(node("strong","",this.text("协调员的分工依据：","Coordinator’s assignment rationale: ")),node("span","",`${classes[assessment.work_class]||assessment.work_class} · ${this.text("任务级别：","Task level: ")}${window.BotsTeamI18n?.[english?"en":"zh"]?.[levelKey]||level||"—"}\n${assessment.selection_reason||""}`));
         if(assessment.escalates_task_id) assignmentBox.append(node("span","",this.text(" · 接续一次能力升级"," · One capability escalation continuation")));
         briefBody.appendChild(assignmentBox);
       }
@@ -755,7 +756,7 @@
         }
         if (stopped && !cleanup && this.options.continue) {
           const contBtn = node("button", "grok-btn grok-btn-primary", task.parent_id ? this.text("让它继续", "Let it continue") : this.text("继续任务", "Continue task"));
-          contBtn.type = "button";
+          contBtn.type = "button"; contBtn.disabled = !canContinue;
           contBtn.addEventListener("click", () => this.options.continue(taskID));
           actions.appendChild(contBtn);
         }

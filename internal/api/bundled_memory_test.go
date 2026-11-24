@@ -24,6 +24,12 @@ import (
 // Exercises the actual bundled standalone Pi and its TypeScript extension, while
 // replacing only the paid model endpoint with an isolated local SSE fixture.
 func TestBundledPiMemoryToolRoundTrip(t *testing.T) {
+	for _, mode := range []string{"local", "ssh-toolset"} {
+		t.Run(mode, func(t *testing.T) { bundledMemoryRoundTrip(t, mode) })
+	}
+}
+
+func bundledMemoryRoundTrip(t *testing.T, mode string) {
 	piPath, err := filepath.Abs("../../resources/pi-engine/pi")
 	if err != nil {
 		t.Fatal(err)
@@ -44,7 +50,7 @@ func TestBundledPiMemoryToolRoundTrip(t *testing.T) {
 			return
 		}
 		request := requests.Add(1)
-		if request > 3 {
+		if request > 4 {
 			http.Error(w, "unexpected extra model call", 500)
 			return
 		}
@@ -63,13 +69,16 @@ func TestBundledPiMemoryToolRoundTrip(t *testing.T) {
 			if strings.Contains(string(messages), `\"verification\":\"recorded\"`) && !strings.Contains(string(messages), "review_required") {
 				sawSaveResult.Store(true)
 			}
-			emit(map[string]any{"role": "assistant", "tool_calls": []any{map[string]any{"index": 0, "id": "recall-call", "type": "function", "function": map[string]any{"name": "memory_search", "arguments": `{"query":"SQLite"}`}}}}, nil)
+			emit(map[string]any{"role": "assistant", "tool_calls": []any{map[string]any{"index": 0, "id": "recall-call", "type": "function", "function": map[string]any{"name": "memory_search", "arguments": `{"query":"SQLite","ref":{"id":"mem_stale_fixture","revision":1},"cursor":"stale_cursor"}`}}}}, nil)
 			emit(map[string]any{}, "tool_calls")
-		} else {
+		} else if request == 3 {
 			messages, _ := json.Marshal(body["messages"])
 			if strings.Contains(string(messages), "bot_recorded_unverified") && strings.Contains(string(messages), "SQLite writes use a transaction") {
 				sawRecallResult.Store(true)
 			}
+			emit(map[string]any{"role": "assistant", "tool_calls": []any{map[string]any{"index": 0, "id": "empty-search", "type": "function", "function": map[string]any{"name": "memory_search", "arguments": `{"query":""}`}}}}, nil)
+			emit(map[string]any{}, "tool_calls")
+		} else {
 			emit(map[string]any{"role": "assistant", "content": "Memory recorded and recalled autonomously; not independently verified."}, nil)
 			emit(map[string]any{}, "stop")
 		}
@@ -109,7 +118,11 @@ func TestBundledPiMemoryToolRoundTrip(t *testing.T) {
 	defer cancel()
 	token, cleanup := broker.Register(ctx, permissions.Run{RunID: "standalone-run", TaskID: task.ID, ProjectID: task.ProjectID, EmployeeID: task.AssignedEmployeeID, Root: dir})
 	defer cleanup()
-	client, err := piruntime.NewClient(piruntime.Config{PiPath: piPath, WorkDir: dir, AgentDir: agentDir, ExtensionPath: extension, ProviderID: "local-memory-test", ModelID: "local-memory-fixture", ThinkingLevel: "off", Env: map[string]string{"BOTSTEAM_BRIDGE_URL": bridge.URL + "/api/runtime", "BOTSTEAM_RUN_TOKEN": token, "PI_OFFLINE": "1", "PI_TELEMETRY": "0"}})
+	env := map[string]string{"BOTSTEAM_BRIDGE_URL": bridge.URL + "/api/runtime", "BOTSTEAM_RUN_TOKEN": token, "PI_OFFLINE": "1", "PI_TELEMETRY": "0"}
+	if mode == "ssh-toolset" { // current SSH uses the same local Pi extension; no network host is needed for memory
+		env["BOTSTEAM_SSH_TOOLS"] = `["memory_save","memory_search"]`
+	}
+	client, err := piruntime.NewClient(piruntime.Config{PiPath: piPath, WorkDir: dir, AgentDir: agentDir, ExtensionPath: extension, ProviderID: "local-memory-test", ModelID: "local-memory-fixture", ThinkingLevel: "off", Env: env})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,6 +130,9 @@ func TestBundledPiMemoryToolRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer client.Close()
+	events := make(chan piruntime.EventRecord, 256)
+	client.SubscribeEvents(events)
+	defer client.UnsubscribeEvents(events)
 	disposition, err := client.Prompt(ctx, "Save the local regression lesson using memory_save, then retrieve it with memory_search without asking for user review. This is a deterministic offline test.")
 	if err != nil || disposition != "accepted" {
 		t.Fatalf("prompt: %s %v", disposition, err)
@@ -128,8 +144,36 @@ func TestBundledPiMemoryToolRoundTrip(t *testing.T) {
 	if err != nil || result != "Memory recorded and recalled autonomously; not independently verified." {
 		t.Fatalf("final result: %q %v", result, err)
 	}
-	if requests.Load() != 3 || !sawSaveResult.Load() || !sawRecallResult.Load() {
+	if requests.Load() != 4 || !sawSaveResult.Load() || !sawRecallResult.Load() {
 		t.Fatalf("save/recall roundtrip or call budget failed: calls=%d saved=%t recalled=%t", requests.Load(), sawSaveResult.Load(), sawRecallResult.Load())
+	}
+	// Check the actual Pi error envelope used by the privacy-safe public event classifier.
+waitForFailure:
+	for {
+		select {
+		case <-ctx.Done():
+			t.Fatal("missing empty-search failure event")
+		case rec := <-events:
+			if rec.Type != "tool_execution_end" {
+				continue
+			}
+			var end struct {
+				Call    string `json:"toolCallId"`
+				IsError bool   `json:"isError"`
+				Result  struct {
+					Content []struct {
+						Text string `json:"text"`
+					} `json:"content"`
+				} `json:"result"`
+			}
+			if json.Unmarshal(rec.Raw, &end) != nil || end.Call != "empty-search" {
+				continue
+			}
+			if !end.IsError || len(end.Result.Content) != 1 || strings.TrimPrefix(end.Result.Content[0].Text, "Error: ") != "specific query of 1-1024 bytes required" {
+				t.Fatalf("unexpected empty-search failure envelope in offline fixture: %s", rec.Raw)
+			}
+			break waitForFailure
+		}
 	}
 	list, err := s.ListMemories(ctx, store.MemoryFilter{ProjectID: task.ProjectID, Verification: core.VerificationRecorded})
 	if err != nil || len(list) != 1 {

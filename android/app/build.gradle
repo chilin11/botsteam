@@ -32,3 +32,8 @@ android {
 dependencies {
     testImplementation 'junit:junit:4.13.2'
 }
+
+// PresetBotTest reads these catalogs directly; a translation-only edit must also rerun it.
+tasks.withType(Test).configureEach {
+    inputs.files('src/main/res/values/strings.xml', 'src/main/res/values-zh/strings.xml')
+}

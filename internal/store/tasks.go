@@ -188,9 +188,51 @@ func (s *Store) SaveHandoff(ctx context.Context, h *core.HandoffContract) error 
 	return tx.Commit()
 }
 
+// PreRunFailure is selected at the failing operation. Only these fixed pairs
+// cross the persistence boundary; error text and workspace data never do.
+type PreRunFailure uint8
+
+const (
+	PreRunUnknown PreRunFailure = iota
+	PreRunProjectRead
+	PreRunProjectMissing
+	PreRunMemberRead
+	PreRunMemberMissing
+	PreRunMemberDisabled
+	PreRunModelResolve
+	PreRunModelMissing
+	PreRunWorkspaceTarget
+	PreRunWorkspacePrepare
+	PreRunWorkspaceOffline
+)
+
+func (f PreRunFailure) fields() map[string]string {
+	pairs := [...]struct{ stage, reason string }{
+		PreRunUnknown:          {"unknown", "unknown"},
+		PreRunProjectRead:      {"project", "read_failed"},
+		PreRunProjectMissing:   {"project", "not_found"},
+		PreRunMemberRead:       {"member", "read_failed"},
+		PreRunMemberMissing:    {"member", "not_found"},
+		PreRunMemberDisabled:   {"member", "disabled"},
+		PreRunModelResolve:     {"model", "resolve_failed"},
+		PreRunModelMissing:     {"model", "not_configured"},
+		PreRunWorkspaceTarget:  {"workspace", "target_check_failed"},
+		PreRunWorkspacePrepare: {"workspace", "prepare_failed"},
+		PreRunWorkspaceOffline: {"workspace", "ssh_offline"},
+	}
+	if int(f) >= len(pairs) {
+		f = PreRunUnknown
+	}
+	return map[string]string{"stage": pairs[f].stage, "reason": pairs[f].reason}
+}
+
+func (s *Store) FinalizeStartupFailure(ctx context.Context, taskID, summary string, h *core.HandoffContract, cause PreRunFailure) error {
+	return s.finalizeTask(ctx, taskID, "", core.TaskFailed, core.RunFailed, summary, "", h, "", nil, &cause)
+}
+
 // FinalizeTask commits the task, run and output together; terminal tasks are never rewritten.
 func (s *Store) FinalizeTask(ctx context.Context, taskID, runID string, status core.TaskStatus, runStatus core.RunStatus, summary, errMsg string, h *core.HandoffContract) error {
-	return s.finalizeTask(ctx, taskID, runID, status, runStatus, summary, errMsg, h, "", nil)
+	return s.finalizeTask(ctx, taskID, runID, status, runStatus, summary, errMsg, h, "", nil, nil)
 }
 
 // FinalizeTaskWithReply preserves the authoritative final assistant text in the
@@ -200,10 +242,10 @@ func (s *Store) FinalizeTaskWithReply(ctx context.Context, taskID, runID string,
 	if len(failures) > 0 {
 		failure = failures[0]
 	}
-	return s.finalizeTask(ctx, taskID, runID, status, runStatus, summary, errMsg, h, reply, failure)
+	return s.finalizeTask(ctx, taskID, runID, status, runStatus, summary, errMsg, h, reply, failure, nil)
 }
 
-func (s *Store) finalizeTask(ctx context.Context, taskID, runID string, status core.TaskStatus, runStatus core.RunStatus, summary, errMsg string, h *core.HandoffContract, reply string, failure *core.PiFailure) error {
+func (s *Store) finalizeTask(ctx context.Context, taskID, runID string, status core.TaskStatus, runStatus core.RunStatus, summary, errMsg string, h *core.HandoffContract, reply string, failure *core.PiFailure, startup *PreRunFailure) error {
 	if !Terminal(status) {
 		return errors.New("terminal task status required")
 	}
@@ -263,6 +305,17 @@ func (s *Store) finalizeTask(ctx context.Context, taskID, runID string, status c
 		}
 	}
 	output := map[string]any{"status": status, "summary": summary}
+	if startup != nil {
+		// An empty event run_id alone does not prove there was no earlier Run
+		// (e.g. a Leader can yield before preparation of its next attempt).
+		var hasRun bool
+		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM runs WHERE task_id=?)`, taskID).Scan(&hasRun); err != nil {
+			return err
+		}
+		if !hasRun {
+			output["pre_run_failure"] = startup.fields()
+		}
+	}
 	if status == core.TaskFailed && runStatus == core.RunFailed && failure != nil {
 		output["pi_failure"] = failure
 	}

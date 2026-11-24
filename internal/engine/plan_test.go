@@ -44,6 +44,21 @@ func TestPlanTopologyAndValidation(t *testing.T) {
 	}
 }
 
+// configureTestRoster gives scheduling fixtures explicit, offline model profiles.
+func configureTestRoster(t *testing.T, s *store.Store) {
+	t.Helper()
+	rows, err := s.ListEmployees(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, emp := range rows {
+		emp.ProviderID, emp.ModelID = "offline", "offline-model"
+		if err := s.UpsertEmployee(context.Background(), &emp); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // Hold the only execution slot so dispatch can be inspected without launching Pi.
 func planFixture(t *testing.T) (*Engine, *store.Store, *core.Task, *job) {
 	return planFixtureAs(t, core.ModeLeader, "bot_leader")
@@ -55,14 +70,7 @@ func planFixtureAs(t *testing.T, mode core.ExecutionMode, member string) (*Engin
 	if err != nil {
 		t.Fatal(err)
 	}
-	leader, err := s.GetEmployee(ctx, "bot_leader")
-	if err != nil {
-		t.Fatal(err)
-	}
-	leader.ProviderID, leader.ModelID = "offline", "offline-model"
-	if err := s.UpsertEmployee(ctx, leader); err != nil {
-		t.Fatal(err)
-	}
+	configureTestRoster(t, s)
 	e := NewEngine(s, Options{PiPath: "/nonexistent/offline-pi", MaxConcurrentRuns: 1})
 	root, _ := filepath.EvalSymlinks(t.TempDir())
 	p, _ := s.GetProject(ctx, "proj_botsteam")

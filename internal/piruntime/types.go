@@ -47,6 +47,9 @@ type Config struct {
 	AutoCompaction *bool           // optional per-run override in the private settings snapshot
 	MCPSnapshot    json.RawMessage // Go-owned explicit project configuration; private per-run file
 	TransientRetry bool            // bounded native Pi retries in this run's private settings only
+	// Codemode loads Pi's built-in codemode extension (--no-extensions skips it)
+	// and tells control.ts to activate it; nested calls keep per-call hooks.
+	Codemode bool
 	// SessionDir+SessionID persist one Pi session on disk (private 0700 dir) so a
 	// later client can resume it with the same history and prompt-cache prefix.
 	// Empty keeps the default ephemeral --no-session run.

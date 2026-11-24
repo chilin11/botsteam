@@ -4,7 +4,7 @@
 (function () {
   "use strict";
   const CAPABILITIES = ["files", "shell", "browser", "computer", "review", "planning"];
-  const FIELDS = ["cfg-name", "cfg-role", "cfg-level", "cfg-avatar-input", "cfg-provider", "cfg-model", "cfg-thinking", "cfg-instructions", "cfg-compact-threshold"];
+  const FIELDS = ["cfg-role", "cfg-level", "cfg-avatar-input", "cfg-provider", "cfg-model", "cfg-thinking", "cfg-compact-threshold"];
   const ALL_THINKING = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
   const el = id => document.getElementById(id);
 
@@ -21,12 +21,18 @@
     text(zh, en) { return this.o.language() === "en" ? en : zh; }
     levelName(level) { return { principal: this.o.translate("levelPrincipal"), senior: this.o.translate("levelSenior"), mid: this.o.translate("levelMid"), junior: this.o.translate("levelJunior") }[level] || level; }
     isLeader(employee) { return employee.role === "leader" || employee.id === "bot_leader"; }
+    capName(key) { return CAPABILITIES.includes(key) ? this.o.translate(`cap${key[0].toUpperCase()}${key.slice(1)}`) : key; }
+    dutyAndLevel(role, level) {
+      return `${this.o.translate("cfgRole")}: ${this.o.roleName(role)} · ${this.o.translate("cfgLevel")}: ${this.levelName(level || "senior")}`;
+    }
 
     init() {
       el("btn-save-bot-cfg").addEventListener("click", () => this.save());
       el("btn-add-new-bot").addEventListener("click", () => this.select(null));
       el("btn-duplicate-bot")?.addEventListener("click", () => this.duplicate());
       el("btn-delete-bot")?.addEventListener("click", () => this.remove());
+      el("cfg-name").addEventListener("input", () => { this.nameSource = null; }); // explicit rename, even to the translated spelling
+      el("cfg-instructions").addEventListener("input", () => { if (this.instructionSource) this.showInstructions(null); }); // even retyping the displayed translation is an edit
       el("cfg-provider").addEventListener("change", () => this.changeProvider());
       el("role-model-search").addEventListener("input", () => this.renderModelPicker());
       for (const event of ["input", "change"]) el("pane-bots").addEventListener(event, () => this.draftChanged());
@@ -46,20 +52,28 @@
 
     // --- Draft state -------------------------------------------------------------------
     capabilities() { return Array.from(document.querySelectorAll("#role-capabilities-chips input:checked"), input => input.value); }
-    snapshot() { return JSON.stringify([...FIELDS.map(id => el(id)?.value || ""), el("cfg-auto-compact")?.checked, this.capabilities()]); }
+    // Dirty checking and writes use the stored name until the display-name input is edited.
+    rawName() {
+      const input = el("cfg-name").value;
+      return this.nameSource && input === this.shownName ? this.nameSource.name : input;
+    }
+    untouchedInstructionSource() { return el("cfg-instructions").value === this.shownInstructions ? this.instructionSource : null; }
+    rawInstructions() { return this.untouchedInstructionSource()?.instructions ?? el("cfg-instructions").value; }
+    snapshot() { return JSON.stringify([this.rawName(), this.rawInstructions(), ...FIELDS.map(id => el(id)?.value || ""), el("cfg-enabled").checked, el("cfg-auto-compact")?.checked, this.capabilities()]); }
     hasChanges() { return this.newDraft || !!this.baseline && this.baseline !== this.snapshot(); }
     canDiscard() { return !this.saving && (!this.hasChanges() || confirm(this.text("放弃尚未保存的角色修改？", "Discard unsaved role changes?"))); }
     // The settings dialog closed after the user agreed to discard.
     discard() { this.baseline = ""; this.newDraft = false; }
     draftChanged() {
       const dirty = this.hasChanges();
+      this.renderHeading();
       document.querySelector("#pane-bots .settings-save-bar")?.classList.toggle("is-dirty", dirty);
-      if (!this.saving && dirty) el("bot-save-feedback").textContent = ""; // the bar itself shows the unsaved state
+      if (!this.saving && dirty) this.feedback("", ""); // the bar itself shows the unsaved state
     }
     markLoaded(isNew = false) {
       this.newDraft = isNew;
       this.baseline = this.snapshot();
-      el("role-editing-label").textContent = el("cfg-name").value;
+      this.feedback("", "");
       this.draftChanged();
     }
     setBusy(busy) {
@@ -102,20 +116,24 @@
         card.className = "role-nav-card" + (employee.id === this.editingID ? " active" : "");
         card.dataset.employeeId = employee.id;
         card.setAttribute("aria-pressed", String(employee.id === this.editingID));
-        card.setAttribute("aria-label", this.o.employeeName(employee));
         const avatar = document.createElement("div");
         avatar.className = "avatar-preview-box";
         this.o.avatar(avatar, employee, 26);
-        // One compact row per member: name, duty · level, and the model it runs on,
-        // so the whole team's setup can be scanned without opening each role.
+        const tools = document.createElement("div"); tools.className = "role-nav-card-sub";
+        const caps = Array.isArray(employee.tool_capabilities) ? employee.tool_capabilities : CAPABILITIES;
+        tools.textContent = this.text(`已选工具与能力：${caps.length}/${CAPABILITIES.length}`, `Tools & capabilities: ${caps.length}/${CAPABILITIES.length}`);
+        const level = document.createElement("div"); level.className = "role-nav-card-sub";
+        level.textContent = `${this.o.translate("cfgLevel")}: ${this.levelName(employee.task_level || "senior")}`;
         const info = document.createElement("div"), name = document.createElement("div"), sub = document.createElement("div"), model = document.createElement("div");
         info.className = "role-nav-card-info"; name.className = "role-nav-card-name"; sub.className = "role-nav-card-sub"; model.className = "role-nav-card-model";
         name.textContent = this.o.employeeName(employee);
-        sub.textContent = `${this.o.roleName(employee.role)} · ${this.levelName(employee.task_level || "senior")}`;
+        sub.textContent = `${this.text("职责", "Duty")}: ${this.o.roleName(employee.role)}`;
         const thinking = employee.thinking_level && window.BotsTeamModelCapabilities ? window.BotsTeamModelCapabilities.label(employee.thinking_level, english) : "";
-        model.textContent = [employee.model_id || this.text("未选模型", "No model"), thinking].filter(Boolean).join(" · ");
-        card.title = `${name.textContent}\n${sub.textContent}\n${employee.provider_id ? `${employee.provider_id} / ` : ""}${model.textContent}`;
-        info.append(name, sub, model);
+        model.textContent = [window.BotsTeamTargets.available(employee) ? this.text("已启用", "Enabled") : this.text("已停用", "Disabled"), employee.model_id || this.text("未选模型", "No model"), thinking].filter(Boolean).join(" · ");
+        const details = caps.map(key => this.capName(key)).join(", ") || this.text("无", "None");
+        card.title = `${name.textContent}\n${this.dutyAndLevel(employee.role, employee.task_level)}\n${tools.textContent} · ${details}\n${employee.provider_id ? `${employee.provider_id} / ` : ""}${model.textContent}`;
+        card.setAttribute("aria-label", card.title);
+        info.append(name, sub, level, tools, model);
         card.append(avatar, info);
         card.addEventListener("click", () => this.select(employee.id));
         list.appendChild(card);
@@ -128,7 +146,22 @@
       this.renderCards();
       if (refreshForm && this.editingID && !preserveDraft) this.load(this.editingID);
     }
-    localize() { this.renderList(false); this.updateModelContextTip(); this.templates?.localize(); }
+    localize() {
+      this.renderList(false);
+      if (this.baseline) {
+        const input = el("cfg-name");
+        if (this.nameSource && input.value === this.shownName) input.value = this.shownName = this.o.employeeName(this.nameSource);
+        this.showInstructions(this.untouchedInstructionSource());
+        for (const chip of el("role-capabilities-chips").children) chip.children[1].textContent = this.capName(chip.children[0].value);
+        for (const option of el("cfg-role").options || []) if (option.dataset.legacy) option.textContent = this.o.roleName(option.value);
+        this.renderProviders();
+        this.renderHeading();
+        this.renderModelPicker();
+      }
+      this.updateModelContextTip();
+      if (this.feedbackPair) this.feedback(...this.feedbackPair);
+      this.templates?.localize();
+    }
 
     // --- Form --------------------------------------------------------------------------
     // Keep legacy/custom roles intact instead of silently blanking the select.
@@ -150,15 +183,29 @@
         const chip = document.createElement("label"), input = document.createElement("input"), label = document.createElement("span");
         chip.className = "role-cap-chip";
         input.type = "checkbox"; input.value = key; input.checked = selected.has(key); input.disabled = this.saving;
-        label.textContent = this.o.translate(`cap${key[0].toUpperCase()}${key.slice(1)}`);
+        label.textContent = this.capName(key);
         input.addEventListener("change", () => this.draftChanged());
         chip.append(input, label); container.appendChild(chip);
       }
-      el("role-capabilities-hint").textContent = this.text("仅后续 Run 生效，项目授权独立。统筹仅真实 Leader 的团队根任务可用；审查控制自动审查资格。", "Future runs only; project permissions are separate. Planning requires the actual Leader's team root task. Review controls automatic review eligibility.");
+    }
+    // A null source means the textarea belongs to the user: never rewrite it on a language switch.
+    showInstructions(source) {
+      this.instructionSource = source;
+      const copy = window.BotsTeamLocalize?.presetCopy(source, this.o.language());
+      if (source) {
+        const input = el("cfg-instructions"), text = copy?.instructions ?? source.instructions ?? "";
+        if (input.value !== text) input.value = text;
+        this.shownInstructions = input.value; // textarea normalizes line endings; preserve the original for writes
+      }
+      const summary = el("role-preset-summary"), hint = el("role-preset-instructions-hint");
+      summary.textContent = copy?.summary || ""; summary.hidden = !copy;
+      hint.textContent = copy ? this.o.translate("presetInstructionsHint") : ""; hint.hidden = !copy;
     }
     // Fill every field from a role-shaped object (a saved role, or the defaults for a new one).
     fill(role, thinkingFallback = "off") {
-      el("cfg-name").value = role.name;
+      this.nameSource = role.id ? role : null;
+      el("cfg-enabled").checked = window.BotsTeamTargets.available(role);
+      el("cfg-name").value = this.shownName = role.id ? this.o.employeeName(role) : role.name;
       this.setRole(role.role);
       el("cfg-level").value = role.task_level || "senior";
       el("cfg-avatar-input").value = role.avatar || "🤖";
@@ -169,22 +216,29 @@
       el("cfg-auto-compact").checked = role.auto_compact !== false;
       el("cfg-compact-threshold").value = role.compact_threshold || 75;
       el("cfg-threshold-val").textContent = `${role.compact_threshold || 75}%`;
-      el("cfg-instructions").value = role.instructions || "";
+      this.showInstructions(role);
       this.renderCapabilities(role.tool_capabilities);
     }
-    setHeading(title, badge) {
-      if (el("role-display-heading")) el("role-display-heading").textContent = title;
-      if (el("role-display-badge")) el("role-display-badge").textContent = badge;
+    renderHeading() {
+      const name = el("cfg-name").value || this.text("新成员", "New member");
+      el("role-display-heading").textContent = name;
+      el("role-editing-label").textContent = name;
+      const badge = this.dutyAndLevel(el("cfg-role").value, el("cfg-level").value);
+      el("role-display-badge").textContent = (this.newDraft ? this.text("未保存的草稿 · ", "Unsaved draft · ") : "") + badge;
     }
-    highlight(id) { Array.from(el("roles-cards-list")?.children || []).forEach(card => card.classList.toggle("active", !!id && card.dataset?.employeeId === id)); }
+    highlight(id) {
+      for (const card of el("roles-cards-list")?.children || []) {
+        const active = !!id && card.dataset.employeeId === id;
+        card.classList.toggle("active", active); card.setAttribute("aria-pressed", String(active));
+      }
+    }
     load(id) {
       el("role-model-search").value = "";
       el("role-model-picker").open = false;
       const remove = el("btn-delete-bot");
       if (!id) {
         this.editingID = null;
-        const leader = this.o.leader(), name = this.text("定制工程师", "Custom Specialist");
-        this.setHeading(name, this.text("未保存的草稿", "Unsaved draft"));
+        const leader = this.o.leader(), name = "";
         if (remove) remove.style.display = "none";
         el("btn-sync-leader-model").hidden = false;
         this.fill({ name, role: "backend", task_level: "mid", provider_id: leader?.provider_id || this.o.providers()[0]?.id || "", model_id: leader?.model_id || "", thinking_level: leader?.thinking_level, tool_capabilities: null });
@@ -196,7 +250,6 @@
       const employee = this.o.employees().find(item => item.id === id);
       if (!employee) return;
       this.editingID = id;
-      this.setHeading(employee.name, `${this.o.roleName(employee.role)} · ${this.levelName(employee.task_level || "senior")}`);
       if (remove) remove.style.display = this.isLeader(employee) ? "none" : "inline-flex";
       el("btn-sync-leader-model").hidden = employee.id === this.o.leader()?.id;
       this.fill(employee);
@@ -208,24 +261,23 @@
       if (!this.canDiscard()) return;
       const source = this.editingID ? this.o.employees().find(employee => employee.id === this.editingID) : null;
       this.load(null);
-      if (source) this.fill({ ...source, name: `${source.name} (${this.text("副本", "Copy")})` });
-      this.setHeading(this.text("定制新角色", "New Custom Role"), this.text("衍生副本", "Derived copy"));
+      if (source) this.fill({ ...source, id: undefined, name: `${this.o.employeeName(source)} (${this.text("副本", "Copy")})` });
       this.refreshModels(); this.markLoaded(true);
     }
 
     // --- Provider, model and thinking level --------------------------------------------
     renderProviders(selected) {
-      const select = el("cfg-provider"), previous = selected || select.value, providers = this.o.providers();
-      const ids = new Set(providers.map(provider => provider.id));
+      const select = el("cfg-provider"), previous = selected ?? select.value, providers = this.o.providers();
+      const ids = new Set(["", ...providers.map(provider => provider.id)]);
       this.o.employees().forEach(employee => { if (employee.provider_id) ids.add(employee.provider_id); });
       if (previous) ids.add(previous);
       select.replaceChildren();
       for (const id of ids) {
         const option = document.createElement("option");
-        option.value = id; option.textContent = id;
+        option.value = id; option.textContent = id || this.text("未选服务商", "No provider");
         select.appendChild(option);
       }
-      select.value = previous || providers[0]?.id || "";
+      select.value = previous;
       window.BotsTeamChoices?.refresh("cfg-provider");
     }
     providerModels() {
@@ -315,15 +367,15 @@
     }
 
     // --- Persistence -------------------------------------------------------------------
-    feedback(message) { el("bot-save-feedback").textContent = message; }
+    feedback(zh, en) { this.feedbackPair = [zh, en]; el("bot-save-feedback").textContent = this.text(zh, en); }
     async remove() {
       if (this.saving || !this.editingID || !this.canDiscard()) return;
       const employee = this.o.employees().find(item => item.id === this.editingID);
       if (!employee || this.isLeader(employee)) return;
-      if (!confirm(this.text(`确定删除角色「${employee.name}」？`, `Delete role "${employee.name}"?`))) return;
+      const name = this.o.employeeName(employee);
+      if (!confirm(this.text(`确定删除角色「${name}」？`, `Delete role "${name}"?`))) return;
       const targetID = this.editingID;
       this.setBusy(true);
-      let failure = "";
       try {
         const response = await this.o.api(`/api/employees/${encodeURIComponent(targetID)}`, { method: "DELETE" });
         if (!response.ok) {
@@ -333,43 +385,45 @@
         this.editingID = this.o.employees().find(item => item.id !== targetID)?.id || null;
         await this.o.reloadEmployees();
         this.load(this.editingID);
-      } catch (error) { failure = this.text("删除失败：", "Delete failed: ") + error.message; }
+      } catch (error) { this.feedback(`删除失败：${error.message}`, `Delete failed: ${error.message}`); }
       finally { this.setBusy(false); }
-      if (failure) this.feedback(failure);
     }
     async save() {
       if (this.saving) return;
       const targetID = this.editingID, value = id => el(id).value.trim();
       const payload = {
-        name: value("cfg-name"), role: el("cfg-role").value, task_level: el("cfg-level").value || "mid", avatar: value("cfg-avatar-input") || "🤖",
-        provider_id: value("cfg-provider"), model_id: value("cfg-model"), thinking_level: el("cfg-thinking").value, instructions: value("cfg-instructions"),
+        enabled: el("cfg-enabled").checked,
+        name: this.rawName(), role: el("cfg-role").value, task_level: el("cfg-level").value || "mid", avatar: value("cfg-avatar-input") || "🤖",
+        provider_id: value("cfg-provider"), model_id: value("cfg-model"), thinking_level: el("cfg-thinking").value, instructions: this.rawInstructions(),
         auto_compact: el("cfg-auto-compact").checked, compact_threshold: parseInt(el("cfg-compact-threshold").value, 10) || 75,
         tool_capabilities: this.capabilities()
       };
-      if (!payload.name || !payload.provider_id || !payload.model_id) { this.feedback(this.text("请填写名称、服务商和模型。", "Name, provider and model are required.")); return; }
+      if (!payload.name.trim()) { this.feedback("请填写显示名。", "Enter a display name."); return; }
+      if (payload.enabled && !window.BotsTeamTargets.hasModel(payload)) { this.feedback("请先配置服务商和模型，再启用成员。也可停用后保存。", "Choose a provider and model to enable this member, or save it disabled."); return; }
       const model = this.selectedModel();
-      if (model && !this.thinkingLevels(model).includes(payload.thinking_level)) {
-        this.feedback(this.text("请选择此模型支持的思考等级，或先在服务商中配置模型能力。", "Choose a thinking level supported by this model, or update the model's capabilities first."));
+      if (payload.enabled && model && !this.thinkingLevels(model).includes(payload.thinking_level)) {
+        this.feedback("请选择此模型支持的思考等级，或先在服务商中配置模型能力。", "Choose a thinking level supported by this model, or update the model's capabilities first.");
         return;
       }
       this.setBusy(true);
-      this.feedback(this.text("正在保存…", "Saving…"));
+      this.feedback("正在保存…", "Saving…");
       let saved = false;
       try {
         const response = await this.o.api(targetID ? `/api/employees/${encodeURIComponent(targetID)}` : "/api/employees", { method: "POST", body: payload });
         const data = await response.json();
         if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
         this.editingID = targetID || data.id;
-        const role = { ...payload, id: this.editingID }, employees = this.o.employees();
+        // Missing copy in the POST view invalidates any old preset metadata in the cached roster.
+        const role = { ...payload, ...data, id: this.editingID, preset_copy: data.preset_copy }, employees = this.o.employees();
         this.o.setEmployees(targetID ? employees.map(employee => employee.id === targetID ? { ...employee, ...role } : employee) : [...employees, role]);
         await this.o.reloadEmployees();
         saved = true;
-      } catch (error) { this.feedback(error.message); }
+      } catch (error) { this.feedback(`保存失败：${error.message}`, `Save failed: ${error.message}`); }
       finally { this.setBusy(false); }
       if (saved) {
         // Refresh heading/badge/delete action from the saved role (new roles were "Unsaved draft").
         this.load(this.editingID);
-        this.feedback(this.text("已保存，用于后续任务。", "Saved. Applies to subsequent tasks."));
+        this.feedback("已保存，用于后续任务。", "Saved. Applies to subsequent tasks.");
         this.flash(el("bot-save-feedback"));
       }
     }

@@ -203,16 +203,15 @@ func (e *Engine) delegatePlan(ctx context.Context, parentID string, build func(*
 	receipt := &PlanReceipt{ID: plan.ID, Summary: plan.Summary, Hash: hash, Tasks: []PlanNode{}, Workflow: workflow}
 	ids := map[string]string{}
 	tasks := make([]*core.Task, 0, len(ordered)+1)
+	members := make(map[string]*core.Employee)
 	hasReviewer := false
 	seenEscalations := map[string]bool{}
 	for _, work := range ordered {
-		emp, err := e.store.GetEmployee(ctx, work.EmployeeID)
+		emp, err := e.dispatchEmployee(ctx, work.EmployeeID)
 		if err != nil {
 			return nil, err
 		}
-		if emp == nil {
-			return nil, fmt.Errorf("member %q not found; use team_list exact IDs", work.EmployeeID)
-		}
+		members[emp.ID] = emp
 		if emp.Role == "leader" || emp.ID == leader.ID {
 			return nil, errors.New("plan targets must be worker members; recursive delegation is disabled")
 		}
@@ -230,24 +229,32 @@ func (e *Engine) delegatePlan(ctx context.Context, parentID string, build func(*
 		tasks = append(tasks, &core.Task{ID: id, ProjectID: parent.ProjectID, ParentID: parentID, AssignedEmployeeID: emp.ID, Title: work.Title, Description: work.Description + "\n\nAcceptance criteria:\n" + work.Acceptance, DependencyTaskIDs: dependencies, InputHandoff: handoff, Mode: core.ModeDirect, Status: core.TaskPending})
 		receipt.Tasks = append(receipt.Tasks, PlanNode{Key: work.Key, TaskID: id, EmployeeID: emp.ID, Title: work.Title, Acceptance: work.Acceptance, DependsOn: work.DependsOn, Assessment: work.Assessment, Level: emp.TaskLevel})
 	}
-	if plan.Review && !hasReviewer && len(children)+len(tasks) < 32 {
+	if plan.Review && !hasReviewer {
+		if len(children)+len(tasks) >= 32 {
+			return nil, errors.New("requested review exceeds Leader task delegation budget (32 children)")
+		}
 		rows, err := e.store.ListEmployees(ctx)
 		if err != nil {
 			return nil, err
 		}
-		if reviewer := reviewGateMember(rows); reviewer != nil && reviewer.ID != leader.ID {
-			task, node := reviewGateTask(parent, reviewer.ID, plan, tasks, receipt.Tasks)
-			tasks = append(tasks, task)
-			receipt.Tasks = append(receipt.Tasks, node)
+		reviewer := reviewGateMember(rows)
+		if reviewer == nil || reviewer.ID == leader.ID {
+			return nil, errors.New("requested review needs an enabled reviewer with review capability")
 		}
+		members[reviewer.ID] = reviewer
+		task, node := reviewGateTask(parent, reviewer.ID, plan, tasks, receipt.Tasks)
+		tasks = append(tasks, task)
+		receipt.Tasks = append(receipt.Tasks, node)
 	}
 	payload, _ := json.Marshal(receipt)
-	if err = e.store.CreateTaskPlan(ctx, tasks, string(payload)); err != nil {
+	if err = e.store.CreateDispatchTasks(ctx, tasks, string(payload)); err != nil {
 		return nil, err
 	}
 	jobs := make([]*job, 0, len(tasks))
 	for _, task := range tasks {
-		jobs = append(jobs, e.newJobLocked(parentJob.ctx, task))
+		child := e.newJobLocked(parentJob.ctx, task)
+		child.admitted = members[task.AssignedEmployeeID]
+		jobs = append(jobs, child)
 	}
 	select {
 	case parentJob.yield <- struct{}{}:

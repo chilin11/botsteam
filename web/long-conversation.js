@@ -65,9 +65,9 @@
     }
     openDirectory() {
       if (!this.dialog) {
-        this.dialog = node("dialog", "long-conversation-directory"); this.dialog.setAttribute("aria-label", this.text("批次目录", "Batch directory"));
+        this.dialog = node("dialog", "long-conversation-directory");
         const header = node("header", "long-directory-header"); this.dialogTitle = node("h2", "");
-        const close = node("button", "icon-btn", "×"); close.type = "button"; close.setAttribute("aria-label", "关闭 / Close");
+        const close = this.dialogClose = node("button", "icon-btn", "×"); close.type = "button";
         close.addEventListener("click", () => this.closeDirectory()); header.append(this.dialogTitle, close);
         this.dialogList = node("div", "long-directory-list"); this.dialog.append(header, this.dialogList);
         this.dialog.addEventListener("close", () => { if (this.restoreDirectoryFocus) this.directory?.focus?.({preventScroll:true}); this.restoreDirectoryFocus = true; });
@@ -84,6 +84,8 @@
     }
     renderDirectory() {
       this.dialogTitle.textContent = this.text("批次目录", "Batch directory");
+      this.dialog.setAttribute("aria-label", this.dialogTitle.textContent);
+      this.dialogClose.setAttribute("aria-label", this.text("关闭", "Close"));
       const desired = [];
       for (const batch of this.list()) {
         const info = batch._batchInfo; let row = this.rows.get(info.id);

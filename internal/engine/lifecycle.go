@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -29,42 +28,8 @@ func (e *Engine) execute(j *job) (result error) {
 	if t == nil {
 		return fmt.Errorf("task %s not found", j.taskID)
 	}
-	defer func() {
-		if result == nil && j.ctx.Err() == nil {
-			return
-		}
-		if errors.Is(result, errRemoteQuarantined) {
-			return // unknown remote cleanup is NOT a terminal state; see AcknowledgeRemoteCleanup
-		}
-		cleanup, cancel := e.cleanupContext()
-		defer cancel()
-		status, rs := core.TaskFailed, core.RunFailed
-		summary := "Execution failed before a final result"
-		reason := ""
-		if result != nil {
-			reason = result.Error()
-			// Pre-run failures have no run row for the reason; keep it in the local log.
-			log.Printf("task %s: failed: %v", t.ID, result)
-			summary = offlineOr(result, reason, summary)
-			if errors.Is(result, ErrModelNotConfigured) {
-				summary = "No model configured: add a model service in Settings → Providers, then send again"
-			} else if errors.Is(result, errDependencyInterrupted) {
-				summary = "Not executed: upstream was interrupted by the user"
-			} else if errors.Is(result, errDependencyFailed) {
-				summary = "Not executed: " + strings.TrimPrefix(reason, errDependencyFailed.Error()+": ")
-			}
-		}
-		if j.ctx.Err() != nil {
-			status, rs = core.TaskCancelled, core.RunAborted
-			summary = "[WIP] Cancelled before execution or while queued; no verified final result"
-			reason = j.ctx.Err().Error()
-			if errors.Is(result, j.ctx.Err()) {
-				result = nil
-			}
-		}
-		h := BuildHandoff(t.ID, t.AssignedEmployeeID, "", summary, "", nil, "", "Inspect workspace; test results not verified", 1)
-		result = errors.Join(result, e.store.FinalizeTask(cleanup, t.ID, "", status, rs, summary, reason, h))
-	}()
+	cause := store.PreRunUnknown
+	defer func() { result = e.finishExecution(j, t, cause, result) }()
 	for {
 		if err = j.ctx.Err(); err != nil {
 			return err
@@ -83,25 +48,38 @@ func (e *Engine) execute(j *job) (result error) {
 		}
 		p, getErr := e.store.GetProject(j.ctx, t.ProjectID)
 		if getErr != nil {
+			cause = store.PreRunProjectRead
 			return getErr
 		}
 		if p == nil {
+			cause = store.PreRunProjectMissing
 			return fmt.Errorf("project %s not found", t.ProjectID)
 		}
 		emp, getErr := e.store.GetEmployee(j.ctx, t.AssignedEmployeeID)
 		if getErr != nil {
+			cause = store.PreRunMemberRead
 			return getErr
 		}
 		if emp == nil {
+			cause = store.PreRunMemberMissing
 			return fmt.Errorf("employee %s not found", t.AssignedEmployeeID)
 		}
-		emp, getErr = e.resolveTaskEmployeeModel(j.ctx, p, emp, t)
+		// Keep the admitted model (including a frozen chat override) for this
+		// same task's queued work and final reply. Other profile settings stay live.
+		model, getErr := e.resolveTaskEmployeeModel(j.ctx, p, j.admitted, t)
 		if getErr != nil {
+			if errors.Is(getErr, ErrEmployeeDisabled) {
+				cause = store.PreRunMemberDisabled
+			} else if j.admitted != nil {
+				cause = store.PreRunModelResolve
+			}
 			return getErr
 		}
+		emp.ProviderID, emp.ModelID, emp.ThinkingLevel = model.ProviderID, model.ModelID, model.ThinkingLevel
 		root := ""
 		remote := remoteProject(p)
 		if err = e.checkRemoteTaskTarget(j.ctx, t, p); err != nil {
+			cause = store.PreRunWorkspaceTarget
 			return err
 		}
 		if remote {
@@ -109,16 +87,19 @@ func (e *Engine) execute(j *job) (result error) {
 			// only on the verified SSH authority, never as a local fallback.
 		} else if core.IsDirectorylessProject(p) {
 			if t.Channel != core.ChannelDirect || t.Mode != core.ModeDirect || t.AssignedEmployeeID != p.DefaultEmployeeID || t.ParentID != "" {
+				cause = store.PreRunWorkspacePrepare
 				return errors.New("invalid directoryless direct task")
 			}
 			root, getErr = os.MkdirTemp("", "botsteam-direct-")
 			if getErr != nil {
+				cause = store.PreRunWorkspacePrepare
 				return getErr
 			}
 			defer os.RemoveAll(root) // after Pi close, stream drain and run cleanup
 		} else {
 			root, getErr = filepath.Abs(p.RootPath)
 			if getErr != nil {
+				cause = store.PreRunWorkspacePrepare
 				return getErr
 			}
 		}
@@ -126,6 +107,7 @@ func (e *Engine) execute(j *job) (result error) {
 		if !remote {
 			var cleanupRoot func()
 			if root, missing, cleanupRoot, getErr = resolveLocalRunRoot(p, root); getErr != nil {
+				cause = store.PreRunWorkspacePrepare
 				return getErr
 			}
 			defer cleanupRoot() // after Pi close, stream drain and run cleanup
@@ -150,6 +132,7 @@ func (e *Engine) execute(j *job) (result error) {
 		if remote {
 			if getErr = e.checkRemoteTaskTarget(j.ctx, t, p); getErr != nil {
 				release()
+				cause = store.PreRunWorkspaceTarget
 				return getErr
 			}
 		}
@@ -446,7 +429,11 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 		e.mu.Unlock()
 		if remoteUnknown {
 			retainSession = true
-			result = errors.Join(result, e.persistRemoteUnknown(cleanup, t, runID, setup.RemoteEpoch))
+			var settled json.RawMessage // a finished turn keeps its real outcome for after cleanup
+			if !yielded && result == nil && cleanupErr == nil && j.ctx.Err() == nil {
+				settled = remoteSettledOutcome(t, emp.ID, finalText, loopFailure, observed)
+			}
+			result = errors.Join(result, e.persistRemoteUnknown(cleanup, t, runID, setup.RemoteEpoch, settled))
 			return // no terminal task/run state: the authority stays quarantined
 		}
 		if yielded && j.ctx.Err() == nil && cleanupErr == nil {
@@ -461,19 +448,8 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 			result = errYield
 			return
 		}
-		status, rs := core.TaskCompleted, core.RunSettled
-		reason := ""
-		summary := store.BoundText(strings.TrimSpace(finalText), 8192)
-		summary = loopSummary(t, loopFailure, summary)
-		if needsCapabilityEscalation(t, summary) {
-			status = core.TaskFailed // model turn settled, but its work is not a successful dependency
-			reason = "Capability escalation requested; see the persisted delivery"
-		}
-		if loopFailure != "" {
-			status = core.TaskFailed
-			reason = loopFailure
-			summary = store.BoundText(loopFailure+"\n"+strings.TrimSpace(finalText), 8192)
-		}
+		rs := core.RunSettled
+		status, summary, reason := settledTerminal(t, finalText, loopFailure)
 		if result != nil || cleanupErr != nil {
 			status, rs = core.TaskFailed, core.RunFailed
 			reason = fmt.Sprint(errors.Join(result, cleanupErr))
@@ -562,6 +538,8 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 	config := piruntime.Config{PiPath: e.opts.PiPath, WorkDir: root, AgentDir: e.opts.AgentDir, SystemPrompt: prompt.system, ExtensionPath: setup.ExtensionPath, Env: env, MCPSnapshot: setup.MCPSnapshot, ProviderID: emp.ProviderID, ModelID: emp.ModelID, ThinkingLevel: thinking, AutoCompaction: &emp.AutoCompact, SessionDir: plan.dir, SessionID: plan.id, SessionFile: sessionFile}
 	// Native Pi retries transient model failures within this Run; it never replays tools.
 	config.TransientRetry = true
+	// Pi's codemode is always on; each nested call keeps per-call hooks and role filters.
+	config.Codemode = true
 	if setup.WorkDir != "" {
 		config.WorkDir = setup.WorkDir
 		config.SessionFile = plan.file
@@ -648,6 +626,12 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 		rounds = t.Loop.MaxRounds
 	}
 	for round := 1; round <= rounds; round++ {
+		if round > 1 {
+			if _, err := e.dispatchEmployee(j.ctx, t.AssignedEmployeeID); err != nil {
+				loopFailure = err.Error()
+				break // retain this round's settled reply; do not send another prompt
+			}
+		}
 		if t.Loop != nil {
 			shown, limit := loopProgress(t, round, rounds, workflowRan)
 			if err = emitRound(j.ctx, shown, limit); err != nil {

@@ -206,7 +206,7 @@ func (e *Engine) clearRemoteUnknown(ctx context.Context, runID, epoch string, re
 	// Keep the durable quarantine until BOTH task and Run have settled. A crash
 	// or storage failure before clearing the fence is safely retryable, never a
 	// cleaned execution whose unfinished Run permanently blocks later messages.
-	if err = e.store.FinalizeTask(ctx, selected.TaskID, runID, core.TaskInterrupted, core.RunAborted, summary, reason, h); err != nil {
+	if err = e.finalizeQuarantined(ctx, selected.TaskID, runID, epoch, summary, reason, h); err != nil {
 		return err
 	}
 	if selected.State != "cleaned" {
@@ -222,11 +222,14 @@ func (e *Engine) clearRemoteUnknown(ctx context.Context, runID, epoch string, re
 	return nil
 }
 
-func (e *Engine) persistRemoteUnknown(ctx context.Context, t *core.Task, runID, epoch string) error {
+func (e *Engine) persistRemoteUnknown(ctx context.Context, t *core.Task, runID, epoch string, settled json.RawMessage) error {
 	if epoch == "" {
 		return errors.New("missing remote epoch for unknown execution")
 	}
 	err := e.store.SetRemoteExecutionState(ctx, runID, epoch, "unknown", nil)
+	if err == nil && settled != nil {
+		err = e.store.SaveRemoteSettled(ctx, runID, epoch, settled) // lost only means a WIP result later
+	}
 	raw, _ := json.Marshal(map[string]string{"state": "unknown", "cleanup": "unconfirmed", "message": "Connection lost or cleanup receipt unavailable. Reconnect does not replay this Run; authority remains quarantined."})
 	err = errors.Join(err, e.emit(ctx, t.ID, runID, "remote_execution", string(raw)))
 	return errors.Join(errRemoteQuarantined, piruntime.ErrCleanupUnknown, err)

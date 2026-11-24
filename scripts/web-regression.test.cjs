@@ -69,14 +69,16 @@ function fixture(initialStorage = {}, markdown = false, scroll = false) {
     setupFileActions: postMessage => {window.webkit={messageHandlers:{fileAction:{postMessage}}};workbench=new window.BotsTeamWorkbench({project:()=>currentProject,language:()=>currentLang,notice:showNotice,browserContext});},
     hasUnsavedChanges, handleBeforeUnload, retryTimelineLoad, refreshRemoteTimeline, timelineLoadState:()=>timelineLoad?.status, setupConversations: () => { conversationsUI = new window.BotsTeamConversations({api:conversationHistoryAPI,project:()=>currentProject,language:()=>currentLang,icon:()=>{},onSelect:selectConversation,onLoaded:timelineConversationsLoaded,onLoadFailure:timelineConversationsFailed,notice:showNotice,rerender:renderConversationRail});conversationsUI.reset();return conversationsUI; },
     renderFileList, downloadRemote, markdownOptions, loadPluginsList, renderPluginsTable, loadFiles, loadTasks, loadProjects, updateWorkspaceUI, handleComposerKeydown, handleSendOrStop, saveComposerDraft, submitCurrentTask, submitSteer, currentSteerRoot, updateSendStopButton, stopCurrentTasks, openLoopTask,
+    openRetry, continueTask,
     renderTargetPicker, renderSidebarBots, selectConversation, employeeDisplayName, projectDisplayName, updateModelContextTip: (...args) => roleEditor().updateModelContextTip(...args), updateContextUI, changeBotWorkspace, openBotSettings, renderBotSwitcher: (...args) => roleEditor().renderList(...args), loadBotConfigIntoForm: id => roleEditor().load(id), saveBotConfiguration: () => roleEditor().save(), loadEmployees, employees: () => employees, renderHeroTeam, contextMeter: mainContextUI,
     setLanguageForTest: value => { currentLang = value; }, setProviders: value => { configuredProviders = value; },
     project: () => currentProject, view: () => currentView, setCurrentProject: p => { currentProject = p; },
     setProjects: p => { projects = p; }, setEmployees: e => { employees = e; }, refs: () => taskCards, activeTasks: () => activeTaskIDs, setupTimelineScroll };`);
   context.window={};
   if (scroll) { context.window.requestAnimationFrame = fn => frames.push(fn); context.ResizeObserver = class { constructor(fn) {this.fn=fn;observers.push(this);} observe() {} disconnect() {} }; }
-  vm.createContext(context);for(const file of [...(markdown?['vendor/marked.umd.js','markdown-dom.js','file-actions.js','workbench.js']:[]),'file-editor.js','remote.js','chat-state.js','chat-scroll.js','conversations.js','messages.js','activity.js','pipeline.js','team-block.js','context.js','localize.js','ssh-recovery.js','i18n.js','roles.js','plugins.js'])vm.runInContext(fs.readFileSync(path.join(root,'web',file),'utf8'),context);vm.runInContext(source, context);
+  vm.createContext(context);for(const file of [...(markdown?['vendor/marked.umd.js','markdown-dom.js','file-actions.js','workbench.js']:[]),'employee-targets.js','file-editor.js','remote.js','chat-state.js','chat-scroll.js','conversations.js','messages.js','activity.js','pipeline.js','team-block.js','context.js','localize.js','ssh-recovery.js','i18n.js','roles.js','plugins.js'])vm.runInContext(fs.readFileSync(path.join(root,'web',file),'utf8'),context);vm.runInContext(source, context);
   if (scroll) context.harness.setupTimelineScroll();
+  context.harness.setEmployees(['bot_leader','bot','frontend','bot_frontend'].map((id,i)=>({id,name:id,role:i?'frontend':'leader',provider_id:'p',model_id:'m',enabled:true})));
   context.harness.setProjects([{ id: 'A' }, { id: 'B' }]); context.harness.switchProject('A');
   return { ...context.harness, document, writes, taskWrites, cancelWrites, storage, sources, moves, streamReady: () => sources.at(-1)?.listeners.stream_ready?.(), setMoveResponse: fn => {moveResponse=fn;}, setFetch: fn => {fetchResponse=fn;}, setConfirm: value => { accept = value; }, setFileResponse: value => { fileResponse = value; },
     setURLExtractor: fn => {context.window.BotsTeamMessages={...context.window.BotsTeamMessages,extractWebUrl:fn};},
@@ -350,8 +352,8 @@ test('3D robot avatars render dimensional chassis and role-specific features', a
   await f.switchView({ type: 'bot', id: 'bot_leader' });
   const botItem = f.document.getElementById('sidebar-bot-list').children[0];
   assert.ok(botItem);
-  assert.match(botItem.textContent, /Leader/);
-  assert.match(botItem.textContent, /主管|Leader/);
+  assert.match(botItem.textContent, /Coordinator/);
+  assert.doesNotMatch(botItem.textContent, /主管|Leader/);
 });
 
 test('settings modal contains providers, bots, and skills tabs with all controls', () => {
@@ -451,28 +453,28 @@ test('pending task submission prevents duplicates and does not clear a new proje
   assert.equal(input.value, 'B draft'); f.switchProject('A'); assert.equal(input.value, '');
 });
 
-test('team collaboration and direct team-lead chat have distinct localized labels', () => {
-  const f = fixture(); f.setEmployees([{ id: 'bot_leader', name: 'Leader (团队主管)', role: 'leader' }]);
+test('team collaboration and direct coordinator chat have distinct localized labels', () => {
+  const f = fixture(); f.setEmployees([{ id: 'bot_leader', name: 'Leader (团队主管)', role: 'leader', enabled:true }]);
   for (const lang of ['zh', 'en']) {
     f.setLanguageForTest(lang); f.renderTargetPicker();
     const select = f.document.getElementById('dispatch-target-select');
     assert.equal(select.children[0].value, 'team');
-    assert.equal(select.children[0].textContent.includes('Leader'), false);
-    assert.match(select.children[1].children[0].textContent, lang === 'zh' ? /^Leader.*直聊/ : /^Leader.*Direct/);
+    assert.doesNotMatch(select.children[0].textContent, /Leader|Coordinator|协调员/);
+    assert.match(select.children[1].children[0].textContent, lang === 'zh' ? /^协调员.*直聊/ : /^Coordinator.*Direct/);
     assert.match(select.children[1].label, lang === 'zh' ? /成员直聊/ : /Direct conversation/);
   }
 });
 
 test('preset employee names translate but user-custom names are preserved', () => {
   const f = fixture(); f.setLanguageForTest('en');
-  assert.equal(f.employeeDisplayName({ id: 'bot_backend_senior', name: '高级后端', role: 'backend' }), 'Senior Backend');
-  assert.equal(f.employeeDisplayName({ id: 'bot_backend_senior', name: '高级后端工程师', role: 'backend' }), 'Senior Backend');
-  assert.equal(f.employeeDisplayName({ id: 'bot_frontend', name: '前端工程师', role: 'frontend' }), 'Senior Frontend');
-  assert.equal(f.employeeDisplayName({ id: 'bot_frontend_junior', name: '初级前端', role: 'frontend' }), 'Junior Frontend');
-  assert.equal(f.employeeDisplayName({ id: 'bot_reviewer', name: '代码审查', role: 'reviewer' }), 'Reviewer');
+  assert.equal(f.employeeDisplayName({ id: 'bot_backend_senior', name: '高级后端', role: 'backend' }), 'Advanced Backend');
+  assert.equal(f.employeeDisplayName({ id: 'bot_backend_senior', name: '高级后端工程师', role: 'backend' }), 'Advanced Backend');
+  assert.equal(f.employeeDisplayName({ id: 'bot_frontend', name: '前端工程师', role: 'frontend' }), 'Advanced Frontend');
+  assert.equal(f.employeeDisplayName({ id: 'bot_frontend_junior', name: '初级前端', role: 'frontend' }), 'Frontend Developer');
+  assert.equal(f.employeeDisplayName({ id: 'bot_reviewer', name: '代码审查', role: 'reviewer' }), 'Code Reviewer');
   f.setLanguageForTest('zh');
-  assert.equal(f.employeeDisplayName({ id: 'bot_backend_junior', name: '初级后端工程师', role: 'backend' }), '初级后端');
-  assert.equal(f.employeeDisplayName({ id: 'bot_leader', name: 'Leader (团队主管)', role: 'leader' }), 'Leader');
+  assert.equal(f.employeeDisplayName({ id: 'bot_backend_junior', name: '初级后端工程师', role: 'backend' }), '后端开发');
+  assert.equal(f.employeeDisplayName({ id: 'bot_leader', name: 'Leader (团队主管)', role: 'leader' }), '协调员');
   f.setLanguageForTest('en');
   assert.equal(f.employeeDisplayName({ id: 'bot_leader', name: 'My custom captain', role: 'leader' }), 'My custom captain');
   assert.equal(f.projectDisplayName({id:'proj_botsteam',name:'botsteam (当前工作区)',root_path:'/Users/test/project'}),'project');
@@ -717,13 +719,13 @@ test('roles panel renders dual-pane cards and default capability checkboxes, pre
   f.renderBotSwitcher(true);
   const cardsList = f.document.getElementById('roles-cards-list');
   assert.equal(cardsList.children.length, 3);
-  assert.match(cardsList.textContent, /Leader/);
+  assert.match(cardsList.textContent, /Coordinator/);
 
   const html = fs.readFileSync(path.join(__dirname, '../web/index.html'), 'utf8');
   assert.doesNotMatch(html, /<option value="operator"/, 'operator is no longer an offered role');
 
   cardsList.children[1].listeners.click();
-  assert.equal(f.document.getElementById('role-display-heading').textContent, '前端工程师');
+  assert.equal(f.document.getElementById('role-display-heading').textContent, 'Advanced Frontend');
   const chips = f.document.getElementById('role-capabilities-chips');
   const computer = chips.children.find(chip => /Computer Use/.test(chip.textContent));
   assert.ok(computer && computer.children[0].type === 'checkbox' && computer.children[0].checked, 'legacy null capabilities default Computer Use on and remain editable');
@@ -765,7 +767,7 @@ test('empty moved conversation retains its Bot after reloading local preferences
 
 test('switching a running direct Leader chat to Team hands the next message to a Leader-mode root instead of steering it', async () => {
   const f=fixture({botsteam_conversation_targets:JSON.stringify({c1:'team'})});
-  f.setEmployees([{id:'bot_leader',role:'leader',model_id:'m'},{id:'frontend',role:'frontend',model_id:'m'}]);
+  f.setEmployees([{id:'bot_leader',role:'leader',model_id:'m',enabled:true},{id:'frontend',role:'frontend',model_id:'m',enabled:true}]);
   f.setCurrentProject({id:'A',leader_employee_id:'bot_leader'});f.selectConversation('c1');
   const running={...task('running'),id:'direct-root',project_id:'A',conversation_id:'c1',channel:'project',mode:'direct',assigned_employee_id:'bot_leader',created_at:'2026-01-01T00:00:00Z'};
   f.filterAndRenderTimeline([running]);f.updateSendStopButton();
@@ -890,7 +892,7 @@ test('saving a new role refreshes heading and actions; a failed roster reload ke
 
 test('welcome lineup puts the bots first: picking one only changes the handler, Bot view shows that Bot instead', () => {
   const f = fixture();
-  f.setEmployees([{ id: 'bot_frontend', name: 'Frontend', role: 'frontend' }, { id: 'bot_leader', name: 'Leader', role: 'leader' }]);
+  f.setEmployees([{ id: 'bot_frontend', name: 'Frontend', role: 'frontend', enabled:true }, { id: 'bot_leader', name: 'Leader', role: 'leader', enabled:true }]);
   f.renderTargetPicker();
   f.renderHeroTeam();
   const host = f.document.getElementById('hero-team');
@@ -1336,7 +1338,7 @@ test('recipient outcomes are visible separately and a failed member can restore 
  const event=(id,type,payload)=>({id,type,task_id:'task',run_id:'r',payload:JSON.stringify(payload),created_at:`2026-01-01T00:00:0${id}Z`}),recipient={id:'s',recipient_task_id:'child',employee_id:'frontend'};
  for(const e of [event(1,'steer_queued',{id:'s',message:'Shared instruction'}),event(2,'steer_recipient_queued',recipient),event(3,'steer_delivered',{id:'s'}),event(4,'steer_recipient_failed',recipient)])f.handleStreamEvent(e);
  f.filterAndRenderTimeline([root]);const timeline=f.document.getElementById('chat-timeline'),find=(node,predicate)=>predicate(node)?node:node.children.map(child=>find(child,predicate)).find(Boolean);
- assert.match(timeline.textContent,/Leader: Delivered to Bot context/);assert.match(timeline.textContent,/Frontend: Delivery unconfirmed/);
+ assert.match(timeline.textContent,/Coordinator: Delivered to Bot context/);assert.match(timeline.textContent,/Frontend: Delivery unconfirmed/);
  const button=find(timeline,node=>node.textContent==='Restore to draft');assert.ok(button);assert.equal(button.hidden,false);button.dispatchEvent({type:'click'});assert.equal(f.document.getElementById('chat-input-text').value,'Shared instruction');
 });
 
@@ -1528,7 +1530,7 @@ test('steer for an older active turn is appended after the newest queued user me
 
 test('send receipt immediately names the main Bot, survives rerenders, and leaves no duplicate after ACK', async()=>{
   const f=fixture(),timeline=f.document.getElementById('chat-timeline');
-  f.setEmployees([{id:'bot',name:'Leader',role:'leader'}]);
+  f.setEmployees([{id:'bot',name:'Leader',role:'leader',enabled:true}]);
   let finish;f.setTaskResponse(()=>new Promise(resolve=>{finish=resolve;}));
   f.document.getElementById('chat-input-text').value='New request';const sending=f.submitCurrentTask();
   const receipt=()=>descendants(timeline).filter(node=>node.className==='chat-send-receipt');
@@ -1693,4 +1695,46 @@ test('desktop-local main chat actions reveal through fileAction without fetching
   assert.equal(f.markdownOptions().artifactMode,'reveal');assert.equal((await f.markdownOptions().download('dist/app.apk')).status,'revealed');
   assert.deepEqual(calls,[{project_id:'L',path:'dist/app.apk',action:'reveal',remote:false}]);
   const old=f.markdownOptions();f.selectConversation('other');assert.equal(await old.download('dist/app.apk'),undefined);assert.equal(calls.length,1);
+});
+
+test('unavailable project targets retain drafts and history without falling back to a ready Bot', async()=>{
+  const f=fixture({botsteam_conversation_targets:JSON.stringify({solo:'off','A:project:':'off'})}), $=id=>f.document.getElementById(id);
+  const off={id:'off',role:'backend',name:'Paused Bot',provider_id:'p',model_id:'m',enabled:false};
+  f.setEmployees([off,{id:'other',name:'Available',role:'frontend',provider_id:'p',model_id:'m'}, {id:'boss',role:'leader',name:'Coordinator',enabled:false}]);
+  f.setCurrentProject({id:'A',leader_employee_id:'boss'});
+  for (const [conversation,target] of [['','off'],['solo','off'],['team-chat','team']]) {
+    f.selectConversation(conversation); f.renderTargetPicker(); f.renderHeroTeam();
+    assert.equal($('dispatch-target-select').value,target);
+    const options=descendants($('dispatch-target-select')).filter(n=>n.tagName==='option');
+    assert.deepEqual(options.filter(n=>!n.disabled).map(n=>n.value),['other']);
+    assert.equal(options.find(n=>n.value===target).disabled,true);
+    assert.deepEqual(descendants($('hero-team')).filter(n=>n.dataset.target).map(n=>n.dataset.target),['other']);
+    $('chat-input-text').value='keep this draft'; f.saveComposerDraft(); assert.equal($('btn-send-stop').disabled,true);
+    await f.submitCurrentTask(); assert.equal($('chat-input-text').value,'keep this draft'); assert.equal(f.taskWrites.length,0);
+  }
+  f.renderSidebarBots(); assert.match($('sidebar-bot-list').textContent,/Paused BotDisabled/);
+  await f.switchView({type:'bot',id:'off'});
+  const run={...task('running'),id:'existing',project_id:'direct_off',channel:'direct',assigned_employee_id:'off'};
+  f.filterAndRenderTimeline([run]); assert.match($('chat-timeline').textContent,/original goal/);
+  $('chat-input-text').value='guide the active run'; f.saveComposerDraft(); assert.equal($('btn-steer').disabled,false);
+  const calls=[]; f.setFetch(async(url,opts)=>{calls.push(url);return {ok:true,json:async()=>url.endsWith('/steer')?{id:'receipt',status:'queued'}:[]};});
+  await f.submitSteer(); await f.stopCurrentTasks(); assert.ok(calls.includes('/api/tasks/existing/steer')); assert.ok(calls.includes('/api/direct/stop')); assert.ok(!calls.includes('/api/tasks'));
+});
+
+test('reassigning a disabled owner requires an explicit enabled replacement', async()=>{
+  const f=fixture(), $=id=>f.document.getElementById(id), ref={taskId:'previous',empId:'off',control:{revision:2}};
+  f.setEmployees([{id:'off',name:'Paused',model_id:'m',provider_id:'p',enabled:false},{id:'on',name:'Ready',model_id:'m',provider_id:'p',enabled:true}]);
+  f.openRetry(ref); const select=$('retry-task-bot'), calls=[];
+  assert.deepEqual(select.children.map(o=>o.value),['','on']); assert.equal(select.value,'');
+  f.setFetch(async(url,opts)=>{if(opts.method==='POST')calls.push({url,body:JSON.parse(opts.body)});return {ok:true,json:async()=>[]};});
+  await f.continueTask(ref); await f.continueTask(null,true); assert.equal(calls.length,0);
+  select.value='on'; await f.continueTask(null,true); assert.equal(calls.length,1); assert.equal(calls[0].url,'/api/tasks/previous/retry'); assert.equal(calls[0].body.assigned_employee_id,'on');
+});
+
+test('restoring a historical chat never dispatches to Team while its previous target is still loading',async()=>{
+  const f=fixture(), c=f.setupConversations(), input=f.document.getElementById('chat-input-text');
+  c.list=[{id:'history',project_id:'A',turn_count:1}]; c.select('history');
+  input.value='historical draft'; await f.submitCurrentTask(); assert.equal(f.taskWrites.length,0); assert.equal(input.value,'historical draft');
+  f.filterAndRenderTimeline([{...task('completed'),conversation_id:'history',project_id:'A',assigned_employee_id:'frontend',mode:'direct'}]);
+  await f.submitCurrentTask(); assert.equal(f.taskWrites.length,1); assert.equal(f.taskWrites[0].assigned_employee_id,'frontend'); assert.equal(f.taskWrites[0].mode,'direct');
 });

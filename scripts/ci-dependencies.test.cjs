@@ -55,3 +55,18 @@ test('all desktop CI lanes prefetch cached Electron and reuse runner MSYS2', () 
   assert.match(workflow, /uses: msys2\/setup-msys2@v2\s+with:[\s\S]*?release: false[\s\S]*?install: mingw-w64-x86_64-gcc/);
   assert.doesNotMatch(workflow, /continue-on-error/);
 });
+
+test('GitHub workflows can only be run manually', () => {
+  const dir = path.join(__dirname, '../.github/workflows');
+  const files = fs.readdirSync(dir).filter(name => /\.ya?ml$/i.test(name));
+  assert.ok(files.includes('build.yml'), 'manual build workflow is missing');
+  for (const file of files) {
+    const workflow = fs.readFileSync(path.join(dir, file), 'utf8');
+    const lines = workflow.split(/\r?\n/).filter(line => line.trim() && !line.trimStart().startsWith('#'));
+    const start = lines.indexOf('on:');
+    assert.notEqual(start, -1, `${file} must declare a manual trigger`);
+    const next = lines.findIndex((line, index) => index > start && /^\S/.test(line));
+    const entries = lines.slice(start + 1, next < 0 ? undefined : next).map(line => line.trim());
+    assert.deepEqual(entries, ['workflow_dispatch:'], `${file} must not have automatic triggers`);
+  }
+});

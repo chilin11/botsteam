@@ -47,7 +47,26 @@
     return [head,retry?retryProgress(retry,en,true):"",advice].filter(Boolean);
   }
   const failureText=(value,en=false,retry=null)=>{const f=safeFailure(value);return f?failureParts(f,en,retry).join("\n\n"):"";};
-  // Exact Go engine status summaries (internal/engine/lifecycle.go); never rewrites model replies.
+  const startupLabels={
+    "project:read_failed":["无法读取项目配置。","Could not load the project settings."],
+    "project:not_found":["找不到此项目。","Project not found."],
+    "member:read_failed":["无法读取所选成员的配置。","Could not load the assigned member’s settings."],
+    "member:not_found":["找不到所选成员。","Assigned member not found."],
+    "member:disabled":["所选成员已停用。","The assigned member is disabled."],
+    "model:resolve_failed":["无法读取此任务的模型配置。","Could not load this task’s model settings."],
+    "model:not_configured":["成员尚未配置模型，请在设置中选择模型。","No model is configured for this member. Select one in Settings."],
+    "workspace:target_check_failed":["未能确认任务的工作区，请检查所选工作区。","Could not verify the task’s workspace. Check the selected workspace."],
+    "workspace:prepare_failed":["无法准备任务的工作目录。","Could not prepare the task’s working directory."],
+    "workspace:ssh_offline":["远端工作区未连接，请重新连接 SSH。","Remote workspace is offline. Reconnect SSH."],
+    "unknown:unknown":["原因未知。","Cause unknown."]
+  };
+  const startupKey=f=>{
+    if(!f||typeof f!=="object")return "";
+    const key=typeof f.stage==="string"&&typeof f.reason==="string"?`${f.stage}:${f.reason}`:"";
+    return Object.hasOwn(startupLabels,key)?key:"unknown:unknown";
+  };
+  const startupText=(key,en)=>Object.hasOwn(startupLabels,key)?(en?"Task did not start: ":"任务未启动：")+startupLabels[key][en?1:0]:"";
+  // Exact Go engine status summaries (internal/engine/finish_execution.go); never rewrites model replies.
   const engineSummaries={"Execution failed before a final result":"执行未产生最终结果，已失败","No model configured: add a model service in Settings → Providers, then send again":"未配置模型：请在 设置 → 服务商 添加模型服务后重新发送","Not executed: upstream was interrupted by the user":"未执行：上游被用户打断"};
   const engineSummary=(text,english)=>!english&&Object.hasOwn(engineSummaries,String(text??"").trim())?engineSummaries[String(text).trim()]:text;
   // Only durable same-origin image resources, never provider URLs or tool-result base64.
@@ -78,8 +97,8 @@
   function speech(run,text,continued) {
     let blocks=(run.segments||[]).map(segment=>({...segment,text:run.text.slice(segment.start,segment.end)}));
     if(run.terminal && run.status==="failed") {
-      const summary=text || failureText(run.failure);
-      if(summary)blocks.push({id:`${run.id}:failure`,start:run.text.length,time:run.endedAt,text:summary,final:true,failure:run.failure,retry:run.lastRetry,runID:run.runID});
+      const summary=startupText(run.startup,false) || text || failureText(run.failure);
+      if(summary)blocks.push({id:`${run.id}:failure`,start:run.text.length,time:run.endedAt,text:summary,final:true,startup:run.startup,failure:run.failure,retry:run.lastRetry,runID:run.runID});
       return blocks.filter(block=>block.text).map((block,index)=>({...block,continuation:continued||index>0}));
     }
     if(text!==run.text){
@@ -175,6 +194,7 @@
       else if(event.type==="question_answered"||event.type==="question_cancelled")run.questions.delete(data.id||event.id);
       if(event.type==="task_phase"&&data.phase==="waiting_children"){run.tools.clear();run.pendingImages.clear();}
       if(event.type==="remote_execution"&&data.state==="unknown"){run.phase="cleanup_unknown";run.tools.clear();run.approvals.clear();run.questions.clear();run.pendingImages.clear();}
+      if(event.type==="task_failed"&&!event.run_id)run.startup=startupKey(data.pre_run_failure);
       if (["task_completed","task_failed","task_cancelled","task_interrupted"].includes(event.type)) { run.status=event.type.slice(5); run.summary=data.summary || ""; run.failure=event.type==="task_failed"?safeFailure(data.pi_failure):null; run.savedReply=typeof data.reply==="string" && (event.type!=="task_failed" || data.reply) ? data.reply : undefined; run.finalText=event.type==="task_failed" ? run.summary : run.savedReply; run.terminal=true;run.endedAt=event.created_at;run.endEventID=event.id;run.tools.clear();run.approvals.clear();run.questions.clear();run.pendingImages.clear(); }
       return true;
     }
@@ -407,9 +427,10 @@
       row._marker.hidden=!timed;row._label.hidden=true;row._label.textContent="";
       row._time.hidden=!timed;row._time.textContent="";
       if(timed){row._time.dateTime=block.time;row._time.textContent=new Date(at).toLocaleTimeString(options.english?"en-GB":"zh-CN",{hour12:false});row._time.title=block.time;}
-      const stamp=JSON.stringify([block.text,block.engine,block.failure,block.retry,block.runID,options.english,options.root,options.version]);
+      const stamp=JSON.stringify([block.text,block.engine,block.startup,block.failure,block.retry,block.runID,options.english,options.root,options.version]);
       if(row._stamp!==stamp){
-        if(block.failure){
+        if(block.startup)row._body.textContent=startupText(block.startup,!!options.english);
+        else if(block.failure){
           const f=block.failure,en=!!options.english,[title,...body]=failureParts(f,en,block.retry),head=node("strong","pi-failure-heading",title);
           const details=node("details","pi-failure-details"),summary=node("summary","",en?"Diagnostics":"诊断详情"),lines=[];
           lines.push(`${en?"Source":"来源"}: ${f.source==="model"?(en?"Pi model response":"Pi 模型响应"):f.source==="agent"?(en?"Pi agent event":"Pi Agent 事件"):(en?"Pi process":"Pi 进程")}`);
@@ -432,4 +453,5 @@
   window.BotsTeamMessageProjection = Messages;
   window.BotsTeamConversationUI = ConversationUI;
   Messages.failureText=failureText;Messages.retryText=retryText;Messages.engineSummary=engineSummary;
+  Messages.startupText=startupText;
 })();

@@ -8,6 +8,23 @@
   const ended = job => !!job.ends_at && Date.parse(job.ends_at) <= Date.now();
   const resumable = job => job.status === "paused" && !job.current_task_id && (job.mode === "interval" || job.runs < job.max_runs) && !ended(job);
   const validJob = (job, scope, id) => job?.id === id && job.project_id === scope && !!job.conversation_id && Number.isInteger(job.revision) && ["active", "paused", "completed", "exhausted"].includes(job.status);
+  // The server stores diagnostic text. Translate only exact built-in reasons,
+  // including the two historical spellings; never rewrite arbitrary output.
+  const pauseReasons = new Map([
+    ["Stopped by user.", "用户已停止计划。"],
+    ["Project workspace or coordinator changed; create a new Loop for the new target.", "项目工作区或协调员已更换，请为新目标创建 Loop 计划。"],
+    ["Saved workflow has unavailable members; create a corrected Loop.", "工作流中有成员不可用，请修正后创建新的 Loop 计划。"],
+    ["Workspace unavailable; inspect the project before resuming.", "工作区不可用，请检查项目后再恢复。"],
+    ["Unable to start iteration; check the Bot and project configuration before resuming.", "本轮无法开始，请检查成员和项目配置后再恢复。"],
+    ["Remote cleanup is unresolved; verify it in the Loop session before resuming.", "远端清理尚未核实，请在 Loop 会话中确认后再恢复。"],
+    ["Execution or remote cleanup is unresolved; inspect the Loop session before resuming.", "执行或远端清理状态尚未核实，请检查 Loop 会话后再恢复。"],
+    ["Execution stopped, failed or needs input. Inspect the Loop session; resuming starts a new iteration, never replays the old one.", "执行已停止、失败或需要输入。请检查 Loop 会话；恢复后会开始新一轮，不会重跑旧轮次。"],
+    ["A workflow step did not complete; the coordinator finished this iteration. Future runs are paused for your review; resuming starts a new iteration, never replays the old one.", "有工作流步骤未完成，协调员已接手并结束本轮。后续轮次已暂停，等待你检查；恢复后会开始新一轮，不会重跑旧轮次。"]
+  ]);
+  function pauseReason(raw, english) {
+    const key = raw.replace("Leader", "coordinator");
+    return pauseReasons.has(key) ? (english ? key : pauseReasons.get(key)) : raw;
+  }
   // Loop conversations are not ordinary chats, so their pending questions and
   // approvals never pop up elsewhere. Only mark where an iteration is waiting.
   let attention = new Set(), instance = null, rail = null;
@@ -84,6 +101,8 @@
       });
     }
     text(zh, en) { return this.o.language() === "en" ? en : zh; }
+    workerReady(id) { return this.o.employees().some(emp => emp.id === id && window.BotsTeamTargets.available(emp)); }
+    targetReady(job) { return this.workerReady(job.employee_id) && (!job.workflow_id || this.picker.usable(job.workflow)); }
     runtime() { return this.text("App 必须保持运行；睡眠或退出时不执行。忙时不重叠、不补跑。失败或遇阻仍会暂停。沿用项目权限；结果由模型报告，并非独立验证。", "The App must stay running; nothing runs while asleep or closed. Busy runs never overlap or catch up. Failure or a blocker still pauses the plan. Project permissions apply; results are model-reported, not independently verified."); }
     uncertain() { return this.text("创建结果不确定，可能已保存。请刷新列表核对；确认前不能重复创建，系统不会自动重发。", "Creation is uncertain and may have succeeded. Refresh the list to verify; creation stays locked until confirmed. Nothing is automatically resent."); }
     persistPending() { try { sessionStorage.setItem(pendingKey, JSON.stringify([...this.pending])); } catch { /* keep the in-memory lock */ } }
@@ -180,7 +199,7 @@
       none.hidden = now.length > 0; none.textContent = this.text("没有进行中的计划。", "No plans are running.");
       ended.hidden = !old.length; ended.firstElementChild.textContent = this.text(`已结束 ${old.length}`, `Ended ${old.length}`);
       this.list.forEach((job, index) => {
-        const signature = JSON.stringify([job, attention.has(job.conversation_id), this.busy, this.fresh, this.o.language()]);
+        const signature = JSON.stringify([job, this.targetReady(job), attention.has(job.conversation_id), this.busy, this.fresh, this.o.language()]);
         let card = this.cards.get(job.id);
         if (card?.signature === signature) return;
         if (!card) { card = {node: el("article", "loop-job is-new")}; card.node.setAttribute("role", "listitem"); card.node.style.setProperty("--loop-delay", `${Math.min(index, 5) * 24}ms`); this.cards.set(job.id, card); }
@@ -226,9 +245,9 @@
       const button = (key, label, action, disabled) => { const b = el("button", "grok-btn grok-btn-subtle", label); b.type = "button"; b.dataset.action = key; b.disabled = disabled; b.addEventListener("click", action); actions.appendChild(b); return b; };
       button("view", this.text("打开会话", "Open conversation"), () => { if (this.validScope() && this.o.viewConversation(job) !== false) this.o.hide("loops-modal"); }, this.busy || !job.conversation_id);
       if (job.status === "active") button("stop", this.text("停止", "Stop"), () => this.control(job.id, false), this.busy || !this.fresh).title = this.text("先暂停未来运行，再停止当前整个会话", "Pause future runs, then stop the entire current conversation");
-      if (job.status === "paused") button("resume", this.text("恢复", "Resume"), () => this.control(job.id, true), this.busy || !this.fresh || !resumable(job)).title = running ? this.text("等待当前会话停止后才能恢复", "Wait for the current conversation to stop") : job.mode === "interval" ? this.text("恢复后再等待一个间隔，不立即运行", "Wait one full interval after resuming; no immediate run") : this.text("继续剩余次数", "Continue remaining runs");
+      if (job.status === "paused") button("resume", this.text("恢复", "Resume"), () => this.control(job.id, true), this.busy || !this.fresh || !resumable(job) || !this.targetReady(job)).title = !this.targetReady(job) ? this.text("请先在设置中启用计划成员", "Enable the plan's members in Settings first") : running ? this.text("等待当前会话停止后才能恢复", "Wait for the current conversation to stop") : job.mode === "interval" ? this.text("恢复后再等待一个间隔，不立即运行", "Wait one full interval after resuming; no immediate run") : this.text("继续剩余次数", "Continue remaining runs");
       node.replaceChildren(head, info);
-      if (job.last_error) node.appendChild(el("p", "loop-job-error", job.last_error));
+      if (job.last_error) node.appendChild(el("p", "loop-job-error", pauseReason(job.last_error, this.o.language() === "en")));
       if (waiting) node.appendChild(el("p", "field-hint", this.text("本次执行正在等待你回答提问或授权；打开专属会话处理，计划不会自动代答。", "This run is waiting for your answer or approval. Open its conversation to respond; nothing is answered for you.")));
       if (job.status === "paused" && running) node.appendChild(el("p", "field-hint", this.text("未来运行已暂停，当前会话正在停止。", "Future runs paused; the current conversation is stopping.")));
       node.append(detail, actions);
@@ -240,9 +259,15 @@
       $("loop-task-stop-early").checked = false; $("loop-task-advanced").open = false;
       $("loop-task-rounds").value = "3"; $("loop-task-minutes").value = "5"; $("loop-task-ends").value = ""; $("loop-task-schedule").value = "count";
       $("loop-task-error").textContent = "";
-      const select = $("loop-task-bot"), placeholder = el("option", "", this.text("选择一个 Bot", "Choose one Bot")); placeholder.value = ""; select.replaceChildren(placeholder);
-      for (const employee of this.o.employees()) { const option = el("option", "", this.o.name(employee)); option.value = employee.id; select.appendChild(option); }
-      select.value = ""; this.picker.open(); this.localize(); this.syncForm(); this.o.show("loop-task-modal");
+      this.refreshTargets(""); this.picker.open(); this.localize(); this.o.show("loop-task-modal");
+    }
+    refreshTargets(selected = $("loop-task-bot").value) {
+      if (this.formOpen) {
+        window.BotsTeamTargets.workerPicker($("loop-task-bot"), this.o.employees(), selected, this.o.name, this.o.language() === "en");
+        if (this.picker.mode === "workflow") this.picker.render();
+        this.syncForm();
+      }
+      if (this.visible) this.render();
     }
     syncForm() {
       if (!this.formOpen) return;
@@ -269,7 +294,7 @@
       $("loop-task-schedule-hint").textContent = interval ? this.text("至少 1 分钟。第一轮在首个间隔后执行；每次成功只结束本轮，计划一直按间隔执行（设了结束时间则到点为止），直到你手动停止。恢复后也等待一个间隔。", "At least 1 minute. The first run waits one interval. Each success ends only that run; the plan keeps running on the interval until its end time (if set) or until you stop it manually. Resuming also waits a full interval.") : early ? this.text("填写正整数，无固定次数上限。满足停止条件可提前结束，否则跑满设定次数。", "Enter a positive integer; there is no fixed run cap. The plan can finish early when its stop condition is met; otherwise it runs all scheduled runs.") : this.text("填写正整数，无固定次数上限。默认跑满设定次数；可在高级设置中启用达标提前结束。", "Enter a positive integer; there is no fixed run cap. By default, the plan runs all scheduled runs. Enable an optional stop condition in advanced settings to finish early.");
       $("loop-task-runtime").textContent = this.runtime();
       $("btn-start-loop").textContent = this.busy ? this.text("正在保存…", "Saving…") : this.text("保存并启动", "Save & start");
-      $("btn-start-loop").disabled = locked || (workflow && (this.picker.loading || !!this.picker.loadError || !this.picker.list.length));
+      $("btn-start-loop").disabled = locked || (workflow ? this.picker.loading || !!this.picker.loadError || !this.picker.list.some(flow => this.picker.usable(flow)) : !this.o.employees().some(window.BotsTeamTargets.available));
       $("btn-loop-refresh-workflows").disabled = locked || this.picker.loading;
       if (this.pending.has(this.scope) && !this.busy) $("loop-task-error").textContent = this.uncertain();
     }
@@ -289,11 +314,11 @@
       if (ends) body.ends_at = ends.toISOString();
       if (workflow) {
         const flow = this.picker.list.find(item => item.id === $("loop-task-workflow").value);
-        if (this.picker.loading || this.picker.loadError || !flow || !this.picker.leader()) throw new Error(this.text("请选择已保存工作流，并为项目配置 Leader。", "Choose a saved workflow and configure this project's Leader."));
+        if (this.picker.loading || this.picker.loadError || !this.picker.usable(flow)) throw new Error(this.text("请选择可用工作流；协调员和各步骤成员必须已启用。", "Choose an available workflow; its coordinator and step members must be enabled."));
         body.workflow_id = flow.id;
       } else {
         const bot = $("loop-task-bot").value;
-        if (!this.o.employees().some(employee => employee.id === bot)) throw new Error(this.text("请选择一个 Bot。", "Choose a Bot."));
+        if (!this.workerReady(bot)) throw new Error(this.text("请选择一个已启用的 Bot。", "Choose an enabled Bot."));
         body.assigned_employee_id = bot;
       }
       return body;
@@ -329,7 +354,7 @@
     }
     async control(id, active) {
       const job = this.list.find(item => item.id === id);
-      if (!job || this.busy || !this.fresh || !this.validScope() || (active ? !resumable(job) : job.status !== "active")) return;
+      if (!job || this.busy || !this.fresh || !this.validScope() || (active ? !resumable(job) || !this.targetReady(job) : job.status !== "active")) return;
       const scope = this.scope, generation = this.generation;
       this.busy = true; this.invalidateRead(); this.render();
       try {

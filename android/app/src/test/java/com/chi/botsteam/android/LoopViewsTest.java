@@ -23,6 +23,13 @@ public class LoopViewsTest {
         assertFalse("unparseable end time is not treated as ended", LoopViews.ended("garbage", NOW));
     }
 
+    @Test public void onlyKnownPauseReasonsAreLocalized() {
+        String old = "Project workspace or Leader changed; create a new Loop for the new target.";
+        assertEquals(old.replace("Leader", "coordinator"), LoopViews.pauseReason(old, false));
+        assertTrue(LoopViews.pauseReason(old, true).contains("工作区或协调员已更换"));
+        assertEquals("Unknown Leader message", LoopViews.pauseReason("Unknown Leader message", true));
+    }
+
     @Test public void statusAndScheduleLabels() {
         assertEquals("正在执行", LoopViews.status("active", true, "", NOW, true));
         assertEquals("Waiting", LoopViews.status("active", false, "", NOW, false));

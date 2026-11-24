@@ -95,6 +95,9 @@ func TestMainHandoverSkipsOnlyTurnsThatNeverStartedPi(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			// Transferring to an enabled Bot must still inherit the former Bot's
+			// settled history after that Bot is disabled.
+			revokeTestBot(t, db, b.ID, true)
 			next := tasks[2]
 			got, err := e.prepareMainHandover(ctx, next, p, a, e.planSession(ctx, next, a), "")
 			if err != nil {

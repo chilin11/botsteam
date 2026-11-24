@@ -24,6 +24,7 @@ func TestFirstMessageKeepsSharedContentBeforeTaskFields(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
+	configureTestRoster(t, s)
 	e := NewEngine(s, Options{PiPath: "/nonexistent/offline-pi"})
 	defer e.Close(ctx)
 	root := t.TempDir()

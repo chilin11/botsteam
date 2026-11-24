@@ -164,17 +164,13 @@ func (s *Store) CreateLoopJob(ctx context.Context, job *core.LoopJob) error {
 	if core.IsDirectorylessProject(&project) {
 		return errors.New("loop requires a project workspace")
 	}
-	var n int
-	if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM employees WHERE id=?`, j.EmployeeID).Scan(&n); err != nil {
-		return err
-	}
-	if n != 1 {
-		return errors.New("loop Bot not found")
-	}
-	if j.Workflow != nil {
-		if err = checkMembers(ctx, tx, j.Workflow); err != nil {
+	if j.CreatedByTaskID != "" {
+		if err := checkDispatchOwner(ctx, tx, j.CreatedByTaskID, j.ProjectID); err != nil {
 			return err
 		}
+	}
+	if err := checkLoopTargets(ctx, tx, &j); err != nil {
+		return err
 	}
 	j.ConversationID, err = newConversationTx(ctx, tx, j.ProjectID, "Loop · "+ConversationTitle(j.Title), core.TitleSourceManual, j.CreatedAt)
 	if err != nil {
@@ -260,6 +256,13 @@ func (s *Store) UpdateLoopJob(ctx context.Context, job *core.LoopJob) error {
 	if old.Revision != job.Revision {
 		return ErrLoopConflict
 	}
+	// Only resume is a new admission; settlement of live work must never
+	// depend on the current roster. Always use the persisted targets.
+	if old.Status == "paused" && job.Status == "active" {
+		if err := checkLoopTargets(ctx, tx, old); err != nil {
+			return err
+		}
+	}
 	now := time.Now().UTC()
 	res, err := tx.ExecContext(ctx, `UPDATE loop_jobs SET status=?,current_task_id=?,last_task_id=?,last_outcome=?,last_error=?,next_run_at=?,updated_at=?,revision=revision+1 WHERE id=? AND revision=?`, job.Status, job.CurrentTaskID, job.LastTaskID, job.LastOutcome, job.LastError, job.NextRunAt, now, job.ID, job.Revision)
 	if err != nil {
@@ -276,6 +279,10 @@ func (s *Store) UpdateLoopJob(ctx context.Context, job *core.LoopJob) error {
 	job.Revision++
 	job.UpdatedAt = now
 	return nil
+}
+
+func checkLoopTargets(ctx context.Context, q rowQuerier, j *core.LoopJob) error {
+	return checkExecutionTarget(ctx, q, j.ProjectID, j.RunMode, j.EmployeeID, j.Workflow)
 }
 
 // StartLoopIteration admits exactly one fresh root task using persisted config,
@@ -315,6 +322,9 @@ func (s *Store) StartLoopIteration(ctx context.Context, job *core.LoopJob, task 
 		AssignedEmployeeID: j.EmployeeID, Mode: j.RunMode, Channel: core.ChannelProject,
 		ConversationID: j.ConversationID, Status: core.TaskPending, CreatedAt: now,
 		Loop: &core.LoopConfig{Criteria: j.Criteria, MaxRounds: 1, WorkflowID: j.WorkflowID, Workflow: j.Workflow, JobID: j.ID, Iteration: j.Runs + 1},
+	}
+	if err = checkLoopTargets(ctx, tx, j); err != nil {
+		return err
 	}
 	if err = insertPendingTask(ctx, tx, &t, true); err != nil {
 		return err

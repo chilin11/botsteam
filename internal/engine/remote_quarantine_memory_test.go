@@ -24,7 +24,7 @@ func TestRemoteMemoryFenceWhenUnknownPersistenceFails(t *testing.T) {
 	e.markRemoteUnknown(task.ID, p.Workspace.AuthorityID)
 	expired, cancel := context.WithCancel(ctx)
 	cancel()
-	if err = e.persistRemoteUnknown(expired, task, "cleanup-run", epoch); !errors.Is(err, context.Canceled) {
+	if err = e.persistRemoteUnknown(expired, task, "cleanup-run", epoch, nil); !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected persistence failure: %v", err)
 	}
 	if err = s.CheckRemoteAvailable(ctx, p.Workspace.AuthorityID); err != nil {

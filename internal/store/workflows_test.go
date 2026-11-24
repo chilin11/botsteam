@@ -18,6 +18,16 @@ func TestWorkflowValidationRevisionsAndLoopSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
+	for _, id := range []string{"bot_frontend", "bot_backend_senior", "bot_reviewer"} {
+		emp, err := db.GetEmployee(ctx, id)
+		if err != nil || emp == nil {
+			t.Fatalf("fixture Bot %s: %v", id, err)
+		}
+		emp.ProviderID, emp.ModelID = "offline", "fixture"
+		if err := db.UpsertEmployee(ctx, emp); err != nil {
+			t.Fatal(err)
+		}
+	}
 	step := func(key, bot string, deps ...string) core.WorkflowStep {
 		return core.WorkflowStep{Key: key, EmployeeID: bot, Title: "Step " + key, DependsOn: deps}
 	}

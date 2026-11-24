@@ -18,6 +18,7 @@ func loopToolEngine(t *testing.T) (*Engine, *store.Store) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	configureTestRoster(t, s)
 	e := NewEngine(s, Options{PiPath: "/nonexistent/never-start", CleanupTimeout: time.Second})
 	t.Cleanup(func() { e.Close(context.Background()) })
 	return e, s

@@ -108,3 +108,28 @@ func TestSearchToolEventPreservesBoundedIdentifyingArgs(t *testing.T) {
 		}
 	}
 }
+
+// Under codemode, read declares an output schema and its structuredContent is
+// the file text (a JSON string). That must not invalidate the whole event or
+// leak the body; bash keeps its object exit code.
+func TestToolEventToleratesNonObjectStructuredContent(t *testing.T) {
+	raw := `{"type":"tool_execution_end","toolName":"read","toolCallId":"cm-1/2","args":{"path":"out.txt"},"result":{"content":[{"type":"text","text":"PRIVATE BODY"}],"structuredContent":"PRIVATE BODY","details":"x"}}`
+	got := toolEventPayload([]byte(raw))
+	if strings.Contains(got, "invalid_tool_event") || strings.Contains(got, "PRIVATE BODY") || !strings.Contains(got, `"toolCallId":"cm-1/2"`) || !strings.Contains(got, `"path":"out.txt"`) {
+		t.Fatalf("nested read event: %s", got)
+	}
+	shell := toolEventPayload([]byte(`{"type":"tool_execution_end","toolName":"bash","toolCallId":"c","args":{"command":"false"},"result":{"content":[],"structuredContent":{"exit_code":1}}}`))
+	var out map[string]any
+	if json.Unmarshal([]byte(shell), &out) != nil || out["exitCode"] != float64(1) || out["isError"] != true {
+		t.Fatalf("bash exit code lost: %s", shell)
+	}
+}
+
+// codemode output may contain file text or memory returned to the script; it
+// must not be mirrored into the public execution stream.
+func TestCodemodeToolEventKeepsScriptOutputPrivate(t *testing.T) {
+	got := toolEventPayload([]byte(`{"type":"tool_execution_end","toolName":"codemode","toolCallId":"cm-1","args":{"code":"return await tools.read({path:'a'})"},"result":{"content":[{"type":"text","text":"Script completed\nPRIVATE BODY"}]}}`))
+	if strings.Contains(got, "PRIVATE BODY") || strings.Contains(got, "tools.read") || !strings.Contains(got, `"toolName":"codemode"`) {
+		t.Fatalf("codemode event leaked script or output: %s", got)
+	}
+}

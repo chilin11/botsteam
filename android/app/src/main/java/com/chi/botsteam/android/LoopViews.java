@@ -33,6 +33,24 @@ final class LoopViews {
         }
     }
 
+    /** Localize only recognized server diagnostics, including pre-rename persisted messages. */
+    static String pauseReason(String raw, boolean zh) {
+        String key = raw.replace("Leader", "coordinator"), cn;
+        switch (key) {
+            case "Stopped by user.": cn = "用户已停止计划。"; break;
+            case "Project workspace or coordinator changed; create a new Loop for the new target.": cn = "项目工作区或协调员已更换，请为新目标创建 Loop 计划。"; break;
+            case "Saved workflow has unavailable members; create a corrected Loop.": cn = "工作流中有成员不可用，请修正后创建新的 Loop 计划。"; break;
+            case "Workspace unavailable; inspect the project before resuming.": cn = "工作区不可用，请检查项目后再恢复。"; break;
+            case "Unable to start iteration; check the Bot and project configuration before resuming.": cn = "本轮无法开始，请检查成员和项目配置后再恢复。"; break;
+            case "Remote cleanup is unresolved; verify it in the Loop session before resuming.": cn = "远端清理尚未核实，请在 Loop 会话中确认后再恢复。"; break;
+            case "Execution or remote cleanup is unresolved; inspect the Loop session before resuming.": cn = "执行或远端清理状态尚未核实，请检查 Loop 会话后再恢复。"; break;
+            case "Execution stopped, failed or needs input. Inspect the Loop session; resuming starts a new iteration, never replays the old one.": cn = "执行已停止、失败或需要输入。请检查 Loop 会话；恢复后会开始新一轮，不会重跑旧轮次。"; break;
+            case "A workflow step did not complete; the coordinator finished this iteration. Future runs are paused for your review; resuming starts a new iteration, never replays the old one.": cn = "有工作流步骤未完成，协调员已接手并结束本轮。后续轮次已暂停，等待你检查；恢复后会开始新一轮，不会重跑旧轮次。"; break;
+            default: return raw;
+        }
+        return zh ? cn : key;
+    }
+
     static String progress(String mode, int runs, int maxRuns, boolean zh) {
         return "interval".equals(mode) ? (zh ? "已运行 " + runs + " 次" : runs + " runs so far") : (zh ? "运行 " + runs + "/" + maxRuns : "Run " + runs + "/" + maxRuns);
     }

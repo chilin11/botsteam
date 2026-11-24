@@ -81,10 +81,8 @@ func (e *Engine) prepareMainHandover(ctx context.Context, t *core.Task, p *core.
 	if previousEmployee == nil {
 		return plan, errors.New("previous main Bot is unavailable; its session cannot be safely inherited")
 	}
-	previousEmployee, err = e.resolveTaskEmployeeModel(ctx, p, previousEmployee, previous)
-	if err != nil {
-		return plan, err
-	}
+	// History lookup is not dispatch. The former Bot may be disabled or no
+	// longer configured; findRootHistory also probes snapshots and recorded Runs.
 	source, found, err := e.findRootHistory(ctx, namespace, previous, p, previousEmployee)
 	if err != nil {
 		return plan, err

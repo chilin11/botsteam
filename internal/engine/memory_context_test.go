@@ -174,6 +174,21 @@ func TestMemoryToolEventsDoNotCopyPrivateArgumentsOrResults(t *testing.T) {
 	}
 }
 
+func TestMemorySearchFailureEventsOnlyExposeFixedReasons(t *testing.T) {
+	for message, want := range map[string]string{
+		errMemoryArgs.Error(): "invalid_arguments", errMemoryQuery.Error(): "invalid_arguments", errMemoryRef.Error(): "invalid_arguments",
+		"Error: " + errMemoryCursor.Error(): "invalid_cursor", errMemoryChanged.Error(): "revision_changed",
+		"memory not found": "unavailable", errMemoryPageSize.Error(): "page_budget", errMemoryRef.Error() + " PRIVATE_REF": "unclassified",
+	} {
+		b, _ := json.Marshal(map[string]any{"type": "tool_execution_end", "toolName": "memory_search", "toolCallId": "c", "args": map[string]string{"query": "PRIVATE_QUERY", "cursor": "PRIVATE_CURSOR"}, "result": map[string]any{"isError": true, "content": []any{map[string]string{"type": "text", "text": message}}}})
+		out := toolEventPayload(b)
+		var event map[string]any
+		if json.Unmarshal([]byte(out), &event) != nil || event["memoryErrorCode"] != want || strings.Contains(out, "PRIVATE") || strings.Contains(out, message) {
+			t.Fatalf("unexpected public diagnostic: %s", out)
+		}
+	}
+}
+
 func TestMemoryPromptPreparationCrashAndLostAcknowledgement(t *testing.T) {
 	e, _, task := memoryFixture(t)
 	ctx := context.Background()

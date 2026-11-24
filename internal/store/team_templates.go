@@ -42,7 +42,7 @@ type TeamTemplateDefaults struct {
 }
 
 var ErrTeamTemplateConflict = errors.New("team template name conflict")
-var ErrTeamTemplateLeader = errors.New("local Leader configuration is unavailable")
+var ErrTeamTemplateLeader = errors.New("local Coordinator configuration is unavailable")
 var templateRolePattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,47}$`)
 
 // DecodeTeamTemplate is shared by preview and import. Reject duplicate keys too:
@@ -158,7 +158,7 @@ func ValidateTeamTemplate(t *TeamTemplate) error {
 		}
 		seen[key] = true
 		if !templateRolePattern.MatchString(r.Role) || r.Role == "leader" {
-			return fmt.Errorf("role %d: invalid duty; Leader cannot be imported", i+1)
+			return fmt.Errorf("role %d: invalid duty; the Coordinator cannot be imported", i+1)
 		}
 		switch r.TaskLevel {
 		case "principal", "senior", "mid", "junior":

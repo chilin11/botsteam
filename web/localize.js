@@ -1,59 +1,57 @@
 // Display-only localization helpers used by app.js. Nothing here changes stored data.
 (function () {
   "use strict";
-  // Preset Bots keep their stored default name; while the user has not renamed
-  // them, show the localized short name. Older default names still match.
+  // Match only actual seeded names for this ID. An English display translation
+  // was never a stored default; an identical user-entered name stays untouched.
   const presets = {
-    bot_leader: { zh: "Leader", en: "Leader", names: ["Leader", "Leader (团队主管)"] },
-    bot_architect: { zh: "架构师", en: "Architect", names: ["架构师", "系统架构师"] },
-    bot_backend_senior: { zh: "高级后端", en: "Senior Backend", names: ["高级后端", "高级后端工程师"] },
-    bot_backend_junior: { zh: "初级后端", en: "Junior Backend", names: ["初级后端", "初级后端工程师"] },
-    bot_frontend: { zh: "高级前端", en: "Senior Frontend", names: ["高级前端", "前端工程师"] },
-    bot_frontend_junior: { zh: "初级前端", en: "Junior Frontend", names: ["初级前端", "初级前端工程师"] },
-    bot_reviewer: { zh: "代码审查", en: "Reviewer", names: ["代码审查", "代码审查员"] }
+    bot_leader: { zh: "协调员", en: "Coordinator", names: ["Leader", "Leader (团队主管)"] },
+    bot_architect: { zh: "架构师", en: "Architect", names: ["系统架构师"] },
+    bot_backend_senior: { zh: "进阶后端", en: "Advanced Backend", names: ["后端开发", "高级后端", "高级后端工程师"] },
+    bot_backend_junior: { zh: "后端开发", en: "Backend Developer", names: ["后端支持", "初级后端", "初级后端工程师"] },
+    bot_frontend: { zh: "进阶前端", en: "Advanced Frontend", names: ["前端开发", "高级前端", "前端工程师"] },
+    bot_frontend_junior: { zh: "前端开发", en: "Frontend Developer", names: ["前端支持", "初级前端", "初级前端工程师"] },
+    bot_reviewer: { zh: "代码审查", en: "Code Reviewer", names: ["代码审查员"] }
   };
 
-  // Static markup writes accessible labels and tooltips as "中文 / English".
-  // Show only the active language; keep the source so switching back works, but
-  // treat any value a script has written since as the new source.
+  // Capture pairs from the static markup before app.js renders user data.
+  // A title like "阿明 / Alex" can be a single custom name, not a translation.
   const bilingual = /^(.*[\u3400-\u9fff].*?) \/ ([^\u3400-\u9fff]+)$/;
-  function attributes(root, lang) {
-    for (const attr of ["aria-label", "title", "placeholder"]) {
-      const store = `data-i18n-source-${attr}`;
-      root.querySelectorAll(`[${attr}]`).forEach(el => {
-        const current = el.getAttribute(attr), saved = el.getAttribute(store);
-        const savedParts = saved && bilingual.exec(saved);
-        const source = savedParts && (current === savedParts[1] || current === savedParts[2]) ? saved : current;
-        const parts = bilingual.exec(source);
-        if (!parts) { if (saved) el.removeAttribute(store); return; }
-        el.setAttribute(store, source);
-        el.setAttribute(attr, lang === "en" ? parts[2] : parts[1]);
-      });
+  const sources = new WeakMap();
+  function capture(root) {
+    const entries = [];
+    for (const attr of ["aria-label", "title", "placeholder", null]) {
+      for (const el of root.querySelectorAll(attr ? `[${attr}]` : "[data-i18n-pair]")) {
+        const original = attr ? el.getAttribute(attr) : el.textContent, parts = bilingual.exec(original);
+        if (parts) entries.push({el, attr, original, zh: parts[1], en: parts[2]});
+      }
     }
+    sources.set(root, entries);
+    return entries;
   }
-
-  // Opt-in static text written as "中文 / English" (data-i18n-pair). Never applied to
-  // arbitrary nodes: user and model text may legitimately contain " / ".
-  function pairs(root, lang) {
-    root.querySelectorAll("[data-i18n-pair]").forEach(el => {
-      const saved = el.getAttribute("data-i18n-pair"), current = el.textContent;
-      const savedParts = saved && bilingual.exec(saved);
-      const source = savedParts && (current === savedParts[1] || current === savedParts[2]) ? saved : current;
-      const parts = bilingual.exec(source);
-      if (!parts) return; // a script has since written its own text
-      el.setAttribute("data-i18n-pair", source);
-      el.textContent = lang === "en" ? parts[2] : parts[1];
-    });
+  if (globalThis.document?.querySelectorAll) capture(document);
+  function applyStatic(root, lang) {
+    for (const {el, attr, original, zh, en} of sources.get(root) || capture(root)) {
+      const current = attr ? el.getAttribute(attr) : el.textContent;
+      if (current !== original && current !== zh && current !== en) continue; // now owned by a script
+      const value = lang === "en" ? en : zh;
+      if (attr) el.setAttribute(attr, value); else el.textContent = value;
+    }
   }
 
   window.BotsTeamLocalize = {
     presetName(employee, lang) {
-      const preset = employee && presets[employee.id];
-      return preset && preset.names.includes(employee.name) ? preset[lang === "en" ? "en" : "zh"] : "";
+      const preset = employee && Object.hasOwn(presets, employee.id) && presets[employee.id];
+      return preset && (employee.name === preset.zh || preset.names.includes(employee.name)) ? preset[lang === "en" ? "en" : "zh"] : "";
+    },
+    // The server recognizes exact seed instructions. Never infer copy from a name or duty.
+    presetCopy(employee, lang) {
+      const copy = employee?.preset_copy, key = lang === "en" ? "en" : "zh";
+      if (!employee?.id || typeof copy?.instructions?.zh !== "string" || employee.instructions !== copy.instructions.zh) return null;
+      const summary = copy.summary?.[key], instructions = copy.instructions?.[key];
+      return typeof summary === "string" && typeof instructions === "string" ? { summary, instructions } : null;
     },
     apply(root, lang) {
-      attributes(root, lang);
-      pairs(root, lang);
+      applyStatic(root, lang);
       const skillBody = root.getElementById?.("skill-body-input");
       if (skillBody) skillBody.placeholder = lang === "en" ? "## When to use\n...\n## Guidelines\n..." : "## 何时使用\n...\n## 要点\n...";
       // Self-rendering modules (notifications, etc.) refresh their text on this event.

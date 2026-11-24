@@ -1,10 +1,7 @@
-name: BotsTeam CI & Build
+name: BotsTeam Manual Build
 
+# No automatic builds: normal publishing uses locally verified Release assets.
 on:
-  push:
-    branches: [ main, master ]
-  pull_request:
-    branches: [ main, master ]
   workflow_dispatch:
 
 concurrency:

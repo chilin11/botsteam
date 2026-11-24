@@ -152,9 +152,9 @@ func (e *Engine) RetryTask(ctx context.Context, id string, req RetryRequest) (*c
 	if member == "" {
 		member = source.AssignedEmployeeID
 	}
-	emp, err := e.store.GetEmployee(ctx, member)
-	if err != nil || emp == nil {
-		return nil, errors.New("selected Bot not found")
+	emp, err := e.dispatchEmployee(ctx, member)
+	if err != nil {
+		return nil, err
 	}
 	description, err := e.continuationBrief(ctx, source, req.Instructions)
 	if err != nil {
@@ -175,6 +175,7 @@ func (e *Engine) RetryTask(ctx context.Context, id string, req RetryRequest) (*c
 		return nil, fmt.Errorf("continue task: %w", err)
 	}
 	j := e.newJobLocked(context.Background(), next)
+	j.admitted = emp
 	go e.run(j)
 	return next, nil
 }

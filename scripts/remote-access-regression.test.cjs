@@ -78,6 +78,21 @@ test('login script never stores Token or sends it in a URL',()=>{
   const source=fs.readFileSync(path.join(__dirname,'../web/remote-login.js'),'utf8');
   assert.doesNotMatch(source,/localStorage|sessionStorage|URLSearchParams/);assert.match(source,/location\.protocol !== "https:"/);assert.match(source,/redirect: "error"/);assert.match(source,/JSON\.stringify\(\{token:/);
 });
+test('remote sign-in follows the device language for controls, policy and failed sign-in',async()=>{
+  const source=fs.readFileSync(path.join(__dirname,'../web/remote-login.js'),'utf8');
+  for(const [language,hidden,failure,lanHint] of [['en-US','Hide','invalid','scan the QR code'],['zh-CN','隐藏','无效','扫码配对']]) {
+    const start=protocol=>{
+      const nodes=new Map(), lookup=id=>{if(!nodes.has(id))nodes.set(id,new Element());return nodes.get(id);};
+      const document={documentElement:{},querySelectorAll:()=>[],getElementById:lookup};
+      lookup('remote-login-token').type='password';
+      vm.runInNewContext(source,{document,navigator:{language},location:{protocol,hostname:'192.168.1.2',origin:protocol+'//192.168.1.2'},fetch:async()=>({ok:false,status:401}),AbortController,setTimeout,clearTimeout});
+      return lookup;
+    };
+    const login=start('https:');login('remote-login-show').listeners.click();assert.equal(login('remote-login-show').textContent,hidden);
+    await login('remote-login-form').listeners.submit({preventDefault(){}});assert.ok(login('remote-login-feedback').textContent.includes(failure));
+    const lan=start('http:');assert.equal(lan('remote-login-submit').disabled,true);assert.ok(lan('remote-login-feedback').textContent.includes(lanHint));
+  }
+});
 test('native Android reconnect preserves scoped drafts; explicit clear invalidates pending login',()=>{
   const base=path.join(__dirname,'../android/app/src/main/java/com/chi/botsteam/android');
   const source=fs.readFileSync(path.join(base,'MainActivity.java'),'utf8'), drafts=fs.readFileSync(path.join(base,'DraftStore.java'),'utf8');

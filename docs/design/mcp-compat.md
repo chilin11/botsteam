@@ -1,6 +1,6 @@
 # MCP 兼容设计
 
-Pi 版本：v1.5.2（`resources/pi-engine`）。Pi 以 `--no-extensions --no-mcp` 运行，MCP 由 `resources/extensions/control.ts` 的 `attachMCP()` 调用原生 `createMcpExtension()` 接入。协议、发现、调用、资源和 OAuth 流程都由原生 Pi 完成。BotsTeam 负责：配置与密钥、Run 允许列表、逐次授权、stdio 进程组、私有令牌存储，以及有界且脱敏的错误信息。
+Pi 版本：v1.6.0（`resources/pi-engine`）。Pi 以 `--no-extensions --no-mcp` 运行，MCP 由 `resources/extensions/control.ts` 的 `attachMCP()` 调用原生 `createMcpExtension()` 接入。协议、发现、调用、资源和 OAuth 流程都由原生 Pi 完成。BotsTeam 负责：配置与密钥、Run 允许列表、逐次授权、stdio 进程组、私有令牌存储，以及有界且脱敏的错误信息。
 
 ## 配置与 API
 

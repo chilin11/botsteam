@@ -40,14 +40,24 @@ function fixture(saved = new Map(), language = 'en') {
   const storage = {getItem:k=>saved.get(k)||null, setItem:(k,v)=>saved.set(k,v), removeItem:k=>saved.delete(k)};
   const context = {window:{}, document, console, TextEncoder, crypto:{randomUUID:()=>`request-${++uuid}`}, sessionStorage:storage, localStorage:storage, setTimeout(fn,delay){const t={fn,delay};timers.add(t);return t;}, clearTimeout:t=>timers.delete(t)};
   vm.createContext(context);
-  for(const file of ['workflows.js','loops.js','conversations.js','file-editor.js']) vm.runInContext(source(file),context);
+  for(const file of ['employee-targets.js','workflows.js','loops.js','conversations.js','file-editor.js']) vm.runInContext(source(file),context);
   const api = async (url, options) => { calls.push({url, options}); return handler(url,options); };
-  const employees = [{id:'bot',name:'Demo Bot',role:'frontend'},{id:'leader',name:'Leader',role:'leader'}];
+  const employees = [{id:'bot',name:'Demo Bot',role:'frontend',enabled:true},{id:'leader',name:'Leader',role:'leader',enabled:true}];
   const c = new context.window.BotsTeamConversations({api, project:()=>project, language:()=>language, icon(){}, notice:m=>notices.push(m), onSelect:id=>selections.push(id), rerender(){}});
   const m = new context.window.BotsTeamLoops.Manager({api, project:()=>project, language:()=>language, employees:()=>employees, name:e=>e.name, avatar(){}, available:()=>!!project, viewConversation:j=>c.selectLoop(j), show:id=>$(id).classList.add('active'), hide:id=>{if(m.canClose(id)){$(id).classList.remove('active');m.closed(id);}}});
   const prepare = () => {m.scope=project.id; m.newPlan(); $('loop-task-goal').value='Goal';$('loop-task-bot').value='bot';};
   return {m,c,calls,selections,notices,$,context,document,Element,saved,timers,prepare,setLanguage:l=>{language=l;},setHandler:h=>handler=h,setProject:p=>{project=p;}, response, writes:()=>calls.filter(c=>c.options?.method==='POST')};
 }
+test('Loop cards translate only recognized historical pause reasons',()=>{
+  const f=fixture(), card=new f.Element('article');
+  const old='Project workspace or Leader changed; create a new Loop for the new target.';
+  for(const lang of ['en','zh']) {
+    f.setLanguage(lang); f.m.renderJob(card,job({status:'paused',last_error:old}));
+    assert.match(card.textContent,lang==='en'?/workspace or coordinator changed/:/工作区或协调员已更换/);
+    f.m.renderJob(card,job({status:'paused',last_error:'Custom Leader diagnostic'}));
+    assert.match(card.textContent,/Custom Leader diagnostic/);
+  }
+});
 
 test('one Bot creates only a Loop plan with positive count >100 and an idempotency key', async()=>{
   const f=fixture(); f.prepare(); await tick(); f.$('loop-task-rounds').value='1001'; f.$('loop-task-bot').value='team'; await f.m.submit(); assert.equal(f.writes().length,0,'Team is not a Bot');
@@ -269,4 +279,16 @@ test('sidebar lists only current plans of the selected project and opens their c
   const [none,live,ended]=f.$('loops-list').children;
   assert.equal(none.hidden,true);assert.equal(live.children.length,2,'current plans stay in view');
   assert.equal(ended.hidden,false);assert.match(ended.children[0].textContent,/Ended 1/);assert.match(ended.textContent,/Ended plan/);assert.doesNotMatch(live.textContent,/Ended plan/);
+});
+
+test('disabled Bots keep their history and stop action but cannot create or resume plans or run a workflow',async()=>{
+  const f=fixture(), [worker,leader]=f.m.o.employees(); Object.assign(worker,{enabled:false,provider_id:'p',model_id:'m'});
+  f.prepare(); await tick(); assert.ok(!f.$('loop-task-bot').children.some(option=>option.value===worker.id)); assert.throws(()=>f.m.body(),/enabled Bot/);
+  const flow={id:'w',name:'Frozen',steps:[{key:'s',employee_id:'bot',title:'Process'}]}; f.m.picker.setList([flow]); f.m.picker.setMode('workflow');
+  assert.ok(!f.$('loop-task-workflow').children.some(option=>option.value===flow.id)); f.$('loop-task-workflow').value=flow.id; assert.throws(()=>f.m.body(),/available workflow/);
+  const paused=job({status:'paused'}), card=new f.Element('article'); f.m.fresh=true; f.m.renderJob(card,paused);
+  assert.match(card.textContent,/Demo Bot/); assert.equal(card.querySelector('[data-action="resume"]').disabled,true);
+  f.m.list=[paused]; await f.m.control(paused.id,true); assert.equal(f.writes().length,0);
+  f.m.renderJob(card,job()); assert.equal(card.querySelector('[data-action="view"]').disabled,false); assert.equal(card.querySelector('[data-action="stop"]').disabled,false);
+  worker.enabled=true; leader.enabled=false; assert.equal(f.m.picker.usable(flow),false); f.m.picker.setMode('bot'); assert.equal(f.m.body().assigned_employee_id,worker.id);
 });

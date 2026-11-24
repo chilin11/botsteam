@@ -29,6 +29,10 @@ func TestConversationModelAPIIsScopedValidatedAndRevisionChecked(t *testing.T) {
 	srv.ConfigureServices(api.Services{DataDir: data})
 	ctx := context.Background()
 	before, _ := db.GetEmployee(ctx, "bot_leader")
+	before.ProviderID, before.ModelID = "fixture", "profile"
+	if err := db.UpsertEmployee(ctx, before); err != nil {
+		t.Fatal(err)
+	}
 	c, err := db.CreateConversation(ctx, "proj_botsteam", "model API")
 	if err != nil {
 		t.Fatal(err)

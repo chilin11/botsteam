@@ -55,3 +55,19 @@ test('fixed engine summaries are localized only for failed tasks, never for mode
   const shown=render(replied,[event(1,'run_starting',{}),{...event(2,'text_delta',{}),payload:phrase},event(3,'task_completed',{summary:phrase})]);
   assert.match(shown,/Execution failed before a final result/);assert.doesNotMatch(shown,/执行未产生最终结果/);
 });
+
+test('only a runless failure projects allowlisted startup diagnostics, in either language',()=>{
+  const render=(type,runID,cause,english)=>{
+    const p=new Projection();p.ingest({...event(1,type,{summary:'original summary',pre_run_failure:cause}),run_id:runID});
+    const reply=p.project([{...task,status:type.slice(5)}]).find(x=>x.kind==='reply'),container=new Element('div');
+    Projection.renderSpeech(container,reply.speech,{english});return text(container);
+  };
+  const f={stage:'workspace',reason:'prepare_failed',raw:'PRIVATE_TOKEN'};
+  assert.match(render('task_failed','',f,false),/任务未启动：无法准备任务的工作目录/);
+  assert.match(render('task_failed','',f,true),/Task did not start: Could not prepare/);
+  const unknown=render('task_failed','',{stage:'model',reason:'PRIVATE_TOKEN'},true);
+  assert.match(unknown,/Cause unknown/);assert.doesNotMatch(unknown,/PRIVATE_TOKEN|original summary/);
+  assert.match(render('task_failed','run_123',f,true),/original summary/);
+  assert.doesNotMatch(render('task_cancelled','',f,false),/任务未启动/);
+  assert.match(render('task_failed','',null,true),/original summary/);
+});

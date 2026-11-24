@@ -14,7 +14,7 @@ import (
 func TestTeamTemplateExportWhitelist(t *testing.T) {
 	srv, db, request := setupTestServer(t)
 	defer db.Close()
-	if err := db.UpsertEmployee(context.Background(), &core.Employee{ID: "bot_export", Name: "Export", Role: "backend", TaskLevel: "mid", ProviderID: "private-provider", ModelID: "private-model", Instructions: "Portable text", ToolCapabilities: []string{}}); err != nil {
+	if err := db.UpsertEmployee(context.Background(), &core.Employee{ID: "bot_export", Name: "Export", Role: "backend", TaskLevel: "mid", Disabled: true, ProviderID: "private-provider", ModelID: "private-model", Instructions: "Portable text", ToolCapabilities: []string{}}); err != nil {
 		t.Fatal(err)
 	}
 	get := func(path string) *httptest.ResponseRecorder {
@@ -33,7 +33,7 @@ func TestTeamTemplateExportWhitelist(t *testing.T) {
 	if len(template.Roles) != 1 || template.Roles[0].Name != "Export" || template.Roles[0].ToolCapabilities == nil || len(template.Roles[0].ToolCapabilities) != 0 {
 		t.Fatalf("%+v", template)
 	}
-	for _, secret := range []string{"private-provider", "private-model", "bot_export", "provider_id", "model_id"} {
+	for _, secret := range []string{"private-provider", "private-model", "bot_export", "provider_id", "model_id", "enabled", "disabled"} {
 		if strings.Contains(w.Body.String(), secret) {
 			t.Fatal("nonportable field leaked", secret)
 		}

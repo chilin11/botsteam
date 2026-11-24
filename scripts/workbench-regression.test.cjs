@@ -22,7 +22,7 @@ function fixture() {
   const elements=new Map(), requests=[], notices=[];let project={id:'A',root_path:'/work/A'}, language='en',confirm=true,api=async()=>response({capabilities:[],url:'/preview/A/token/index.html'});
   const document={createElement:tag=>new Element(tag),getElementById:id=>{if(!elements.has(id)) elements.set(id,new Element());return elements.get(id);}};
   const context={window:{},document,confirm:()=>confirm,setTimeout,clearTimeout};vm.createContext(context);
-  for(const file of ['vendor/marked.umd.js','remote.js','activity.js','markdown-dom.js','chat-scroll.js','member-history.js','file-actions.js','workbench.js','messages.js','permissions.js']) vm.runInContext(fs.readFileSync(path.join(__dirname,'../web',file),'utf8'),context);
+  for(const file of ['i18n.js','vendor/marked.umd.js','remote.js','activity.js','markdown-dom.js','chat-scroll.js','member-history.js','file-actions.js','workbench.js','messages.js','permissions.js']) vm.runInContext(fs.readFileSync(path.join(__dirname,'../web',file),'utf8'),context);
   const options={project:()=>project,language:()=>language,api:(url,options)=>{requests.push({url,options});return api(url,options);},notice:(...args)=>notices.push(args),openFile:async p=>notices.push(['source',p]),refreshFiles:()=>{}};
   return {document,context,options,requests,notices,el:id=>document.getElementById(id),setProject:p=>{project=p;},setLanguage:l=>{language=l;},setAPI:fn=>{api=fn;},setConfirm:v=>{confirm=v;},workbench:()=>new context.window.BotsTeamWorkbench(options),permissions:()=>{const p=new context.window.BotsTeamPermissions(options);p.init();return p;}};
 }
@@ -143,7 +143,7 @@ test('member inspector tab displays subtask brief, acceptance, tool activities a
   assert.match(container.textContent, /Frontend Bot/);
   assert.match(container.textContent, /Build UI Component/);
   assert.match(container.textContent, /Passes test and matches mock/);
-  assert.match(container.textContent,/Routine \/ junior preferred · junior/);
+  assert.match(container.textContent,/Coordinator’s assignment rationale: Routine work · Task level: Basic/);
   assert.match(container.textContent,/Clear reversible UI under an existing contract <img onerror=bad>/);
   assert.equal(descendants(container).some(el=>el.tagName==='img'),false,'selection reason is plain text, never injected HTML');
   assert.match(container.textContent, /Navbar implemented successfully/);

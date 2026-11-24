@@ -55,12 +55,12 @@ func (s *Store) UpdateConversationModel(ctx context.Context, id, projectID, empl
 	if c.ModelRevision != revision {
 		return nil, ErrConversationModelRevision
 	}
-	var count int
-	if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM employees WHERE id=?`, employeeID).Scan(&count); err != nil {
-		return nil, err
-	}
-	if count != 1 {
-		return nil, ErrInvalidModelSelection
+	// Clearing a stale override remains possible. A new override is a model
+	// preference of an already dispatchable Bot, not a way to enable one.
+	if selection != nil {
+		if _, err := dispatchEmployee(ctx, tx, employeeID); err != nil {
+			return nil, err
+		}
 	}
 	if c.ModelOverrides == nil {
 		c.ModelOverrides = map[string]core.ModelSelection{}

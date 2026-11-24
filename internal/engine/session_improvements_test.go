@@ -67,6 +67,7 @@ func TestExplicitLeaderContinuationKeepsScopedMemberHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
+	configureTestRoster(t, s)
 	e := NewEngine(s, Options{PiPath: "/nonexistent/offline-pi", SessionDir: t.TempDir()})
 	defer e.Close(ctx)
 	emp, _ := s.GetEmployee(ctx, "bot_frontend")
@@ -318,6 +319,7 @@ func TestMemberWorkItemSupportsExactlyEightContinuationHops(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
+	configureTestRoster(t, s)
 	e := NewEngine(s, Options{PiPath: "/nonexistent/offline-pi"})
 	defer e.Close(ctx)
 	root := &core.Task{ID: "task_chain_0", ProjectID: "proj_botsteam", AssignedEmployeeID: "bot_leader", Mode: core.ModeLeader, Title: "chain"}

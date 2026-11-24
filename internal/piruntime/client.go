@@ -244,9 +244,7 @@ func (c *Client) Start(ctx context.Context) error {
 	args := []string{"--mode", "rpc"}
 	args = append(args, session...)
 	args = append(args, "--no-extensions", "--no-mcp", "--no-skills", "--no-prompt-templates", "--no-themes", "--no-context-files", "--no-approve", "--system-prompt", c.cfg.SystemPrompt, "--append-system-prompt", "")
-	if c.cfg.ExtensionPath != "" {
-		args = append(args, "-e", c.cfg.ExtensionPath)
-	}
+	args = append(args, extensionArgs(c.cfg)...)
 	for _, pair := range [][2]string{{"--provider", c.cfg.ProviderID}, {"--model", c.cfg.ModelID}, {"--thinking", c.cfg.ThinkingLevel}} {
 		if pair[1] != "" {
 			args = append(args, pair[0], pair[1])
@@ -270,6 +268,7 @@ func (c *Client) Start(ctx context.Context) error {
 	env["PI_CODING_AGENT_DIR"] = c.cfg.AgentDir
 	env["BOTSTEAM_SYSTEM_PROMPT"] = c.cfg.SystemPrompt
 	delete(env, "BOTSTEAM_MCP_CONFIG")
+	codemodeEnv(c.cfg, env)
 	if len(c.cfg.MCPSnapshot) > 0 {
 		env["BOTSTEAM_MCP_CONFIG"] = filepath.Join(c.cfg.AgentDir, "botsteam-mcp.json")
 	}

@@ -22,6 +22,7 @@ func loopJobStore(t *testing.T) (*Store, string) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Close() })
+	loopJobSQL(t, s, `UPDATE employees SET provider_id='offline',model_id='fixture'`)
 	return s, path
 }
 

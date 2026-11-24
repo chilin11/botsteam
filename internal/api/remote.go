@@ -725,30 +725,18 @@ func (s *Server) handleSSHReconcile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, row := range rows {
-		if row.RunID != r.PathValue("id") || (row.State != "unknown" && !(row.State == "cleaned" && row.LocalUnsettled)) {
+		if row.RunID != r.PathValue("id") || !pendingReconcile(row) {
 			continue
 		}
-		id, _, err := s.services.Remote.Connection(row.AuthorityID)
-		if err != nil {
+		receipt, err := s.reconcileExecution(r.Context(), row)
+		switch {
+		case err == nil:
+			writeJSON(w, 200, map[string]any{"status": "engine_verified_receipt", "receipt": receipt})
+		case errors.Is(err, remotessh.ErrOffline):
 			remoteError(w, err)
-			return
-		}
-		epoch, nonce, ok := splitRemoteEpoch(row.Epoch)
-		if !ok {
-			writeError(w, 409, "execution fence is not reconcilable")
-			return
-		}
-		receipt, err := s.services.Remote.Manager.ReadReceipt(r.Context(), id, row.RunID, nonce, epoch)
-		if err != nil {
-			writeError(w, 409, "no confirmed cleanup receipt; execution remains quarantined")
-			return
-		}
-		raw, _ := json.Marshal(receipt)
-		if err = s.engine.ResolveRemoteCleanup(r.Context(), row.RunID, row.Epoch, raw); err != nil {
+		default:
 			writeError(w, 409, err.Error())
-			return
 		}
-		writeJSON(w, 200, map[string]any{"status": "engine_verified_receipt", "receipt": receipt})
 		return
 	}
 	writeError(w, 404, "unknown remote execution not found")

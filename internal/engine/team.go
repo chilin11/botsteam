@@ -40,7 +40,7 @@ func reviewGateMember(rows []core.Employee) *core.Employee {
 	var best *core.Employee
 	rank := map[string]int{"principal": 0, "senior": 1, "mid": 2, "junior": 3}
 	for i := range rows {
-		if rows[i].Role != "reviewer" || !core.AllowsToolCapability(rows[i].ToolCapabilities, "review") {
+		if !rows[i].IsEnabled() || rows[i].Role != "reviewer" || !core.AllowsToolCapability(rows[i].ToolCapabilities, "review") {
 			continue
 		}
 		r, ok := rank[rows[i].TaskLevel]
@@ -61,6 +61,9 @@ func (e *Engine) teamMembers(ctx context.Context) ([]teamMember, error) {
 	}
 	members := make([]teamMember, 0, len(rows))
 	for _, row := range rows {
+		if !row.IsEnabled() {
+			continue
+		}
 		tools := []string{}
 		for _, group := range []string{"files", "shell", "browser", "computer", "review", "planning"} {
 			if core.AllowsToolCapability(row.ToolCapabilities, group) && (group != "planning" || row.Role == "leader") {
@@ -82,7 +85,12 @@ func (e *Engine) teamDirectory(ctx context.Context, t *core.Task) (any, error) {
 	}
 	leader := ""
 	if p != nil {
-		leader = p.LeaderEmployeeID
+		for _, member := range members {
+			if member.ID == p.LeaderEmployeeID {
+				leader = member.ID
+				break
+			}
+		}
 	}
 	out := map[string]any{"members": members, "leader_id": leader, "self_id": t.AssignedEmployeeID, "can_delegate": t.Mode == core.ModeLeader && t.AssignedEmployeeID == leader, "instruction": "Use exact member IDs with delegate_tasks for a complete multi-part plan, or delegate_task for one bounded assignment. Supply assessment.work_class and selection_reason; prefer a matching junior for routine work, mid for standard work and senior/principal for complex risk. Match actual role/focus and tool_capabilities first; honor explicit member choices and explain unavailable-level fallbacks. Never change configured models or invoke other agent frameworks. Tool availability is not an operational permission grant."}
 	if id := e.reviewGateID(ctx); id != "" {

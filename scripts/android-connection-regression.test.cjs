@@ -40,7 +40,7 @@ test('clipboard is read once only from explicit Paste gesture; manual and share 
   assert.match(activity, /intent\.removeExtra\(Intent.EXTRA_TEXT\)/);
   const imports = between('private void receiveConnectionShare(', 'private void closePendingLogin()');
   assert.match(imports, /TYPE_TEXT_FLAG_MULTI_LINE/);
-  assert.match(imports, /details\.origin \+ t\(/);
+  assert.match(imports, /setMessage\(getString\(R\.string\.confirm_server_details, details\.origin\)\)/);
   assert.match(imports, /fillConnectionForm\(details.origin, details.token\)/);
   assert.doesNotMatch(imports, /ApiClient\.connect|credentials\.save|\bconnect\(\)/);
 });

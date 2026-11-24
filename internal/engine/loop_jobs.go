@@ -89,14 +89,14 @@ func (e *Engine) CreateLoopJob(ctx context.Context, req CreateLoopJobRequest) (*
 	}
 	mode, employeeID := core.ModeDirect, req.AssignedEmployeeID
 	if req.WorkflowID != "" {
+		if employeeID != "" && employeeID != p.LeaderEmployeeID {
+			return nil, errors.New("a workflow Loop runs through its project coordinator; omit assigned_employee_id")
+		}
 		mode, employeeID = core.ModeLeader, p.LeaderEmployeeID
 	}
-	emp, err := e.store.GetEmployee(ctx, employeeID)
+	emp, err := e.dispatchEmployee(ctx, employeeID)
 	if err != nil {
 		return nil, err
-	}
-	if emp == nil {
-		return nil, errors.New("select an existing Bot or saved workflow")
 	}
 	config, err := e.freezeLoop(ctx, SubmitTaskRequest{Description: req.Goal, Loop: &core.LoopConfig{Criteria: req.Criteria, MaxRounds: 1, WorkflowID: req.WorkflowID}}, mode, core.ChannelProject, emp, true)
 	if err != nil {
@@ -302,20 +302,22 @@ func (e *Engine) DispatchLoops(ctx context.Context, now time.Time) error {
 			return err
 		}
 		if p == nil || p.RootPath != job.RootPath || !reflect.DeepEqual(p.Workspace, job.Workspace) || job.RunMode == core.ModeLeader && p.LeaderEmployeeID != job.EmployeeID {
-			job.Status, job.LastError, job.NextRunAt = "paused", "Project workspace or Leader changed; create a new Loop for the new target.", time.Time{}
+			job.Status, job.LastError, job.NextRunAt = "paused", "Project workspace or coordinator changed; create a new Loop for the new target.", time.Time{}
 			if err = e.store.UpdateLoopJob(ctx, job); err != nil {
 				return err
 			}
 			continue
 		}
-		if job.Workflow != nil {
-			if err = e.store.CheckWorkflowMembers(ctx, job.Workflow); err != nil {
-				job.Status, job.LastError, job.NextRunAt = "paused", "Saved workflow has unavailable members; create a corrected Loop.", time.Time{}
-				if err = e.store.UpdateLoopJob(ctx, job); err != nil {
-					return err
-				}
-				continue
+		emp, err := e.dispatchEmployee(ctx, job.EmployeeID)
+		if err == nil && job.Workflow != nil {
+			err = e.store.CheckWorkflowMembers(ctx, job.Workflow)
+		}
+		if err != nil {
+			job.Status, job.LastError, job.NextRunAt = "paused", err.Error(), time.Time{}
+			if err = e.store.UpdateLoopJob(ctx, job); err != nil {
+				return err
 			}
+			continue
 		}
 		if e.chatCompactingLocked(&core.Task{ProjectID: job.ProjectID, ConversationID: job.ConversationID, AssignedEmployeeID: job.EmployeeID, Channel: core.ChannelProject}) {
 			if job.Mode == "interval" {
@@ -351,12 +353,16 @@ func (e *Engine) DispatchLoops(ctx context.Context, now time.Time) error {
 				continue
 			}
 			job.Status, job.LastError, job.NextRunAt = "paused", "Unable to start iteration; check the Bot and project configuration before resuming.", time.Time{}
+			if errors.Is(err, ErrModelNotConfigured) || errors.Is(err, ErrEmployeeDisabled) {
+				job.LastError = err.Error()
+			}
 			if err = e.store.UpdateLoopJob(ctx, job); err != nil {
 				return err
 			}
 			continue
 		}
 		j := e.newJobLocked(context.Background(), task)
+		j.admitted = emp
 		j.loopAdmission = admission
 		go e.run(j)
 	}
@@ -414,7 +420,7 @@ func (e *Engine) settleLoopIterationLocked(ctx context.Context, job *core.LoopJo
 		// The Leader may have finished a failed step itself (user default), but a
 		// repeating plan should not silently keep going past a broken step.
 		job.Status, job.NextRunAt = "paused", time.Time{}
-		job.LastError = "A workflow step did not complete; the Leader finished this iteration. Future runs are paused for your review; resuming starts a new iteration, never replays the old one."
+		job.LastError = "A workflow step did not complete; the coordinator finished this iteration. Future runs are paused for your review; resuming starts a new iteration, never replays the old one."
 	} else if job.Status == "active" {
 		job.LastError = ""
 		switch {

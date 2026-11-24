@@ -723,3 +723,179 @@ test('SKILL.md import parses frontmatter leniently and export round-trips', () =
   const skill = { name: 'deploy', description: 'Deploy: staging "safely"', body: 'Step 1\n---\nStep 2' };
   assert.deepEqual({ ...parseSkillMarkdown(formatSkillMarkdown(skill)) }, skill);
 });
+
+function roleLocaleFixture(fields = {}) {
+  const elements = new Map(), posts = [], prompts = [], get = id => {
+    if (!elements.has(id)) elements.set(id, new Element());
+    return elements.get(id);
+  };
+  const document = { getElementById: get, createElement: tag => new Element(tag), querySelector: () => null,
+    querySelectorAll: selector => selector.startsWith('#role-capabilities-chips input') ? get('role-capabilities-chips').children.map(c => c.children[0]).filter(c => !selector.endsWith(':checked') || c.checked) : [] };
+  const context = {window:{}, document, TextEncoder, TextDecoder, confirm: message => { prompts.push(message); return false; }};
+  vm.createContext(context);
+  for (const file of ['employee-targets', 'i18n', 'localize', 'roles', 'team-templates']) vm.runInContext(fs.readFileSync(path.join(root, `web/${file}.js`), 'utf8'), context);
+  const {BotsTeamRoles, BotsTeamI18n, BotsTeamLocalize, BotsTeamTemplates} = context.window;
+  let language = 'en', roster = [{id:'bot_backend_senior', name:'高级后端工程师', role:'backend', task_level:'senior', model_id:'m', provider_id:'p', instructions:'raw', tool_capabilities:['files'], ...fields}];
+  const t = key => BotsTeamI18n[language][key], employeeName = e => BotsTeamLocalize.presetName(e, language) || e.name;
+  const roles = new BotsTeamRoles({language:()=>language, translate:t, employees:()=>roster, setEmployees:v=>{roster=v;},
+    reloadEmployees:async()=>{}, providers:()=>[{id:'p'}], models:()=>[], resolveModel:()=>null, leader:()=>null, avatar(){},
+    employeeName, roleName:r=>({backend:t('roleBackend'),leader:t('roleLeader')}[r] || r),
+    api:async(url, init)=>{posts.push({url, init});
+      const preset = fields.preset_copy && url.endsWith('/bot_backend_senior') && init.body?.instructions === fields.instructions;
+      return response(preset ? {id:'bot_backend_senior', preset_copy:fields.preset_copy} : {id:'bot_copy'});} });
+  roles.init(); roles.renderList();
+  return {get, roles, posts, prompts, BotsTeamLocalize, BotsTeamTemplates, lang:value=>{language=value; roles.localize();}};
+}
+
+test('only the exact stored preset name and its own ID localize (including both legacy seed generations)', () => {
+  const {BotsTeamLocalize:l} = roleLocaleFixture();
+  const cases = [
+    ['bot_leader','协调员','Coordinator','Leader','Leader (团队主管)'], ['bot_architect','架构师','Architect','系统架构师'],
+    ['bot_backend_senior','进阶后端','Advanced Backend','后端开发','高级后端','高级后端工程师'], ['bot_backend_junior','后端开发','Backend Developer','后端支持','初级后端','初级后端工程师'],
+    ['bot_frontend','进阶前端','Advanced Frontend','前端开发','高级前端','前端工程师'], ['bot_frontend_junior','前端开发','Frontend Developer','前端支持','初级前端','初级前端工程师'],
+    ['bot_reviewer','代码审查','Code Reviewer','代码审查员']
+  ];
+  for (const [id, zh, en, ...legacy] of cases) {
+    for (const name of [zh,...legacy]) for (const [lang, expected] of [['zh',zh],['en',en]]) {
+      const entry = Object.freeze({id,name}); assert.equal(l.presetName(entry,lang),expected);
+      assert.equal(l.presetName({id:'bot_private',name},lang),'');
+    }
+    for (const custom of [en,`${zh} `,`${legacy[0]} / My Bot`]) assert.equal(l.presetName({id,name:custom},'zh'),'');
+  }
+  assert.equal(l.presetName({id:'bot_frontend_junior',name:'前端工程师'},'en'),'');
+  assert.equal(l.presetName({id:'constructor',name:'Leader'},'en'),'');
+});
+
+test('switching editor language refreshes the heading, list and tool labels, never the raw saved name or draft', async () => {
+  const {get, roles, posts, lang, prompts} = roleLocaleFixture();
+  const chips = get('role-capabilities-chips').children;
+  assert.equal(get('cfg-name').value,'Advanced Backend'); assert.equal(roles.hasChanges(),false);
+  const card = get('roles-cards-list').children[0];
+  assert.match(card.attrs['aria-label'],/Advanced Backend\nResponsibility: Backend development · Task level: Advanced\nTools & capabilities: 1\/6/);
+  lang('zh'); assert.equal(roles.hasChanges(),false); assert.equal(get('cfg-name').value,'进阶后端');
+  get('cfg-instructions').value='  草稿 / draft\n'; get('cfg-level').value='junior'; chips[1].children[0].checked=true;
+  get('role-model-search').value='unsaved query'; get('role-model-picker').open=true;
+  lang('en'); assert.equal(get('role-display-heading').textContent,'Advanced Backend'); assert.match(get('role-display-badge').textContent,/Task level: Basic/);
+  assert.equal(get('role-editing-label').textContent,'Advanced Backend'); assert.equal(get('role-model-search').value,'unsaved query');
+  assert.equal(get('role-model-picker').open,true); assert.equal(chips[1].children[1].textContent,'Terminal & Shell'); assert.equal(roles.hasChanges(),true);
+  assert.equal(posts.length,0); await roles.save(); const saved=posts[0].init.body;
+  assert.equal(saved.name,'高级后端工程师'); assert.equal(saved.instructions,'  草稿 / draft\n'); assert.equal(saved.task_level,'junior');
+  assert.deepEqual(Array.from(saved.tool_capabilities),['files','shell']); assert.equal(roles.hasChanges(),false);
+  lang('zh'); assert.match(get('bot-save-feedback').textContent,/已保存/); await roles.remove(); assert.match(prompts.at(-1),/「进阶后端」/);
+  get('cfg-name').value='My 名字 / Original'; lang('en'); assert.equal(get('role-display-heading').textContent,'My 名字 / Original');
+  await roles.save(); assert.equal(posts[1].init.body.name,'My 名字 / Original');
+  roles.duplicate(); assert.equal(roles.editingID,null); assert.equal(get('cfg-name').value,'My 名字 / Original (Copy)');
+  lang('zh'); assert.match(get('role-display-badge').textContent,/未保存的草稿/); assert.equal(posts.length,2);
+});
+
+test('template preview, selection and validation relocalize without changing approvals, payload names or instructions', async () => {
+  const {roles, lang, BotsTeamTemplates} = roleLocaleFixture(), view=roles.templates;
+  view.renderSelection(); const selection=view.choices[0]; selection.input.checked=false;
+  assert.equal(selection.caption.textContent,'Advanced Backend');
+  assert.equal(BotsTeamTemplates.exportTemplate(roles.o.employees()).roles[0].name,'高级后端工程师');
+  const role={name:'高级后端工程师',role:'backend',task_level:'mid',avatar:'🧰',instructions:'Leader / 原样\n<demo>',tool_capabilities:['files','shell']};
+  const template={format:'botsteam.team',version:1,roles:[role]}, raw=JSON.stringify(template,null,2), calls=[];
+  roles.o.api=async(url,init)=>{calls.push({url,init}); return response({template,defaults:{provider_id:'local',model_id:'m',thinking_level:'off',auto_compact:true,compact_threshold:75}});};
+  const file=text=>({size:Buffer.byteLength(text),arrayBuffer:async()=>new TextEncoder().encode(text).buffer});
+  view.file.files=[file(raw)]; await view.previewFile(); assert.equal(calls[0].init.body,raw); view.approval.checked=true;view.sync();
+  const pending=view.pending; lang('zh'); assert.equal(view.approval.checked,true); assert.equal(view.confirm.disabled,false);
+  assert.equal(selection.caption.textContent,'进阶后端'); assert.equal(selection.input.checked,false); assert.equal(view.pending,pending);
+  const card=view.preview.children[1]; assert.equal(card.children[0].textContent,role.name); assert.equal(card.children[3].textContent,role.instructions);
+  assert.match(view.preview.textContent,/本机协调员/); assert.match(card.textContent,/协作职责：后端开发 · 任务级别：常规/); assert.match(card.textContent,/终端命令/);
+  assert.match(view.status.textContent,/尚未创建成员/); assert.match(view.file.attrs['aria-label'],/选择模板/); assert.equal(calls.length,1);
+  view.file.files=[file(JSON.stringify({...template,roles:[{...role,role:'leader'}]}))]; await view.previewFile();
+  assert.equal(view.pending,null); assert.equal(view.confirm.disabled,true); assert.equal(calls.length,1); assert.match(view.status.textContent,/不能导入协调员/);
+  lang('en'); assert.match(view.status.textContent,/Coordinator responsibility cannot be imported/);
+  view.file.files=[file('{')]; await view.previewFile(); assert.match(view.status.textContent,/valid UTF-8 JSON/); lang('zh'); assert.match(view.status.textContent,/有效的 UTF-8 JSON/);
+});
+
+test('an explicitly typed English preset spelling is a custom name, not an untouched translated input', async () => {
+  const {get,roles,lang,posts}=roleLocaleFixture(), input=get('cfg-name');
+  input.value='Advanced Backend'; input.listeners.input(); lang('zh');
+  assert.equal(input.value,'Advanced Backend'); assert.equal(roles.hasChanges(),true);
+  await roles.save(); assert.equal(posts[0].init.body.name,'Advanced Backend');
+});
+
+const presetCopy = {
+  instructions: {zh:'  内置正文\n第二段。\n', en:'  Default instructions\nSecond paragraph.\n'},
+  summary: {zh:'负责后端服务。', en:'Builds backend services.'}
+};
+const presetFields = {instructions:presetCopy.instructions.zh, preset_copy:presetCopy};
+
+test('preset instructions and summary follow the locale; saving other fields writes the exact original', async () => {
+  const {get,roles,lang,posts} = roleLocaleFixture(presetFields);
+  const body=get('cfg-instructions'), summary=get('role-preset-summary'), hint=get('role-preset-instructions-hint');
+  for (const locale of ['en','zh','en']) {
+    lang(locale);
+    assert.equal(body.value,presetCopy.instructions[locale]); assert.equal(summary.textContent,presetCopy.summary[locale]);
+    assert.equal(summary.hidden,false); assert.equal(hint.hidden,false); assert.match(hint.textContent, locale==='en'?/Chinese original/:/中文原文/);
+    assert.ok(!get('roles-cards-list').textContent.includes(summary.textContent)); assert.equal(roles.hasChanges(),false);
+  }
+  get('cfg-level').value='junior'; lang('zh'); lang('en');
+  assert.equal(roles.hasChanges(),true); assert.equal(body.value,presetCopy.instructions.en);
+  assert.equal(posts.length,0); await roles.save();
+  assert.equal(posts[0].init.body.instructions,presetFields.instructions); assert.equal(posts[0].init.body.task_level,'junior');
+  assert.ok(!('preset_copy' in posts[0].init.body)); assert.equal(body.value,presetCopy.instructions.en); assert.equal(roles.hasChanges(),false);
+});
+
+test('explicitly typed instructions, including the displayed translation or an empty draft, never relocalize', async () => {
+  for (const text of [presetCopy.instructions.en, '  My draft / 自定义\n<example>\n', '']) {
+    const {get,roles,lang,posts} = roleLocaleFixture(presetFields), body=get('cfg-instructions');
+    body.value=text; body.listeners.input(); lang('zh'); roles.renderList(); lang('en');
+    assert.equal(body.value,text); assert.equal(roles.hasChanges(),true); assert.equal(get('role-preset-summary').hidden,true);
+    assert.equal(get('role-preset-instructions-hint').textContent,'');
+    await roles.save(); lang('zh'); assert.equal(posts[0].init.body.instructions,text); assert.equal(body.value,text);
+    assert.equal(roles.o.employees()[0].preset_copy,undefined); assert.equal(roles.hasChanges(),false);
+  }
+});
+
+test('duplicating or exporting an official preset never uses its translated instructions or metadata', async () => {
+  const {get,roles,lang,posts,BotsTeamTemplates} = roleLocaleFixture(presetFields), body=get('cfg-instructions');
+  const exported=BotsTeamTemplates.exportTemplate(roles.o.employees()).roles[0];
+  assert.equal(exported.instructions,presetFields.instructions); assert.ok(!('preset_copy' in exported));
+  roles.duplicate(); assert.equal(get('cfg-name').value,'Advanced Backend (Copy)');
+  assert.equal(get('role-preset-summary').hidden,true); assert.equal(body.value,presetFields.instructions);
+  lang('zh'); lang('en'); await roles.save(); assert.equal(body.value,presetFields.instructions);
+  assert.equal(posts[0].url,'/api/employees'); assert.equal(posts[0].init.body.instructions,presetFields.instructions);
+  assert.ok(!('preset_copy' in posts[0].init.body));
+});
+
+test('old service responses and custom instructions clear any previous preset display', async () => {
+  const {get,roles,lang} = roleLocaleFixture(presetFields), body=get('cfg-instructions');
+  roles.o.api=async()=>response({id:roles.editingID}); // POST omitted metadata and GET is unavailable
+  await roles.save(); assert.equal(body.value,presetFields.instructions);
+  for (const fields of [{instructions:presetFields.instructions}, {instructions:'custom\n', preset_copy:presetCopy}, {id:'bot_private', instructions:'raw draft'}]) {
+    const {preset_copy, ...base}=roles.o.employees()[0]; roles.o.setEmployees([{...base, ...fields}]); roles.renderList();
+    lang('zh'); lang('en'); assert.equal(body.value,fields.instructions); assert.equal(roles.hasChanges(),false);
+    assert.equal(get('role-preset-summary').textContent,''); assert.equal(get('role-preset-instructions-hint').hidden,true);
+  }
+});
+
+test('static accessible labels switch both ways without splitting dynamic bilingual-looking user names', () => {
+  const {BotsTeamLocalize}=roleLocaleFixture();
+  const button=title=>({title,getAttribute(k){return this[k];},setAttribute(k,v){this[k]=v;}});
+  const add=button('添加角色 / Add role'), changed=button('成员 / Member'), titles=[add,changed];
+  const pane={querySelectorAll:q=>q==='[title]'?titles:[]};
+  BotsTeamLocalize.apply(pane,'en'); assert.equal(add.title,'Add role');
+  const member=button('阿明 / Alex'); titles.push(member); changed.title='阿月 / Yue';
+  BotsTeamLocalize.apply(pane,'zh'); assert.equal(add.title,'添加角色'); assert.equal(member.title,'阿明 / Alex'); assert.equal(changed.title,'阿月 / Yue');
+  const html=fs.readFileSync(path.join(root,'web/index.html'),'utf8');
+  assert.doesNotMatch(html.replace(/<[^>]*>/g,''),/\bLeader\b|团队主管/);
+  assert.match(html,/id="role-capabilities-chips"[^>]*aria-labelledby="role-capabilities-label"[^>]*aria-describedby="role-capabilities-hint"/);
+});
+
+test('role availability changes only after save; configured, blank and legacy-placeholder models are distinct',async()=>{
+  const {get,roles,posts}=roleLocaleFixture(), toggle=get('cfg-enabled');
+  assert.equal(toggle.checked,true,'legacy API with a configured model');
+  toggle.checked=false; roles.draftChanged(); roles.renderList(); assert.equal(roles.hasChanges(),true); assert.equal(posts.length,0);
+  assert.match(get('roles-cards-list').textContent,/Enabled/,'untouched saved roster');
+  await roles.save(); assert.equal(posts[0].init.body.enabled,false); assert.equal(posts[0].init.body.model_id,'m'); assert.equal(posts[0].init.body.provider_id,'p');
+  assert.match(get('roles-cards-list').textContent,/Disabled/); roles.open(roles.editingID); assert.equal(toggle.checked,false);
+  toggle.checked=true; await roles.save(); assert.equal(posts[1].init.body.enabled,true);
+  roles.load(null); get('cfg-name').value='Offline'; get('cfg-provider').value=''; get('cfg-model').value=''; toggle.checked=true;
+  await roles.save(); assert.equal(posts.length,2); assert.match(get('bot-save-feedback').textContent,/provider and model/);
+  get('cfg-provider').value='default'; get('cfg-model').value='claude-sonnet-4'; await roles.save(); assert.equal(posts.length,2);
+  get('cfg-provider').value=''; get('cfg-model').value=''; toggle.checked=false; await roles.save();
+  assert.equal(posts[2].url,'/api/employees'); assert.deepEqual([posts[2].init.body.enabled,posts[2].init.body.provider_id,posts[2].init.body.model_id],[false,'','']);
+  assert.equal(get('cfg-provider').value,'','loading a saved blank provider does not pick another provider');
+});

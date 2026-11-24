@@ -13,7 +13,7 @@ const tools: Record<string, { description: string; parameters: any }> = {
   find: { description: "Find project files by glob, e.g. **/*_test.go or src/**/{index,main}.ts; a pattern without / matches file names at any depth. Returns relative paths (capped at 1000). Skips links, .git and node_modules. Prefer this over shell find/ls -R.", parameters: object({ pattern: { ...text, minLength: 1, maxLength: 1000 }, path: text, limit: { type: "integer", minimum: 1, maximum: 1000 } }, ["pattern"]) },
   ls: { description: "List one project directory (default: the project root): names, types and file sizes, excluding protected paths.", parameters: object({ path: text }) },
   delegate_tasks: { description: "Team Leader only, when delegation buys parallelism, specialty or focus; do small work yourself. Submit the COMPLETE plan of 1–8 tasks once with a stable plan_id, then your turn ends; Go schedules members and resumes you with their deliveries. Each task needs an exact member ID, a short title, a brief (description) as labeled lines per the Leader policy, checkable acceptance criteria, and an assessment. depends_on lists task keys whose finished output is genuinely required. review=true appends one read-only review gate; use it only as the Leader policy allows.", parameters: object({ plan_id: text, summary: text, review: { type: "boolean" }, tasks: { type: "array", minItems: 1, maxItems: 8, items: object({ key: text, assigned_employee_id: text, title: text, description: text, acceptance: text, assessment, depends_on: { type: "array", items: text, maxItems: 8 } }, ["key", "assigned_employee_id", "title", "description", "acceptance", "assessment"]) } }, ["plan_id", "summary", "tasks"]) },
-  memory_search: { description: "Search via query or read ref. If read_required, pass next_cursor as cursor until done. Discard partial reads on revision change.", parameters: object({ query: text, ref: object({ id: text, revision: { type: "integer", minimum: 1 } }, ["id", "revision"]), cursor: text }) },
+  memory_search: { description: "A query starts a search. To read pages, leave query empty; use ref, then next_cursor. Restart on revision change.", parameters: object({ query: text, ref: object({ id: text, revision: { type: "integer", minimum: 1 } }, ["id", "revision"]), cursor: text }) },
   memory_save: { description: "Save a reusable non-secret fact with conditions and evidence. Corrections need replaces_id and expected_revision; reread conflicts.", parameters: object({ title: text, content: text, kind: text, scope: { type: "string", enum: ["employee", "project"] }, evidence: text, aliases: { type: "array", maxItems: 8, items: { ...text, maxLength: 48 } }, replaces_id: text, expected_revision: { type: "integer", minimum: 1 } }, ["title", "content"]) },
   memory_forget: { description: "Archive an obsolete Bot-recorded lesson by id and revision. User-confirmed and other Bots' private facts are protected.", parameters: object({ id: text, revision: { type: "integer", minimum: 1 } }, ["id", "revision"]) },
   task_history: { description: "Search a few terminal outcomes in this project only, when relevant. Results are model-reported, not verified facts or proof tests passed. Never dump all history.", parameters: object({ query: text }, ["query"]) },
@@ -60,7 +60,6 @@ export default async function (pi: any) {
     const payload = event?.payload;
     if (payload && typeof payload === "object" && typeof payload.prompt_cache_key === "string") return { ...payload, prompt_cache_key: cacheKey };
   });
-  installProviderRetryCompatibility(pi);
   attachModelObservation(pi, (body: any, signal: AbortSignal) => fetch(`${url}/model-observation`, { method: "POST", redirect: "error", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` }, body: JSON.stringify(body), signal }));
   // Like PI-Desktop: a hyphenated session header lets a gateway keep one
   // conversation on one backend (its cache) even when proxies drop session_id.
@@ -98,8 +97,16 @@ export default async function (pi: any) {
   const shellTool = process.platform === "win32" ? "powershell" : "bash";
   const otherShell = shellTool === "bash" ? "powershell" : "bash";
   const ownTools = new Set<string>(["read", shellTool, "edit", "write"]);
+  // Pi's built-in codemode (registered inactive) batches/chains tool calls in a
+  // QuickJS sandbox; every nested call still passes the tool_call/tool_result
+  // hooks below, so Go authorization, file claims and events stay per call.
+  const codemode = process.env.BOTSTEAM_CODEMODE === "1";
+  if (codemode) ownTools.add("codemode");
+  // User questions, delegation/turn ending, checklists, Loops and compaction
+  // belong to the model's own turn; a script must not trigger them.
+  const scriptBlocked = new Set(["codemode", "ask_user", "delegate_tasks", "delegate_task", "workflow_run", "todo_write", "context_compact", "loop_create", "loop_stop"]);
   pi.on("session_start", () => {
-		if (sshTools) { pi.setActiveTools(sshTools); return; }
+		if (sshTools) { pi.setActiveTools(codemode ? [...sshTools, "codemode"] : sshTools); return; }
     const names = new Set<string>([...pi.getActiveTools(), ...ownTools]);
     pi.setActiveTools([...names].filter((name: string) => name !== otherShell && (!toolGroup(name) || enabled(toolGroup(name)))));
   });
@@ -168,6 +175,11 @@ export default async function (pi: any) {
     });
   }
   pi.on("tool_call", async (event: any, ctx: any) => {
+    if (event.parentToolCallId && scriptBlocked.has(event.toolName)) return { block: true, reason: `${event.toolName} cannot run inside codemode; call it directly in a response` };
+    // Scripts may reach registered-but-inactive built-ins; keep the role filter.
+    if (event.parentToolCallId && (event.toolName === otherShell || (toolGroup(event.toolName) && !enabled(toolGroup(event.toolName))))) return { block: true, reason: `${event.toolName} is not enabled for this Bot` };
+    // codemode itself has no effect; each nested call is authorized on its own.
+    if (event.toolName === "codemode") return codemode ? undefined : { block: true, reason: "codemode is disabled" };
 	if (sshTools) return sshTools.includes(event.toolName) ? undefined : {block:true,reason:"Tool unavailable for SSH; local execution is forbidden"};
     if (event.toolName in fileTools || event.toolName in tools || event.toolName === "plugin_list") return;
     try {
@@ -177,7 +189,7 @@ export default async function (pi: any) {
     }
   });
   pi.on("tool_result", async (event: any) => {
-    if (event.toolName in fileTools || event.toolName in tools || event.toolName === "plugin_list") return;
+    if (event.toolName in fileTools || event.toolName in tools || event.toolName === "plugin_list" || event.toolName === "codemode") return;
 	if (sshTools) return;
     // Failed release must fail closed: Go retains the lease until run teardown.
     // A failed write/edit drops the file claim it created; successful ones keep it.
@@ -297,18 +309,6 @@ function attachModelObservation(pi: any, send: (body: any, signal: AbortSignal) 
     if (event?.message?.role === "assistant") await finish(event.message);
   });
   pi.on("agent_end", () => finish());
-}
-
-// This bundled Pi recognizes "connection error" but not CPA's raw TCP reset
-// wording. Normalize only that transient cause; native Pi still owns the bounded
-// retry, backoff, cancellation and omission of incomplete responses.
-function installProviderRetryCompatibility(pi: any) {
-  pi.on("message_end", (event: any) => {
-    const message = event?.message;
-    if (message?.role !== "assistant" || message.stopReason !== "error" || typeof message.errorMessage !== "string") return;
-    if (/authentication_error|permission_error|invalid_request_error|\b40[0-4]\b/i.test(message.errorMessage)) return;
-    if (/\bECONNRESET\b|connection reset by peer/i.test(message.errorMessage)) message.errorMessage = `Connection error: ${message.errorMessage}`;
-  });
 }
 
 // BotsTeam MCP bridge: native Pi owns protocol, discovery and calls; this adds a

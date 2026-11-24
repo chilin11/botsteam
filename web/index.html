@@ -130,7 +130,7 @@
       <div class="drawer-header"><h2 class="drawer-title" data-i18n="workbench">工作台</h2><button type="button" class="close-drawer-btn" id="btn-close-files" aria-label="收起工作台 / Close workbench"><span data-icon="close"></span></button></div>
       <nav class="workbench-tabs" role="tablist" aria-label="工作台 / Workbench"><button type="button" id="workbench-tab-preview" role="tab" aria-selected="true" aria-controls="workbench-pane-preview">浏览器</button><button type="button" id="workbench-tab-files" role="tab" aria-selected="false" aria-controls="workbench-pane-files">文件</button><button type="button" id="workbench-tab-member" role="tab" aria-selected="false" aria-controls="workbench-pane-member">成员详情</button></nav>
       <section id="workbench-pane-preview" class="workbench-pane preview-pane" role="tabpanel" aria-labelledby="workbench-tab-preview"><div class="browser-toolbar"><div class="browser-nav-buttons"><button type="button" class="icon-btn" id="btn-browser-back" title="后退 / Back" aria-label="后退 / Back"><span data-icon="chevron-left" data-icon-size="14">‹</span></button><button type="button" class="icon-btn" id="btn-browser-forward" title="前进 / Forward" aria-label="前进 / Forward"><span data-icon="chevron-right" data-icon-size="14">›</span></button><button type="button" class="icon-btn" id="btn-browser-reload" title="刷新 / Reload" aria-label="刷新 / Reload"><span data-icon="refresh" data-icon-size="14">↻</span></button><button type="button" class="icon-btn" id="btn-browser-home" title="主页 / Home" aria-label="主页 / Home"><span data-icon="home" data-icon-size="14">⌂</span></button></div><form id="browser-address-form" class="browser-address-bar"><span class="browser-address-badge">URL</span><input type="text" id="browser-url-input" class="browser-url-input" placeholder="http://localhost:3000 或输入网页/文件路径" autocomplete="off" spellcheck="false" aria-label="浏览器地址 / Browser URL"><button type="submit" class="icon-btn browser-go-btn" id="btn-browser-go" title="前往 / Go" aria-label="前往 / Go"><span data-icon="arrow-right" data-icon-size="13">➔</span></button></form><div class="browser-actions"><button type="button" class="icon-btn preview-services-toggle" id="btn-preview-services" aria-expanded="false" aria-controls="preview-services" title="预览服务与端口 / Preview service &amp; ports" aria-label="预览服务与端口 / Preview service &amp; ports"><span data-icon="monitor" data-icon-size="14"></span></button><button type="button" class="text-btn" id="btn-preview-source">源码</button><span class="preview-address" id="preview-path" style="display:none;"></span><button type="button" class="icon-btn" id="btn-preview-reload" style="display:none;" title="刷新预览 / Reload preview" aria-label="刷新预览 / Reload preview"><span data-icon="refresh" data-icon-size="16"></span></button></div></div><div id="preview-services" class="preview-services" hidden></div><p id="preview-empty" class="workbench-empty"></p><div id="preview-native-slot" class="browser-native-slot" aria-label="Chromium Browser" hidden></div><iframe id="preview-frame" class="browser-frame" title="浏览器 / Browser" sandbox="allow-scripts allow-forms allow-same-origin allow-popups" referrerpolicy="no-referrer" hidden></iframe><p id="preview-security-note" class="preview-security-note"></p></section>
-      <section id="workbench-pane-files" class="workbench-pane drawer-content" role="tabpanel" aria-labelledby="workbench-tab-files" hidden><div class="file-list-heading"><span data-i18n="files">文件</span><span class="file-list-actions"><button type="button" class="icon-btn" id="btn-download-project" hidden title="下载整个项目（zip）/ Download project (zip)" aria-label="下载整个项目（zip）/ Download project (zip)"><span data-icon="download" data-icon-size="15"></span></button><button type="button" class="icon-btn" id="btn-refresh-files" title="刷新文件 / Refresh files" aria-label="刷新文件 / Refresh files"><span data-icon="refresh" data-icon-size="15"></span></button></span></div><div class="file-list" id="file-list"></div><div class="editor-pane" id="editor-pane" style="display: none;"><div class="editor-toolbar"><span id="editor-current-path" class="editor-file-path"></span><div class="editor-mode-toggle"><button type="button" class="text-btn active" id="btn-editor-mode-source" data-i18n="editorSource">代码</button><button type="button" class="text-btn" id="btn-editor-mode-diff" data-i18n="editorDiff">改动对比</button><button type="button" class="text-btn" id="btn-editor-mode-preview" data-i18n="editorPreview" hidden>预览</button></div><span id="editor-save-status" class="editor-save-status" role="status"></span><button type="button" class="grok-btn grok-btn-subtle" id="btn-download-file" hidden><span data-icon="download" data-icon-size="14"></span><span data-i18n="download">下载</span></button><button type="button" class="grok-btn grok-btn-primary" id="btn-save-file" data-i18n="save">保存</button></div><label for="code-content" class="sr-only">File content</label><textarea id="code-content" class="code-textarea" spellcheck="false" placeholder="// File content"></textarea><div id="diff-viewer" class="diff-viewer" style="display: none;"></div><div id="markdown-preview" class="markdown-preview message-markdown" style="display: none;"></div></div></section>
+      <section id="workbench-pane-files" class="workbench-pane drawer-content" role="tabpanel" aria-labelledby="workbench-tab-files" hidden><div class="file-list-heading"><span data-i18n="files">文件</span><span class="file-list-actions"><button type="button" class="icon-btn" id="btn-download-project" hidden title="下载整个项目（zip） / Download project (zip)" aria-label="下载整个项目（zip） / Download project (zip)"><span data-icon="download" data-icon-size="15"></span></button><button type="button" class="icon-btn" id="btn-refresh-files" title="刷新文件 / Refresh files" aria-label="刷新文件 / Refresh files"><span data-icon="refresh" data-icon-size="15"></span></button></span></div><div class="file-list" id="file-list"></div><div class="editor-pane" id="editor-pane" style="display: none;"><div class="editor-toolbar"><span id="editor-current-path" class="editor-file-path"></span><div class="editor-mode-toggle"><button type="button" class="text-btn active" id="btn-editor-mode-source" data-i18n="editorSource">代码</button><button type="button" class="text-btn" id="btn-editor-mode-diff" data-i18n="editorDiff">改动对比</button><button type="button" class="text-btn" id="btn-editor-mode-preview" data-i18n="editorPreview" hidden>预览</button></div><span id="editor-save-status" class="editor-save-status" role="status"></span><button type="button" class="grok-btn grok-btn-subtle" id="btn-download-file" hidden><span data-icon="download" data-icon-size="14"></span><span data-i18n="download">下载</span></button><button type="button" class="grok-btn grok-btn-primary" id="btn-save-file" data-i18n="save">保存</button></div><label for="code-content" class="sr-only" data-i18n-pair>文件内容 / File content</label><textarea id="code-content" class="code-textarea" spellcheck="false" placeholder="// 文件内容 / // File content"></textarea><div id="diff-viewer" class="diff-viewer" style="display: none;"></div><div id="markdown-preview" class="markdown-preview message-markdown" style="display: none;"></div></div></section>
       <section id="workbench-pane-member" class="workbench-pane workbench-member" role="tabpanel" aria-labelledby="workbench-tab-member" hidden><p id="workbench-member-empty" class="workbench-empty"></p><div id="workbench-member-container" class="workbench-member-container"></div></section>
       <div class="new-messages-anchor" id="member-latest-anchor" hidden><button type="button" class="new-messages-button" id="btn-member-latest" aria-controls="workbench-pane-member" hidden>回最新 ↓</button></div>
     </aside>
@@ -239,9 +239,9 @@
           </section>
 
           <section class="settings-tab-pane" id="pane-bots" aria-labelledby="tab-btn-bots" style="display: none;">
-            <div class="settings-pane-heading"><h3 data-i18n="settingsBots">模型与角色</h3><p data-i18n="botsDescription">为每位成员选择模型，定义它的工作方式与工具授权。</p></div>
+            <div class="settings-pane-heading"><h3 data-i18n="settingsBots">模型与角色</h3><p data-i18n="botsDescription">显示名用于识别成员。协作职责和任务级别用于分工；成员可用的工具与项目权限分开设置。</p></div>
             <div class="roles-workspace">
-              <aside class="roles-list-panel" aria-label="团队成员 / Roles">
+              <aside class="roles-list-panel" aria-label="团队成员 / Team members">
                 <div class="roles-list-heading">
                   <span data-i18n="teamRoles">团队成员</span>
                   <button type="button" class="sidebar-icon-btn" id="btn-add-new-bot" aria-label="添加角色 / Add role" title="添加角色 / Add role"><span data-icon="plus" data-icon-size="16"></span></button>
@@ -252,49 +252,54 @@
                 <div class="role-detail-header">
                   <div class="avatar-picker-wrapper"><div class="avatar-preview-box" id="avatar-preview" data-avatar="leader" data-avatar-size="52"></div><input type="hidden" id="cfg-avatar-input"></div>
                   <div class="role-heading-text">
-                    <h4 class="role-display-heading" id="role-display-heading">Leader</h4>
-                    <p class="role-display-badge" id="role-display-badge">团队主管 · 专家</p>
+                    <h4 class="role-display-heading" id="role-display-heading"></h4>
+                    <p class="field-hint" id="role-preset-summary" hidden></p>
+                    <p class="role-display-badge" id="role-display-badge"></p>
                   </div>
                   <div class="role-header-actions">
                     <button type="button" class="grok-btn grok-btn-subtle" id="btn-duplicate-bot" title="另存为新角色 / Duplicate role"><span data-icon="copy" data-icon-size="14"></span><span data-i18n="duplicateRole">复制</span></button>
                     <button type="button" class="grok-btn grok-btn-danger" id="btn-delete-bot" style="display: none;" title="删除角色 / Delete role"><span data-icon="trash" data-icon-size="14"></span><span data-i18n="delete">删除</span></button>
                   </div>
                 </div>
+                <h5 class="section-label" data-i18n-pair>成员与分工 / Member &amp; delegation</h5>
+                <div class="setting-row"><div><label for="cfg-enabled" data-i18n-pair>接收新任务 / Accept new tasks</label><p class="field-hint" id="cfg-enabled-hint" data-i18n-pair>启用前请配置服务商和模型。保存后生效；停用保留模型、历史和当前运行。 / Choose a provider and model before enabling. Save to apply; disabling keeps the model, history and current run.</p></div><input type="checkbox" class="switch-input" id="cfg-enabled" aria-describedby="cfg-enabled-hint"></div>
                 <div class="form-grid">
-                  <div class="grok-form-group"><label for="cfg-name" data-i18n="cfgName">名称</label><input type="text" id="cfg-name" class="grok-input" autocomplete="off"></div>
-                  <div class="grok-form-group"><label for="cfg-level" data-i18n="cfgLevel">级别</label><select id="cfg-level" class="grok-select" data-choice="segments"><option value="principal" data-i18n="levelPrincipal">专家</option><option value="senior" data-i18n="levelSenior">高级</option><option value="mid" data-i18n="levelMid">中级</option><option value="junior" data-i18n="levelJunior">初级</option></select></div>
+                  <div class="grok-form-group"><label for="cfg-name" data-i18n="cfgName">显示名</label><input type="text" id="cfg-name" class="grok-input" autocomplete="off"></div>
+                  <div class="grok-form-group"><label for="cfg-level" data-i18n="cfgLevel">任务级别</label><select id="cfg-level" class="grok-select" data-choice="segments"><option value="principal" data-i18n="levelPrincipal">专家级</option><option value="senior" data-i18n="levelSenior">高级</option><option value="mid" data-i18n="levelMid">常规</option><option value="junior" data-i18n="levelJunior">基础</option></select></div>
                 </div>
                 <div class="grok-form-group">
-                  <label for="cfg-role" data-i18n="cfgRole">职责</label>
+                  <label for="cfg-role" data-i18n="cfgRole">协作职责</label>
                   <select id="cfg-role" class="grok-select" data-choice="segments">
-                    <option value="leader" data-i18n="roleLeader">团队主管</option>
-                    <option value="architect" data-i18n="roleArchitect">架构师</option>
-                    <option value="backend" data-i18n="roleBackend">后端工程师</option>
-                    <option value="frontend" data-i18n="roleFrontend">前端工程师</option>
-                    <option value="fullstack" data-i18n="roleFullstack">全栈工程师</option>
-                    <option value="qa" data-i18n="roleQA">测试工程师</option>
+                    <option value="leader" data-i18n="roleLeader">协调员</option>
+                    <option value="architect" data-i18n="roleArchitect">架构设计</option>
+                    <option value="backend" data-i18n="roleBackend">后端开发</option>
+                    <option value="frontend" data-i18n="roleFrontend">前端开发</option>
+                    <option value="fullstack" data-i18n="roleFullstack">全栈开发</option>
+                    <option value="qa" data-i18n="roleQA">测试验证</option>
                     <option value="reviewer" data-i18n="roleReviewer">代码审查</option>
                   </select>
                 </div>
-                <div class="form-grid">
-                  <div class="grok-form-group"><label for="cfg-provider" data-i18n="cfgProvider">服务商</label><select id="cfg-provider" class="grok-select" data-choice="pills"><option value="default">Default</option></select></div>
-                  <div class="grok-form-group"><label for="cfg-thinking" data-i18n="cfgThinking">思考强度</label><select id="cfg-thinking" class="grok-select" data-choice="segments"><option value="off">Off</option><option value="minimal">Minimal</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option><option value="xhigh">Extra high</option><option value="max">max</option></select></div>
-                </div>
-                <div class="grok-form-group">
-                  <div class="field-label-row"><label for="cfg-model" data-i18n="cfgModel">模型</label><button type="button" class="text-btn" id="btn-sync-leader-model" data-i18n="syncLeaderModel">与 Leader 一致</button></div>
-                  <details class="role-model-picker" id="role-model-picker"><summary id="role-model-selected" data-i18n-pair>选择模型 / Choose model</summary><input type="search" class="grok-input" id="role-model-search" placeholder="搜索名称或 ID / Search name or ID" aria-label="搜索此服务商模型 / Search provider models" autocomplete="off"><div class="role-model-options" id="role-model-options" aria-label="可用模型 / Available models"></div></details>
-                  <input type="text" id="cfg-model" class="grok-input" placeholder="手动模型 ID / Manual model ID" aria-label="手动模型 ID / Manual model ID" spellcheck="false" autocomplete="off">
-                  <p class="model-context-tip" id="cfg-model-context-tip"></p>
-                </div>
-                <div class="grok-form-group">
-                  <label id="role-capabilities-label" data-i18n="roleCapabilities">工具与能力分配</label>
-                  <div id="role-capabilities-chips" class="role-capabilities-chips" role="group" aria-labelledby="role-capabilities-label" aria-describedby="role-capabilities-hint"></div>
-                  <p class="field-hint" id="role-capabilities-hint">仅后续 Run 生效，项目授权独立。统筹仅真实 Leader 的团队根任务可用；审查控制自动审查资格。</p>
-                </div>
                 <div class="grok-form-group">
                   <label for="cfg-instructions" data-i18n="cfgInstructions">角色指令</label>
-                  <textarea id="cfg-instructions" class="grok-textarea" rows="4"></textarea>
-                  <p class="field-hint" data-i18n="delegationHint">Leader 按职责、级别和角色指令第一段分派任务，第一段请写清专长。</p>
+                  <textarea id="cfg-instructions" class="grok-textarea" rows="4" aria-describedby="role-preset-instructions-hint role-delegation-hint"></textarea>
+                  <p class="field-hint" id="role-preset-instructions-hint" hidden></p>
+                  <p class="field-hint" id="role-delegation-hint" data-i18n="delegationHint">请在第一段写清专长。协调员按协作职责、任务级别和这段说明分工。</p>
+                </div>
+                <div class="grok-form-group">
+                  <h5 class="section-label" id="role-capabilities-label" data-i18n="roleCapabilities">工具与协作能力</h5>
+                  <div id="role-capabilities-chips" class="role-capabilities-chips" role="group" aria-labelledby="role-capabilities-label" aria-describedby="role-capabilities-hint"></div>
+                  <p class="field-hint" id="role-capabilities-hint" data-i18n="roleCapabilitiesHint">仅对后续任务生效，不授予项目权限。只有协调员的团队根任务可用统筹与派发；代码审查决定成员能否参与自动审查。</p>
+                </div>
+                <h5 class="section-label" data-i18n-pair>模型与上下文 / Model &amp; context</h5>
+                <div class="form-grid">
+                  <div class="grok-form-group"><label for="cfg-provider" data-i18n="cfgProvider">服务商</label><select id="cfg-provider" class="grok-select" data-choice="pills"></select></div>
+                  <div class="grok-form-group"><label for="cfg-thinking" data-i18n="cfgThinking">思考深度</label><select id="cfg-thinking" class="grok-select" data-choice="segments"></select></div>
+                </div>
+                <div class="grok-form-group">
+                  <div class="field-label-row"><label for="cfg-model" data-i18n="cfgModel">模型</label><button type="button" class="text-btn" id="btn-sync-leader-model" data-i18n="syncLeaderModel">使用协调员的模型</button></div>
+                  <details class="role-model-picker" id="role-model-picker"><summary id="role-model-selected"></summary><input type="search" class="grok-input" id="role-model-search" placeholder="搜索名称或 ID / Search name or ID" aria-label="搜索此服务商模型 / Search provider models" autocomplete="off"><div class="role-model-options" id="role-model-options" role="group" aria-label="可用模型 / Available models"></div></details>
+                  <input type="text" id="cfg-model" class="grok-input" placeholder="手动模型 ID / Manual model ID" aria-label="手动模型 ID / Manual model ID" spellcheck="false" autocomplete="off">
+                  <p class="model-context-tip" id="cfg-model-context-tip"></p>
                 </div>
                 <div class="setting-row">
                   <div><label for="cfg-auto-compact" data-i18n="cfgAutoCompact">自动压缩上下文</label><p class="field-hint" data-i18n="cfgAutoCompactTip">接近上下文上限时，自动整理对话。</p></div>
@@ -306,7 +311,7 @@
                 </div>
               </div>
             </div>
-            <div class="settings-save-bar is-bottom"><div class="settings-save-actions"><strong id="role-editing-label">角色</strong><span class="settings-save-hint"><span class="when-clean" data-i18n-pair>保存后对后续任务生效 / Applies to later tasks once saved</span><span class="when-dirty" data-i18n-pair>有未保存的修改 / Unsaved changes</span></span><button type="button" class="grok-btn grok-btn-primary" id="btn-save-bot-cfg" data-i18n="saveApply">保存角色配置</button></div><p id="bot-save-feedback" class="settings-feedback" role="status" aria-live="polite"></p></div>
+            <div class="settings-save-bar is-bottom"><div class="settings-save-actions"><strong id="role-editing-label"></strong><span class="settings-save-hint"><span class="when-clean" data-i18n-pair>保存后对后续任务生效 / Applies to later tasks once saved</span><span class="when-dirty" data-i18n-pair>有未保存的修改 / Unsaved changes</span></span><button type="button" class="grok-btn grok-btn-primary" id="btn-save-bot-cfg" data-i18n="saveApply">保存角色</button></div><p id="bot-save-feedback" class="settings-feedback" role="status" aria-live="polite"></p></div>
           </section>
 
           <section class="settings-tab-pane" id="pane-image-generation" aria-labelledby="tab-btn-image-generation" style="display: none;">
@@ -402,7 +407,7 @@
             </div>
             <section class="appearance-preview" aria-labelledby="appearance-preview-title">
               <h4 id="appearance-preview-title" data-i18n-pair>实时预览 / Live preview</h4>
-              <div class="appearance-preview-conversation"><div class="chat-user-message"><div class="chat-user-bubble" data-i18n-pair>一起，把想法变成现实。 / Let's turn ideas into reality.</div></div><article class="chat-card"><strong class="chat-author-name">Leader</strong><div class="chat-summary-content message-markdown"><p data-i18n-pair>清晰的文字，让每一次对话都更轻松。 / Clear typography makes every conversation easier to read.</p><pre class="message-code"><code>const greeting = "Hello, 世界";
+              <div class="appearance-preview-conversation"><div class="chat-user-message"><div class="chat-user-bubble" data-i18n-pair>一起，把想法变成现实。 / Let's turn ideas into reality.</div></div><article class="chat-card"><strong class="chat-author-name" data-i18n="roleLeader">协调员</strong><div class="chat-summary-content message-markdown"><p data-i18n-pair>清晰的文字，让每一次对话都更轻松。 / Clear typography makes every conversation easier to read.</p><pre class="message-code"><code>const greeting = "Hello, 世界";
 console.log(greeting);</code></pre></div></article></div>
             </section>
             <div class="appearance-footer"><p class="field-hint" data-i18n-pair>立即生效，仅保存在当前设备；不改变窗口缩放。 / Applies immediately on this device only; window zoom is unchanged.</p><button type="button" class="grok-btn grok-btn-subtle" id="btn-appearance-reset" data-i18n-pair>恢复外观默认值 / Reset appearance</button></div>
@@ -477,6 +482,7 @@ console.log(greeting);</code></pre></div></article></div>
   <script src="chat-state.js"></script>
   <script src="context.js"></script>
   <script src="project-live.js"></script>
+  <script src="employee-targets.js"></script>
   <script src="localize.js"></script>
   <script src="i18n.js"></script>
   <script src="team-templates.js"></script>

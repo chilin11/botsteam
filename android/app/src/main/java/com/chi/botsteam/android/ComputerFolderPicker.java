@@ -47,7 +47,7 @@ final class ComputerFolderPicker {
         this.activity = activity; this.ui = ui; this.client = client; this.requests = requests;
         this.valid = valid; this.chosen = chosen; this.expired = expired;
     }
-    private String t(String zh, String en) { return Locale.getDefault().getLanguage().equals("zh") ? zh : en; }
+    private String t(String zh, String en) { return activity.getResources().getBoolean(R.bool.ui_chinese) ? zh : en; }
     private static String s(JSONObject value, String key) { return ChatState.string(value, key); }
     private static String q(String value) {
         try { return URLEncoder.encode(value, "UTF-8"); }

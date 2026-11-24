@@ -77,6 +77,9 @@ CREATE INDEX IF NOT EXISTS ix_remote_execution_authority ON remote_executions(au
 	if err != nil {
 		return err
 	}
+	if err = addRemoteSettledColumn(tx); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 

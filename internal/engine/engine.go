@@ -55,6 +55,7 @@ var errYield = errors.New("leader yielded execution to delegated workers")
 
 type job struct {
 	taskID, projectID               string
+	admitted                        *core.Employee // model snapshot at dispatch, retained across waits/yields
 	ctx                             context.Context
 	cancel                          context.CancelFunc
 	done                            chan struct{}
@@ -238,12 +239,9 @@ func (e *Engine) submit(ctx context.Context, req SubmitTaskRequest, insideFence 
 			id = p.DefaultEmployeeID
 		}
 	}
-	emp, err := e.store.GetEmployee(ctx, id)
+	emp, err := e.dispatchEmployee(ctx, id)
 	if err != nil {
 		return nil, err
-	}
-	if emp == nil {
-		return nil, fmt.Errorf("employee %s not found", id)
 	}
 	if mode == core.ModeLeader && (emp.Role != "leader" || emp.ID != p.LeaderEmployeeID) {
 		return nil, errors.New("leader mode requires project's configured leader")
@@ -256,7 +254,7 @@ func (e *Engine) submit(ctx context.Context, req SubmitTaskRequest, insideFence 
 	if e.chatCompactingLocked(t) {
 		return nil, ErrContextBusy
 	}
-	if err = e.store.CreateTask(ctx, t); err != nil {
+	if err = e.store.CreateDispatchTasks(ctx, []*core.Task{t}, ""); err != nil {
 		return nil, err
 	}
 	if err = e.emit(ctx, t.ID, "", "task_created", t.Title); err != nil {
@@ -265,6 +263,7 @@ func (e *Engine) submit(ctx context.Context, req SubmitTaskRequest, insideFence 
 		return nil, errors.Join(err, e.store.FinalizeTask(cleanup, t.ID, "", core.TaskFailed, core.RunFailed, "Task creation audit failed", err.Error(), nil))
 	}
 	j := e.newJobLocked(context.Background(), t)
+	j.admitted = emp
 	go e.run(j)
 	return t, nil
 }
@@ -307,12 +306,9 @@ func (e *Engine) delegateSubtask(ctx context.Context, parentTaskID, assignedBotI
 	if workflowLoop(parent) {
 		return nil, errWorkflowLoopOnly
 	}
-	emp, err := e.store.GetEmployee(ctx, assignedBotID)
+	emp, err := e.dispatchEmployee(ctx, assignedBotID)
 	if err != nil {
 		return nil, err
-	}
-	if emp == nil {
-		return nil, fmt.Errorf("target employee %s not found", assignedBotID)
 	}
 	var receipt *PlanReceipt
 	if assessment != nil {
@@ -367,13 +363,12 @@ func (e *Engine) delegateSubtask(ctx context.Context, parentTaskID, assignedBotI
 		InputHandoff:       upstreamHandoff,
 		DependencyTaskIDs:  dependencyTaskIDs,
 	}
+	var payload []byte
 	if receipt != nil {
 		receipt.Tasks = []PlanNode{{Key: "work", TaskID: child.ID, EmployeeID: emp.ID, Title: title, Assessment: assessment, Level: emp.TaskLevel}}
-		payload, _ := json.Marshal(receipt)
-		err = e.store.CreateTaskPlan(ctx, []*core.Task{child}, string(payload))
-	} else {
-		err = e.store.CreateTask(ctx, child)
+		payload, _ = json.Marshal(receipt)
 	}
+	err = e.store.CreateDispatchTasks(ctx, []*core.Task{child}, string(payload))
 	if err != nil {
 		return nil, fmt.Errorf("create child task: %w", err)
 	}
@@ -385,6 +380,7 @@ func (e *Engine) delegateSubtask(ctx context.Context, parentTaskID, assignedBotI
 		childContext = parentJob.ctx
 	}
 	j := e.newJobLocked(childContext, child)
+	j.admitted = emp
 	if parentJob != nil {
 		select {
 		case parentJob.yield <- struct{}{}:
@@ -428,7 +424,16 @@ func (e *Engine) ExecuteTask(ctx context.Context, id string) error {
 		e.mu.Unlock()
 		return ErrProjectStopping
 	}
+	emp, err := e.dispatchEmployee(ctx, t.AssignedEmployeeID)
+	if err == nil && workflowLoop(t) {
+		err = e.store.CheckWorkflowMembers(ctx, t.Loop.Workflow)
+	}
+	if err != nil {
+		e.mu.Unlock()
+		return err
+	}
 	j := e.newJobLocked(ctx, t)
+	j.admitted = emp
 	e.mu.Unlock()
 	e.run(j)
 	return j.err
@@ -600,6 +605,17 @@ func (e *Engine) StopConversation(ctx context.Context, projectID, conversationID
 func (e *Engine) PivotWorkflow(ctx context.Context, projectID, newGoal string) (*core.Task, error) {
 	if strings.TrimSpace(newGoal) == "" {
 		return nil, errors.New("new goal required")
+	}
+	// Do not drain existing work for a replacement that cannot start.
+	p, err := e.store.GetProject(ctx, projectID)
+	if err != nil {
+		return nil, err
+	}
+	if p == nil {
+		return nil, fmt.Errorf("project %s not found", projectID)
+	}
+	if _, err = e.dispatchEmployee(ctx, p.LeaderEmployeeID); err != nil {
+		return nil, err
 	}
 	wips, err := e.stop(ctx, projectID, "", true)
 	if err != nil {

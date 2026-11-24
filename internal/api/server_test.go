@@ -121,6 +121,7 @@ func TestServer_RESTEndpoints(t *testing.T) {
 
 	// 4. Update employee model & thinking level
 	backend := emps[0]
+	backend.ProviderID = "test-provider"
 	backend.ModelID = "claude-sonnet-4-custom"
 	backend.ThinkingLevel = "high"
 	b, _ := json.Marshal(backend)
@@ -130,6 +131,12 @@ func TestServer_RESTEndpoints(t *testing.T) {
 	srv.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {
 		t.Fatalf("update employee failed: %d (%s)", w.Code, w.Body.String())
+	}
+	// The delegated member also needs its own explicit model; it cannot inherit the coordinator's.
+	w = httptest.NewRecorder()
+	srv.ServeHTTP(w, newReq("POST", "/api/employees/bot_frontend_junior", strings.NewReader(`{"provider_id":"test-provider","model_id":"member-model"}`)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("configure member failed: %d (%s)", w.Code, w.Body.String())
 	}
 
 	// 5. Submit task

@@ -61,6 +61,19 @@ func (in Input) Capability() string {
 		return "browser_control"
 	}
 }
+
+// Normalize drops harmless option fields that do not apply to the action.
+// Models often send limit with snapshot (to bound nodes) or fullPage with
+// non-screenshot actions; rejecting those wasted whole turns. Fields that
+// change behavior (url/text/expression/cdp/uid) still fail in Validate.
+func (in *Input) Normalize() {
+	if in.Action != "console" {
+		in.Limit = 0
+	}
+	if in.Action != "screenshot" {
+		in.FullPage = false
+	}
+}
 func (in Input) Validate() error {
 	if len(in.Text) > 64<<10 || len(in.Expression) > 64<<10 || len(in.Params) > 64<<10 || len(in.URL) > 4096 || len(in.UID) > 32 || len(in.SnapshotID) > 128 {
 		return errors.New("Browser input exceeds size limit")

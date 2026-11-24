@@ -113,7 +113,9 @@ func (e *Engine) loopListTool(ctx context.Context, t *core.Task) (any, error) {
 	if rows, err := e.store.ListEmployees(ctx); err == nil {
 		for _, m := range rows {
 			names[m.ID] = m.Name
-			bots = append(bots, member{m.ID, m.Name})
+			if m.IsEnabled() {
+				bots = append(bots, member{m.ID, m.Name})
+			}
 		}
 	}
 	views := make([]loopToolView, 0, len(jobs))

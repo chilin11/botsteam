@@ -8,7 +8,7 @@ function fixture(){
   const calls=[],notices=[],selected=[];
   const context={window:{},document:{createElement:()=>({})},localStorage:{getItem:()=>null,setItem(){}},setTimeout(){}};
   vm.createContext(context);
-  for(const name of ['conversations.js','composer.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'../web',name),'utf8'),context);
+  for(const name of ['employee-targets.js','conversations.js','composer.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'../web',name),'utf8'),context);
   const c=new context.window.BotsTeamConversations({project:()=>project,language:()=> 'en',onSelect:id=>selected.push(id),notice:message=>notices.push(message),rerender(){},api:async(url,options)=>{
     calls.push({url,options});return handler(url,options);
   }});
@@ -92,4 +92,12 @@ test('a delayed model acknowledgement cannot roll back a newer revision loaded f
 test('composer popover scope includes the navigation generation for A-B-A isolation',()=>{
   const source=fs.readFileSync(path.join(__dirname,'../web/composer.js'),'utf8');
   assert.match(source,/conversation\?\.navigation\|\|0/);
+});
+
+test('a conversation override cannot revive a disabled Bot; the model chip opens that member in Settings',async()=>{
+  const f=fixture(), global={id:'leader',enabled:false,provider_id:'saved',model_id:'old'};
+  f.c.list[0].model_overrides={leader:selection}; const settings=[];
+  const composer=new f.context.window.BotsTeamComposer({employee:()=>global,conversations:()=>f.c,openSettings:(...args)=>settings.push(args),saveModel:()=>assert.fail('must not write a model override')});
+  composer.close=()=>{}; assert.equal(composer.employee().model_id,'chat-model'); composer.toggle('model');
+  assert.deepEqual(settings,[['bots','leader']]); await composer.saveModel(composer.employee(),'chat',{id:'chat-model'},'high'); assert.equal(f.calls.length,0);
 });

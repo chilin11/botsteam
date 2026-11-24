@@ -20,6 +20,8 @@ final class ChatState {
     boolean replayed;
     final LinkedHashMap<String, JSONObject> tasks = new LinkedHashMap<>();
     final LinkedHashMap<String, Run> runs = new LinkedHashMap<>();
+    private final Map<String, StartupNotice> startupFailures = new LinkedHashMap<>();
+    boolean startupSnapshotPending;
     final LinkedHashMap<String, JSONObject> permissions = new LinkedHashMap<>();
     final LinkedHashMap<String, JSONObject> questions = new LinkedHashMap<>();
     /** team_plan receipts keyed by the dispatching (parent) task, in event order. */
@@ -88,6 +90,12 @@ final class ChatState {
             }
             return;
         }
+        if (!task.isEmpty() && runId.isEmpty() && type.equals("task_failed")) {
+            StartupNotice startup = StartupNotice.from(json(payload).optJSONObject("pre_run_failure"));
+            if (startup != null && startupFailures.put(task, startup) == null && !"failed".equals(string(tasks.get(task), "status")))
+                startupSnapshotPending = true;
+            return;
+        }
         if (task.isEmpty() || runId.isEmpty()) return;
         String key = task + ":" + runId;
         Run run = runs.get(key);
@@ -154,14 +162,14 @@ final class ChatState {
         }
         return found;
     }
-    List<Message> messages(String conversation, String bot, boolean direct) {
+    List<Message> messages(String conversation, String bot, boolean direct, boolean zh) {
         List<Message> out = new ArrayList<>();
         List<JSONObject> ordered = new ArrayList<>(tasks.values());
         ordered.sort(Comparator.comparing((JSONObject task) -> string(task, "created_at")).thenComparing(task -> string(task, "id")));
         for (JSONObject task : ordered) {
             if (!string(task, "parent_id").isEmpty() || !belongs(task, conversation, bot, direct)) continue;
             String taskId = string(task, "id");
-            String request = MobileFeatures.requestDisplay(string(task, "description"), java.util.Locale.getDefault().getLanguage().equals("zh"));
+            String request = MobileFeatures.requestDisplay(string(task, "description"), zh);
             if (request.isEmpty()) request = string(task, "title");
             out.add(new Message("user:" + taskId, taskId, "", true, request, "", "", null).at(string(task, "created_at")));
             List<Run> turn = new ArrayList<>();
@@ -196,7 +204,10 @@ final class ChatState {
                 if (latest.containsKey(id) && !status.equals("failed")) continue;
                 Message placeholder = new Message("task:" + id, id, string(member, "run_id"), false, status.equals("failed") ? "" : summary,
                         string(member, "assigned_employee_id"), status, null).member(!id.equals(taskId)).at(string(member, "created_at"));
-                if (status.equals("failed")) placeholder.failure = ProviderNotice.legacyFailure(summary);
+                if (status.equals("failed")) {
+                    if (placeholder.runId.isEmpty() && !latest.containsKey(id)) placeholder.startup = startupFailures.get(id);
+                    if (placeholder.startup == null) placeholder.failure = ProviderNotice.legacyFailure(summary);
+                }
                 out.add(placeholder);
             }
         }
@@ -250,6 +261,7 @@ final class ChatState {
         final boolean user;
         final Run run;
         ProviderNotice failure;
+        StartupNotice startup;
         boolean member;
         boolean historical;
         long order;
@@ -259,6 +271,7 @@ final class ChatState {
         Message at(String value) { time = value; return this; }
         String notice(boolean zh) {
             if (historical || user) return "";
+            if (status.equals("failed") && startup != null) return startup.text(zh);
             ProviderNotice retry = run == null ? null : run.retry;
             if (status.equals("failed")) return (failure == null ? ProviderNotice.UNKNOWN_FAILURE : failure).failureText(zh, retry);
             return retry == null || terminal(status) ? "" : retry.retryText(zh, run.retryActive);

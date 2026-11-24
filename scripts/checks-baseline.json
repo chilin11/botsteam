@@ -4,7 +4,7 @@
     "internal/remotessh/control.ts": 12785
   },
   "large-files": {
-    "internal/piruntime/client.go": 888,
+    "internal/piruntime/client.go": 887,
     "web/app.js": 2529
   },
   "exec-command-context": {

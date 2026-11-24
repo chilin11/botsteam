@@ -15,6 +15,14 @@
       .replace(/((?:--api-key|--token|--password|--secret)\s+)(?:"[^"]*"|'[^']*'|[^\s;&]+)/gi, "$1[redacted]")
       .replace(/\bsk-[a-z\d_-]{12,}/gi, "[redacted]");
   }
+  const memoryErrors = new Map([
+    ["invalid_arguments", ["参数无效；请输入查询，或使用带版本号的记忆引用。", "Invalid arguments. Enter a query, or use a memory reference with its revision."]],
+    ["invalid_cursor", ["分页游标无效；从该引用的第一页重新读取。", "Invalid page cursor. Restart at the first page of this reference."]],
+    ["revision_changed", ["记忆已更新；请重新搜索，不要拼接旧分页。", "The memory changed. Search again rather than combining pages from different revisions."]],
+    ["unavailable", ["该记忆引用不可用。", "This memory reference is unavailable."]],
+    ["page_budget", ["记忆元数据超过单页大小限制。", "The memory metadata exceeds the page size limit."]],
+    ["unclassified", ["未识别的记忆检索错误。", "Unclassified memory search error."]]
+  ]);
   function merge(previous, event) {
     const data = parse(event.payload);
     const ended = event.type === "tool_execution_end";
@@ -22,10 +30,12 @@
     const metadata=data.result?.structuredContent, code=data.exitCode ?? metadata?.exit_code ?? data.result?.details?.exitCode;
     const exitCode=ended && shell(data.toolName || previous?.name) && Number.isInteger(code) && code >= -2147483648 && code <= 2147483647 ? code : null;
     const error=!!(data.isError || data.result?.isError) || exitCode !== null && exitCode !== 0;
-    const raw=data.summary || data.result?.content?.filter(item => item.type === "text").map(item => item.text).join("\n") || "";
+    const memory = String(data.toolName || previous?.name || "").startsWith("memory_");
+    const raw=memory ? "" : data.summary || data.result?.content?.filter(item => item.type === "text").map(item => item.text).join("\n") || "";
     const summary=clip(redact(raw));
     return {kind:"tool", id:previous?.id || `${event.run_id || event.task_id}:${data.toolCallId || event.id}`, taskID:event.task_id, runID:event.run_id,
-      name:clip(data.toolName || previous?.name, 128), args:{...(previous?.args || {}), ...(data.args || {})}, ended, error, exitCode,
+      name:clip(data.toolName || previous?.name, 128), args:memory?{}:{...(previous?.args || {}), ...(data.args || {})}, ended, error, exitCode,
+      memoryErrorCode:ended && error && data.toolName === "memory_search" && memoryErrors.has(data.memoryErrorCode) ? data.memoryErrorCode : null,
       changes:ended && !error ? changes(data.changes || data.result?.details?.changes) : null,
       commandTruncated:!!(data.commandTruncated || previous?.commandTruncated), outputTruncated:!!(data.outputTruncated || metadata?.truncated || data.result?.details?.truncation?.truncated || raw.length>2048 || raw.includes("[bounded]")),
       summary, version:(previous?.version || 0)+1};
@@ -106,6 +116,8 @@
     todo_write:["更新清单","Update checklist"], computer_screenshot:["截取屏幕","Take screenshot"], computer_action:["操作桌面","Desktop action"], skill_search:["检索技能","Search skills"], skill_read:["读取技能","Read skill"], skill_save:["保存技能","Save skill"], plugin_execute:["执行插件","Run plugin"]
   };
   labels.ask_user=["询问用户","Ask user"];
+  // Pi codemode: one script; its nested tool calls appear as their own rows.
+  labels.codemode=["脚本批量调用","Scripted tool batch"];
   function describe(call, english = false, status = "running") {
     const text = (zh, en) => english ? en : zh, args = call.args || {}, file = ["read","write","edit"].includes(call.name), isShell=shell(call.name), changed=["write","edit"].includes(call.name);
     const first=(...values)=>values.find(value=>typeof value==="string"&&value.trim())||"";
@@ -129,6 +141,7 @@
         const result = parse(raw); output = redact(result.message || result.error || "");
       } else output = redact(raw);
     }
+    if (call.name === "memory_search" && call.error && memoryErrors.has(call.memoryErrorCode)) output = memoryErrors.get(call.memoryErrorCode)[english ? 1 : 0];
     if (file && call.error) outcome = text("失败 · 请检查路径、权限或运行状态","Failed · check path, permissions or run status");
     const commandTruncated=isShell && !!(call.commandTruncated || command.includes("[bounded]"));
     const outputTruncated=!!(call.outputTruncated || call.summary?.length>2048 || call.summary?.includes("[bounded]"));

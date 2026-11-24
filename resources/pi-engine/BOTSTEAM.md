@@ -1,6 +1,6 @@
 # Pi Engine Directory
 
-**Pinned Pi version: v1.5.2** (official `earendil-works/pi` release, source commit `b4afdddf44e059c67ccf5097e5317d913521b470`).
+**Pinned Pi version: v1.6.0** (official `earendil-works/pi` release, source commit `faac585884ae2c013a6b1400f3e9e77f10b34bac`).
 The single source of truth is the `version` field in [`darwin.json`](darwin.json). [`windows.json`](windows.json) and `internal/remotessh/manifest.go` must carry the same version. `scripts/pi-engine.test.cjs` enforces this.
 
 Pi is the only coding engine. The app must not substitute a PATH/npm wrapper or require the user to install Node or Pi.
@@ -19,11 +19,19 @@ node scripts/pi-engine.cjs verify                  # never executes Pi; build/CI
 node scripts/pi-engine.cjs install [--archive F]   # download (or use F), verify, replace tree, record inventory
 ```
 
-`verify` rejects missing, modified, unlisted or linked files, a non-arm64 Mach-O, a missing executable bit, a `package.json` version that differs from the pin, and any file over **100 MiB**. The tree is tracked in git, and GitHub refuses larger files. The v1.5.2 executable is about 98.3 MiB. If a future release crosses the limit, the engine must move out of git (for example, downloaded at build time like Windows) before upgrading.
+`verify` rejects missing, modified, unlisted or linked files, a non-arm64 Mach-O, a missing executable bit, a `package.json` version that differs from the pin, and any file over **100 MiB**. The tree is tracked in git, and GitHub refuses larger files. The v1.6.0 executable is about 98.7 MiB. If a future release crosses the limit, the engine must move out of git (for example, downloaded at build time like Windows) before upgrading.
 
 `scripts/build-app.sh` runs `verify` and copies the whole directory into `BotsTeam.app/Contents/Resources/pi-engine/`. It then explicitly signs and verifies the **bundled copy** of `pi` and of every `native/**/*.node`, and asserts that the bundled `pi --version` equals the pinned version before signing the outer app. The tracked source files are not modified. Signing changes the bundled bytes, so their hashes will not equal the inventory. This is not notarization or proof of macOS TCC permissions.
 
 Do not execute the unsigned repository `pi` right before git operations. Read its version from `package.json` or from the signed app copy instead.
+
+## BotsTeam integration decisions (v1.5.2 → v1.6.0)
+
+- **Codemode is always on.** Pi's built-in codemode extension is loaded explicitly (`-e builtin:codemode`; BotsTeam otherwise runs `--no-extensions`) and activated by `control.ts` for every Run, local and SSH. Each nested call passes the same `tool_call`/`tool_result` hooks as a direct call, so Go authorization, approvals, file claims, durable change accounting and per-call events are unchanged; nested IDs are `<parent>/<n>`. Scripts cannot call ask_user, todo_write, delegation, workflow_run, Loop create/stop or context_compact, nor role-disabled tools. The codemode row stores no script or output (they can carry file bodies or private memory). The system policy asks Bots to create images only with GenerateImages, not codemode `models`.
+- Tool events decode `result.details`/`structuredContent` leniently: native `read` returns its text as a string `structuredContent` (already true on v1.5.2), which previously turned every local read end event into `invalid_tool_event`.
+- Removed the CPA `ECONNRESET` error-label hook: v1.6.0 retries socket resets natively. `TestBundledPiNativeTransientRetry` failed without the hook on v1.5.2 and passes without it on v1.6.0.
+- Wire changes inherited as-is: OpenAI-compatible (non-OpenAI) providers now receive the system prompt with role `system` instead of `developer` (one prompt-cache miss after upgrading); Anthropic message threads turn on only for `api.anthropic.com` base URLs, so CPA/custom gateways are unchanged. Pi's `find` path-pattern change does not apply (BotsTeam's find is the Go implementation).
+- No RPC command or extension event changes affect BotsTeam (`get_last_assistant_text` is unused). The resumed-session `ownTools` activation workaround is still kept.
 
 ## BotsTeam integration decisions (v1.3.0 → v1.5.2)
 
@@ -41,7 +49,7 @@ Before this upgrade, the tracked macOS binary matched official v1.3.0, but Windo
 - Anthropic message threads: upstream enables them for the official Anthropic endpoint. Do not force `compat.supportsMessageThreads` on CPA/custom gateways without proof they forward the `thread` field correctly. Full-history fallback remains native Pi behavior.
 - `compat.promptCacheKeyMode` / `sendSessionAffinityHeaders`: preserve BotsTeam's stable `BOTSTEAM_CACHE_KEY` and `x-session-affinity` hooks; do not replace them with a rotating per-process identifier. The native Responses header spelling changes from `session_id` to `session-id` in v1.5.1.
 - Missing-cwd session fork is an interactive CLI feature; non-interactive RPC still refuses a missing original directory. BotsTeam must not silently rebind a project or move its history.
-- Keep the resumed-session `ownTools` activation workaround and the narrow CPA `ECONNRESET` error-label hook in `resources/extensions/control.ts`; v1.5.2 still needs them. Pi remains the sole model retry owner.
+- Keep the resumed-session `ownTools` activation workaround in `resources/extensions/control.ts`. (The CPA `ECONNRESET` hook kept at v1.5.2 was removed at v1.6.0.) Pi remains the sole model retry owner.
 - Keep BotsTeam's usage accounting, permissions, Go scheduling, saved model/reasoning selections and private session boundaries. Do not adopt another subagent runtime, provider-reported prices as bills, interactive terminal UI or shell login commands as an app credential workflow.
 
 ### Verification boundaries
@@ -57,10 +65,10 @@ The release/source comparison found no RPC command or extension-event name chang
 
 ## Windows x64: downloaded at build time
 
-`windows.json` pins the official Pi **v1.5.2 full Windows archive**: its byte count and SHA-256, source commit, checksum-list provenance and required companion assets. ARM64 metadata is recorded for audit only; native BotsTeam ARM64 packaging is not enabled.
+`windows.json` pins the official Pi **v1.6.0 full Windows archive**: its byte count and SHA-256, source commit, checksum-list provenance and required companion assets. ARM64 metadata is recorded for audit only; native BotsTeam ARM64 packaging is not enabled.
 
 On native Windows x64, `scripts/build-windows.ps1` calls `scripts/fetch-pi-windows.cjs download`. This downloads only the pinned `pi-windows-x64.zip` into a unique scratch/OS-temp directory. It rejects a mismatched size or SHA-256 before PowerShell `Expand-Archive` extracts the **whole archive**. It then validates the Pi and native helper PE x64 headers, version, WASM, themes, assets, export templates, docs and examples, and records a complete file hash inventory in `botsteam-provenance.json`.
 
 The verified directory is moved to `build/pi-engine-windows-x64` and packaged as `build/electron/BotsTeam-win32-x64/resources/pi-engine`. The packager revalidates the inventory before and after copying. **Do not copy only `pi.exe`, extract Windows files here, use a PATH/npm Pi shim, or mix architectures.**
 
-The portable ZIP includes provenance and companion assets, plus the existing LGPL source/module and models.dev notices. It is not an installer, not a signed release and not a claim of Windows runtime validation; v1.5.2 has not yet been validated on native Windows. See [Windows support/build boundaries](../../docs/design/windows-support.md) for prerequisites, commands and the native test gate.
+The portable ZIP includes provenance and companion assets, plus the existing LGPL source/module and models.dev notices. It is not an installer, not a signed release and not a claim of Windows runtime validation; v1.6.0 has not yet been validated on native Windows. See [Windows support/build boundaries](../../docs/design/windows-support.md) for prerequisites, commands and the native test gate.

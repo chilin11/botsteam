@@ -62,12 +62,16 @@ func TestConversationModelExecutionUsesTaskSnapshotNotLatestOverride(t *testing.
 		t.Fatalf("idle context selection: %+v %v", current, err)
 	}
 	member, _ := s.GetEmployee(ctx, "bot_frontend")
+	member.ProviderID, member.ModelID = "worker", "worker-model"
+	if err = s.UpsertEmployee(ctx, member); err != nil {
+		t.Fatal(err)
+	}
 	child := &core.Task{ID: "member", ProjectID: p.ID, ParentID: task.ID, ConversationID: c.ID, AssignedEmployeeID: member.ID, Mode: core.ModeDirect, Title: "member"}
 	if err = s.CreateTask(ctx, child); err != nil {
 		t.Fatal(err)
 	}
 	resolved, err = e.resolveTaskEmployeeModel(ctx, p, member, child)
-	if err != nil || resolved.ModelID != "global-model" || resolved.ProviderID != "global" {
+	if err != nil || resolved.ModelID != member.ModelID || resolved.ProviderID != member.ProviderID {
 		t.Fatalf("member inherited chat Leader override: %+v %v", resolved, err)
 	}
 	if _, err = s.UpdateConversationModel(ctx, c.ID, p.ID, leader.ID, 2, nil); err != nil {

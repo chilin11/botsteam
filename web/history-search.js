@@ -76,7 +76,8 @@
     row(hit) {
       const item = node("button", "history-search-hit"); item.type = "button";
       const source = {user:this.text("用户消息", "User message"),steer:this.text("补充指令", "Follow-up"),reply:this.text("最终回复", "Final reply"),summary:this.text("历史摘要 · 非完整回复", "Legacy summary · not full reply")}[hit.source] || "";
-      item.append(node("strong", "history-search-hit-title", hit.conversation_title || hit.title || hit.employee_name), node("span", "history-search-hit-meta", [hit.project_name, hit.employee_name, source, hit.loop_id ? "Loop" : "", hit.archived ? this.text("已归档 · 恢复并打开", "Archived · restore and open") : ""].filter(Boolean).join(" · ")), node("span", "history-search-hit-snippet", hit.snippet));
+      const name = window.BotsTeamLocalize?.presetName({id: hit.employee_id, name: hit.employee_name}, this.o.language()) || hit.employee_name;
+      item.append(node("strong", "history-search-hit-title", hit.conversation_title || hit.title || name), node("span", "history-search-hit-meta", [hit.project_name, name, source, hit.loop_id ? "Loop" : "", hit.archived ? this.text("已归档 · 恢复并打开", "Archived · restore and open") : ""].filter(Boolean).join(" · ")), node("span", "history-search-hit-snippet", hit.snippet));
       item.addEventListener("click", async () => {
         if (this.opening) return;
         const generation = this.generation; this.opening = true; item.disabled = true;

@@ -128,16 +128,12 @@ type rowQuerier interface {
 
 func checkMembers(ctx context.Context, q rowQuerier, w *core.Workflow) error {
 	for i, step := range w.Steps {
-		var role string
-		err := q.QueryRowContext(ctx, `SELECT role FROM employees WHERE id=?`, step.EmployeeID).Scan(&role)
-		if errors.Is(err, sql.ErrNoRows) {
-			return fmt.Errorf("step %d: Bot %q no longer exists", i+1, step.EmployeeID)
-		}
+		emp, err := dispatchEmployee(ctx, q, step.EmployeeID)
 		if err != nil {
-			return err
+			return fmt.Errorf("step %d: %w", i+1, err)
 		}
-		if role == "leader" {
-			return fmt.Errorf("step %d: the Leader orchestrates workflows and cannot be a step", i+1)
+		if emp.Role == "leader" {
+			return fmt.Errorf("step %d: the Coordinator runs the workflow; choose a different Bot for this step", i+1)
 		}
 	}
 	return nil

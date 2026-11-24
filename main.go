@@ -269,6 +269,10 @@ func run() error {
 	srv := api.NewServer(db, eng, webFS, workspace)
 	srv.ConfigureServices(api.Services{Permissions: broker, Plugins: pluginManager, DataDir: dataDir, MCP: mcpManager, PiPath: piPath, ExtensionPath: extensionPath, Computer: computeruse.New(), Browser: browser, Remote: remote, RemoteAccess: remoteAccess, ListenAddr: addr})
 	apiServer.Store(srv)
+	// Quarantined SSH Runs reconnect and read their cleanup receipts in the background.
+	reconcileCtx, stopReconcile := context.WithCancel(context.Background())
+	defer stopReconcile()
+	srv.StartRemoteReconciler(reconcileCtx)
 	httpServer := &http.Server{Handler: srv, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second}
 	serverError := make(chan error, 1)
 	go func() { serverError <- httpServer.Serve(listener) }()

@@ -30,6 +30,7 @@ type Server struct {
 	security      *securityState
 	services      Services
 	projectMu     sync.Mutex
+	employeeMu    sync.Mutex // serialize partial profile updates across both upsert routes
 	mcpProbeMu    sync.Mutex
 	imageMu       sync.Mutex
 }
@@ -92,9 +93,9 @@ func (s *Server) routes() {
 
 	// Employees (Bots)
 	s.mux.HandleFunc("GET /api/employees", s.handleListEmployees)
-	s.mux.HandleFunc("POST /api/employees", s.handleCreateEmployee)
-	s.mux.HandleFunc("PUT /api/employees/{id}", s.handleUpdateEmployee)
-	s.mux.HandleFunc("POST /api/employees/{id}", s.handleUpdateEmployee)
+	s.mux.HandleFunc("POST /api/employees", s.handleUpsertEmployee)
+	s.mux.HandleFunc("PUT /api/employees/{id}", s.handleUpsertEmployee)
+	s.mux.HandleFunc("POST /api/employees/{id}", s.handleUpsertEmployee)
 	s.mux.HandleFunc("DELETE /api/employees/{id}", s.handleDeleteEmployee)
 	s.registerTeamTemplateRoutes()
 	s.registerAttachmentRoutes()
@@ -171,26 +172,30 @@ func (s *Server) handleListProjects(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, visible)
 }
 
+type employeeResponse struct {
+	core.Employee
+	Enabled    bool              `json:"enabled"`
+	PresetCopy *store.PresetCopy `json:"preset_copy,omitempty"`
+}
+
+func employeeView(emp core.Employee) employeeResponse {
+	return employeeResponse{Employee: emp, Enabled: emp.IsEnabled(), PresetCopy: store.EmployeePresetCopy(emp)}
+}
+
 func (s *Server) handleListEmployees(w http.ResponseWriter, r *http.Request) {
 	employees, err := s.store.ListEmployees(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	projectID := r.URL.Query().Get("project_id")
-	if projectID == "" {
-		projectID = "proj_botsteam"
+	list := make([]employeeResponse, 0, len(employees))
+	for _, emp := range employees {
+		list = append(list, employeeView(emp))
 	}
-	project, _ := s.store.GetProject(r.Context(), projectID)
-	for i := range employees {
-		if resolved, _ := s.engine.ResolveEmployeeModel(r.Context(), project, &employees[i]); resolved != nil {
-			employees[i] = *resolved
-		}
-	}
-	writeJSON(w, http.StatusOK, employees)
+	writeJSON(w, http.StatusOK, list)
 }
 
-func (s *Server) handleUpdateEmployee(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleUpsertEmployee(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var raw json.RawMessage
 	if err := json.NewDecoder(r.Body).Decode(&raw); err != nil {
@@ -207,6 +212,16 @@ func (s *Server) handleUpdateEmployee(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	status := http.StatusOK
+	if id == "" { // collection POST permits a client-provided ID (upsert)
+		status = http.StatusCreated
+		id = req.ID
+		if id == "" {
+			id = core.NewID("bot")
+		}
+	}
+	s.employeeMu.Lock()
+	defer s.employeeMu.Unlock()
 	existing, err := s.store.GetEmployee(r.Context(), id)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not load role configuration")
@@ -225,10 +240,10 @@ func (s *Server) handleUpdateEmployee(w http.ResponseWriter, r *http.Request) {
 		if req.TaskLevel != "" {
 			existing.TaskLevel = req.TaskLevel
 		}
-		if req.ProviderID != "" {
+		if _, present := fields["provider_id"]; present {
 			existing.ProviderID = req.ProviderID
 		}
-		if req.ModelID != "" {
+		if _, present := fields["model_id"]; present {
 			existing.ModelID = req.ModelID
 		}
 		if req.ThinkingLevel != "" {
@@ -246,25 +261,36 @@ func (s *Server) handleUpdateEmployee(w http.ResponseWriter, r *http.Request) {
 		if req.CompactThreshold > 0 {
 			existing.CompactThreshold = req.CompactThreshold
 		}
-		if err := s.store.UpsertEmployee(r.Context(), existing); err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
-			return
+		req = *existing
+	} else if status == http.StatusCreated {
+		if req.Name == "" {
+			req.Name = "新工程师"
 		}
-		writeJSON(w, http.StatusOK, existing)
-		return
+		if req.Role == "" {
+			req.Role = "backend"
+		}
 	}
 	req.ID = id
-	if req.Avatar == "" {
-		req.Avatar = "🤖"
-	}
-	if req.CompactThreshold <= 0 {
-		req.CompactThreshold = 75
+	if value, present := fields["enabled"]; present {
+		switch string(value) {
+		case "true":
+			if !req.HasConfiguredModel() {
+				writeError(w, http.StatusBadRequest, "configure a provider and model before enabling this Bot")
+				return
+			}
+			req.Disabled = false
+		case "false":
+			req.Disabled = true
+		default:
+			writeError(w, http.StatusBadRequest, "enabled must be a boolean")
+			return
+		}
 	}
 	if err := s.store.UpsertEmployee(r.Context(), &req); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, req)
+	writeJSON(w, status, employeeView(req))
 }
 func (s *Server) handleDeleteEmployee(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
@@ -272,47 +298,13 @@ func (s *Server) handleDeleteEmployee(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "employee ID required")
 		return
 	}
+	s.employeeMu.Lock()
+	defer s.employeeMu.Unlock()
 	if err := s.store.DeleteEmployee(r.Context(), id); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
-}
-
-func (s *Server) handleCreateEmployee(w http.ResponseWriter, r *http.Request) {
-	var emp core.Employee
-	var raw json.RawMessage
-	var fields map[string]json.RawMessage
-	if json.NewDecoder(r.Body).Decode(&raw) != nil || json.Unmarshal(raw, &emp) != nil || json.Unmarshal(raw, &fields) != nil || fields == nil {
-		writeError(w, 400, "invalid request body")
-		return
-	}
-	// Old clients may still send the removed service_tier field; core.Employee
-	// no longer has it, so json.Unmarshal ignores it.
-	if err := core.ValidateToolCapabilities(emp.ToolCapabilities); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if emp.ID == "" {
-		emp.ID = core.NewID("bot")
-	}
-	if emp.Avatar == "" {
-		emp.Avatar = "🤖"
-	}
-	if emp.Name == "" {
-		emp.Name = "新工程师"
-	}
-	if emp.Role == "" {
-		emp.Role = "backend"
-	}
-	if emp.CompactThreshold <= 0 {
-		emp.CompactThreshold = 75
-	}
-	if err := s.store.UpsertEmployee(r.Context(), &emp); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	writeJSON(w, http.StatusCreated, emp)
 }
 
 func (s *Server) handleGetModels(w http.ResponseWriter, r *http.Request) {

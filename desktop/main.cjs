@@ -232,7 +232,7 @@ async function createWindow() {
     if (choosingDirectory) throw new Error('A file or folder selection is already open');
     choosingDirectory = true;
     try {
-      const result = await dialog.showOpenDialog(win, { title: 'SSH private key / SSH 私钥', properties: ['openFile', 'dontAddToRecent'] });
+      const result = await dialog.showOpenDialog(win, { title: prefs.language === 'en' ? 'SSH private key' : 'SSH 私钥', properties: ['openFile', 'dontAddToRecent'] });
       return result.canceled || !result.filePaths[0] ? { cancelled: true } : { path: fs.realpathSync(result.filePaths[0]) };
     } finally { choosingDirectory = false; }
   });

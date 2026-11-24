@@ -7,7 +7,7 @@
 - **支持与验收分开**：`main.go supportedSSHTargets` 按远端 `OS/arch:shell` 定义能力；客户端 macOS/Windows/Linux 使用同一 Go SSH/SFTP，不再按“只有某个客户端验过”锁死其他客户端。`ValidatedTargets` / `BOTSTEAM_SSH_ACCEPTANCE_TARGETS` 仅供精确组合的显式验收，不是日常连接 Linux 的必要配置。安装仍核验真实远端 OS/arch、helper/Pi SHA、私有目录与协议。
 - **Linux 原生实测**：macOS arm64→Linux arm64 **55 项**、Linux arm64→Linux arm64 **56 项**有效断言通过。独立 Debian 12 容器原生运行于 Linux arm64 VM，glibc 2.36、服务端 UID10001；Linux 客户端使用真实 CGO SQLite 后端、非 root。客户端 PATH 为空，服务端无 Node/npm。容器不是公网 VPS，也不证明原生 amd64/Windows 已验。
 - **amd64 兼容性实测**：macOS arm64→Linux amd64 在 Docker 模拟执行下 **57 项**有效断言通过，包括停止、断线隔离与回执恢复；未设置 `BOTSTEAM_SSH_ACCEPTANCE_TARGETS`，验证的是默认产品路径。此组验证 x64 官方 Pi/helper 实际执行，但不是原生 x86 性能/平台验收。夹具已修正模拟环境参数首项不同导致的进程漏检，并为异常退出显式记失败。
-- **当前 pin（11-15）**：`manifest.go` 已升至官方 Pi **v1.5.2**（与 `resources/pi-engine/darwin.json`、`windows.json` 同版本，`scripts/pi-engine.test.cjs` 强制）；六个资产 hash/bytes 已核对，linux-x64 解包在现有 128MiB/300MiB 上限内（pi 117MiB）。下面的远端实测记录基于当时的 v1.4.0，v1.5.2 尚未重跑远端验收。
+- **当前 pin（11-22）**：`manifest.go` 已升至官方 Pi **v1.6.0**（与 `resources/pi-engine/darwin.json`、`windows.json` 同版本，`scripts/pi-engine.test.cjs` 强制）；六个资产 hash/bytes 已核对，linux-x64 解包在现有 128MiB/300MiB 上限内（pi 117.6MiB，共 124.8MiB）。下面的远端实测记录基于当时的 v1.4.0，v1.6.0 尚未重跑远端验收。
 - **链路已验**：固定官方 Pi v1.4.0 经应用 API 显式下载并校验；指纹核对/变更硬阻断、安装批准/复用、Provider 独立投放同意、目录/文件/CAS/穿越与 symlink 防护/Git diff、官方 Pi 远端工具与 Shell、历史续聊、停止；真实杀断 SSH→unknown 隔离且任务不落终态/阻止新任务→helper 清理 Pi→重连读取绑定回执→interrupted→恢复新 Run；离线不回退本地。历史 Mac→Mac 首版也已完整验收。
 - **本轮修复**：官方 Linux arm64 `pi/pi` 为107260048字节，超过原100MiB单文件解包上限，已调至128MiB并保留总量300MiB/计数/路径/链接防护及回归；Unix-only flags 移入 `internal/safefile` 平台适配，Windows 全树交叉编译通过；Windows 本机信任库新增受保护 DACL 创建/owner-ACE-reparse 检查与 write-through 原子替换，不把 `chmod` 当 ACL。
 - **原生 CI 入口**：Ubuntu/Windows job 构建后端并运行本机 trust/ACL/safefile 测试，推送后由 GitHub Actions 执行，运行结果单独核对。本机没有 Windows 原生运行环境，不以交叉编译冒称通过。Windows/Linux 整个桌面 App 的打包/安装/Computer Use 不随 SSH 核心改动宣称完成。
@@ -67,7 +67,7 @@ linux-x64     f2e4e4329603223d03260cdb8bd5033dbdc1f73ba58ab8939db2e56546e115d2
 windows-arm64 17ab17ee0e9088545c7dfa56d29490c45bd915425610b0db0cd937632f2df714
 windows-x64   0f7256ea8bdac3af20012b94fdc1252a31cc6dc0d2f9b9eb539555d22e3e321b
 ```
-- **Windows arm64 不能预设缺包，也不能仅见包名就宣称原生可用**：若最终兼容版本缺该资产，标 `native_asset_unavailable`；当前六目标的实际缺口是 BotsTeam 的发布清单、平台适配、Pi/RPC 集成和真机验收。（历史：当时本地捆绑 Pi 为 v1.3.0；现已统一为 v1.5.2 完整发行目录，见 `resources/pi-engine/BOTSTEAM.md`。）
+- **Windows arm64 不能预设缺包，也不能仅见包名就宣称原生可用**：若最终兼容版本缺该资产，标 `native_asset_unavailable`；当前六目标的实际缺口是 BotsTeam 的发布清单、平台适配、Pi/RPC 集成和真机验收。（历史：当时本地捆绑 Pi 为 v1.3.0；现已统一为 v1.6.0 完整发行目录，见 `resources/pi-engine/BOTSTEAM.md`。）
 - Windows Shell 要单独闸门：同 SHA [utils/shell.ts:80–138](https://github.com/earendil-works/pi/blob/4a080252f06caf63a525d7873c5d94d3c23887e0/packages/coding-agent/src/utils/shell.ts#L80-L138) 的 bash 路径仍找 Git Bash；但 [143–168](https://github.com/earendil-works/pi/blob/4a080252f06caf63a525d7873c5d94d3c23887e0/packages/coding-agent/src/utils/shell.ts#L143-L168) 和 [tools/powershell.ts:32–56](https://github.com/earendil-works/pi/blob/4a080252f06caf63a525d7873c5d94d3c23887e0/packages/coding-agent/src/core/tools/powershell.ts#L32-L56) 已有原生 PowerShell 工具，可回退系统 Windows PowerShell，不要求另装 PS7。[tools/index.ts:164–170](https://github.com/earendil-works/pi/blob/4a080252f06caf63a525d7873c5d94d3c23887e0/packages/coding-agent/src/core/tools/index.ts#L164-L170) 默认工具仍含 bash，故必须显式选择/授权映射 `powershell`、禁用 bash，并验启动/取消/输出编码；未通过就阻断，不让用户装 Git Bash 绕过。协议仍是同一 `shell` 能力，向模型/UI 明示方言，不翻译任意 bash 文本。
 
 ## 3. 真实接入点与组件图
@@ -187,6 +187,8 @@ Terminal 仍使用 settled/failed/aborted；Task 仍使用现有终态语义。
 - 重连新 epoch，只读核对 host/boot/root 与旧 receipt；若旧 supervisor 仍在，经受保护的本地控制 endpoint（逐实例 loopback+内存能力，或 Unix UDS/Windows named pipe+原生访问控制）做 fenced stop。endpoint 仅接纳本地 Go 发来的有权 Run 请求；不凭可伪造 PID 文件杀进程，匹配创建时间/实例/run nonce，无法证明归属则管理员核查。
 - 旧 Run 没有退出/清理证据就保留本地持久 quarantine 和工作区租约（含跨 App 重启）；不让取消 timeout 的 defer 释放。保留占用用量/执行位的未知标记，不谎报闲置；确认无进程后将中断任务结算为 interrupted/failed，明确停止者为 cancelled/aborted。输出/用量不全标 partial。
 - 只有实际 event drain、清理 receipt、终态事务完成后释放租约；旧 epoch/迟到事件不能改变已结算结果。必要的“管理员已外部清理”人工解除为高风险审计动作，不是“忽略错误”按钮，也不声明副作用被撤销。
+- **后台自动对账（11-23）**：`internal/api/remote_reconcile.go` 随后端常驻，发现 `unknown`（或 legacy cleaned+本地未结）执行即按 3s/10s/30s/1m/2m/5m（之后每 5 分钟）退避，只用已保存凭据重连同一 authority（新指纹/首次安装/需密码不自动处理，仍走面板），读取 helper 心跳超时后落盘的绑定回执；仅 confirmed 回执清隔离，不重放命令。无需用户打开 SSH 面板。
+- **已结算回合保留真实结果**：模型回合已正常结束、仅卡在清理回执时，终态（完整回复/交接/状态）存入 `remote_executions.settled_json`；回执确认或人工确认后按真实结果 completed/failed 落库，下游依赖与 Leader 照常继续。未结束的回合仍为 interrupted+WIP。Leader yield 后断线仍按 interrupted 处理（未改）。
 - **每轮每 Bot 一个停止入口**：冻结该 Bot 全部未结束 task + observed `expected_run_id`，现有人工派发暂停、部分失败与下游阻塞不变；Pipeline 只查看。停止 frontend 不停止独立 backend；断开共享 Host 则须列出所有受影响项目。
 - 重连最多有界退避（如 1/2/5s，之后手动）；只重做连接/只读探测。新请求“继续”重新检查文件、权限和依赖，不复活旧 Pi；排队项也需清理确认后显式“恢复队列”，防止重连突然开工。
 

@@ -1,6 +1,6 @@
 const fs = require('node:fs'), vm = require('node:vm'), path = require('node:path'), assert = require('node:assert/strict'), { test } = require('node:test');
 const c = { window: {}, document: {} }; vm.createContext(c);
-vm.runInContext(fs.readFileSync(path.join(__dirname, '../web/workflows.js'), 'utf8'), c);
+for (const file of ['employee-targets','workflows']) vm.runInContext(fs.readFileSync(path.join(__dirname, `../web/${file}.js`), 'utf8'), c);
 const W = c.window.BotsTeamWorkflows;
 const step = (key, ...deps) => ({ key, employee_id: 'bot_' + key, title: key, instructions: 'do ' + key, depends_on: deps });
 
@@ -26,11 +26,21 @@ test('a stale list response cannot overwrite a workflow saved in the meantime', 
     if (!options.method) { await new Promise(r => { releaseGet = r; }); return { ok: true, status: 200, json: async () => [flow(1)] }; }
     return { ok: true, status: 200, json: async () => ({ ...flow(2), name: options.body.name }) };
   };
-  const m = new W.Manager({ api, language: () => 'en', employees: () => [{ id: 'bot_a', role: 'frontend' }], name: e => e.id, avatar: () => {} });
+  const m = new W.Manager({ api, language: () => 'en', employees: () => [{ id: 'bot_a', role: 'frontend', enabled:true }], name: e => e.id, avatar: () => {} });
   m.list = [flow(1)]; m.select(flow(1), true); m.loaded = true;
   const loading = m.load();
   m.draft.name = 'Flow'; m.draft.description = 'changed';
   await m.save();
   releaseGet(); await loading;
   assert.equal(m.draft.revision, 2); assert.equal(m.dirty, false);
+});
+
+test('a saved disabled step stays identifiable but is not offered or silently replaced on save',async()=>{
+  const old={id:'bot_a',name:'Paused member',role:'frontend',provider_id:'p',model_id:'m',enabled:false};
+  const rows=[old,{id:'bot_leader',role:'leader',enabled:true},{id:'bot_b',role:'backend',enabled:true}];
+  const manager=new W.Manager({employees:()=>rows,language:()=> 'en',api:()=>assert.fail('disabled step must not be saved')});
+  const saved={id:'wf',name:'History',description:'when',steps:[step('a')]}; manager.select(saved,true);
+  assert.equal(manager.employee('bot_a').name,'Paused member'); assert.deepEqual(Array.from(manager.workers(),m=>m.id),['bot_b']);
+  manager.draft.description='changed'; let problem; manager.show=msg=>{problem=msg;}; await manager.save();
+  assert.match(problem,/Step 1/); assert.equal(manager.draft.steps[0].employee_id,'bot_a');
 });

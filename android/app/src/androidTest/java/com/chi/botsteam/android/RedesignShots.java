@@ -16,7 +16,6 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
-import java.util.Locale;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 
@@ -36,7 +35,8 @@ final class RedesignShots {
     }
 
     String run() throws Exception {
-        Locale.setDefault(lang.equals("zh") ? Locale.SIMPLIFIED_CHINESE : Locale.US);
+        if (host.getTargetContext().getResources().getBoolean(R.bool.ui_chinese) != lang.equals("zh"))
+            throw new AssertionError("Set the emulator app locale to the requested screenshot language first: " + lang);
         out = new File(host.getTargetContext().getFilesDir(), "native-acceptance/shots"); out.mkdirs();
         NativeUi.setThemeMode(host.getTargetContext(), mode);
         new CredentialStore(host.getTargetContext()).clear(); new DraftStore(host.getTargetContext()).clear();
@@ -61,7 +61,7 @@ final class RedesignShots {
             onMain(() -> invokeWith("activityDetails", new Class<?>[]{String.class}, "task_b1:run_b1")); Thread.sleep(800); capture("details");
             onMain(() -> invoke("closeDetail"));
             onMain(() -> invoke("goBack")); Thread.sleep(400);
-            onMain(() -> click(byDescription("设置 / Settings", "Settings")));
+            onMain(() -> click(byDescription("设置", "Settings")));
             Thread.sleep(600); capture("settings");
             // Theme switch applies in place (no reconnect); flip to the other palette and back.
             boolean zh = lang.equals("zh"); String other = mode.equals("day") ? (zh ? "夜间" : "Night") : (zh ? "日间" : "Day"), back = mode.equals("day") ? (zh ? "日间" : "Day") : (zh ? "夜间" : "Night");
@@ -69,7 +69,7 @@ final class RedesignShots {
             onMain(() -> click(findText(back))); Thread.sleep(500);
             onMain(() -> invoke("goBack")); Thread.sleep(300);
             onMain(() -> invokeWith("openDrawer", new Class<?>[]{boolean.class}, false)); Thread.sleep(400);
-            onMain(() -> click(byDescription("文件 / Files", "Files")));
+            onMain(() -> click(byDescription("文件", "Files")));
             await(() -> findText("engine.ts") != null); Thread.sleep(500); capture("files");
             onMain(() -> click(findText("engine.ts")));
             await(() -> allText().contains("Deterministic")); Thread.sleep(500); capture("file");

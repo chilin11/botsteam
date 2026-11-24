@@ -1,6 +1,4 @@
-// First-run guard: when the chat target has no usable model (the API resolves
-// defaults/Leader fallbacks into employee.model_id), show a setup card above the
-// composer and keep the draft instead of starting a task that can only fail.
+// This guard applies only to new tasks. Current runs and drafts stay accessible.
 (function () {
   "use strict";
   let state = {missing:false, english:false}, card = null;
@@ -17,8 +15,10 @@
     const title = document.createElement("strong"); title.className = "model-setup-title";
     const hint = document.createElement("span"); hint.className = "model-setup-hint";
     const button = document.createElement("button"); button.type = "button"; button.className = "model-setup-action";
-    button.addEventListener("click", openProviders);
-    body.append(title, hint); card.append(body, button);
+    button.addEventListener("click", () => state.openSettings?.("bots", state.employee?.id || ""));
+    const add = document.createElement("button"); add.type = "button"; add.className = "text-btn model-setup-provider";
+    add.addEventListener("click", openProviders);
+    body.append(title, hint); card.append(body, add, button);
     island.parentNode.insertBefore(card, island);
     return card;
   }
@@ -26,10 +26,10 @@
     const el = ensureCard();
     if (!el) return;
     el.hidden = !state.missing;
-    el.querySelector(".model-setup-title").textContent = text("还没有可用的模型", "No model is ready yet");
-    el.querySelector(".model-setup-hint").textContent = text("添加一个模型服务（API Key 或订阅登录）后即可开始对话。",
-      "Add a model service (API key or subscription sign-in) to start chatting.");
-    el.querySelector(".model-setup-action").textContent = text("＋ 添加模型服务", "+ Add model service");
+    el.querySelector(".model-setup-title").textContent = state.team ? text("团队协调员暂不能接收新任务", "The team coordinator cannot accept new tasks") : text("此成员暂不能接收新任务", "This member cannot accept new tasks");
+    el.querySelector(".model-setup-hint").textContent = text("在成员设置中选择服务商和模型，打开「接收新任务」后保存。历史和草稿会保留。", "In member settings, choose a provider and model, turn on Accept new tasks, then save. History and drafts are kept.");
+    el.querySelector(".model-setup-action").textContent = text("成员设置", "Member settings");
+    const add = el.querySelector(".model-setup-provider"); add.hidden = !state.needsProvider; add.textContent = text("添加模型服务", "Add model service");
   }
   // Opens Settings → Providers, then the add chooser once the provider list has loaded.
   function openProviders() {
@@ -42,9 +42,9 @@
     };
     setTimeout(next, 50);
   }
-  // Called from the composer refresh with the effective target (conversation override applied).
-  function sync({employee, project, english} = {}) {
-    state = {missing:!!project && !!employee && !employee.model_id, english:!!english};
+  // Use the global member, not a conversation's model override.
+  function sync({employee, project, english, team, openSettings, needsProvider} = {}) {
+    state = {missing:!!project && !window.BotsTeamTargets.available(employee), english:!!english, employee, team, openSettings, needsProvider};
     render();
   }
   // Send gate: true means "do not send"; the card is already visible and gets focus.

@@ -17,6 +17,7 @@ func TestLoopJobsRestartDoesNotReplayInFlightIteration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	configureTestRoster(t, s)
 	p, _ := s.GetProject(ctx, "proj_botsteam")
 	job := &core.LoopJob{ProjectID: p.ID, Goal: "fixture", Criteria: "check", EmployeeID: "bot_frontend", RunMode: core.ModeDirect, Mode: "count", MaxRuns: 12, Status: "active", NextRunAt: time.Now().Add(-time.Minute), RootPath: p.RootPath}
 	if err = s.CreateLoopJob(ctx, job); err != nil {
@@ -50,6 +51,7 @@ func TestLoopJobIdempotencyStopAndTargetFence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	configureTestRoster(t, s)
 	eng := NewEngine(s, Options{PiPath: "/nonexistent/never-start"})
 	defer eng.Close(ctx)
 	req := CreateLoopJobRequest{RequestID: "12345678-1234-1234-1234-123456789abc", ProjectID: "proj_botsteam", Goal: "Watch fixture", Criteria: "Fresh check", AssignedEmployeeID: "bot_frontend", Mode: "interval", IntervalSeconds: 60}
@@ -120,6 +122,7 @@ func TestLoopScheduleWaitsForContextMaintenance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	configureTestRoster(t, s)
 	e := NewEngine(s, Options{PiPath: "/nonexistent/never-start"})
 	defer e.Close(ctx)
 	job, err := e.CreateLoopJob(ctx, CreateLoopJobRequest{ProjectID: "proj_botsteam", Goal: "fixture", Criteria: "fixture", AssignedEmployeeID: "bot_frontend", Mode: "interval", IntervalSeconds: 60})

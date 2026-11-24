@@ -34,7 +34,14 @@ type memoryPage struct {
 
 type memoryPosition struct{ field, offset int }
 
-var errMemoryCursor = errors.New("invalid memory cursor; start with ref only")
+var (
+	errMemoryCursor   = errors.New("invalid memory cursor; start with ref only")
+	errMemoryArgs     = errors.New("invalid memory search arguments; use a query or a ref with a positive revision")
+	errMemoryQuery    = errors.New("specific query of 1-1024 bytes required")
+	errMemoryRef      = errors.New("memory ref requires an id and positive revision")
+	errMemoryChanged  = errors.New("memory changed; discard partial text and search again")
+	errMemoryPageSize = errors.New("memory detail metadata exceeds the page budget")
+)
 
 // A cursor describes a location, never a capability. It is bound to the
 // revision to prevent accidental splicing; the store authorizes every page.
@@ -117,7 +124,7 @@ func packMemoryPage(row recalledMemory, cursor string) (memoryPage, error) {
 			return build(ends[lo-1], true), nil
 		}
 		if len(page.Parts) == 0 {
-			return page, errors.New("memory detail metadata exceeds the page budget")
+			return page, errMemoryPageSize
 		}
 		return page, nil
 	}
@@ -126,11 +133,11 @@ func packMemoryPage(row recalledMemory, cursor string) (memoryPage, error) {
 
 func (e *Engine) readMemoryPage(ctx context.Context, t *core.Task, ref memoryReference, cursor string) (any, error) {
 	if ref.ID == "" || len(ref.ID) > 128 || ref.Revision < 1 {
-		return nil, errors.New("memory ref requires an id and positive revision")
+		return nil, errMemoryRef
 	}
 	m, err := e.store.ReadTaskMemory(ctx, t.ProjectID, t.AssignedEmployeeID, t.ID, ref.ID, ref.Revision)
 	if errors.Is(err, store.ErrMemoryConflict) {
-		return nil, errors.New("memory changed; discard partial text and search again")
+		return nil, errMemoryChanged
 	}
 	if err != nil {
 		return nil, err

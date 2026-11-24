@@ -10,10 +10,16 @@ class Element {
 function fixture() {
   const document={createElement:tag=>new Element(tag),body:new Element('body'),querySelector:()=>null,addEventListener(){},getElementById:()=>null};
   const context={window:{confirm:()=>true},document,AbortController,URLSearchParams,setTimeout,clearTimeout,localStorage:{getItem:()=>null,setItem(){}}};vm.createContext(context);
-  for(const file of ['history-search.js','history-navigation.js','conversations.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'../web',file),'utf8'),context);
+  for(const file of ['localize.js','history-search.js','history-navigation.js','conversations.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'../web',file),'utf8'),context);
   return context;
 }
 const response = data => ({ok:true,status:200,json:async()=>data});
+test('search localizes preset authors without rewriting titles, snippets or custom names',()=>{
+  const c=fixture(), search=new c.window.BotsTeamHistorySearch({language:()=> 'en'});
+  const hit={employee_id:'bot_backend_senior',employee_name:'高级后端',source:'reply',conversation_title:'高级后端',snippet:'Leader 的原话'};
+  const row=search.row(hit);assert.equal(row.children[0].textContent,'高级后端');assert.equal(row.children[1].textContent,'Advanced Backend · Final reply');assert.equal(row.children[2].textContent,'Leader 的原话');
+  assert.equal(search.row({...hit,employee_id:'custom'}).children[1].textContent,'高级后端 · Final reply');
+});
 test('history search ignores stale results, scopes requests, and treats snippets as literal text', async()=>{
   const c=fixture(),calls=[];let oldResolve;
   const search=new c.window.BotsTeamHistorySearch({language:()=> 'en',project:()=>({id:'A'}),api:url=>{calls.push(url);return calls.length===1?new Promise(resolve=>oldResolve=resolve):Promise.resolve(response({hits:[{task_id:'new',snippet:'<img onerror=alert(1)>',source:'reply'}],next_before:0}));}});

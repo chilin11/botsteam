@@ -20,7 +20,7 @@ const { execFileSync } = require('node:child_process');
 const ENGINE = path.resolve(__dirname, '../resources/pi-engine');
 const MANIFEST = path.join(ENGINE, 'darwin.json');
 // The tree is tracked in git: GitHub rejects any file above 100 MiB, so fail at
-// install/verify rather than at push (the v1.5.2 executable is ~98.3 MiB).
+// install/verify rather than at push (the v1.6.0 executable is ~98.7 MiB).
 const MAX_FILES = 2000, MAX_FILE = 100 << 20, MAX_TOTAL = 512 << 20;
 
 const sha256 = file => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');

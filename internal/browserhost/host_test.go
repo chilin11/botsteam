@@ -178,6 +178,25 @@ func TestValidationBoundsAndHostErrorsRedacted(t *testing.T) {
 		t.Fatal("host error was reflected", err)
 	}
 }
+func TestNormalizeDropsOnlyInapplicableOptions(t *testing.T) {
+	// Real sessions sent snapshot with limit; that wasted the whole call.
+	in := Input{Action: "snapshot", Limit: 45, FullPage: true}
+	in.Normalize()
+	if err := in.Validate(); err != nil || in.Limit != 0 || in.FullPage {
+		t.Fatalf("harmless option still rejected: %v %+v", err, in)
+	}
+	keep := Input{Action: "console", Limit: 20}
+	keep.Normalize()
+	if keep.Limit != 20 {
+		t.Fatal("console limit dropped")
+	}
+	for _, in := range []Input{{Action: "snapshot", URL: "https://example.com"}, {Action: "click", UID: "e1", SnapshotID: "s", Text: "x"}, {Action: "reload", Expression: "1"}} {
+		in.Normalize()
+		if in.Validate() == nil {
+			t.Fatalf("behavior-changing field accepted: %+v", in)
+		}
+	}
+}
 func TestScreenshotValidation(t *testing.T) {
 	var buf bytes.Buffer
 	_ = jpeg.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 8, 4)), nil)

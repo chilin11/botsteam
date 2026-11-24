@@ -220,13 +220,19 @@ func (e *Engine) workflowCards(ctx context.Context, rows []core.Workflow, budget
 	names := map[string]string{}
 	if members, err := e.store.ListEmployees(ctx); err == nil {
 		for _, m := range members {
-			names[m.ID] = m.Name
+			if m.IsEnabled() && m.Role != "leader" {
+				names[m.ID] = m.Name
+			}
 		}
 	}
 	out, used, omitted := []workflowCard{}, 0, 0
+workflows:
 	for _, w := range rows {
 		card := workflowCard{ID: w.ID, Name: w.Name, WhenToUse: store.BoundText(w.Description, 400)}
 		for _, step := range w.Steps {
+			if _, ok := names[step.EmployeeID]; !ok {
+				continue workflows // a fixed workflow cannot be partially advertised or run
+			}
 			card.Steps = append(card.Steps, workflowStepView{Key: step.Key, EmployeeID: step.EmployeeID, Member: names[step.EmployeeID], Title: step.Title, DependsOn: step.DependsOn})
 		}
 		encoded, _ := json.Marshal(card)
@@ -250,16 +256,10 @@ func (e *Engine) leaderWorkflowCatalog(ctx context.Context, t *core.Task) (*work
 	if err != nil {
 		return nil, err
 	}
-	runnable := rows[:0]
-	for i := range rows {
-		if e.store.CheckWorkflowMembers(ctx, &rows[i]) == nil { // a deleted Bot would only fail later
-			runnable = append(runnable, rows[i])
-		}
-	}
-	if len(runnable) == 0 {
+	cards, omitted := e.workflowCards(ctx, rows, 6*1024)
+	if len(cards) == 0 && omitted == 0 {
 		return nil, nil
 	}
-	cards, omitted := e.workflowCards(ctx, runnable, 6*1024)
 	return &workflowCatalog{Note: workflowCatalogNote, Workflows: cards, Omitted: omitted}, nil
 }
 

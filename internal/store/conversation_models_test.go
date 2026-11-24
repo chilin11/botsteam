@@ -20,6 +20,10 @@ func TestConversationModelsAreScopedFrozenAndPersistent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	global.ProviderID, global.ModelID = "fixture", "profile"
+	if err := s.UpsertEmployee(ctx, global); err != nil {
+		t.Fatal(err)
+	}
 	a, err := s.CreateConversation(ctx, "proj_botsteam", "")
 	if err != nil {
 		t.Fatal(err)

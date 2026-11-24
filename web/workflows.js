@@ -82,7 +82,7 @@
     get english() { return this.options.language() === "en"; }
     text(zh, en) { return this.english ? en : zh; }
     employee(id) { return this.options.employees().find(emp => emp.id === id); }
-    workers() { return this.options.employees().filter(emp => emp.role !== "leader"); }
+    workers() { return this.options.employees().filter(emp => emp.role !== "leader" && window.BotsTeamTargets.available(emp)); }
     get dirty() { return comparable(this.draft) !== this.saved; }
     canDiscard() { return !this.dirty || confirm(this.text("放弃尚未保存的工作流修改？", "Discard unsaved workflow changes?")); }
     // After a confirmed discard: reopen shows the saved version, not the abandoned draft.
@@ -103,11 +103,11 @@
       const heading = el("div", "settings-pane-heading");
       // Plain-language guide: what it is, one complete example, how it starts.
       const example = el("p", "wf-intro-example");
-      example.append(el("strong", "", this.text("例如「处理 GitHub Issues」：", "Example \"Handle GitHub issues\": ")), document.createTextNode(this.text("初级后端 查看新 issue、挑出要修的 → 高级后端 修复 → 代码审查 检查改动 → 初级后端 发布新版本", "Junior Backend reviews new issues and picks what to fix → Senior Backend fixes them → Reviewer checks the changes → Junior Backend publishes a release")));
+      example.append(el("strong", "", this.text("例如「处理 GitHub Issues」：", "Example: Handle GitHub issues. ")), document.createTextNode(this.text("后端开发筛选问题 → 进阶后端修复 → 代码审查核对改动 → 后端开发按流程发布。", "Backend Developer triages issues → Advanced Backend fixes them → Code Reviewer checks the changes → Backend Developer publishes the release.")));
       heading.append(
         el("p", "", this.text("把常用的做事流程存下来：哪个 Bot 先做、哪个接着做、每步做什么。所有项目通用，每步只写一句话，具体怎么做由各 Bot 自己判断。", "Save a routine way of working: which Bot goes first, who follows, and what each step does. Usable in every project; one line per step, and each Bot works out the details.")),
         example,
-        el("p", "", this.text("怎么用：在团队对话里说「按处理 GitHub Issues 的流程走」，或者 Leader 遇到符合「什么时候用」的请求时自己选用；想重复运行，就在 Loop 里选它。工作流本身不定时启动，需要在 Loop 里设定时或由用户发起。", "How to use: in team chat say \"follow the Handle GitHub issues workflow\", or the Leader picks it when a request matches \"When to use\". Choose it in a Loop to repeat it. Workflows do not schedule themselves; set an interval in Loop or start them yourself.")));
+        el("p", "", this.text("在团队对话里说「按处理 GitHub Issues 的流程走」，或让协调员根据适用场景选用工作流。要定时重复运行，请在 Loop 里选择它；工作流本身不会定时启动。", "Ask the team to follow the workflow by name, or let the coordinator choose one based on when it applies. To repeat it on a schedule, select it in a Loop. Workflows do not start on their own.")));
       const workspace = el("div", "provider-workspace wf-workspace"), side = el("aside", "provider-list-panel"), head = el("div", "provider-list-heading");
       const add = el("button", "sidebar-icon-btn"); add.type = "button"; add.title = add.ariaLabel = this.text("新建工作流", "New workflow");
       window.BotsTeamAppearance?.mountIcon(add, "plus", 16);
@@ -219,7 +219,7 @@
       this.draft.steps.forEach((step, index) => {
         const item = el("li", "wf-step"), head = el("div", "wf-step-head");
         const select = el("select", "grok-select wf-step-bot"); select.setAttribute("aria-label", this.text(`第 ${index + 1} 步的 Bot`, `Bot for step ${index + 1}`));
-        if (!workers.some(emp => emp.id === step.employee_id)) { const missing = el("option", "", step.employee_id ? this.text("Bot 不存在：", "Missing Bot: ") + step.employee_id : this.text("选择 Bot", "Choose a Bot")); missing.value = step.employee_id; select.appendChild(missing); }
+        if (!workers.some(emp => emp.id === step.employee_id)) { const member = this.employee(step.employee_id), missing = el("option", "", step.employee_id ? this.text("不可用：", "Unavailable: ") + (member ? this.options.name(member) : step.employee_id) : this.text("选择 Bot", "Choose a Bot")); missing.value = step.employee_id; missing.disabled = true; select.appendChild(missing); }
         for (const emp of workers) { const option = el("option", "", this.options.name(emp)); option.value = emp.id; select.appendChild(option); }
         select.value = step.employee_id;
         select.addEventListener("change", () => { step.employee_id = select.value; this.sync(); this.renderList(); });
@@ -255,8 +255,8 @@
     async save() {
       if (this.busy || !this.dirty) return;
       const flow = this.draft, english = this.english;
-      const bad = flow.steps.findIndex(step => !step.employee_id || !this.employee(step.employee_id) || !step.title.trim());
-      const problem = !flow.name.trim() ? this.text("请填写名称。", "Enter a name.") : !flow.description.trim() ? this.text("请写什么时候用，Leader 靠它判断何时按这个流程走。", "Say when to use it; the Leader relies on it.") : !flow.steps.length ? this.text("至少需要一个步骤。", "Add at least one step.") : bad >= 0 ? (english ? `Step ${bad + 1} needs a Bot and what it does.` : `第 ${bad + 1} 步需要选 Bot 并写做什么。`) : "";
+      const workers = this.workers(), bad = flow.steps.findIndex(step => !workers.some(emp => emp.id === step.employee_id) || !step.title.trim());
+      const problem = !flow.name.trim() ? this.text("请填写名称。", "Enter a name.") : !flow.description.trim() ? this.text("请说明适用场景，方便协调员选择这个工作流。", "Describe when the coordinator should choose this workflow.") : !flow.steps.length ? this.text("至少需要一个步骤。", "Add at least one step.") : bad >= 0 ? (english ? `Step ${bad + 1} needs a Bot and what it does.` : `第 ${bad + 1} 步需要选 Bot 并写做什么。`) : "";
       if (problem) { this.show(problem, true); return; }
       this.sequence++; this.busy = true; this.sync(); this.show(this.text("正在保存…", "Saving…"));
       const body = { name: flow.name, description: flow.description, revision: flow.revision, steps: flow.steps.map(stepBody) };
@@ -305,7 +305,8 @@
       this.ui.select.addEventListener("change", () => this.renderGraph());
     }
     get english() { return this.options.language() === "en"; }
-    leader() { const project = this.options.project(); return this.options.employees().find(emp => emp.id === project?.leader_employee_id && emp.role === "leader"); }
+    leader() { const project = this.options.project(); return this.options.employees().find(emp => emp.id === project?.leader_employee_id && emp.role === "leader" && window.BotsTeamTargets.available(emp)); }
+    usable(flow) { return !!flow && !!this.leader() && (flow.steps || []).every(step => this.options.employees().some(emp => emp.id === step.employee_id && emp.role !== "leader" && window.BotsTeamTargets.available(emp))); }
     setList(list) { this.list = Array.isArray(list) ? list : []; if (!this.ui.group.hidden) this.render(); this.options.onChange?.(); }
     open() {
       this.loading = true; this.loadError = ""; this.setMode(this.mode);
@@ -321,7 +322,7 @@
       this.mode = mode === "workflow" ? "workflow" : "bot";
       for (const button of this.ui.modes) { const on = button.dataset.mode === this.mode; button.setAttribute("aria-checked", String(on)); button.tabIndex = on ? 0 : -1; }
       this.ui.botGroup.hidden = this.mode !== "bot"; this.ui.group.hidden = this.mode !== "workflow";
-      const project = this.options.project(), en = this.english, leader = this.leader(), who = leader ? this.options.name(leader) : "Leader";
+      const project = this.options.project(), en = this.english, leader = this.leader(), who = leader ? this.options.name(leader) : (en ? "Coordinator" : "协调员");
       this.ui.scope.textContent = `${en ? "Project: " : "项目："}${this.options.projectName?.() || project?.name || project?.id || ""} · ${this.mode === "workflow" ? (en ? `Dedicated Loop conversation; ${who} runs the frozen DAG once per run. Go controls repetition.` : `Loop 专属会话；${who} 每次执行完整冻结 DAG 一遍，由 Go 控制重复。`) : (en ? "Dedicated Loop conversation for one Bot; Go controls repetition." : "单 Bot 的 Loop 专属会话，由 Go 控制重复。")}`;
       if (this.mode === "workflow") this.render();
       this.options.onChange?.();
@@ -332,9 +333,14 @@
       hint.textContent = this.loading ? (en ? "Loading saved workflows…" : "正在加载已保存工作流…") : this.loadError ? (en ? "Could not load workflows: " : "工作流加载失败：") + this.loadError : (en ? "Each run executes the entire frozen DAG once. Go schedules the next run, not the model." : "每次执行完整冻结 DAG 一遍；下一次由 Go 调度，不由模型自行连开。");
       hint.setAttribute("role", this.loadError ? "alert" : "status");
       select.replaceChildren();
-      const placeholder = el("option", "", this.list.length ? (en ? "Choose a workflow" : "选择一个工作流") : (en ? "No saved workflows — create one under Workflows in the sidebar" : "还没有工作流，请先在侧栏「工作流」中创建")); placeholder.value = ""; select.appendChild(placeholder);
-      for (const flow of this.list) { const option = el("option", "", `${flow.name} · ${(flow.steps || []).length}${en ? " steps" : " 步"}`); option.value = flow.id; select.appendChild(option); }
-      select.value = this.list.some(flow => flow.id === previous) ? previous : (this.list.length === 1 ? this.list[0].id : "");
+      const usable = this.list.filter(flow => this.usable(flow));
+      const placeholder = el("option", "", usable.length ? (en ? "Choose a workflow" : "选择一个工作流") : (en ? "No available workflow — check the coordinator and step members in Settings" : "没有可用工作流，请在设置中检查协调员和步骤成员")); placeholder.value = ""; select.appendChild(placeholder);
+      for (const flow of usable) { const option = el("option", "", `${flow.name} · ${(flow.steps || []).length}${en ? " steps" : " 步"}`); option.value = flow.id; select.appendChild(option); }
+      if (previous && !usable.some(flow => flow.id === previous)) {
+        const label = this.list.find(flow => flow.id === previous)?.name || previous, old = el("option", "", `${label} · ${en ? "Unavailable" : "不可用"}`);
+        old.value = previous; old.disabled = true; select.appendChild(old);
+      }
+      select.value = previous || (usable.length === 1 ? usable[0].id : "");
       this.renderGraph();
     }
     renderGraph() {

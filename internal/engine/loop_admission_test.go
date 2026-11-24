@@ -18,6 +18,7 @@ func admissionFixture(t *testing.T) (*Engine, *store.Store, *core.LoopJob, strin
 	if err != nil {
 		t.Fatal(err)
 	}
+	configureTestRoster(t, s)
 	p, _ := s.GetProject(ctx, "proj_botsteam")
 	p.RootPath = dir
 	if err = s.UpsertProject(ctx, p); err != nil {

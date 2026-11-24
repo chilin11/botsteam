@@ -58,20 +58,46 @@ func toolEventPayload(raw []byte) string {
 				Type string `json:"type"`
 				Text string `json:"text"`
 			} `json:"content"`
-			Details    map[string]json.RawMessage `json:"details"`
-			Structured map[string]json.RawMessage `json:"structuredContent"`
-			IsError    bool                       `json:"isError"`
+			// Decoded leniently below: tools with an output schema may return a
+			// non-object structuredContent. Pinned Pi 1.5.2 native read returns
+			// the file text as a string; strict decoding dropped every local read.
+			RawDetails    json.RawMessage `json:"details"`
+			RawStructured json.RawMessage `json:"structuredContent"`
+			IsError       bool            `json:"isError"`
 		} `json:"result"`
 	}
 	if json.Unmarshal(raw, &event) != nil {
 		return `{"type":"invalid_tool_event"}`
 	}
+	var details, structured map[string]json.RawMessage
+	_ = json.Unmarshal(event.Result.RawDetails, &details)
+	_ = json.Unmarshal(event.Result.RawStructured, &structured)
 	event.IsError = event.IsError || event.Result.IsError
 	args := map[string]string{}
 	out := map[string]any{"type": store.BoundText(event.Type, 128), "toolName": store.BoundText(event.ToolName, 256), "toolCallId": store.BoundText(event.ToolCallID, 256), "args": args, "isError": event.IsError}
 	// Memory arguments/results can be private across Bots. Never mirror their
 	// title, query, body or errors into the generic public execution stream.
 	if strings.HasPrefix(event.ToolName, "memory_") {
+		if event.ToolName == "memory_search" && event.Type == "tool_execution_end" && event.IsError {
+			reason := "unclassified"
+			if len(event.Result.Content) == 1 && event.Result.Content[0].Type == "text" {
+				// Pi returns thrown bridge errors as text. Exact matches only: never
+				// include a query, ref, cursor, result body or raw exception here.
+				switch strings.TrimPrefix(event.Result.Content[0].Text, "Error: ") {
+				case errMemoryArgs.Error(), errMemoryRef.Error(), errMemoryQuery.Error():
+					reason = "invalid_arguments"
+				case errMemoryCursor.Error():
+					reason = "invalid_cursor"
+				case errMemoryChanged.Error():
+					reason = "revision_changed"
+				case store.ErrMemoryNotFound.Error():
+					reason = "unavailable"
+				case errMemoryPageSize.Error():
+					reason = "page_budget"
+				}
+			}
+			out["memoryErrorCode"] = reason
+		}
 		encoded, _ := json.Marshal(out)
 		return string(encoded)
 	}
@@ -96,7 +122,9 @@ func toolEventPayload(raw []byte) string {
 		}
 	}
 	fileTool := event.ToolName == "read" || event.ToolName == "write" || event.ToolName == "edit"
-	privateResult := event.ToolName == "Browser" || event.ToolName == "BrowserPreview"
+	// A codemode script's output can carry file bodies or private memory that
+	// its nested calls returned; those calls are recorded on their own rows.
+	privateResult := event.ToolName == "Browser" || event.ToolName == "BrowserPreview" || event.ToolName == "codemode"
 	summary := ""
 	if !fileTool && !privateResult {
 		for _, content := range event.Result.Content {
@@ -112,7 +140,7 @@ func toolEventPayload(raw []byte) string {
 			Added   *int64 `json:"added"`
 			Removed *int64 `json:"removed"`
 		}
-		if json.Unmarshal(event.Result.Details["changes"], &changes) == nil && changes.Added != nil && changes.Removed != nil && *changes.Added >= 0 && *changes.Removed >= 0 && *changes.Added <= 9007199254740991 && *changes.Removed <= 9007199254740991 {
+		if json.Unmarshal(details["changes"], &changes) == nil && changes.Added != nil && changes.Removed != nil && *changes.Added >= 0 && *changes.Removed >= 0 && *changes.Added <= 9007199254740991 && *changes.Removed <= 9007199254740991 {
 			out["changes"] = map[string]int64{"added": *changes.Added, "removed": *changes.Removed}
 		}
 	}
@@ -120,7 +148,7 @@ func toolEventPayload(raw []byte) string {
 		if ended {
 			// Pinned Pi uses structuredContent.exit_code; older runtimes may use
 			// details.exitCode. Missing/unparseable remains absent, including success.
-			for _, value := range []json.RawMessage{event.Result.Structured["exit_code"], event.Result.Details["exitCode"]} {
+			for _, value := range []json.RawMessage{structured["exit_code"], details["exitCode"]} {
 				var code *int64
 				if json.Unmarshal(value, &code) == nil && code != nil && *code >= -2147483648 && *code <= 2147483647 {
 					out["exitCode"] = *code
@@ -132,11 +160,11 @@ func toolEventPayload(raw []byte) string {
 			}
 		}
 		var truncated bool
-		json.Unmarshal(event.Result.Structured["truncated"], &truncated)
+		json.Unmarshal(structured["truncated"], &truncated)
 		var legacy struct {
 			Truncated bool `json:"truncated"`
 		}
-		json.Unmarshal(event.Result.Details["truncation"], &legacy)
+		json.Unmarshal(details["truncation"], &legacy)
 		out["outputTruncated"] = truncated || legacy.Truncated || strings.Contains(summary, "[bounded]")
 	}
 	encoded, _ := json.Marshal(out)

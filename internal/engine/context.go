@@ -176,6 +176,8 @@ func (e *Engine) CompactTask(ctx context.Context, taskID, instructions string) (
 	}
 	autoCompact := false // this client exclusively performs ONE native compact
 	config := piruntime.Config{PiPath: e.opts.PiPath, WorkDir: root, AgentDir: e.opts.AgentDir, SystemPrompt: system, ExtensionPath: setup.ExtensionPath, Env: env, MCPSnapshot: setup.MCPSnapshot, ProviderID: emp.ProviderID, ModelID: emp.ModelID, ThinkingLevel: emp.ThinkingLevel, AutoCompaction: &autoCompact, SessionDir: plan.dir, SessionID: plan.id, SessionFile: plan.file}
+	// Same tool loadout as normal runs (codemode included when enabled).
+	config.Codemode = true
 	config.CommandTimeout = 5 * time.Minute // summaries may take longer than an ordinary control RPC
 	if core.IsDirectorylessProject(p) {
 		if err = rebaseDirectorylessSession(plan.file, root); err != nil {
@@ -288,7 +290,7 @@ func (e *Engine) idleContextLocked(ctx context.Context, id string) (*core.Task, 
 	}
 	emp, err = e.resolveConversationEmployeeModel(ctx, p, emp, t.ConversationID)
 	if err != nil {
-		return fail(fmt.Errorf("%w: %v", ErrContextUnavailable, err))
+		return fail(fmt.Errorf("%w: %w", ErrContextUnavailable, err))
 	}
 	var plan sessionPlan
 	namespace := ""

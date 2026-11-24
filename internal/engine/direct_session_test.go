@@ -53,6 +53,7 @@ func TestDirectorylessSubmitAndAttachAreSerialized(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer s.Close()
+			configureTestRoster(t, s)
 			p, err := s.ResolveDirectorylessProject(ctx, "bot_frontend")
 			if err != nil {
 				t.Fatal(err)

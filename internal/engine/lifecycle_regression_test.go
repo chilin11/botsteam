@@ -3,6 +3,7 @@ package engine
 import (
 	"bufio"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"botsteam/internal/core"
+	"botsteam/internal/remotessh"
 	"botsteam/internal/store"
 )
 
@@ -115,17 +117,7 @@ func offlineEngine(t *testing.T, prepare func(context.Context, *core.Task, *core
 	if err = s.UpsertProject(context.Background(), p); err != nil {
 		t.Fatal(err)
 	}
-	rows, err := s.ListEmployees(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, emp := range rows {
-		emp.ProviderID = "offline"
-		emp.ModelID = "offline-model"
-		if err := s.UpsertEmployee(context.Background(), &emp); err != nil {
-			t.Fatal(err)
-		}
-	}
+	configureTestRoster(t, s)
 	e := NewEngine(s, Options{PiPath: script, AgentDir: filepath.Join(dir, "agent"), PrepareRun: prepare, CleanupTimeout: 3 * time.Second})
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -267,6 +259,9 @@ func TestQueuedCancellationHasExactlyOneTerminalEvent(t *testing.T) {
 	}
 	count := 0
 	for _, ev := range events {
+		if ev.Type == "task_failed" || strings.Contains(ev.Payload, "pre_run_failure") {
+			t.Fatal("queued cancellation was misclassified as startup failure")
+		}
 		if ev.Type == "task_cancelled" {
 			count++
 		}
@@ -326,5 +321,126 @@ func TestAssistantMessageBoundariesPersistOnlyOrdinalsInStreamOrder(t *testing.T
 	}
 	if text.String() != "preview differs from finalOFFLINE FINAL RESULT" {
 		t.Fatalf("lost or duplicated text: %q", text.String())
+	}
+}
+
+func TestPreRunFailureEvent(t *testing.T) {
+	const sensitive = "PRIVATE_PATH command token"
+	for _, tc := range []struct{ name, stage, reason, inject string }{
+		{"project_read", "project", "read_failed", `UPDATE projects SET workspace_json='invalid' WHERE id='proj_botsteam'`},
+		{"project_missing", "project", "not_found", `DELETE FROM projects WHERE id='proj_botsteam'`},
+		{"member_read", "member", "read_failed", `UPDATE employees SET tool_capabilities='invalid' WHERE id='bot_frontend'`},
+		{"member_missing", "member", "not_found", `DELETE FROM employees WHERE id='bot_frontend'`},
+		{"member_disabled", "member", "disabled", ""},
+		{"model_missing", "model", "not_configured", ""},
+		{"model_resolve", "model", "resolve_failed", `INSERT OR REPLACE INTO task_model_snapshots(task_id,selection_json) VALUES('fixture','invalid')`},
+		{"workspace_prepare", "workspace", "prepare_failed", ""},
+		{"workspace_offline", "workspace", "ssh_offline", ""},
+		{"workspace_target", "workspace", "target_check_failed", `UPDATE task_workspaces SET workspace_json=replace(workspace_json,'fixture-root','different-root') WHERE task_id='fixture'`},
+		{"unknown", "unknown", "unknown", `CREATE TRIGGER reject_run BEFORE INSERT ON runs BEGIN SELECT RAISE(ABORT,'model not configured: ` + sensitive + `'); END`},
+		{"after_yield", "", "", `CREATE TRIGGER reject_next_run BEFORE INSERT ON runs BEGIN SELECT RAISE(ABORT,'next attempt failed'); END`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, s := offlineEngine(t, nil)
+			ctx := context.Background()
+			p, err := s.GetProject(ctx, "proj_botsteam")
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Only this subtest's temporary SQLite fixture is ever opened here.
+			db, err := sql.Open("sqlite3", filepath.Join(p.RootPath, "state.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			if tc.name == "workspace_offline" || tc.name == "workspace_target" {
+				p.Workspace = &core.WorkspaceRef{Kind: core.WorkspaceSSH, AuthorityID: "fixture-host", CanonicalRoot: "/workspace", RootIdentity: "fixture-root", OS: "linux", Arch: "amd64", PathFlavor: "posix"}
+				p.ID, p.RootPath = "fixture-ssh", ""
+				if err := s.UpsertProject(ctx, p); err != nil {
+					t.Fatal(err)
+				}
+				e.opts.RemoteWorkspace = func(context.Context, *core.WorkspaceRef) (remotessh.WorkspaceIO, error) {
+					return nil, fmt.Errorf("%w: %s", remotessh.ErrOffline, sensitive)
+				}
+			}
+			task := &core.Task{ID: "fixture", ProjectID: p.ID, AssignedEmployeeID: "bot_frontend", Title: "user says model not configured", Mode: core.ModeDirect}
+			if err := s.CreateTask(ctx, task); err != nil {
+				t.Fatal(err)
+			}
+			emp, err := s.GetEmployee(ctx, task.AssignedEmployeeID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch tc.name {
+			case "model_missing":
+				emp.ModelID = ""
+			case "member_disabled":
+				emp.Disabled = true
+			case "workspace_prepare":
+				p.RootPath = filepath.Join(p.RootPath, sensitive)
+				if err := s.UpsertProject(ctx, p); err != nil {
+					t.Fatal(err)
+				}
+				for _, env := range []string{"TMPDIR", "TMP", "TEMP"} {
+					t.Setenv(env, p.RootPath)
+				}
+			case "after_yield":
+				if err := s.CreateRun(ctx, &core.Run{ID: "prior", TaskID: task.ID, EmployeeID: emp.ID, Status: core.RunStarting}); err != nil {
+					t.Fatal(err)
+				}
+				if err := s.FinishRun(ctx, "prior", core.RunAborted, 130, "leader yielded"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.inject != "" {
+				if _, err := db.Exec(tc.inject); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := e.execute(&job{ctx: ctx, taskID: task.ID, projectID: p.ID, admitted: emp}); err == nil {
+				t.Fatal("did not hit the injected failure")
+			}
+			// A retry of terminal persistence must not add another event or handoff revision.
+			if err := s.FinalizeStartupFailure(ctx, task.ID, "duplicate", nil, store.PreRunUnknown); err != nil {
+				t.Fatal(err)
+			}
+			got, err := s.GetTask(ctx, task.ID)
+			if err != nil || got.Status != core.TaskFailed || got.Handoff == nil || got.Handoff.Revision != 1 || got.Handoff.Summary != got.ResultSummary || strings.Contains(got.ResultSummary, sensitive) {
+				t.Fatalf("terminal task: %+v %v", got, err)
+			}
+			if tc.name == "workspace_offline" && !strings.HasPrefix(got.ResultSummary, RemoteOfflineSummaryPrefix) {
+				t.Fatal("lost reconnect action")
+			}
+			run, err := s.GetLatestRunByTask(ctx, task.ID)
+			if err != nil || (run != nil) != (tc.name == "after_yield") {
+				t.Fatalf("unexpected run: %+v %v", run, err)
+			}
+			events, err := s.ListEvents(ctx, task.ID, 0, 100)
+			if err != nil {
+				t.Fatal(err)
+			}
+			failed := 0
+			for _, ev := range events {
+				if strings.Contains(ev.Payload, sensitive) {
+					t.Fatal("sensitive error in event")
+				}
+				if ev.Type != "task_failed" {
+					continue
+				}
+				failed++
+				var out struct {
+					Cause map[string]string `json:"pre_run_failure"`
+				}
+				if err := json.Unmarshal([]byte(ev.Payload), &out); err != nil {
+					t.Fatal(err)
+				}
+				if ev.RunID != "" || out.Cause["stage"] != tc.stage || out.Cause["reason"] != tc.reason || (tc.stage != "" && len(out.Cause) != 2) || (tc.stage == "" && out.Cause != nil) {
+					t.Fatalf("unexpected terminal metadata: %s", ev.Payload)
+				}
+			}
+			if failed != 1 {
+				t.Fatalf("want one task_failed, got %d", failed)
+			}
+		})
 	}
 }

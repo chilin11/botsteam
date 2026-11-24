@@ -20,6 +20,7 @@ func simpleLoopEngine(t *testing.T) (*Engine, *store.Store) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Close() })
+	configureTestRoster(t, s)
 	return &Engine{store: s, changed: make(chan struct{})}, s
 }
 
@@ -188,7 +189,7 @@ func TestWorkflowLoopFailedStepFinishesIterationThenPauses(t *testing.T) {
 			if err != nil || job.Status != tc.want || job.Runs != 1 || job.CurrentTaskID != "" || job.LastOutcome != "COMPLETE" {
 				t.Fatalf("%+v err=%v", job, err)
 			}
-			if tc.want == "paused" && !strings.Contains(job.LastError, "Leader finished this iteration") {
+			if tc.want == "paused" && !strings.Contains(job.LastError, "coordinator finished this iteration") {
 				t.Fatalf("pause reason does not explain the failed step: %q", job.LastError)
 			}
 		})

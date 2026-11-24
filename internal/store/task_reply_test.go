@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"path/filepath"
 	"strings"
@@ -127,5 +128,39 @@ func TestFinalReplyRollsBackWithInvalidHandoff(t *testing.T) {
 		if event.Type == "task_completed" || strings.Contains(event.Payload, "full reply") {
 			t.Fatal("reply escaped transaction rollback")
 		}
+	}
+}
+
+func TestStartupFailureRollsBackIfTerminalEventCannotCommit(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "startup.db")
+	s, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	task := &core.Task{ID: "startup", ProjectID: "proj_botsteam", AssignedEmployeeID: "bot_frontend", Mode: core.ModeDirect, Title: "test"}
+	if err := s.CreateTask(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite3", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err = db.Exec(`CREATE TRIGGER reject_terminal BEFORE INSERT ON events WHEN NEW.type='task_failed' BEGIN SELECT RAISE(ABORT,'fixture'); END`); err != nil {
+		t.Fatal(err)
+	}
+	h := &core.HandoffContract{Summary: "fixture", SourceEmployeeID: task.AssignedEmployeeID}
+	if err := s.FinalizeStartupFailure(ctx, task.ID, h.Summary, h, store.PreRunWorkspacePrepare); err == nil {
+		t.Fatal("terminal event unexpectedly committed")
+	}
+	got, err := s.GetTask(ctx, task.ID)
+	if err != nil || got.Status != core.TaskPending || got.ResultSummary != "" || got.Handoff != nil {
+		t.Fatalf("partial terminal state: %+v %v", got, err)
+	}
+	events, err := s.ListEvents(ctx, task.ID, 0, 100)
+	if err != nil || len(events) != 0 {
+		t.Fatalf("partial events: %+v %v", events, err)
 	}
 }

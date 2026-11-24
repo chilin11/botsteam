@@ -139,6 +139,9 @@ func (s *Store) RetryTask(ctx context.Context, source string, revision int, next
 	if c.Revision != revision || c.ReplacementID != "" {
 		return ErrControlConflict
 	}
+	if err = checkTaskTarget(ctx, tx, next); err != nil {
+		return err
+	}
 	if err = insertPendingTask(ctx, tx, next, false); err != nil {
 		return err
 	}

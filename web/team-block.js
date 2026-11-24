@@ -336,7 +336,7 @@
         if (item.avatarKey !== avatarKey) { item.avatarKey = avatarKey; this.o.avatar?.(item.avatar, node.employeeID); }
         setText(item.name, node.name); setText(item.title, node.title || pick(english, "未命名任务", "Untitled task")); setText(item.status, node.label);
         item.kind.hidden = !node.review && !node.coordinator && !node.reference;
-        setText(item.kind, node.reference ? pick(english, node.review ? "前序审查" : "前序任务", node.review ? "PRIOR REVIEW" : "PRIOR TASK") : node.coordinator ? pick(english, "调度", "LEAD") : pick(english, "审查", "REVIEW"));
+        setText(item.kind, node.reference ? pick(english, node.review ? "前序审查" : "前序任务", node.review ? "PRIOR REVIEW" : "PRIOR TASK") : node.coordinator ? pick(english, "协调", "COORDINATE") : pick(english, "审查", "REVIEW"));
         setText(item.mark, SETTLED_OK.includes(node.state) ? "✓" : ["failed", "changes", "approval", "blocked"].includes(node.state) ? "!" : ["stopped", "stopping"].includes(node.state) ? "■" : node.state === "running" ? "●" : "◷");
         const incoming = view.edges.filter(edge => edge.to === node.id);
         const relations = incoming.map(edge => (edge.kind === "rework" ? pick(english, "审查返工：", "Review fixes from: ") : pick(english, edge.kind === "dependency" ? "依赖：" : "派工：", edge.kind === "dependency" ? "Depends on: " : "Delegated by: ")) + positions.get(edge.from).name + " · " + P.routeState(edge, positions.get(edge.from), node, english).label);
@@ -383,7 +383,8 @@
         const task = input.tasksByID.get(node.work.task_id), run = this.o.run?.(node.work.task_id);
         const final = task?.status === "failed" ? run?.savedReply : this.o.reply?.(node.work.task_id) ?? run?.savedReply;
         const isFinal = terminal(task?.status) && typeof final === "string";
-        const diagnostic = task?.status === "failed" ? window.BotsTeamMessageProjection?.failureText(run?.failure, english, run?.lastRetry) || "" : "";
+        const projection = window.BotsTeamMessageProjection;
+        const diagnostic = task?.status === "failed" ? projection?.startupText?.(run?.startup, english) || projection?.failureText(run?.failure, english, run?.lastRetry) || "" : "";
         const legacyFailure = !diagnostic && task?.status === "failed" && (run?.summary || task.result_summary);
         const raw = String(isFinal ? final : legacyFailure || run?.text || (!diagnostic && terminal(task?.status) ? task.result_summary || "" : ""));
         const source = isFinal ? "reply" : legacyFailure || !run?.text ? "summary" : "stream";
@@ -446,6 +447,7 @@
       setText(item.stop, pick(english, busy ? "■ 停止中" : "■ 停止", busy ? "■ Stopping" : "■ Stop"));
       const actionable = node.state === "failed" && !!task && !task.control?.replacement_task_id && !!(this.o.continue || this.o.retry);
       item.actions.hidden = !actionable; setText(item.resume, pick(english, "继续", "Continue")); setText(item.reassign, pick(english, "改派…", "Reassign…"));
+      item.resume.disabled = window.BotsTeamTargets?.available(emp) === false;
       const key = JSON.stringify([raw, source, terminal(task?.status), english, this.o.version?.()]);
       if (key === item.replyKey) { clearTimeout(item.timer); item.timer = null; item.pending = null; return; }
       content.key = key;

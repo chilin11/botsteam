@@ -13,9 +13,9 @@ import (
 	"path/filepath"
 )
 
-const PiVersion = "1.5.2"
-const PiSourceCommit = "b4afdddf44e059c67ccf5097e5317d913521b470"
-const PiReleaseBase = "https://github.com/earendil-works/pi/releases/download/v1.5.2/"
+const PiVersion = "1.6.0"
+const PiSourceCommit = "faac585884ae2c013a6b1400f3e9e77f10b34bac"
+const PiReleaseBase = "https://github.com/earendil-works/pi/releases/download/v1.6.0/"
 
 type PiAsset struct {
 	OS     string `json:"os"`
@@ -30,12 +30,12 @@ type PiAsset struct {
 // These hashes are pinned design evidence, NOT a claim of native validation.
 func OfficialPiManifest() []PiAsset {
 	return []PiAsset{
-		{"darwin", "arm64", "pi-darwin-arm64.tar.gz", "56b5e194d485ced555667b8ba3276157a8272e9ecde9e001e428af80985bdd9b", 48068183, "tar.gz"},
-		{"darwin", "amd64", "pi-darwin-x64.tar.gz", "f997a088613514ac97d913aeea7642094d84fe6d46854ff7e64e2c12e536dc50", 50580945, "tar.gz"},
-		{"linux", "amd64", "pi-linux-x64.tar.gz", "811c6f2c9e7aaee252b5404252e556fb713aa209c1f7f924226aa77d4ef70cb5", 58922566, "tar.gz"},
-		{"linux", "arm64", "pi-linux-arm64.tar.gz", "42805cd5615952fcbbfc9c56b04f8feb84395134952e169a6cdc8d7676975666", 58790707, "tar.gz"},
-		{"windows", "amd64", "pi-windows-x64.zip", "e6adb8cb8c84eca14391ad24b363de9d2be98a89ca3ba3fdee1fa4de32b7f2e8", 61940631, "zip"},
-		{"windows", "arm64", "pi-windows-arm64.zip", "e83404bc5a6003ac950683edd9b6cf499dac91ec890d8439a8c32528de534a77", 56616843, "zip"},
+		{"darwin", "arm64", "pi-darwin-arm64.tar.gz", "6429287b7ae98d726ec577815d14fd680e7c587e89ecc5153b4a145dc4adba33", 48128107, "tar.gz"},
+		{"darwin", "amd64", "pi-darwin-x64.tar.gz", "5b69cd87c3b00e74cce2d1499df3b7a1ec73632f11abf64696d110f0f4dc4192", 50640053, "tar.gz"},
+		{"linux", "amd64", "pi-linux-x64.tar.gz", "ef77dbe4379b3bdeb425a1e1b862fa3c915c255000dfe4965c98eee96a5765d1", 58977130, "tar.gz"},
+		{"linux", "arm64", "pi-linux-arm64.tar.gz", "5404547b9739be596d50ae7142c52535899e8e7dd37a7bace9be593e0355b468", 58847610, "tar.gz"},
+		{"windows", "amd64", "pi-windows-x64.zip", "f5defb6c403ee698f5b3f8886db473e55b78aac670a8ce03620a47f5f0aec57c", 61995847, "zip"},
+		{"windows", "arm64", "pi-windows-arm64.zip", "56433d392e1baecf9f1692785a3bf171c125b415a29dd36097d02baca98bc9eb", 56672454, "zip"},
 	}
 }
 func piAsset(platform string) (PiAsset, error) {

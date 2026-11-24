@@ -196,6 +196,7 @@ func (s *Server) serveBrowser(ctx context.Context, w http.ResponseWriter, r *htt
 		writeError(w, 400, "invalid Browser input; scope and project identity are server-owned")
 		return
 	}
+	input.Normalize()
 	if err := input.Validate(); err != nil {
 		writeError(w, 400, err.Error())
 		return

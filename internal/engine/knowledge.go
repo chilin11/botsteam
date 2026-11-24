@@ -127,19 +127,25 @@ func (e *Engine) recallMemory(ctx context.Context, t *core.Task, args json.RawMe
 		AllowDeferred bool             `json:"allow_deferred"`
 	}
 	if err := decodeArgs(args, &req); err != nil {
-		return nil, err
+		return nil, errMemoryArgs
 	}
-	if req.Ref != nil {
-		if strings.TrimSpace(req.Query) != "" {
-			return nil, errors.New("use either a query or a memory ref, not both")
+	// A nonblank query always starts a search. Strict clients may fill in
+	// both optional paging fields, even with values from a previous search.
+	if strings.TrimSpace(req.Query) == "" {
+		cursor := strings.TrimSpace(req.Cursor)
+		if req.Ref != nil {
+			req.Ref.ID = strings.TrimSpace(req.Ref.ID)
+			if strings.HasPrefix(req.Ref.ID, "mem_") {
+				return e.readMemoryPage(ctx, t, *req.Ref, cursor)
+			}
 		}
-		return e.readMemoryPage(ctx, t, *req.Ref, req.Cursor)
+		if cursor != "" {
+			return nil, errMemoryCursor
+		}
+		return nil, errMemoryQuery
 	}
-	if req.Cursor != "" {
-		return nil, errMemoryCursor
-	}
-	if len(req.Query) > 1024 || strings.TrimSpace(req.Query) == "" {
-		return nil, errors.New("specific query of 1-1024 bytes required")
+	if len(req.Query) > 1024 {
+		return nil, errMemoryQuery
 	}
 	mems, err := e.store.SearchTaskMemories(ctx, t.ProjectID, t.AssignedEmployeeID, t.ID, req.Query, 100)
 	if err != nil {

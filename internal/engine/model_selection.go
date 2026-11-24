@@ -3,52 +3,32 @@ package engine
 import (
 	"botsteam/internal/core"
 	"botsteam/internal/piruntime"
+	"botsteam/internal/store"
 	"context"
-	"errors"
+	"fmt"
 )
 
-// ErrModelNotConfigured: no explicit, Leader or default model can serve this Bot.
-var ErrModelNotConfigured = errors.New("configure and enable a model in Settings before starting this Bot")
+var ErrModelNotConfigured = store.ErrModelNotConfigured
+var ErrEmployeeDisabled = store.ErrEmployeeDisabled
 
-// teamLeaderID is the seeded team Leader, which cannot be deleted.
-const teamLeaderID = "bot_leader"
-
-// Only the old seed pair is a placeholder; explicit user selections stay intact.
-func unconfiguredModel(emp *core.Employee) bool {
-	return emp.ProviderID == "" || emp.ModelID == "" || (emp.ProviderID == "default" && emp.ModelID == "claude-sonnet-4")
+func (e *Engine) dispatchEmployee(ctx context.Context, id string) (*core.Employee, error) {
+	emp, err := e.store.GetEmployee(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if emp == nil {
+		return nil, fmt.Errorf("Bot %q not found; use an exact member ID", id)
+	}
+	return emp, store.CheckDispatchEmployee(emp)
 }
 
-// ResolveEmployeeModel returns a copy. It never migrates stored profiles or enables models.
-func (e *Engine) ResolveEmployeeModel(ctx context.Context, project *core.Project, emp *core.Employee) (*core.Employee, error) {
-	resolved := *emp
-	if unconfiguredModel(emp) {
-		resolved.ProviderID, resolved.ModelID = "", ""
-		leaderID := ""
-		if project != nil {
-			leaderID = project.LeaderEmployeeID
-			// Directoryless/direct chats have no project Leader; the Bot list and
-			// settings show members following the team Leader, so runs must too.
-			if leaderID == "" {
-				leaderID = teamLeaderID
-			}
-		}
-		if leaderID != "" && leaderID != emp.ID {
-			leader, err := e.store.GetEmployee(ctx, leaderID)
-			if err != nil {
-				return &resolved, err
-			}
-			if leader != nil && !unconfiguredModel(leader) {
-				resolved.ProviderID, resolved.ModelID = leader.ProviderID, leader.ModelID
-			}
-		}
-		if resolved.ModelID == "" {
-			model, err := piruntime.DefaultModel(e.opts.AgentDir)
-			if err != nil {
-				return &resolved, ErrModelNotConfigured
-			}
-			resolved.ProviderID, resolved.ModelID = model.Provider, model.ID
-		}
+// ResolveEmployeeModel never substitutes a Leader or global default. Only the
+// thinking preference can be inferred, and only from this Bot's explicit model.
+func (e *Engine) ResolveEmployeeModel(_ context.Context, _ *core.Project, emp *core.Employee) (*core.Employee, error) {
+	if err := store.CheckDispatchEmployee(emp); err != nil {
+		return nil, err
 	}
+	resolved := *emp
 	if resolved.ThinkingLevel == "" {
 		models, _ := piruntime.ListModels(e.opts.AgentDir)
 		for _, model := range models {
