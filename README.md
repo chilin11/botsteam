@@ -1,195 +1,296 @@
+<div align="center">
+
+<img src="resources/packaging/AppIcon.png" width="88" height="88" alt="BotsTeam App Icon" />
+
 # BotsTeam
 
-**你自己的本地 AI 开发团队。** 协调员和架构师、前后端、代码审查等 Bot 在你的电脑上拆任务、并行写代码、互相交接；你在桌面上看着他们干活，也可以拿起手机接着聊。
+**你自己的本地 AI 开发团队 — 桌面并行写代码，手机随时接着聊。**
 
-- 🧑‍🤝‍🧑 **团队，而不只是一个聊天框**：协调员读真实项目、出计划，按职责把活派给负责的 Bot；成员并行执行、带着上游结果接力，最后由协调员统一汇报。
-- 📦 **装上就能用**：App 自带官方 Pi 编码引擎（v1.6.0）、Electron/Chromium 和 Go/SQLite 后端，不需要安装 Node、npm、Chrome 或 Pi。
-- 🔒 **数据和密钥留在本机**：项目、聊天、记忆都在本地 SQLite；模型 Key 不离开电脑，SSH 远端只安装一个小 helper。
-- 👀 **看得见、停得住**：每个 Bot 的思考、工具调用和改动实时可见；可以单独停一个 Bot、补充指令或从中断处继续。
-- 📱 **手机原生 App**：扫码配对，在手机上继续对话、审批权限、看文件和 Diff，任务仍在电脑上跑。
+协调员与架构、设计、前后端、测试、代码审查等专职 Bot 在你的电脑上拆任务、并行开发、带着真实交付接力；<br/>
+数据和密钥 100% 留在本机，在 Mac 上实时掌控全局，离座也能拿起 Android 手机无缝接管。
+
+<p>
+  <a href="https://github.com/chilin11/botsteam/releases/tag/v1.0.0"><img src="https://img.shields.io/badge/Release-v1.0.0-c8a464?style=flat-square" alt="Release v1.0.0" /></a>
+  <img src="https://img.shields.io/badge/macOS-Apple%20Silicon-4b6b8a?style=flat-square&logo=apple&logoColor=white" alt="macOS Apple Silicon" />
+  <img src="https://img.shields.io/badge/Android-3.12%20Native-4f7d63?style=flat-square&logo=android&logoColor=white" alt="Android 3.12 Native" />
+  <img src="https://img.shields.io/badge/Engine-Pi%20v1.6.0%20%C2%B7%20Codemode-6d5b8c?style=flat-square" alt="Pi v1.6.0 Codemode" />
+  <img src="https://img.shields.io/badge/Local--First-Go%20%2B%20SQLite-525c6b?style=flat-square" alt="Local-First Go + SQLite" />
+</p>
+
+<p>
+  <a href="#获取与下载"><strong>下载 v1.0.0</strong></a> ·
+  <a href="#核心亮点">核心亮点</a> ·
+  <a href="#认识你的-7-位团队成员">团队成员</a> ·
+  <a href="#3-分钟快速上手">快速上手</a> ·
+  <a href="#日常高效工作流">日常微操</a> ·
+  <a href="#android-原生手机端">手机连接</a> ·
+  <a href="#远程-ssh-linux-项目">远程 SSH</a> ·
+  <a href="#架构与安全边界">架构与安全</a> ·
+  <a href="#源码构建与开发">源码构建</a>
+</p>
+
+<br/>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-hero-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/readme-hero-light.svg" />
+  <img alt="BotsTeam v1.0 — 7 位专职 AI 成员并行协作拓扑" src="docs/images/readme-hero-dark.svg" width="100%" />
+</picture>
+
+</div>
 
 ---
 
-## 目录
+## 获取与下载
 
-- [为什么选 BotsTeam](#为什么选-botsteam)
-- [快速开始](#快速开始)
-- [日常使用](#日常使用)
-- [手机连接](#手机连接)
-- [远程 SSH 项目](#远程-ssh-项目)
-- [扩展能力](#扩展能力)
-- [安全与数据](#安全与数据)
-- [构建与开发](#构建与开发)
-- [文档索引](#文档索引)
+前往 **[GitHub Releases · v1.0.0](https://github.com/chilin11/botsteam/releases/tag/v1.0.0)** 直接下载预编译成品（零 Node / npm / Chrome / Pi 前置依赖，装上即用）：
 
----
-
-## 为什么选 BotsTeam
-
-| 你关心的 | 常见单 Agent 编码工具 | BotsTeam |
+| 平台 | 推荐安装包 | 说明 |
 | --- | --- | --- |
-| 大任务怎么做 | 一个模型从头做到尾 | 协调员拆成 1–8 个子任务（可加 1 个审查门），按依赖并行，下游自动拿到上游的真实交付 |
-| 用什么模型 | 通常全局一个模型 | **每个 Bot 独立选模型和推理强度**：简单活给便宜模型，难活给强模型，协调员不会暗改配置 |
-| 谁来做 | 同一个助手 | 预设协调、架构、设计、前端、后端、测试、审查，每个职责一个 Bot；可另建成员 |
-| 做到一半想改 | 只能停掉重来 | 运行中直接「补充」指令；停止单个 Bot 不影响其他人；「继续」带着已完成的工作接着做 |
-| 下次还记得吗 | 每次从零开始 | Bot 自己记经验、写技能，跟着 Bot 跨项目走；项目知识与他人私有经验隔离 |
-| 在哪里用 | 坐在电脑前 | 桌面 App + Android 原生客户端（扫码配对），以及 SSH 远程 Linux 项目 |
-| 缓存与成本 | 视工具而定 | 固定系统前缀 + 稳定会话续用，提高 Prompt 缓存命中；每轮显示总 Token 和缓存率 |
+| **macOS · Apple Silicon** | `BotsTeam-1.0.0-macOS-arm64.dmg`<br/>或 `BotsTeam-1.0.0-macOS-arm64.app.zip` | 两种格式包含同一应用；内置官方 Pi v1.6.0、Electron/Chromium 与 Go/SQLite 后端。 |
+| **Android 8.0+** | `BotsTeam-Android-3.12-native-release.apk` | `3.12-native`（code 15）纯 Java 原生正式签名版；连接电脑服务使用，手机端不跑模型。 |
+| **完整性校验** | `SHA256SUMS.txt` | 所有成品均从 `v1.0.0` 提交本机编译并附带 SHA-256 校验值。 |
 
-**设计原则**
-
-- **Go 是唯一调度者**：任务队列、工作区租约、审批、交付和恢复都由后端负责；Pi 只负责模型与工具循环，不存在两套代理互相打架。
-- **只报告真实发生的事**：改动文件来自引擎实际观察到的写入，不是模型自报；用量未知就显示未知，不猜 0。
-- **失败不乱重试**：写操作从不自动重放；模型瞬时错误由 Pi 原生有界重试，成员彻底失败时由协调员接手收尾。
+> [!NOTE]
+> - **macOS 首次打开**：当前桌面包采用本地签名、未经 Apple 公证；若系统拦截，可右键 App 选择「打开」或在「系统设置 → 隐私与安全性」放行。
+> - **Android 升级提示**：`3.12-native` 首次启用 BotsTeam 专用正式发布证书（SHA-256：`76dddd8c045056cb585951202e17df87a575e85dc74b47791b1e32b1ac03accb`），无法覆盖旧 debug APK；请先保留本地草稿，卸载旧版后再安装并重新扫码配对。
+> - **当前覆盖范围**：v1.0.0 暂不提供 Windows、Intel Mac 或 Linux 桌面安装包；Windows 桌面不支持 Computer Use（源码构建入口见[源码构建与开发](#源码构建与开发)）。
 
 ---
 
-## 快速开始
+## 核心亮点
 
-### 1. 安装
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>🧩 真团队并行协作，而非单框套壳</h3>
+      协调员阅读真实项目后按需拆出 <strong>1–8 个子任务</strong>（可加 1 个独立只读审查门），无依赖工作默认最多 <strong>4 并发</strong>同步推进；下游自动拿到上游真实交付，而不是口头复述。支持自定义角色与 <code>botsteam.team</code> 便携团队模板。
+    </td>
+    <td width="50%" valign="top">
+      <h3>🎛️ 每个 Bot 独立选模型、推理与 Fast</h3>
+      把钱花在刀刃上：跑测试用便宜工具模型，架构和审查配最强推理模型（甚至<strong>跨厂商交叉审查</strong>）。支持 OpenAI / Codex Responses 线路逐 Bot 一键开启 <strong>GPT Fast</strong>（<code>priority</code>），协调员绝不暗改你的模型配置。
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>📦 开箱即用 · 数据 100% 留在本机</h3>
+      随包内置官方 <strong>Pi v1.6.0（Codemode 常开）</strong>、Chromium 与 Go/SQLite 控制面，免装 Node/npm/Chrome/Pi。支持 API Key 与 <strong>ChatGPT / Claude / Copilot / Kimi / Grok</strong> 订阅登录，所有聊天、记忆与密钥绝不离开你的电脑。
+    </td>
+    <td width="50%" valign="top">
+      <h3>👀 看得见、插得进、停得住</h3>
+      主聊天区实时高亮任务结构图，右侧工作台直看 Diff、内置浏览器与成员完整执行流。运行中随时 <strong>Steer 补充要求</strong>，单点「■ 停止」单个 Bot 不影响队友，中断后保留已写文件一键「继续」或「改派」。
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>⚡ 实测热缓存续用 · 诚实透明统计</h3>
+      固定系统前缀 + 按「服务商 + 模型」实测的 <strong>5–60 分钟自适应缓存窗口</strong>：缓存还热就续接，冷却自动开新会话避免全价重发旧史，另可选 Prompt 缓存保活。每轮如实列出改动文件、总 Token 与缓存率，未知绝不猜 <code>0</code>。
+    </td>
+    <td width="50%" valign="top">
+      <h3>📱 桌面 + Android 原生 + 远端 Linux</h3>
+      Mac 端内置隔离 Chromium 浏览器与原生 <strong>macOS Computer Use</strong>；离座用纯 Java 原生 Android App 两步扫码接着聊、批权限、连 SSH；Linux 服务器工程免装 Node/Pi，并支持 <code>localhost</code> 隧道穿透预览。
+    </td>
+  </tr>
+</table>
 
-macOS（Apple Silicon）：打开 `BotsTeam.dmg`，把 BotsTeam 拖进「应用程序」。也可以从源码构建，见[构建与开发](#构建与开发)。
+### 为什么选 BotsTeam？
 
-### 2. 添加模型服务，启用需要的成员
-
-在「设置 → 服务商」连接模型服务：
-
-- **API Key**：选择服务商（支持搜索、自定义地址），粘贴 Key 后自动拉取模型列表，并预选少量推荐模型；也可以直接粘贴完整接口 URL，自动识别协议。
-- **订阅登录**：ChatGPT、Claude、GitHub Copilot、Kimi、xAI 等可直接用账号登录（macOS）。
-
-模型容量按内置 models.dev 快照自动补全，无法确认时明确标为未知。
-
-然后打开「设置 → 模型与角色」，为要使用的成员选择服务商和模型，启用并保存。团队模式至少需要启用协调员；只想单聊时，启用一位成员即可，不必配置整队。
-
-### 3. 打开项目，开始工作
-
-1. 侧栏 `+` 或 `⌘O` 选择一个本地文件夹——**文件夹就是项目**，文件留在原地，不上传、不复制。
-2. 在输入框底栏选择发给 **团队（由协调员接收）** 还是 **某个 Bot**，旁边可以切换模型、推理强度和权限模式。
-3. 描述你要的结果，回车发送。
-
-想先随便聊聊？直接点侧栏里的某个 Bot，就是不绑定目录的单聊；需要动文件时再在底栏添加目录。
+| 你真正关心的 | 常见单 Agent 编码工具 | BotsTeam 1.0 |
+| --- | --- | --- |
+| **复杂大任务** | 单个上下文从头硬扛，容易顾此失彼 | 协调员按职责拆成 DAG（1–8 步 + 可选审查门），前后端并行写码，工作区写租约防互踩 |
+| **模型与成本** | 通常全局只能切一个模型 | **逐 Bot 独立选服务商、模型、推理强度与 GPT Fast**；简单活省钱、硬骨头用强模型 |
+| **做到一半想改** | 往往只能整轮中止重来 | 运行中直接 **Steer 补充**；**单停某个 Bot** 不伤队友；**继续 / 改派**保留已写进度 |
+| **经验是否沉淀** | 下次开新对话又从零教起 | Bot 自主记录与检索经验（CAS 纠错、跨项目随 Bot 走），项目知识与私有经验严格隔离 |
+| **Prompt 缓存** | 依赖会话碰运气，统计不透明 | 固定前缀 + 实测热缓存窗口续用 + 可选保活；每轮显示真实总 Token 与缓存命中率 |
+| **使用场景** | 必须守在电脑前 | **macOS 桌面 + Android 纯原生客户端**（扫码/HTTPS）+ **Linux SSH 远程工程** |
 
 ---
 
-## 日常使用
+## 认识你的 7 位团队成员
 
-### 团队模式与单 Bot
+默认内置 7 位职责清晰的陶瓷形象 Bot——你可以只启用其中几位，也可以新建任意专长成员，或导入/导出 `botsteam.team` 团队模板：
 
-- **团队模式**：已知流程和明确的小事由协调直接完成；需要专业判断的工作交给对应成员。只有结论会改变后续分工时才先派人定案，结论随下一步任务交接。计划卡展示负责人、依赖和理由；独立工作可并行（默认最多 4 个同时运行）。有明确风险时可追加一次只读审查。
-- **哪些成员能接任务**：在「设置 → 模型与角色」为成员选择服务商和模型，并启用该成员。未配置模型时默认停用，不会借用协调员或全局模型。手动停用保留模型和聊天历史；重新启用后可再接任务。
-- **怎么选人**：协调员按职责派工：方案和接口契约找架构，需求规划和界面找设计，客户端代码找前端，服务端代码找后端，独立复现和端到端检查找测试，审查只走审查门。任务级别只在同一职责有多个成员时区分。预设名不是权限。见[按职责派工](docs/DELEGATION.md)。
-- **单 Bot**：直接和某个 Bot 一对一完成整件事，不必经过协调员；仍遵守该 Bot 的工具设置和项目授权。
+| 成员 | 角色定位 | 什么时候派给它 | 模型搭配建议 |
+| --- | --- | --- | --- |
+| **协调** `Coordinator` | 团队入口 · 需求梳理与验收 | 明确小事直接完成；复杂任务按职责分批派工、整合最终交付 | 理解与拆解能力均衡的主力模型 |
+| **架构** `Architect` | 技术方案 · 模块边界与契约 | 方案未定、跨模块接口契约、数据模型与迁移设计，先定案再并行 | 强推理模型 |
+| **设计** `Designer` | 需求规划 · 界面布局与交互 | 需求模糊先出方案；界面为主的任务直接改样式并用浏览器截图自检 | 具备视觉理解与审美能力的模型 |
+| **前端** `Frontend` | 组件逻辑 · 状态与数据对接 | 客户端实现，按设计与接口契约和后端同刻并行开发 | 编码速度与质量均衡的模型 |
+| **后端** `Backend` | API · 数据库与并发业务 | 服务端逻辑、SQLite/数据库迁移、并发安全与性能调优 | 强编码与系统设计模型 |
+| **测试** `Tester` | 构建测试 · 复现与端到端检查 | 独立复现问题、跑测试构建、浏览器端到端验证；**只报告不改码** | 便宜且工具调用稳定的高性价比模型 |
+| **审查** `Reviewer` | 只读代码审查门 | 有安全、数据、并发或接口契约风险时在最后追加，核对 Diff 与证据 | **最强推理模型，建议与实现方不同厂商** |
 
-### 运行中
+- **按需启用，不强迫配满整队**：未配模型的成员默认停用，绝不偷偷借用协调员模型。想单聊时只需启用 1 位成员；团队模式至少启用协调员。
+- **精细控制每名成员**：可填写**适合委派的任务**（进入协调员团队目录）、单独开关 `文件 / Shell / Browser / Computer Use / 审查 / 统筹` 工具组；同职责配置多级别成员时支持一次有界能力升级（`ESCALATION_REQUIRED:`）。详见 [按职责派工与缓存续用](docs/DELEGATION.md)。
 
-| 操作 | 怎么做 |
+---
+
+## 3 分钟快速上手
+
+### 1. 安装应用
+下载 `BotsTeam-1.0.0-macOS-arm64.dmg`（或 `.app.zip`），把 **BotsTeam** 拖进「应用程序」即可运行。不需要提前安装 Node、npm、Chrome 或 Pi。
+
+### 2. 连接模型服务，启用想用的成员
+打开 **设置 → 服务商**：
+- **API Key**：选择预设或自定义服务商（支持搜索），粘贴 Key 后自动拉取模型列表并预选推荐模型；也可以直接粘贴完整接口 URL，自动识别协议。
+- **订阅登录**：直接用 **ChatGPT Plus/Pro、Claude Pro/Max、GitHub Copilot、Kimi Code、Grok (xAI)** 账号登录（macOS）。
+- 模型上下文/输出容量及视觉能力自动按内置 `models.dev` 离线快照补全，无法确认时明确标为未知。
+
+再打开 **设置 → 模型与角色**，为要上场的成员选择服务商与模型、勾选启用并保存。
+
+### 3. 打开本地文件夹，直接开干
+1. 点击侧栏 `+` 或按 <kbd>⌘</kbd> + <kbd>O</kbd> 选择本地文件夹——**文件夹就是项目**，代码留在原地，不上传也不复制。
+2. 在输入框底栏选择发给 **团队（由协调员统筹）** 或 **某个 Bot**，旁边可即时切换模型、推理强度和权限模式。
+3. 描述你想交付的结果，回车发送。
+
+> [!TIP]
+> 想先随便聊聊或头脑风暴？直接点击侧栏里的任意 Bot 即可开始**无目录单聊**；决定动手改代码时，再在输入框底栏直接挂上项目目录即可。
+
+---
+
+## 日常高效工作流
+
+### 运行中随时微操
+
+| 你想做什么 | 怎么做 |
 | --- | --- |
-| 补充要求 | 运行中继续输入并回车，作为「补充」送达当前执行中的 Bot |
-| 停止一个成员 | 团队栏里该 Bot 旁常驻的「■ 停止」，只停它这一轮的工作 |
-| 停止整个对话 | 输入框的停止按钮或 `⌘.` |
-| 接着做 | 中断/失败的任务点「继续（新请求）」或「调整 / 改派」，保留已写文件和进度，不重复派工 |
-| 回答提问 | Bot 需要你决定时会自动弹出选项卡片 |
-| 审批权限 | 授权卡片紧贴输入框，可允许一次、对项目持续授权或拒绝 |
+| **中途补充要求（Steer）** | 运行中继续输入并回车，作为补充指令送达当前正在干活的 Bot |
+| **只停一个 Bot** | 点击团队栏该成员旁常驻的 **■ 停止**，只中止它这一轮，队友继续跑 |
+| **停止整轮对话** | 点击输入框停止按钮或按 <kbd>⌘</kbd> + <kbd>.</kbd> |
+| **中断/失败后接着做** | 点 **继续（新请求）** 或 **调整 / 改派**，保留已写文件与进度，不重复派工 |
+| **回答 Bot 提问** | 需要你做产品或方案抉择时，聊天区自动弹出选项卡片 |
+| **精细审批权限** | 授权卡紧贴输入框，支持「允许一次 / 对项目持续授权 / 拒绝」 |
 
-### 看清每一步
+### 看清每一步，拒绝黑盒
 
-- **主聊天**：按「你的请求 → 任务结构图 → 各 Bot 发言」组织，执行中的节点和连线高亮。成员先用一句话说明开工，关键变化分段显示；交付默认看结果，展开或进入成员详情可读完整回复。主 Bot 的最终答复不截短。
-- **右侧工作台**（`⌘J`）：内置 Browser、文件与代码 Diff、成员执行详情（思考、工具、命令与退出码、交付）。
-- **每轮末尾**：本轮改动的文件（谁改的、增删行数）和本轮用量（总 Token + 缓存率），默认折叠。
-- **Context 圆环**：显示主会话已用上下文，可一键或用 `/compact [保留重点]` 压缩。
+- **主聊天时间线**：按「你的请求 → 实时任务结构图 → 各 Bot 发言」组织，运行中的节点与连线高亮；成员先用一句话报开工，长回复默认精简看结果、一键展开完整原文，主 Bot 最终答复绝不截短。
+- **右侧工作台**（<kbd>⌘</kbd> + <kbd>J</kbd>）：集成**内置 Chromium 浏览器**、**代码编辑与 Diff**、**项目预览服务**（本地/SSH 一键启停）以及**成员执行详情**（思考、脱敏工具调用、命令与真实退出码、交付物）。
+- **每轮收尾清单**：折叠展示**本轮改动文件**（谁改的、真实增删行）与**本轮用量**（总 Token + 缓存命中率 + 逐 Bot 明细）。
+- **Context 圆环**：实时显示主会话上下文占用，一键或输入 `/compact [保留重点]` 压缩会话。
 
-### 权限模式
+### 记忆、技能、工作流与 Loop
 
-底栏权限按钮提供 **每次询问 / 允许项目编辑 / 信任项目** 三档，也可以逐项自定义；授权绑定「项目 + 实际目录 + 能力」，可随时撤销。设置里可以设全局默认模式。每个 Bot 还可以单独关闭文件、Shell、Browser、Computer Use 等工具组。
+- **自主经验记忆**：Bot 在干活时自主记录、召回与纠错（CAS 并发保护、保留来源与工作区依据，不打扰你审批）。经验跟 Bot 跨项目走，本项目优先；可在「设置 → 技能与记忆」随时检索、修正或归档。详见 [记忆机制](docs/MEMORY.md)。
+- **Skills**：在设置中编写或导入技能，可限定项目或特定 Bot；对话里输入 `/技能名` 即刻调用。
+- **工作流（Workflows）**：将常用的「谁做什么、谁等谁」保存为全局 DAG 流程模板，协调员遇到匹配任务时自动选用或由你点名触发。
+- **Loop 自治循环**：让单个 Bot 或整套工作流按固定间隔或次数重复运行，支持完成条件与结束时间（仅在 App 运行期间执行）。
 
-### 记忆与技能
+### 顺手细节与快捷键
 
-- Bot 按需自己记录、查询和纠正经验，不需要你审批；经验跟随 Bot 跨项目，本项目优先。
-- **Skills**：在设置中编写或导入 `SKILL.md`，可限定到项目或 Bot；对话中用 `/技能名` 直接调用。
-- 设置 →「技能与记忆」可以检索、修正、归档所有记忆。
+- **多模态附件**：拖放或粘贴图片（PNG / JPEG / WebP）、纯文本与 Office 文档（DOCX / XLSX / PPTX），每条最多 4 个。
+- **全局搜索 & 通知中心**：<kbd>⌘</kbd> + <kbd>K</kbd> 跨项目全文检索聊天记录并跳回原处；侧栏「通知」统一汇总所有项目的完成、失败与待审批项。
+- **图像生成 & 外观定制**：配置默认图像模型即可让 Bot 直接生图/改图；支持深色/浅色/跟随系统、正文与代码字号独立调节、中英文界面一键切换。
 
-### Loop 与工作流
-
-- **工作流**：保存「哪个 Bot 做什么、等谁」的流程模板，协调员可在合适的任务里选用。
-- **Loop**：让单个 Bot 或一个工作流按间隔重复运行，可设次数、结束时间或完成条件；主 Bot 也能在对话中自己创建 Loop。Loop 只在 App 运行时执行。
-
-### 其他好用的
-
-- **附件**：拖放/粘贴图片（PNG/JPEG/WebP）、文本和 Office 文档（DOCX/XLSX/PPTX），每条最多 4 个。
-- **搜索**：`⌘K` 搜索所有项目的聊天记录，点击回到原位置。
-- **通知**：侧栏「通知」汇总所有项目的任务完成、失败和中断。
-- **图像生成**：设置默认图像模型后，Bot 可以直接生成或编辑图片。
-- **外观**：深色/浅色/跟随系统，正文和代码字号独立调节，中英文界面。
-
-**快捷键**（Windows/Linux 用 `Ctrl`）：`⌘N` 新对话 · `⌘O` 打开文件夹 · `⌘K` 搜索 · `⌘,` 设置 · `⌘B` 侧栏 · `⌘J` 工作台 · `⌘.` 停止
+**常用快捷键**（Windows/Linux 将 `⌘` 换为 `Ctrl`）：
+<kbd>⌘N</kbd> 新对话 · <kbd>⌘O</kbd> 打开文件夹 · <kbd>⌘K</kbd> 搜索 · <kbd>⌘,</kbd> 设置 · <kbd>⌘B</kbd> 切换侧栏 · <kbd>⌘J</kbd> 开关工作台 · <kbd>⌘.</kbd> 停止
 
 ---
 
-## 手机连接
+## Android 原生手机端
 
-Android 原生客户端（Android 8.0+），连接电脑上正在运行的 BotsTeam；手机上不运行模型，也不复制项目。
+**BotsTeam for Android（`3.12-native`）** 采用纯 Java 平台视图编写，**零 WebView、零后台常驻耗电服务、手机不跑模型也不复制代码**——所有任务都在你的电脑上真实运行，手机端是轻量、顺滑的原生遥控工作台。
 
-**两步连上（同一 Wi‑Fi，零配置）：**
+### 两步连上电脑（同一 Wi‑Fi，零配置）
 
-1. 电脑打开「设置 → 远程访问」，点 **显示配对二维码**。第一次会弹出一个确认框，确认后自动开启远程访问和「同一 Wi‑Fi 直连」。
-2. 用手机相机扫码，点「在 BotsTeam App 中打开」→「配对并连接」。没装 App 也可以选「在此浏览器中使用」。
+1. 电脑端打开 **设置 → 远程访问**，点击 **显示配对二维码**（首次会弹出一次确认，确认后自动开启远程访问与「同一 Wi‑Fi 直连」）。
+2. 手机相机扫码 → **在 BotsTeam App 中打开** → **配对并连接**（没装 App 也可直接「在此浏览器中使用」）。
 
-之后打开 App 会自动连上，切换网络或电脑短暂离线时自动重连。扫不了码时，在 App 填二维码旁的电脑地址（如 `192.168.1.5:8099`，不用写 `http://`）和 6 位配对码。
+之后启动自动重连，切换 Wi‑Fi/蜂窝或电脑短暂休眠恢复后自动续接；无法扫码时填电脑地址（如 `192.168.1.5:8099`，免写 `http://`）和 6 位配对码即可。
 
-**外出使用**：任何能把你的域名转发到本机 8099 端口的 HTTPS 反代都可以（cloudflared、Caddy、nginx、Tailscale Serve…），只要保留原 Host、带上 `X-Forwarded-Proto: https`。在同一页「连接方式」填一次域名（只在电脑上填），保存后会自动从外网检测一次，配置不对时会指出是哪一项；之后扫码时二维码会带上域名，手机不用输入。每台手机都有独立凭据，可在电脑上单独移除。详见 [HTTPS 反代要求](docs/ANDROID.md#https-反代要求通用cloudflaredcaddynginxtailscale-serve)。
+### 外出远程使用（任意 HTTPS 反代 + 一键自检）
 
-**手机上能做的**：项目和会话导航、团队/单 Bot 流式对话、补充与停止、提问和权限审批、项目权限模式、附件、聊天搜索、通知、文件浏览/Diff/下载、浏览电脑文件夹添加项目、重连已有 SSH 工程、查看 Loop 与工作流。模型、服务商、Bot 配置等仍在电脑上设置。
+支持任何能转发到本机 `8099` 端口的 HTTPS 入口——**cloudflared、Caddy、nginx、Tailscale Serve** 均可，只需保留原 `Host` 并携带 `X-Forwarded-Proto: https`：
+- 在电脑「连接方式」填一次你的 HTTPS 域名并保存，电脑会**自动从外网发起一次探测诊断**，若 Host 被改写、缺协议头或套了 Cloudflare Access 登录页，直接精确指出哪一项。
+- 配置好后，配对二维码自动带上外网地址，**手机端免输域名**；每台手机持有独立凭据（Android Keystore AES-256-GCM 加密），可随时在电脑上单独踢下线。
 
-详细说明：[Android 与远程访问](docs/ANDROID.md) · [Android 客户端构建](android/README.md)
+### 手机上完整能做的事
+- 团队/单 Bot 流式对话、运行中 **Steer**、单停成员与整轮停止、提问回复与权限审批
+- 切换项目权限模式（11 项能力自定义与撤销）、浏览/查看代码 Diff 并保存到手机
+- 浏览并新建电脑目录、**在手机上直接打开与重连 SSH 远程 Linux 工程**（支持一次性凭据/sudo 审批）
+- 后台任务看板（进度、逐 Bot Token 与缓存率）、GPT Fast 快捷开关、附件、跨项目搜索、通知、Loop/工作流查看、明暗主题与轻触反馈
 
----
-
-## 远程 SSH 项目
-
-代码在 Linux 服务器上？在 BotsTeam 里打开远程工程即可：
-
-- **文件、Git、Shell、构建都在远端**；Pi、模型请求、Key、会话历史和调度都留在本机。远端只安装一个随 App 固定版本的小型 Go helper，不需要 Node 或 Pi。
-- 支持 Linux amd64/arm64；首次连接时分别确认主机指纹和 helper 安装。
-- 已连接的密码主机可以 **一键设置免密登录**（App 专用 ed25519 密钥）。
-- 连接长期复用；断线时任务会提示「SSH not connected」并提供「重新连接 SSH · 继续」，用已保存凭据自动重连，需要你决定的情况（新指纹、缺密码）才会停下来问你。
-
-详见 [SSH 支持与验收范围](docs/design/remote-ssh.md) · [SSH 凭据](docs/design/ssh-credentials.md)
+> 深入指南：[Android 与远程访问配置](docs/ANDROID.md) · [HTTPS 反代要求](docs/ANDROID.md#https-反代要求通用cloudflaredcaddynginxtailscale-serve) · [Android 客户端说明与构建](android/README.md)
 
 ---
 
-## 扩展能力
+## 远程 SSH Linux 项目
 
-| 能力 | 说明 |
-| --- | --- |
-| **Browser** | 内置 Chromium，Bot 可以打开、操作和截图网页；每个会话独立页面，登录分区与 App 隔离 |
-| **Computer Use**（macOS） | 本地项目中，支持图片输入的 Bot 可观察主屏并操作原生应用；截图会发给该 Bot 的模型。系统权限和项目审批分别生效 |
-| **MCP** | 支持 stdio / Streamable HTTP 服务，可从 Claude、Cursor、VS Code、OpenCode 配置导入；默认停用，逐工具授权 |
-| **官方插件** | 开发工具箱、Office 文档读取、依赖漏洞审计等，随包提供、默认停用 |
-| **GPT Fast** | GPT 模型可按 Bot 一键开启 Fast 请求（可能额外计费） |
-| **Prompt 缓存保活** | 可选「运行中」或「运行中 + 空闲」保活，默认关闭 |
+代码躺在远端 Linux 服务器或开发机上？直接在 BotsTeam 打开远程工程，体验和本地项目几乎一致：
 
-**首次使用 Computer Use**：打开本机「设置 → 权限 → Computer Use 系统权限」。按需申请「屏幕录制」（截图）和「辅助功能」（鼠标键盘），回到 App 复查，系统要求时重启。选择有目录的本地项目和支持图片输入的 Bot，确认其 Computer Use 工具组已启用。收到「桌面观察／桌面控制」审批时，连续操作建议分别选「仅本次运行允许」；无需永久信任项目，只看屏幕也无需批准控制。SSH 项目不控制本机桌面。
+- **极简远端架构**：文件、Git、Shell 和构建全在远端执行；**Pi 引擎、模型请求、API Key、调度与聊天历史全部留在本机**。远端只自动安装一个与 App 版本锁定的小型 Go Helper，**无需安装 Node 或 Pi**。
+- **平台与安全**：支持 Linux `amd64` / `arm64`；首次连接分别确认主机指纹与 Helper 安装；SSH 密码/口令仅加密保存在本机，永不导出。
+- **一键免密 & 智能重连**：已连接的密码主机支持一键配置 App 专用 `ed25519` 免密登录；网络断开时清晰提示 `SSH not connected` 并提供 **重新连接 SSH · 继续**，仅在遇到新指纹或缺少密码时才停下询问你。
+- **远端 Web 穿透预览**：远端启动的 `127.0.0.1:PORT` 开发服务经授权后自动通过 SSH `direct-tcpip` 转发到本机内置 Chromium 浏览器，**无需把端口暴露到公网或局域网**。
 
-详见 [插件与 MCP](docs/PLUGINS.md) · [Browser 与宿主设计](docs/BROWSER.md)
+> 深入指南：[SSH 支持与验收范围](docs/design/remote-ssh.md) · [SSH 凭据与信任](docs/design/ssh-credentials.md)
 
 ---
 
-## 安全与数据
+## 扩展能力矩阵
 
-- **数据位置**：macOS 默认 `~/Library/Application Support/BotsTeam/`（若 App 旁已有 `botsteam.db` 则继续使用原位置）。
-- **网络**：后端默认监听 `0.0.0.0:8099`。只有真实本机请求免登录；局域网和公网必须开启远程访问并认证，局域网明文只接受已配对设备。用 `BOTSTEAM_ADDR=127.0.0.1:8099` 可限制为仅本机。
-- **凭据**：手机凭据由 Android Keystore 加密；SSH 密码/口令加密保存在本机，不导出到远端。
-- **边界**：权限模式和工作区 ACL **不是 OS 沙箱**——Shell、插件和 MCP 以你的系统账号运行。只给信任的项目开启「信任项目」。
+| 能力 | 特性与亮点 | 安全与使用边界 |
+| --- | --- | --- |
+| **内置 Chromium Browser** | 真实 `WebContentsView` + CDP；Bot 可导航、读取 AX 快照、点击、填写表单、截取 JPEG 视觉验证；支持 `localhost` 开发服务与 SSH 隧道预览 | 每会话独立页面（最多 8 页 LRU），登录 Cookie 分区与 App UI 完全隔离；观察与控制分开审批 |
+| **macOS Computer Use** | 原生 Objective-C 驱动（macOS 14+ 用 `ScreenCaptureKit`，Quartz Unicode 输入**不污染剪贴板**），支持多模态 Bot 观察主屏并操作原生桌面应用 | 「屏幕录制」与「辅助功能」独立检查与审批，可仅限本次运行；前台焦点变化自动中止，绝不盲目重放输入；SSH 项目不可控本机桌面 |
+| **MCP 生态兼容** | 支持 **stdio** 与 **Streamable HTTP**（含 OAuth 登录）；支持从 **Claude / Cursor / VS Code / OpenCode** 粘贴 JSON 一键预览导入与去敏导出 | 导入默认全部停用，不自动运行或联网；逐工具经过项目权限审批 |
+| **随包原生官方插件** | 内置 3 款免 Node/Python 原生 Go 插件：<br/>• `devkit`：高精度计算、时区/时间戳、哈希、编解码/JWT、UUID、RE2 正则<br/>• `doc-reader`：读取 `.docx / .xlsx / .pptx` 文本结构<br/>• `deps-audit`：离线锁文件盘点 + OSV 漏洞查询 | 默认停用，需手动开启；仍受项目权限审批，官方身份不绕过授权 |
+| **GPT Fast & 缓存保活** | GPT 模型在 OpenAI / Codex Responses 线路支持**逐 Bot 一键开启 Fast**（`priority` 档位）；另可在「设置 → 服务商」选择 Prompt 缓存保活（关闭 / 运行中 / 运行中 + 空闲） | Fast 与缓存保活默认关闭，开启可能产生额外模型配额/费用，不承诺固定提速或命中比例 |
+
+<details>
+<summary><strong>🖥️ 首次开启 macOS Computer Use 引导（点击展开）</strong></summary>
+
+1. 打开 **设置 → 权限 → Computer Use 系统权限**。
+2. 按需分别申请 **屏幕录制**（用于截屏观察）与 **辅助功能**（用于鼠标/键盘控制），返回 App 复查状态；若系统提示需要重启应用，请重启一次。
+3. 打开一个有目录的**本地项目**，选择支持图片输入的 Bot，并确认其「Computer Use」工具组已勾选启用。
+4. 遇到「桌面观察 / 桌面控制」审批卡时，连续操作建议分别选择 **仅本次运行允许**；不需要永久开启「信任项目」，只看屏幕也不必批准控制权限。
+
+</details>
+
+> 深入指南：[插件与 MCP 兼容](docs/PLUGINS.md) · [Chromium Browser 与宿主设计](docs/BROWSER.md) · [macOS Computer Use 驱动](internal/computeruse/README.md)
 
 ---
 
-## 构建与开发
+## 架构与安全边界
+
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-architecture-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/readme-architecture-light.svg" />
+    <img alt="BotsTeam v1.0 本地控制面、双端协同与执行架构图" src="docs/images/readme-architecture-dark.svg" width="100%" />
+  </picture>
+</div>
+
+<br/>
+
+### 三条硬核工程原则
+
+1. **Go 是唯一调度者**：任务队列、依赖拓扑、工作区写租约、权限审批、持久化事件与恢复全部由 Go + SQLite 负责；Pi 只专注模型与工具执行循环，绝不存在两套代理框架互相打架。
+2. **只报告真实发生的事**：改动文件清单来自引擎实际观测到的写入，不是模型自报；Token、缓存率与模型容量无法确认时明确标为未知，绝不猜 `0`。
+3. **失败绝不盲目重放**：文件写入、Shell 与桌面输入从不自动重放；模型瞬时网络错误由 Pi 原生有界重试，成员彻底失败时由协调员接手体面收尾。
+
+### 数据位置、网络与安全说明
+
+- **本地数据存储**：macOS 默认存放在 `~/Library/Application Support/BotsTeam/`（若 App 旁已有历史 `botsteam.db` 则原地继续使用）。
+- **权限分级与撤销**：输入框底栏提供 **每次询问 / 允许项目编辑 / 信任项目** 三档预设及 **11 项能力细粒度自定义**；所有授权绑定「项目 + 实际目录 + 能力」，随时一键撤销。
+- **网络访问隔离**：后端默认监听 `0.0.0.0:8099`。**仅真实本机 loopback 请求免登录**；局域网与公网访问必须显式开启远程访问并认证，且局域网明文仅接受已扫码配对的设备。若只想纯本机使用，设置环境变量 `BOTSTEAM_ADDR=127.0.0.1:8099` 即可。
+- **凭据加密**：Android 端使用 Keystore AES-256-GCM 加密连接凭据；本机 SSH 密码与密钥口令加密存储且不外传；服务商 OAuth/Key 仅存 `0600` 私有文件。
+
+> [!IMPORTANT]
+> **诚实边界说明**：权限模式与工作区访问控制**不是操作系统级沙箱**——Shell 命令、原生插件和 MCP 服务仍以你的系统账号运行。请只对完全信任的代码仓库开启「信任项目」。
+
+---
+
+## 源码构建与开发
+
+**技术栈**：`Go + SQLite (WAL)` 控制面 · 官方 `Pi Coding Agent v1.6.0 (RPC)` 编码引擎 · `Electron 43 / Chromium` 桌面宿主 + 原生 JS 前端 · `Java` 原生 Android 客户端。
+
+### macOS 本地构建与打包
 
 ```sh
-# 一次性：生成本机自签名身份，避免每次重建后钥匙串/系统授权失效
+# 一次性：生成本机自签名身份，避免每次重编后钥匙串与系统授权失效
 ./scripts/make-signing-identity.sh
 
-# 构建并运行 macOS App
+# 编译 Go 后端、原生插件、Computer Use Helper 并打包 macOS App
 ./scripts/build-app.sh
 open BotsTeam.app
 
@@ -197,37 +298,44 @@ open BotsTeam.app
 ./scripts/build-dmg.sh
 ```
 
-- **Android**：`cd android && ./gradlew assembleDebug`（需要 JDK 17 与 Android SDK，见 [android/README.md](android/README.md)）。
-- **Windows x64**：原生构建入口 `scripts/build-windows.ps1`，免安装 ZIP，仍在验收中，见 [Windows 支持](docs/design/windows-support.md)。
-- **独立运行后端**：
-
-  ```sh
-  ./BotsTeam.app/Contents/Resources/BotsTeam-backend \
-    -addr 127.0.0.1:8099 -db /abs/botsteam.db -data-dir /abs/private-data
-  ```
-
-  其他参数：`-pi`、`-agent-dir`、`-import-provider`、`-concurrency`、`-open`。默认不导入其他工具的 Provider 配置。
-
-**测试**
+### 运行测试与检查
 
 ```sh
+# 机械规范检查（工具预算、DOM 安全、脚本顺序、桌面白名单）
+npm run check
+
+# Go 全量并发竞态测试 & 静态检查（使用随包 Pi 与本地夹具，不消耗付费额度）
 BOTSTEAM_PI_PATH="$PWD/resources/pi-engine/pi" go test -count=1 -race ./...
 go vet ./...
+
+# 前端回归测试 & Electron/Chromium 隔离宿主测试
 node --test scripts/*.test.cjs </dev/null
 npm ci && npm run desktop:test
 ```
 
-集成测试使用随包 Pi 和本地模型夹具，不消耗真实模型额度。
+### 其他平台与独立后端
 
-### 手动发布构建产物
+- **Android 客户端**：`cd android && ./gradlew assembleDebug`（需 JDK 17 与 Android SDK 36，详见 [android/README.md](android/README.md)）。
+- **Windows x64（开发中）**：原生构建入口 `scripts/build-windows.ps1`（免安装便携 ZIP，仍在原生验收中，详见 [Windows 支持](docs/design/windows-support.md)）。
+- **独立运行 Go 后端**：
 
-推送代码、开 PR、打标签均不会自动运行 GitHub Actions。通常在目标平台本机测试、构建；只有需要 GitHub 托管的环境时，才到 **Actions → BotsTeam Manual Build → Run workflow** 手动运行整套任务（仍消耗 Actions 额度）。
+```sh
+./BotsTeam.app/Contents/Resources/BotsTeam-backend \
+  -addr 127.0.0.1:8099 -db /abs/botsteam.db -data-dir /abs/private-data
+```
 
-1. 从要发布的干净提交，使用上面的脚本构建并实际启动验证。macOS 上传 `.dmg`，Windows x64 上传 `build/BotsTeam-Windows-x64.zip`，Android 上传用固定发布密钥签名的 `.apk`；只上传已验收的平台。macOS 本机自签名包不等于已公证的分发包，Android debug APK 也不当作正式版。
-2. 给成品标明版本、平台和架构，计算 SHA-256（macOS：`shasum -a 256`；Windows：`Get-FileHash -Algorithm SHA256`）。在 **Releases → Draft a new release** 选择与构建提交对应的标签，附上成品、校验值和更新说明，核对后再发布。
-3. 成品放在 Release 附件里，不提交进源码仓库，也不上传签名密钥、数据库或用户配置。仓库为私有时，Release 也仅对有仓库访问权限的账号可见。
+支持可选参数：`-pi`、`-agent-dir`、`-import-provider`、`-concurrency`、`-open`（默认不导入其他工具的 Provider 配置）。
 
-**技术栈**：Go + SQLite（WAL）控制面 · 官方 Pi Coding Agent（RPC）编码引擎 · Electron/Chromium 桌面宿主 + 原生 JS 前端 · Java 原生 Android 客户端。
+<details>
+<summary><strong>📋 手动发布构建产物规范（维护者参考）</strong></summary>
+
+推送代码、开 PR 与打标签均不会自动触发 GitHub Actions。默认在目标平台本机测试与构建；仅当需要 GitHub 托管环境时，到 **Actions → BotsTeam Manual Build → Run workflow** 手动触发。
+
+1. 在干净的发布提交上使用上述脚本构建并实际启动验证：macOS 上传 `.dmg`（及可选 `.app.zip`），Windows x64 上传 `build/BotsTeam-Windows-x64.zip`，Android 上传由固定正式证书签名的 `.apk`；只上传已验收的平台（macOS 本机自签名包不等同于 Apple 公证，Android debug APK 不可充当正式版）。
+2. 为每个成品标明版本、平台与架构并计算 SHA-256（macOS：`shasum -a 256`；Windows：`Get-FileHash -Algorithm SHA256`）。在 **Releases → Draft a new release** 选择对应标签，附上成品、`SHA256SUMS.txt` 与更新说明后发布。
+3. 成品仅放在 Release 附件中，绝不提交进源码仓库，也不上传签名密钥、数据库或用户配置。
+
+</details>
 
 ---
 
@@ -235,17 +343,24 @@ npm ci && npm run desktop:test
 
 | 主题 | 文档 |
 | --- | --- |
-| 代码结构与扩展指引 | [ARCHITECTURE](docs/ARCHITECTURE.md) |
-| 分工、分级与缓存续用 | [DELEGATION](docs/DELEGATION.md) |
-| 记忆机制 | [MEMORY](docs/MEMORY.md) |
-| 日常交互细节 | [INTERACTION](docs/INTERACTION.md) |
-| 插件与 MCP | [PLUGINS](docs/PLUGINS.md) |
-| Browser 与宿主 | [BROWSER](docs/BROWSER.md) |
-| Android 与远程访问 | [ANDROID](docs/ANDROID.md) · [手机连接设计](docs/design/mobile-connection.md) |
-| SSH 远程工程 | [remote-ssh](docs/design/remote-ssh.md) · [工作区并发](docs/design/workspace-lanes.md) |
-| Loop 调度 | [loop-scheduling](docs/design/loop-scheduling.md) |
-| 模型重试 | [model-retry](docs/design/model-retry.md) |
-| Pi 引擎版本与升级 | [BOTSTEAM.md](resources/pi-engine/BOTSTEAM.md) |
-| 验收记录与已知边界 | [STATUS](docs/STATUS.md) |
+| 代码结构与扩展指引 | [ARCHITECTURE.md](docs/ARCHITECTURE.md) |
+| 按职责派工、分级与热缓存续用 | [DELEGATION.md](docs/DELEGATION.md) |
+| 自主记忆与纠错机制 | [MEMORY.md](docs/MEMORY.md) |
+| 日常聊天交互细节 | [INTERACTION.md](docs/INTERACTION.md) |
+| 插件与 MCP 兼容 | [PLUGINS.md](docs/PLUGINS.md) |
+| Chromium Browser 与桌面宿主 | [BROWSER.md](docs/BROWSER.md) |
+| Android 与远程访问 | [ANDROID.md](docs/ANDROID.md) · [手机连接设计](docs/design/mobile-connection.md) · [android/README.md](android/README.md) |
+| SSH 远程工程与工作区并发 | [remote-ssh.md](docs/design/remote-ssh.md) · [ssh-credentials.md](docs/design/ssh-credentials.md) · [workspace-lanes.md](docs/design/workspace-lanes.md) |
+| macOS Computer Use 原生驱动 | [internal/computeruse/README.md](internal/computeruse/README.md) |
+| Loop 调度与模型重试 | [loop-scheduling.md](docs/design/loop-scheduling.md) · [model-retry.md](docs/design/model-retry.md) |
+| Pi 引擎版本与升级策略 | [resources/pi-engine/BOTSTEAM.md](resources/pi-engine/BOTSTEAM.md) |
+| 验收记录与已知边界 | [STATUS.md](docs/STATUS.md) |
 
-Browser 内核复用 PI-Desktop 的独立 LGPLv3 模块，保留可替换源码、许可证与构建说明；交互设计参考了 [PI-Desktop](https://github.com/vastsa/PI-Desktop) 与 [DSH](https://github.com/deepseek-ai/deepseek-harness)，均在本项目中独立实现。
+---
+
+<p align="center">
+  <sub>
+    Browser 内核复用 <a href="https://github.com/vastsa/PI-Desktop">PI-Desktop</a> 的独立 LGPLv3 模块，保留可替换源码、许可证与构建说明；<br/>
+    交互设计参考了 <a href="https://github.com/vastsa/PI-Desktop">PI-Desktop</a> 与 <a href="https://github.com/deepseek-ai/deepseek-harness">DSH</a>，均在本项目中独立实现。
+  </sub>
+</p>

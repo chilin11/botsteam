@@ -1,0 +1,189 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 474" width="1200" height="474" role="img" aria-label="BotsTeam 1.0 本地控制面、双端协同与执行架构图">
+  <defs>
+    <linearGradient id="arch-dark-bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#14161a"/>
+      <stop offset="100%" stop-color="#1c1f25"/>
+    </linearGradient>
+    <pattern id="arch-dark-dots" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#ffffff" opacity="0.055"/>
+    </pattern>
+    <filter id="arch-dark-shadow" x="-6%" y="-6%" width="112%" height="120%">
+      <feDropShadow dx="0" dy="5" stdDeviation="6" flood-color="#000000" flood-opacity="0.35"/>
+    </filter>
+    <marker id="arch-dark-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 2 L 8 5 L 1 8 z" fill="#97b5cc"/>
+    </marker>
+  </defs>
+
+  <!-- Canvas -->
+  <rect x="1" y="1" width="1198" height="472" rx="20" fill="url(#arch-dark-bg)" stroke="#2d3139" stroke-width="1.5"/>
+  <rect x="2" y="2" width="1196" height="470" rx="19" fill="url(#arch-dark-dots)"/>
+
+  <!-- Header -->
+  <g>
+    <rect x="28" y="20" width="360" height="28" rx="14" fill="#262a33" stroke="#363c48" stroke-width="1"/>
+    <text x="44" y="38" font-family="ui-monospace, 'SFMono-Regular', 'SF Mono', Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#f1f3f6">ARCHITECTURE · LOCAL-FIRST CONTROL PLANE</text>
+    <rect x="812" y="20" width="360" height="28" rx="14" fill="#262a33" stroke="#363c48" stroke-width="1"/>
+    <text x="992" y="38" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="11.5" font-weight="550" fill="#a6acb8">单点 Go 控制面 · 凭据留在本机 · 零云端托管</text>
+  </g>
+
+  <!-- Column 1: Clients -->
+  <g>
+    <rect x="28" y="64" width="292" height="346" rx="16" fill="#181b20" stroke="#2a2e37" stroke-width="1.2"/>
+    <text x="44" y="88" font-family="ui-monospace, 'SFMono-Regular', 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="650" fill="#7d8492">01 · CLIENTS 交互入口</text>
+
+    
+    <g>
+      <rect x="42" y="102" width="264" height="136" rx="13" fill="#20232a" stroke="rgba(151, 181, 204, 0.42)" stroke-width="1.2" filter="url(#arch-dark-shadow)"/>
+      <rect x="56" y="116" width="104" height="20" rx="6" fill="rgba(151, 181, 204, 0.12)"/>
+      <text x="108" y="129.5" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', 'SF Mono', Menlo, Consolas, monospace" font-size="10" font-weight="600" fill="#97b5cc">MACOS ARM64</text>
+      <text x="56" y="156" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="14.5" font-weight="650" fill="#f1f3f6">桌面客户端 (v1.0.0)</text>
+      <text x="56" y="177" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="11.5" fill="#a6acb8">Electron 43 · 原生 JS · 零外部环境依赖</text>
+      
+        <rect x="56" y="204" width="74" height="22" rx="6" fill="#262a33" stroke="#363c48" stroke-width="0.9"/>
+        <text x="93" y="218.5" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="10.5" fill="#a6acb8">任务结构图</text>
+        <rect x="136" y="204" width="74" height="22" rx="6" fill="#262a33" stroke="#363c48" stroke-width="0.9"/>
+        <text x="173" y="218.5" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="10.5" fill="#a6acb8">文件 Diff</text>
+        <rect x="216" y="204" width="74" height="22" rx="6" fill="#262a33" stroke="#363c48" stroke-width="0.9"/>
+        <text x="253" y="218.5" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="10.5" fill="#a6acb8">内置浏览器</text>
+    </g>
+
+    
+    <g>
+      <rect x="42" y="254" width="264" height="140" rx="13" fill="#20232a" stroke="rgba(148, 182, 162, 0.45)" stroke-width="1.2" filter="url(#arch-dark-shadow)"/>
+      <rect x="56" y="268" width="104" height="20" rx="6" fill="rgba(148, 182, 162, 0.13)"/>
+      <text x="108" y="281.5" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', 'SF Mono', Menlo, Consolas, monospace" font-size="10" font-weight="600" fill="#94b6a2">ANDROID 3.12</text>
+      <text x="56" y="308" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="14.5" font-weight="650" fill="#f1f3f6">Android 原生 App</text>
+      <text x="56" y="329" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="11.5" fill="#a6acb8">纯 Java 视图 · 零 WebView · Keystore 加密</text>
+      
+        <rect x="56" y="360" width="74" height="22" rx="6" fill="#262a33" stroke="#363c48" stroke-width="0.9"/>
+        <text x="93" y="374.5" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="10.5" fill="#a6acb8">扫码直连</text>
+        <rect x="136" y="360" width="74" height="22" rx="6" fill="#262a33" stroke="#363c48" stroke-width="0.9"/>
+        <text x="173" y="374.5" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="10.5" fill="#a6acb8">HTTPS 自检</text>
+        <rect x="216" y="360" width="74" height="22" rx="6" fill="#262a33" stroke="#363c48" stroke-width="0.9"/>
+        <text x="253" y="374.5" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="10.5" fill="#a6acb8">SSH 远程</text>
+    </g>
+  </g>
+
+  <!-- Column 2: Go + SQLite Control Plane -->
+  <g>
+    <rect x="382" y="64" width="412" height="346" rx="16" fill="#181b20" stroke="rgba(207, 173, 114, 0.45)" stroke-width="1.5"/>
+    <text x="398" y="88" font-family="ui-monospace, 'SFMono-Regular', 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="650" fill="#cfad72">02 · SINGLE SOURCE OF TRUTH</text>
+    <text x="398" y="112" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="16" font-weight="700" fill="#f1f3f6">Go 控制面 + SQLite (WAL)</text>
+    <text x="398" y="129" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="11.2" fill="#a6acb8">任务队列、租约、审批、持久事件与历史全部集中托管</text>
+
+    
+    <g>
+      <rect x="398" y="140" width="184" height="60" rx="10" fill="#20232a" stroke="#313641" stroke-width="1"/>
+      <circle cx="413" cy="160" r="3.5" fill="#cfad72"/>
+      <text x="423" y="164" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="12.5" font-weight="620" fill="#f1f3f6">DAG 任务调度器</text>
+      <text x="412" y="185" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="11" fill="#a6acb8">依赖拓扑 · 并发 · 失败接手</text>
+    </g>
+    <g>
+      <rect x="594" y="140" width="184" height="60" rx="10" fill="#20232a" stroke="#313641" stroke-width="1"/>
+      <circle cx="609" cy="160" r="3.5" fill="#94b6a2"/>
+      <text x="619" y="164" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="12.5" font-weight="620" fill="#f1f3f6">工作区写租约</text>
+      <text x="608" y="185" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="11" fill="#a6acb8">路径归属互斥 · 真实改动追踪</text>
+    </g>
+    <g>
+      <rect x="398" y="210" width="184" height="60" rx="10" fill="#20232a" stroke="#313641" stroke-width="1"/>
+      <circle cx="413" cy="230" r="3.5" fill="#d0aaa4"/>
+      <text x="423" y="234" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="12.5" font-weight="620" fill="#f1f3f6">权限审批 Broker</text>
+      <text x="412" y="255" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="11" fill="#a6acb8">3 档 + 11 能力 · 随时可撤销</text>
+    </g>
+    <g>
+      <rect x="594" y="210" width="184" height="60" rx="10" fill="#20232a" stroke="#313641" stroke-width="1"/>
+      <circle cx="609" cy="230" r="3.5" fill="#97b5cc"/>
+      <text x="619" y="234" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="12.5" font-weight="620" fill="#f1f3f6">自适应缓存窗口</text>
+      <text x="608" y="255" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="11" fill="#a6acb8">5–60m 实测 · 固定前缀续用</text>
+    </g>
+    <g>
+      <rect x="398" y="280" width="184" height="60" rx="10" fill="#20232a" stroke="#313641" stroke-width="1"/>
+      <circle cx="413" cy="300" r="3.5" fill="#b4a1cf"/>
+      <text x="423" y="304" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="12.5" font-weight="620" fill="#f1f3f6">自主记忆 &amp; Skills</text>
+      <text x="412" y="325" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="11" fill="#a6acb8">Bot 跨项目沉淀 · CAS 纠错</text>
+    </g>
+    <g>
+      <rect x="594" y="280" width="184" height="60" rx="10" fill="#20232a" stroke="#313641" stroke-width="1"/>
+      <circle cx="609" cy="300" r="3.5" fill="#91bdb7"/>
+      <text x="619" y="304" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="12.5" font-weight="620" fill="#f1f3f6">Workflow &amp; Loop</text>
+      <text x="608" y="325" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="11" fill="#a6acb8">流程模板 · 定时/计次自治</text>
+    </g>
+
+    <!-- Security strip inside center -->
+    <rect x="398" y="354" width="380" height="40" rx="10" fill="rgba(148, 182, 162, 0.10)" stroke="rgba(148, 182, 162, 0.36)" stroke-width="1"/>
+    <text x="588" y="378" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="11.5" font-weight="600" fill="#bfe2cd">API Key · 订阅 OAuth · SSH 凭据 · 聊天与记忆 100% 留在本机</text>
+  </g>
+
+  <!-- Column 3: Engine & Execution -->
+  <g>
+    <rect x="856" y="64" width="316" height="346" rx="16" fill="#181b20" stroke="#2a2e37" stroke-width="1.2"/>
+    <text x="872" y="88" font-family="ui-monospace, 'SFMono-Regular', 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="650" fill="#7d8492">03 · ENGINE &amp; EXECUTION</text>
+
+    
+    <g>
+      <rect x="870" y="102" width="288" height="88" rx="13" fill="#20232a" stroke="rgba(180, 161, 207, 0.45)" stroke-width="1.2" filter="url(#arch-dark-shadow)"/>
+      <rect x="871" y="116" width="3.5" height="60" rx="1.75" fill="#b4a1cf"/>
+      <text x="886" y="128" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="13.5" font-weight="650" fill="#f1f3f6">官方 Pi 编码引擎 (RPC)</text>
+      <rect x="1062" y="113" width="82" height="20" rx="6" fill="rgba(180, 161, 207, 0.13)"/>
+      <text x="1103" y="126.5" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', 'SF Mono', Menlo, Consolas, monospace" font-size="9.5" font-weight="600" fill="#b4a1cf">PI v1.6.0</text>
+      <text x="886" y="151" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="11.2" fill="#a6acb8">随包自带 · Codemode 常开 · 原生重试</text>
+      <text x="886" y="171" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="11" fill="#7d8492">逐 Bot 独立模型 / 推理强度 / GPT Fast</text>
+    </g>
+
+    
+    <g>
+      <rect x="870" y="204" width="288" height="90" rx="13" fill="#20232a" stroke="rgba(145, 189, 183, 0.42)" stroke-width="1.2" filter="url(#arch-dark-shadow)"/>
+      <rect x="871" y="218" width="3.5" height="62" rx="1.75" fill="#91bdb7"/>
+      <text x="886" y="230" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="13.5" font-weight="650" fill="#f1f3f6">本机原生工具与扩展</text>
+      <rect x="1062" y="215" width="82" height="20" rx="6" fill="rgba(145, 189, 183, 0.12)"/>
+      <text x="1103" y="228.5" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', 'SF Mono', Menlo, Consolas, monospace" font-size="9.5" font-weight="600" fill="#91bdb7">LOCAL HOST</text>
+      <text x="886" y="253" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="11.2" fill="#a6acb8">文件/Shell · Chromium CDP · Computer Use</text>
+      <text x="886" y="273" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="11" fill="#7d8492">MCP (stdio/HTTP) · 3 款随包官方原生插件</text>
+    </g>
+
+    
+    <g>
+      <rect x="870" y="308" width="288" height="86" rx="13" fill="#20232a" stroke="rgba(208, 170, 164, 0.42)" stroke-width="1.2" filter="url(#arch-dark-shadow)"/>
+      <rect x="871" y="322" width="3.5" height="58" rx="1.75" fill="#d0aaa4"/>
+      <text x="886" y="334" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="13.5" font-weight="650" fill="#f1f3f6">远端 SSH 工程执行</text>
+      <rect x="1062" y="319" width="82" height="20" rx="6" fill="rgba(208, 170, 164, 0.12)"/>
+      <text x="1103" y="332.5" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', 'SF Mono', Menlo, Consolas, monospace" font-size="9.5" font-weight="600" fill="#d0aaa4">LINUX SSH</text>
+      <text x="886" y="357" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="11.2" fill="#a6acb8">远端仅装小型固定版 Go Helper (免 Node/Pi)</text>
+      <text x="886" y="377" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="11" fill="#7d8492">ed25519 免密 · 断线重连 · localhost 穿透预览</text>
+    </g>
+  </g>
+
+  <!-- Protocol Connectors -->
+  <g fill="none" stroke="#97b5cc" stroke-width="1.8" stroke-linecap="round">
+    <line x1="322" y1="170" x2="376" y2="170" marker-start="url(#arch-dark-arrow)" marker-end="url(#arch-dark-arrow)"/>
+    <line x1="322" y1="322" x2="376" y2="322" marker-start="url(#arch-dark-arrow)" marker-end="url(#arch-dark-arrow)"/>
+    <line x1="796" y1="146" x2="850" y2="146" marker-start="url(#arch-dark-arrow)" marker-end="url(#arch-dark-arrow)"/>
+    <line x1="796" y1="248" x2="850" y2="248" marker-start="url(#arch-dark-arrow)" marker-end="url(#arch-dark-arrow)"/>
+    <line x1="796" y1="350" x2="850" y2="350" marker-start="url(#arch-dark-arrow)" marker-end="url(#arch-dark-arrow)"/>
+  </g>
+
+  <!-- Protocol Labels -->
+  <g font-family="ui-monospace, 'SFMono-Regular', 'SF Mono', Menlo, Consolas, monospace" font-size="9.5" font-weight="600" fill="#7d8492" text-anchor="middle">
+    <text x="351" y="159">HTTP/SSE</text>
+    <text x="351" y="311">LAN/HTTPS</text>
+    <text x="825" y="135">Pi RPC</text>
+    <text x="825" y="237">Broker</text>
+    <text x="825" y="339">SSH/SFTP</text>
+  </g>
+
+  <!-- Bottom Principles Bar -->
+  <g>
+    
+      <rect x="28" y="426" width="368" height="30" rx="9" fill="#262a33" stroke="#363c48" stroke-width="1"/>
+      <text x="212" y="445" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="11.5" font-weight="550" fill="#a6acb8">原则 1 · Go 是唯一调度者，与引擎零冲突</text>
+    
+      <rect x="412" y="426" width="376" height="30" rx="9" fill="#262a33" stroke="#363c48" stroke-width="1"/>
+      <text x="600" y="445" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="11.5" font-weight="550" fill="#a6acb8">原则 2 · 文件改动与 Token 仅报真实观测值</text>
+    
+      <rect x="804" y="426" width="368" height="30" rx="9" fill="#262a33" stroke="#363c48" stroke-width="1"/>
+      <text x="988" y="445" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="11.5" font-weight="550" fill="#a6acb8">原则 3 · 失败绝不盲目自动重放写操作</text>
+    
+  </g>
+</svg>
