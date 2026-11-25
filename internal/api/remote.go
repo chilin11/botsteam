@@ -33,7 +33,7 @@ type RemoteService struct {
 	profiles    map[string]remotessh.Profile // connection ID -> frozen profile
 	forwardMu   sync.Mutex
 	forwards    map[remoteForwardKey]*remotessh.Forward // Browser loopback forwards; see remote_forward.go
-	localTools  map[string]*remotessh.ToolRun           // real local Run -> remote tools only
+	localTools  map[string]*remoteToolBinding           // real local Run -> remote tools only; see remote_tools_rebind.go
 	reconnect   reconnectState                          // see remote_reconnect.go
 	// autoReconnect re-establishes an offline authority when no new decision or
 	// secret is needed; wired by Server.ConfigureServices.
@@ -66,7 +66,7 @@ func NewRemoteService(opts remotessh.Options) (*RemoteService, error) {
 	if opts.Credentials == nil {
 		opts.Credentials = credentialhost.New()
 	}
-	r := &RemoteService{authorities: map[string]string{}, profiles: map[string]remotessh.Profile{}, localTools: map[string]*remotessh.ToolRun{}}
+	r := &RemoteService{authorities: map[string]string{}, profiles: map[string]remotessh.Profile{}, localTools: map[string]*remoteToolBinding{}}
 	opts.OnStatus = r.onStatus
 	manager, err := remotessh.NewManager(opts)
 	if err != nil {

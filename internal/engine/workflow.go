@@ -125,7 +125,7 @@ func workflowPlan(w *core.Workflow, goal string, notes map[string]string, round,
 	for i, step := range w.Steps {
 		brief := fmt.Sprintf("Workflow %q, step %d/%d — your part: %s\n\nGoal:\n%s\n", w.Name, i+1, len(w.Steps), step.Title, goal)
 		if note := notes[step.Key]; note != "" {
-			brief += "\nLeader's note:\n" + note + "\n"
+			brief += "\nStep note:\n" + note + "\n"
 		}
 		brief += "\nEarlier steps' results arrive as dependency deliveries. Decide the details yourself."
 		plan.Tasks = append(plan.Tasks, PlannedWork{Key: step.Key, EmployeeID: step.EmployeeID, Title: step.Title, Description: brief, Acceptance: stepAcceptance, DependsOn: append([]string(nil), step.DependsOn...)})

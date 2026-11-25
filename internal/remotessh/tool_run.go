@@ -497,6 +497,61 @@ func (r *ToolRun) Forget() {
 	}
 }
 
+// Offline reports that this Run's frozen connection can no longer carry tool
+// requests. Recovery never revives it: a replacement connection needs a NEW
+// tool session (see CleanupFence/AdoptReceipt).
+func (r *ToolRun) Offline() bool {
+	r.conn.mu.Lock()
+	stage, p := r.conn.status.Stage, r.conn.peer
+	r.conn.mu.Unlock()
+	if stage != "ready" || p == nil {
+		return true
+	}
+	select {
+	case <-p.done:
+		return true
+	default:
+		return false
+	}
+}
+
+// CleanupFence names the remote tool session whose durable receipt must be
+// confirmed before a replacement session may start. needed is false when no
+// session was ever begun or a receipt is already held.
+func (r *ToolRun) CleanupFence() (handle, nonce string, epoch uint64, needed bool) {
+	r.conn.mu.Lock()
+	epoch = r.conn.status.Epoch
+	r.conn.mu.Unlock()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.request.RunHandle, r.request.RunNonce, epoch, r.started && r.receipt == nil
+}
+
+// AdoptReceipt records the helper's durable receipt for THIS session, read over
+// a replacement connection (Manager.ReadReceipt). It never fabricates cleanup:
+// the receipt must match the session's handle, nonce, epoch and begin ACK.
+func (r *ToolRun) AdoptReceipt(rc CleanupReceipt) error {
+	r.conn.mu.Lock()
+	epoch := r.conn.status.Epoch
+	r.conn.mu.Unlock()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.receipt != nil {
+		if r.receipt.Cleanup == "confirmed" {
+			return nil
+		}
+		return ErrCleanupUnknown
+	}
+	if rc.Cleanup != "confirmed" || rc.RunHandle != r.request.RunHandle || rc.RunNonce != r.request.RunNonce || rc.Epoch != epoch || rc.SupervisorInstance == "" || rc.HostBootIdentity != "tool-session" || rc.ProcessCreationIdentity == "" || rc.At.IsZero() {
+		return ErrCleanupUnknown
+	}
+	if r.ack.Supervisor != "" && (rc.SupervisorInstance != r.ack.Supervisor || rc.ProcessCreationIdentity != r.ack.Creation) {
+		return ErrCleanupUnknown
+	}
+	r.receipt = &rc
+	return nil
+}
+
 // Strict decoding prevents accidental addition of credentials to the tool wire.
 func decodeToolRequest(raw json.RawMessage, out any) error {
 	d := json.NewDecoder(bytes.NewReader(raw))

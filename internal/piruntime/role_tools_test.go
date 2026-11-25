@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -25,7 +26,7 @@ func TestBundledPiRoleCapabilitiesFilterNativeAndExtensionSchemas(t *testing.T) 
 		name, caps                                string
 		files, shell, browser, computer, planning bool
 	}{
-		{"legacy", "null", true, true, true, true, true},
+		{"legacy", "null", true, true, true, runtime.GOOS == "darwin", true},
 		{"none", "[]", false, false, false, false, false},
 		{"files", `["files"]`, true, false, false, false, false},
 		{"browser", `["browser"]`, false, false, true, false, false},

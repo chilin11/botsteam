@@ -22,7 +22,7 @@ function load() {
   const c = { window: {}, document: { createElement: tag => new Element(tag), createElementNS: (_, tag) => new Element(tag) }, Date, setTimeout: (fn, ms) => { const t = { fn, ms }; timers.push(t); return t; }, clearTimeout: t => { const i = timers.indexOf(t); if (i >= 0) timers.splice(i, 1); } };
   vm.createContext(c);
   for (const file of ['activity.js', 'messages.js', 'pipeline.js', 'todos.js', 'team-structure.js', 'team-block.js']) vm.runInContext(fs.readFileSync(path.join(__dirname, '../web', file), 'utf8'), c);
-  return { B: c.window.BotsTeamTeamBlock, G: {layout: c.window.BotsTeamPipeline.diagram}, timers };
+  return { B: c.window.BotsTeamTeamBlock, Messages:c.window.BotsTeamMessageProjection, Activity:c.window.BotsTeamActivity.Projection, G: {layout: c.window.BotsTeamPipeline.diagram}, timers };
 }
 const { B } = load();
 const names = { fe: 'Frontend', be: 'Backend', rv: 'Reviewer', db: 'DB expert' };
@@ -127,7 +127,9 @@ function ui(extra = {}) {
   const { B: Block, timers } = load(), calls = { focus: [], locate: [], stop: [], cont: [], retry: [], handoff: [] };
   const block = new Block.UI({ employee: id => ({ id }), name: emp => nameOf(emp.id), avatar() {}, focus: id => calls.focus.push(id), locate:id=>calls.locate.push(id),
     interrupt: (root, emp) => { calls.stop.push([root, emp]); }, interrupting: () => false, continue: id => calls.cont.push(id), retry: id => calls.retry.push(id),
-    handoff: (task, fetch) => { calls.handoff.push([task.id, fetch]); return extra.handoff?.(task); }, run: id => extra.runs?.[id] || null, reply: id => extra.replies?.[id], refresh() {} });
+    handoff: (task, fetch) => { calls.handoff.push([task.id, fetch]); return extra.handoff?.(task); },
+    runs: id => { if (extra.projection) return [...extra.projection.state(id).runs.values()];
+      const run=extra.runs?.[id], reply=extra.replies?.[id]; return run || reply ? [{...run,savedReply:run?.savedReply ?? reply}] : []; }, refresh() {} });
   return { block, calls, timers };
 }
 const render = (block, root, tasks, extra = {}) => block.update(root, { plan, tasksByID: byID(tasks), rootID: 'root', latest: true, english: true, ...extra });
@@ -149,7 +151,7 @@ test('the full final reply stays available in place, with no 360-character cut a
   const full='Complete analysis.\n'+('Detailed finding.\n'.repeat(600))+'J4_BODY_LIMIT\nFINAL_DECISION',replies={'c-fe':full};
   const {block}=ui({replies}),root=block.create(),tasks=[child('c-fe','fe',{status:'completed',result_summary:'Clipped summary\n[bounded]'})];
   render(block,root,tasks);const item=root._messages.get('c-fe');
-  assert.equal(item.reply.textContent,full);assert.equal(item.source.hidden,true);assert.equal(item.expand.hidden,false);assert.equal(item.li.dataset.expanded,'false');
+  assert.equal(item.reply.textContent,'Complete analysis.');assert.equal(item.source.hidden,true);assert.equal(item.expand.hidden,false);assert.equal(item.li.dataset.expanded,'false');
   item.expand.listeners.click();assert.equal(item.li.dataset.expanded,'true');assert.equal(item.expand.getAttribute('aria-expanded'),'true');
   render(block,root,tasks);assert.equal(root._messages.get('c-fe'),item);assert.equal(item.li.dataset.expanded,'true');
   assert.equal(find(root,'team-chat-reply').filter(node=>node.textContent===full).length,1);
@@ -194,12 +196,12 @@ test('failure decisions and approval context remain available without extra repl
   render(block,root,[{...tasks[0],control:{replacement_task_id:'new'}},tasks[1],tasks[2]]);assert.equal(failed.actions.hidden,true);
 });
 
-test('live reply updates are throttled, keep expansion, and apply the final reply immediately',()=>{
+test('live deltas are throttled, but terminal speech is applied immediately without erasing earlier words',()=>{
   const runs={'c-fe':{text:'First words.',tools:new Map()}},replies={}, {block,timers}=ui({runs,replies}),root=block.create(),tasks=[child('c-fe','fe',{status:'running'})];
-  render(block,root,tasks);const item=root._messages.get('c-fe');item.expand.listeners.click();
-  runs['c-fe'].text='More actual words.';render(block,root,tasks);assert.equal(item.reply.textContent,'First words.');assert.equal(timers.length,1);
-  timers.shift().fn();assert.equal(item.reply.textContent,'More actual words.');assert.equal(item.li.dataset.expanded,'true');
-  replies['c-fe']='Final complete reply.';render(block,root,[{...tasks[0],status:'completed'}]);assert.equal(item.reply.textContent,'Final complete reply.');
+  render(block,root,tasks);const item=root._messages.get('c-fe');assert.equal(item.expand.hidden,true);
+  runs['c-fe'].text+=' More actual words.';render(block,root,tasks);assert.equal(item.reply.textContent,'First words.');assert.equal(timers.length,1);
+  timers.shift().fn();assert.equal(item.reply.textContent,runs['c-fe'].text);
+  replies['c-fe']='Final complete reply. Details follow.';render(block,root,[{...tasks[0],status:'completed'}]);assert.deepEqual(find(item.reply,'transcript-speech-body').map(n=>n.textContent),[runs['c-fe'].text,'Final complete reply.']);
 });
 
 test('older settled turns fold once and read only cached deliveries; the latest turn stays open',()=>{
@@ -250,10 +252,10 @@ test('terminal-only replies sort by actual delivery and partial stream is not ad
   render(block,root,[tasks[0],{...tasks[1],status:'cancelled'}]);assert.equal(backend.source.hidden,false);assert.match(backend.source.textContent,/not a final reply/);assert.equal(backend.expand.textContent,'Read message');
 });
 
-test('failure diagnostics are visible instead of stale speech and never labelled as full replies',()=>{
+test('legacy failure summaries are distinct from earlier speech and never labelled as full replies',()=>{
   const runs={'c-fe':{text:'Working on the page.',summary:'Execution failed: provider quota limit.',finalText:'Execution failed: provider quota limit.'}};
   const {block}=ui({runs}),root=block.create();render(block,root,[child('c-fe','fe',{status:'failed'})]);
-  const item=root._messages.get('c-fe');assert.equal(item.reply.textContent,runs['c-fe'].summary);assert.equal(item.source.hidden,false);assert.equal(item.actions.hidden,false);
+  const item=root._messages.get('c-fe');assert.deepEqual(find(item.reply,'transcript-speech-body').map(n=>n.textContent),[runs['c-fe'].text,runs['c-fe'].summary]);assert.equal(item.source.hidden,false);assert.equal(item.actions.hidden,false);
 });
 
 test('structure graph has only real delegation/dependency edges, including unplanned tasks and plan-local keys',()=>{
@@ -416,6 +418,46 @@ test('mounted batches never auto-fold on completion or a later dispatch; narrow 
 
 test('a failed member keeps the provider notice visible above an existing reply',()=>{
   const runs={'c-fe':{text:'Earlier text',failure:{source:'model',code:'unavailable',status:503,detail:'upstream_auth_unavailable'},lastRetry:{attempt:10,max:10,delay:21000}}};
-  const {block}=ui({runs,replies:{'c-fe':'Old successful run'}}),root=block.create();render(block,root,[child('c-fe','fe',{status:'failed'})]);
+  const {block}=ui({runs}),root=block.create();render(block,root,[child('c-fe','fe',{status:'failed'})]);
   const item=root._messages.get('c-fe');assert.equal(item.diagnostic.hidden,false);assert.match(item.diagnostic.textContent,/HTTP 503 · No upstream account/);assert.match(item.diagnostic.textContent,/10\/10 · Backoff 21s/);assert.equal(item.reply.textContent,'Earlier text');
+});
+
+test('legacy member speech uses only interrupted boundaries, survives replay/resumed runs and never promotes a stream to a conclusion',()=>{
+  const {Messages,Activity}=load(),events=[];
+  const add=(type,payload,run_id='r1')=>events.push({id:events.length+1,task_id:'c-fe',run_id,type,payload:typeof payload==='string'?payload:JSON.stringify(payload)});
+  add('text_delta','开工🙂');add('thinking_delta','private');add('text_delta','。');add('team_plan',{tasks:[]},'');add('text_delta','完成排查。');
+  add('tool_execution_start',{toolCallId:'t'});add('tool_execution_end',{toolCallId:'t'});add('text_delta','开始验证。');
+  add('text_delta','最后一次运行中断。','r2');add('task_interrupted',{summary:'[WIP] unverified'},'r2');
+  for(const twice of [false,true]) {
+    const projection=new Messages(),activity=new Activity();for(const event of events){projection.ingest(event);activity.ingest(event);if(twice){projection.ingest(event);activity.ingest(event);}}
+    const {block}=ui({projection}),root=block.create();render(block,root,[child('c-fe','fe',{status:'interrupted'})]);
+    const item=root._messages.get('c-fe'),bodies=find(item.reply,'transcript-speech-body').map(n=>n.textContent);
+    assert.deepEqual(bodies,['开工🙂。','完成排查。','开始验证。','最后一次运行中断。']);assert.match(item.source.textContent,/not a final reply/);assert.equal(item.expand.hidden,true);
+    const trace=[...activity.tasks.get('c-fe').runs.values()].flatMap(r=>Array.from(r.entries).filter(e=>e.kind==='text').map(e=>e.text));assert.deepEqual(trace,bodies);
+    const run=projection.state('c-fe').runs.get('r1');assert.equal(run.text,bodies.slice(0,3).join(''));assert.deepEqual(Array.from(run.segments,s=>s.start),[0,bodies[0].length,bodies[0].length+bodies[1].length]);
+  }
+});
+
+test('a streamed final is not duplicated; a later headline changes only the collapsed result, not its full reply or milestones',()=>{
+  const {Messages}=load(),projection=new Messages(),full='修复边界。验证细节见 [报告](./result.md)。';let handoff=null,id=0;
+  const add=(type,payload)=>projection.ingest({task_id:'c-rv',run_id:'r',id:++id,type,payload:typeof payload==='string'?payload:JSON.stringify(payload)});
+  const final='CHANGES_REQUESTED\n'+full;
+  add('assistant_message_start',{index:1});add('text_delta','正在审查。');add('assistant_message_end',{index:1});add('assistant_message_start',{index:2});add('text_delta',final);add('assistant_message_end',{index:2});add('task_completed',{reply:final,summary:final});
+  const {block}=ui({projection,handoff:()=>handoff}),root=block.create(),task=child('c-rv','rv',{kind:'review',status:'completed',result_summary:final});render(block,root,[task]);
+  const item=root._messages.get('c-rv'),texts=()=>find(item.reply,'transcript-speech-body').map(n=>n.textContent),first=item.reply.children[0];
+  assert.equal(item.status.textContent,'Changes requested');assert.deepEqual(texts(),['正在审查。','修复边界。']);
+  handoff={headline:'空列表仍未处理。',summary:'do not use this as a conclusion'};render(block,root,[task]);assert.deepEqual(texts(),['正在审查。',handoff.headline]);
+  item.expand.listeners.click();assert.deepEqual(texts(),['正在审查。',final]);assert.equal(first,item.reply.children[0]);
+  item.expand.listeners.click();assert.deepEqual(texts(),['正在审查。',handoff.headline]);assert.equal(projection.state(task.id).runs.get('r').savedReply,final);
+});
+
+test('cumulative final reuses real sections rather than summarizing the opening; unstreamed final follows the last milestone',()=>{
+  const {Messages}=load(),projection=new Messages();let id=0;
+  const add=(type,payload)=>projection.ingest({task_id:'c-fe',run_id:'r',id:++id,type,payload:typeof payload==='string'?payload:JSON.stringify(payload)});
+  add('text_delta','Starting🙂.');add('tool_execution_start',{toolCallId:'t'});add('text_delta','Fixed the issue. More detail.');
+  const run=projection.state('c-fe').runs.get('r'),raw=run.text,segments=JSON.stringify(run.segments);
+  const {block}=ui({projection}),root=block.create(),tasks=[child('c-fe','fe',{status:'completed',handoff:{headline:'Starting🙂.'}})];
+  add('task_completed',{reply:raw});render(block,root,tasks);const item=root._messages.get('c-fe'),texts=()=>find(item.reply,'transcript-speech-body').map(n=>n.textContent);
+  assert.deepEqual(texts(),['Starting🙂.','Fixed the issue.']);item.expand.listeners.click();assert.equal(texts().join(''),raw);
+  assert.deepEqual(Array.from(Messages.memberSpeech(run,'Independent final.'),b=>b.text),['Starting🙂.','Fixed the issue. More detail.','Independent final.']);assert.equal(run.text,raw);assert.equal(JSON.stringify(run.segments),segments);
 });

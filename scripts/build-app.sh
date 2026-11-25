@@ -9,6 +9,10 @@ echo "=== 1. Compile the existing Go backend ==="
 mkdir -p build
 GO_BIN="${GO:-$(command -v go 2>/dev/null || echo /opt/homebrew/bin/go)}"
 "$GO_BIN" build -ldflags="-s -w" -o build/BotsTeam-backend .
+# Same native executable (and hence TCC identity) for status, consent, capture and input.
+xcrun --sdk macosx clang -O2 -fobjc-arc -Wall -Wextra -Werror -mmacosx-version-min=12.0 \
+    internal/computeruse/native/helper.m -framework AppKit -framework ApplicationServices \
+    -framework ImageIO -weak_framework ScreenCaptureKit -o build/BotsTeam-computer-use
 # Remote SSH helper assets from the same source tree (manifest SHA-pinned; uploaded
 # only after explicit per-host approval). Packaged as Contents/Resources/remote.
 rm -rf build/remote
@@ -38,6 +42,7 @@ echo "=== 3. Package Chromium/Electron with an explicit minimal staging allowlis
 npm run desktop:package
 APP_NAME="BotsTeam.app"
 PI_BUNDLED="$APP_NAME/Contents/Resources/pi-engine/pi"
+COMPUTER_BUNDLED="$APP_NAME/Contents/Resources/BotsTeam-computer-use"
 plutil -lint "$APP_NAME/Contents/Info.plist"
 
 # Stable local identity (scripts/make-signing-identity.sh) when available, so
@@ -68,6 +73,8 @@ fi
 echo "Bundled Pi $BUNDLED_VERSION"
 codesign --force --sign "$SIGN_ID" --identifier com.chi.botsteam.backend "$APP_NAME/Contents/Resources/BotsTeam-backend"
 codesign --verify --strict "$APP_NAME/Contents/Resources/BotsTeam-backend"
+codesign --force --sign "$SIGN_ID" --identifier com.chi.botsteam.computer-use "$COMPUTER_BUNDLED"
+codesign --verify --strict "$COMPUTER_BUNDLED"
 test -f "$APP_NAME/Contents/Resources/remote/manifest.json"
 # The generated index drives signing as well as installation and validation.
 while IFS= read -r relative; do
@@ -80,6 +87,7 @@ echo "=== 5. Outer signature (local identity or ad-hoc; not notarization or TCC 
 codesign --force --deep --sign "$SIGN_ID" --identifier com.chi.botsteam "$APP_NAME"
 codesign --verify --deep --strict "$APP_NAME"
 codesign --verify --strict "$PI_BUNDLED"
+codesign --verify --strict "$COMPUTER_BUNDLED"
 codesign -dv --verbose=4 "$APP_NAME" 2>&1 | grep -E 'Identifier|Signature|Format|CodeDirectory|Authority'
 codesign -d -r- "$APP_NAME" 2>&1 | grep designated
 echo "Built $ROOT_DIR/$APP_NAME — Electron/Chromium; no external Chrome/Node; existing Go/Pi/data retained."

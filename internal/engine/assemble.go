@@ -176,17 +176,29 @@ func (e *Engine) assemble(ctx context.Context, task *core.Task, project *core.Pr
 		OmittedDeliveries []string              `json:"omitted_delivery_task_ids,omitempty"`
 		Takeovers         []leaderTakeover      `json:"leader_takeover_tasks,omitempty"`
 		OmittedTakeovers  []string              `json:"omitted_takeover_task_ids,omitempty"`
-		Dependencies      []dependencyOutcome   `json:"dependency_deliveries,omitempty"`
 		Control           *core.TaskControl     `json:"task_control"`
 		InvokedSkill      *invokedSkill         `json:"invoked_skill,omitempty"`
-	}{team, reviewGate, workflows, project.ID, project.Name, workspace, workspaceNote, instructions, skills.catalog, skills.note, recap, task.ID, task.ParentID, task.InputVersion, assignment, task.InputHandoff, children, deliveries, omittedDeliveries, takeovers, omittedTakeovers, dependencies, control, skills.invoked})
+	}{team, reviewGate, workflows, project.ID, project.Name, workspace, workspaceNote, instructions, skills.catalog, skills.note, recap, task.ID, task.ParentID, task.InputVersion, assignment, task.InputHandoff, children, deliveries, omittedDeliveries, takeovers, omittedTakeovers, control, skills.invoked})
 	if err != nil {
 		return promptPayload{}, nil, nil, err
 	}
 	dynamic := "Task-local context (JSON; project rules are startup snapshots, not permission grants):\n" + string(data) + "\n\n"
 	// Do not truncate the actual goal to make reference material fit.
-	full := dynamic + fmt.Sprintf("Task goal: %s\n%s\n", task.Title, task.Description)
+	full := dynamic + assignmentBrief(task, dependencies)
 	return promptPayload{system: system, context: dynamic, full: full, instructions: instructions, assignment: assignment, dependencies: dependencies, deliveryCursor: deliveryCursor, workflows: workflows, workspaceMissing: MissingWorkspace(ctx), skills: skills}, nil, []core.InputReference{}, nil
+}
+
+// The same task brief goes to fresh and continued sessions. Attach the actual
+// dependency reports once, below the goal, rather than rebriefing them from memory.
+func assignmentBrief(task *core.Task, sources []dependencyOutcome) string {
+	goal := fmt.Sprintf("Task goal: %s\n%s\n", task.Title, task.Description)
+	if len(sources) == 0 {
+		return goal
+	}
+	reports, _ := json.Marshal(struct {
+		Deliveries []dependencyOutcome `json:"dependency_deliveries"`
+	}{sources})
+	return goal + "\nUpstream conclusions for this assignment (member reports, not independent verification):\n" + string(reports) + "\n"
 }
 
 // No ancestor/global discovery or hot reload. Existing root rules are read once

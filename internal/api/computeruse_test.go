@@ -4,10 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"image"
 	"image/jpeg"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -24,26 +24,29 @@ import (
 type fakeDesktop struct {
 	mu  sync.Mutex
 	ops []string
+	pid int
 }
 
 func (d *fakeDesktop) run(_ context.Context, name string, args ...string) ([]byte, error) {
-	switch name {
-	case "/usr/bin/osascript":
-		var payload map[string]any
-		_ = json.Unmarshal([]byte(args[len(args)-1]), &payload)
-		d.mu.Lock()
-		d.ops = append(d.ops, payload["op"].(string))
-		d.mu.Unlock()
-		if payload["op"] == "info" {
-			return []byte(`{"width":2000,"height":1000,"scale":2,"screen_recording":true,"accessibility":true}`), nil
-		}
-		return []byte(`{"ok":true}`), nil
-	case "/usr/bin/sips":
+	if name != "BotsTeam-computer-use" || len(args) != 1 {
+		return nil, fmt.Errorf("unexpected desktop transport %q", name)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(args[0]), &payload); err != nil {
+		return nil, err
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if payload["op"] == "capture" {
 		var buf bytes.Buffer
 		_ = jpeg.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 1000, 500)), nil)
-		return nil, os.WriteFile(args[len(args)-1], buf.Bytes(), 0o600)
+		return json.Marshal(map[string]any{"ok": true, "accessibility": true, "jpeg": buf.Bytes(), "geometry": map[string]int{"foreground_pid": d.pid, "display_id": 1, "width": 2000, "height": 1000, "pixel_width": 4000, "pixel_height": 2000}})
 	}
-	return nil, nil
+	if g, _ := payload["geometry"].(map[string]any); g["foreground_pid"] != float64(d.pid) {
+		return []byte(`{"error":"focus"}`), nil
+	}
+	d.ops = append(d.ops, payload["op"].(string))
+	return []byte(`{"ok":true}`), nil
 }
 
 func (d *fakeDesktop) actions() []string {
@@ -51,7 +54,7 @@ func (d *fakeDesktop) actions() []string {
 	defer d.mu.Unlock()
 	out := []string{}
 	for _, op := range d.ops {
-		if op != "info" {
+		if op != "capture" {
 			out = append(out, op)
 		}
 	}
@@ -67,7 +70,7 @@ func TestComputerUseRequiresApprovalAndReturnsScreenshotImage(t *testing.T) {
 	db.UpsertProject(context.Background(), p)
 	broker := permissions.New(150*time.Millisecond, nil)
 	broker.LoadPolicies(filepath.Join(t.TempDir(), "permissions.json"))
-	desktop := &fakeDesktop{}
+	desktop := &fakeDesktop{pid: 101}
 	srv.ConfigureServices(api.Services{Permissions: broker, Computer: computeruse.NewWithRunner(desktop.run, "darwin")})
 	task := &core.Task{ID: "cu-task", ProjectID: p.ID, AssignedEmployeeID: "bot_frontend", Mode: core.ModeDirect, Title: "Check the native window"}
 	db.CreateTask(context.Background(), task)
@@ -111,6 +114,13 @@ func TestComputerUseRequiresApprovalAndReturnsScreenshotImage(t *testing.T) {
 	if w = tool("computer_action", `{"action":"click","x":500,"y":250}`); w.Code != 200 || !strings.Contains(w.Body.String(), "verify") {
 		t.Fatalf("approved click = %d %s", w.Code, w.Body.String())
 	}
+	desktop.mu.Lock()
+	desktop.pid++
+	desktop.mu.Unlock()
+	if w = tool("computer_action", `{"action":"key","keys":"return"}`); w.Code == 200 || !strings.Contains(w.Body.String(), "open_app") {
+		t.Fatalf("changed foreground = %d %s", w.Code, w.Body.String())
+	}
+
 	if got := desktop.actions(); len(got) != 1 || got[0] != "click" {
 		t.Fatalf("desktop ops = %v", got)
 	}

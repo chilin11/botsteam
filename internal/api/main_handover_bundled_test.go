@@ -91,7 +91,7 @@ func TestBundledProjectMainBotHandoverKeepsConversationHistory(t *testing.T) {
 			t.Fatalf("model switch lost %q", want)
 		}
 	}
-	if !strings.Contains(first.system, "=== Team Leader ===") || strings.Contains(second.system, "=== Team Leader ===") || strings.Contains(third.system, "=== Team Leader ===") || !strings.Contains(fourth.system, "=== Team Leader ===") {
+	if !strings.Contains(first.system, "=== Team coordination ===") || strings.Contains(second.system, "=== Team coordination ===") || strings.Contains(third.system, "=== Team coordination ===") || !strings.Contains(fourth.system, "=== Team coordination ===") {
 		t.Fatal("the selected Bot's current system role was not applied")
 	}
 	if !strings.Contains(first.tools, `"delegate_task"`) || strings.Contains(second.tools, `"delegate_task"`) || !strings.Contains(fourth.tools, `"delegate_task"`) {

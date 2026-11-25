@@ -13,7 +13,7 @@
       if (window.ResizeObserver && slot) { this.resize = new ResizeObserver(() => this.schedule()); this.resize.observe(slot); }
       if (window.MutationObserver) {
         this.mutations = new MutationObserver(() => this.schedule());
-        this.mutations.observe(document.body, { attributes: true, subtree: true, childList: true, attributeFilter: ["class", "hidden", "style"] });
+        this.mutations.observe(document.body, { attributes: true, subtree: true, childList: true, attributeFilter: ["class", "hidden", "style", "open"] });
       }
     }
     changed(state) {
@@ -65,7 +65,7 @@
     present() {
       if (!this.scope) return;
       const slot = this.o.slot(), rect = slot?.getBoundingClientRect();
-      const overlay = [...document.querySelectorAll(".grok-modal-overlay.active, #composer-popover:not([hidden]), [role='menu']:not([hidden]), [role='listbox']:not([hidden])")].some(el => el.getClientRects().length > 0);
+      const overlay = [...document.querySelectorAll("#question-dialog[open], .grok-modal-overlay.active, #composer-popover:not([hidden]), [role='menu']:not([hidden]), [role='listbox']:not([hidden])")].some(el => el.getClientRects().length > 0);
       const visible = !!slot && !slot.hidden && this.o.visible() && !overlay && !!rect && rect.width > 0 && rect.height > 0;
       const bounds = visible ? { x: rect.x, y: rect.y, width: rect.width, height: rect.height } : undefined;
       const message = { op: "present", scope: this.scope, visible, ...(bounds ? { rect: bounds } : {}) }, stamp = JSON.stringify(message);

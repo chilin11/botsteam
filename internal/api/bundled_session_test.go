@@ -55,7 +55,7 @@ func TestBundledLeaderResumesSameSessionWithStableCacheKey(t *testing.T) {
 		}
 		msgs := string(body.Messages)
 		role := "worker"
-		if strings.Contains(msgs, "=== Team Leader ===") {
+		if strings.Contains(msgs, "=== Team coordination ===") {
 			role = "leader"
 		}
 		names := []string{}
@@ -272,11 +272,14 @@ func TestBundledLeaderResumesSameSessionWithStableCacheKey(t *testing.T) {
 	if worker[2].affinity != worker[0].affinity || strings.Join(worker[2].tools, ",") != strings.Join(worker[0].tools, ",") {
 		t.Fatal("member continuation changed its affinity/toolset")
 	}
-	if worker[3].affinity == worker[0].affinity || strings.Contains(worker[3].messages, "Task goal: Write page") || strings.Contains(worker[3].messages, "Wrote page.html.") || strings.Contains(worker[3].messages, "New delegated assignment") || !strings.Contains(worker[3].messages, "Task goal: Continue page in round three") {
-		t.Fatal("a new Leader round must start a new member history, not replay its earlier tools/replies")
+	// A later Leader round seconds later finds the member's cache warm: it
+	// continues the same conversation session byte-for-byte and only appends the
+	// new assignment (cold caches start fresh; see engine cache_window tests).
+	if worker[3].affinity != worker[0].affinity || !strings.HasPrefix(worker[3].messages, worker[2].messages[:len(worker[2].messages)-1]) || strings.Count(worker[3].messages, "Task goal: Write page") != 1 || !strings.Contains(worker[3].messages, "New delegated assignment") || !strings.Contains(worker[3].messages, "Task goal: Continue page in round three") {
+		t.Fatal("a later round with a warm cache must extend the member's conversation session, not restart or resend it")
 	}
 	if strings.Join(worker[3].tools, ",") != strings.Join(worker[0].tools, ",") {
-		t.Fatal("a fresh member session must keep the stable tool schemas")
+		t.Fatal("a continued member session must keep the stable tool schemas")
 	}
 	has := func(names []string, n string) bool {
 		for _, name := range names {
@@ -297,8 +300,14 @@ func TestBundledLeaderResumesSameSessionWithStableCacheKey(t *testing.T) {
 	if !has(first.tools, "task_result") || !has(worker[0].tools, "task_result") {
 		t.Fatal("Leader and member must both be able to retrieve full teammate replies")
 	}
-	entries, _ := os.ReadDir(sessions)
-	if len(entries) != 3 || !strings.HasPrefix(entries[0].Name(), "c-") || !strings.HasPrefix(entries[1].Name(), "w-") || !strings.HasPrefix(entries[2].Name(), "w-") {
-		t.Fatalf("one Leader session and one member session per Leader round expected, got %v", entries)
+	all, _ := os.ReadDir(sessions)
+	var entries []os.DirEntry
+	for _, entry := range all {
+		if entry.IsDir() {
+			entries = append(entries, entry)
+		}
+	}
+	if len(entries) != 2 || !strings.HasPrefix(entries[0].Name(), "c-") || !strings.HasPrefix(entries[1].Name(), "w-") {
+		t.Fatalf("one Leader session and one member session per conversation expected, got %v", entries)
 	}
 }

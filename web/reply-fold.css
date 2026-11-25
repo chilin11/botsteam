@@ -1,0 +1,22 @@
+/* Folded long replies (web/reply-fold.js): readable height, fade, explicit expand. */
+.message-markdown.reply-folded {
+  max-height: 440px;
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(to bottom, #000 72%, transparent);
+  mask-image: linear-gradient(to bottom, #000 72%, transparent);
+}
+.reply-fold-toggle {
+  display: inline-flex;
+  align-items: center;
+  margin: 6px 0 2px;
+  padding: 3px 0;
+  border: 0;
+  background: none;
+  color: var(--accent-cyan);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.reply-fold-toggle[hidden] { display: none; }
+.reply-fold-toggle:hover { text-decoration: underline; }
+.reply-fold-toggle:focus-visible { outline: 2px solid var(--accent-cyan); outline-offset: 2px; border-radius: 4px; }

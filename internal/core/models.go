@@ -66,18 +66,22 @@ type Employee struct {
 	Name             string    `json:"name"`
 	Role             string    `json:"role"` // e.g. "leader", "backend", "frontend", "reviewer"
 	Avatar           string    `json:"avatar"`
-	TaskLevel        string    `json:"task_level"`     // e.g. "senior", "mid", "junior"
-	ProviderID       string    `json:"provider_id"`    // provider name in Pi models.json or CPA gateway
-	ModelID          string    `json:"model_id"`       // model identifier
-	Disabled         bool      `json:"-"`              // explicit local opt-out, independent of model configuration
-	ThinkingLevel    string    `json:"thinking_level"` // off, minimal, low, medium, high, xhigh, max
-	Instructions     string    `json:"instructions"`   // system prompt guidance
+	TaskLevel        string    `json:"task_level"`               // e.g. "senior", "mid", "junior"
+	ProviderID       string    `json:"provider_id"`              // provider name in Pi models.json or CPA gateway
+	ModelID          string    `json:"model_id"`                 // model identifier
+	Disabled         bool      `json:"-"`                        // explicit local opt-out, independent of model configuration
+	ThinkingLevel    string    `json:"thinking_level"`           // off, minimal, low, medium, high, xhigh, max
+	FastMode         bool      `json:"fast_mode"`                // OpenAI Responses priority tier (service_tier: "priority")
+	Instructions     string    `json:"instructions"`             // system prompt guidance
+	DispatchFocus    string    `json:"dispatch_focus,omitempty"` // coordinator-visible routing guidance, independent of private instructions
 	AutoCompact      bool      `json:"auto_compact"`
 	CompactThreshold int       `json:"compact_threshold"`
 	ToolCapabilities []string  `json:"tool_capabilities"` // nil preserves legacy defaults; empty disables all groups
 	CreatedAt        time.Time `json:"created_at"`
 	UpdatedAt        time.Time `json:"updated_at"`
 }
+
+const MaxDispatchFocusBytes = 480
 
 // HasConfiguredModel checks the stored selection, not runtime or conversation defaults.
 func (e *Employee) HasConfiguredModel() bool {

@@ -15,14 +15,16 @@ import (
 // Exact member selection stays with the Leader: role/focus cannot safely be inferred
 // from a model's price, name or a keyword in the task. Old callers may omit it.
 type WorkAssessment struct {
-	Class     string `json:"work_class"`
-	Reason    string `json:"selection_reason"`
-	Escalates string `json:"escalates_task_id,omitempty"`
+	Class         string   `json:"work_class"`
+	Reason        string   `json:"selection_reason"`
+	Escalates     string   `json:"escalates_task_id,omitempty"`
+	RequiredTools []string `json:"required_tools,omitempty"` // Indispensable configured tool groups, not permission grants.
 }
 
 type assignmentContext struct {
-	Assessment *WorkAssessment `json:"assessment"`
-	Level      string          `json:"member_level"`
+	AssignedBy string          `json:"assigned_by,omitempty"`
+	Assessment *WorkAssessment `json:"assessment,omitempty"`
+	Level      string          `json:"member_level,omitempty"`
 }
 
 const escalationRequiredPrefix = "ESCALATION_REQUIRED:"
@@ -56,6 +58,14 @@ func (a *WorkAssessment) validate() error {
 	if strings.TrimSpace(a.Reason) == "" || len(a.Reason) > 1024 || len(a.Escalates) > 128 {
 		return errors.New("assessment needs a bounded selection_reason (1–1024 bytes) and source task ID")
 	}
+	if err := core.ValidateToolCapabilities(a.RequiredTools); err != nil {
+		return err
+	}
+	for _, group := range a.RequiredTools {
+		if group == "planning" || group == "review" {
+			return fmt.Errorf("%s is not an execution tool group for ordinary delegated work", group)
+		}
+	}
 	if a.Escalates != "" && a.Class != "complex" {
 		return errors.New("escalates_task_id is only for continuing one settled ESCALATION_REQUIRED task with work_class=complex; omit it for new work")
 	}
@@ -88,16 +98,28 @@ func (e *Engine) planNodes(ctx context.Context, parentID string) ([]PlanNode, er
 }
 
 func (e *Engine) taskAssignment(ctx context.Context, task *core.Task) (*assignmentContext, error) {
+	if task.ParentID == "" {
+		return nil, nil
+	}
+	name, err := e.store.TaskAssignerName(ctx, task.ID)
+	if err != nil {
+		return nil, err
+	}
+	assignment := &assignmentContext{AssignedBy: name}
 	nodes, err := e.planNodes(ctx, task.ParentID)
 	if err != nil {
 		return nil, err
 	}
 	for _, node := range nodes {
 		if node.TaskID == task.ID && node.Assessment != nil {
-			return &assignmentContext{Assessment: node.Assessment, Level: node.Level}, nil
+			assignment.Assessment, assignment.Level = node.Assessment, node.Level
+			return assignment, nil
 		}
 	}
-	return nil, nil
+	if name == "" {
+		return nil, nil
+	}
+	return assignment, nil
 }
 
 // Called under Engine.mu before children are committed. All assessed delegation
@@ -105,6 +127,13 @@ func (e *Engine) taskAssignment(ctx context.Context, task *core.Task) (*assignme
 func (e *Engine) assessmentHandoff(ctx context.Context, parent *core.Task, target *core.Employee, a *WorkAssessment, seen map[string]bool) (*core.HandoffContract, error) {
 	if err := a.validate(); err != nil {
 		return nil, err
+	}
+	if a != nil {
+		for _, group := range a.RequiredTools {
+			if !core.AllowsToolCapability(target.ToolCapabilities, group) {
+				return nil, fmt.Errorf("%s lacks required tool group %q; check team_list and the task scope before assigning", target.Name, group)
+			}
+		}
 	}
 	if a == nil || a.Escalates == "" {
 		return nil, nil
@@ -117,7 +146,7 @@ func (e *Engine) assessmentHandoff(ctx context.Context, parent *core.Task, targe
 		return nil, err
 	}
 	if source == nil || source.ProjectID != parent.ProjectID || source.ParentID != parent.ID || source.Kind == core.TaskKindReview {
-		return nil, errors.New("escalation source must be a worker sibling in this Leader turn")
+		return nil, errors.New("escalation source must be a member task under the same parent")
 	}
 	if source.Status != core.TaskFailed || !needsCapabilityEscalation(source, source.ResultSummary) || e.jobs[source.ID] != nil {
 		return nil, errors.New("escalation needs a fully settled ESCALATION_REQUIRED delivery, not running work or an execution/environment failure")

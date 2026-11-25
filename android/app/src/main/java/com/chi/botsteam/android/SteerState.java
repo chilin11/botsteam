@@ -59,7 +59,8 @@ final class SteerState {
         visible.sort(Comparator.comparingLong(entry -> entry.order));
         List<ChatState.Message> out = new ArrayList<>();
         for (ChatState.Message message : original) {
-            if (message.run == null || message.user) { out.add(message); continue; }
+            // Member rows already follow segment/steer boundaries. Re-projecting their shared Run would duplicate them.
+            if (message.run == null || message.user || message.member) { out.add(message); continue; }
             ChatState.Run source = message.run;
             TreeMap<Long, List<ChatState.Segment>> groups = new TreeMap<>();
             for (ChatState.Segment segment : source.segments) groups.computeIfAbsent(boundary(visible, segment.order), ignored -> new ArrayList<>()).add(segment);

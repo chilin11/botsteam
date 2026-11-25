@@ -94,8 +94,33 @@
     run.messageIndex = data.index;run.messageTime = event.created_at;return true;
   };
   const interrupted = type => ["tool_execution_start","tool_execution_end","question_pending","question_answered","question_cancelled","permission_requested","permission_pending","permission_granted","permission_denied","team_plan"].includes(type);
+  function streamedSpeech(run) {
+    if (!run?.text) return [];
+    if (!run.segments?.length) return [{id:`${run.id}:stream`, start:0, time:run.time, text:run.text}];
+    return run.segments.map(segment => ({...segment, text:run.text.slice(segment.start, segment.end)}));
+  }
+  // Member delivery and stream are independent records. Remove only an observed
+  // overlap; a terminal reply that did not stream must not erase the last milestone.
+  function memberSpeech(run, final) {
+    const blocks = streamedSpeech(run), last = blocks.at(-1);
+    if (typeof final !== "string" || !final.trim()) return blocks;
+    let result = {id:`${run?.id}:final`, time:run?.endedAt, text:final, final:true};
+    if (last && !(run.messageIndex && run.messageIndex !== last.messageIndex)) {
+      const boundary = !run.messageIndex && run.speechBreak;
+      // Some saved replies include the whole stream: retain its real sections.
+      if (!boundary && blocks.length > 1 && final.startsWith(run.text)) {
+        result = {...last, text:final.slice(last.start), final:true}; blocks.pop();
+      } else if (!boundary && (final === last.text || final.startsWith(last.text))) {
+        result = {...last, text:final, final:true}; blocks.pop();
+      } else if (!run.messageIndex && !boundary && last.text.endsWith(final)) {
+        // Legacy uninterrupted deltas may end with the exact durable final reply.
+        last.text = last.text.slice(0, -final.length);
+      }
+    }
+    return [...blocks, result];
+  }
   function speech(run,text,continued) {
-    let blocks=(run.segments||[]).map(segment=>({...segment,text:run.text.slice(segment.start,segment.end)}));
+    let blocks=streamedSpeech(run);
     if(run.terminal && run.status==="failed") {
       const summary=startupText(run.startup,false) || text || failureText(run.failure);
       if(summary)blocks.push({id:`${run.id}:failure`,start:run.text.length,time:run.endedAt,text:summary,final:true,startup:run.startup,failure:run.failure,retry:run.lastRetry,runID:run.runID});
@@ -148,10 +173,14 @@
       if (event.type === "image_generated" && (!image || state.imageIDs.has(image.id))) return true;
       if (event.type === "team_plan") {
         // The owning Run is the latest one seen before this plan (same rule as
-        // project()); remember how much of its text preceded the plan so the
-        // pipeline renders between the Leader's opening words and what follows.
+        // project()). Words the Leader keeps saying until it yields (waiting for
+        // members or the user) are still its dispatch message, so the pipeline
+        // renders after them; only speech after that yield follows the pipeline.
         const ownerKey=[...state.runs.keys()].at(-1),owner=ownerKey===undefined?null:state.runs.get(ownerKey);
-        if (Array.isArray(data.tasks) && data.tasks.length <= 9 && data.tasks.every(work => work && typeof work.title === "string" && (!work.depends_on || Array.isArray(work.depends_on)))) state.plans.set(event.id, {id:`plan:${event.id}`,kind:"plan",plan:data,time:event.created_at,eventID:event.id,ownerKey,textAt:owner?owner.text.length:0});
+        if (Array.isArray(data.tasks) && data.tasks.length <= 9 && data.tasks.every(work => work && typeof work.title === "string" && (!work.depends_on || Array.isArray(work.depends_on)))) {
+          const plan={id:`plan:${event.id}`,kind:"plan",plan:data,time:event.created_at,eventID:event.id,ownerKey,textAt:owner?owner.text.length:0};
+          state.plans.set(event.id, plan);if(owner&&!owner.terminal)(owner.openPlans ||= []).push(plan);
+        }
         if(owner&&!owner.messageOpen)owner.speechBreak=true;
       }
       if (!["auto_retry_start","auto_retry_end","image_generated","run_starting","run_ready","text_delta","thinking_delta","assistant_message_start","assistant_message_end","task_phase","tool_execution_start","tool_execution_end","loop_round","task_completed","task_failed","task_cancelled","task_interrupted"].includes(event.type)&&!event.type.startsWith("permission_")&&!event.type.startsWith("question_")) return true;
@@ -172,6 +201,7 @@
       if(event.type==="loop_round" && Number.isSafeInteger(data.round) && Number.isSafeInteger(data.max_rounds) && data.round>=1 && (data.max_rounds===0 || data.round<=data.max_rounds))run.loopRound={round:data.round,max:data.max_rounds};
       messageBoundary(run,event,data);
       if(!run.messageOpen&&(interrupted(event.type)||event.type.startsWith("permission_")||event.type==="task_phase"&&data.phase==="waiting_children"))run.speechBreak=true;
+      if(run.openPlans?.length&&(event.type==="task_phase"&&data.phase==="waiting_children"||event.type==="question_pending")){for(const plan of run.openPlans)plan.yieldAt=run.text.length;run.openPlans=[];}
       if (event.type === "text_delta") {
         if(event.payload){let segment=run.segments.at(-1);if(!segment||run.speechBreak){segment={id:`${run.id}:speech:${event.id||run.segments.length}`,eventID:event.id,start:run.text.length,end:run.text.length,time:event.created_at,messageIndex:run.messageIndex};run.segments.push(segment);}run.text+=event.payload;segment.end=run.text.length;run.speechBreak=false;}
         run.phase="typing";run.textAt=Date.parse(event.created_at)||0;run.lastStream="text";
@@ -243,13 +273,16 @@
           // A working Leader (e.g. waiting for its members) stays visible as a
           // status line next to the Pipeline; only idle empty entries collapse.
           if (!plans.length && !text && !run.thinking && !run.images?.size && state.plans.size && (!latest || (task.status==="pending" && !activity))) continue;
-          // Split the Leader's words around its first plan: opening text, the
-          // pipeline, then anything it said after delegating in the same Run.
+          // Split the Leader's words around its first plan: its dispatch message
+          // (everything said before yielding to members or the user), the
+          // pipeline, then anything it said in the same Run after that yield.
+          // Older Runs that ended without a recorded yield keep the plan offset.
+          const splitAt=plan=>Number.isInteger(plan?.yieldAt)?plan.yieldAt:run.terminal?plan?.textAt:undefined;
           const anchor=plans.find(plan=>Number.isInteger(plan.textAt)&&state.runs.get(plan.ownerKey)===run);
           const blocks=speech(run,text,real.indexOf(run)>0&&real.slice(0,real.indexOf(run)).some(previous=>previous.text||previous.finalText));
           // Only a failed task's own Go summary may be localized, never a model reply that happens to match.
           if(run.finalText==null&&latest&&["failed","cancelled","interrupted"].includes(task.status)&&task.result_summary&&text===task.result_summary)for(const block of blocks)if(block.text===text)block.engine=true;
-          const planAt=anchor&&blocks.some(block=>block.start+block.text.length>anchor.textAt)?anchor.textAt:undefined;
+          const anchorAt=splitAt(anchor),planAt=Number.isInteger(anchorAt)&&blocks.some(block=>block.start+block.text.length>anchorAt)?anchorAt:undefined;
           const pendingImages=latest&&!run.terminal&&!terminal(status)?[...(run.pendingImages?.values()||[])]:[];
           const entry={...run,images:[...(run.images?.values() || [])],pendingImages,kind:"reply",task,latest,status,text,speech:blocks,activity,plans,planAt,runID:run.runID || (latest?task.run_id:"") || ""};
           // First actual speech fixes a member's place; completion cannot move it
@@ -265,8 +298,8 @@
             for(const cut of [...cuts,null]) {
               const to=cut?cut.textAt:Infinity, part=speechRange(blocks,from,to), lastPart=!cut;
               const partPlans=plans.filter(plan=>(!previous||plan.eventID>previous.eventID)&&(!cut||plan.eventID<cut.eventID));
-              const anchor=partPlans.find(plan=>Number.isInteger(plan.textAt)&&state.runs.get(plan.ownerKey)===run);
-              const partPlanAt=anchor&&part.some(block=>block.start+block.text.length>anchor.textAt)?anchor.textAt:undefined;
+              const anchor=partPlans.find(plan=>Number.isInteger(plan.textAt)&&state.runs.get(plan.ownerKey)===run),partAt=splitAt(anchor);
+              const partPlanAt=Number.isInteger(partAt)&&part.some(block=>block.start+block.text.length>partAt)?partAt:undefined;
               if(part.length || lastPart || partPlans.length) entries.push({...entry,id:previous?`${run.id}:after:${previous.id}`:entry.id,time:previous?.time||entry.time,eventID:previous?(previous.eventID||0)+0.5:entry.eventID,text:part.map(b=>b.text).join(""),speech:part,latest:lastPart&&entry.latest,activity:lastPart?entry.activity:null,plans:partPlans,planAt:partPlanAt,images:lastPart?entry.images:[],pendingImages:lastPart?entry.pendingImages:[],thinking:previous?"":entry.thinking});
               if(cut){from=cut.textAt;previous=cut;}
             }
@@ -427,7 +460,7 @@
       row._marker.hidden=!timed;row._label.hidden=true;row._label.textContent="";
       row._time.hidden=!timed;row._time.textContent="";
       if(timed){row._time.dateTime=block.time;row._time.textContent=new Date(at).toLocaleTimeString(options.english?"en-GB":"zh-CN",{hour12:false});row._time.title=block.time;}
-      const stamp=JSON.stringify([block.text,block.engine,block.startup,block.failure,block.retry,block.runID,options.english,options.root,options.version]);
+      const stamp=JSON.stringify([block.text,block.plain,block.engine,block.startup,block.failure,block.retry,block.runID,options.english,options.root,options.version]);
       if(row._stamp!==stamp){
         if(block.startup)row._body.textContent=startupText(block.startup,!!options.english);
         else if(block.failure){
@@ -441,7 +474,7 @@
           if(typeof block.runID==="string" && /^[A-Za-z0-9_-]{1,128}$/.test(block.runID))lines.push(`Run: ${block.runID}`);
           if(block.retry)lines.push(`${en?"Last observed automatic retry":"最后观察到的自动重试"}: ${block.retry.attempt}/${block.retry.max}`);
           details.append(summary,...lines.map(line=>node("div","",line)));row._body.replaceChildren(head,...body.map(line=>node("p","pi-failure-note",line)),details);
-        }else{const shown=block.engine?engineSummary(block.text,!!options.english):block.text;if(window.BotsTeamMessages?.render)window.BotsTeamMessages.render(row._body,shown,options);else row._body.textContent=shown;}
+        }else{const shown=block.engine?engineSummary(block.text,!!options.english):block.text;if(!block.plain && window.BotsTeamMessages?.render)window.BotsTeamMessages.render(row._body,shown,options);else row._body.textContent=shown;}
         row._stamp=stamp;
       }
       desired.push(row);
@@ -449,6 +482,7 @@
     reconcile(container,desired);for(const [id,row]of rows)if(!desired.includes(row))rows.delete(id);
   }
   Messages.renderSpeech=renderSpeech;
+  Messages.memberSpeech=memberSpeech;
   Messages.speechRange=speechRange;
   window.BotsTeamMessageProjection = Messages;
   window.BotsTeamConversationUI = ConversationUI;

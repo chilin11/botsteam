@@ -119,7 +119,7 @@ func TestBundledSteerWaitsForLeaderResumption(t *testing.T) {
 		system, _, _ := body.text()
 		raw, _ := json.Marshal(body)
 		text := string(raw)
-		if strings.Contains(system, "=== Team Leader ===") {
+		if strings.Contains(system, "=== Team coordination ===") {
 			if strings.Contains(text, "Delegated work has settled") {
 				select {
 				case resumed <- text:
@@ -253,7 +253,7 @@ func TestBundledSteerWithStaleRunIDAfterLeaderResumes(t *testing.T) {
 	f := newScheduledFixture(t, func(body scheduledModelRequest, n int) scheduledReply {
 		system, _, _ := body.text()
 		raw, _ := json.Marshal(body)
-		if strings.Contains(system, "=== Team Leader ===") {
+		if strings.Contains(system, "=== Team coordination ===") {
 			if strings.Contains(string(raw), "Delegated work has settled") {
 				resumedOnce.Do(func() { close(resumedStarted) })
 				select {

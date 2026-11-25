@@ -94,7 +94,7 @@
       this.toggle.setAttribute("aria-expanded", "false");
       this.panel = node("div"); this.panel.hidden = true; this.panel.id = "team-templates-panel";
       this.toggle.setAttribute("aria-controls", this.panel.id);
-      this.panel.append(this.label("p", "仅导出已保存的原始名称和设置，不改变草稿。角色指令可能包含个人信息或密钥，分享前请检查。协调员默认不选；若选中，其职责将以架构设计导出，不会创建第二个协调员。", "Exports stored names and settings only; drafts are untouched. Check instructions for personal information or secrets before sharing. The Coordinator is not selected by default; if included, its responsibility is exported as architecture design, not as a second Coordinator."));
+      this.panel.append(this.label("p", "仅导出已保存的原始名称和设置，不改变草稿。第 1 版模板不含派工说明；新成员默认沿用角色指令首段。角色指令可能包含个人信息或密钥，分享前请检查。协调员默认不选；若选中，其职责将以架构设计导出，不会创建第二个协调员。", "Exports stored names and settings only; drafts are untouched. Version 1 templates omit the delegation note; new members use the first paragraph of their instructions by default. Check instructions for personal information or secrets before sharing. The Coordinator is not selected by default; if included, its responsibility is exported as architecture design, not as a second Coordinator."));
       this.selection = node("div", undefined, "team-template-selection");
       this.download = this.button("导出所选 JSON", "Export selected JSON", () => this.exportSelected());
       this.file = node("input"); this.file.type = "file"; this.file.accept = ".json,application/json";

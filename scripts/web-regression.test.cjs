@@ -74,9 +74,9 @@ function fixture(initialStorage = {}, markdown = false, scroll = false) {
     setLanguageForTest: value => { currentLang = value; }, setProviders: value => { configuredProviders = value; },
     project: () => currentProject, view: () => currentView, setCurrentProject: p => { currentProject = p; },
     setProjects: p => { projects = p; }, setEmployees: e => { employees = e; }, refs: () => taskCards, activeTasks: () => activeTaskIDs, setupTimelineScroll };`);
-  context.window={};
+  context.window={addEventListener(){}};
   if (scroll) { context.window.requestAnimationFrame = fn => frames.push(fn); context.ResizeObserver = class { constructor(fn) {this.fn=fn;observers.push(this);} observe() {} disconnect() {} }; }
-  vm.createContext(context);for(const file of [...(markdown?['vendor/marked.umd.js','markdown-dom.js','file-actions.js','workbench.js']:[]),'employee-targets.js','file-editor.js','remote.js','chat-state.js','chat-scroll.js','conversations.js','messages.js','activity.js','pipeline.js','team-block.js','context.js','localize.js','ssh-recovery.js','i18n.js','roles.js','plugins.js'])vm.runInContext(fs.readFileSync(path.join(root,'web',file),'utf8'),context);vm.runInContext(source, context);
+  vm.createContext(context);for(const file of [...(markdown?['vendor/marked.umd.js','markdown-dom.js','file-actions.js','workbench.js']:[]),'employee-targets.js','file-editor.js','remote.js','chat-state.js','chat-scroll.js','conversations.js','messages.js','activity.js','pipeline.js','team-block.js','context.js','localize.js','ssh-recovery.js','i18n.js','roles.js','plugins.js','download-status.js'])vm.runInContext(fs.readFileSync(path.join(root,'web',file),'utf8'),context);vm.runInContext(source, context);
   if (scroll) context.harness.setupTimelineScroll();
   context.harness.setEmployees(['bot_leader','bot','frontend','bot_frontend'].map((id,i)=>({id,name:id,role:i?'frontend':'leader',provider_id:'p',model_id:'m',enabled:true})));
   context.harness.setProjects([{ id: 'A' }, { id: 'B' }]); context.harness.switchProject('A');
@@ -460,21 +460,21 @@ test('team collaboration and direct coordinator chat have distinct localized lab
     const select = f.document.getElementById('dispatch-target-select');
     assert.equal(select.children[0].value, 'team');
     assert.doesNotMatch(select.children[0].textContent, /Leader|Coordinator|协调员/);
-    assert.match(select.children[1].children[0].textContent, lang === 'zh' ? /^协调员.*直聊/ : /^Coordinator.*Direct/);
+    assert.match(select.children[1].children[0].textContent, lang === 'zh' ? /^协调.*直聊/ : /^Coordinator.*Direct/);
     assert.match(select.children[1].label, lang === 'zh' ? /成员直聊/ : /Direct conversation/);
   }
 });
 
 test('preset employee names translate but user-custom names are preserved', () => {
   const f = fixture(); f.setLanguageForTest('en');
-  assert.equal(f.employeeDisplayName({ id: 'bot_backend_senior', name: '高级后端', role: 'backend' }), 'Advanced Backend');
-  assert.equal(f.employeeDisplayName({ id: 'bot_backend_senior', name: '高级后端工程师', role: 'backend' }), 'Advanced Backend');
-  assert.equal(f.employeeDisplayName({ id: 'bot_frontend', name: '前端工程师', role: 'frontend' }), 'Advanced Frontend');
-  assert.equal(f.employeeDisplayName({ id: 'bot_frontend_junior', name: '初级前端', role: 'frontend' }), 'Frontend Developer');
-  assert.equal(f.employeeDisplayName({ id: 'bot_reviewer', name: '代码审查', role: 'reviewer' }), 'Code Reviewer');
+  assert.equal(f.employeeDisplayName({ id: 'bot_backend_senior', name: '高级后端', role: 'backend' }), 'Backend');
+  assert.equal(f.employeeDisplayName({ id: 'bot_backend_senior', name: '进阶后端', role: 'backend' }), 'Backend');
+  assert.equal(f.employeeDisplayName({ id: 'bot_frontend', name: '前端工程师', role: 'frontend' }), 'Frontend');
+  assert.equal(f.employeeDisplayName({ id: 'bot_designer', name: '设计', role: 'designer' }), 'Designer');
+  assert.equal(f.employeeDisplayName({ id: 'bot_reviewer', name: '代码审查', role: 'reviewer' }), 'Reviewer');
   f.setLanguageForTest('zh');
-  assert.equal(f.employeeDisplayName({ id: 'bot_backend_junior', name: '初级后端工程师', role: 'backend' }), '后端开发');
-  assert.equal(f.employeeDisplayName({ id: 'bot_leader', name: 'Leader (团队主管)', role: 'leader' }), '协调员');
+  assert.equal(f.employeeDisplayName({ id: 'bot_tester', name: '测试', role: 'qa' }), '测试');
+  assert.equal(f.employeeDisplayName({ id: 'bot_leader', name: 'Leader (团队主管)', role: 'leader' }), '协调');
   f.setLanguageForTest('en');
   assert.equal(f.employeeDisplayName({ id: 'bot_leader', name: 'My custom captain', role: 'leader' }), 'My custom captain');
   assert.equal(f.projectDisplayName({id:'proj_botsteam',name:'botsteam (当前工作区)',root_path:'/Users/test/project'}),'project');
@@ -725,7 +725,7 @@ test('roles panel renders dual-pane cards and default capability checkboxes, pre
   assert.doesNotMatch(html, /<option value="operator"/, 'operator is no longer an offered role');
 
   cardsList.children[1].listeners.click();
-  assert.equal(f.document.getElementById('role-display-heading').textContent, 'Advanced Frontend');
+  assert.equal(f.document.getElementById('role-display-heading').textContent, 'Frontend');
   const chips = f.document.getElementById('role-capabilities-chips');
   const computer = chips.children.find(chip => /Computer Use/.test(chip.textContent));
   assert.ok(computer && computer.children[0].type === 'checkbox' && computer.children[0].checked, 'legacy null capabilities default Computer Use on and remain editable');
@@ -971,15 +971,25 @@ test('Leader words retain their team block; members never show cards, stage tags
   f.handleStreamEvent({id:1,task_id:'task',run_id:'run1',type:'run_starting',payload:'{}',created_at:at(1)});
   f.handleStreamEvent({id:2,task_id:'task',run_id:'run1',type:'text_delta',payload:'I will split the work.',created_at:at(2)});
   f.handleStreamEvent({id:3,task_id:'task',type:'team_plan',payload:JSON.stringify(plan),created_at:at(3)});
-  f.handleStreamEvent({id:4,task_id:'task',run_id:'run1',type:'text_delta',payload:' Waiting for the page.',created_at:at(4)});
-  f.renderTimeline([root, {...task('running'), id:'child-page', parent_id:'task', channel:'project', assigned_employee_id:'bot_frontend', created_at:at(4)}]);
+  f.handleStreamEvent({id:4,task_id:'child-page',run_id:'runc',type:'text_delta',payload:'Member starts.',created_at:at(4)});
+  f.handleStreamEvent({id:5,task_id:'task',run_id:'run1',type:'text_delta',payload:' Waiting for the page.',created_at:at(5)});
+  f.handleStreamEvent({id:6,task_id:'task',run_id:'run1',type:'task_phase',payload:JSON.stringify({phase:'waiting_children'}),created_at:at(6)});
+  const tasks = [root, {...task('running'), id:'child-page', parent_id:'task', channel:'project', assigned_employee_id:'bot_frontend', created_at:at(3)}];
+  f.renderTimeline(tasks);
   const timeline = f.document.getElementById('chat-timeline'), board = descendants(timeline).find(node => node.className==='team-block');
   let card = board; while (card && !String(card.className).startsWith('chat-card ')) card = card.parentElement;
-  const body = card.children.find(node => node.className==='chat-summary-box'), slot = card.children.find(node => node.className==='chat-card-pipelines'), tail = card.children.find(node => node.className==='chat-summary-box chat-plan-tail');
-  assert.ok(tail && !tail.hidden, 'words after the plan render in their own block');
-  assert.ok(card.children.indexOf(body) < card.children.indexOf(slot) && card.children.indexOf(slot) < card.children.indexOf(tail), 'opening words, pipeline, then the rest');
-  assert.match(body.textContent, /I will split the work\./); assert.doesNotMatch(body.textContent, /Waiting for the page/);
-  assert.match(tail.textContent, /Waiting for the page\./);
+  const body = card.children.find(node => node.className==='chat-summary-box'), slot = card.children.find(node => node.className==='chat-card-pipelines');
+  let tail = card.children.find(node => node.className==='chat-summary-box chat-plan-tail');
+  assert.ok(!tail || tail.hidden, 'the dispatch message is not split by its own pipeline');
+  assert.ok(card.children.indexOf(body) < card.children.indexOf(slot), 'the whole dispatch message, then the pipeline');
+  assert.match(body.textContent, /I will split the work\..*Waiting for the page\./s);
+  // Words after the Leader yielded (same Run) follow the pipeline, in speaking order.
+  f.handleStreamEvent({id:7,task_id:'task',run_id:'run1',type:'text_delta',payload:'Page reviewed.',created_at:at(7)});
+  f.renderTimeline(tasks);
+  tail = card.children.find(node => node.className==='chat-summary-box chat-plan-tail');
+  assert.ok(tail && !tail.hidden && card.children.indexOf(slot) < card.children.indexOf(tail), 'dispatch message, pipeline, then later words');
+  assert.match(tail.textContent, /Page reviewed\./); assert.doesNotMatch(tail.textContent, /Waiting for the page/);
+  assert.match(body.textContent, /Waiting for the page\./); assert.doesNotMatch(body.textContent, /Page reviewed/);
   assert.equal(descendants(timeline).some(node => node.dataset?.taskId==='child-page' && String(node.className).startsWith('chat-card ')),false,'no member card in the timeline');
   assert.equal(descendants(timeline).some(node=>node.className==='chat-step-tag'),false);
   assert.equal(descendants(board).filter(node=>node.className==='team-chat-message').length,1);

@@ -21,12 +21,15 @@
       .replace(/(^|[^\w])_(?=\S)([^_\n]*?\S)_(?!\w)/g, "$1$2")
       .replace(/[ \t]+/g, " ");
   }
-  function firstSentence(text, max = 80) {
+  function firstSentence(text, max = 80, keepStop = false) {
     const lines = String(text || "").split("\n"), body = lines.filter(line => !/^\s{0,3}#{1,6}\s/.test(line));
     const line = plainText(body.some(part => part.trim()) ? body.join("\n") : text).split("\n").map(part => part.trim()).find(Boolean) || "";
     const match = line.match(/^.*?(?:[。！？]|[.!?](?=\s|$))/);
-    let sentence = (match ? match[0] : line).replace(/[。.]$/, "").trim();
-    if (max > 0 && sentence.length > max) sentence = sentence.slice(0, max - 1).trimEnd() + "…";
+    let sentence = match ? match[0] : line;
+    if (!keepStop) sentence = sentence.replace(/[。.]$/, "").trim();
+    if (max > 0 && sentence.length > max) {
+      const chars = Array.from(sentence); if (chars.length > max) sentence = chars.slice(0, max - 1).join("").trimEnd() + "…";
+    }
     return sentence;
   }
   function issueCount(text) {
@@ -36,6 +39,31 @@
   }
   const fileCount = handoff => new Set((handoff?.changed_files || []).filter(Boolean)).size;
   const conclusion = (handoff, reply, max = 80) => firstSentence(handoff?.headline, max) || firstSentence(handoff?.summary, max) || firstSentence(reply, max);
+  // A verdict already shown by the task badge is not the reviewer's explanation.
+  function memberHeadline(headline, final, state) {
+    const raw = String(final || "").trim(), verdict = raw.match(/^(?:\*\*|`)?(APPROVE|CHANGES_REQUESTED|ESCALATION_REQUIRED)\b(?:\*\*|`)?[\s:：.\-–—]*/);
+    const reason = firstSentence(headline, 120, true) || firstSentence(raw.slice(verdict?.[0].length || 0), 120, true);
+    const badge = {APPROVE:"approved", CHANGES_REQUESTED:"changes", ESCALATION_REQUIRED:"changes"};
+    return verdict && badge[verdict[1]] !== state ? [verdict[1], reason].filter(Boolean).join(" · ") : reason;
+  }
+  function memberContent(runs, final, task, node, headline, diagnostic) {
+    const project = window.BotsTeamMessageProjection.memberSpeech, run = runs.at(-1);
+    const earlier = runs.slice(0, -1).flatMap(previous => project(previous, previous.savedReply));
+    const current = project(run, final), result = current.at(-1)?.final ? current.pop() : null;
+    earlier.push(...current);
+    const saved = terminal(task?.status) && !diagnostic ? (run?.summary || task?.result_summary || "").replace(/\n\[bounded\]$/, "") : "";
+    // A distinct saved summary is still readable, but never a full reply.
+    // Do not repeat a stream preview (including a cancellation's WIP copy).
+    const previewCopy = saved && (run?.text?.includes(saved) || /^\[WIP\b/.test(saved));
+    const summary = !result && (!earlier.length || !previewCopy) ? saved : "";
+    const source = result ? "reply" : summary || headline ? "summary" : "stream";
+    // A cumulative final can start with the opening speech; in that case its
+    // actual final section, not a headline repeating the preamble, owns the result.
+    const repeatsOpening = headline && result && result.text !== final && earlier.some(block => firstSentence(block.text, 120) === firstSentence(headline, 120));
+    const compact = memberHeadline(repeatsOpening ? "" : headline, result?.text || summary, node.state);
+    const delivery = result || (summary || headline ? {id:`${node.id}:delivery`, text:summary || compact, time:run?.endedAt} : null);
+    return {earlier:earlier.filter(block => block.text.trim()), delivery, compact, source};
+  }
   function duration(ms, english) {
     if (!Number.isFinite(ms) || ms < 0) return "";
     const s = Math.round(ms / 1000), h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), sec = s % 60;
@@ -380,21 +408,22 @@
       root._stopOwners = new Map(stopRows.filter(row => row.live).map(row => [row.employeeID, row.taskID]));
       const spoken = [], pending = [], keep = new Set();
       for (const node of nodes) {
-        const task = input.tasksByID.get(node.work.task_id), run = this.o.run?.(node.work.task_id);
-        const final = task?.status === "failed" ? run?.savedReply : this.o.reply?.(node.work.task_id) ?? run?.savedReply;
-        const isFinal = terminal(task?.status) && typeof final === "string";
+        const id = node.work.task_id, task = input.tasksByID.get(id);
+        const runs = this.o.runs?.(id) || [], run = runs.at(-1);
+        const settled = ["completed", "failed"].includes(task?.status), final = settled ? run?.savedReply : undefined;
+        const headline = settled ? (task.handoff?.headline || this.o.handoff?.(task, !!input.latest && !collapsed)?.headline) : "";
         const projection = window.BotsTeamMessageProjection;
-        const diagnostic = task?.status === "failed" ? projection?.startupText?.(run?.startup, english) || projection?.failureText(run?.failure, english, run?.lastRetry) || "" : "";
-        const legacyFailure = !diagnostic && task?.status === "failed" && (run?.summary || task.result_summary);
-        const raw = String(isFinal ? final : legacyFailure || run?.text || (!diagnostic && terminal(task?.status) ? task.result_summary || "" : ""));
-        const source = isFinal ? "reply" : legacyFailure || !run?.text ? "summary" : "stream";
+        let diagnostic = task?.status === "failed" ? projection.startupText(run?.startup, english) || projection.failureText(run?.failure, english, run?.lastRetry) : "";
+        if (!diagnostic && task?.status === "failed" && final && run?.summary && !final.startsWith(run.summary.replace(/\n\[bounded\]$/, ""))) diagnostic = firstSentence(run.summary, 120, true);
+        const content = memberContent(runs, final, task, node, headline, diagnostic);
+        const first = content.earlier[0] || content.delivery, spokenHere = !!(first || diagnostic);
         let item = root._messages.get(node.id);
         if (!item) { item = this.buildMessage(root, node.id); root._messages.set(node.id, item); }
         setText(item.diagnostic, diagnostic); item.diagnostic.hidden = !diagnostic;
         keep.add(node.id);
-        this.renderMessage(root, item, {node, task, run, raw, source, english});
-        if (raw.trim() || diagnostic) {
-          if (!root._speechOrder.has(node.id)) root._speechOrder.set(node.id, {at: Date.parse(run?.segments?.[0]?.time || (terminal(task?.status) ? run?.endedAt : "") || run?.time || task?.created_at) || 0, seq: run?.segments?.[0]?.eventID || run?.endEventID || run?.eventID || 0, index: root._speechOrder.size});
+        this.renderMessage(root, item, {node, task, run, ...content, spokenHere, english});
+        if (spokenHere) {
+          if (!root._speechOrder.has(node.id)) root._speechOrder.set(node.id, {at: Date.parse(first?.time || run?.endedAt || run?.time || task?.created_at) || 0, seq: first?.eventID || run?.endEventID || run?.eventID || 0, index: root._speechOrder.size});
           spoken.push(item);
         } else pending.push(item);
       }
@@ -430,9 +459,9 @@
       setText(root._refs.label, `${root._refs.title.textContent} · ${tasksByID ? root._batchInfo.taskIDs.length : 0} ${pick(english, "项任务", "tasks")} · ${text}${history}`);
     }
     renderMessage(root, item, content) {
-      const {node, task, run, raw, source, english} = content, employeeID = task?.assigned_employee_id || node.work.assigned_employee_id || "", emp = this.o.employee(employeeID), name = this.nameOf(employeeID);
-      item.taskID = node.work.task_id; item.employeeID = employeeID; item.content = content;
-      item.li.dataset.taskId = item.taskID || node.id; item.li.dataset.state = node.state; item.li.dataset.spoken = String(!!raw.trim());
+      const {node, task, run, english} = content, employeeID = task?.assigned_employee_id || node.work.assigned_employee_id || "", emp = this.o.employee(employeeID), name = this.nameOf(employeeID);
+      item.taskID = node.work.task_id; item.employeeID = employeeID;
+      item.li.dataset.taskId = item.taskID || node.id; item.li.dataset.state = node.state; item.li.dataset.spoken = String(content.spokenHere);
       const avatarKey = `${employeeID}:${emp?.avatar || ""}:${emp?.role || ""}`;
       if (item.avatarKey !== avatarKey) { item.avatarKey = avatarKey; this.o.avatar(item.avatar, emp || {id: employeeID}, 24); }
       setText(item.name, name); item.name.title = pick(english, `查看 ${name} 的任务详情`, `Inspect ${name}'s task`);
@@ -448,28 +477,34 @@
       const actionable = node.state === "failed" && !!task && !task.control?.replacement_task_id && !!(this.o.continue || this.o.retry);
       item.actions.hidden = !actionable; setText(item.resume, pick(english, "继续", "Continue")); setText(item.reassign, pick(english, "改派…", "Reassign…"));
       item.resume.disabled = window.BotsTeamTargets?.available(emp) === false;
-      const key = JSON.stringify([raw, source, terminal(task?.status), english, this.o.version?.()]);
+      const key = JSON.stringify([content.earlier, content.delivery, content.compact, content.source, terminal(task?.status), english, this.o.version?.()]);
       if (key === item.replyKey) { clearTimeout(item.timer); item.timer = null; item.pending = null; return; }
       content.key = key;
-      if (node.state === "running" && item.replyRaw?.trim() && Date.now() - (item.replyAt || 0) < THROTTLE_MS) {
+      if (node.state === "running" && item.content?.spokenHere && Date.now() - (item.replyAt || 0) < THROTTLE_MS) {
         item.pending = content;
         if (!item.timer) item.timer = setTimeout(() => { item.timer = null; if (item.pending) { this.applyReply(root, item, item.pending); item.pending = null; } }, THROTTLE_MS);
       } else { clearTimeout(item.timer); item.timer = null; item.pending = null; this.applyReply(root, item, content); }
     }
     applyReply(root, item, content) {
-      const {raw, source, english} = content, text = source === "summary" ? raw.replace(/\n\[bounded\]$/, "") : raw;
-      item.replyKey = content.key; item.replyRaw = raw; item.replyAt = Date.now(); item.reply.hidden = !text.trim();
-      if (this.o.render) this.o.render(item.reply, text); else setText(item.reply, text);
-      item.source.hidden = !raw.trim() || source === "reply" || source === "stream" && !terminal(content.task?.status);
+      const {delivery, compact, source, english} = content;
+      item.content = content; item.replyKey = content.key; item.replyAt = Date.now();
+      item.source.hidden = source === "reply" || source === "stream" && (!content.earlier.length || !terminal(content.task?.status));
       setText(item.source, source === "summary" ? pick(english, "交付摘要 · 非完整回复", "Delivery summary · not the full reply") : pick(english, "过程发言 · 非最终回复", "Earlier speech · not a final reply"));
-      item.li.dataset.foldable = String(text.length > 360 || text.split("\n").length > 6);
+      item.li.dataset.foldable = String(!!delivery && delivery.text !== compact);
       item.expand.hidden = item.li.dataset.foldable !== "true";
       this.setExpanded(root, item);
     }
     setExpanded(root, item) {
       const open = root._openReplies.get(item.id) === true, english = root._ctx.english;
       item.li.dataset.expanded = String(open); item.expand.setAttribute("aria-expanded", String(open));
-      const source = item.content?.source;
+      const {earlier, delivery, compact, source} = item.content;
+      const blocks = [...earlier];
+      if (delivery) {
+        if (open || item.expand.hidden) blocks.push(delivery);
+        else if (compact) blocks.push({...delivery, id:`${delivery.id}:preview`, text:compact, plain:true});
+      }
+      item.reply.hidden = !blocks.length;
+      window.BotsTeamMessageProjection.renderSpeech(item.reply, blocks.map((block, i) => ({...block, continuation:i > 0})), {...this.o.markdownOptions?.(), english});
       setText(item.expand, open ? pick(english, "收起", "Collapse") : source === "summary" ? pick(english, "展开摘要", "Expand summary") : source === "reply" ? pick(english, "展开全文", "Read full reply") : pick(english, "展开发言", "Read message"));
     }
     buildMessage(root, id) {
@@ -488,5 +523,5 @@
       head.append(name, status, stop); content.append(head, task, item.diagnostic, source, reply, expand, actions); li.append(avatar, content); Object.assign(item, {actions, resume, reassign}); return item;
     }
   }
-  window.BotsTeamTeamBlock = Object.freeze({model, extras, batch, taskNodes, rowContent, summary, actionText, firstSentence, plainText, issueCount, duration, DelegationDiagram, UI});
+  window.BotsTeamTeamBlock = Object.freeze({model, extras, batch, taskNodes, rowContent, summary, actionText, firstSentence, memberHeadline, plainText, issueCount, duration, DelegationDiagram, UI});
 })();

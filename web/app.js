@@ -54,7 +54,7 @@
   let retryTask = null, retryBusy = false, lastTimelineIDs = new Set();
   let permissionsManager = null;
   let mcpManager = null;
-  let composerControls = null, mainContext = null;
+  let composerControls = null, mainContext = null, botFastManager = null;
   let workspaceRefreshTimer = null;
   // --- Bilingual localization: copy lives in i18n.js ---
   let currentLang = localStorage.getItem("botsteam_lang") || (navigator.language.startsWith("zh") ? "zh" : "en");
@@ -152,14 +152,14 @@
     return el;
   }
 
-  const presetRoleKeys = { bot_leader: "leader", bot_architect: "architect", bot_backend_senior: "backend_senior", bot_backend_junior: "backend_junior", bot_frontend: "frontend", bot_frontend_junior: "frontend_junior", bot_reviewer: "reviewer" };
+  const presetRoleKeys = { bot_leader: "leader", bot_architect: "architect", bot_designer: "frontend_junior", bot_backend_senior: "backend_senior", bot_frontend: "frontend", bot_tester: "backend_junior", bot_reviewer: "reviewer" };
   function getBotRoleKey(emp) {
     if (!emp) return "custom";
     const role = emp.role || "", name = (emp.name || "").toLowerCase();
     const junior = emp.task_level ? emp.task_level === "junior" : name.includes("初级") || name.includes("junior");
     if (role === "leader") return "leader";
     if (presetRoleKeys[emp.id]) return presetRoleKeys[emp.id];
-    if (role === "architect" || role === "reviewer") return role;
+    if (role === "architect" || role === "reviewer") return role; if (role === "designer") return "frontend_junior"; if (role === "qa") return "backend_junior";
     if (role === "backend") return junior ? "backend_junior" : "backend_senior";
     if (role === "frontend") return junior ? "frontend_junior" : "frontend";
     return "custom";
@@ -179,8 +179,8 @@
     else container.appendChild(svgEl("svg", { viewBox: "0 0 48 48", width: size, height: size, "aria-hidden": "true" }));
   }
 
-  const ROLE_KEYS = { leader: "roleLeader", architect: "roleArchitect", backend: "roleBackend", frontend: "roleFrontend", fullstack: "roleFullstack", qa: "roleQA", reviewer: "roleReviewer", operator: "roleOperator" };
-  function roleLabel(role) { return ROLE_KEYS[role] ? t(ROLE_KEYS[role]) : role; }
+  const ROLE_KEYS = { leader: "roleLeader", architect: "roleArchitect", designer: "roleDesigner", backend: "roleBackend", frontend: "roleFrontend", fullstack: "roleFullstack", qa: "roleQA", reviewer: "roleReviewer", operator: "roleOperator" };
+  function roleLabel(role) { return Object.hasOwn(ROLE_KEYS, role) ? t(ROLE_KEYS[role]) : role; }
 
   function employeeDisplayName(employee) {
     if (!employee) return "";
@@ -205,7 +205,7 @@
   function renewSession() {
     if (!sessionRenewal) sessionRenewal = fetch("/api/session", {method:"POST"}).then(async result => {
       if (!result.ok) { sessionFailure(result); throw new Error("Session unavailable"); }
-      const session = await result.json(); csrfToken = session.csrf; if (document.documentElement) document.documentElement.dataset.remote = String(session.remote === true);
+      const session = await result.json(); csrfToken = session.csrf; if (document.documentElement) { document.documentElement.dataset.remote = String(session.remote === true); settingsManager?.computerPermissions?.contextChanged(); }
       if (currentProject) startSSE();
     }).finally(() => { sessionRenewal = null; });
     return sessionRenewal;
@@ -239,12 +239,12 @@
     document.getElementById("workspace-notice-text").appendChild(link);
   }
 
-  function showNotice(message, error = false) {
+  let noticeVersion = 0; function showNotice(message, error = false) { noticeVersion++;
     const notice = document.getElementById("workspace-notice");
     document.getElementById("workspace-notice-text").textContent = message;
     notice.hidden = !message;
     notice.classList.toggle("is-error", error);
-    notice.setAttribute("role", error ? "alert" : "status");
+    notice.setAttribute("role", error ? "alert" : "status"); return noticeVersion;
   }
 
   const workspaceMissing = window.BotsTeamWorkspaceMissing?.create({ project: () => currentProject, directoryless: () => isDirectoryless(), english: () => currentLang === "en", notice: showNotice, refresh: missing => { composerControls?.refresh(); if (!missing) permissionsManager?.load(); } });
@@ -375,12 +375,12 @@
       applyI18n();
       await Promise.allSettled([loadEmployees(), loadAvailableModels(), loadProviders()]);
       await loadProjects(); await startupContent;
+      projectManager.watchAdditions(() => projects, added => { projects.unshift(...added); renderSidebarProjects(); });
       setInterval(pollStatus, 3000);
       setInterval(pollPermissions, 1500);
       setInterval(()=>{questionInbox?.refresh();credentialInbox?.refresh();},1500);
     } finally { window.BotsTeamTheme?.ready(); }
   }
-
   // --- Projects, Sidebar & Status ---
 
   async function loadProjects() {
@@ -563,8 +563,9 @@
         switchView({ type: "bot", id: emp.id }).then(changed => { if (changed) focusComposer(); });
       });
 
-      list.appendChild(item);
+      list.appendChild(botFastManager?.wrap(item, emp) || item);
     });
+    botFastManager?.refresh();
   }
 
   function isEmployeeRunning(empId) {
@@ -855,7 +856,7 @@
     turnChangesUI?.reset();
     turnUsageUI?.reset();
     messageProjection?.clear(); messageNodes.clear(); messageRefs.clear(); lastTimelineIDs.clear();
-    if (settingsManager?.tab === "permissions") permissionsManager?.load();
+    if (settingsManager?.tab === "permissions") { permissionsManager?.load(); settingsManager.computerPermissions?.contextChanged(); }
     if(mcpManager?.projectID)mcpManager.load();
     if(settingsManager?.tab==="skills")settingsManager.loadSkills();
     loadEmployees();
@@ -937,16 +938,16 @@
       if(!ref){
         const card=document.createElement("div"),desc=document.createElement("div"),title=document.createElement("strong"),resource=document.createElement("code"),attribution=document.createElement("small"),error=document.createElement("span"),actions=document.createElement("div");
         card.className="approval-card";card.dataset.requestId=req.id;desc.className="approval-desc";resource.className="approval-resource";attribution.className="approval-attribution";error.className="approval-error";error.setAttribute("role","status");actions.className="approval-action-btns";
-        const buttons=[true,"project",false].map(choice=>{const button=document.createElement("button");button.type="button";button.className=choice===false?"approval-btn-deny":"approval-btn-allow";button.addEventListener("click",()=>{
+        const buttons=(/^computer_(observe|control)$/.test(req.capability)?[true,"run","project",false]:[true,"project",false]).map(choice=>{const button=document.createElement("button");button.type="button";button.className=choice===false?"approval-btn-deny":"approval-btn-allow";button.addEventListener("click",()=>{
           if(req.project_id!==currentProject?.id || resolvingPermissions.has(req.id))return;
           if(choice==="project"&&!confirm(currentLang==="en"?`Allow ${capabilityLabel(req.capability)} for this project until revoked? Shell/plugins run as your OS account, not in a sandbox.`:`持续允许此项目${capabilityLabel(req.capability)}，直到撤销？终端/插件使用你的系统账号执行，并非沙箱。`))return;
-          resolvePermission(req.id,choice!==false,choice==="project"?"project":"once",req.project_id);
+          resolvePermission(req.id,choice!==false,typeof choice==="string"?choice:"once",req.project_id);
         });actions.appendChild(button);return button;});
         desc.append(title,resource,attribution,error);card.append(desc,actions);inbox.appendChild(card);ref={card,title,resource,attribution,error,buttons};approvalCards.set(req.id,ref);
       }
       const employee=employees.find(member=>member.id===req.employee_id),task=lastLoadedTasks.find(item=>item.id===req.task_id);
       window.BotsTeamPrompts.describeApproval(ref,req,{capability:capabilityLabel(req.capability),name:employee?employeeDisplayName(employee):req.employee_id,taskTitle:task?.title,root:window.BotsTeamWorkspace.root(currentProject)});
-      [t("allowOnce"),t("allowProject"),t("deny")].forEach((label,index)=>{ref.buttons[index].textContent=label;ref.buttons[index].disabled=resolvingPermissions.has(req.id);});
+      [t("allowOnce"),...(ref.buttons.length===4?[currentLang==="en"?"Allow for this run":"仅本次运行允许"]:[]),t("allowProject"),t("deny")].forEach((label,index)=>{ref.buttons[index].textContent=label;ref.buttons[index].disabled=resolvingPermissions.has(req.id);});
       ref.card.setAttribute("aria-busy",String(resolvingPermissions.has(req.id)));
     }
   }
@@ -1435,11 +1436,11 @@
     if(window.BotsTeamMessageProjection?.renderSpeech)window.BotsTeamMessageProjection.renderSpeech(target,blocks,markdownOptions());
     else target.textContent=blocks.map(block=>block.text).join("\n\n");
   }
-  function renderMessageBody(ref, text) {
-    if(!ref.speech||ref.control?.blocked_by){renderMarkdownInto(ref,"renderedMessage",ref.sumTextNode,text);return;}
+  const foldReply=(ref,node,suffix="")=>window.BotsTeamReplyFold?.apply(node,{key:ref.taskId+suffix,settled:["completed","failed","cancelled","interrupted"].includes(ref.status),english:currentLang==="en"}); function renderMessageBody(ref, text) {
+    if(!ref.speech||ref.control?.blocked_by){renderMarkdownInto(ref,"renderedMessage",ref.sumTextNode,text);foldReply(ref,ref.sumTextNode);return;}
     let blocks=ref.speech;
     if(ref.status==="cancelled")blocks=[{id:`${ref.taskId}:unverified`,start:0,text:t("stoppedUnverified")},...blocks.map(block=>({...block,text:block.text.replace(/^\[WIP[^\n]*\]\s*\n?/,"")}))];
-    renderSpeechInto(ref.sumTextNode,blocks);
+    renderSpeechInto(ref.sumTextNode,blocks);foldReply(ref,ref.sumTextNode);
   }
   function renderMarkdownInto(ref, stampKey, target, text) {
     const stamp=`${currentLang}:${currentProject?.id}:${fileRenderVersion}:${text}`;
@@ -1598,8 +1599,8 @@
       employee: id => employees.find(member => member.id === id), name: employeeDisplayName, avatar: (container, emp, size) => mountBotAvatar(container, emp, size),
       focus: focusTask, locate:id=>longConversation?.revealTask(id), refresh: scheduleTimelineRender, interrupt: interruptBot, interrupting: (rootID,employeeID) => interruptingBots.has(`${rootID}\0${employeeID}`),
       continue: id => { const ref = taskRef(id); if (ref) continueTask(ref); }, retry: id => { const ref = taskRef(id); if (ref) openRetry(ref); },
-      run: id => messageProjection ? [...messageProjection.state(id).runs.values()].at(-1) || null : null, todos: id => taskStreams[id]?.todos, reply: finalReply, capability: id => pendingCapabilities.get(id) || "",
-      render: (target,text) => renderMarkdownInto(target,"teamMessageStamp",target,text), version: () => fileRenderVersion,
+      runs: id => messageProjection ? [...messageProjection.state(id).runs.values()] : [], todos: id => taskStreams[id]?.todos, capability: id => pendingCapabilities.get(id) || "",
+      markdownOptions, version: () => fileRenderVersion,
       handoff: (task, fetch) => deliveryUI?.peek(task, fetch ? scheduleTimelineRender : null), path: path => window.BotsTeamMessages?.localPath(path, window.BotsTeamWorkspace.root(currentProject) || "") || path
     });
     return teamBlockUI;
@@ -1607,8 +1608,8 @@
   function taskRef(id) { const task = lastLoadedTasks.find(item => item.id === id); return task ? {taskId:task.id, control:task.control, empId:task.assigned_employee_id} : null; }
   // The Run's authoritative final reply (the task's result_summary is a bounded copy).
   function finalReply(taskID) {
-    const runs = messageProjection ? [...messageProjection.state(taskID).runs.values()] : [];
-    return runs.reverse().find(run => run.terminal && typeof run.savedReply === "string")?.savedReply;
+    const run = messageProjection && [...messageProjection.state(taskID).runs.values()].at(-1);
+    return run?.terminal && run.savedReply?.trim() ? run.savedReply : undefined;
   }
   // Later dispatches keep their own pipeline at their actual place in the chat.
   function teamBoard(plan, node, rootID, view) {
@@ -1718,7 +1719,7 @@
         if (split?.tail || ref.planTail) {
           if (!ref.planTail) { ref.planTail = document.createElement("div"); ref.planTail.className = "chat-summary-box chat-plan-tail"; const body = document.createElement("div"); body.className = "message-markdown"; ref.planTail.appendChild(body); ref.planTailBody = body; }
           const slotAt = Array.from(ref.card.children).indexOf(ref.planSlot); if (slotAt >= 0 && ref.card.children[slotAt + 1] !== ref.planTail) ref.card.insertBefore(ref.planTail, ref.card.children[slotAt + 1] || null);
-          renderSpeechInto(ref.planTailBody,split?.tailSpeech||[]);
+          renderSpeechInto(ref.planTailBody,split?.tailSpeech||[]);foldReply(ref,ref.planTailBody,":tail");
           ref.planTail.hidden = !split?.tail;
           if (split?.tail) ref.typingCursor.style.display = "none";
         }
@@ -2167,7 +2168,7 @@
 
   // Workspace downloads share preflight and saving. Desktop-local files are
   // already on this computer, so reveal them through the restricted host bridge.
-  let downloadBusy = false;
+  let downloadBusy = false; const downloadStatus = window.BotsTeamDownloadStatus.create({notice:showNotice, isCurrent:version=>version===noticeVersion, scope:()=>draftKey(), english:()=>currentLang==="en", desktop:()=>!!window.webkit?.messageHandlers?.appUIReady});
   function formatBytes(value) {
     const n = Number(value) || 0;
     return n >= 1 << 30 ? `${(n / (1 << 30)).toFixed(1)} GB` : n >= 1 << 20 ? `${(n / (1 << 20)).toFixed(1)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} B`;
@@ -2176,13 +2177,13 @@
     if (downloadBusy) return {error:currentLang === "en" ? "Another download is being checked." : "正在检查另一个下载，请稍候。"}; if (!currentProject || !(window.BotsTeamWorkspace?.isRemote(currentProject)||window.BotsTeamWorkspace?.has(currentProject))) return;
     const english = currentLang === "en", projectID = currentProject.id, scope = draftKey(), remote = window.BotsTeamWorkspace.isRemote(currentProject);
     const query = `project_id=${encodeURIComponent(projectID)}&path=${encodeURIComponent(filePath || "")}${folder ? "&folder=1" : ""}`;
-    downloadBusy = true; showNotice(english ? "Checking download…" : "正在检查下载…");
+    downloadBusy = true; let checkNotice = showNotice(english ? "Checking download…" : "正在检查下载…");
     try {
       if (source && !remote) throw new Error(english ? "SCP sources require an SSH project." : "SCP 来源只能用于 SSH 项目。");
       if (!remote && !folder && window.BotsTeamMessages?.artifactMode?.(currentProject) === "reveal") return await workbench.revealFile(filePath);
       let res = await apiFetch(`/api/files/download?${query}&check=1`), data = await res.json();
       if (projectID !== currentProject?.id || scope !== draftKey()) return;
-      if (remote && !res.ok && data.error === "remote connection offline" && window.BotsTeamSSHRecovery?.reconnect) { showNotice(english ? "Connecting to SSH…" : "正在连接 SSH…"); const connection = await window.BotsTeamSSHRecovery.reconnect(projectID, {api:apiFetch}); if (projectID !== currentProject?.id || scope !== draftKey()) return; if (connection.status !== "ready") throw new Error(["needs_decision", "needs_credential"].includes(connection.status) ? "SSH not connected" : connection.error || "remote connection offline"); res = await apiFetch(`/api/files/download?${query}&check=1`); data = await res.json(); }
+      if (remote && !res.ok && data.error === "remote connection offline" && window.BotsTeamSSHRecovery?.reconnect) { checkNotice = showNotice(english ? "Connecting to SSH…" : "正在连接 SSH…"); const connection = await window.BotsTeamSSHRecovery.reconnect(projectID, {api:apiFetch}); if (projectID !== currentProject?.id || scope !== draftKey()) return; if (connection.status !== "ready") throw new Error(["needs_decision", "needs_credential"].includes(connection.status) ? "SSH not connected" : connection.error || "remote connection offline"); res = await apiFetch(`/api/files/download?${query}&check=1`); data = await res.json(); }
       if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`); if (projectID !== currentProject?.id || scope !== draftKey()) return;
       if (source) {
         const response = await apiFetch("/api/ssh/connections"), connections = await response.json();
@@ -2196,12 +2197,12 @@
       const note = folder ? (english ? "\n\nSecrets (.env, keys, .git) and dependency folders (node_modules, .venv, .gradle…) are not included." : "\n\n不含密钥类文件（.env、密钥、.git）与依赖目录（node_modules、.venv、.gradle 等）。") : "";
       const question = remote ? (english ? `Download ${what} from the SSH host to this device?` : `从 SSH 主机下载 ${what} 到本机？`) : (english ? `Download ${what} to this device?` : `下载 ${what} 到此设备？`);
       if (!confirm(`${intro}${question}${note}`)) return;
-      const link = document.createElement("a"); link.href = `/api/files/download?${query}`; link.download = data.name || ""; link.rel = "noopener"; link.hidden = true;
-      document.body.appendChild(link); link.click(); link.remove(); showNotice(english ? `Downloading ${data.name}…` : `正在下载 ${data.name}…`); return {status:"started"};
+      const id = downloadStatus.start(data.name || filePath), link = document.createElement("a"); link.href = `/api/files/download?${query}${id ? `&bt_download_id=${id}` : ""}`; link.download = data.name || ""; link.rel = "noopener"; link.hidden = true;
+      document.body.appendChild(link); link.click(); link.remove(); return {status:"started"};
     } catch (error) {
       const raw = error.message || String(error), offline = remote && /remote connection offline|SSH not connected|credential storage unavailable/i.test(raw), vault = remote && /Safe Storage|keychain|credential storage unavailable/i.test(raw), message = vault ? (english ? "Saved SSH credentials are unavailable. Check BotsTeam Safe Storage access in Keychain, then reconnect SSH." : "无法读取已保存的 SSH 凭据。请检查钥匙串中的 BotsTeam Safe Storage 访问权限，再重新连接 SSH。") : offline ? (english ? "SSH is not connected. Reconnect SSH, then try downloading again." : "SSH 未连接，请重新连接后再下载。") : raw;
       if (projectID === currentProject?.id && scope === draftKey()) { showNotice((english ? "Download unavailable: " : "无法下载：") + message, true); if (offline) sshRecover()?.sendError("remote connection offline", document.getElementById("workspace-notice-text")); } return {error:message};
-    } finally { downloadBusy = false; }
+    } finally { if (noticeVersion === checkNotice) showNotice(""); downloadBusy = false; }
   }
 
 
@@ -2340,7 +2341,7 @@
     deliveryUI = new window.BotsTeamDelivery({api:apiFetch,project:()=>currentProject,language:()=>currentLang,open:path=>workbench?.openArtifact(path)});
     if (window.BotsTeamTodos) todoDock = new window.BotsTeamTodos.TodoDock(document.getElementById("todo-dock"), {language:()=>currentLang,name:id=>{const member=employees.find(e=>e.id===id);return member?employeeDisplayName(member):"";}});
     if(window.BotsTeamQuestions)questionInbox=new window.BotsTeamQuestions.Inbox(document.getElementById("question-stack"),{language:()=>currentLang,project:()=>currentProject?.id||"",fetch:apiFetch,visible:q=>taskInCurrentView({channel:q.channel,assigned_employee_id:q.employee_id,conversation_id:q.conversation_id}),name:id=>{const member=employees.find(e=>e.id===id);return member?employeeDisplayName(member):"";},notice:showNotice,changed:()=>{questionDialog?.refresh();window.BotsTeamLoops?.syncAttention({loops:conversationsUI?.loopConversations,questions:[...questionInbox?.items?.values()||[]],permissions:permissionSnapshot,tasks:lastLoadedTasks,english:currentLang==="en"});}});
-    if(window.BotsTeamPrompts)questionDialog=new window.BotsTeamPrompts.QuestionDialog(document.getElementById("question-dialog"),document.getElementById("question-stack"),{language:()=>currentLang,scope:timelineKey});
+    if(window.BotsTeamPrompts)questionDialog=new window.BotsTeamPrompts.QuestionDialog(document.getElementById("question-dialog"),document.getElementById("question-stack"),{language:()=>currentLang,scope:timelineKey,pending:id=>questionInbox?.items.get(id)});
     if(window.BotsTeamLongConversation)longConversation=new window.BotsTeamLongConversation(document.getElementById("batch-navigation"),{english:()=>currentLang==="en",timeline:()=>document.getElementById("chat-timeline"),scroll:()=>timelineScroll,cards:()=>taskCards,todos:id=>taskStreams[id]?.todos,name:id=>{const member=employees.find(e=>e.id===id);return member?employeeDisplayName(member):id;},focus:focusTask});
     if(window.BotsTeamCredentials)credentialInbox=new window.BotsTeamCredentials({api:apiFetch,language:()=>currentLang,notice:showNotice});
     if (window.BotsTeamConversations) conversationsUI = new window.BotsTeamConversations({api:conversationHistoryAPI,project:()=>isDirectoryless()?null:currentProject,language:()=>currentLang,icon:mountIcon,onSelect:selectConversation,onRemoved:conversationRemoved,onDeleteState:updateWorkspaceUI,onLoaded:timelineConversationsLoaded,onLoadFailure:timelineConversationsFailed,notice:showNotice,rerender:renderConversationRail,onLoopOpen:loadTasks});
@@ -2379,6 +2380,10 @@
     permissionsManager = new window.BotsTeamPermissions({ api: apiFetch, project: () => isDirectoryless()?null:currentProject, language: () => currentLang, onChange: pollPermissions, onState: () => composerControls?.refresh() });
     permissionsManager.init();
     if(window.BotsTeamMCP){mcpManager=new window.BotsTeamMCP({api:apiFetch,project:()=>currentProject,language:()=>currentLang});mcpManager.init();}
+    if (window.BotsTeamBotFast) botFastManager = new window.BotsTeamBotFast({
+      api: apiFetch, employees: () => employees, providers: () => configuredProviders, language: () => currentLang, name: employeeDisplayName, notice: showNotice,
+      onSaved: saved => { employees = employees.map(employee => employee.id === saved.id ? { ...employee, fast_mode: !!saved.fast_mode, fast_mode_supported: !!saved.fast_mode_supported } : employee); renderSidebarBots(); }
+    });
     composerControls = new window.BotsTeamComposer({
       project: () => currentProject, projects: () => projects, view: () => currentView, language: () => currentLang, conversations: () => currentView.type === "project" ? conversationsUI : null,
       employees: () => employees.filter(window.BotsTeamTargets.available), teamReady: () => window.BotsTeamTargets.available(teamEmployee()), providers: () => configuredProviders, permissions: () => permissionsManager,
@@ -2465,8 +2470,6 @@
       renderSidebarBots();
       renderSidebarProjects();
     });
-
-
     document.getElementById("btn-subnav-skills")?.addEventListener("click", () => showSkillsView("skills"));
     document.getElementById("btn-subnav-memory")?.addEventListener("click", () => showSkillsView("memory"));
 
@@ -2482,9 +2485,6 @@
       const drawer = document.getElementById("skill-editor-drawer");
       if (drawer) drawer.open = false;
     });
-
-
-
     // Plugins (Settings → Plugins)
     document.getElementById("btn-reload-plugins").addEventListener("click", reloadPlugins);
 

@@ -132,7 +132,7 @@ func (e *Engine) RuntimeTool(ctx context.Context, taskID, name string, args json
 			return nil, err
 		}
 		if emp == nil || emp.Role != "leader" {
-			return nil, errors.New("only Leader bot can delegate tasks")
+			return nil, errors.New("only the coordinator can delegate tasks")
 		}
 		project, err := e.store.GetProject(ctx, t.ProjectID)
 		if err != nil {
@@ -172,7 +172,7 @@ func (e *Engine) RuntimeTool(ctx context.Context, taskID, name string, args json
 			return nil, fmt.Errorf("target member %q not found; use the exact ID from team_list: %s", req.AssignedEmployeeID, strings.Join(ids, ", "))
 		}
 		if target.ID == t.AssignedEmployeeID || target.Role == "leader" {
-			return nil, errors.New("delegate to a worker member, not a Leader; recursive delegation is disabled")
+			return nil, errors.New("delegate to a member, not a coordinator; recursive delegation is disabled")
 		}
 		// Same persisted shape as delegate_tasks so the workbench shows acceptance separately.
 		if acceptance := strings.TrimSpace(req.Acceptance); acceptance != "" {

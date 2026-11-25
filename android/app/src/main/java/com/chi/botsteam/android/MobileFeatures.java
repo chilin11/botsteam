@@ -17,6 +17,16 @@ import java.util.regex.Pattern;
 final class MobileFeatures {
     private MobileFeatures() {}
 
+    // ------------------------------------------------------------ GPT Fast (web/bot-fast.js)
+    private static final Pattern GPT_FAST = Pattern.compile("^(?:[^/\\\\\\s]+/)*gpt-[^/\\\\\\s]+$", Pattern.CASE_INSENSITIVE);
+    /** GPT chat models (optionally behind a provider path), never gpt-image*: only these show the Fast toggle. */
+    static boolean gptFastModel(String modelId) {
+        String id = modelId == null ? "" : modelId.trim();
+        if (!GPT_FAST.matcher(id).matches()) return false;
+        String leaf = id.substring(id.lastIndexOf('/') + 1).toLowerCase(Locale.ROOT);
+        return !leaf.equals("gpt-image") && !leaf.startsWith("gpt-image-");
+    }
+
     // ------------------------------------------------------------ Model / reasoning (web/settings.js)
 
     static final List<String> LEVELS = Collections.unmodifiableList(Arrays.asList("off", "minimal", "low", "medium", "high", "xhigh", "max"));

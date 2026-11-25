@@ -23,7 +23,9 @@ function createPackagerOptions({ root, stage, manifest, target, plist, windowsPi
     platform: target.platform, arch: target.arch, electronVersion: manifest.devDependencies.electron,
     out: path.join(root, 'build/electron'), overwrite: true, asar: false, prune: false,
     appVersion: manifest.version, buildVersion: manifest.version,
-    extraResource: [path.join(root, windows ? 'build/BotsTeam-backend.exe' : 'build/BotsTeam-backend'), windows ? windowsPiResource : path.join(root, 'resources/pi-engine'), path.join(root, 'build/remote'), path.join(root, 'build/plugins')],
+    extraResource: [path.join(root, windows ? 'build/BotsTeam-backend.exe' : 'build/BotsTeam-backend'),
+      ...(!windows ? [path.join(root, 'build/BotsTeam-computer-use')] : []),
+      windows ? windowsPiResource : path.join(root, 'resources/pi-engine'), path.join(root, 'build/remote'), path.join(root, 'build/plugins')],
     ...(windows ? { win32metadata: { CompanyName: 'BotsTeam' } } : {
       appBundleId: 'com.chi.botsteam', icon: path.join(root, 'build/AppIcon.icns'),
       appCategoryType: 'public.app-category.developer-tools', extendInfo: plist,

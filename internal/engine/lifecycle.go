@@ -261,6 +261,16 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 	if err != nil {
 		return err
 	}
+	// A continued session's first model call tells whether the provider still
+	// cached it after this idle gap; that sample sets future member continuation.
+	// A changed model/system (root chats continue across both) changes the cache
+	// key and misses regardless of the gap, so it is no evidence about the window.
+	if plan.kind != sessionFresh && plan.marker.ConfigKey == promptCacheKey(emp, prompt.system) {
+		if at, ok := plan.lastUsed(); ok {
+			e.cacheWindows.expect(runID, cacheModelKey(emp), at)
+			defer e.cacheWindows.forget(runID)
+		}
+	}
 	retainSession := false // an unknown remote process may still append to its history
 	if plan.release != nil {
 		defer func() {
@@ -389,7 +399,7 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 			}
 			stop()
 			if proofErr == nil {
-				proofErr = e.store.SetRemoteExecutionState(cleanup, runID, setup.RemoteEpoch, "cleaned", proof)
+				proofErr = e.store.SetRemoteExecutionState(cleanup, runID, setup.remoteFence(), "cleaned", proof)
 			}
 			remoteUnknown = proofErr != nil
 			if remoteUnknown {
@@ -433,7 +443,7 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 			if !yielded && result == nil && cleanupErr == nil && j.ctx.Err() == nil {
 				settled = remoteSettledOutcome(t, emp.ID, finalText, loopFailure, observed)
 			}
-			result = errors.Join(result, e.persistRemoteUnknown(cleanup, t, runID, setup.RemoteEpoch, settled))
+			result = errors.Join(result, e.persistRemoteUnknown(cleanup, t, runID, setup.remoteFence(), settled))
 			return // no terminal task/run state: the authority stays quarantined
 		}
 		if yielded && j.ctx.Err() == nil && cleanupErr == nil {
@@ -508,6 +518,7 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 	for k, v := range setup.Env {
 		env[k] = v
 	}
+	applyFastModeEnv(env, e.opts.AgentDir, emp)
 	// Stable per-member cache key: runs share the cached tools+system prefix.
 	env["BOTSTEAM_CACHE_KEY"] = promptCacheKey(emp, prompt.system)
 	// Gateways route one conversation to one backend by this hyphenated header
@@ -603,6 +614,7 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 		// flight and before the usage baseline, never from the in-turn refresher.
 		if e.compactBeforePrompt(j.ctx, client, t.ID, runID, emp) {
 			e.markMemoryRefresh(t.ID, runID)
+			e.cacheWindows.forget(runID) // rewritten history misses the cache whatever the gap
 		}
 		if j.ctx.Err() != nil {
 			return j.ctx.Err()

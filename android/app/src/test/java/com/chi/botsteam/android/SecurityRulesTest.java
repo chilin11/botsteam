@@ -74,6 +74,22 @@ public class SecurityRulesTest {
         assertEquals(120, SecurityRules.safeFilename("a".repeat(200)).length());
     }
 
+    @Test public void typedAddressesNeedNoSchemeOrPort() {
+        assertEquals("http://192.168.1.5:8099", SecurityRules.typedOrigin(" 192.168.1.5 "));
+        assertEquals("http://192.168.1.5:8099", SecurityRules.typedOrigin("192.168.1.5/"));
+        assertEquals("http://10.0.0.2:18099", SecurityRules.typedOrigin("10.0.0.2:18099"));
+        assertEquals("https://bots.example.com", SecurityRules.typedOrigin("bots.example.com"));
+        assertEquals("https://bots.example.com:8443", SecurityRules.typedOrigin("Bots.Example.com:8443/"));
+        // An explicit scheme is never rewritten, and the strict rules still apply.
+        assertEquals("http://192.168.1.5:8099", SecurityRules.typedOrigin("http://192.168.1.5:8099"));
+        assertEquals("https://192.168.1.5", SecurityRules.typedOrigin("https://192.168.1.5"));
+        assertEquals("https://8.8.8.8", SecurityRules.typedOrigin("8.8.8.8")); // public IP: HTTPS, never cleartext
+        for (String bad : new String[]{"", "  ", "http://localhost:8099", "http://8.8.8.8:8099", "192.168.1.5:8099/api",
+                "bots.example.com/chat", "user@192.168.1.5", "bots.example.com?token=secret", "192.168.1.5:0"}) {
+            try { SecurityRules.typedOrigin(bad); fail("accepted " + bad); } catch (IllegalArgumentException expected) { }
+        }
+    }
+
     @Test public void lanOriginsArePrivateIPv4Only() {
         assertEquals("http://192.168.1.5:8099", SecurityRules.origin("http://192.168.1.5:8099/"));
         assertEquals("http://10.0.0.2", SecurityRules.origin("HTTP://10.0.0.2:80"));

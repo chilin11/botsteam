@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -82,7 +83,8 @@ func runBundledTeam(t *testing.T, batch, gate bool) {
 			}
 		}
 		tools := string(body.Tools)
-		if strings.Contains(tools, `"team_list"`) && strings.Contains(tools, `"delegate_tasks"`) && strings.Contains(tools, `"preview_file"`) && strings.Contains(tools, `"computer_screenshot"`) && strings.Contains(tools, `"computer_action"`) && strings.Contains(tools, `"todo_write"`) {
+		wantDesktop := runtime.GOOS == "darwin"
+		if strings.Contains(tools, `"team_list"`) && strings.Contains(tools, `"delegate_tasks"`) && strings.Contains(tools, `"preview_file"`) && strings.Contains(tools, `"computer_screenshot"`) == wantDesktop && strings.Contains(tools, `"computer_action"`) == wantDesktop && strings.Contains(tools, `"todo_write"`) {
 			sawTools.Store(true)
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -135,8 +137,19 @@ func runBundledTeam(t *testing.T, batch, gate bool) {
 				sawRoster.Store(true)
 			}
 			if gate {
-				call("delegate-plan", "delegate_tasks", map[string]any{"plan_id": "hello-gate", "summary": "Create a page", "review": true, "tasks": []any{
-					map[string]any{"key": "page", "assigned_employee_id": "bot_frontend", "assessment": map[string]any{"work_class": "routine", "selection_reason": "Explicit frontend fixture for the specified local page"}, "title": "Hello World page", "description": "Create hello.html, read it back and request preview_file. Preserve unrelated files.", "acceptance": "Actual hello.html exists and is read back; preview requested."},
+				// Resolve IDs from the actual wire roster; fixture selection is deterministic, not a model benchmark.
+				var roster []struct{ ID, Focus string }
+				_, array, _ := strings.Cut(user.String(), `"team_directory":`)
+				if err := json.NewDecoder(strings.NewReader(array)).Decode(&roster); err != nil {
+					t.Errorf("missing wire roster: %v", err)
+					return
+				}
+				owners := map[string]string{}
+				for _, candidate := range roster {
+					owners[candidate.Focus] = candidate.ID
+				}
+				call("delegate-plan", "delegate_tasks", map[string]any{"plan_id": "hello-gate", "summary": "Create a page", "review": true, "reviewer_id": owners["Check static page artifacts"], "tasks": []any{
+					map[string]any{"key": "page", "assigned_employee_id": owners["Build static page artifacts"], "assessment": map[string]any{"work_class": "routine", "selection_reason": "Owns static page artifacts", "required_tools": []string{"files"}}, "title": "Hello World page", "description": "Create hello.html, read it back and request preview_file. Preserve unrelated files.", "acceptance": "Actual hello.html exists and is read back; preview requested."},
 				}})
 			} else if batch {
 				call("delegate-plan", "delegate_tasks", map[string]any{"plan_id": "hello-v1", "summary": "Create a page, then independently review its real file", "tasks": []any{
@@ -179,6 +192,17 @@ func runBundledTeam(t *testing.T, batch, gate bool) {
 		}
 		if err = db.UpsertEmployee(ctx, emp); err != nil {
 			t.Fatal(err)
+		}
+	}
+	if gate {
+		for _, custom := range []core.Employee{
+			{ID: "custom-pages", Name: "Frontend Fixture", Role: "studio", TaskLevel: "mid", DispatchFocus: "Build static page artifacts", ToolCapabilities: []string{"files", "browser"}},
+			{ID: "custom-check", Name: "Reviewer Fixture", Role: "reviewer", TaskLevel: "junior", DispatchFocus: "Check static page artifacts", ToolCapabilities: []string{"files", "review"}},
+		} {
+			custom.ProviderID, custom.ModelID, custom.ThinkingLevel = "offline-team", "team-fixture", "off"
+			if err := db.UpsertEmployee(ctx, &custom); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	broker := permissions.New(time.Second, nil)
@@ -237,9 +261,11 @@ func runBundledTeam(t *testing.T, batch, gate bool) {
 		for _, child := range children {
 			if child.Kind == core.TaskKindReview {
 				review = child
+			} else if child.AssignedEmployeeID != "custom-pages" {
+				t.Fatalf("custom implementer was replaced by %q", child.AssignedEmployeeID)
 			}
 		}
-		if review.Kind != core.TaskKindReview || review.AssignedEmployeeID != "bot_reviewer" || !sawObserved.Load() {
+		if review.Kind != core.TaskKindReview || review.AssignedEmployeeID != "custom-check" || !sawObserved.Load() {
 			t.Fatalf("review gate missing or did not receive observed files: kind=%q member=%s observed=%t", review.Kind, review.AssignedEmployeeID, sawObserved.Load())
 		}
 	}

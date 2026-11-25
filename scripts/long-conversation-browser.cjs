@@ -10,9 +10,11 @@ app.setPath('userData',path.join(output,'user-data'));app.setPath('sessionData',
 app.commandLine.appendSwitch('disable-background-networking');
 const root = path.resolve(__dirname,'../web'), clients = new Set(), writes = [], blocked = [], errors = [], results = {};
 let permissionGETFailure = false;
+let endpointVisits = 0;
 const json = (res, value, status=200) => {res.writeHead(status,{'Content-Type':'application/json'});res.end(JSON.stringify(value));};
 const server = http.createServer((req,res)=>{
   const url=new URL(req.url,'http://fixture'), route=url.pathname;
+  if (route==='/fixture-review' && req.method==='GET') { endpointVisits++;res.writeHead(200,{'Content-Type':'text/plain'}).end('Fixture only. No authorization is performed.');return; }
   if (route==='/api/events') {
     res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache'});res.flushHeaders();clients.add(res);req.on('close',()=>clients.delete(res));
     setTimeout(()=>{if(res.destroyed)return;for(const event of fixture.events)res.write(`data: ${JSON.stringify(event)}\n\n`);res.write('event: stream_ready\ndata: {}\n\n');},80);return;
@@ -49,6 +51,8 @@ const server = http.createServer((req,res)=>{
 const delay = ms=>new Promise(resolve=>setTimeout(resolve,ms));
 app.whenReady().then(async()=>{
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));const origin=`http://127.0.0.1:${server.address().port}`;
+  const speech=fixture.events.find(e=>e.type==='text_delta' && e.task_id===fixture.question.task_id);
+  speech.payload=`[Review test endpoint](${origin}/fixture-review)\n\n${speech.payload}`;
   const isolated=session.fromPartition('long-conversation-isolated');
   isolated.webRequest.onBeforeRequest((details,done)=>{const allow=details.url.startsWith(origin+'/')||details.url.startsWith('data:');if(!allow)blocked.push(details.url);done({cancel:!allow});});
   const win=new BrowserWindow({show:false,width:1440,height:960,webPreferences:{session:isolated,contextIsolation:true,nodeIntegration:false,sandbox:true,backgroundThrottling:false}});
@@ -67,12 +71,26 @@ app.whenReady().then(async()=>{
     assert.equal(results.initial.batches,14);check(results.initial.collapsed>=10,'earlier settled batches compact');assert.equal(results.initial.graphsOpen,true);assert.equal(results.initial.inline,0);assert.equal(results.initial.todo,true);assert.equal(results.initial.stops,1);assert.equal(results.initial.scope,false);assert.equal(results.initial.pending,false);check(results.initial.timeline>250,'original Todo and approvals leave transcript room');
     results.question=await js(`({open:document.getElementById('question-dialog').open,questions:document.querySelectorAll('.question-card').length,approvalsInDialog:document.getElementById('question-dialog').querySelectorAll('.approval-card').length,fullCommand:document.querySelector('.approval-resource').textContent.endsWith('COMMAND_END')})`);
     assert.equal(results.question.open,true);assert.equal(results.question.questions,1);assert.equal(results.question.approvalsInDialog,0);assert.equal(results.question.fullCommand,true);await shot('question-desktop');
-    await nativeKey('Tab',true);check(await js(`document.getElementById('question-dialog').contains(document.activeElement)`),'native question Tab containment');await nativeKey('Escape');check(await js(`document.getElementById('question-dialog').open`),'Escape cannot silently cancel business question');assert.equal(writes.length,0);
+    await nativeKey('Tab',true);check(await js(`document.getElementById('question-dialog').contains(document.activeElement)`),'native question Tab containment');
     await js(`document.querySelector('.question-actions button').click();window.answerInput=document.querySelector('.question-input');answerInput.value='custom draft';answerInput.setSelectionRange(2,6);answerInput.focus();__longTest.render(__longTest.tasks());`);
     check(await js(`document.activeElement===answerInput && answerInput.value==='custom draft' && answerInput.selectionStart===2`),'question refresh preserves draft/selection/focus');
+    await nativeKey('Escape');check(await js(`!document.querySelector('#question-dialog').open && document.activeElement.id==='btn-return-question'`),'native Escape defers without cancelling');
+    await js(`document.querySelector('#btn-return-question').click();document.querySelector('#btn-defer-question').click();`);
+    await js(`window.reviewLink=document.querySelector('#chat-timeline .team-chat-reply a[href$="/fixture-review"]');reviewLink.scrollIntoView({block:'center'});reviewLink.focus();getSelection().selectAllChildren(reviewLink);`);
+    await js(`__longTest.questions().refresh()`);check(await js(`getSelection().toString()==='Review test endpoint' && document.activeElement===reviewLink && !document.querySelector('#question-dialog').open`),'original reply selection and focus survive pending snapshot');
+    assert.equal(endpointVisits,0,'no automatic navigation');
+    const point=await js(`(()=>{const r=reviewLink.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;return {x,y,hit:reviewLink.contains(document.elementFromPoint(x,y))};})()`);
+    check(point.hit,'the original reply link is reachable, not covered by a backdrop');
+    for(const type of ['mousePressed','mouseReleased'])await win.webContents.debugger.sendCommand('Input.dispatchMouseEvent',{type,x:point.x,y:point.y,button:'left',clickCount:1});
+    await wait(`document.querySelector('#preview-frame').contentDocument?.body?.innerText.includes('No authorization is performed.')`,'inert fixture opened via original link');
+    assert.equal(endpointVisits,1);assert.equal(writes.length,0);assert.equal(fixture.question.status,'pending');assert.equal(fixture.permissions[0].status,'pending');
+    results.inspection={endpointVisits,businessPosts:writes.length,question:fixture.question.status,approval:fixture.permissions[0].status};
+    await js(`document.querySelector('#btn-return-question').click()`);
+    check(await js(`document.querySelector('#question-dialog').matches(':modal') && document.querySelector('.question-input')===answerInput && answerInput.value==='custom draft' && !answerInput.parentElement.hidden`),'return to the original form with draft');
+    assert.equal(writes.length,0,'return to question does not submit');
     win.setContentSize(640,650);await delay(120);results.short=await js(`({overflow:document.body.scrollWidth>innerWidth,dialog:document.getElementById('question-dialog').getBoundingClientRect().height,window:innerHeight})`);assert.equal(results.short.overflow,false);check(results.short.dialog<results.short.window,'short question panel fits');await shot('question-short');
     win.setContentSize(390,844);await delay(100);check(await js(`document.body.scrollWidth<=innerWidth && document.getElementById('question-dialog').getBoundingClientRect().height<innerHeight`),'narrow question fits');await shot('question-narrow');
-    await js(`document.querySelector('.question-option').click()`);await wait(`!document.getElementById('question-dialog').open`,'answer closes question dialog');assert.equal(writes.length,1);check(writes[0].route.includes('/questions/'),'answer is not authorization');
+    await js(`document.querySelector('.question-option').click()`);await wait(`!document.getElementById('question-dialog').open`,'answer closes question dialog');assert.deepEqual(writes,[{route:'/api/questions/question-fixture/answer',body:{task_id:fixture.question.task_id,run_id:fixture.question.run_id,choice_index:0}}]);check(await js(`document.getElementById('btn-return-question').hidden`),'no stale return after answer');
     win.setContentSize(1440,932);await delay(100);await shot('desktop');
     await js(`window.liveBatch=__longTest.long().list().find(b=>b._batchInfo.taskIDs.includes('member-5'));window.reviewBatch=__longTest.long().list().find(b=>b._batchInfo.taskIDs.includes('member-4'));`);
     results.source=await js(`({rework:[...liveBatch._structure.paths.values()].some(p=>p.edge.from==='member-4'&&p.edge.to==='member-5'&&p.edge.kind==='rework'),references:liveBatch._structure.items.get('member-4').button.dataset.reference,messages:liveBatch._messages.size})`);

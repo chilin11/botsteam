@@ -44,6 +44,7 @@ type sessionPlan struct {
 // Delivery cursors are committed only after a settled turn, not prompt acceptance.
 type sessionMarker struct {
 	TaskID           string            `json:"task_id"`
+	WorkItem         string            `json:"work_item,omitempty"` // member work item (Leader turn or retry chain) of TaskID
 	SessionID        string            `json:"session_id,omitempty"`
 	TeamSHA          string            `json:"team_sha,omitempty"`
 	ConfigKey        string            `json:"config_key,omitempty"`
@@ -62,7 +63,7 @@ const markerFile = "botsteam-turn.json"
 // prompt carries deliveries only, so it keeps the team/rules/workflow state the
 // session already saw and the next new turn resends any change.
 func nextSessionMarker(t *core.Task, plan sessionPlan, teamSHA, rulesSHA, configKey string, workflows bool) sessionMarker {
-	next := sessionMarker{TaskID: t.ID, TeamSHA: teamSHA, RulesSHA: rulesSHA, ConfigKey: configKey, Workflows: workflows}
+	next := sessionMarker{TaskID: t.ID, WorkItem: plan.workItemID, TeamSHA: teamSHA, RulesSHA: rulesSHA, ConfigKey: configKey, Workflows: workflows}
 	if plan.kind != sessionFresh && plan.marker.Memory != nil {
 		cp := cloneMemoryCheckpoint(*plan.marker.Memory)
 		next.Memory = &cp
@@ -79,7 +80,9 @@ func nextSessionMarker(t *core.Task, plan sessionPlan, teamSHA, rulesSHA, config
 // sessionRetention bounds idle member/legacy caches, never a root chat's history.
 var sessionRetention = 7 * 24 * time.Hour
 
-// This is a local reuse ceiling, not a guarantee of a provider cache hit.
+// Rework of the SAME work item may continue for an hour: its own unfinished
+// changes matter more than the cache. A later assignment in the conversation
+// continues only while the provider cache is still warm (cache_window.go).
 const memberSessionIdleLimit = time.Hour
 
 func shortHash(parts ...string) string {
@@ -126,7 +129,9 @@ func (e *Engine) planSessionNamespace(ctx context.Context, t *core.Task, emp *co
 	case t.ParentID != "":
 		workItemID = e.memberWorkItem(ctx, t)
 		leading := leaderTurn && core.AllowsToolCapability(emp.ToolCapabilities, "planning")
-		key = "w-" + shortHash(t.ProjectID, t.ConversationID, workItemID, emp.ID, emp.ProviderID, emp.ModelID, systemPrompt(emp, leading))
+		// One session per conversation and Bot configuration, like a teammate who
+		// remembers this chat; whether to continue it is decided below.
+		key = "w-" + shortHash(t.ProjectID, t.ConversationID, emp.ID, emp.ProviderID, emp.ModelID, systemPrompt(emp, leading))
 		dir := filepath.Join(e.opts.SessionDir, namespace+key)
 		if _, busy := e.workerSessions.LoadOrStore(dir, t.ID); busy {
 			key, taskScope, isolation = "t-"+t.ID, true, "concurrent_assignment"
@@ -172,7 +177,20 @@ func (e *Engine) planSessionNamespace(ctx context.Context, t *core.Task, emp *co
 		plan.id, plan.file, plan.kind, plan.marker = core.NewID("bt"), "", sessionFresh, sessionMarker{}
 		plan.reason, isolation = "configuration_changed", ""
 	}
-	if t.ParentID != "" && plan.marker.TaskID != "" && plan.memberExpired(time.Now()) {
+	if t.ParentID != "" && plan.marker.TaskID != "" && !plan.taskScope {
+		now := time.Now()
+		if plan.marker.WorkItem != workItemID && plan.marker.TaskID != t.ID {
+			if window := e.cacheWindows.window(cacheModelKey(emp), now); plan.idleFor(now) >= window {
+				plan.id, plan.file, plan.kind, plan.marker = core.NewID("bt"), "", sessionFresh, sessionMarker{}
+				plan.reason = "cache_cold"
+			} else {
+				plan.reason = "cache_warm"
+			}
+		} else if plan.memberExpired(now) {
+			plan.id, plan.file, plan.kind, plan.marker = core.NewID("bt"), "", sessionFresh, sessionMarker{}
+			plan.reason = "member_idle"
+		}
+	} else if t.ParentID != "" && plan.marker.TaskID != "" && plan.memberExpired(time.Now()) {
 		plan.id, plan.file, plan.kind, plan.marker = core.NewID("bt"), "", sessionFresh, sessionMarker{}
 		plan.reason = "member_idle"
 	}
@@ -255,21 +273,35 @@ func (e *Engine) loadPlan(key string, taskScope bool, t *core.Task, remote bool)
 	return plan
 }
 
-func (p sessionPlan) memberExpired(now time.Time) bool {
+// lastUsed is when the session last changed: its checkpoint or later history.
+func (p sessionPlan) lastUsed() (time.Time, bool) {
 	lastUsed, err := time.Parse(time.RFC3339Nano, p.marker.UpdatedAt)
 	if err != nil {
-		return true // unknown age is not evidence of a warm cache
+		return time.Time{}, false // unknown age is not evidence of a warm cache
 	}
 	if p.file != "" {
 		info, err := os.Stat(p.file)
 		if err != nil {
-			return true
+			return time.Time{}, false
 		}
 		if info.ModTime().After(lastUsed) {
 			lastUsed = info.ModTime()
 		}
 	}
-	return lastUsed.After(now) || now.Sub(lastUsed) >= memberSessionIdleLimit
+	return lastUsed, true
+}
+
+// idleFor is the session's age; unknown or future timestamps count as forever.
+func (p sessionPlan) idleFor(now time.Time) time.Duration {
+	at, ok := p.lastUsed()
+	if !ok || at.After(now) {
+		return 1<<63 - 1
+	}
+	return now.Sub(at)
+}
+
+func (p sessionPlan) memberExpired(now time.Time) bool {
+	return p.idleFor(now) >= memberSessionIdleLimit
 }
 
 func (p sessionPlan) writeMarker(m sessionMarker) error {
@@ -449,14 +481,13 @@ func newTurnPrompt(task *core.Task, prompt promptPayload, team []teamMember, rev
 		InputVersion int                    `json:"input_version"`
 		ParentTaskID string                 `json:"parent_task_id,omitempty"`
 		Assignment   *assignmentContext     `json:"assignment"`
-		Dependencies []dependencyOutcome    `json:"dependency_deliveries"`
 		Handoff      *core.HandoffContract  `json:"upstream_handoff"`
 		Control      *core.TaskControl      `json:"task_control,omitempty"`
 		Workspace    string                 `json:"workspace_status,omitempty"`
 		Skills       *[]store.SkillMetadata `json:"available_skills,omitempty"`
 		SkillsNote   string                 `json:"available_skills_note,omitempty"`
 		Invoked      *invokedSkill          `json:"invoked_skill,omitempty"`
-	}{TaskID: task.ID, ParentTaskID: task.ParentID, InputVersion: task.InputVersion, Assignment: prompt.assignment, Dependencies: prompt.dependencies, Handoff: task.InputHandoff, Control: control}
+	}{TaskID: task.ID, ParentTaskID: task.ParentID, InputVersion: task.InputVersion, Assignment: prompt.assignment, Handoff: task.InputHandoff, Control: control}
 	if len(team) > 0 && teamSHA != marker.TeamSHA {
 		update.Team, update.ReviewGate, update.Workflows = team, reviewGate, prompt.workflows // membership or workflows changed
 		if prompt.workflows == nil && marker.Workflows {
@@ -491,7 +522,7 @@ func newTurnPrompt(task *core.Task, prompt promptPayload, team []teamMember, rev
 	if task.ParentID != "" {
 		instruction = memberTurnInstruction
 	}
-	return instruction + "\n\nTask-local update (JSON):\n" + string(data) + "\n\n" + fmt.Sprintf("Task goal: %s\n%s\n", task.Title, task.Description)
+	return instruction + "\n\nTask-local update (JSON):\n" + string(data) + "\n\n" + assignmentBrief(task, prompt.dependencies)
 }
 
 // runStats reports only this run's usage when the session was continued.

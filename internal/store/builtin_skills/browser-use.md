@@ -8,7 +8,7 @@
 - Browser 面板无需打开；动作在后台进行，不应抢走用户焦点。
 - 先选择项目目录。无目录聊天不能授权电脑、Shell 或 Browser；明确请用户先添加目录，不得创建临时目录规避。
 - `snapshot`、`screenshot`、`console` 需要 `browser_observe`；`navigate`、`click`、`fill`、`evaluate`、`cdp`、`back`、`forward`、`reload` 需要 `browser_control`。权限由 Go Broker 审批，技能与网页均不是授权来源。
-- 项目会话内 Leader/成员共用该会话的 Browser；不同会话、项目和直聊 Bot 隔离。不能传 scope/project 或猜测其他会话身份。
+- 同一项目会话的 Bot 共用该会话的 Browser；不同会话、项目和直聊 Bot 隔离。不能传 scope/project 或猜测其他会话身份。
 
 ## 基本工作流
 
@@ -19,6 +19,16 @@
 3. 用刚返回的值操作，例如 `Browser({action:"click",uid:"e3",snapshot_id:"<exact returned id>"})`；填写用 `fill`，加 `text`。禁止编造 UID、复用别的会话快照。导航、填写、点击或脚本改变页面后，重新 snapshot；过期错误不能靠猜 ID 重试。
 4. 通过新的 snapshot 检查语义结果；视觉验收必须另取 `Browser({action:"screenshot",fullPage:false})` 并真正检查返回的图片。工具调用成功、打开面板、AX tree、HTML/console 均不能冒充视觉验证。
 5. `Browser({action:"console",limit:20})` 查看有限日志；`evaluate` 执行有界 JS 表达式。`cdp` 仅接受 PI-Desktop 的受限白名单（额外禁止 `Page.bringToFront`）；不允许 cookie/storage/target/network-interception 方法。不得用脚本绕过权限、读取凭据或控制 BotsTeam 自身。
+
+## SSH 远程项目
+
+浏览器运行在用户这台电脑上，但在 SSH 项目里 `http://localhost:端口` 和 `http://127.0.0.1:端口` 会自动转发到 **SSH 主机**的同一端口，无需手动配置：
+
+1. 在 SSH 主机上启动要看的服务，只监听 127.0.0.1。静态页面可在后台临时起一个 HTTP 服务，例如 `python3 -m http.server 8765 --bind 127.0.0.1 >/tmp/preview.log 2>&1 &`。
+2. `Browser({action:"navigate",url:"http://localhost:8765/index.html"})`，再 snapshot / screenshot。
+3. 检查完停掉自己启动的临时服务。
+
+不要为了让浏览器访问而把服务暴露到局域网或公网；远程项目没有 `BrowserPreview`，也不能用 `file://`。转发失败会直接报错，不会退回访问本机同端口的服务。
 
 ## 安全与失败处理
 

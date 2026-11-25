@@ -42,6 +42,20 @@ type keySSH struct {
 	host                    string
 	port                    int
 	passwordOK, publicKeyOK atomic.Int32
+	mu                      sync.Mutex
+	clients                 []*ssh.ServerConn
+}
+
+// drop closes every live server connection, like a router reboot: the client
+// sees its transport die and the helper loses its peer.
+func (k *keySSH) drop() {
+	k.mu.Lock()
+	clients := k.clients
+	k.clients = nil
+	k.mu.Unlock()
+	for _, c := range clients {
+		c.Close()
+	}
 }
 
 func newKeySSH(t *testing.T, home string) *keySSH {
@@ -79,16 +93,10 @@ func newKeySSH(t *testing.T, home string) *keySSH {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	var mu sync.Mutex
-	var clients []*ssh.ServerConn
 	t.Cleanup(func() {
 		cancel()
 		listener.Close()
-		mu.Lock()
-		defer mu.Unlock()
-		for _, c := range clients {
-			c.Close()
-		}
+		fixture.drop()
 	})
 	helperExec := regexp.MustCompile(`^exec '([^']+)/botsteam-remote' serve --install '([^']+)' --nonce ([a-f0-9]{48})$`)
 	go func() {
@@ -103,9 +111,9 @@ func newKeySSH(t *testing.T, home string) *keySSH {
 					conn.Close()
 					return
 				}
-				mu.Lock()
-				clients = append(clients, server)
-				mu.Unlock()
+				fixture.mu.Lock()
+				fixture.clients = append(fixture.clients, server)
+				fixture.mu.Unlock()
 				defer server.Close()
 				go ssh.DiscardRequests(requests)
 				for incoming := range chans {

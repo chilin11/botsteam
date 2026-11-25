@@ -71,18 +71,19 @@ type claim struct {
 var ErrClaimed = errors.New("file is being changed by a teammate")
 
 type Broker struct {
-	mu          sync.Mutex
-	runs        map[string]Run
-	requests    map[string]*entry
-	gates       map[string]chan struct{}
-	leases      map[string]lease
-	claims      map[string]claim // absolute file path -> owning run
-	ttl         time.Duration
-	audit       func(Request)
-	policies    map[string]Policy
-	policyPath  string
-	defaultMode string
-	defaultPath string
+	mu            sync.Mutex
+	runs          map[string]Run
+	desktopGrants map[string]map[string]bool // run ID → explicitly approved desktop capability
+	requests      map[string]*entry
+	gates         map[string]chan struct{}
+	leases        map[string]lease
+	claims        map[string]claim // absolute file path -> owning run
+	ttl           time.Duration
+	audit         func(Request)
+	policies      map[string]Policy
+	policyPath    string
+	defaultMode   string
+	defaultPath   string
 }
 
 func New(ttl time.Duration, audit func(Request)) *Broker {
@@ -111,6 +112,7 @@ func (b *Broker) Register(ctx context.Context, run Run) (string, func()) {
 		once.Do(func() {
 			b.mu.Lock()
 			delete(b.runs, token)
+			delete(b.desktopGrants, run.RunID)
 			var changed []Request
 			for _, e := range b.requests {
 				if e.request.RunID == run.RunID && e.request.Status == "pending" {
@@ -173,7 +175,7 @@ func (b *Broker) BeginFile(ctx context.Context, run Run, callID, path string) er
 	if c, ok := b.claims[path]; ok && c.runID != run.RunID {
 		if b.liveRunLocked(c.runID) {
 			b.mu.Unlock()
-			return fmt.Errorf("%w: %s is owned by member %s (task %s) running in parallel; do not edit it or work around this with shell. Continue with your own files and report the needed change for the Leader", ErrClaimed, path, c.employeeID, c.taskID)
+			return fmt.Errorf("%w: %s is owned by member %s (task %s) running in parallel; do not edit it or work around this with shell. Continue with your own files and report the needed change", ErrClaimed, path, c.employeeID, c.taskID)
 		}
 		delete(b.claims, path)
 	}
@@ -312,8 +314,11 @@ func (b *Broker) Ask(ctx context.Context, run Run, capability, resource, reason 
 		b.mu.Unlock()
 		return ctx.Err()
 	}
-	if b.grantedLocked(run, capability) {
+	if b.grantedLocked(run, capability) || b.desktopGrants[run.RunID][capability] {
 		e.request.Status = "allowed_policy"
+		if b.desktopGrants[run.RunID][capability] {
+			e.request.Status = "allowed_run"
+		}
 		granted := e.request
 		b.mu.Unlock()
 		b.record(granted)

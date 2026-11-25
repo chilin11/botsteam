@@ -181,7 +181,7 @@ func TestRunStatsExcludeEarlierTurns(t *testing.T) {
 	}
 }
 
-func TestMemberSessionReusesOnlySameLeaderTurnAndIsolatesConcurrentWork(t *testing.T) {
+func TestMemberSessionReusesSameConfigurationAndIsolatesConcurrentWork(t *testing.T) {
 	ctx := context.Background()
 	s, err := store.Open(filepath.Join(t.TempDir(), "member.db"))
 	if err != nil {
@@ -227,15 +227,13 @@ func TestMemberSessionReusesOnlySameLeaderTurnAndIsolatesConcurrentWork(t *testi
 	if continued.kind != sessionNewTurn || continued.dir != first.dir || continued.id != first.id {
 		t.Fatal("same Bot's rework within one Leader round did not reuse its session")
 	}
-	for _, change := range []string{"project", "conversation", "turn", "member", "provider", "model", "system"} {
+	for _, change := range []string{"project", "conversation", "member", "provider", "model", "system"} {
 		other, member := *next, *emp
 		switch change {
 		case "project":
 			other.ProjectID = "another-project"
 		case "conversation":
 			other.ConversationID = "another-conversation"
-		case "turn":
-			other.ParentID = nextParent.ID
 		case "member":
 			member.ID = "another-bot"
 		case "provider":

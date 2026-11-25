@@ -86,7 +86,9 @@ func (s *Server) serveSecure(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	remote, _, err := net.SplitHostPort(r.RemoteAddr)
 	peer := net.ParseIP(remote)
-	if err != nil || peer == nil || (!peer.IsLoopback() && !peer.IsPrivate()) {
+	// Tailscale peers (100.64/10) count as private like the LAN hosts accepted
+	// by remoteaccess.IsLANHost; public addresses never reach the workbench.
+	if err != nil || peer == nil || (!peer.IsLoopback() && !remoteaccess.PrivatePeer(peer)) {
 		writeError(w, 403, "loopback or private LAN access only")
 		return
 	}

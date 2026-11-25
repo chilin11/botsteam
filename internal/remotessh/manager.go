@@ -105,15 +105,16 @@ func (m *Manager) Connect(ctx context.Context, p Profile, credentials Credential
 	return id, nil
 }
 
-// pruneLocked drops finished attempts (error/blocked/disconnected) that own no
-// Run, tool session or forward. Lost connections are kept: their Runs may still
-// need cleanup reconciliation.
+// pruneLocked drops finished attempts (error/blocked/disconnected/lost) that own
+// no Run, tool session or forward. A lost connection that still owns a Run is
+// kept: that Run may need cleanup reconciliation. Without pruning idle lost
+// connections, repeated network drops would exhaust the connection limit.
 func (m *Manager) pruneLocked() {
 	for id, c := range m.connections {
 		c.mu.Lock()
 		stage, owns := c.status.Stage, len(c.runs)+len(c.toolRuns)+len(c.forwards)
 		c.mu.Unlock()
-		if owns == 0 && (stage == "error" || stage == "blocked" || stage == "disconnected") {
+		if owns == 0 && (stage == "error" || stage == "blocked" || stage == "disconnected" || stage == "lost") {
 			delete(m.connections, id)
 		}
 	}

@@ -11,8 +11,8 @@ android {
         applicationId 'com.chi.botsteam.android'
         minSdk 26
         targetSdk 36
-        versionCode 13
-        versionName '3.10-native'
+        versionCode 15
+        versionName '3.12-native'
         testInstrumentationRunner 'com.chi.botsteam.android.SmokeTestRunner'
     }
     buildFeatures {

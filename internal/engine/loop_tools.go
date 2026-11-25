@@ -199,7 +199,7 @@ func (e *Engine) loopCreateTool(ctx context.Context, t *core.Task, raw json.RawM
 	}
 	if ref := strings.TrimSpace(args.Workflow); ref != "" {
 		if strings.TrimSpace(args.Bot) != "" {
-			return nil, errors.New("a workflow Loop runs through the project Leader; omit bot")
+			return nil, errors.New("a workflow Loop runs through the project's coordinator; omit bot")
 		}
 		w, err := e.store.FindWorkflow(ctx, ref)
 		if err != nil {

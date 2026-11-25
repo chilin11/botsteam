@@ -56,6 +56,8 @@ type Manager struct {
 	pairing       *pairingWindow
 	revoked       map[string]chan struct{}
 	lastSeenWrite map[string]time.Time
+	probe         string // one-time nonce of a running public-address check
+	probeExpires  time.Time
 }
 
 type Identity struct {
@@ -427,8 +429,15 @@ func IsLANHost(host string) bool {
 	if ip == nil || ip.To4() == nil || strings.Contains(h, ":") || ip.String() != h {
 		return false
 	}
-	_, cgnat, _ := net.ParseCIDR("100.64.0.0/10")
-	return ip.IsPrivate() || cgnat.Contains(ip)
+	return PrivatePeer(ip)
+}
+
+var tailnet = &net.IPNet{IP: net.IPv4(100, 64, 0, 0).To4(), Mask: net.CIDRMask(10, 32)}
+
+// PrivatePeer reports a private-network address: RFC 1918, IPv6 ULA (both
+// via IsPrivate) or the 100.64/10 range Tailscale assigns to tailnet devices.
+func PrivatePeer(ip net.IP) bool {
+	return ip != nil && (ip.IsPrivate() || tailnet.Contains(ip))
 }
 
 // LANOrigin returns the http origin for a private IPv4 address and port.

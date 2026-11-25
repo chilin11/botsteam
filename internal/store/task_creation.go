@@ -106,7 +106,7 @@ func CheckDispatchEmployee(emp *core.Employee) error {
 
 func dispatchEmployee(ctx context.Context, q rowQuerier, id string) (*core.Employee, error) {
 	emp := &core.Employee{ID: id}
-	err := q.QueryRowContext(ctx, `SELECT role,provider_id,model_id,disabled FROM employees WHERE id=?`, id).Scan(&emp.Role, &emp.ProviderID, &emp.ModelID, &emp.Disabled)
+	err := q.QueryRowContext(ctx, `SELECT role,provider_id,model_id,disabled,dispatch_focus FROM employees WHERE id=?`, id).Scan(&emp.Role, &emp.ProviderID, &emp.ModelID, &emp.Disabled, &emp.DispatchFocus)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("Bot %q not found", id)
 	}
@@ -147,7 +147,7 @@ func checkExecutionTarget(ctx context.Context, q rowQuerier, projectID string, m
 			return err
 		}
 		if leader != id || emp.Role != "leader" {
-			return errors.New("leader mode requires project's configured leader")
+			return errors.New("team mode requires the project's configured coordinator")
 		}
 	}
 	if workflow != nil {

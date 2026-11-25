@@ -17,18 +17,24 @@ func TestSystemPromptHasConstantPrefixAndRoleLast(t *testing.T) {
 	if !strings.HasPrefix(a, shared+"=== Your role ===\n") || !strings.HasPrefix(b, shared+"=== Your role ===\n") {
 		t.Fatal("worker system must be the shared constant policy followed by the role section")
 	}
-	if !strings.HasPrefix(lead, shared+leaderPolicy+"=== Your role ===\n") || strings.Contains(a, "=== Team Leader ===") {
+	if !strings.HasPrefix(lead, shared+leaderPolicy+"=== Your role ===\n") || strings.Contains(a, "=== Team coordination ===") {
 		t.Fatal("leader policy must sit between the shared policy and the role, and only for the Leader")
 	}
 	if !strings.HasSuffix(a, "ROLE_A\n") || strings.Count(a, "Selected role:") != 1 {
 		t.Fatal("role section must be last and appear once")
+	}
+	if strings.Contains(lead, "Team Leader") || !strings.Contains(lead, "Selected role: L\nFunction: coordinator") {
+		t.Fatal("routing keys must not set the public title")
+	}
+	if !strings.Contains(systemPrompt(&core.Employee{Name: "Leader", Role: "backend"}, false), "Selected role: Leader\nFunction: backend") {
+		t.Fatal("an explicitly configured display name was rewritten")
 	}
 	for _, fixed := range []string{basePolicy, knowledgePolicy, leaderPolicy, resumeInstruction, newTurnInstruction, memberTurnInstruction, reviewGateBrief} {
 		if strings.Contains(fixed, "%") {
 			t.Fatal("fixed policy must not contain format verbs or per-run placeholders")
 		}
 	}
-	for _, rule := range []string{"same message as the tool call", "before delegating", "Put checkable outcomes in acceptance", "Never restate it", "Do the work yourself when the whole request is small enough", "it must buy parallelism, specialty or focus"} {
+	for _, rule := range []string{"same message as the tool call", "before delegating", "Put checkable outcomes in acceptance", "Never restate it", "general-purpose worker. Do everyday and small work yourself", "it must buy parallelism, specialty or focus"} {
 		if !strings.Contains(leaderPolicy, rule) {
 			t.Fatal("missing Leader conversation/brief rule:", rule)
 		}
@@ -38,7 +44,7 @@ func TestSystemPromptHasConstantPrefixAndRoleLast(t *testing.T) {
 // Level follows the judgment a task needs, not the stakes of its outcome; going
 // higher must name a concrete unresolved decision. No task-type special cases.
 func TestMemberSelectionUsesJudgmentNotStakes(t *testing.T) {
-	for _, rule := range []string{"not by how important, visible or irreversible its outcome is", "is routine even when it publishes, deploys, releases", "the specific unresolved decision that level cannot be expected to make", "having done the previous task are not reasons"} {
+	for _, rule := range []string{"routine: follows an existing contract, pattern or procedure, even builds or releases", "naming the responsibility it matches", "matters only among several members with the same responsibility", "Custom members with a specific focus beat the default ones"} {
 		if !strings.Contains(leaderPolicy, rule) {
 			t.Fatal("missing selection rule:", rule)
 		}
@@ -76,25 +82,17 @@ func TestVisibleProgressPolicyAppliesToEveryBot(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			prompt := systemPrompt(&core.Employee{Name: tc.name, Role: tc.role}, tc.leader)
 			for _, rule := range []string{
-				"All Bots, including delegated members and reviewers",
-				"Before your first tool call",
-				"same assistant message as that tool call",
-				"brief update at meaningful milestones",
-				"If one phase spans several tool batches",
-				"do not wait until the final reply to say anything",
-				"1-2 short sentences",
-				"established facts and the immediate next action",
-				"Hidden reasoning and todo_write do not replace spoken progress",
-				"Do not announce every read/grep/edit",
-				"Do not add tool calls, polling, timed heartbeats or extra model requests",
+				"Before your first tool call", "same assistant message as that tool call",
+				"opening and delivery are normally enough", "No checkpoint for tool batches",
+				"each distinct update its own paragraph", "configured display names",
 				"The final response is compact",
 			} {
 				if !strings.Contains(prompt, rule) {
 					t.Fatalf("missing shared progress rule %q", rule)
 				}
 			}
-			if strings.Contains(prompt, "other Bots report through their final response") {
-				t.Fatal("member scope must not imply final-only communication")
+			if strings.Contains(prompt, "If one phase spans several tool batches") {
+				t.Fatal("tool batch count must not trigger extra narration")
 			}
 		})
 	}
@@ -107,6 +105,31 @@ func TestArtifactReportingUsesDirectWorkspaceLinks(t *testing.T) {
 			if !strings.Contains(prompt, rule) {
 				t.Fatalf("missing artifact reporting rule %q", rule)
 			}
+		}
+	}
+}
+
+// With a pipeline, one qa task owns end-to-end and browser checks; every other
+// member checks only its own files instead of repeating global/visual checks.
+func TestQAOwnsIntegrationChecksSoMembersTestOnlyTheirPart(t *testing.T) {
+	for _, rule := range []string{"Choose verification by the uncovered acceptance criterion", "If that covers the outcome, do not add qa", "exact gap and expected observation", "do not call self-checks independent", "a qa check that needs the implementation (below) is the one exception"} {
+		if !strings.Contains(leaderPolicy, rule) {
+			t.Fatal("missing Leader integration-owner rule:", rule)
+		}
+	}
+	for _, rule := range []string{"leave browser and visual checks to that owner", "no browser, end-to-end or whole-project checks"} {
+		if !strings.Contains(basePolicy, rule) {
+			t.Fatal("missing member check-scope rule:", rule)
+		}
+	}
+}
+
+// Review comes after tests: it checks that evidence covers acceptance and risky
+// paths and asks for a missing check instead of running a test sweep itself.
+func TestReviewGateAuditsEvidenceCoverage(t *testing.T) {
+	for _, rule := range []string{"including a qa delivery when present", "covers the acceptance criteria and the risky paths", "return CHANGES_REQUESTED naming the missing check instead of running a test sweep yourself"} {
+		if !strings.Contains(reviewGateBrief, rule) {
+			t.Fatal("missing review evidence rule:", rule)
 		}
 	}
 }

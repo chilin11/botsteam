@@ -42,6 +42,7 @@ func (s *Server) remoteAccessRoutes() {
 	s.mux.HandleFunc("GET /api/remote-access/pairing", s.handleRemotePairing)
 	s.mux.HandleFunc("POST /api/remote-access/pairing", s.handleRemotePairing)
 	s.mux.HandleFunc("DELETE /api/remote-access/pairing", s.handleRemotePairing)
+	s.mux.HandleFunc("POST /api/remote-access/check", s.handleRemoteCheck)
 	s.mux.HandleFunc("GET /api/remote-access/devices", s.handleRemoteDevices)
 	s.mux.HandleFunc("DELETE /api/remote-access/devices/{id}", s.handleRemoteDevices)
 }
@@ -122,7 +123,11 @@ func lanSecretWrite(method, clean string) bool {
 
 func (s *Server) serveRemote(w http.ResponseWriter, r *http.Request) {
 	m := s.services.RemoteAccess
-	if m == nil || !m.View().Enabled {
+	clean := path.Clean(r.URL.Path)
+	// The public-address check may run before remote access is switched on:
+	// it passes every proxy check below and only echoes a one-time nonce.
+	probe := clean == "/api/remote-access/probe" && r.URL.Path == clean && r.Method == http.MethodGet
+	if m == nil || (!m.View().Enabled && !probe) {
 		writeError(w, 403, "remote access is disabled; enable it in the local App settings")
 		return
 	}
@@ -149,7 +154,14 @@ func (s *Server) serveRemote(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 403, "remote access requires a same-origin request")
 		return
 	}
-	clean := path.Clean(r.URL.Path)
+	if probe {
+		if lan || !m.MatchProbe(r.Header.Get(probeHeader)) {
+			writeError(w, 404, "not found")
+			return
+		}
+		writeJSON(w, 200, map[string]any{"botsteam_probe": true})
+		return
+	}
 	if clean == "/api/remote-access/login" && r.URL.Path == clean {
 		if r.Method != http.MethodPost {
 			w.Header().Set("Allow", "POST")
@@ -184,7 +196,7 @@ func (s *Server) serveRemote(w http.ResponseWriter, r *http.Request) {
 	}
 	// Internal engine/host identities and local Token management never cross the
 	// public boundary, including cleaned-path aliases that ServeMux redirects.
-	for _, prefix := range []string{"/api/runtime", "/api/browser-host", "/api/credential-host", "/api/remote-access"} {
+	for _, prefix := range []string{"/api/runtime", "/api/browser-host", "/api/credential-host", "/api/remote-access", "/api/computer-use"} {
 		if clean == prefix || strings.HasPrefix(clean, prefix+"/") {
 			writeError(w, 403, "local-only endpoint")
 			return

@@ -28,7 +28,7 @@ func TestWorkflowPlanKeepsTemplateAndFullGoal(t *testing.T) {
 	if len(plan.Tasks) != 2 || plan.Tasks[1].EmployeeID != "bot_reviewer" || plan.Tasks[1].DependsOn[0] != "build" {
 		t.Fatalf("members/dependencies changed: %+v", plan.Tasks)
 	}
-	if !strings.Contains(plan.Tasks[0].Description, "TAIL-CONSTRAINT") || !strings.Contains(plan.Tasks[0].Description, "Leader's note:\nRelease variant") || !strings.Contains(plan.Tasks[1].Description, "your part: Check the build") || strings.Contains(plan.Tasks[1].Description, "Leader's note") {
+	if !strings.Contains(plan.Tasks[0].Description, "TAIL-CONSTRAINT") || !strings.Contains(plan.Tasks[0].Description, "Step note:\nRelease variant") || !strings.Contains(plan.Tasks[1].Description, "your part: Check the build") || strings.Contains(plan.Tasks[1].Description, "Step note:") {
 		t.Fatal("step brief must carry the full goal, its one-line step and only its own note")
 	}
 	if other := workflowPlan(w, strings.Repeat("g", 4000)+" OTHER", notes, 2, 3); other.ID == plan.ID {

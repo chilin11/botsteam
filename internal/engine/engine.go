@@ -23,10 +23,23 @@ type RunSetup struct {
 	Cleanup       func()
 	// SSH targets use the SAME local Client and model configuration. The factory
 	// binds remote tools without exporting Provider credentials. RemoteEpoch and
-	// CleanupProof fence and confirm the remote Shell session.
+	// CleanupProof fence and confirm the remote Shell session. RemoteFence, when
+	// set, returns the CURRENT fence: a lost connection may be replaced by a new
+	// tool session after the old one's cleanup receipt was confirmed.
 	ClientFactory func(piruntime.Config, RemoteSession) (*piruntime.Client, error)
 	RemoteEpoch   string
+	RemoteFence   func() string
 	CleanupProof  func(context.Context) (json.RawMessage, error)
+}
+
+// remoteFence is the fence to settle: the current one after any rebind.
+func (s RunSetup) remoteFence() string {
+	if s.RemoteFence != nil {
+		if fence := s.RemoteFence(); fence != "" {
+			return fence
+		}
+	}
+	return s.RemoteEpoch
 }
 
 // RemoteSession names private remote Pi history using the same local planning
@@ -51,7 +64,7 @@ type Options struct {
 
 var ErrProjectStopping = errors.New("project dispatch is fenced while stopping")
 var ErrClosed = errors.New("engine is closing")
-var errYield = errors.New("leader yielded execution to delegated workers")
+var errYield = errors.New("coordinator yielded execution to delegated members")
 
 type job struct {
 	taskID, projectID               string
@@ -94,6 +107,7 @@ type Engine struct {
 	usageUncertain         sync.Map // continued runs whose usage baseline could not be read
 
 	workerSessions sync.Map                    // shared member-session directory -> exclusive task ID
+	cacheWindows   *cacheWindows               // learned per-model window in which a continued session stays cached
 	questions      map[string]*pendingQuestion // live Run-bound user decisions; guarded by mu
 	loopStop       chan struct{}
 	loopDone       chan struct{}
@@ -111,6 +125,7 @@ func NewEngine(s *store.Store, opts Options) *Engine {
 	}
 	e := &Engine{store: s, opts: opts, sem: make(chan struct{}, opts.MaxConcurrentRuns), jobs: map[string]*job{}, activeRuns: map[string]*piruntime.Client{}, stopping: map[string]bool{}, roots: map[string]*rootLease{}, changed: make(chan struct{}), subscribers: map[chan core.Event]struct{}{}}
 	e.remoteReservations = map[string]func(){}
+	e.cacheWindows = newCacheWindows(opts.SessionDir)
 	e.loopStop, e.loopDone = make(chan struct{}), make(chan struct{})
 	ctx, cancel := context.WithTimeout(context.Background(), opts.CleanupTimeout)
 	defer cancel()
@@ -187,7 +202,7 @@ func (e *Engine) submit(ctx context.Context, req SubmitTaskRequest, insideFence 
 		return nil, errors.New("project_id and title required")
 	}
 	if req.ParentTaskID != "" {
-		return nil, errors.New("children must be created by current leader delegate_task")
+		return nil, errors.New("children must be created by the active coordinator via delegation")
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -244,7 +259,7 @@ func (e *Engine) submit(ctx context.Context, req SubmitTaskRequest, insideFence 
 		return nil, err
 	}
 	if mode == core.ModeLeader && (emp.Role != "leader" || emp.ID != p.LeaderEmployeeID) {
-		return nil, errors.New("leader mode requires project's configured leader")
+		return nil, errors.New("team mode requires the project's configured coordinator")
 	}
 	if req.Loop, err = e.freezeLoop(ctx, req, mode, channel, emp, false); err != nil {
 		return nil, err
@@ -313,7 +328,7 @@ func (e *Engine) delegateSubtask(ctx context.Context, parentTaskID, assignedBotI
 	var receipt *PlanReceipt
 	if assessment != nil {
 		if parentJob == nil || parent.Mode != core.ModeLeader || emp.Role == "leader" {
-			return nil, errors.New("assessed delegation requires a live team Leader and a worker target")
+			return nil, errors.New("assessed delegation requires an active coordinator and a member target")
 		}
 		id, hash := singlePlanIdentity(assignedBotID, title, description, upstreamHandoff, dependencyTaskIDs, assessment)
 		existing, err := e.store.TaskPlan(ctx, parent.ID, id)
@@ -334,7 +349,7 @@ func (e *Engine) delegateSubtask(ctx context.Context, parentTaskID, assignedBotI
 		return nil, err
 	}
 	if len(children) >= 32 {
-		return nil, errors.New("Leader task delegation budget exceeded (32 children)")
+		return nil, errors.New("task delegation budget exceeded (32 children)")
 	}
 	if assessment != nil && assessment.Escalates != "" {
 		for _, dependency := range dependencyTaskIDs {
@@ -749,6 +764,9 @@ func (e *Engine) UnsubscribeEvents(ch chan core.Event) {
 // RecordHostEvent persists and publishes trusted host lifecycle notifications.
 // It grants no runtime capability; permission authority remains in the broker.
 func (e *Engine) RecordHostEvent(ctx context.Context, taskID, runID, kind, payload string) error {
+	if kind == "model_observation" {
+		e.cacheWindows.observe(runID, payload, time.Now())
+	}
 	return e.emit(ctx, taskID, runID, kind, payload)
 }
 func (e *Engine) emit(ctx context.Context, taskID, runID, kind, payload string) error {

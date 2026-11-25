@@ -127,7 +127,7 @@ func newScheduledFixture(t *testing.T, reply func(scheduledModelRequest, int) sc
 	if err = f.db.UpsertProject(ctx, p); err != nil {
 		t.Fatal(err)
 	}
-	for _, id := range []string{"bot_leader", "bot_backend_junior", "bot_backend_senior", "bot_reviewer", "bot_frontend"} {
+	for _, id := range []string{"bot_leader", "bot_tester", "bot_backend_senior", "bot_reviewer", "bot_frontend"} {
 		emp, _ := f.db.GetEmployee(ctx, id)
 		emp.Name = id
 		emp.ProviderID = "offline-scheduled"
@@ -339,7 +339,7 @@ func runScheduledWorkflowChain(t *testing.T, mode string) {
 	f := newScheduledFixture(t, func(body scheduledModelRequest, _ int) scheduledReply {
 		system, user, last := body.text()
 		switch {
-		case strings.Contains(system, "Selected role: bot_backend_junior"):
+		case strings.Contains(system, "Selected role: bot_tester"):
 			return scheduledReply{Text: "Issue fixture: version.txt should be fixed."}
 		case strings.Contains(system, "Selected role: bot_backend_senior"):
 			if last != "tool" {
@@ -366,7 +366,7 @@ func runScheduledWorkflowChain(t *testing.T, mode string) {
 			return scheduledReply{Tool: "workflow_run", Args: map[string]any{"workflow": "Issue Fix Check Publish", "goal": "Run local fixture"}}
 		}
 	})
-	flow := &core.Workflow{Name: "Issue Fix Check Publish", Description: "Local offline issue-to-release fixture", Steps: []core.WorkflowStep{{Key: "issue", EmployeeID: "bot_backend_junior", Title: "Inspect issue"}, {Key: "fix", EmployeeID: "bot_backend_senior", Title: "Fix issue", DependsOn: []string{"issue"}}, {Key: "check", EmployeeID: "bot_reviewer", Title: "Check fix", DependsOn: []string{"fix"}}, {Key: "publish", EmployeeID: "bot_frontend", Title: "Publish locally", DependsOn: []string{"check"}}}}
+	flow := &core.Workflow{Name: "Issue Fix Check Publish", Description: "Local offline issue-to-release fixture", Steps: []core.WorkflowStep{{Key: "issue", EmployeeID: "bot_tester", Title: "Inspect issue"}, {Key: "fix", EmployeeID: "bot_backend_senior", Title: "Fix issue", DependsOn: []string{"issue"}}, {Key: "check", EmployeeID: "bot_reviewer", Title: "Check fix", DependsOn: []string{"fix"}}, {Key: "publish", EmployeeID: "bot_frontend", Title: "Publish locally", DependsOn: []string{"check"}}}}
 	if err := f.db.SaveWorkflow(f.ctx, flow, 0); err != nil {
 		t.Fatal(err)
 	}

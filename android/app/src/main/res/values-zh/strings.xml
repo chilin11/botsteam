@@ -2,17 +2,17 @@
 <resources>
     <bool name="ui_chinese">true</bool>
     <string name="close">关闭</string>
-    <string name="bot_leader">协调员</string>
-    <string name="bot_architect">架构师</string>
-    <string name="bot_backend_senior">进阶后端</string>
-    <string name="bot_backend_junior">后端开发</string>
-    <string name="bot_frontend">进阶前端</string>
-    <string name="bot_frontend_junior">前端开发</string>
+    <string name="bot_leader">协调</string>
+    <string name="bot_architect">架构</string>
+    <string name="bot_designer">设计</string>
+    <string name="bot_tester">测试</string>
+    <string name="bot_backend_senior">后端</string>
+    <string name="bot_frontend">前端</string>
     <string name="role_enabled">已启用</string>
     <string name="role_disabled">已停用</string>
     <string name="role_no_model">已停用 · 未配置模型</string>
     <string name="role_unavailable">这位成员暂不能接新任务。请先配置模型并在设置中启用；草稿已保留。</string>
-    <string name="bot_reviewer">代码审查</string>
+    <string name="bot_reviewer">审查</string>
     <string name="team_coordinated_by">由%1$s协调分派</string>
     <string name="team_handover">先停止当前单 Bot 运行，保留上下文和文件，再由%1$s以团队模式处理这条消息。</string>
     <string name="team_model">团队 · %1$s模型</string>
@@ -31,10 +31,11 @@
     <string name="steer_label">补充指令</string>
     <string name="tool_exit_code">退出码：%1$d</string>
     <string name="connect_tagline">连接电脑上的团队工作台，在手机上继续对话、查看项目和处理授权。</string>
-    <string name="connect_guide">首次连接，三步完成：\n1. 电脑上打开「设置 → 远程访问」，开启「允许手机远程访问」。\n2. 同一 Wi‑Fi 打开「同一 Wi‑Fi 直连」（外出用 HTTPS 地址），点「生成配对二维码」。\n3. 用手机相机扫码，选「在 BotsTeam App 中打开」。</string>
-    <string name="connect_server">服务器地址</string>
-    <string name="connect_credential">远程 Token 或 6 位配对码</string>
-    <string name="connect_credential_hint">粘贴 Token，或输入电脑上的 6 位配对码</string>
+    <string name="connect_guide">首次连接，两步完成：\n1. 手机和电脑连同一个 Wi‑Fi。电脑上打开「设置 → 远程访问」，点「显示配对二维码」（确认一次）。\n2. 用手机相机扫码，点「在 BotsTeam App 中打开」→「配对并连接」。\n之后打开 App 会自动连上。</string>
+    <string name="connect_server">电脑地址</string>
+    <string name="connect_server_hint">192.168.1.5:8099 或 bots.example.com</string>
+    <string name="connect_credential">6 位配对码（或 Token）</string>
+    <string name="connect_credential_hint">二维码旁边的 6 位数字</string>
     <string name="connect_action">连接工作台</string>
     <string name="connect_paste">其他方式：粘贴连接资料</string>
     <string name="connect_paste_label">粘贴连接资料</string>
@@ -54,4 +55,6 @@
     <string name="search_project_only">仅当前项目 · %1$s</string>
     <string name="search_error">搜索失败：%1$s</string>
     <string name="loop_conversation_error">无法打开这个 Loop 会话，请检查连接并确认会话仍然存在。</string>
+    <string name="copy_code">复制</string>
+    <string name="copied">已复制</string>
 </resources>

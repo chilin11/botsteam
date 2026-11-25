@@ -178,9 +178,13 @@ async function createWindow() {
   installUIPermissions(win, baseURL);
   // Only explicit workspace/generated-image downloads are allowed. No save path is preset,
   // so the user picks the location in the native Save dialog.
-  uiSession.on('will-download', (event, item) => {
+  uiSession.on('will-download', (event, item, source) => {
     if (!downloadAllowed(item.getURL(), baseURL)) { event.preventDefault(); return; }
+    const url = new URL(item.getURL()), id = url.pathname === '/api/files/download' && url.searchParams.getAll('bt_download_id').length === 1 ? url.searchParams.get('bt_download_id') : '';
     item.once('done', (_event, state) => {
+      if (source === win.webContents && /^[a-f0-9]{32}$/.test(id) && !win.isDestroyed()) {
+        try { if (new URL(win.webContents.getURL()).origin === new URL(baseURL).origin) win.webContents.mainFrame.send('botsteam:download-state', { id, state }); } catch { /* UI navigated or closed. */ }
+      }
       if (state === 'cancelled' || !Notification.isSupported()) return;
       const en = prefs.language === 'en', name = path.basename(item.getSavePath() || item.getFilename());
       const note = new Notification(state === 'completed'

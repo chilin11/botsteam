@@ -20,13 +20,13 @@ func (s *Store) migrateV2() error {
 	if version > 3 {
 		return fmt.Errorf("database schema %d is newer than supported schema 3", version)
 	}
-	// employees.service_tier is legacy (GPT Fast was removed); the column is kept
-	// so old databases need no destructive migration, but nothing reads or writes it.
+	// employees.service_tier stores per-Bot GPT Fast mode ("fast" = on;
+	// "auto" / "default" = off). Existing column, no schema bump required.
 	columns := map[string][]string{
 		"tasks":     {"input_handoff_json TEXT NOT NULL DEFAULT 'null'", "input_version INTEGER NOT NULL DEFAULT 1", "dependency_ids_json TEXT NOT NULL DEFAULT '[]'", "channel TEXT NOT NULL DEFAULT 'project'", "kind TEXT NOT NULL DEFAULT ''", "conversation_id TEXT NOT NULL DEFAULT ''"},
 		"handoffs":  {"headline TEXT NOT NULL DEFAULT ''"},
 		"memories":  {"task_id TEXT NOT NULL DEFAULT ''", "source TEXT NOT NULL DEFAULT ''", "source_task_id TEXT NOT NULL DEFAULT ''", "evidence TEXT NOT NULL DEFAULT ''", "replaces_id TEXT NOT NULL DEFAULT ''", "content_key TEXT NOT NULL DEFAULT ''", "search_text TEXT NOT NULL DEFAULT ''", "conversation_id TEXT NOT NULL DEFAULT ''", "access_count INTEGER NOT NULL DEFAULT 0", "last_accessed_at DATETIME", "aliases_json TEXT NOT NULL DEFAULT '[]'", "source_environment TEXT NOT NULL DEFAULT ''"},
-		"employees": {"avatar TEXT NOT NULL DEFAULT '🤖'", "auto_compact INTEGER NOT NULL DEFAULT 1", "compact_threshold INTEGER NOT NULL DEFAULT 75", "tool_capabilities TEXT NOT NULL DEFAULT 'null'", "service_tier TEXT NOT NULL DEFAULT 'auto'", "disabled INTEGER NOT NULL DEFAULT 0"},
+		"employees": {"avatar TEXT NOT NULL DEFAULT '🤖'", "auto_compact INTEGER NOT NULL DEFAULT 1", "compact_threshold INTEGER NOT NULL DEFAULT 75", "tool_capabilities TEXT NOT NULL DEFAULT 'null'", "service_tier TEXT NOT NULL DEFAULT 'auto'", "disabled INTEGER NOT NULL DEFAULT 0", "dispatch_focus TEXT NOT NULL DEFAULT ''"},
 	}
 	for table, definitions := range columns {
 		rows, e := tx.Query(`PRAGMA table_info(` + table + `)`)

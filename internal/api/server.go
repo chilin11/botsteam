@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"botsteam/internal/core"
 	"botsteam/internal/engine"
@@ -58,6 +59,8 @@ func NewServer(s *store.Store, eng *engine.Engine, webFS fs.FS, workspaceRoot ..
 	srv.credentialRoutes()
 	srv.questionRoutes()
 	srv.remoteAccessRoutes()
+	srv.mux.HandleFunc("GET /api/computer-use/permissions", srv.computerPermissions)
+	srv.mux.HandleFunc("POST /api/computer-use/permissions", srv.computerPermissions)
 	srv.imageGenerationRoutes()
 	return srv
 }
@@ -174,12 +177,9 @@ func (s *Server) handleListProjects(w http.ResponseWriter, r *http.Request) {
 
 type employeeResponse struct {
 	core.Employee
-	Enabled    bool              `json:"enabled"`
-	PresetCopy *store.PresetCopy `json:"preset_copy,omitempty"`
-}
-
-func employeeView(emp core.Employee) employeeResponse {
-	return employeeResponse{Employee: emp, Enabled: emp.IsEnabled(), PresetCopy: store.EmployeePresetCopy(emp)}
+	Enabled           bool              `json:"enabled"`
+	FastModeSupported bool              `json:"fast_mode_supported"`
+	PresetCopy        *store.PresetCopy `json:"preset_copy,omitempty"`
 }
 
 func (s *Server) handleListEmployees(w http.ResponseWriter, r *http.Request) {
@@ -188,9 +188,10 @@ func (s *Server) handleListEmployees(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	resolver := piruntime.NewFastModeResolver(s.agentDir())
 	list := make([]employeeResponse, 0, len(employees))
 	for _, emp := range employees {
-		list = append(list, employeeView(emp))
+		list = append(list, s.employeeView(emp, resolver))
 	}
 	writeJSON(w, http.StatusOK, list)
 }
@@ -209,6 +210,15 @@ func (s *Server) handleUpsertEmployee(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := core.ValidateToolCapabilities(req.ToolCapabilities); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if v, present := fields["dispatch_focus"]; present && (string(v) == "null" || !utf8.Valid(v)) {
+		writeError(w, http.StatusBadRequest, store.ErrInvalidDispatchFocus.Error())
+		return
+	}
+	fastValue, fastPresent, err := parseFastModeField(fields)
+	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -252,6 +262,9 @@ func (s *Server) handleUpsertEmployee(w http.ResponseWriter, r *http.Request) {
 		if _, present := fields["instructions"]; present {
 			existing.Instructions = req.Instructions
 		}
+		if _, present := fields["dispatch_focus"]; present {
+			existing.DispatchFocus = req.DispatchFocus
+		}
 		if _, present := fields["tool_capabilities"]; present {
 			existing.ToolCapabilities = req.ToolCapabilities
 		}
@@ -286,11 +299,19 @@ func (s *Server) handleUpsertEmployee(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := s.store.UpsertEmployee(r.Context(), &req); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+	if err := s.applyEmployeeFastMode(&req, fields, fastPresent, fastValue); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	writeJSON(w, status, employeeView(req))
+	if err := s.store.UpsertEmployee(r.Context(), &req); err != nil {
+		status := http.StatusInternalServerError
+		if errors.Is(err, store.ErrInvalidDispatchFocus) {
+			status = http.StatusBadRequest
+		}
+		writeError(w, status, err.Error())
+		return
+	}
+	writeJSON(w, status, s.employeeView(req, piruntime.NewFastModeResolver(s.agentDir())))
 }
 func (s *Server) handleDeleteEmployee(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")

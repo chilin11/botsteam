@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"botsteam/internal/core"
 	_ "github.com/mattn/go-sqlite3"
@@ -81,6 +82,7 @@ func (s *Store) migrate() error {
 		disabled INTEGER NOT NULL DEFAULT 0,
 		thinking_level TEXT NOT NULL DEFAULT 'off',
 		instructions TEXT NOT NULL DEFAULT '',
+		dispatch_focus TEXT NOT NULL DEFAULT '',
 		auto_compact INTEGER NOT NULL DEFAULT 1,
 		compact_threshold INTEGER NOT NULL DEFAULT 75,
 		tool_capabilities TEXT NOT NULL DEFAULT 'null',
@@ -206,98 +208,18 @@ func (s *Store) migrate() error {
 
 func (s *Store) seedDefaults() error {
 	now := time.Now().UTC()
+	// One Bot per responsibility; the Coordinator routes work by these roles.
+	seed := func(id, name, role, avatar, level, thinking string) core.Employee {
+		return core.Employee{ID: id, Name: name, Role: role, Avatar: avatar, TaskLevel: level, ThinkingLevel: thinking, Instructions: roleCopy[id].Instructions.ZH, CreatedAt: now, UpdatedAt: now}
+	}
 	defaultEmployees := []core.Employee{
-		{
-			ID:            "bot_leader",
-			Name:          "协调员",
-			Role:          "leader",
-			Avatar:        "👑",
-			TaskLevel:     "senior",
-			ProviderID:    "",
-			ModelID:       "",
-			ThinkingLevel: "high",
-			Instructions:  roleCopy["bot_leader"].Instructions.ZH,
-			CreatedAt:     now,
-			UpdatedAt:     now,
-		},
-		{
-			ID:            "bot_architect",
-			Name:          "架构师",
-			Role:          "architect",
-			Avatar:        "🏛️",
-			TaskLevel:     "principal",
-			ProviderID:    "",
-			ModelID:       "",
-			ThinkingLevel: "high",
-			Instructions:  roleCopy["bot_architect"].Instructions.ZH,
-			CreatedAt:     now,
-			UpdatedAt:     now,
-		},
-		{
-			ID:            "bot_backend_senior",
-			Name:          "进阶后端",
-			Role:          "backend",
-			Avatar:        "🛠️",
-			TaskLevel:     "senior",
-			ProviderID:    "",
-			ModelID:       "",
-			ThinkingLevel: "high",
-			Instructions:  roleCopy["bot_backend_senior"].Instructions.ZH,
-			CreatedAt:     now,
-			UpdatedAt:     now,
-		},
-		{
-			ID:            "bot_backend_junior",
-			Name:          "后端开发",
-			Role:          "backend",
-			Avatar:        "⚙️",
-			TaskLevel:     "junior",
-			ProviderID:    "",
-			ModelID:       "",
-			ThinkingLevel: "low",
-			Instructions:  roleCopy["bot_backend_junior"].Instructions.ZH,
-			CreatedAt:     now,
-			UpdatedAt:     now,
-		},
-		{
-			ID:            "bot_frontend",
-			Name:          "进阶前端",
-			Role:          "frontend",
-			Avatar:        "🎨",
-			TaskLevel:     "senior",
-			ProviderID:    "",
-			ModelID:       "",
-			ThinkingLevel: "medium",
-			Instructions:  roleCopy["bot_frontend"].Instructions.ZH,
-			CreatedAt:     now,
-			UpdatedAt:     now,
-		},
-		{
-			ID:            "bot_frontend_junior",
-			Name:          "前端开发",
-			Role:          "frontend",
-			Avatar:        "📱",
-			TaskLevel:     "junior",
-			ProviderID:    "",
-			ModelID:       "",
-			ThinkingLevel: "low",
-			Instructions:  roleCopy["bot_frontend_junior"].Instructions.ZH,
-			CreatedAt:     now,
-			UpdatedAt:     now,
-		},
-		{
-			ID:            "bot_reviewer",
-			Name:          "代码审查",
-			Role:          "reviewer",
-			Avatar:        "🔍",
-			TaskLevel:     "senior",
-			ProviderID:    "",
-			ModelID:       "",
-			ThinkingLevel: "medium",
-			Instructions:  roleCopy["bot_reviewer"].Instructions.ZH,
-			CreatedAt:     now,
-			UpdatedAt:     now,
-		},
+		seed("bot_leader", "协调", "leader", "👑", "senior", "high"),
+		seed("bot_architect", "架构", "architect", "🏛️", "principal", "high"),
+		seed("bot_designer", "设计", "designer", "✏️", "senior", "medium"),
+		seed("bot_frontend", "前端", "frontend", "🎨", "senior", "medium"),
+		seed("bot_backend_senior", "后端", "backend", "🛠️", "senior", "high"),
+		seed("bot_tester", "测试", "qa", "🧪", "senior", "medium"),
+		seed("bot_reviewer", "审查", "reviewer", "🔍", "senior", "medium"),
 	}
 
 	for _, emp := range defaultEmployees {
@@ -311,17 +233,22 @@ func (s *Store) seedDefaults() error {
 		}
 	}
 	// Computer Use is now a built-in skill available to every Bot, not a role.
-	// Remove the former operator seed only when nothing references it.
-	_, _ = s.db.Exec(`DELETE FROM employees WHERE id = 'bot_operator' AND role = 'operator'
+	// Delete only the exact unconfigured, unreferenced profile; a user-edited
+	// operator (even one with its original name) is an ordinary custom Bot.
+	if _, err := s.db.Exec(`DELETE FROM employees WHERE id = 'bot_operator' AND role = 'operator'
+		AND name = '桌面自动化操作员' AND avatar = '🖥️' AND task_level = 'senior' AND thinking_level = 'medium'
+		AND instructions = '你是桌面自动化与系统操作专家。负责使用系统级观察（截图/AX/窗口）、模拟输入、桌面 GUI 联动与系统工具完成端到端自动化测试与桌面应用操作。'
+		AND ` + untouchedSeedSettings + ` AND ` + noSavedSeedReferences + `
 		AND NOT EXISTS (SELECT 1 FROM tasks WHERE assigned_employee_id = 'bot_operator')
 		AND NOT EXISTS (SELECT 1 FROM skills WHERE employee_id = 'bot_operator')
 		AND NOT EXISTS (SELECT 1 FROM memories WHERE employee_id = 'bot_operator')
-		AND NOT EXISTS (SELECT 1 FROM projects WHERE default_employee_id = 'bot_operator' OR leader_employee_id = 'bot_operator')`)
-	// Upgrade legacy avatars for seeded employees
-	for _, emp := range defaultEmployees {
-		_, _ = s.db.Exec(`UPDATE employees SET avatar = ? WHERE id = ? AND (avatar = '' OR avatar = '🤖')`, emp.Avatar, emp.ID)
+		AND NOT EXISTS (SELECT 1 FROM projects WHERE default_employee_id = 'bot_operator' OR leader_employee_id = 'bot_operator')`); err != nil {
+		return err
 	}
 	if err := s.renameLegacySeedEmployees(defaultEmployees); err != nil {
+		return err
+	}
+	if err := s.retireMergedSeedEmployees(); err != nil {
 		return err
 	}
 
@@ -377,7 +304,7 @@ func (s *Store) seedDefaults() error {
 		},
 		{
 			ID:           "mem_role_frontend",
-			EmployeeID:   "bot_frontend_junior",
+			EmployeeID:   "bot_frontend",
 			ProjectID:    "proj_botsteam",
 			Scope:        core.ScopeEmployee,
 			Kind:         "role_guideline",
@@ -414,38 +341,29 @@ func (s *Store) seedDefaults() error {
 
 // --- Employee Operations ---
 
+const employeeColumns = `id, name, role, avatar, task_level, provider_id, model_id, thinking_level, instructions, auto_compact, compact_threshold, created_at, updated_at, tool_capabilities, disabled, dispatch_focus, service_tier`
+
+var ErrInvalidDispatchFocus = fmt.Errorf("dispatch_focus must be a valid UTF-8 string of at most %d bytes", core.MaxDispatchFocusBytes)
+
 func (s *Store) GetEmployee(ctx context.Context, id string) (*core.Employee, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	var emp core.Employee
-	var caps string
-	row := s.db.QueryRowContext(ctx, `
-		SELECT id, name, role, avatar, task_level, provider_id, model_id, thinking_level, instructions, auto_compact, compact_threshold, created_at, updated_at, tool_capabilities, disabled
-		FROM employees WHERE id = ?
-	`, id)
-	err := row.Scan(&emp.ID, &emp.Name, &emp.Role, &emp.Avatar, &emp.TaskLevel, &emp.ProviderID, &emp.ModelID, &emp.ThinkingLevel, &emp.Instructions, &emp.AutoCompact, &emp.CompactThreshold, &emp.CreatedAt, &emp.UpdatedAt, &caps, &emp.Disabled)
+	emp, err := scanEmployee(s.db.QueryRowContext(ctx, `SELECT `+employeeColumns+` FROM employees WHERE id = ?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
-	if err != nil {
-		return nil, err
-	}
-	if err := decodeEmployeeCapabilities(caps, &emp); err != nil {
-		return nil, err
-	}
-	return &emp, nil
+	return emp, err
 }
 
 func (s *Store) ListEmployees(ctx context.Context) ([]core.Employee, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, name, role, avatar, task_level, provider_id, model_id, thinking_level, instructions, auto_compact, compact_threshold, created_at, updated_at, tool_capabilities, disabled
+	rows, err := s.db.QueryContext(ctx, `SELECT `+employeeColumns+`
 		FROM employees ORDER BY role = 'leader' DESC,
-			CASE id WHEN 'bot_leader' THEN 0 WHEN 'bot_architect' THEN 1 WHEN 'bot_backend_senior' THEN 2 WHEN 'bot_backend_junior' THEN 3
-				WHEN 'bot_frontend' THEN 4 WHEN 'bot_frontend_junior' THEN 5 WHEN 'bot_reviewer' THEN 6 ELSE 7 END,
+			CASE id WHEN 'bot_leader' THEN 0 WHEN 'bot_architect' THEN 1 WHEN 'bot_designer' THEN 2 WHEN 'bot_frontend' THEN 3
+				WHEN 'bot_backend_senior' THEN 4 WHEN 'bot_tester' THEN 5 WHEN 'bot_reviewer' THEN 6 ELSE 7 END,
 			created_at ASC, name ASC
 	`)
 	if err != nil {
@@ -455,26 +373,29 @@ func (s *Store) ListEmployees(ctx context.Context) ([]core.Employee, error) {
 
 	var list []core.Employee
 	for rows.Next() {
-		var emp core.Employee
-		var caps string
-		if err := rows.Scan(&emp.ID, &emp.Name, &emp.Role, &emp.Avatar, &emp.TaskLevel, &emp.ProviderID, &emp.ModelID, &emp.ThinkingLevel, &emp.Instructions, &emp.AutoCompact, &emp.CompactThreshold, &emp.CreatedAt, &emp.UpdatedAt, &caps, &emp.Disabled); err != nil {
+		emp, err := scanEmployee(rows)
+		if err != nil {
 			return nil, err
 		}
-		if err := decodeEmployeeCapabilities(caps, &emp); err != nil {
-			return nil, err
-		}
-		list = append(list, emp)
+		list = append(list, *emp)
 	}
 	return list, rows.Err()
 }
-func decodeEmployeeCapabilities(raw string, emp *core.Employee) error {
-	if err := json.Unmarshal([]byte(raw), &emp.ToolCapabilities); err != nil {
-		return fmt.Errorf("employee %s tool capabilities: %w", emp.ID, err)
+
+func scanEmployee(row scanner) (*core.Employee, error) {
+	var emp core.Employee
+	var caps, serviceTier string
+	if err := row.Scan(&emp.ID, &emp.Name, &emp.Role, &emp.Avatar, &emp.TaskLevel, &emp.ProviderID, &emp.ModelID, &emp.ThinkingLevel, &emp.Instructions, &emp.AutoCompact, &emp.CompactThreshold, &emp.CreatedAt, &emp.UpdatedAt, &caps, &emp.Disabled, &emp.DispatchFocus, &serviceTier); err != nil {
+		return nil, err
+	}
+	emp.FastMode = serviceTier == "fast"
+	if err := json.Unmarshal([]byte(caps), &emp.ToolCapabilities); err != nil {
+		return nil, fmt.Errorf("employee %s tool capabilities: %w", emp.ID, err)
 	}
 	if err := core.ValidateToolCapabilities(emp.ToolCapabilities); err != nil {
-		return fmt.Errorf("employee %s tool capabilities: %w", emp.ID, err)
+		return nil, fmt.Errorf("employee %s tool capabilities: %w", emp.ID, err)
 	}
-	return nil
+	return &emp, nil
 }
 
 func (s *Store) UpsertEmployee(ctx context.Context, emp *core.Employee) error {
@@ -483,6 +404,11 @@ func (s *Store) UpsertEmployee(ctx context.Context, emp *core.Employee) error {
 	if err := core.ValidateToolCapabilities(emp.ToolCapabilities); err != nil {
 		return err
 	}
+	focus := strings.TrimSpace(emp.DispatchFocus)
+	if !utf8.ValidString(focus) || len(focus) > core.MaxDispatchFocusBytes {
+		return ErrInvalidDispatchFocus
+	}
+	emp.DispatchFocus = focus
 	caps, err := json.Marshal(emp.ToolCapabilities)
 	if err != nil {
 		return err
@@ -499,9 +425,13 @@ func (s *Store) UpsertEmployee(ctx context.Context, emp *core.Employee) error {
 	if emp.CompactThreshold <= 0 {
 		emp.CompactThreshold = 75
 	}
+	serviceTier := "auto"
+	if emp.FastMode {
+		serviceTier = "fast"
+	}
 	_, err = s.db.ExecContext(ctx, `
-		INSERT INTO employees (id, name, role, avatar, task_level, provider_id, model_id, thinking_level, instructions, auto_compact, compact_threshold, created_at, updated_at, tool_capabilities, disabled)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO employees (`+employeeColumns+`)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			name = excluded.name,
 			role = excluded.role,
@@ -512,11 +442,13 @@ func (s *Store) UpsertEmployee(ctx context.Context, emp *core.Employee) error {
 			disabled = excluded.disabled,
 			thinking_level = excluded.thinking_level,
 			instructions = excluded.instructions,
+			dispatch_focus = excluded.dispatch_focus,
 			auto_compact = excluded.auto_compact,
 			compact_threshold = excluded.compact_threshold,
 			tool_capabilities = excluded.tool_capabilities,
+			service_tier = excluded.service_tier,
 			updated_at = excluded.updated_at
-	`, emp.ID, emp.Name, emp.Role, emp.Avatar, emp.TaskLevel, emp.ProviderID, emp.ModelID, emp.ThinkingLevel, emp.Instructions, emp.AutoCompact, emp.CompactThreshold, emp.CreatedAt, emp.UpdatedAt, string(caps), emp.Disabled)
+	`, emp.ID, emp.Name, emp.Role, emp.Avatar, emp.TaskLevel, emp.ProviderID, emp.ModelID, emp.ThinkingLevel, emp.Instructions, emp.AutoCompact, emp.CompactThreshold, emp.CreatedAt, emp.UpdatedAt, string(caps), emp.Disabled, emp.DispatchFocus, serviceTier)
 	return err
 }
 func (s *Store) DeleteEmployee(ctx context.Context, id string) error {

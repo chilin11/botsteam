@@ -729,6 +729,16 @@ input[type="range"] { width: 100%; margin: 8px 0; accent-color: var(--text-muted
 .permission-capability-row strong { font-size: 13px; font-weight: 500; }
 .permission-capability-row small { font-size: 11px; line-height: 1.6; color: var(--text-dim); }
 .permission-policy-actions { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; margin-top: 22px; }
+.computer-permissions { display: grid; gap: 8px; margin-block: 16px 24px; padding: 12px; border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); background: var(--bg-card-subtle); }
+.computer-permissions header, .computer-permission-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; }
+.computer-permissions h4, .computer-permission-row strong { font-size: 13px; }
+.computer-permissions .grok-btn { min-height: 28px; max-width: 100%; padding: 4px 8px; font-size: 12px; white-space: normal; }
+.computer-permission-row { border-top: 1px solid var(--border-subtle); padding-block: 8px; }
+.computer-permission-row:last-child { padding-bottom: 0; }
+.computer-permission-row > div { display: grid; min-width: 0; flex: 1 1 168px; overflow-wrap: anywhere; }
+.computer-permission-row span { font-size: 12px; color: var(--text-muted); }
+.computer-permission-row [data-state="allowed"] { color: var(--accent-emerald); }
+.computer-permission-row [data-state="missing"] { color: var(--accent-amber); }
 .approval-action-btns { flex-wrap: wrap; }
 @media (min-width: 860px) and (max-width: 1100px) {
   .app-sidebar { flex-basis: var(--sidebar-user-width, 184px); width: var(--sidebar-user-width, 184px); padding-inline: 8px; }

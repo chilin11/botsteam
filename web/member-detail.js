@@ -5,19 +5,43 @@
   const terminal = status => ["completed", "failed", "cancelled", "interrupted"].includes(status);
   const node = (tag, cls, text) => { const el = document.createElement(tag); el.className = cls || ""; if (text !== undefined) el.textContent = text; return el; };
 
+  // Project only real, completed direct dependencies from the current task snapshot.
+  function briefSources(task, lookup, name) {
+    if (!task?.project_id || !task.parent_id || !Array.isArray(task.dependency_task_ids)) return [];
+    const rows = [];
+    for (const id of new Set(task.dependency_task_ids)) {
+      const dep = lookup?.(id);
+      if (!dep || dep.id !== id || id === task.id || dep.status !== "completed" || dep.parent_id !== task.parent_id || dep.project_id !== task.project_id || (dep.channel || "") !== (task.channel || "") || (dep.conversation_id || "") !== (task.conversation_id || "")) continue;
+      const text = String(dep.result_summary || dep.handoff?.summary || "").trim();
+      const chars = Array.from(text.replace(/\n\[bounded\]$/, ""));
+      rows.push({id, title: dep.title, member: name?.(dep.assigned_employee_id) || dep.assigned_employee_id,
+        excerpt: chars.slice(0, 500).join("") + (chars.length > 500 || text.endsWith("\n[bounded]") ? "…" : "")});
+    }
+    return rows;
+  }
+  function appendBriefSources(container, sources, english, inspect) {
+    if (!sources?.length) return;
+    const section = node("section", "member-inspector-acceptance member-brief-sources");
+    section.appendChild(node("strong", "", english ? "Upstream findings · member reports" : "上游结论 · 成员报告"));
+    for (const source of sources) {
+      const button = node("button", "text-btn", `${source.member} · ${source.title || source.id} →`);
+      button.type = "button"; button.title = english ? "View source task" : "查看来源任务";
+      button.addEventListener("click", () => inspect(source.id));
+      section.append(button, node("p", "member-inspector-body", source.excerpt || (english ? "No saved summary." : "没有已保存的摘要。")));
+    }
+    container.appendChild(section);
+  }
   // ctx: {task, reply, english, renderMessage(el, markdown), localPath(path, root), openDiff(path)}
   // ctx.reply is the Run's full final reply; task.result_summary is its bounded copy.
-  const fullReply = ctx => String(ctx.reply ?? ctx.task.result_summary ?? "").replace(/\n\[bounded\]$/, "");
+  const fullReply = ctx => ctx.reply ?? String(ctx.task.result_summary || "").replace(/\n\[bounded\]$/, "");
   function renderHandoff(box, handoff, rootPath, ctx) {
-    const T = (zh, en) => ctx.english ? en : zh, task = ctx.task;
+    const T = (zh, en) => ctx.english ? en : zh;
     box.replaceChildren();
     const section = (kind, title) => { const card = node("section", `member-inspector-card member-handoff-${kind}`); card.appendChild(node("h4", "member-inspector-card-title", title)); box.appendChild(card); return card; };
     const markdown = (card, text) => { const body = node("div", "member-inspector-body message-markdown"); ctx.renderMessage(body, text); card.appendChild(body); };
-    const conclusion = section("conclusion", T("结论", "Conclusion"));
-    const headline = String(handoff?.headline || "").trim();
-    const first = window.BotsTeamTeamBlock?.firstSentence;
-    const text = headline || first?.(ctx.reply ?? handoff?.summary ?? task.result_summary, 120) || "";
-    conclusion.appendChild(node("p", "member-handoff-headline", text || T("此任务尚无持久化交付。", "No persisted delivery is available for this task.")));
+    const text = window.BotsTeamTeamBlock?.memberHeadline(handoff?.headline, ctx.reply) || "";
+    const conclusion = section("conclusion", text ? T("结论", "Conclusion") : T("交付", "Delivery"));
+    conclusion.appendChild(node("p", "member-handoff-headline", text || T("没有已保存的成员结论。", "No member conclusion was saved.")));
     if (!handoff) return;
     const files = [...new Set((handoff.changed_files || []).map(path => ctx.localPath(path, rootPath)).filter(Boolean))];
     if (files.length) {
@@ -91,5 +115,5 @@
   }
   function traceLabel(steps, english) { return english ? `Execution · ${steps} step${steps === 1 ? "" : "s"}` : `执行过程 · ${steps} 步`; }
 
-  window.BotsTeamMemberDetail = Object.freeze({render, renderHandoff, traceLabel});
+  window.BotsTeamMemberDetail = Object.freeze({render, renderHandoff, traceLabel, briefSources, appendBriefSources});
 })();

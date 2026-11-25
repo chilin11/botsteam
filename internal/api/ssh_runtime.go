@@ -28,12 +28,14 @@ func (s *Server) sshRuntimeTarget(ctx context.Context, run permissions.Run) (*co
 	}
 	svc := s.services.Remote
 	svc.mu.RLock()
-	tools := svc.localTools[run.RunID]
+	binding := svc.localTools[run.RunID]
 	svc.mu.RUnlock()
-	if tools == nil {
+	if binding == nil {
 		return nil, nil, errors.New("SSH tool Run is no longer bound; no local fallback")
 	}
-	io, err := tools.Workspace(ctx) // frozen connection/epoch, never authority's newer connection
+	// The Run's own session; after a lost connection it is replaced only via a
+	// confirmed cleanup receipt (remote_tools_rebind.go), never silently.
+	io, err := s.runTools(ctx, binding)
 	return p, io, err
 }
 func sshRelative(root, p string, allowRoot bool) (string, error) {
@@ -199,8 +201,12 @@ func (s *Server) serveSSHTool(ctx context.Context, w http.ResponseWriter, r *htt
 		}
 		svc := s.services.Remote
 		svc.mu.RLock()
-		tools := svc.localTools[run.RunID]
+		binding := svc.localTools[run.RunID]
 		svc.mu.RUnlock()
+		var tools *remotessh.ToolRun
+		if binding != nil {
+			tools = binding.current()
+		}
 		if tools == nil {
 			writeError(w, 409, "SSH tool Run is no longer bound; no replay")
 			return

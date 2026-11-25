@@ -139,3 +139,73 @@ test('phone-details clipboard failure reveals only an explicit temporary copy ar
   assert.equal(f.controller.bundle.hidden,false);assert.match(f.controller.bundle.value,/^BOTSTEAM-CONNECT-1\nhttps:/);
   f.controller.hide();assert.equal(f.controller.bundle.hidden,true);assert.equal(f.controller.bundle.value,'');
 });
+
+function pairingFixture(initial) {
+  const root=new Element(), requests=[], confirms=[]; let config={...initial}, revision=1, confirmAnswer=true, failNext='';
+  const context={window:{},document:{documentElement:{dataset:{remote:'false'}},createElement:()=>new Element(),createElementNS:()=>new Element(),getElementById:()=>root},navigator:{clipboard:{writeText:async()=>{}}},confirm:message=>{confirms.push(message);return confirmAnswer;},setTimeout:()=>0,clearTimeout(){},setInterval:()=>0,clearInterval(){},Date};
+  vm.createContext(context);
+  for(const file of ['remote-pairing.js','remote-access.js']) vm.runInContext(fs.readFileSync(path.join(__dirname,'../web',file),'utf8'),context);
+  const view=()=>({token:'bt_'+'a'.repeat(64),revision,...config});
+  const api=async(url,options={})=>{
+    requests.push({url,method:options.method||'GET',body:options.body&&JSON.parse(JSON.stringify(options.body))});
+    if(failNext&&options.method==='PUT'&&url==='/api/remote-access'&&options.body[failNext]!==undefined){failNext='';return {ok:false,status:500,json:async()=>({error:'response lost'})};}
+    if(url==='/api/remote-access'&&options.method==='PUT'){assert.equal(options.body.revision,revision);revision++;Object.assign(config,'enabled' in options.body?{enabled:options.body.enabled}:{lan_enabled:options.body.lan_enabled});}
+    if(url==='/api/remote-access/devices') return {ok:true,json:async()=>({devices:[]})};
+    if(url==='/api/remote-access/pairing'&&options.method==='POST') return {ok:true,json:async()=>({code:'123456',expires_at:Date.now()+120000,link:'http://192.168.1.5:8099/remote-pair.html#v=1',qr:{size:1,rows:['1']},route:options.body.route,origin:'http://192.168.1.5:8099'})};
+    return {ok:true,json:async()=>view()};
+  };
+  const controller=new context.window.BotsTeamRemoteAccess({language:()=> 'en',api});
+  return {controller,requests,confirms,root,setConfirm:v=>confirmAnswer=v,failOn:key=>failNext=key};
+}
+const writes=f=>f.requests.filter(r=>r.method!=='GET').map(r=>`${r.method} ${r.url} ${JSON.stringify(r.body||{})}`);
+
+test('one click connects a phone: a single confirmation turns on remote + LAN, then shows the QR',async()=>{
+  const f=pairingFixture({enabled:false});await f.controller.load();
+  const phone=f.controller.phone;assert.equal(phone.start.disabled,false,'the button works before any switch is on');
+  assert.match(phone.hint.textContent,/same Wi.Fi/);
+  await phone.start.listeners.click();await new Promise(r=>setImmediate(r));
+  assert.equal(f.confirms.length,1);assert.match(f.confirms[0],/cleartext/);
+  assert.deepEqual(writes(f),['PUT /api/remote-access {"revision":1,"enabled":true}','PUT /api/remote-access {"revision":2,"lan_enabled":true}','POST /api/remote-access/pairing {"route":"lan"}']);
+  assert.equal(f.controller.toggle.checked,true);assert.equal(f.controller.lanToggle.checked,true);
+  assert.equal(phone.panel.hidden,false);assert.match(phone.originLine.textContent,/^Computer address 192\.168\.1\.5:8099/);
+});
+test('one click with a saved HTTPS address only enables remote access and pairs over HTTPS',async()=>{
+  const f=pairingFixture({enabled:false,public_url:'https://bots.example.com'});await f.controller.load();
+  await f.controller.phone.begin();
+  assert.doesNotMatch(f.confirms[0],/cleartext/);
+  assert.deepEqual(writes(f),['PUT /api/remote-access {"revision":1,"enabled":true}','POST /api/remote-access/pairing {"route":"https"}']);
+});
+test('already set up: no confirmation; declined or failed setup never pairs or replays',async()=>{
+  const ready=pairingFixture({enabled:true,lan_enabled:true});await ready.controller.load();await ready.controller.phone.begin();
+  assert.equal(ready.confirms.length,0);assert.deepEqual(writes(ready),['POST /api/remote-access/pairing {"route":"lan"}']);
+  const declined=pairingFixture({enabled:false});await declined.controller.load();declined.setConfirm(false);await declined.controller.phone.begin();
+  assert.deepEqual(writes(declined),[]);assert.equal(declined.controller.toggle.checked,false);
+  const failed=pairingFixture({enabled:false});await failed.controller.load();failed.failOn('lan_enabled');await failed.controller.phone.begin();
+  assert.deepEqual(writes(failed),['PUT /api/remote-access {"revision":1,"enabled":true}','PUT /api/remote-access {"revision":2,"lan_enabled":true}']);
+  assert.equal(failed.controller.lanToggle.checked,false);assert.equal(failed.controller.phone.panel.hidden,true);assert.match(failed.controller.status.textContent,/response lost/);
+});
+test('an unsaved HTTPS address edit blocks one-click setup',async()=>{
+  const f=pairingFixture({enabled:false,public_url:'https://bots.example.com'});await f.controller.load();
+  f.controller.address.value='https://other.example.com';f.controller.address.listeners.input();
+  assert.equal(f.controller.phone.start.disabled,true);assert.match(f.controller.phone.hint.textContent,/Save the edited HTTPS address/);
+});
+
+test('saving an HTTPS address checks it from outside and explains a wrong proxy setting',async()=>{
+  const f=fixture();let reason='host_rewritten';
+  f.setHandler(async(url,options)=>url==='/api/remote-access/check'?{ok:reason==='ok',reason,status:reason==='ok'?200:403,url:'https://bots.example.com',ms:120}:{enabled:true,token:'bt_'+'a'.repeat(64),revision:options?2:1,public_url:options?.body?.public_url||''});
+  await f.controller.load();assert.equal(f.controller.checkButton.disabled,true,'nothing saved to check');
+  f.controller.address.value='https://bots.example.com';f.controller.address.listeners.input();
+  await f.controller.savePublicURL();
+  const urls=f.requests.map(r=>r.url);assert.deepEqual(urls.slice(-2),['/api/remote-access','/api/remote-access/check']);
+  assert.match(f.controller.checkStatus.textContent,/keep the original Host/i);assert.match(f.controller.checkStatus.textContent,/HTTP 403/);
+  reason='ok';await f.controller.checkAddress();
+  assert.match(f.controller.checkStatus.textContent,/Working: https:\/\/bots\.example\.com reaches this computer \(120 ms\)/);
+  f.controller.address.value='https://edited.example.com';f.controller.address.listeners.input();
+  assert.equal(f.controller.checkButton.disabled,true,'an unsaved edit is not what would be checked');
+});
+test('every backend check reason has a local explanation in both languages',()=>{
+  const go=fs.readFileSync(path.join(__dirname,'../internal/api/remote_check.go'),'utf8'),js=fs.readFileSync(path.join(__dirname,'../web/remote-access.js'),'utf8');
+  const reasons=new Set([...go.matchAll(/(?:Reason = |Reason: |return )"([a-z_]+)"/g)].map(m=>m[1]));
+  assert.ok(reasons.size>=12,[...reasons].join());
+  for(const reason of reasons) assert.match(js,new RegExp(`\\n\\s+${reason}: \\[`),reason);
+});

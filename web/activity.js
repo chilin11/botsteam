@@ -312,6 +312,12 @@
     ingest(event){
       let task=this.tasks.get(event.task_id);if(!task){task={lastID:0,runs:new Map()};this.tasks.set(event.task_id,task);}
       if(event.id && event.id<=task.lastID)return false;task.lastID=event.id||task.lastID;
+      if(event.type==="team_plan") {
+        // Dispatch records may omit run_id. Like the main transcript, use the
+        // owning Run at dispatch time, never an invented, empty legacy Run.
+        const owner=[...task.runs.values()].at(-1);if(owner&&!owner.messageOpen)owner.textBreak=true;
+        return true;
+      }
       const key=event.run_id||"legacy";let run=task.runs.get(key);
       if(!run){run={entries:[],calls:new Map(),version:0};task.runs.set(key,run);}
       if(["assistant_message_start","assistant_message_end"].includes(event.type)){
@@ -340,6 +346,7 @@
         entry.version++; run.version++; return true;
       }
       if(event.type==="text_delta"||event.type==="thinking_delta"){
+        if(!event.payload)return true; // an empty delta is not a spoken message
         const kind=event.type==="text_delta"?"text":"thinking";run.lastStream=kind;
         let last=kind==="text"&&!run.textBreak?run.speech:run.entries.at(-1);
         if(last?.kind!==kind||kind==="text"&&run.textBreak){last={kind,text:"",time:event.created_at,continuation:kind==="text"&&run.entries.some(entry=>entry.kind==="text"),version:0};run.entries.push(last);}

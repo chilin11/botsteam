@@ -24,6 +24,19 @@ final class MobileProjectionChecks {
     private static JSONObject event(int id, String task, String type, Object data) {
         return obj("id", id, "task_id", task, "run_id", "run_" + task, "type", type, "payload", data.toString(), "created_at", at(id));
     }
+    /** The end event carries empty args: the start's command/path must survive (remote and local runs alike). */
+    static void toolArgsSurviveEnd() {
+        ChatState state = new ChatState("p");
+        state.tasks(new JSONArray().put(task("t", "running", 0)));
+        state.event(event(1, "t", "tool_execution_start", obj("toolCallId", "c1", "toolName", "bash", "type", "tool_execution_start", "args", obj("command", "go test ./..."))));
+        state.event(event(2, "t", "tool_execution_end", obj("toolCallId", "c1", "toolName", "bash", "type", "tool_execution_end", "args", new JSONObject(), "exitCode", 0)));
+        state.event(event(3, "t", "tool_execution_end", obj("toolCallId", "c2", "toolName", "read", "type", "tool_execution_end", "args", new JSONObject())));
+        state.event(event(4, "t", "tool_execution_start", obj("toolCallId", "c2", "toolName", "read", "type", "tool_execution_start", "args", obj("path", "web/app.js"))));
+        ChatState.Run run = state.runs.get("t:run_t");
+        JSONObject bash = run.tools.get("c1"), read = run.tools.get("c2");
+        check("tool_execution_end".equals(bash.optString("type")) && "go test ./...".equals(bash.optJSONObject("args").optString("command")), "Command lost when the call ended: " + bash);
+        check("tool_execution_end".equals(read.optString("type")) && "web/app.js".equals(read.optJSONObject("args").optString("path")), "Late start reopened or lost the path: " + read);
+    }
     static void providerEvents() {
         ChatState state = new ChatState("p");
         state.tasks(new JSONArray().put(task("finished", "completed", 0)).put(task("failed", "failed", 2)).put(task("legacy", "failed", 3)));
@@ -75,8 +88,39 @@ final class MobileProjectionChecks {
         check(count == 4 && state.runs.isEmpty(), "Startup failure invented a Run or duplicated a row");
         check(state.messages("other", "", false, false).isEmpty(), "Startup notice crossed conversations");
     }
+    private static void memberTimeline() {
+        ChatState state = new ChatState("p");
+        JSONObject a = obj("id", "a", "parent_id", "root", "project_id", "p", "status", "completed", "handoff", obj("headline", "Saved conclusion."));
+        JSONObject b = obj("id", "b", "parent_id", "root", "project_id", "p", "status", "running");
+        JSONObject dm = obj("id", "dm", "project_id", "p", "channel", "direct", "assigned_employee_id", "member", "status", "completed");
+        state.tasks(new JSONArray().put(task("root", "completed", 0)).put(a).put(b).put(dm));
+        String full = "CHANGES_REQUESTED\nFix the parser.\n\nA longer explanation.";
+        state.event(event(1, "a", "assistant_message_start", obj("index", 1)));
+        state.event(event(2, "a", "text_delta", "Checking ")); state.event(event(3, "a", "text_delta", "the parser."));
+        state.event(event(4, "a", "assistant_message_end", obj("index", 1)));
+        state.event(event(5, "b", "text_delta", "Reading docs."));
+        state.event(event(6, "root", "steer_queued", obj("id", "s", "message", "Prioritize this.")));
+        state.event(event(7, "a", "assistant_message_start", obj("index", 2)));
+        state.event(event(8, "a", "text_delta", "Found the issue."));
+        state.event(event(9, "a", "assistant_message_end", obj("index", 2)));
+        state.event(event(10, "a", "tool_execution_start", obj("toolCallId", "check")));
+        state.event(event(11, "a", "tool_execution_end", obj("toolCallId", "check")));
+        JSONObject done = event(12, "a", "task_completed", obj("reply", full)); state.event(done); state.event(done);
+        state.event(event(13, "root", "task_completed", obj("reply", full)));
+        state.event(event(14, "dm", "task_completed", obj("reply", full)));
+        java.util.ArrayList<String> visible = new java.util.ArrayList<>();
+        for (ChatState.Message row : state.messages("c", "", false, false)) {
+            if (row.user && row.steer == null) continue;
+            visible.add(row.calls == null ? (row.conclusion == null ? row.text : row.conclusion) : row.calls.toString());
+            if (row.conclusion != null) check(full.equals(row.text), "Member lost the saved full reply");
+        }
+        check(visible.equals(java.util.Arrays.asList("Checking the parser.", "Reading docs.", "Prioritize this.", "Found the issue.", "[check]", "CHANGES_REQUESTED Saved conclusion.", full)), "Bad member/leader chronology: " + visible);
+        List<ChatState.Message> direct = state.messages("", "member", true, false);
+        check(direct.size() == 2 && direct.get(1).conclusion == null && full.equals(direct.get(1).text), "Shortened direct answer");
+    }
     static void run(Activity activity) {
         providerEvents();
+        memberTimeline();
         ChatState state = new ChatState("p");
         state.tasks(new JSONArray().put(task("old", "completed", 0)).put(task("active", "running", 2)).put(task("new", "pending", 4)));
         state.event(event(1, "old", "task_completed", obj("status", "completed", "reply", "OLD")));

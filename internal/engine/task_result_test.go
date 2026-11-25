@@ -15,7 +15,7 @@ func TestTaskResultFullReplyForLeaderAndTeamMember(t *testing.T) {
 	e, s, parent, _ := planFixture(t)
 	ctx := context.Background()
 	upstream := &core.Task{ID: "task_result_architect", ProjectID: parent.ProjectID, ParentID: parent.ID, AssignedEmployeeID: "bot_architect", Mode: core.ModeDirect, Title: "Analysis"}
-	downstream := &core.Task{ID: "task_result_junior", ProjectID: parent.ProjectID, ParentID: parent.ID, AssignedEmployeeID: "bot_backend_junior", Mode: core.ModeDirect, Title: "Apply analysis", DependencyTaskIDs: []string{upstream.ID}}
+	downstream := &core.Task{ID: "task_result_junior", ProjectID: parent.ProjectID, ParentID: parent.ID, AssignedEmployeeID: "bot_backend_senior", Mode: core.ModeDirect, Title: "Apply analysis", DependencyTaskIDs: []string{upstream.ID}}
 	for _, task := range []*core.Task{upstream, downstream} {
 		if err := s.CreateTask(ctx, task); err != nil {
 			t.Fatal(err)
@@ -100,7 +100,7 @@ func TestTaskResultFullReplyScopeAndOffsets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	outsider := &core.Task{ID: "other-chat", ProjectID: parent.ProjectID, ConversationID: otherChat.ID, AssignedEmployeeID: "bot_backend_junior", Mode: core.ModeDirect, Title: "Other chat"}
+	outsider := &core.Task{ID: "other-chat", ProjectID: parent.ProjectID, ConversationID: otherChat.ID, AssignedEmployeeID: "bot_backend_senior", Mode: core.ModeDirect, Title: "Other chat"}
 	for _, task := range []*core.Task{child, outsider} {
 		if err := s.CreateTask(ctx, task); err != nil {
 			t.Fatal(err)

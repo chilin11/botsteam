@@ -68,35 +68,57 @@ func TestRoleCapabilitiesMigrationAndRestart(t *testing.T) {
 	}
 }
 
-// GPT Fast was removed. The legacy employees.service_tier column stays for old
-// databases (no destructive migration) but the store neither reads nor writes it.
-func TestLegacyServiceTierColumnIsKeptButIgnored(t *testing.T) {
+// FastMode persists in the existing employees.service_tier column ("fast" = on,
+// "auto" / "default" = off) so existing databases need no schema bump.
+func TestEmployeeFastModePersistsInServiceTierColumn(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "tiers.db")
 	s, err := Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.Close()
 	ctx := context.Background()
-	if _, err = s.db.Exec(`UPDATE employees SET service_tier = 'fast' WHERE id = 'bot_frontend'`); err != nil {
-		t.Fatalf("legacy column missing: %v", err)
+	if _, err = s.db.Exec(`UPDATE employees SET service_tier = 'default' WHERE id = 'bot_leader'`); err != nil {
+		t.Fatalf("column missing: %v", err)
+	}
+	leader, err := s.GetEmployee(ctx, "bot_leader")
+	if err != nil || leader == nil || leader.FastMode {
+		t.Fatalf("legacy default must read as off: %+v %v", leader, err)
 	}
 	emp, err := s.GetEmployee(ctx, "bot_frontend")
-	if err != nil || emp == nil {
-		t.Fatalf("load: %+v %v", emp, err)
+	if err != nil || emp == nil || emp.FastMode {
+		t.Fatalf("initial fast_mode should be false: %+v %v", emp, err)
 	}
-	emp.Name = "Renamed"
+	emp.FastMode = true
 	if err = s.UpsertEmployee(ctx, emp); err != nil {
 		t.Fatal(err)
 	}
 	if err = s.UpsertEmployee(ctx, &core.Employee{ID: "bot_new", Name: "New", Role: "backend"}); err != nil {
-		t.Fatalf("insert without service_tier: %v", err)
+		t.Fatalf("insert default fast_mode: %v", err)
 	}
-	var old, fresh string
-	if err = s.db.QueryRow(`SELECT service_tier FROM employees WHERE id = 'bot_frontend'`).Scan(&old); err != nil || old != "fast" {
-		t.Fatalf("historical value must be left untouched: %q %v", old, err)
+	if err = s.Close(); err != nil {
+		t.Fatal(err)
 	}
-	if err = s.db.QueryRow(`SELECT service_tier FROM employees WHERE id = 'bot_new'`).Scan(&fresh); err != nil || fresh != "auto" {
-		t.Fatalf("new row should take the column default: %q %v", fresh, err)
+	s, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	reloaded, err := s.GetEmployee(ctx, "bot_frontend")
+	if err != nil || reloaded == nil || !reloaded.FastMode {
+		t.Fatalf("fast_mode did not survive restart: %+v %v", reloaded, err)
+	}
+	var onVal, offVal string
+	if err = s.db.QueryRow(`SELECT service_tier FROM employees WHERE id = 'bot_frontend'`).Scan(&onVal); err != nil || onVal != "fast" {
+		t.Fatalf("expected 'fast' stored, got %q %v", onVal, err)
+	}
+	if err = s.db.QueryRow(`SELECT service_tier FROM employees WHERE id = 'bot_new'`).Scan(&offVal); err != nil || offVal != "auto" {
+		t.Fatalf("expected 'auto' stored for off, got %q %v", offVal, err)
+	}
+	reloaded.FastMode = false
+	if err = s.UpsertEmployee(ctx, reloaded); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.db.QueryRow(`SELECT service_tier FROM employees WHERE id = 'bot_frontend'`).Scan(&offVal); err != nil || offVal != "auto" {
+		t.Fatalf("expected 'auto' after turning off, got %q %v", offVal, err)
 	}
 }

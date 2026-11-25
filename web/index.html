@@ -26,6 +26,8 @@
   <link rel="stylesheet" href="attachments.css">
   <link rel="stylesheet" href="provider-wizard.css">
   <link rel="stylesheet" href="model-gate.css">
+  <link rel="stylesheet" href="bot-fast.css">
+  <link rel="stylesheet" href="reply-fold.css">
 </head>
 <body class="grok-app">
   <div class="app-viewport">
@@ -62,7 +64,7 @@
       <div class="chat-column">
 
       <nav class="long-conversation-nav" id="batch-navigation" aria-label="批次导航 / Batch navigation" hidden></nav>
-      <div class="chat-scroll-container" id="chat-timeline" role="log" aria-label="对话 / Conversation" aria-live="polite">
+      <div class="chat-scroll-container" id="chat-timeline" role="log" tabindex="0" aria-label="对话 / Conversation" aria-live="polite">
         <section class="grok-hero-card" id="welcome-hero-card">
           <div class="hero-mark" data-icon="mark" data-icon-size="40"></div>
           <h2 class="hero-title" id="hero-title-el" data-i18n="heroTitle">一起，把想法变成现实。</h2>
@@ -74,6 +76,7 @@
 
       <div class="new-messages-anchor"><button type="button" class="new-messages-button" id="btn-new-messages" hidden data-i18n="newMessages">有新消息 ↓</button></div>
       <div class="dispatcher-island-wrapper">
+        <button type="button" class="grok-btn grok-btn-subtle question-return" id="btn-return-question" aria-controls="question-dialog" aria-haspopup="dialog" hidden></button>
         <div class="composer-inbox">
         <section class="todo-dock" id="todo-dock" aria-label="工作清单 / Checklist" hidden></section>
         <section class="approval-floating-container composer-approvals" id="approval-banner" aria-label="权限审批 / Permission requests" aria-live="polite">
@@ -137,7 +140,11 @@
     <!-- After every drag strip: Electron resolves app regions in DOM order. -->
     <button type="button" class="icon-btn window-sidebar-toggle" id="btn-sidebar-toggle" aria-label="切换侧栏 / Toggle sidebar" title="切换侧栏 · ⌘B / Toggle sidebar · ⌘B" aria-controls="app-sidebar" aria-expanded="true"><span data-icon="sidebar"></span></button>
   </div>
-  <dialog class="question-dialog" id="question-dialog" aria-labelledby="question-dialog-title"><h2 id="question-dialog-title" tabindex="-1"></h2><section class="question-stack" id="question-stack" aria-label="等待回答 / Questions" aria-live="polite" hidden></section></dialog>
+  <dialog class="question-dialog" id="question-dialog" aria-labelledby="question-dialog-title" aria-describedby="question-dialog-hint">
+    <header><h2 id="question-dialog-title" tabindex="-1"></h2><button type="button" class="grok-btn grok-btn-subtle" id="btn-defer-question"></button></header>
+    <p id="question-dialog-hint"></p>
+    <section class="question-stack" id="question-stack" aria-label="等待回答 / Questions" aria-live="polite" hidden></section>
+  </dialog>
 
   <div class="grok-modal-overlay" id="loops-modal">
     <section class="grok-modal-dialog loops-dialog" role="dialog" aria-modal="true" aria-labelledby="loops-title" tabindex="-1">
@@ -268,27 +275,34 @@
                   <div class="grok-form-group"><label for="cfg-level" data-i18n="cfgLevel">任务级别</label><select id="cfg-level" class="grok-select" data-choice="segments"><option value="principal" data-i18n="levelPrincipal">专家级</option><option value="senior" data-i18n="levelSenior">高级</option><option value="mid" data-i18n="levelMid">常规</option><option value="junior" data-i18n="levelJunior">基础</option></select></div>
                 </div>
                 <div class="grok-form-group">
-                  <label for="cfg-role" data-i18n="cfgRole">协作职责</label>
-                  <select id="cfg-role" class="grok-select" data-choice="segments">
-                    <option value="leader" data-i18n="roleLeader">协调员</option>
-                    <option value="architect" data-i18n="roleArchitect">架构设计</option>
-                    <option value="backend" data-i18n="roleBackend">后端开发</option>
-                    <option value="frontend" data-i18n="roleFrontend">前端开发</option>
-                    <option value="fullstack" data-i18n="roleFullstack">全栈开发</option>
-                    <option value="qa" data-i18n="roleQA">测试验证</option>
-                    <option value="reviewer" data-i18n="roleReviewer">代码审查</option>
+                  <label for="cfg-role-preset" data-i18n="cfgRole">协作职责</label>
+                  <select id="cfg-role-preset" class="grok-select" data-choice="segments">
+                    <option value="leader" data-i18n="roleLeader">协调</option>
+                    <option value="architect" data-i18n="roleArchitect">架构</option>
+                    <option value="designer" data-i18n="roleDesigner">设计</option>
+                    <option value="frontend" data-i18n="roleFrontend">前端</option>
+                    <option value="backend" data-i18n="roleBackend">后端</option>
+                    <option value="fullstack" data-i18n="roleFullstack">全栈</option>
+                    <option value="qa" data-i18n="roleQA">测试</option>
+                    <option value="reviewer" data-i18n="roleReviewer">审查</option>
+                    <option value="custom" data-i18n="roleCustom">自定义</option>
                   </select>
+                  <input type="text" id="cfg-role" class="grok-input" aria-label="自定义协作职责 / Custom responsibility" placeholder="输入职责名称 / Enter a responsibility" autocomplete="off" hidden>
+                </div>
+                <div class="grok-form-group">
+                  <div class="field-label-row"><label for="cfg-dispatch-focus" data-i18n="cfgDispatchFocus">适合委派的任务（可选）</label><span class="field-hint" id="cfg-dispatch-bytes">0 / 480 B</span></div>
+                  <textarea id="cfg-dispatch-focus" class="grok-textarea" rows="2" aria-describedby="role-delegation-hint cfg-dispatch-bytes" placeholder="例如：为 API 变更编写回归测试；不做界面设计。 / Example: Write regression tests for API changes; leave UI design to others."></textarea>
+                  <p class="field-hint" id="role-delegation-hint" data-i18n="delegationHint">告诉协调员该委派什么：写清交付物、适用和不适用的任务。留空时使用角色指令首段（最多 240 字节）。</p>
                 </div>
                 <div class="grok-form-group">
                   <label for="cfg-instructions" data-i18n="cfgInstructions">角色指令</label>
-                  <textarea id="cfg-instructions" class="grok-textarea" rows="4" aria-describedby="role-preset-instructions-hint role-delegation-hint"></textarea>
+                  <textarea id="cfg-instructions" class="grok-textarea" rows="4" aria-describedby="role-preset-instructions-hint"></textarea>
                   <p class="field-hint" id="role-preset-instructions-hint" hidden></p>
-                  <p class="field-hint" id="role-delegation-hint" data-i18n="delegationHint">请在第一段写清专长。协调员按协作职责、任务级别和这段说明分工。</p>
                 </div>
                 <div class="grok-form-group">
                   <h5 class="section-label" id="role-capabilities-label" data-i18n="roleCapabilities">工具与协作能力</h5>
                   <div id="role-capabilities-chips" class="role-capabilities-chips" role="group" aria-labelledby="role-capabilities-label" aria-describedby="role-capabilities-hint"></div>
-                  <p class="field-hint" id="role-capabilities-hint" data-i18n="roleCapabilitiesHint">仅对后续任务生效，不授予项目权限。只有协调员的团队根任务可用统筹与派发；代码审查决定成员能否参与自动审查。</p>
+                  <p class="field-hint" id="role-capabilities-hint" data-i18n="roleCapabilitiesHint">仅对后续任务生效，不授予项目权限。统筹与派发只用于协调员的团队根任务；代码审查允许审查成员承接所请求的审查。</p>
                 </div>
                 <h5 class="section-label" data-i18n-pair>模型与上下文 / Model &amp; context</h5>
                 <div class="form-grid">
@@ -296,7 +310,7 @@
                   <div class="grok-form-group"><label for="cfg-thinking" data-i18n="cfgThinking">思考深度</label><select id="cfg-thinking" class="grok-select" data-choice="segments"></select></div>
                 </div>
                 <div class="grok-form-group">
-                  <div class="field-label-row"><label for="cfg-model" data-i18n="cfgModel">模型</label><button type="button" class="text-btn" id="btn-sync-leader-model" data-i18n="syncLeaderModel">使用协调员的模型</button></div>
+                  <div class="field-label-row"><label for="cfg-model" data-i18n="cfgModel">模型</label><button type="button" class="text-btn" id="btn-sync-leader-model" hidden></button></div>
                   <details class="role-model-picker" id="role-model-picker"><summary id="role-model-selected"></summary><input type="search" class="grok-input" id="role-model-search" placeholder="搜索名称或 ID / Search name or ID" aria-label="搜索此服务商模型 / Search provider models" autocomplete="off"><div class="role-model-options" id="role-model-options" role="group" aria-label="可用模型 / Available models"></div></details>
                   <input type="text" id="cfg-model" class="grok-input" placeholder="手动模型 ID / Manual model ID" aria-label="手动模型 ID / Manual model ID" spellcheck="false" autocomplete="off">
                   <p class="model-context-tip" id="cfg-model-context-tip"></p>
@@ -378,6 +392,15 @@
               <select id="permission-default-mode" class="grok-select" data-choice="list" disabled><option value="ask" data-i18n="permissionAsk">全部逐次询问</option><option value="files" data-i18n="permissionFiles">允许项目文件写入</option><option value="trusted" data-i18n="permissionTrusted">信任项目 · 文件、终端、已启用工具</option></select>
               <div class="permission-policy-actions"><button type="button" class="grok-btn grok-btn-subtle" id="btn-reload-permission-default" data-i18n-pair>重新读取 / Reload</button><button type="button" class="grok-btn grok-btn-primary" id="btn-save-permission-default" disabled data-i18n-pair>保存默认模式 / Save default mode</button></div><p id="permission-default-feedback" class="settings-feedback" role="status"></p>
             </section>
+            <section id="computer-permissions" class="computer-permissions" aria-labelledby="computer-permissions-title" hidden>
+              <header><h4 id="computer-permissions-title" data-i18n-pair>Computer Use 系统权限 / Computer Use system permissions</h4><button type="button" id="computer-permissions-refresh" class="grok-btn grok-btn-subtle" disabled><span data-icon="refresh" data-icon-size="14" aria-hidden="true"></span><span data-i18n-pair>刷新状态 / Refresh status</span></button></header>
+              <p id="computer-permissions-scope" class="field-hint" data-i18n-pair>系统权限只允许 BotsTeam 访问本机桌面。项目中的「桌面观察」和「桌面控制」仍需单独批准。 / These permissions let BotsTeam access this computer. Desktop observation and Desktop control still require separate project approval.</p>
+              <div id="computer-permissions-rows" hidden>
+                <div class="computer-permission-row"><div><strong data-i18n-pair>屏幕录制 · 截屏 / Screen Recording · Screenshots</strong><span id="computer-screen-status"></span></div><button type="button" id="computer-screen-request" class="grok-btn grok-btn-subtle" aria-describedby="computer-screen-status" data-i18n-pair disabled>设置屏幕录制 / Set up Screen Recording</button></div>
+                <div class="computer-permission-row"><div><strong data-i18n-pair>辅助功能 · 鼠标与键盘 / Accessibility · Mouse and keyboard</strong><span id="computer-accessibility-status"></span></div><button type="button" id="computer-accessibility-request" class="grok-btn grok-btn-subtle" aria-describedby="computer-accessibility-status" data-i18n-pair disabled>设置辅助功能 / Set up Accessibility</button></div>
+              </div>
+              <p id="computer-permissions-feedback" class="field-hint" role="status"></p>
+            </section>
             <h4 data-i18n-pair>当前工作区权限 / Current workspace permissions</h4>
             <p id="permission-policy-source" class="field-hint" role="status"></p>
             <p id="permission-project-root" class="permission-project-root"></p>
@@ -390,7 +413,7 @@
             <div id="remote-ssh-settings"></div>
           </section>
           <section class="settings-tab-pane" id="pane-remote-access" aria-labelledby="tab-btn-remote-access" style="display: none;">
-            <div class="settings-pane-heading"><h3 data-i18n="settingsRemoteAccess">远程访问</h3><p data-i18n="remoteAccessDescription">本地无需登录；手机使用 HTTPS 地址与 Token 连接同一个工作台。</p></div>
+            <div class="settings-pane-heading"><h3 data-i18n="settingsRemoteAccess">远程访问</h3><p data-i18n="remoteAccessDescription">点「显示配对二维码」，用手机相机扫一下就能连接；任务仍在这台电脑上运行，本地无需登录。</p></div>
             <div id="remote-access-settings"></div>
           </section>
 
@@ -467,6 +490,7 @@ console.log(greeting);</code></pre></div></article></div>
   <script src="prompts.js"></script>
   <script src="credentials.js"></script>
   <script src="permission-defaults.js"></script>
+  <script src="computer-permissions.js"></script>
   <script src="permissions.js"></script>
   <script src="workspace-missing.js"></script>
   <script src="messages.js"></script>
@@ -490,6 +514,9 @@ console.log(greeting);</code></pre></div></article></div>
   <script src="plugins.js"></script>
   <script src="model-gate.js"></script>
   <script src="app-commands.js"></script>
+  <script src="bot-fast.js"></script>
+  <script src="reply-fold.js"></script>
+  <script src="download-status.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

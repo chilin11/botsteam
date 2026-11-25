@@ -72,7 +72,7 @@ func TestEngine_DirectAndHandoffFlow(t *testing.T) {
 	subtask, err := eng.DelegateSubtask(
 		ctx,
 		task.ID,
-		"bot_frontend_junior",
+		"bot_frontend",
 		"实现用户列表表格组件",
 		"基于后端用户接口渲染管理表格",
 		backendHandoff,
@@ -173,7 +173,7 @@ func TestEngine_ParallelSubtaskDelegation(t *testing.T) {
 	frontendSubtask, err := eng.DelegateSubtask(
 		ctx,
 		leaderTask.ID,
-		"bot_frontend_junior",
+		"bot_frontend",
 		"实现工作区侧边栏与文件树",
 		"对接工作区文件列表端点并渲染交互树",
 		nil,

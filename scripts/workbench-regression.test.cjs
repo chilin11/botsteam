@@ -734,6 +734,20 @@ test('a team member opens as conclusion, files, verification and open items; bri
   assert.equal(traceFold().open,false,'same-task status changes retain the reader\'s own execution disclosure');
 });
 
+test('assignment brief shows completed upstream findings once and opens the real source',async()=>{
+  const f=fixture();vm.runInContext(fs.readFileSync(path.join(__dirname,'../web/member-detail.js'),'utf8'),f.context);
+  const scope={project_id:'A',parent_id:'root',channel:'project',conversation_id:'chat'},dep={...scope,id:'decision',assigned_employee_id:'architect',status:'completed',title:'Select identity',result_summary:'Use stable item IDs.'};
+  const task={...scope,id:'client',assigned_employee_id:'frontend',status:'pending',title:'Client',description:'Use the contract for row selection.',dependency_task_ids:['decision','decision','foreign','failed','pending','missing']};
+  const tasks=new Map([task,dep,{...dep,id:'foreign',conversation_id:'different',result_summary:'Other chat secret'},{...dep,id:'failed',status:'failed',result_summary:'Rejected result'},{...dep,id:'pending',status:'pending',result_summary:'Not settled'}].map(row=>[row.id,row]));
+  const w=new f.context.window.BotsTeamWorkbench({...f.options,task:id=>tasks.get(id),employee:id=>({id,name:id,role:id})});w.init();await w.inspectMember('client');
+  const box=()=>descendants(f.el('workbench-member-container')).find(el=>el.className==='member-fold member-fold-brief');
+  assert.match(box().textContent,/Use the contract.*Upstream findings.*architect.*Select identity.*Use stable item IDs\./s);
+  assert.equal(box().textContent.split('Use stable item IDs.').length,2);assert.doesNotMatch(box().textContent,/Other chat secret|Rejected result|Not settled/);
+  const sourceButton=descendants(box()).find(el=>el.tagName==='button'&&el.textContent.includes('Select identity'));
+  f.setProject({id:'B'});await sourceButton.listeners.click();assert.equal(w.inspectedTaskID,'client','stale source action stays fenced');
+  f.setProject({id:'A'});await sourceButton.listeners.click();assert.equal(w.inspectedTaskID,'decision');
+});
+
 test('member detail shows one short conclusion, not another copy of the bounded summary',()=>{
   const f=fixture();for(const file of ['pipeline.js','team-block.js','member-detail.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'../web',file),'utf8'),f.context);
   const D=f.context.window.BotsTeamMemberDetail,ctx={task:{id:'m1',result_summary:''},english:true,renderMessage:(el,text)=>{el.textContent=text;},localPath:p=>p,openDiff(){}};
@@ -741,6 +755,7 @@ test('member detail shows one short conclusion, not another copy of the bounded 
   assert.deepEqual(render({headline:'Added the max_rows check.',summary:'Added the **max_rows** check.\n\nDetails follow.'}),['Added the max_rows check.']);
   assert.deepEqual(render({headline:'No defects in the delivered changes.',summary:'APPROVE\nNo defects in the delivered changes.'}),['No defects in the delivered changes.']);
   assert.deepEqual(render({headline:'Orders page returns 422 on oversize input.',summary:'## Report\nSee files.'}),['Orders page returns 422 on oversize input.']);
+  ctx.task.result_summary='I will inspect the inputs.\n[bounded]';assert.deepEqual(render({summary:ctx.task.result_summary}),['No member conclusion was saved.']);
 });
 
 test('member detail never advertises a bounded legacy summary as a full reply',()=>{

@@ -261,3 +261,67 @@ func TestStoppedToolSessionRejectsPreviouslyOpenedFileHandle(t *testing.T) {
 		t.Fatal("write occurred after cleanup proof")
 	}
 }
+
+// A lost session is replaced only after ITS OWN durable receipt is adopted;
+// a receipt for another nonce/epoch never confirms cleanup.
+func TestLostToolSessionAdoptsOnlyItsOwnReceipt(t *testing.T) {
+	r, h, _ := toolRunFixture(t)
+	if r.Offline() {
+		t.Fatal("ready session reported offline")
+	}
+	if _, _, _, needed := r.CleanupFence(); needed {
+		t.Fatal("a session never begun needs no receipt")
+	}
+	if err := r.Begin(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	// Helper-side cleanup on heartbeat loss persists the receipt.
+	h.mu.Lock()
+	live := h.toolRuns["run-test"]
+	h.mu.Unlock()
+	if _, err := live.stop(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	r.conn.mu.Lock()
+	r.conn.status.Stage = "lost"
+	r.conn.mu.Unlock()
+	if !r.Offline() {
+		t.Fatal("lost session reported online")
+	}
+	handle, nonce, epoch, needed := r.CleanupFence()
+	if !needed || handle != "run-test" || nonce != strings.Repeat("a", 48) || epoch != 1 {
+		t.Fatalf("fence=%s %s %d %v", handle, nonce, epoch, needed)
+	}
+	receipt, err := h.readReceipt(handle, nonce, epoch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forged := receipt
+	forged.RunNonce = strings.Repeat("b", 48)
+	if r.AdoptReceipt(forged) == nil {
+		t.Fatal("adopted a receipt for another session")
+	}
+	stale := receipt
+	stale.Epoch = 2
+	if r.AdoptReceipt(stale) == nil {
+		t.Fatal("adopted a receipt from another epoch")
+	}
+	if err = r.AdoptReceipt(receipt); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, needed = r.CleanupFence(); needed {
+		t.Fatal("adopted receipt still pending")
+	}
+	if proof, err := r.Stop(context.Background()); err != nil || proof.RunNonce != nonce || proof.Cleanup != "confirmed" {
+		t.Fatalf("stop after adopt=%+v %v", proof, err)
+	}
+	r.Forget()
+	m := &Manager{connections: map[string]*connection{"test": r.conn}}
+	m.mu.Lock()
+	m.pruneLocked()
+	remaining := len(m.connections)
+	m.mu.Unlock()
+	if remaining != 0 {
+		t.Fatal("idle lost connection was kept; repeated drops would exhaust the limit")
+	}
+}

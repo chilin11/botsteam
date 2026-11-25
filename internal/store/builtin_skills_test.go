@@ -58,7 +58,7 @@ func TestLegacyOperatorRoleRemovedOnlyWhenUnreferenced(t *testing.T) {
 	if emp, _ := s.GetEmployee(ctx, "bot_operator"); emp != nil {
 		t.Fatal("new installs must not seed the operator role")
 	}
-	operator := &core.Employee{ID: "bot_operator", Name: "桌面自动化操作员", Role: "operator", TaskLevel: "senior", ThinkingLevel: "medium"}
+	operator := &core.Employee{ID: "bot_operator", Name: "桌面自动化操作员", Role: "operator", TaskLevel: "senior", ThinkingLevel: "medium", Avatar: "🖥️", AutoCompact: true, Instructions: "你是桌面自动化与系统操作专家。负责使用系统级观察（截图/AX/窗口）、模拟输入、桌面 GUI 联动与系统工具完成端到端自动化测试与桌面应用操作。"}
 	if err = s.UpsertEmployee(ctx, operator); err != nil {
 		t.Fatal(err)
 	}
@@ -69,6 +69,18 @@ func TestLegacyOperatorRoleRemovedOnlyWhenUnreferenced(t *testing.T) {
 	if emp, _ := s.GetEmployee(ctx, "bot_operator"); emp != nil {
 		t.Fatal("unreferenced legacy operator should be removed on upgrade")
 	}
+	operator.DispatchFocus = "Legacy desktop tasks only."
+	if err = s.UpsertEmployee(ctx, operator); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	if s, err = store.Open(path); err != nil {
+		t.Fatal(err)
+	}
+	if emp, err := s.GetEmployee(ctx, operator.ID); err != nil || emp == nil || emp.DispatchFocus != operator.DispatchFocus {
+		t.Fatalf("operator with only a custom dispatch focus was not preserved: %+v, %v", emp, err)
+	}
+	operator.DispatchFocus = "" // a private skill alone must still protect it
 	if err = s.UpsertEmployee(ctx, operator); err != nil {
 		t.Fatal(err)
 	}

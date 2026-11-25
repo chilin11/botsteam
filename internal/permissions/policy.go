@@ -153,7 +153,7 @@ func (b *Broker) SetPolicy(p Policy) error {
 func (b *Broker) ResolveScope(id string, allow bool, scope string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if scope != "" && scope != "once" && scope != "project" {
+	if scope != "" && scope != "once" && scope != "project" && scope != "run" {
 		return errors.New("invalid approval scope")
 	}
 	if scope == "project" && !allow {
@@ -176,6 +176,19 @@ func (b *Broker) ResolveScope(id string, allow bool, scope string) error {
 	}
 	if live == nil || !time.Now().Before(e.request.ExpiresAt) {
 		return ErrInactive
+	}
+	if scope == "run" {
+		cap := e.request.Capability
+		if !allow || (cap != "computer_observe" && cap != "computer_control") {
+			return errors.New("run consent is only available for desktop observation or control")
+		}
+		if b.desktopGrants == nil {
+			b.desktopGrants = make(map[string]map[string]bool)
+		}
+		if b.desktopGrants[live.RunID] == nil {
+			b.desktopGrants[live.RunID] = make(map[string]bool)
+		}
+		b.desktopGrants[live.RunID][cap] = true
 	}
 	if scope == "project" {
 		p := b.effectivePolicyLocked(live.ProjectID, live.Root)

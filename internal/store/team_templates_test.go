@@ -91,6 +91,7 @@ func TestTeamTemplateAtomicImport(t *testing.T) {
 	leader.ThinkingLevel = "high"
 	leader.AutoCompact = false
 	leader.CompactThreshold = 81
+	leader.DispatchFocus = "Only coordinate database migrations."
 	if err := s.UpsertEmployee(ctx, leader); err != nil {
 		t.Fatal(err)
 	}
@@ -121,6 +122,9 @@ func TestTeamTemplateAtomicImport(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if saved.DispatchFocus != "" {
+			t.Fatalf("import inherited another member's dispatch focus: %q", saved.DispatchFocus)
+		}
 		if saved.Role == "leader" || saved.ID == "bot_leader" || saved.ProviderID != leader.ProviderID || saved.ModelID != leader.ModelID || saved.ThinkingLevel != leader.ThinkingLevel || saved.AutoCompact != leader.AutoCompact || saved.CompactThreshold != leader.CompactThreshold {
 			t.Fatalf("wrong defaults: %+v", saved)
 		}
@@ -128,8 +132,15 @@ func TestTeamTemplateAtomicImport(t *testing.T) {
 	if created[1].ToolCapabilities == nil || len(created[1].ToolCapabilities) != 0 {
 		t.Fatal("empty capabilities lost")
 	}
+	created[0].DispatchFocus = "Keep this edited routing rule."
+	if err := s.UpsertEmployee(ctx, &created[0]); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := s.ImportTeamTemplate(ctx, templateFixture("Fresh Name", "template one")); !errors.Is(err, ErrTeamTemplateConflict) {
 		t.Fatalf("conflict: %v", err)
+	}
+	if saved, err := s.GetEmployee(ctx, created[0].ID); err != nil || saved == nil || saved.DispatchFocus != created[0].DispatchFocus {
+		t.Fatalf("conflicting import changed existing dispatch focus: %+v, %v", saved, err)
 	}
 	after, _ = s.ListEmployees(ctx)
 	if len(after) != len(before)+2 {
@@ -147,7 +158,7 @@ func TestTeamTemplateAtomicImport(t *testing.T) {
 		t.Fatal("failed transaction left partial Bots")
 	}
 	current, _ := s.GetEmployee(ctx, "bot_leader")
-	if current.ModelID != leader.ModelID || current.Name != leader.Name {
+	if current.ModelID != leader.ModelID || current.Name != leader.Name || current.DispatchFocus != leader.DispatchFocus {
 		t.Fatal("Leader modified")
 	}
 }

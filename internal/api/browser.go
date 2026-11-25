@@ -115,7 +115,7 @@ func (s *Server) browserScope(ctx context.Context, p *core.Project, t *core.Task
 		identity = []string{"browser-v1", "direct", p.ID, employee, core.DirectorylessSessionGeneration(p)}
 	} else {
 		if t == nil {
-			return "", errors.New("task_id required for a leader chat without conversation_id")
+			return "", errors.New("task_id required for a team chat without conversation_id")
 		}
 		seen := map[string]bool{}
 		for t.ParentID != "" {

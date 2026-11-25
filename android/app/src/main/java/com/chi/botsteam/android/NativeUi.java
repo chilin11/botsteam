@@ -197,6 +197,8 @@ final class NativeUi {
             case "sidebar": return R.drawable.ic_sidebar;
             case "stop": return R.drawable.ic_stop;
             case "warning": return R.drawable.ic_warning;
+            case "bolt": return R.drawable.ic_bolt;
+            case "bolt_filled": return R.drawable.ic_bolt_filled;
             default: return R.drawable.ic_bot;
         }
     }

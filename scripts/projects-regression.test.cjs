@@ -134,3 +134,25 @@ test('project delete failures and lost responses retain the item without automat
     assert.equal(await f.manager.remove({id:'local'}),false);assert.equal(f.requests.length,1);assert.deepEqual(removed,[]);assert.equal(f.manager.removed.size,0);assert.equal(f.manager.deleting.size,0);assert.equal(f.notices.length,1);
   }
 });
+
+test('foreground polling and focus discover external projects without opening them or undoing local changes', async () => {
+  const f = fixture(), hooks = {}, list = [{id:'active'}], reads = [], updates = [];
+  f.window.addEventListener = f.document.addEventListener = (key, fn) => { hooks[key] = fn; };
+  f.window.setInterval = (fn, ms) => { assert.equal(ms, 5000); hooks.tick = fn; };
+  let reply;
+  f.manager.options.api = url => { reads.push(url); return new Promise(resolve => { reply = resolve; }); };
+  f.manager.watchAdditions(() => list, added => { updates.push(added.length); list.unshift(...added); });
+  f.document.hidden = true; await hooks.tick(); await hooks.visibilitychange(); assert.equal(reads.length, 0);
+  f.document.hidden = false; const first = hooks.visibilitychange(); await hooks.focus(); await hooks.tick();
+  assert.deepEqual(reads, ['/api/projects']);
+  list.unshift({id:'desktop'}); f.manager.removed.add('deleted');
+  const rows = ['phone','desktop','deleted','active'].map(id => ({id}));
+  reply({ok:true,json:async()=>rows}); await first;
+  assert.deepEqual(list.map(p=>p.id), ['phone','desktop','active']);
+  for (const result of [{ok:false}, {ok:true,json:async()=>null}, {ok:true,json:async()=>rows}]) {
+    const next = hooks.tick(); reply(result); await next;
+  }
+  assert.deepEqual(updates, [1], 'unchanged or failed reads must not repaint the rail');
+  const focused = hooks.focus(); reply({ok:true,json:async()=>[{id:'phone-2'}, ...rows]}); await focused;
+  assert.equal(list[0].id, 'phone-2'); assert.deepEqual(f.opened, []);
+});

@@ -1,12 +1,11 @@
 // Package computeruse lets a run observe and operate the macOS desktop.
-// Every call is approved by the permission broker before it reaches this
-// package; the desktop is one shared device, so calls are serialized.
+// Run operations require prior broker approval. The desktop is one shared device,
+// so the service serializes screenshots and input.
 package computeruse
 
 import (
 	"bytes"
 	"context"
-	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,24 +21,29 @@ import (
 	"unicode/utf8"
 )
 
-//go:embed helper.js
-var helperJS string
+const helperName = "BotsTeam-computer-use"
 
 // MaxImageEdge keeps screenshots legible while bounding model image tokens.
 const MaxImageEdge = 1440
 
 var (
 	ErrUnsupported   = errors.New("Computer Use is only available on macOS")
-	ErrNoScreenshot  = errors.New("take computer_screenshot first; coordinates use the latest screenshot's pixel space")
+	ErrNoScreenshot  = errors.New("use open_app for the intended app, then take computer_screenshot in this run before sending input")
 	ErrScreenCapture = errors.New("macOS Screen Recording permission is not granted to BotsTeam (System Settings → Privacy & Security → Screen Recording), then restart BotsTeam")
 	ErrAccessibility = errors.New("macOS Accessibility permission is not granted to BotsTeam (System Settings → Privacy & Security → Accessibility), then retry")
 )
 
-// Runner executes a host command; tests replace it.
-type Runner func(ctx context.Context, name string, args ...string) ([]byte, error)
+// Runner transports one JSON request to the named helper; the real transport
+// uses stdin so typed text never appears in process listings.
+type Runner func(ctx context.Context, name string, request ...string) ([]byte, error)
 
-func execRunner(ctx context.Context, name string, args ...string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, name, args...)
+func execRunner(ctx context.Context, name string, request ...string) ([]byte, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	cmd := exec.CommandContext(ctx, filepath.Join(filepath.Dir(exe), name))
+	cmd.Stdin = strings.NewReader(request[0])
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -48,90 +52,153 @@ func execRunner(ctx context.Context, name string, args ...string) ([]byte, error
 		if len(msg) > 300 {
 			msg = msg[:300]
 		}
-		return out, fmt.Errorf("%s failed: %v %s", filepath.Base(name), err, msg)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, fmt.Errorf("%s failed: %w %s", name, err, msg)
 	}
 	return out, nil
 }
 
+// The native driver checks this exact main-display snapshot immediately before
+// posting a pointer event. Width/height are Quartz points, not backing pixels.
+type geometry struct {
+	DisplayID     uint32  `json:"display_id"`
+	Width         float64 `json:"width"`
+	Height        float64 `json:"height"`
+	PixelWidth    int     `json:"pixel_width"`
+	PixelHeight   int     `json:"pixel_height"`
+	Rotation      float64 `json:"rotation"`
+	ForegroundPID int     `json:"foreground_pid"`
+}
 type frame struct {
-	imageW, imageH   int
-	pointsW, pointsH float64
+	imageW, imageH int
+	geometry
 }
 
 type Service struct {
 	mu     sync.Mutex
 	frames map[string]frame
 	order  []string
-	// prompted limits the system consent alert + Settings pane to once per app launch per permission.
+	// prompted suppresses automatic requests; an explicit user retry may reopen the missing pane.
 	prompted map[string]bool
 	run      Runner
 	goos     string
-	sleep    func(time.Duration)
 }
 
 func New() *Service { return newService(execRunner, runtime.GOOS) }
 
 // NewWithRunner is for tests and alternate hosts; it never touches the real desktop by itself.
 func NewWithRunner(run Runner, goos string) *Service {
-	s := newService(run, goos)
-	s.sleep = func(time.Duration) {}
-	return s
+	return newService(run, goos)
 }
 
 func newService(run Runner, goos string) *Service {
-	return &Service{frames: map[string]frame{}, prompted: map[string]bool{}, run: run, goos: goos, sleep: time.Sleep}
+	return &Service{frames: map[string]frame{}, prompted: map[string]bool{}, run: run, goos: goos}
 }
 
-type screenInfo struct {
-	Width           float64 `json:"width"`
-	Height          float64 `json:"height"`
-	Scale           float64 `json:"scale"`
-	ScreenRecording bool    `json:"screen_recording"`
-	Accessibility   bool    `json:"accessibility"`
+type Status struct {
+	Supported       bool `json:"supported"`
+	ScreenRecording bool `json:"screen_recording"`
+	Accessibility   bool `json:"accessibility"`
 }
 
-func (s *Service) helper(ctx context.Context, payload map[string]any) ([]byte, error) {
-	arg, _ := json.Marshal(payload)
+// Status never requests access or opens Settings.
+func (s *Service) Status(ctx context.Context) (Status, error) {
+	if s.goos != "darwin" {
+		return Status{}, nil
+	}
+	return s.status(ctx, map[string]any{"op": "status"})
+}
+
+func (s *Service) RequestPermission(ctx context.Context, kind string) (Status, error) {
+	return s.requestPermission(ctx, kind, false)
+}
+
+// RequestPermissionOnce handles a runtime permission miss without repeated dialogs.
+func (s *Service) RequestPermissionOnce(ctx context.Context, kind string) (Status, error) {
+	return s.requestPermission(ctx, kind, true)
+}
+
+func (s *Service) requestPermission(ctx context.Context, kind string, once bool) (Status, error) {
+	if kind != "screen" && kind != "accessibility" {
+		return Status{}, errors.New("permission must be screen or accessibility")
+	}
+	if s.goos != "darwin" {
+		return Status{}, ErrUnsupported
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return Status{}, err
+	}
+	first := !s.prompted[kind]
+	if once && !first {
+		return s.Status(ctx)
+	}
+	// An interrupted response may already have shown a consent dialog.
+	s.prompted[kind] = true
+	return s.status(ctx, map[string]any{"op": "request", "kind": kind, "prompt": first})
+}
+
+func (s *Service) status(ctx context.Context, payload map[string]any) (Status, error) {
+	var v struct {
+		Supported *bool `json:"supported"`
+		Screen    *bool `json:"screen_recording"`
+		AX        *bool `json:"accessibility"`
+	}
+	if err := s.helper(ctx, payload, &v); err != nil {
+		return Status{}, err
+	}
+	if v.Supported == nil || !*v.Supported || v.Screen == nil || v.AX == nil {
+		return Status{}, errors.New("incomplete native permission status")
+	}
+	return Status{true, *v.Screen, *v.AX}, nil
+}
+
+var errGeometry = errors.New("main display changed; take a new computer_screenshot")
+var errFocus = errors.New("input target changed or cannot be verified; use open_app for the intended app and take a new computer_screenshot; do not replay the input")
+
+func (s *Service) helper(ctx context.Context, payload map[string]any, dest any) error {
+	arg, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	return s.run(ctx, "/usr/bin/osascript", "-l", "JavaScript", "-e", helperJS, string(arg))
-}
-
-func (s *Service) info(ctx context.Context) (screenInfo, error) {
-	var info screenInfo
-	out, err := s.helper(ctx, map[string]any{"op": "info"})
+	if err = ctx.Err(); err != nil {
+		return err
+	}
+	out, err := s.run(ctx, helperName, string(arg))
 	if err != nil {
-		return info, err
+		return err
 	}
-	if err = json.Unmarshal(bytes.TrimSpace(out), &info); err != nil || info.Width <= 0 || info.Height <= 0 {
-		return info, errors.New("could not read the main display geometry")
+	var reply struct {
+		OK    bool   `json:"ok"`
+		Error string `json:"error"`
 	}
-	return info, nil
-}
-
-var settingsPanes = map[string]string{
-	"screen":        "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
-	"accessibility": "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
-}
-
-// requestAccess asks macOS for a missing permission. Apps cannot grant
-// themselves TCC access, so the first miss per launch shows the system consent
-// alert and opens the matching Settings pane; later misses only report.
-// Callers hold s.mu.
-func (s *Service) requestAccess(ctx context.Context, kind string) error {
-	base, hint := ErrScreenCapture, "after enabling it, BotsTeam must be restarted"
-	if kind == "accessibility" {
-		base, hint = ErrAccessibility, "it applies immediately after enabling"
+	if err := json.Unmarshal(out, &reply); err != nil {
+		return fmt.Errorf("invalid native helper response: %w", err)
 	}
-	if s.prompted[kind] {
-		return fmt.Errorf("%w. The system prompt was already shown in this session; ask the user to enable BotsTeam in System Settings (%s)", base, hint)
+	if !reply.OK {
+		switch reply.Error {
+		case "screen":
+			return ErrScreenCapture
+		case "accessibility":
+			return ErrAccessibility
+		case "geometry":
+			return errGeometry
+		case "focus":
+			return errFocus
+		case "protected":
+			return errors.New("input to BotsTeam or a system approval interface is prohibited; ask the user to handle approvals")
+		}
+		return fmt.Errorf("native helper failed: %.200s", reply.Error)
 	}
-	s.prompted[kind] = true
-	_, _ = s.helper(ctx, map[string]any{"op": "request", "kind": kind})
-	octx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	_, _ = s.run(octx, "/usr/bin/open", settingsPanes[kind])
-	return fmt.Errorf("%w. BotsTeam just showed the macOS permission prompt and opened the matching System Settings pane; ask the user to switch on BotsTeam there (%s), then retry. Do not retry in a loop", base, hint)
+	if dest != nil {
+		return json.Unmarshal(out, dest)
+	}
+	return nil
 }
 
 // Screenshot is the main display, downscaled to MaxImageEdge as JPEG.
@@ -151,37 +218,37 @@ func (s *Service) Screenshot(ctx context.Context, runID string) (*Screenshot, er
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	info, err := s.info(ctx)
-	if err != nil {
+	// Discard any older frame even if this capture fails. Retain only geometry,
+	// never the screenshot itself.
+	s.forget(runID)
+	var reply struct {
+		Geometry geometry `json:"geometry"`
+		JPEG     []byte   `json:"jpeg"`
+		AX       *bool    `json:"accessibility"`
+	}
+	if err := s.helper(ctx, map[string]any{"op": "capture", "max_edge": MaxImageEdge}, &reply); err != nil {
 		return nil, err
 	}
-	if !info.ScreenRecording {
-		return nil, s.requestAccess(ctx, "screen")
+	g := reply.Geometry
+	if g.ForegroundPID <= 0 || g.DisplayID == 0 || g.Width <= 0 || g.Height <= 0 || g.PixelWidth <= 0 || g.PixelHeight <= 0 || reply.AX == nil {
+		return nil, errors.New("incomplete native capture geometry")
 	}
-	dir, err := os.MkdirTemp("", "botsteam-cu-")
-	if err != nil {
-		return nil, err
+	cfg, err := jpeg.DecodeConfig(bytes.NewReader(reply.JPEG))
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > MaxImageEdge || cfg.Height > MaxImageEdge {
+		return nil, errors.New("invalid native screenshot JPEG")
 	}
-	defer os.RemoveAll(dir)
-	raw, out := filepath.Join(dir, "screen.png"), filepath.Join(dir, "screen.jpg")
-	cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
-	if _, err = s.run(cctx, "/usr/sbin/screencapture", "-x", "-m", "-t", "png", raw); err != nil {
-		return nil, err
+	s.remember(runID, frame{cfg.Width, cfg.Height, g})
+	return &Screenshot{Data: reply.JPEG, MimeType: "image/jpeg", Width: cfg.Width, Height: cfg.Height, ScreenWidth: g.Width, ScreenHeight: g.Height, Accessibility: *reply.AX}, nil
+}
+
+func (s *Service) forget(runID string) {
+	delete(s.frames, runID)
+	for i, id := range s.order {
+		if id == runID {
+			s.order = append(s.order[:i], s.order[i+1:]...)
+			break
+		}
 	}
-	if _, err = s.run(cctx, "/usr/bin/sips", "-s", "format", "jpeg", "-s", "formatOptions", "70", "-Z", fmt.Sprint(MaxImageEdge), raw, "--out", out); err != nil {
-		return nil, err
-	}
-	data, err := os.ReadFile(out)
-	if err != nil {
-		return nil, err
-	}
-	cfg, err := jpeg.DecodeConfig(bytes.NewReader(data))
-	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
-		return nil, errors.New("screenshot could not be decoded")
-	}
-	s.remember(runID, frame{imageW: cfg.Width, imageH: cfg.Height, pointsW: info.Width, pointsH: info.Height})
-	return &Screenshot{Data: data, MimeType: "image/jpeg", Width: cfg.Width, Height: cfg.Height, ScreenWidth: info.Width, ScreenHeight: info.Height, Accessibility: info.Accessibility}, nil
 }
 
 func (s *Service) remember(runID string, f frame) {
@@ -232,7 +299,7 @@ func (a Action) Describe() (string, error) {
 		}
 		return fmt.Sprintf("drag %s → (%.0f, %.0f)", pos(), *a.ToX, *a.ToY), nil
 	case "scroll":
-		if a.X == nil || a.Y == nil || (a.DX == 0 && a.DY == 0) || abs(a.DX) > 50 || abs(a.DY) > 50 {
+		if a.X == nil || a.Y == nil || (a.DX == 0 && a.DY == 0) || a.DX < -50 || a.DX > 50 || a.DY < -50 || a.DY > 50 {
 			return "", errors.New("scroll requires x, y and dx/dy within ±50 lines")
 		}
 		return fmt.Sprintf("scroll at %s by dx=%d dy=%d", pos(), a.DX, a.DY), nil
@@ -264,7 +331,7 @@ func (a Action) Describe() (string, error) {
 	return "", fmt.Errorf("unknown action %q", a.Action)
 }
 
-// Observation-free actions never need a prior screenshot or Accessibility.
+// Only pointer actions depend on a screenshot's coordinate space.
 func (a Action) needsPointer() bool {
 	switch a.Action {
 	case "click", "double_click", "right_click", "move", "drag", "scroll":
@@ -282,32 +349,30 @@ func (s *Service) Act(ctx context.Context, runID string, a Action) (map[string]a
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if a.Action == "wait" {
-		s.sleep(time.Duration(a.MS) * time.Millisecond)
-		return map[string]any{"ok": true}, nil
-	}
-	if a.Action == "open_app" {
-		cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-		defer cancel()
-		if _, err := s.run(cctx, "/usr/bin/open", "-a", a.App); err != nil {
-			return nil, err
-		}
-		s.sleep(800 * time.Millisecond)
-		return done(nil), nil
-	}
-	info, err := s.info(ctx)
-	if err != nil {
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if !info.Accessibility {
-		return nil, s.requestAccess(ctx, "accessibility")
+	if a.Action == "wait" {
+		timer := time.NewTimer(time.Duration(a.MS) * time.Millisecond)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-timer.C:
+			return map[string]any{"ok": true}, nil
+		}
 	}
 	payload := map[string]any{}
-	if a.needsPointer() {
-		f, ok := s.frames[runID]
-		if !ok {
+	f, observed := s.frames[runID]
+	if a.Action == "open_app" {
+		s.forget(runID) // even an uncertain activation requires a fresh observation
+	} else {
+		if !observed {
 			return nil, ErrNoScreenshot
 		}
+		payload["geometry"] = f.geometry
+	}
+	if a.needsPointer() {
 		x, y, err := f.toPoints(*a.X, *a.Y)
 		if err != nil {
 			return nil, err
@@ -338,38 +403,22 @@ func (s *Service) Act(ctx context.Context, runID string, a Action) (map[string]a
 		code, flags, _ := parseKeys(a.Keys)
 		payload["op"], payload["code"], payload["flags"] = "key", code, flags
 	case "type":
-		payload["op"], payload["text"] = "paste", a.Text
+		payload["op"], payload["text"] = "type", a.Text
+	case "open_app":
+		payload["op"], payload["app"] = "open_app", a.App
 	}
-	out, err := s.helper(ctx, payload)
-	if err != nil {
-		return nil, err
+	if err := s.helper(ctx, payload, nil); err != nil {
+		s.forget(runID)
+		return nil, err // delivery may be uncertain; never retry input
 	}
-	s.sleep(300 * time.Millisecond)
-	var extra map[string]any
-	_ = json.Unmarshal(bytes.TrimSpace(out), &extra)
-	return done(extra), nil
-}
-
-func done(extra map[string]any) map[string]any {
-	result := map[string]any{"ok": true, "note": "Input was delivered; take a new computer_screenshot to verify the effect. Delivery is not proof of success."}
-	if restored, ok := extra["clipboard_restored"].(bool); ok {
-		result["clipboard_restored"] = restored
-	}
-	return result
+	return map[string]any{"ok": true, "note": "Input was submitted; take a new computer_screenshot to verify the effect. Submission is not proof of success."}, nil
 }
 
 func (f frame) toPoints(x, y float64) (float64, float64, error) {
-	if x < 0 || y < 0 || x >= float64(f.imageW) || y >= float64(f.imageH) {
+	if !(x >= 0 && y >= 0 && x < float64(f.imageW) && y < float64(f.imageH)) {
 		return 0, 0, fmt.Errorf("coordinate (%.0f, %.0f) is outside the %dx%d screenshot", x, y, f.imageW, f.imageH)
 	}
-	return x * f.pointsW / float64(f.imageW), y * f.pointsH / float64(f.imageH), nil
-}
-
-func abs(n int) int {
-	if n < 0 {
-		return -n
-	}
-	return n
+	return x * f.Width / float64(f.imageW), y * f.Height / float64(f.imageH), nil
 }
 
 var modifierFlags = map[string]int{

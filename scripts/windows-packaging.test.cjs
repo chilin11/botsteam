@@ -74,7 +74,7 @@ test('Mac packager options preserve the existing plist, icon, version and resour
       dir: stage, name: 'BotsTeam', executableName: 'BotsTeam', platform: 'darwin', arch,
       electronVersion: pkg.devDependencies.electron, out: path.join(root, 'build/electron'), overwrite: true,
       asar: false, prune: false, appVersion: pkg.version, buildVersion: pkg.version,
-      extraResource: [path.join(root, 'build/BotsTeam-backend'), path.join(root, 'resources/pi-engine'), path.join(root, 'build/remote'), path.join(root, 'build/plugins')],
+      extraResource: [path.join(root, 'build/BotsTeam-backend'), path.join(root, 'build/BotsTeam-computer-use'), path.join(root, 'resources/pi-engine'), path.join(root, 'build/remote'), path.join(root, 'build/plugins')],
       appBundleId: 'com.chi.botsteam', icon: path.join(root, 'build/AppIcon.icns'), appCategoryType: 'public.app-category.developer-tools', extendInfo: plist,
     });
   }

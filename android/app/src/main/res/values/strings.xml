@@ -6,15 +6,15 @@
     <string name="close">Close</string>
     <string name="bot_leader">Coordinator</string>
     <string name="bot_architect">Architect</string>
-    <string name="bot_backend_senior">Advanced Backend</string>
-    <string name="bot_backend_junior">Backend Developer</string>
-    <string name="bot_frontend">Advanced Frontend</string>
-    <string name="bot_frontend_junior">Frontend Developer</string>
+    <string name="bot_designer">Designer</string>
+    <string name="bot_tester">Tester</string>
+    <string name="bot_backend_senior">Backend</string>
+    <string name="bot_frontend">Frontend</string>
     <string name="role_enabled">Enabled</string>
     <string name="role_disabled">Disabled</string>
     <string name="role_no_model">Disabled · no model configured</string>
     <string name="role_unavailable">This member is unavailable for new tasks. Configure a model and enable the member in Settings. Your draft is kept.</string>
-    <string name="bot_reviewer">Code Reviewer</string>
+    <string name="bot_reviewer">Reviewer</string>
     <string name="team_coordinated_by">%1$s coordinates the team</string>
     <string name="team_handover">Stop the single-Bot run, keep its context and files, then let %1$s handle this message in Team mode.</string>
     <string name="team_model">Team · %1$s model</string>
@@ -33,10 +33,11 @@
     <string name="steer_label">Steer</string>
     <string name="tool_exit_code">Exit code: %1$d</string>
     <string name="connect_tagline">Connect to the workbench on your computer to continue chats, browse projects and handle approvals.</string>
-    <string name="connect_guide">First connection in three steps:\n1. On the computer, open Settings → Remote access and turn on phone &amp; remote access.\n2. On the same Wi‑Fi, turn on “Same Wi‑Fi (LAN)” (or save an HTTPS address), then tap “Show pairing QR code”.\n3. Scan it with the phone camera and choose “Open in the BotsTeam App”.</string>
-    <string name="connect_server">Server address</string>
-    <string name="connect_credential">Remote Token or 6-digit pairing code</string>
-    <string name="connect_credential_hint">Paste the Token, or enter the 6-digit code from your computer</string>
+    <string name="connect_guide">First connection in two steps:\n1. Put the phone on the same Wi‑Fi as the computer. On the computer open Settings → Remote access and click “Show pairing QR code” (confirm once).\n2. Scan it with the phone camera and tap “Open in the BotsTeam App” → “Pair and connect”.\nAfter that the App reconnects by itself.</string>
+    <string name="connect_server">Computer address</string>
+    <string name="connect_server_hint">192.168.1.5:8099 or bots.example.com</string>
+    <string name="connect_credential">6-digit pairing code (or Token)</string>
+    <string name="connect_credential_hint">The 6-digit code next to the QR code</string>
     <string name="connect_action">Connect</string>
     <string name="connect_paste">Other way: paste connection details</string>
     <string name="connect_paste_label">Paste connection details</string>
@@ -56,4 +57,6 @@
     <string name="search_project_only">Current project only · %1$s</string>
     <string name="search_error">Search failed: %1$s</string>
     <string name="loop_conversation_error">Could not open this Loop conversation. Check the connection and whether the conversation still exists.</string>
+    <string name="copy_code">Copy</string>
+    <string name="copied">Copied</string>
 </resources>

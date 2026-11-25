@@ -21,7 +21,8 @@ App 必须在线负责 Agent 与模型请求；SSH 中断不会让远端继续�
 
 - 新 SSH Agent 使用 `ssh-` 命名空间的本地私有 JSONL；与原远端 Pi checkpoint 分离。旧远端历史、release 与项目文件不移动、不删除，不假装已迁移。
 - 恢复依赖本机真实历史文件；缺失不会把远端 checkpoint 当成本机历史继续。继续任务、交接游标、每轮用量沿用既有结算规则。
-- 工具会话按 connection epoch、Run、nonce、workspace 绑定，首次工具调用才建立，之前已持久化执行 fence。文件与 Shell 都固定于原连接，不跟随 authority 的重连；helper 拒绝已关闭 Run 的文件句柄，清理须等待已接纳文件操作完成。每条实际 Shell 使用原 `process.Supervisor` 监督进程组，并有独立超时。
+- 工具会话按 connection epoch、Run、nonce、workspace 绑定，首次工具调用才建立，之前已持久化执行 fence。文件与 Shell 都固定于该会话的连接，旧会话从不跟随 authority 的重连；helper 拒绝已关闭 Run 的文件句柄，清理须等待已接纳文件操作完成。每条实际 Shell 使用原 `process.Supervisor` 监督进程组，并有独立超时。
+- 运行中 Run 的连接丢失（路由器重启/断网）后，下一次工具调用只用已保存凭据自动重连（新主机指纹、首次安装、缺密码仍交给用户），在新连接上核对项目根身份并读取旧会话的持久回执；仅 `confirmed` 才在 SQLite 中把该 Run 的 fence 原子改到新会话（新 nonce/epoch，仅 `running` 状态），再在新连接上建立新工具会话（`internal/api/remote_tools_rebind.go`）。被断线打断的调用照常报错、不重放；回执未就绪就报离线、稍后重试。Run 清理开始后绑定冻结，不再迁移，引擎按当前 fence 结算。空闲（不再持有 Run/工具会话/转发）的 lost 连接会被回收，避免反复断网耗尽 64 条连接上限。
 - Run 结束/取消须 join 远端命令，持久化清理回执后才清除执行登记。`HostBootIdentity=tool-session` 明示回执证明的是本 helper 工具会话，不伪造未启动的 OS 进程身份；其中每条真实命令仍由原生进程监督器确认退出。
 - 断线/清理不确定仍走 SQLite unknown/quarantine；不因本地 Pi 退出就声称远端已停止。重连只读核对旧回执，不重放命令、写入或模型请求。
 - SSH 连接由主机连接管理器持有，不属于某个 Bot/模型/Run；模型切换、正常工具失败、任务取消和长时间构建不主动关闭共享连接。没有累计查询/命令次数上限，也不添加固定两天的寿命。网络/服务端关闭、helper 退出、明确断开和持续无接收数据的连接级超时仍可结束连接。

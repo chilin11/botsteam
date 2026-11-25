@@ -21,7 +21,7 @@ Android is a native remote control for the existing computer engine, not another
 - After successful creation, browse the new directory and explicitly **Use this folder**. The existing `/api/projects` validation remains authoritative; attaching direct history keeps its existing migration confirmation.
 - Conflict/permission errors retain the name. A lost response is ambiguous: no automatic retry; **View parent** allows checking first. Closing/backgrounding/navigation fences late callbacks; cancelling does not delete a folder already created.
 - An old computer without `can_create` can still select existing folders and shows an update hint. A computer without browsing falls back to manual existing-path entry. **Creating folders requires updating the computer backend**; installing the APK alone cannot add that endpoint.
-- This pass creates computer-local folders only. New SSH hosts / new remote project directories remain desktop operations; existing SSH projects retain mobile reconnect.
+- Remote projects (APK 3.12): `RemoteProjectPicker` uses hosts saved on the computer — saved-credential connect, explicit host-key/helper/password decisions, remote browse, one-level `directories/create`, then `/api/projects/open-remote`. Adding SSH hosts (key paths, runtime directory) stays on the computer; existing SSH projects keep mobile reconnect.
 
 ### Steer
 

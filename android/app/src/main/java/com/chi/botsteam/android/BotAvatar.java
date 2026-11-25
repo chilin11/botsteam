@@ -59,14 +59,16 @@ final class BotAvatar extends View {
         switch (id) {
             case "bot_leader": return "leader";
             case "bot_architect": return "architect";
+            case "bot_designer": return "frontend_junior";
             case "bot_backend_senior": return "backend_senior";
-            case "bot_backend_junior": return "backend_junior";
             case "bot_frontend": return "frontend";
-            case "bot_frontend_junior": return "frontend_junior";
+            case "bot_tester": return "backend_junior";
             case "bot_reviewer": return "reviewer";
             default: break;
         }
         if (role.equals("architect") || role.equals("reviewer")) return role;
+        if (role.equals("designer")) return "frontend_junior";
+        if (role.equals("qa")) return "backend_junior";
         if (role.equals("backend")) return junior ? "backend_junior" : "backend_senior";
         if (role.equals("frontend")) return junior ? "frontend_junior" : "frontend";
         return "architect";

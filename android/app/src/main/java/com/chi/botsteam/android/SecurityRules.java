@@ -26,6 +26,27 @@ final class SecurityRules {
         return scheme + "://" + host + (port(uri) == fallback ? "" : ":" + port(uri));
     }
 
+    /** BotsTeam's default listen port, assumed when a bare LAN IP is typed without one. */
+    static final int DEFAULT_PORT = 8099;
+
+    /**
+     * What a person types on the sign-in form. Without a scheme, a private IPv4 literal
+     * means the computer on this Wi‑Fi ({@code 192.168.1.5} → {@code http://192.168.1.5:8099})
+     * and anything else means HTTPS ({@code bots.example.com} → {@code https://bots.example.com}).
+     * An explicit scheme is kept as typed. The result passes the same {@link #origin} rules.
+     */
+    static String typedOrigin(String input) {
+        String value = input == null ? "" : input.trim();
+        if (!value.isEmpty() && !value.contains("://")) {
+            String authority = value.endsWith("/") ? value.substring(0, value.length() - 1) : value;
+            int colon = authority.lastIndexOf(':');
+            String host = colon >= 0 ? authority.substring(0, colon) : authority;
+            if (lanHost(host)) value = "http://" + authority + (colon >= 0 ? "" : ":" + DEFAULT_PORT);
+            else value = "https://" + value;
+        }
+        return origin(value);
+    }
+
     static boolean isLan(String origin) { return origin != null && origin.startsWith("http://"); }
 
     /** RFC 1918 or Tailscale 100.64/10 IPv4, written canonically (no DNS names: no rebinding). */

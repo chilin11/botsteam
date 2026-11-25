@@ -134,7 +134,7 @@ func TestServer_RESTEndpoints(t *testing.T) {
 	}
 	// The delegated member also needs its own explicit model; it cannot inherit the coordinator's.
 	w = httptest.NewRecorder()
-	srv.ServeHTTP(w, newReq("POST", "/api/employees/bot_frontend_junior", strings.NewReader(`{"provider_id":"test-provider","model_id":"member-model"}`)))
+	srv.ServeHTTP(w, newReq("POST", "/api/employees/bot_frontend", strings.NewReader(`{"provider_id":"test-provider","model_id":"member-model"}`)))
 	if w.Code != http.StatusOK {
 		t.Fatalf("configure member failed: %d (%s)", w.Code, w.Body.String())
 	}
@@ -224,7 +224,7 @@ func TestServer_RESTEndpoints(t *testing.T) {
 	_ = s.UpdateTaskStatus(context.Background(), parentTask.ID, core.TaskRunning)
 
 	delegateReq := map[string]any{
-		"assigned_employee_id": "bot_frontend_junior",
+		"assigned_employee_id": "bot_frontend",
 		"title":                "开发对应的前端页面",
 		"description":          "对接后端 API 契约",
 		"handoff": core.HandoffContract{
@@ -243,7 +243,7 @@ func TestServer_RESTEndpoints(t *testing.T) {
 	}
 	var subtask core.Task
 	_ = json.Unmarshal(w.Body.Bytes(), &subtask)
-	if subtask.ParentID != parentTask.ID || subtask.AssignedEmployeeID != "bot_frontend_junior" {
+	if subtask.ParentID != parentTask.ID || subtask.AssignedEmployeeID != "bot_frontend" {
 		t.Errorf("unexpected delegated subtask: %+v", subtask)
 	}
 

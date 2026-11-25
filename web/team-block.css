@@ -29,7 +29,6 @@
 .team-chat-reply { min-width: 0; max-width: 100%; padding: 10px 12px; border: 1px solid var(--border-subtle); border-radius: 0 12px 12px; background: color-mix(in srgb, var(--bg-card) 75%, transparent); color: var(--text-main); font-size: 13px; line-height: 1.7; overflow-wrap: anywhere; user-select: text; }
 .team-chat-reply > :first-child { margin-top: 0; }
 .team-chat-reply > :last-child { margin-bottom: 0; }
-.team-chat-message[data-foldable="true"][data-expanded="false"] .team-chat-reply { max-height: 180px; overflow: hidden; mask-image: linear-gradient(#000 0, #000 144px, transparent 180px); }
 .team-chat-expand { min-height: 30px; padding: 3px 0; border: 0; background: none; color: var(--text-muted); font: 11.5px var(--font-sans); cursor: pointer; }
 .team-chat-expand:hover { color: var(--text-main); text-decoration: underline; text-underline-offset: 3px; }
 .team-chat-stop { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; min-width: 60px; height: 28px; padding: 0 9px; border: 1px solid color-mix(in srgb, var(--accent-rose) 42%, var(--border-subtle)); border-radius: 6px; background: color-mix(in srgb, var(--accent-rose) 8%, var(--bg-card)); color: var(--accent-rose); font: 500 11px var(--font-sans); white-space: nowrap; cursor: pointer; }

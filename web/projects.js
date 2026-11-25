@@ -3,6 +3,27 @@
   "use strict";
   class Projects {
     constructor(options) { this.options = options; this.busy = false; this.deleting = new Set(); this.removed = new Set(); }
+    watchAdditions(current, onAdded) {
+      let pending = false;
+      const refresh = async () => {
+        if (document.hidden || pending) return;
+        pending = true;
+        try {
+          const response = await this.options.api("/api/projects");
+          if (!response.ok) return;
+          const rows = await response.json();
+          if (!Array.isArray(rows)) return;
+          // Compare at completion: a picker or deletion may have finished while reading.
+          const known = new Set(current().map(project => project.id));
+          const added = rows.filter(project => project?.id && !known.has(project.id) && !this.removed.has(project.id));
+          if (added.length) onAdded(added);
+        } catch { /* A transient read failure leaves the current sidebar intact. */ }
+        finally { pending = false; }
+      };
+      window.addEventListener("focus", refresh);
+      document.addEventListener("visibilitychange", refresh);
+      window.setInterval(refresh, 5000);
+    }
     el(id) { return document.getElementById(id); }
     text(zh, en) { return this.options.language() === "en" ? en : zh; }
     init() {

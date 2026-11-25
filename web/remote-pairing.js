@@ -21,7 +21,7 @@
       this.routeHttps = button(this.text("HTTPS 地址", "HTTPS address")); this.routeLan = button(this.text("局域网", "LAN"));
       this.routes.append(this.routeHttps, this.routeLan); this.route = "";
       for (const [el, value] of [[this.routeHttps, "https"], [this.routeLan, "lan"]]) el.addEventListener("click", () => { if (this.offer) this.close(true); this.route = value; this.update(this.config, this.dirtyAddress, this.locked); });
-      this.start = button(this.text("生成配对二维码", "Show pairing QR code"), "grok-btn-primary");
+      this.start = button(this.text("显示配对二维码", "Show pairing QR code"), "grok-btn-primary");
       this.panel = node("div", "remote-pairing-panel"); this.panel.hidden = true;
       this.qr = node("div", "remote-pairing-qr");
       const side = node("div", "remote-pairing-side");
@@ -41,7 +41,7 @@
       this.list = node("ul", "remote-device-list");
       section.append(this.hint, this.routes, this.start, this.panel, this.status, listTitle, this.list);
       parent.append(section);
-      this.start.addEventListener("click", () => this.open());
+      this.start.addEventListener("click", () => this.begin());
       this.cancel.addEventListener("click", () => this.close(true));
       this.copyLink.addEventListener("click", () => this.copy());
       this.renderDevices();
@@ -60,13 +60,21 @@
       this.routes.hidden = !(https && lan);
       this.routeHttps.setAttribute("aria-pressed", String(this.route === "https")); this.routeLan.setAttribute("aria-pressed", String(this.route === "lan"));
       this.ready = this.route === "lan" ? lan : https && !dirtyAddress;
-      this.hint.textContent = !config ? "" : !config.enabled ? this.text("先打开上方「允许远程访问」。", "Turn on remote access above first.")
-        : !this.route ? this.text("保存手机能访问的 HTTPS 地址，或打开「允许局域网直连」。", "Save an HTTPS address the phone can reach, or turn on LAN access.")
-        : this.route === "lan" ? this.text("同一 Wi‑Fi 下扫码即可，二维码使用电脑的局域网 IP。明文连接，只在信任的网络使用。", "Scan on the same Wi‑Fi; the QR uses this computer's LAN IP. Cleartext, for trusted networks only.")
-        : dirtyAddress ? this.text("先保存上面修改的 HTTPS 地址。", "Save the edited HTTPS address above first.")
+      // Not ready yet but one confirmation can fix it (turn on remote access and/or LAN).
+      const lanSetup = Boolean(config && !config.public_url && !config.lan_enabled);
+      this.canPrepare = Boolean(config && this.options.prepare && !dirtyAddress && (!config.enabled || lanSetup));
+      this.hint.textContent = !config ? "" : dirtyAddress && !this.ready ? this.text("先保存下面修改的 HTTPS 地址。", "Save the edited HTTPS address below first.")
+        : !config.enabled ? (lanSetup ? this.text("手机和电脑连同一个 Wi‑Fi，点下面的按钮：确认后自动开启远程访问和同一 Wi‑Fi 直连，然后用手机相机扫码。", "Put the phone on the same Wi‑Fi and click below: after one confirmation remote access and same‑Wi‑Fi access turn on, then scan with the phone camera.")
+          : this.text("点下面的按钮：确认后开启远程访问，然后用手机相机扫码。", "Click below: after one confirmation remote access turns on, then scan with the phone camera."))
+        : !this.route ? this.text("点下面的按钮会打开「同一 Wi‑Fi 直连」并显示二维码；外出使用可在下方保存 HTTPS 地址。", "Click below to turn on same‑Wi‑Fi access and show the QR code; to connect from elsewhere, save an HTTPS address below.")
+        : this.route === "lan" ? this.text("手机连同一个 Wi‑Fi 后用相机扫码即可（二维码使用电脑的局域网 IP，明文连接，只在信任的网络使用）。", "Put the phone on the same Wi‑Fi and scan with the camera (the QR uses this computer's LAN IP; cleartext, trusted networks only).")
         : this.text(`手机将通过 ${config.public_url} 连接。每台设备获得独立凭据，可单独移除。`, `The phone connects through ${config.public_url}. Each device gets its own credential and can be removed separately.`);
-      this.start.disabled = this.busy || this.locked || !this.ready;
+      this.updateStartButton();
       if (config && this.offer && !(this.offer.route === "lan" ? lan : https)) this.close(true);
+    }
+
+    updateStartButton() {
+      if (this.start) this.start.disabled = this.busy || this.locked || !(this.ready || this.canPrepare);
     }
 
     feedback(message, error = false) { this.status.textContent = message; this.status.classList.toggle("is-error", error); }
@@ -85,9 +93,19 @@
       this.qr.replaceChildren(svg);
     }
 
+    // The single "Connect a phone" action: finish setup if needed, then show the QR.
+    async begin() {
+      if (this.busy || this.locked) return;
+      if (!this.ready) {
+        if (!this.canPrepare || !(await this.options.prepare())) return;
+        if (!this.ready) return; // e.g. no LAN address: prepare already reported it
+      }
+      return this.open();
+    }
+
     async open() {
       if (this.busy || !this.ready) return;
-      this.busy = true; this.start.disabled = true; this.feedback(this.text("正在生成…", "Creating…"));
+      this.busy = true; this.updateStartButton(); this.feedback(this.text("正在生成…", "Creating…"));
       const sequence = ++this.sequence;
       try {
         const offer = await this.request("/api/remote-access/pairing", { method: "POST", body: { route: this.route } });
@@ -95,12 +113,14 @@
         if (!/^\d{6}$/.test(offer?.code) || !Number.isSafeInteger(offer.expires_at) || !/^https?:\/\//.test(offer.link) || !Array.isArray(offer.qr?.rows) || offer.qr.rows.length !== offer.qr.size) throw new Error(this.text("配对信息格式错误", "Invalid pairing response"));
         this.offer = offer; this.drawQR(offer.qr);
         this.code.textContent = offer.code.slice(0, 3) + " " + offer.code.slice(3);
-        this.originLine.textContent = offer.route === "lan" ? this.text(`${offer.origin} · 局域网明文，仅限可信 Wi‑Fi`, `${offer.origin} · cleartext LAN, trusted Wi‑Fi only`) : offer.origin;
+        // The App accepts a bare LAN "IP:port", so show exactly what one would type.
+        const shown = offer.route === "lan" ? String(offer.origin).replace(/^http:\/\//, "") : offer.origin;
+        this.originLine.textContent = offer.route === "lan" ? this.text(`电脑地址 ${shown} · 局域网明文，仅限可信 Wi‑Fi`, `Computer address ${shown} · cleartext LAN, trusted Wi‑Fi only`) : offer.origin;
         this.panel.hidden = false; this.start.hidden = true; this.feedback("");
         this.tick(); this.timer = setInterval(() => this.tick(), 1000);
         this.poll = setInterval(() => this.check(sequence), 2000);
       } catch (error) { if (sequence === this.sequence) this.feedback(this.explain(error.message), true); }
-      finally { if (sequence === this.sequence) { this.busy = false; this.start.disabled = this.locked || !this.ready; } }
+      finally { if (sequence === this.sequence) { this.busy = false; this.updateStartButton(); } }
     }
 
     explain(message) {
@@ -113,7 +133,8 @@
     tick() {
       if (!this.offer) return;
       const left = Math.max(0, Math.round((this.offer.expires_at - Date.now()) / 1000));
-      this.countdown.textContent = left > 0 ? this.text(`${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")} 后失效 · 仅能使用一次`, `Expires in ${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")} · single use`) : "";
+      const remaining = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
+      this.countdown.textContent = left > 0 ? this.text(`${remaining} 后失效 · 仅能使用一次`, `Expires in ${remaining} · single use`) : "";
       if (left === 0) { this.stop(); this.feedback(this.text("二维码已过期，可重新生成。", "The QR code expired. Create a new one.")); }
     }
 
@@ -134,7 +155,7 @@
     // Leaving the tab or cancelling closes the window on the computer too.
     close(server) {
       const open = Boolean(this.offer); this.sequence++; this.stop(); this.busy = false;
-      if (this.start) this.start.disabled = this.locked || !this.ready;
+      this.updateStartButton();
       if (server && open) this.request("/api/remote-access/pairing", { method: "DELETE" }).catch(() => {});
     }
 

@@ -264,7 +264,7 @@ public final class MainActivity extends Activity {
         pill.postDelayed(() -> { if (pill.getParent() != null) ((ViewGroup) pill.getParent()).removeView(pill); if (sheetToast == pill) sheetToast = null; }, 2400);
     }
     private android.view.Window openSheetWindow() {
-        for (Dialog dialog : new Dialog[]{sshDialog, capabilitySheet, policySheet, modelSheet, contextSheetDialog, folderPicker == null ? null : folderPicker.openSheet(), detailSheet, tasksSheet})
+        for (Dialog dialog : new Dialog[]{sshDialog, capabilitySheet, policySheet, modelSheet, contextSheetDialog, folderPicker == null ? null : folderPicker.openSheet(), remotePicker == null ? null : remotePicker.openSheet(), detailSheet, tasksSheet})
             if (dialog != null && dialog.isShowing() && dialog.getWindow() != null) return dialog.getWindow();
         return null;
     }
@@ -352,7 +352,7 @@ public final class MainActivity extends Activity {
         LinearLayout card = ui.column(20); card.setBackground(ui.pillBackground(24)); ui.floating(card, 3);
         content.addView(card, new LinearLayout.LayoutParams(-1, -2));
         card.addView(label(getString(R.string.connect_server))); ui.gap(card, 7);
-        urlInput = input("https://bots.example.com", false, 2048); urlInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        urlInput = input(getString(R.string.connect_server_hint), false, 2048); urlInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         card.addView(urlInput, new LinearLayout.LayoutParams(-1, ui.dp(50))); ui.gap(card, 16);
         card.addView(label(getString(R.string.connect_credential))); ui.gap(card, 7);
         LinearLayout tokenRow = ui.row(); tokenRow.setBackground(ui.dark ? ui.outline(ui.input, ui.borderMedium, 14) : ui.shape(ui.cardSubtle, 14));
@@ -403,7 +403,7 @@ public final class MainActivity extends Activity {
             if (saved != null) { fillConnectionForm(saved.origin, saved.token); restoreReady = true; savedForm = true; }
             else autoRestorePending = false;
             connectionGuide.setVisibility(saved == null ? View.VISIBLE : View.GONE);
-            if (message == null) connectionStatus.setText(saved == null ? t("扫不了码？在上面填电脑地址和二维码旁的 6 位配对码，再点连接。", "Can't scan? Enter the computer's address and the 6-digit code shown next to the QR, then tap Connect.") : t("连接已保存，点击连接即可继续。", "Saved connection ready. Tap Connect to continue."));
+            if (message == null) connectionStatus.setText(saved == null ? t("扫不了码？填二维码旁显示的电脑地址（如 192.168.1.5:8099）和 6 位配对码，再点连接。", "Can't scan? Enter the computer address shown next to the QR (e.g. 192.168.1.5:8099) and the 6-digit code, then tap Connect.") : t("连接已保存，点击连接即可继续。", "Saved connection ready. Tap Connect to continue."));
             maybeAutoRestore();
         }, error -> {
             if (generation != formGeneration || clearing) return;
@@ -588,10 +588,10 @@ public final class MainActivity extends Activity {
         if (restoreRetry != null) { main.removeCallbacks(restoreRetry); restoreRetry = null; }
         restoreRetryPending = false;
         final String origin;
-        try { origin = SecurityRules.origin(urlInput.getText().toString()); }
-        catch (IllegalArgumentException error) { urlInput.setError(t("请输入 HTTPS 根地址（如 https://bots.example.com），或局域网地址（如 http://192.168.1.5:8099）", "Enter an HTTPS origin (https://bots.example.com) or a LAN address (http://192.168.1.5:8099)")); return; }
+        try { origin = SecurityRules.typedOrigin(urlInput.getText().toString()); }
+        catch (IllegalArgumentException error) { urlInput.setError(t("请输入电脑的局域网地址（如 192.168.1.5）或 HTTPS 地址（如 bots.example.com）", "Enter the computer's LAN address (e.g. 192.168.1.5) or HTTPS address (e.g. bots.example.com)")); return; }
         String token = tokenInput.getText().toString().trim();
-        if (token.isEmpty()) { tokenInput.setError(t("请输入远程 Token 或 6 位配对码", "Enter the remote Token or 6-digit code")); return; }
+        if (token.isEmpty()) { tokenInput.setError(t("请输入电脑上显示的 6 位配对码（或 Token）", "Enter the 6-digit code shown on the computer (or a Token)")); return; }
         String code = PairingLink.manualCode(token);
         if (code != null) { pairAndConnect(origin, code); return; } // pairing replaces the code with this phone's own Token
         hideKeyboard(); reveal.setChecked(false); connecting = true; connectButton.setEnabled(false);
@@ -625,7 +625,9 @@ public final class MainActivity extends Activity {
         main.post(() -> {
             if (destroyed || epoch != sessionEpoch) return;
             pendingLogin = null; connecting = false; connectButton.setEnabled(true);
-            boolean lan = urlInput.getText().toString().trim().regionMatches(true, 0, "http://", 0, 7);
+            boolean lan;
+            try { lan = SecurityRules.isLan(SecurityRules.typedOrigin(urlInput.getText().toString())); }
+            catch (IllegalArgumentException ignored) { lan = false; }
             ConnectionPolicy.Problem problem = ConnectionPolicy.classify(error);
             String reason = problem == ConnectionPolicy.Problem.REJECTED && lan
                     ? t("局域网只接受扫码配对的设备：请在电脑上生成二维码，或输入 6 位配对码。", "LAN accepts paired devices only: scan the computer's QR code or enter the 6-digit code.")
@@ -978,7 +980,7 @@ public final class MainActivity extends Activity {
         }
         LinearLayout projectsHeader = ui.row();
         projectsHeader.addView(ui.sectionTitle(t("项目", "Projects")), new LinearLayout.LayoutParams(0, -2, 1));
-        ImageView add = ui.iconButton("plus", t("添加电脑目录", "Add computer folder"), this::addProject); add.setLayoutParams(new LinearLayout.LayoutParams(ui.dp(38), ui.dp(38)));
+        ImageView add = ui.iconButton("plus", t("添加工程", "Add project"), this::addProject); add.setLayoutParams(new LinearLayout.LayoutParams(ui.dp(38), ui.dp(38)));
         add.setPadding(ui.dp(10), ui.dp(10), ui.dp(10), ui.dp(10)); projectsHeader.addView(add); drawerList.addView(projectsHeader);
         if (projects.length() == 0) {
             TextView hint = ui.text(t("还没有项目。点 + 浏览并选择电脑上的文件夹。", "No projects yet. Tap + to browse and choose a computer folder."), 12.5f, ui.dim);
@@ -1085,10 +1087,37 @@ public final class MainActivity extends Activity {
         }
         row.addView(labels, new LinearLayout.LayoutParams(0, -2, 1));
         if (running) { TextView state = ui.single(t("运行中", "Running"), 12, ui.running); row.addView(state); }
+        if (MobileFeatures.gptFastModel(s(bot, "model_id"))) row.addView(fastToggle(bot));
         row.setContentDescription(name(id) + (available(bot) ? "" : " · " + availability(bot))); ui.press(row, selected ? ui.active : 0, 14);
         row.setOnClickListener(view -> { NativeHaptics.tick(view); closeDrawer(); openBot(bot); });
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2); params.bottomMargin = ui.dp(2); row.setLayoutParams(params);
         return row;
+    }
+    /**
+     * GPT Fast toggle beside a GPT Bot, like the desktop sidebar: one tap writes fast_mode once; it
+     * lights up (filled amber) only after the computer confirms. Unsupported wires stay disabled.
+     */
+    private View fastToggle(JSONObject bot) {
+        String id = s(bot, "id"); boolean supported = bot.optBoolean("fast_mode_supported"), on = supported && bot.optBoolean("fast_mode"), busy = pendingActions.contains("fast:" + id);
+        ImageView button = new ImageView(this);
+        button.setImageDrawable(ui.icon(on ? "bolt_filled" : "bolt", on ? ui.amber : ui.dim));
+        button.setPadding(ui.dp(9), ui.dp(9), ui.dp(9), ui.dp(9)); button.setLayoutParams(new LinearLayout.LayoutParams(ui.dp(36), ui.dp(36)));
+        button.setAlpha(!supported ? .35f : busy ? .55f : 1f); button.setEnabled(supported && !busy);
+        button.setContentDescription(name(id) + " · " + (!supported ? t("GPT 快速模式：此协议不支持", "GPT Fast mode: not supported on this protocol")
+                : on ? t("GPT 快速模式：已开启，点按关闭", "GPT Fast mode: on, tap to turn off") : t("GPT 快速模式：已关闭，点按开启（可能额外消耗额度）", "GPT Fast mode: off, tap to turn on (may use more quota)")));
+        ui.press(button, 0, 18);
+        button.setOnClickListener(view -> {
+            if (api == null || !supported || !pendingActions.add("fast:" + id)) return;
+            NativeHaptics.tick(view); ApiClient client = api; boolean next = !on; refreshDrawer();
+            call(() -> client.send("POST", "/api/employees/" + q(id), object("fast_mode", next)), saved -> {
+                pendingActions.remove("fast:" + id);
+                if (!id.equals(s(saved, "id")) || saved.optBoolean("fast_mode") != next) { haptic(false); toast(t("保存结果与此 Bot 不匹配，请刷新核对。", "Save result does not match this Bot. Refresh to verify.")); refreshDrawer(); return; }
+                rosterVersion++;
+                for (int i = 0; i < bots.length(); i++) if (id.equals(s(bots.optJSONObject(i), "id"))) { try { bots.put(i, saved); } catch (org.json.JSONException impossible) { throw new AssertionError(impossible); } break; }
+                haptic(true); refreshDrawer();
+            }, error -> { pendingActions.remove("fast:" + id); refreshDrawer(); displayError(error, true); });
+        });
+        return button;
     }
     private void openDrawer(boolean fromBack) {
         if (drawer == null) return;
@@ -1152,8 +1181,24 @@ public final class MainActivity extends Activity {
     // ---------------------------------------------------------------- Actions
 
     private void addProject() {
-        pickComputerFolder(t("添加电脑目录", "Add computer folder"), this::openProjectFolder);
+        if (api == null) return;
+        LinearLayout content = ui.column(0); content.setPadding(0, ui.dp(4), 0, ui.dp(8)); Dialog[] holder = new Dialog[1];
+        content.addView(ui.sheetRow(ui.glyph("folder", ui.muted, 20), t("电脑上的文件夹", "Folder on the computer"), t("浏览或新建电脑本地目录", "Browse or create a local folder"), false,
+                () -> { holder[0].dismiss(); pickComputerFolder(t("添加电脑目录", "Add computer folder"), this::openProjectFolder); }));
+        content.addView(ui.sheetRow(ui.glyph("globe", ui.muted, 20), t("远程主机 (SSH)", "Remote host (SSH)"), t("用电脑上保存的主机，浏览或新建远程目录", "Use a host saved on the computer; browse or create remote folders"), false,
+                () -> { holder[0].dismiss(); pickRemoteProject(); }));
+        holder[0] = ui.sheet(t("添加工程", "Add project"), content, false); holder[0].show();
     }
+    private void pickRemoteProject() {
+        if (api == null) return;
+        closeFolderPicker(); ApiClient client = api; int nav = navigation;
+        remotePicker = new RemoteProjectPicker(this, ui, client, this::call, () -> !destroyed && api == client && navigation == nav, value -> {
+            haptic(true); project = value; expandedProjects.add(s(value, "id")); loadHome(); loadConversations(s(value, "id"));
+        }, error -> displayError(error, false), (account, key, reason, submit, cancelled) -> secretSheet(account, key ? t("私钥口令", "Private key passphrase") : t("SSH 登录密码", "SSH login password"),
+                t("只发送给你的电脑用于这次连接，手机不保存。", "Sent only to your computer for this connection; never stored on the phone."), SshState.SECRET_LIMIT, t("连接", "Connect"), submit, cancelled));
+        remotePicker.show();
+    }
+    private RemoteProjectPicker remotePicker;
     private void openProjectFolder(String path) {
         if (api == null) return;
         ApiClient client = api;
@@ -1169,7 +1214,7 @@ public final class MainActivity extends Activity {
                 () -> !destroyed && api == client && navigation == nav, chosen, error -> displayError(error, false));
         folderPicker.show(title);
     }
-    private void closeFolderPicker() { if (folderPicker != null) { folderPicker.close(); folderPicker = null; } }
+    private void closeFolderPicker() { if (folderPicker != null) { folderPicker.close(); folderPicker = null; } if (remotePicker != null) { remotePicker.close(); remotePicker = null; } }
     private void newConversation() {
         if (project == null || api == null) { openDrawer(false); return; }
         ApiClient client = api; JSONObject selected = project; int nav = navigation;
@@ -1286,7 +1331,10 @@ public final class MainActivity extends Activity {
         if (project == null || !s(project, "id").equals(s(selected, "id"))) resetSsh(); else { pauseSsh(); if (sshDialog != null) { Dialog sheet = sshDialog; sshDialog = null; sheet.dismiss(); } }
         closePolicy();
         saveDraft(); composer = null; project = selected; conversation = selectedConversation; direct = isDirect; inChat = true; navigation++;
-        panel = ""; closeDetail(); closeTasks(); expandedMembers.clear();
+        panel = ""; closeDetail(); closeTasks();
+        // Expanded replies stay expanded when a chat is reopened (keys are per message), so a remembered
+        // reading position inside one is still there; bounded like the other per-process view memory.
+        if (expandedMembers.size() > 400) expandedMembers.clear();
         team = !isDirect && (selectedTeam == null ? !s(selected, "mode").equals("direct") : selectedTeam);
         botId = employee.isEmpty() ? s(selected, team ? "leader_employee_id" : "default_employee_id") : employee;
         if (botId.isEmpty() && bots.length() > 0) botId = s(bots.optJSONObject(0), "id");
@@ -1686,7 +1734,10 @@ public final class MainActivity extends Activity {
     private JSONObject executeTaskCommand(ApiClient client, TaskCommands.Request command) throws java.io.IOException {
         return command.execute((method, path, payload) -> client.send(method, path, new JSONObject(payload)));
     }
+    /** A forced read asked for while another is in flight runs right after it: that response may predate the change. */
+    private boolean refreshQueued;
     private void refreshScope(boolean force) {
+        if (force && refreshing && chat != null) { refreshQueued = true; return; }
         if (!foreground || destroyed || api == null || chat == null || refreshing
                 || (!force && System.currentTimeMillis() - lastRefresh < connectionPolicy.pollDelay(scopeRunning()))) return;
         ApiClient client = api; ChatState selected = chat; boolean noDirectory = workRoot(project).isEmpty(), remote = sshProject();
@@ -1702,9 +1753,10 @@ public final class MainActivity extends Activity {
             for (int i = 0; i < values[2].length(); i++) { JSONObject value = values[2].optJSONObject(i); if (value != null) selected.questions.put(s(value, "id"), value); }
             if (remote) storeSsh(values[3], values[4]);
             if (inChat) { syncTotals(); renderMessages(false); renderInbox(); refreshDetail(); refreshTasks(); } schedulePoll();
-            if (inChat && selected.startupSnapshotPending && connectionPolicy.state() == ConnectionPolicy.State.LIVE) refreshScope(true);
+            if (refreshQueued) { refreshQueued = false; refreshScope(true); }
+            else if (inChat && selected.startupSnapshotPending && connectionPolicy.state() == ConnectionPolicy.State.LIVE) refreshScope(true);
         }, error -> {
-            if (chat != selected) return; refreshing = false;
+            if (chat != selected) return; refreshing = false; refreshQueued = false;
             // A network blip during background snapshots shows in the title status, not as a
             // repeated banner; the next poll / stream reconnect recovers on its own.
             boolean quiet = !force && error instanceof ApiClient.Failure && ((ApiClient.Failure) error).transport;
@@ -1712,6 +1764,13 @@ public final class MainActivity extends Activity {
             else displayError(error, false);
             schedulePoll();
         });
+    }
+    private Runnable settledRefresh;
+    /** One forced snapshot shortly after live terminal events (coalesced); history replay waits for stream_ready instead. */
+    private void scheduleSettledRefresh(ChatState selected) {
+        if (!selected.replayed || settledRefresh != null) return;
+        settledRefresh = () -> { settledRefresh = null; if (chat == selected && inChat) refreshScope(true); };
+        main.postDelayed(settledRefresh, 400);
     }
     private boolean scopeRunning() { return chat != null && !chat.active(s(conversation, "id"), botId, direct).isEmpty(); }
     private void schedulePoll() {
@@ -1813,6 +1872,8 @@ public final class MainActivity extends Activity {
                         if (inChat && !renderScheduled) { renderScheduled = true; main.postDelayed(renderQueued, 80); }
                         String eventType = s(event, "type");
                         if (eventType.startsWith("question_") || eventType.startsWith("permission_")) refreshScope(true);
+                        // A settled task changes the round's status and usage: read it now, not on the next idle poll (60 s).
+                        else if (eventType.equals("task_completed") || eventType.equals("task_failed") || eventType.equals("task_cancelled") || eventType.equals("task_interrupted")) scheduleSettledRefresh(selected);
                         else if (eventType.startsWith("task_")) refreshScope(selected.startupSnapshotPending && connectionPolicy.state() == ConnectionPolicy.State.LIVE);
                     });
                 }, () -> destroyed || !foreground || epoch != streamEpoch || session != sessionEpoch);
@@ -1932,7 +1993,7 @@ public final class MainActivity extends Activity {
         LinearLayout body, footer, content, identity, attachments; FrameLayout clip; View fade; TextView author, time, state, userText, expand, sshAction; BotAvatar face;
         TextView steerReceipt, steerRestore, runNotice;
         ChatState.Message message;
-        String previous = "\u0000", previousEmployee = "";
+        String previous = "\u0000", previousEmployee = ""; boolean previousSettled;
         MessageRow(ChatState.Message value) {
             user = value.user;
             root = ui.column(0); root.setLayoutParams(new LinearLayout.LayoutParams(-1, -2));
@@ -1982,7 +2043,12 @@ public final class MainActivity extends Activity {
             fade.setVisibility(View.GONE); clip.addView(fade, new FrameLayout.LayoutParams(-1, ui.dp(72), Gravity.BOTTOM));
             content.addView(clip, new LinearLayout.LayoutParams(-1, -2));
             expand = ui.single(t("展开全文", "Show full reply"), 13.5f, ui.accent); expand.setPadding(0, ui.dp(6), ui.dp(12), ui.dp(4)); expand.setVisibility(View.GONE);
-            expand.setOnClickListener(view -> { expandedMembers.add(message.key); applyClamp(); }); content.addView(expand);
+            expand.setOnClickListener(view -> {
+                if (message.conclusion == null) { if (!expandedMembers.remove(message.key)) expandedMembers.add(message.key); applyClamp(); return; }
+                String full = message.key + ":full";
+                if (!expandedMembers.remove(full)) expandedMembers.add(full);
+                update(message);
+            }); content.addView(expand);
             // Outside the clamped reply and the hidden direct-chat identity: diagnostics must wrap and stay visible.
             runNotice = ui.text("", 14.5f, ui.dim); runNotice.setPadding(0, ui.dp(6), 0, ui.dp(4));
             runNotice.setVisibility(View.GONE); content.addView(runNotice, new LinearLayout.LayoutParams(-1, -2));
@@ -2037,7 +2103,7 @@ public final class MainActivity extends Activity {
             runNotice.setVisibility(notice.isEmpty() ? View.GONE : View.VISIBLE);
             runNotice.setTextColor(value.status.equals("failed") ? ui.rose : ui.dim);
             List<Object> blocks = blocks(value, !notice.isEmpty());
-            String signature = signature(value, blocks);
+            String signature = signature(value, blocks) + (value.conclusion == null ? "" : "|delivery:" + value.text.equals(value.conclusion));
             if (!signature.equals(previous)) {
                 body.removeAllViews();
                 for (Object block : blocks) {
@@ -2047,12 +2113,12 @@ public final class MainActivity extends Activity {
                     } else if (block instanceof StateLine) body.addView(stateRow((StateLine) block, value));
                     else body.addView(activityRow(castCalls(block), value));
                 }
-                previous = signature;
+                previous = signature; previousSettled = !live;
                 applyClamp();
-            }
+            } else if (!value.member && previousSettled != !live) { previousSettled = !live; applyClamp(); } // settling folds a long answer
             body.setVisibility(blocks.isEmpty() ? View.GONE : View.VISIBLE);
             footer.setVisibility(!live && !value.text.isEmpty() ? View.VISIBLE : View.GONE);
-            boolean offline = value.status.equals("failed") && sshProject() && sshLink() != SshState.Link.CONNECTED && (SshState.offlineSummary(value.text)
+            boolean offline = !value.historical && value.status.equals("failed") && sshProject() && sshLink() != SshState.Link.CONNECTED && (SshState.offlineSummary(value.text)
                     || (value.run != null && SshState.offlineSummary(value.run.summary)) || SshState.offlineSummary(s(chat == null ? null : chat.tasks.get(value.task), "result_summary")));
             sshAction.setVisibility(offline ? View.VISIBLE : View.GONE);
             if (offline) { sshAction.setText(sshBusy ? t("正在重新连接…", "Reconnecting…") : t("重新连接 SSH · 继续", "Reconnect SSH · Continue")); lock(sshAction, sshBusy); }
@@ -2064,15 +2130,35 @@ public final class MainActivity extends Activity {
             LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-2, ui.dp(34)); params.leftMargin = ui.dp(2);
             footer.addView(line, params);
         }
-        /** Long member replies keep a bounded height with a fade and an explicit expand, like desktop. */
+        /**
+         * Long replies keep a bounded height with a fade and an explicit expand, like desktop: member
+         * replies always, the main Bot's only once settled (a streaming answer is never folded).
+         */
         void applyClamp() {
-            if (message == null || !message.member) return;
+            if (message == null || message.user) return;
+            if (message.member && message.conclusion != null) {
+                ViewGroup.LayoutParams params = clip.getLayoutParams();
+                if (params.height != -2) { params.height = -2; clip.setLayoutParams(params); }
+                fade.setVisibility(View.GONE);
+                expand.setText(expandedMembers.contains(message.key + ":full") ? t("只看结论", "Show conclusion") : t("展开全文", "Show full reply"));
+                expand.setVisibility(message.conclusion.equals(message.text) ? View.GONE : View.VISIBLE);
+                return;
+            }
+            boolean member = message.member, settled = message.historical || ChatState.terminal(message.status);
+            if (!member && !settled) {
+                ViewGroup.LayoutParams params = clip.getLayoutParams();
+                if (params.height != -2) { params.height = -2; clip.setLayoutParams(params); }
+                fade.setVisibility(View.GONE); expand.setVisibility(View.GONE); return;
+            }
+            int limit = ui.dp(member ? 456 : 560), shown = ui.dp(member ? 360 : 420);
             clip.post(() -> {
+                if (message.member && message.conclusion != null) return; // A stream update may have settled before layout.
                 body.measure(View.MeasureSpec.makeMeasureSpec(Math.max(1, clip.getWidth()), View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
-                boolean clamp = !expandedMembers.contains(message.key) && body.getMeasuredHeight() > ui.dp(456);
-                ViewGroup.LayoutParams params = clip.getLayoutParams(); int height = clamp ? ui.dp(360) : -2;
+                boolean tall = body.getMeasuredHeight() > limit, open = expandedMembers.contains(message.key), clamp = tall && !open;
+                ViewGroup.LayoutParams params = clip.getLayoutParams(); int height = clamp ? shown : -2;
                 if (params.height != height) { params.height = height; clip.setLayoutParams(params); }
-                fade.setVisibility(clamp ? View.VISIBLE : View.GONE); expand.setVisibility(clamp ? View.VISIBLE : View.GONE);
+                fade.setVisibility(clamp ? View.VISIBLE : View.GONE); expand.setVisibility(tall ? View.VISIBLE : View.GONE);
+                expand.setText(open ? t("收起", "Collapse") : t("展开全文", "Show full reply"));
             });
         }
     }
@@ -2097,7 +2183,13 @@ public final class MainActivity extends Activity {
         List<Object> blocks = new ArrayList<>();
         ChatState.Run run = value.run;
         boolean live = !value.historical && !ChatState.terminal(value.status);
-        if (run == null) { if (!value.text.trim().isEmpty()) blocks.add(value.text); }
+        if (value.member) {
+            String speech = value.conclusion != null && !expandedMembers.contains(value.key + ":full") ? value.conclusion : value.text;
+            if (!speech.trim().isEmpty()) blocks.add(speech);
+            if (value.calls != null) blocks.add(value.calls);
+            if (run != null && !value.historical && !live && run.thinking.length() > 0 && run.tools.isEmpty())
+                blocks.add(new StateLine(t("查看思考过程", "View thinking"), ui.dim, true));
+        } else if (run == null) { if (!value.text.trim().isEmpty()) blocks.add(value.text); }
         else {
             StringBuilder joined = new StringBuilder();
             for (ChatState.Segment segment : run.segments) if (segment.calls == null) joined.append(segment.text);
@@ -2417,7 +2509,13 @@ public final class MainActivity extends Activity {
             totalsLoading = ""; totalsStamp = "";
             if (inChat && shownScope.isEmpty()) renderMessages(false);
             // A computer without this endpoint: fall back to per-round usage, never to a phone-side sum.
-            if (error instanceof ApiClient.Failure && ((ApiClient.Failure) error).status == 404) { totalsUnsupported = true; totals = null; usageVersion++; refreshTasks(); }
+            if (error instanceof ApiClient.Failure && ((ApiClient.Failure) error).status == 404) { totalsUnsupported = true; totals = null; usageVersion++; refreshTasks(); return; }
+            // A read-only GET: look again soon instead of waiting for the next task snapshot (up to 60 s idle).
+            if (totalsAttempts < 6) {
+                totalsAttempts++; cancelTotalsRetry();
+                totalsRetry = () -> { totalsRetry = null; if (api == client && chat == selected && scope.equals(totalsScope) && totalsStamp.isEmpty() && totalsLoading.isEmpty() && foreground && !destroyed && inChat) loadTotals(root, stamp); };
+                main.postDelayed(totalsRetry, Math.min(15_000L, 1000L << totalsAttempts));
+            }
         });
     }
     private static boolean settledLocally(ChatState state, String root) {

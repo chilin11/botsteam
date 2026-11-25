@@ -4,8 +4,8 @@
 (function () {
   "use strict";
   const CAPABILITIES = ["files", "shell", "browser", "computer", "review", "planning"];
-  const FIELDS = ["cfg-role", "cfg-level", "cfg-avatar-input", "cfg-provider", "cfg-model", "cfg-thinking", "cfg-compact-threshold"];
   const ALL_THINKING = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+  const FOCUS_MAX_BYTES = 480;
   const el = id => document.getElementById(id);
 
   class Roles {
@@ -33,10 +33,13 @@
       el("btn-delete-bot")?.addEventListener("click", () => this.remove());
       el("cfg-name").addEventListener("input", () => { this.nameSource = null; }); // explicit rename, even to the translated spelling
       el("cfg-instructions").addEventListener("input", () => { if (this.instructionSource) this.showInstructions(null); }); // even retyping the displayed translation is an edit
+      el("cfg-dispatch-focus").addEventListener("input", () => this.updateFocusBytes());
       el("cfg-provider").addEventListener("change", () => this.changeProvider());
       el("role-model-search").addEventListener("input", () => this.renderModelPicker());
       for (const event of ["input", "change"]) el("pane-bots").addEventListener(event, () => this.draftChanged());
-      el("cfg-role").addEventListener("change", () => this.o.avatar(el("avatar-preview"), { role: el("cfg-role").value }, 52));
+      const updateAvatar = () => this.o.avatar(el("avatar-preview"), { role: this.currentRole() }, 52);
+      el("cfg-role-preset").addEventListener("change", () => { el("cfg-role").hidden = el("cfg-role-preset").value !== "custom"; updateAvatar(); });
+      el("cfg-role").addEventListener("input", updateAvatar);
       el("btn-sync-leader-model").addEventListener("click", () => {
         const leader = this.o.leader();
         if (this.saving || !leader) return;
@@ -59,7 +62,18 @@
     }
     untouchedInstructionSource() { return el("cfg-instructions").value === this.shownInstructions ? this.instructionSource : null; }
     rawInstructions() { return this.untouchedInstructionSource()?.instructions ?? el("cfg-instructions").value; }
-    snapshot() { return JSON.stringify([this.rawName(), this.rawInstructions(), ...FIELDS.map(id => el(id)?.value || ""), el("cfg-enabled").checked, el("cfg-auto-compact")?.checked, this.capabilities()]); }
+    formValues() {
+      const value = id => el(id).value.trim();
+      return {
+        enabled: el("cfg-enabled").checked,
+        name: this.rawName(), role: this.currentRole(), task_level: el("cfg-level").value || "mid", avatar: value("cfg-avatar-input") || "🤖",
+        provider_id: value("cfg-provider"), model_id: value("cfg-model"), thinking_level: el("cfg-thinking").value, instructions: this.rawInstructions(),
+        dispatch_focus: el("cfg-dispatch-focus").value,
+        auto_compact: el("cfg-auto-compact").checked, compact_threshold: parseInt(el("cfg-compact-threshold").value, 10) || 75,
+        tool_capabilities: this.capabilities()
+      };
+    }
+    snapshot() { return JSON.stringify(this.formValues()); }
     hasChanges() { return this.newDraft || !!this.baseline && this.baseline !== this.snapshot(); }
     canDiscard() { return !this.saving && (!this.hasChanges() || confirm(this.text("放弃尚未保存的角色修改？", "Discard unsaved role changes?"))); }
     // The settings dialog closed after the user agreed to discard.
@@ -153,7 +167,6 @@
         if (this.nameSource && input.value === this.shownName) input.value = this.shownName = this.o.employeeName(this.nameSource);
         this.showInstructions(this.untouchedInstructionSource());
         for (const chip of el("role-capabilities-chips").children) chip.children[1].textContent = this.capName(chip.children[0].value);
-        for (const option of el("cfg-role").options || []) if (option.dataset.legacy) option.textContent = this.o.roleName(option.value);
         this.renderProviders();
         this.renderHeading();
         this.renderModelPicker();
@@ -164,15 +177,23 @@
     }
 
     // --- Form --------------------------------------------------------------------------
-    // Keep legacy/custom roles intact instead of silently blanking the select.
+    // The picker is UI only: custom duties use their literal text, not a new role ID.
+    currentRole() {
+      const preset = el("cfg-role-preset").value;
+      return preset === "custom" ? el("cfg-role").value : preset;
+    }
     setRole(role) {
-      const select = el("cfg-role");
-      if (role && !Array.from(select.options || []).some(option => option.value === role)) {
-        const option = document.createElement("option");
-        option.value = role; option.textContent = this.o.roleName(role); option.dataset.legacy = "true";
-        select.appendChild(option);
-      }
-      select.value = role;
+      const preset = el("cfg-role-preset"), input = el("cfg-role");
+      const builtIn = role !== "custom" && Array.from(preset.options || []).some(option => option.value === role);
+      preset.value = builtIn ? role : "custom";
+      input.value = builtIn ? "" : role || "";
+      input.hidden = builtIn;
+    }
+    updateFocusBytes() {
+      const input = el("cfg-dispatch-focus"), size = new TextEncoder().encode(input.value).length;
+      el("cfg-dispatch-bytes").textContent = `${size} / ${FOCUS_MAX_BYTES} B`;
+      input.setAttribute("aria-invalid", String(size > FOCUS_MAX_BYTES));
+      return size;
     }
     renderCapabilities(value) {
       const container = el("role-capabilities-chips");
@@ -217,13 +238,21 @@
       el("cfg-compact-threshold").value = role.compact_threshold || 75;
       el("cfg-threshold-val").textContent = `${role.compact_threshold || 75}%`;
       this.showInstructions(role);
+      el("cfg-dispatch-focus").value = role.dispatch_focus ?? "";
+      this.updateFocusBytes();
       this.renderCapabilities(role.tool_capabilities);
     }
     renderHeading() {
+      const source = this.o.leader(), sync = el("btn-sync-leader-model");
+      sync.hidden = !source || source.id === this.editingID;
+      if (!sync.hidden) {
+        const name = this.o.employeeName(source);
+        sync.textContent = this.text(`使用「${name}」的模型`, `Use model from ${name}`);
+      }
       const name = el("cfg-name").value || this.text("新成员", "New member");
       el("role-display-heading").textContent = name;
       el("role-editing-label").textContent = name;
-      const badge = this.dutyAndLevel(el("cfg-role").value, el("cfg-level").value);
+      const badge = this.dutyAndLevel(this.currentRole(), el("cfg-level").value);
       el("role-display-badge").textContent = (this.newDraft ? this.text("未保存的草稿 · ", "Unsaved draft · ") : "") + badge;
     }
     highlight(id) {
@@ -240,7 +269,6 @@
         this.editingID = null;
         const leader = this.o.leader(), name = "";
         if (remove) remove.style.display = "none";
-        el("btn-sync-leader-model").hidden = false;
         this.fill({ name, role: "backend", task_level: "mid", provider_id: leader?.provider_id || this.o.providers()[0]?.id || "", model_id: leader?.model_id || "", thinking_level: leader?.thinking_level, tool_capabilities: null });
         this.refreshModels();
         this.markLoaded(true);
@@ -251,7 +279,6 @@
       if (!employee) return;
       this.editingID = id;
       if (remove) remove.style.display = this.isLeader(employee) ? "none" : "inline-flex";
-      el("btn-sync-leader-model").hidden = employee.id === this.o.leader()?.id;
       this.fill(employee);
       this.refreshModels();
       this.markLoaded();
@@ -390,18 +417,22 @@
     }
     async save() {
       if (this.saving) return;
-      const targetID = this.editingID, value = id => el(id).value.trim();
-      const payload = {
-        enabled: el("cfg-enabled").checked,
-        name: this.rawName(), role: el("cfg-role").value, task_level: el("cfg-level").value || "mid", avatar: value("cfg-avatar-input") || "🤖",
-        provider_id: value("cfg-provider"), model_id: value("cfg-model"), thinking_level: el("cfg-thinking").value, instructions: this.rawInstructions(),
-        auto_compact: el("cfg-auto-compact").checked, compact_threshold: parseInt(el("cfg-compact-threshold").value, 10) || 75,
-        tool_capabilities: this.capabilities()
-      };
-      if (!payload.name.trim()) { this.feedback("请填写显示名。", "Enter a display name."); return; }
-      if (payload.enabled && !window.BotsTeamTargets.hasModel(payload)) { this.feedback("请先配置服务商和模型，再启用成员。也可停用后保存。", "Choose a provider and model to enable this member, or save it disabled."); return; }
+      const targetID = this.editingID, form = this.formValues();
+      const original = targetID && this.baseline ? JSON.parse(this.baseline) : {};
+      // Existing profiles accept partial updates. Never materialize form defaults
+      // (e.g. null = inherited tools) or overwrite unrelated settings from an old draft.
+      const payload = Object.fromEntries(Object.entries(form).filter(([key, val]) => JSON.stringify(val) !== JSON.stringify(original[key])));
+      const modelChanged = "provider_id" in payload || "model_id" in payload;
+      if (modelChanged) payload.enabled = form.enabled; // keep an unconfigured, unchecked Bot off when adding a model
+      if (!form.name.trim()) { this.feedback("请填写显示名。", "Enter a display name."); return; }
+      if ("role" in payload && !form.role.trim()) { this.feedback("请输入自定义职责名称，或选择预设职责。", "Enter a custom responsibility or choose a preset."); el("cfg-role").focus(); return; }
+      if ("dispatch_focus" in payload && this.updateFocusBytes() > FOCUS_MAX_BYTES) {
+        this.feedback(`派工说明最多 ${FOCUS_MAX_BYTES} 个 UTF-8 字节，请缩短后保存。`, `Shorten the delegation note to ${FOCUS_MAX_BYTES} UTF-8 bytes or fewer before saving.`);
+        el("cfg-dispatch-focus").focus(); return;
+      }
+      if (form.enabled && (modelChanged || payload.enabled) && !window.BotsTeamTargets.hasModel(form)) { this.feedback("请先配置服务商和模型，再启用成员。也可停用后保存。", "Choose a provider and model to enable this member, or save it disabled."); return; }
       const model = this.selectedModel();
-      if (payload.enabled && model && !this.thinkingLevels(model).includes(payload.thinking_level)) {
+      if (form.enabled && (modelChanged || payload.enabled || "thinking_level" in payload) && model && !this.thinkingLevels(model).includes(form.thinking_level)) {
         this.feedback("请选择此模型支持的思考等级，或先在服务商中配置模型能力。", "Choose a thinking level supported by this model, or update the model's capabilities first.");
         return;
       }

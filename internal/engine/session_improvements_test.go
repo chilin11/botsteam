@@ -94,7 +94,7 @@ func TestExplicitLeaderContinuationKeepsScopedMemberHistory(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(old.dir, "history_"+old.id+".jsonl"), []byte("{}\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := old.writeMarker(sessionMarker{TaskID: child.ID}); err != nil {
+	if err := old.writeMarker(sessionMarker{TaskID: child.ID, WorkItem: root.ID}); err != nil {
 		t.Fatal(err)
 	}
 	old.release()
@@ -118,8 +118,10 @@ func TestExplicitLeaderContinuationKeepsScopedMemberHistory(t *testing.T) {
 	unrelatedChild := continuedChild
 	unrelatedChild.ID, unrelatedChild.ParentID = "task_work_unrelated_child", ordinary.ID
 	unrelated := e.planSession(ctx, &unrelatedChild, emp)
-	if unrelated.dir == old.dir || unrelated.workItemID != ordinary.ID {
-		t.Fatal("ordinary request inherited the old work item")
+	// An ordinary later request keeps its own work item; it may reuse the Bot's
+	// conversation session only through the warm-cache rule, never as a continuation.
+	if unrelated.workItemID != ordinary.ID || unrelated.reason != "cache_warm" {
+		t.Fatalf("ordinary request inherited the old work item: %+v", unrelated)
 	}
 	unrelated.release()
 	// A changed parent conversation cannot inherit a continuation's member history.

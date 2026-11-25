@@ -30,7 +30,7 @@ func TestLeaderReceivesRealDirectoryAndUnknownIDsExplainRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(prompt.context, `"team_directory"`) || !strings.Contains(prompt.context, `"id":"bot_frontend"`) || !strings.Contains(prompt.context, `"id":"bot_frontend_junior"`) {
+	if !strings.Contains(prompt.context, `"team_directory"`) || !strings.Contains(prompt.context, `"id":"bot_frontend"`) || !strings.Contains(prompt.context, `"id":"bot_tester"`) {
 		t.Fatal("Leader cannot discover actual IDs", prompt.context)
 	}
 	if strings.Contains(prompt.system, `"id":"bot_frontend"`) {

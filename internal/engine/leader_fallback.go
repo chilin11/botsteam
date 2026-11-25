@@ -8,7 +8,7 @@ import (
 	"botsteam/internal/store"
 )
 
-var errLeaderTakeoverRequired = errors.New("a member failed: the Leader must finish the remaining scope directly; do not redelegate it or change the member's model")
+var errLeaderTakeoverRequired = errors.New("a member failed: finish the remaining scope directly; do not redelegate it or change the member's model")
 
 // A stopped scope is never a fallback opportunity. Explicit capability escalation
 // keeps its existing single-continuation contract; execution/model failures do not

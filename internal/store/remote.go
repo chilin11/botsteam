@@ -296,6 +296,29 @@ func (s *Store) SetRemoteExecutionState(ctx context.Context, runID, epoch, state
 	return nil
 }
 
+// RebindRemoteExecution moves a RUNNING Run's fence to a replacement tool
+// session after the previous session's cleanup was confirmed by its helper
+// receipt. It must commit before the new session can start any process.
+func (s *Store) RebindRemoteExecution(ctx context.Context, runID, oldEpoch, newEpoch string) error {
+	if runID == "" || oldEpoch == "" || newEpoch == "" || oldEpoch == newEpoch || len(newEpoch) > 256 {
+		return errors.New("distinct remote execution fences required")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	res, err := s.db.ExecContext(ctx, `UPDATE remote_executions SET epoch=?,updated_at=? WHERE run_id=? AND epoch=? AND state='running'`, newEpoch, time.Now().UTC(), runID, oldEpoch)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return errors.New("remote execution fence no longer matches")
+	}
+	return nil
+}
+
 func (s *Store) ListRemoteExecutions(ctx context.Context, authority string) ([]RemoteExecution, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

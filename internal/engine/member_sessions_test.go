@@ -32,7 +32,7 @@ func TestMemberSessionIdleRolloverPreservesHistory(t *testing.T) {
 		}
 	}
 	first := e.planSession(ctx, child, emp)
-	if err := first.writeMarker(sessionMarker{TaskID: child.ID}); err != nil {
+	if err := first.writeMarker(sessionMarker{TaskID: child.ID, WorkItem: child.ParentID}); err != nil {
 		t.Fatal(err)
 	}
 	history := filepath.Join(first.dir, "old_"+first.id+".jsonl")
@@ -45,7 +45,7 @@ func TestMemberSessionIdleRolloverPreservesHistory(t *testing.T) {
 	}
 	checkpoint := func(at time.Time) {
 		t.Helper()
-		raw, err := json.Marshal(sessionMarker{TaskID: child.ID, SessionID: first.id, UpdatedAt: at.UTC().Format(time.RFC3339Nano)})
+		raw, err := json.Marshal(sessionMarker{TaskID: child.ID, WorkItem: child.ParentID, SessionID: first.id, UpdatedAt: at.UTC().Format(time.RFC3339Nano)})
 		if err != nil {
 			t.Fatal(err)
 		}

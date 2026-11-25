@@ -661,7 +661,8 @@
       const role = emp?.role || (task.kind === "review" ? "reviewer" : "backend");
       const planWork = this.options.planWork?.(taskID);
       const reply=this.options.reply?.(task.id),todos=this.options.todos?.(task.id)||null;
-      const canContinue = window.BotsTeamTargets?.available(emp) !== false, parentTask=task.parent_id?this.options.task?.(task.parent_id):null,stamp=JSON.stringify([projectID,task.id,task.status,task.phase,task.control,task.title,task.description,task.acceptance,task.result_summary,reply,todos,english,name,emp?.role,canContinue,planWork,parentTask?.title,parentTask?.project_id,parentTask?.conversation_id]);
+      const sources=window.BotsTeamMemberDetail?.briefSources(task,this.options.task,id=>{const member=this.options.employee?.(id);return member && (this.options.employeeDisplayName?.(member)||member.name);});
+      const canContinue = window.BotsTeamTargets?.available(emp) !== false, parentTask=task.parent_id?this.options.task?.(task.parent_id):null,stamp=JSON.stringify([projectID,task.id,task.status,task.phase,task.control,task.title,task.description,task.acceptance,task.result_summary,reply,todos,english,name,emp?.role,canContinue,planWork,parentTask?.title,parentTask?.project_id,parentTask?.conversation_id,sources]);
       if(this.memberView?.stamp===stamp){this.renderTrace(task);return;}
       const previous = this.memberView?.scope === scope ? this.memberView : null;
       if (previous) this.memberScroll?.begin(scope);
@@ -697,6 +698,7 @@
       } else {
         briefBody.textContent = this.text("暂无任务描述", "No brief provided");
       }
+      window.BotsTeamMemberDetail?.appendBriefSources(briefBody,sources,english,id=>{if(this.inspectedTaskID===task.id && this.projectID===projectID && task.project_id===this.options.project()?.id)return this.inspectMember(id);});
       if (planWork?.assessment) {
         const assessment=planWork.assessment, classes={routine:this.text("常规任务","Routine work"),standard:this.text("标准任务","Standard work"),complex:this.text("复杂任务","Complex work")};
         const level=planWork.member_level||emp?.task_level||"", levelKey={junior:"levelJunior",mid:"levelMid",senior:"levelSenior",principal:"levelPrincipal"}[level];
@@ -712,9 +714,6 @@
         briefBody.appendChild(acceptBox);
       }
       briefCard.appendChild(briefBody);
-      // The header already carries an identical brief; keep unique instructions
-      // and acceptance visible without repeating the user's short request.
-      // Team members get the sectioned detail (member-detail.js); main chats keep the stream.
       const detail = !mainScope && task.parent_id ? window.BotsTeamMemberDetail : null, showBrief = acceptance || planWork?.assessment || (!mainScope && (task.parent_id || brief?.trim() !== title.textContent.trim()));
       if (showBrief && !detail) root.appendChild(briefCard);
 

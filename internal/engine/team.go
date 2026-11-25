@@ -13,8 +13,7 @@ type teamMember struct {
 	Name  string `json:"name"`
 	Role  string `json:"role"`
 	Level string `json:"level"`
-	// Focus is the first paragraph of the member's role instructions, so user-added
-	// Bots with custom specialties can be matched without loading full instructions.
+	// Prefer the public routing brief; legacy profiles use the first instruction paragraph.
 	Focus string `json:"focus,omitempty"`
 
 	Tools []string `json:"tool_capabilities"`
@@ -23,7 +22,7 @@ type teamMember struct {
 const memberFocusBytes = 240
 
 func memberFocus(instructions string) string {
-	text := strings.TrimSpace(instructions)
+	text := strings.TrimSpace(strings.ReplaceAll(instructions, "\r\n", "\n"))
 	if i := strings.Index(text, "\n\n"); i >= 0 {
 		text = text[:i]
 	}
@@ -37,9 +36,16 @@ func memberFocus(instructions string) string {
 // reviewGateMember returns the reviewer used for automatic review gates, or nil.
 // A team opts in with a reviewer whose review capability is enabled.
 func reviewGateMember(rows []core.Employee) *core.Employee {
+	return selectGateMember(rows, "")
+}
+
+func selectGateMember(rows []core.Employee, requestedID string) *core.Employee {
 	var best *core.Employee
 	rank := map[string]int{"principal": 0, "senior": 1, "mid": 2, "junior": 3}
 	for i := range rows {
+		if requestedID != "" && rows[i].ID != requestedID {
+			continue
+		}
 		if !rows[i].IsEnabled() || rows[i].Role != "reviewer" || !core.AllowsToolCapability(rows[i].ToolCapabilities, "review") {
 			continue
 		}
@@ -70,7 +76,11 @@ func (e *Engine) teamMembers(ctx context.Context) ([]teamMember, error) {
 				tools = append(tools, group)
 			}
 		}
-		members = append(members, teamMember{ID: row.ID, Name: row.Name, Role: row.Role, Level: row.TaskLevel, Focus: memberFocus(row.Instructions), Tools: tools})
+		focus := row.DispatchFocus
+		if focus == "" {
+			focus = memberFocus(row.Instructions)
+		}
+		members = append(members, teamMember{ID: row.ID, Name: row.Name, Role: row.Role, Level: row.TaskLevel, Focus: focus, Tools: tools})
 	}
 	return members, nil
 }
@@ -92,7 +102,7 @@ func (e *Engine) teamDirectory(ctx context.Context, t *core.Task) (any, error) {
 			}
 		}
 	}
-	out := map[string]any{"members": members, "leader_id": leader, "self_id": t.AssignedEmployeeID, "can_delegate": t.Mode == core.ModeLeader && t.AssignedEmployeeID == leader, "instruction": "Use exact member IDs with delegate_tasks for a complete multi-part plan, or delegate_task for one bounded assignment. Supply assessment.work_class and selection_reason; prefer a matching junior for routine work, mid for standard work and senior/principal for complex risk. Match actual role/focus and tool_capabilities first; honor explicit member choices and explain unavailable-level fallbacks. Never change configured models or invoke other agent frameworks. Tool availability is not an operational permission grant."}
+	out := map[string]any{"members": members, "leader_id": leader, "self_id": t.AssignedEmployeeID, "can_delegate": t.Mode == core.ModeLeader && t.AssignedEmployeeID == leader, "instruction": "Use exact member IDs. Match the requested outcome to focus, exclusions and indispensable tool groups across the whole roster, not preset titles. Level breaks ties within a responsibility. Honor explicit choices; report a mismatch instead of silently substituting. Tool groups do not grant project permissions."}
 	if id := e.reviewGateID(ctx); id != "" {
 		out["review_gate_member_id"] = id
 	}

@@ -51,6 +51,19 @@ func loopAt(ctx context.Context, db *sql.DB, id string) (*core.LoopConfig, error
 	return &loop, nil
 }
 
+// TaskAssignerName returns only the current display name of the real parent task's
+// owner, not its brief, private settings or a possibly reassigned project default.
+func (s *Store) TaskAssignerName(ctx context.Context, taskID string) (string, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var name string
+	err := s.db.QueryRowContext(ctx, `SELECT e.name FROM tasks c JOIN tasks p ON p.id=c.parent_id AND p.project_id=c.project_id JOIN employees e ON e.id=p.assigned_employee_id WHERE c.id=?`, taskID).Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return name, err
+}
+
 func (s *Store) GetTask(ctx context.Context, id string) (*core.Task, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

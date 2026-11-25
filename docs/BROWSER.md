@@ -35,6 +35,7 @@ PI-Desktop 的 Electron/CDP 架构经过源码核对。本实现不依赖其主�
 - snapshot 返回真实 AX tree 与 `snapshot_id`；click/fill 必须使用该 scope 最新快照的 UID 和 snapshot_id。导航、点击、填写和脚本改变页面后重新观察。
 - 观察需要 `browser_observe`；导航/控制/脚本需要 `browser_control`。旧 `browser_read` 插件授权不自动升级。无目录单聊必须先添加工作目录，不能借临时 CWD 绕过。
 - AX 语义、导航成功或页面 HTML 不等于视觉检查；只有实际取得并检查截图才可报告视觉结论。
+- SSH 项目：浏览器仍在本机，但 `http://localhost:端口` / `127.0.0.1:端口` 在授权后经 SSH direct-tcpip 转发到**远端同一 loopback 端口**（`internal/api/remote_forward.go`），转发失败直接报错、不退回本机服务。远端工具说明、通用策略和 `browser-use` 技能都告诉 Bot：在 SSH 主机上只监听 127.0.0.1 起服务（静态页用临时 HTTP 服务），再导航到 localhost；不要为浏览器把服务暴露到局域网。远端没有 BrowserPreview，也不能用 `file://`。
 - screenshot 返回有界 JPEG；页面 AX、输入、脚本、console、HTML 和图片不保存为 SQLite 活动事件。**Pi 的私有会话历史仍可能保存工具返回及图片**，这不等于所有落盘历史都被删除。
 
 ## 旧数据与界面状态

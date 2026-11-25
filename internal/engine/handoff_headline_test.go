@@ -37,8 +37,9 @@ func TestReplyHeadline(t *testing.T) {
 // does not recap members the team chat already shows.
 func TestHeadlinePolicyContract(t *testing.T) {
 	for _, rule := range []string{
-		"Your final reply is shared with the Leader and teammates",
-		"Open it with one plain sentence in the user's language (no Markdown, heading or label; at most 120 characters)",
+		"Your final reply has two readers",
+		"first plain sentence in the user's language (no Markdown, heading or label; at most 120 characters) is all the main chat shows",
+		"Everything after it is the handoff for the coordinator and dependent steps",
 		"after ESCALATION_REQUIRED: that sentence names the unresolved decision on the same line; after a review verdict line it goes on the next line",
 	} {
 		if !strings.Contains(basePolicy, rule) {
@@ -48,7 +49,7 @@ func TestHeadlinePolicyContract(t *testing.T) {
 	if !strings.Contains(reviewGateBrief, "first line exactly APPROVE or CHANGES_REQUESTED; second line one plain sentence with the overall finding") {
 		t.Fatal("review gate lost its headline line")
 	}
-	if !strings.Contains(leaderPolicy, "Do not recap members one by one or repeat their conclusions.") {
+	if !strings.Contains(leaderPolicy, "Do not recap members one by one, repeat their conclusions or list every changed file; keep it to a few short lines") {
 		t.Fatal("leader policy lost the no-recap rule")
 	}
 	if strings.Contains(basePolicy+leaderPolicy, "team block") {

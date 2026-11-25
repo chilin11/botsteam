@@ -101,10 +101,10 @@ func runBundledWorkflow(t *testing.T, loop bool) {
 		switch {
 		case strings.Contains(system, "Selected role: Builder Fixture"):
 			n := builds.Add(1)
-			if strings.Contains(user, "Workflow \"Build Check\", step 1/2 — your part: Build the app") && strings.Contains(user, "Leader's note:\nFix the failing check") {
+			if strings.Contains(user, "Workflow \"Build Check\", step 1/2 — your part: Build the app") && strings.Contains(user, "Step note:\nFix the failing check") {
 				sawNotes = true
 			}
-			if strings.Contains(user, "step 1/2 — your part: ") && !strings.Contains(user, "Leader's note") {
+			if strings.Contains(user, "step 1/2 — your part: ") && !strings.Contains(user, "Step note:") {
 				sawPlain = true // no per-step detail needed: goal + one-line step
 			}
 			final(fmt.Sprintf("Build %d produced app.bin.", n))

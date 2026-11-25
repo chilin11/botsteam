@@ -73,6 +73,7 @@
     init() {
       if(window.BotsTeamCacheWarming){this.cacheWarming=new window.BotsTeamCacheWarming({api:this.options.api,language:this.options.language});this.cacheWarming.mount(this.el("cache-warming-settings"));}
       if (window.BotsTeamPermissionDefaults) { this.permissionDefaults = new window.BotsTeamPermissionDefaults({api: this.options.api, language: this.options.language, onChange: () => this.options.onPermissionDefaults?.()}); this.permissionDefaults.mount(); }
+      if (window.BotsTeamComputerPermissions) { this.computerPermissions = new window.BotsTeamComputerPermissions(this.options); this.computerPermissions.mount(); }
       if (window.BotsTeamImageGeneration) {
         this.imageGeneration = new window.BotsTeamImageGeneration({api:this.options.api, language:this.options.language, openProviders:() => { if (this.selectTab("providers")) this.el("tab-btn-providers").focus(); }});
         this.imageGeneration.mount(this.el("image-generation-settings"));
@@ -164,6 +165,7 @@
         if (this.imageGeneration && !this.imageGeneration.canDiscard()) return false;
         this.imageGeneration?.hide();
       }
+      if (this.tab === "permissions" && tab !== this.tab) this.computerPermissions?.hide();
       if (tab !== "remote-access") this.remoteAccess?.leave();
       if (tab !== "remote-ssh") this.remoteSSH?.hideManager();
       this.tab = settingsTabs.includes(tab) ? tab : "providers";
@@ -177,7 +179,7 @@
         this.el(`pane-${key}`).style.display = active ? "block" : "none";
       });
       this.el("pane-providers").parentElement?.scrollTo(0, 0);
-      if (this.tab === "permissions") { this.permissionDefaults?.load(); this.options.onPermissions?.(); }
+      if (this.tab === "permissions") { this.permissionDefaults?.load(); this.options.onPermissions?.(); this.computerPermissions?.show(); }
       if(this.tab==="providers"){this.cacheWarming?.load();this.focusChooser?.();}
       if(this.tab==="skills"){this.loadSkills();this.options.onSkills?.();}
       if(this.tab==="plugins")this.options.onPlugins?.();
@@ -188,7 +190,7 @@
       return true;
     }
     // Call only after the app's unsaved-settings guard permits closing.
-    hide() { this.remoteSSH?.hideManager(); this.remoteAccess?.leave(); this.imageGeneration?.hide(); this.cacheWarming?.hide(); this.backToProviders?.(true); }
+    hide() { this.computerPermissions?.hide(); this.remoteSSH?.hideManager(); this.remoteAccess?.leave(); this.imageGeneration?.hide(); this.cacheWarming?.hide(); this.backToProviders?.(true); }
     async load() {
       const sequence = ++this.sequence;
       try {

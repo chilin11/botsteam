@@ -4,13 +4,13 @@
   // Match only actual seeded names for this ID. An English display translation
   // was never a stored default; an identical user-entered name stays untouched.
   const presets = {
-    bot_leader: { zh: "协调员", en: "Coordinator", names: ["Leader", "Leader (团队主管)"] },
-    bot_architect: { zh: "架构师", en: "Architect", names: ["系统架构师"] },
-    bot_backend_senior: { zh: "进阶后端", en: "Advanced Backend", names: ["后端开发", "高级后端", "高级后端工程师"] },
-    bot_backend_junior: { zh: "后端开发", en: "Backend Developer", names: ["后端支持", "初级后端", "初级后端工程师"] },
-    bot_frontend: { zh: "进阶前端", en: "Advanced Frontend", names: ["前端开发", "高级前端", "前端工程师"] },
-    bot_frontend_junior: { zh: "前端开发", en: "Frontend Developer", names: ["前端支持", "初级前端", "初级前端工程师"] },
-    bot_reviewer: { zh: "代码审查", en: "Code Reviewer", names: ["代码审查员"] }
+    bot_leader: { zh: "协调", en: "Coordinator", names: ["Leader", "Leader (团队主管)", "协调员"] },
+    bot_architect: { zh: "架构", en: "Architect", names: ["系统架构师", "架构师"] },
+    bot_designer: { zh: "设计", en: "Designer", names: [] },
+    bot_frontend: { zh: "前端", en: "Frontend", names: ["前端开发", "高级前端", "前端工程师", "进阶前端"] },
+    bot_backend_senior: { zh: "后端", en: "Backend", names: ["后端开发", "高级后端", "高级后端工程师", "进阶后端"] },
+    bot_tester: { zh: "测试", en: "Tester", names: [] },
+    bot_reviewer: { zh: "审查", en: "Reviewer", names: ["代码审查员", "代码审查"] }
   };
 
   // Capture pairs from the static markup before app.js renders user data.

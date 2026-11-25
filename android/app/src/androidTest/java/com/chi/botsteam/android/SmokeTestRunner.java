@@ -67,7 +67,7 @@ public final class SmokeTestRunner extends Instrumentation {
     private static volatile boolean coordinatorEnabled = true;
     private static volatile boolean oversizedEvents;
     private static volatile boolean computerConversation, pickedProject;
-    private static volatile boolean folderCreated, legacyFolders, lostFolder, steerLost;
+    private static volatile boolean folderCreated, legacyFolders, lostFolder, steerLost, remoteFolder, remoteOpened, gptFast;
     private static int steerSequence;
     // Desktop-parity fixtures: conversation model override (CAS), attachments, continue, context, search, inbox, downloads.
     private static volatile boolean compacted, notifyPending;
@@ -94,6 +94,7 @@ public final class SmokeTestRunner extends Instrumentation {
 
     private Bundle arguments;
     @Override public void onCreate(Bundle args) { arguments = args; connectionOnly = args != null && "true".equals(args.getString("connectionOnly")); super.onCreate(args); start(); }
+    private static JSONObject fixtureGpt() { return obj("id", "bot_gpt", "name", "GPT Builder", "role", "backend", "provider_id", "cpa", "model_id", "gpt-5.5", "thinking_level", "medium", "fast_mode", gptFast, "fast_mode_supported", true); }
     private static JSONObject fixtureCoordinator() { return obj("id", "bot_leader", "name", "Leader", "role", "leader", "provider_id", "cpa", "model_id", "fixture-model", "thinking_level", "medium", "enabled", coordinatorEnabled, "preset_copy", obj("summary", obj("zh", "安排团队交接。", "en", "Coordinates team handoffs."))); }
     private void roleAvailability() throws Exception {
         onMain(() -> { field("urlInput", EditText.class).setText(ORIGIN); field("tokenInput", EditText.class).setText(TOKEN); field("connectButton", View.class).performClick(); });
@@ -154,11 +155,13 @@ public final class SmokeTestRunner extends Instrumentation {
                 check((activity.getWindow().getAttributes().flags & WindowManager.LayoutParams.FLAG_SECURE) != 0, "Secure window missing");
                 EditText url = field("urlInput", EditText.class); url.setText("http://localhost:8099"); field("tokenInput", EditText.class).setText(TOKEN);
                 field("connectButton", TextView.class).performClick(); check(url.getError() != null, "HTTP UI rejection missing");
-                url.setText(ORIGIN); field("connectButton", TextView.class).performClick();
+                url.setText(ORIGIN.substring("https://".length())); field("connectButton", TextView.class).performClick(); // bare host → HTTPS
             });
             await(() -> findInDrawer("Native workspace") != null); Thread.sleep(300); capture("01-sidebar");
+            onMain(() -> check(ORIGIN.equals(field("api", ApiClient.class).origin()), "Bare host did not become the HTTPS origin"));
             checkDrawerProjectPaths();
             clickInDrawer("Native workspace"); await(() -> allText().contains("A native response")); Thread.sleep(300); capture("02-chat");
+            wideContent();
             connectionLifecycle();
             if (connectionOnly) {
                 onMain(activity::finish); activity = null;
@@ -250,6 +253,7 @@ public final class SmokeTestRunner extends Instrumentation {
     /** Direct chat has no identity line: assert the actual multiline transcript view, not just parsed data. */
     private void providerChat() throws Exception {
         MobileProjectionChecks.providerEvents();
+        MobileProjectionChecks.toolArgsSurviveEnd();
         String id = "task_provider", run = "run_current", secret = "RAW_FIXTURE_SECRET";
         JSONObject owner = task(id, "direct_fixture", "", "direct", "running", "Provider fixture");
         synchronized (LOCK) { tasks.add(owner); }
@@ -865,13 +869,13 @@ public final class SmokeTestRunner extends Instrumentation {
         computerConversation = true;
         await(() -> findInDrawer("Created on the computer") != null);
         // Adding a folder browses the computer instead of asking for a typed path.
-        invoke("addProject"); uiSee("/Users/fixture"); uiSee("Code");
+        invoke("addProject"); uiClick("Folder on the computer"); uiSee("/Users/fixture"); uiSee("Code");
         check(!uiText().contains(".config"), "Hidden folders are listed by default");
         uiClick("Code"); uiSee("/Users/fixture/Code"); uiClick("picked-app"); uiSee("No subfolders"); capture("17-folder-picker");
         uiClick("Use this folder"); await(() -> count("/api/projects", "POST") == 1);
         check(lastPost("/api/projects").getJSONObject("body").getString("root_path").equals("/Users/fixture/Code/picked-app"), "Picked folder body " + lastPost("/api/projects"));
         await(() -> findInDrawer("picked-app") != null);
-        invoke("addProject"); uiSee("/Users/fixture"); uiClick("Code"); uiSee("/Users/fixture/Code"); uiClick("New folder"); uiSee("Create on the computer inside");
+        invoke("addProject"); uiClick("Folder on the computer"); uiSee("/Users/fixture"); uiClick("Code"); uiSee("/Users/fixture/Code"); uiClick("New folder"); uiSee("Create on the computer inside");
         uiEnter("../escape"); uiClick("Create");
         check(uiNode(uiRoot(), null, "android.widget.EditText").getError() != null, "Invalid folder name accepted"); check(count("/api/local/directories/create", "POST") == 0, "Invalid folder name posted");
         uiEnter("picked-app"); uiClick("Create"); uiSee("already has that name");
@@ -883,8 +887,44 @@ public final class SmokeTestRunner extends Instrumentation {
         uiClick("New folder"); uiSee("Create on the computer inside"); uiEnter("新项目"); uiClick("Create"); uiSee("/Users/fixture/Code/mobile-app/新项目"); capture("18-new-folder");
         uiClick("Use this folder"); await(() -> count("/api/projects", "POST") == 2);
         check(lastPost("/api/projects").getJSONObject("body").optString("root_path").equals("/Users/fixture/Code/mobile-app/新项目"), "New folder not used as project root");
-        legacyFolders = true; invoke("addProject"); uiSee("Update the computer App to create folders");
+        legacyFolders = true; invoke("addProject"); uiClick("Folder on the computer"); uiSee("Update the computer App to create folders");
         check(!uiNode(uiRoot(), "New folder", null).isEnabled(), "Old computer still offers creation"); invoke("closeFolderPicker"); legacyFolders = false;
+        remoteProjectPicker(); fastToggle();
+    }
+    /** GPT Fast beside a GPT Bot: one write per tap, lit only after the computer's confirmation. */
+    private void fastToggle() throws Exception {
+        openDrawer();
+        String off = "GPT Builder · GPT Fast mode: off, tap to turn on (may use more quota)", on = "GPT Builder · GPT Fast mode: on, tap to turn off";
+        await(() -> { View v = find(field("drawer", View.class), off, true); return v != null; });
+        check(find(field("drawer", View.class), "Frontend · GPT Fast mode: off, tap to turn on (may use more quota)", true) == null, "Fast toggle shown for a non-GPT Bot");
+        int before = count("/api/employees/bot_gpt", "POST");
+        onMain(() -> check(find(field("drawer", View.class), off, true).performClick(), "Fast toggle not clickable"));
+        await(() -> count("/api/employees/bot_gpt", "POST") == before + 1 && find(field("drawer", View.class), on, true) != null);
+        check(lastPost("/api/employees/bot_gpt").getJSONObject("body").getBoolean("fast_mode"), "Fast toggle did not ask to turn on");
+        onMain(() -> { View toggle = find(field("drawer", View.class), on, true); for (View v = toggle; v != null && v.getParent() instanceof View; v = (View) v.getParent()) if (v.getParent() instanceof ScrollView) { int[] a = new int[2], b = new int[2]; toggle.getLocationInWindow(a); ((View) v.getParent()).getLocationInWindow(b); ((ScrollView) v.getParent()).scrollBy(0, a[1] - b[1] - 200); break; } });
+        waitForIdleSync(); Thread.sleep(300); capture("20-fast-on");
+        onMain(() -> find(field("drawer", View.class), on, true).performClick());
+        await(() -> count("/api/employees/bot_gpt", "POST") == before + 2 && find(field("drawer", View.class), off, true) != null);
+        check(!lastPost("/api/employees/bot_gpt").getJSONObject("body").getBoolean("fast_mode") && !gptFast, "Fast toggle did not turn off");
+    }
+    /** A new remote project from the phone: saved host → connect with saved credentials → browse → new folder → open. */
+    private void remoteProjectPicker() throws Exception {
+        boolean wasConnected = sshConnected; sshConnected = false; sshStage = "";
+        int connects = count("/api/ssh/connections", "POST");
+        invoke("addProject"); uiClick("Remote host (SSH)"); uiSee("deploy@build.example.com:22"); uiSee("Not connected");
+        uiClick("deploy@build.example.com:22"); await(() -> count("/api/ssh/connections", "POST") == connects + 1);
+        JSONObject sent = lastPost("/api/ssh/connections").getJSONObject("body");
+        check(sent.getString("profile_id").equals("prof-1") && sent.getInt("profile_revision") == 3 && sent.getString("credential").isEmpty(), "Saved-credential connect body " + sent);
+        uiSee("/home/deploy"); uiSee("apps"); check(!uiText().contains(".cache"), "Hidden remote folders listed by default");
+        uiClick("apps"); uiSee("/home/deploy/apps"); uiClick("New folder"); uiSee("Create on the remote host inside");
+        uiEnter("apps"); uiClick("Create"); uiSee("remote folder already exists");
+        check(count("/api/ssh/connections/conn-1/directories/create", "POST") == 1, "Remote folder conflict was retried");
+        uiEnter("svc"); uiClick("Create"); uiSee("/home/deploy/apps/svc"); capture("19-remote-new-folder");
+        check(count("/api/ssh/connections/conn-1/directories/create", "POST") == 2, "Remote folder create count");
+        uiClick("Open as remote project"); await(() -> count("/api/projects/open-remote", "POST") == 1);
+        await(() -> findInDrawer("svc · deploy@build.example.com") != null);
+        Thread.sleep(400); check(count("/api/projects/open-remote", "POST") == 1, "open-remote was sent again");
+        sshConnected = wasConnected;
     }
     private void steeringAcceptance(String taskID) throws Exception {
         String endpoint = "/api/tasks/" + taskID + "/steer";
@@ -1044,6 +1084,47 @@ public final class SmokeTestRunner extends Instrumentation {
             check(rect.bottom <= location[1] + root.getHeight() - root.getPaddingBottom(), "Composer below IME safe area");
         });
     }
+    /** A few-column table fits the phone (cells wrap); a long code line stays reachable by a real swipe. */
+    private void wideContent() throws Exception {
+        android.widget.HorizontalScrollView[] wide = new android.widget.HorizontalScrollView[2]; MessageText.GridTable[] table = new MessageText.GridTable[1];
+        onMain(() -> { LinearLayout timeline = field("timeline", LinearLayout.class); collectWide(timeline, wide); table[0] = findTable(timeline); });
+        check(table[0] != null, "Table not rendered");
+        onMain(() -> { View holder = (View) table[0].getParent(); check(table[0].getWidth() <= holder.getWidth(), "A 4-column table should fit the phone: " + table[0].getWidth() + " > " + holder.getWidth()); });
+        check(wide[0] != null && wide[1] == null, "Only the long code line should need sideways scrolling");
+        android.widget.HorizontalScrollView scroll = wide[0];
+        onMain(() -> { ScrollView transcript = field("messageScroll", ScrollView.class); int[] a = new int[2], b = new int[2];
+            scroll.getLocationInWindow(a); transcript.getLocationInWindow(b); transcript.scrollBy(0, a[1] - b[1] - transcript.getHeight() / 3); });
+        waitForIdleSync(); Thread.sleep(300); capture("02b-wide");
+        int[] at = new int[2]; onMain(() -> scroll.getLocationOnScreen(at));
+        int y = at[1] + scroll.getHeight() / 2; swipe(at[0] + scroll.getWidth() * 4 / 5, y, at[0] + scroll.getWidth() / 8, y);
+        waitForIdleSync(); Thread.sleep(500);
+        int[] x = new int[1]; onMain(() -> x[0] = scroll.getScrollX());
+        check(x[0] > 0, "A horizontal swipe did not scroll the long code line");
+        capture("02c-code-scrolled"); onMain(() -> scroll.scrollTo(0, 0));
+    }
+    private static MessageText.GridTable findTable(View view) {
+        if (view instanceof MessageText.GridTable) return (MessageText.GridTable) view;
+        if (view instanceof ViewGroup) for (int i = 0; i < ((ViewGroup) view).getChildCount(); i++) { MessageText.GridTable found = findTable(((ViewGroup) view).getChildAt(i)); if (found != null) return found; }
+        return null;
+    }
+    private static void collectWide(View view, android.widget.HorizontalScrollView[] out) {
+        if (view instanceof android.widget.HorizontalScrollView) {
+            android.widget.HorizontalScrollView scroll = (android.widget.HorizontalScrollView) view;
+            if (scroll.getChildCount() > 0 && scroll.getChildAt(0).getWidth() > scroll.getWidth() + 10) { if (out[0] == null) out[0] = scroll; else if (out[1] == null) out[1] = scroll; }
+            return;
+        }
+        if (view instanceof ViewGroup) for (int i = 0; i < ((ViewGroup) view).getChildCount(); i++) collectWide(((ViewGroup) view).getChildAt(i), out);
+    }
+    private void swipe(int fromX, int y, int toX, int toY) throws Exception {
+        long down = android.os.SystemClock.uptimeMillis();
+        inject(android.view.MotionEvent.obtain(down, down, android.view.MotionEvent.ACTION_DOWN, fromX, y, 0));
+        for (int i = 1; i <= 12; i++) { Thread.sleep(16); inject(android.view.MotionEvent.obtain(down, android.os.SystemClock.uptimeMillis(), android.view.MotionEvent.ACTION_MOVE, fromX + (toX - fromX) * i / 12f, y + (toY - y) * i / 12f, 0)); }
+        inject(android.view.MotionEvent.obtain(down, android.os.SystemClock.uptimeMillis(), android.view.MotionEvent.ACTION_UP, toX, toY, 0));
+    }
+    private void inject(android.view.MotionEvent event) {
+        event.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
+        try { check(getUiAutomation().injectInputEvent(event, true), "Touch injection failed"); } finally { event.recycle(); }
+    }
     private void capture(String name) throws Exception {
         // A sheet that was just dismissed keeps its secure window during the exit animation, which
         // blacks out the whole screenshot: retake a few times until the frame is not all black.
@@ -1068,11 +1149,11 @@ public final class SmokeTestRunner extends Instrumentation {
     private void secure(boolean on) {
         List<android.view.Window> windows = new ArrayList<>(); windows.add(activity.getWindow());
         for (String name : new String[]{"detailSheet", "tasksSheet", "policySheet", "capabilitySheet", "sshDialog", "modelSheet", "contextSheetDialog", "connectionDialog"}) { android.app.Dialog sheet = field(name, android.app.Dialog.class); if (sheet != null && sheet.getWindow() != null) windows.add(sheet.getWindow()); }
-        Object picker = field("folderPicker", Object.class);
+        for (String pickerName : new String[]{"folderPicker", "remotePicker"}) { Object picker = field(pickerName, Object.class);
         if (picker != null) for (String name : new String[]{"sheet", "inputDialog"}) {
             try { Field dialog = picker.getClass().getDeclaredField(name); dialog.setAccessible(true); Object value = dialog.get(picker); if (value instanceof android.app.Dialog && ((android.app.Dialog) value).getWindow() != null) windows.add(((android.app.Dialog) value).getWindow()); }
             catch (ReflectiveOperationException error) { throw new RuntimeException(error); }
-        }
+        } }
         seenWindows.addAll(windows); windows.addAll(seenWindows);
         for (android.view.Window window : windows) { if (on) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE); else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE); }
     }
@@ -1097,6 +1178,10 @@ public final class SmokeTestRunner extends Instrumentation {
             event("task_long", "run_long", "task_completed", obj("status", "completed", "reply", reply.toString()).toString());
         }
         clickInDrawer("Second conversation"); await(() -> allText().contains("Paragraph 80")); waitForIdleSync(); Thread.sleep(300);
+        // A long settled answer is folded first (no flood); its explicit expand restores the full height.
+        await(() -> find(field("timeline", LinearLayout.class), "Show full reply", false) != null);
+        onMain(() -> check(find(field("timeline", LinearLayout.class), "Show full reply", false).performClick(), "Show full reply not clickable"));
+        await(() -> find(field("timeline", LinearLayout.class), "Collapse", false) != null); waitForIdleSync(); Thread.sleep(300);
         int[] read = new int[1];
         onMain(() -> {
             ScrollView scroll = field("messageScroll", ScrollView.class); LinearLayout list = field("timeline", LinearLayout.class);
@@ -1304,7 +1389,7 @@ public final class SmokeTestRunner extends Instrumentation {
             events.clear(); tasks.clear(); requests.clear(); permission = false; question = false; failWrite = false; revoked = false; expireOnce = false; loginOffline = false; usageCurrent = false; taskSequence = 0; computerConversation = false; pickedProject = false;
             tasks.add(task("task_old", "proj_native", "conv_a", "project", "completed", "Review the project"));
             event("task_old", "run_old", "run_starting", "bot_leader"); event("task_old", "run_old", "text_delta", "partial");
-            event("task_old", "run_old", "task_completed", obj("status", "completed", "summary", "short summary", "reply", "**A native response**\n\nYour project is ready.\n- Native navigation\n- Live updates\n\n`No embedded webpage.`").toString());
+            event("task_old", "run_old", "task_completed", obj("status", "completed", "summary", "short summary", "reply", "**A native response**\n\nYour project is ready.\n- Native navigation\n- Live updates\n\n`No embedded webpage.`\n\n| Module | File | State | Notes |\n|---|---|---|---|\n| backend | internal/api/a_rather_long_handler_file_name.go | done | WIDE_TABLE_END a long note that makes this table much wider than a phone |\n\n```go\nfunc wideLine() string { return \"a deliberately long code line that cannot fit on a phone screen WIDE_CODE_END\" }\n```").toString());
             JSONObject member = task("task_member", "proj_native", "conv_a", "project", "completed", "Build the settings screen");
             try { member.put("parent_id", "task_old").put("assigned_employee_id", "bot_frontend").put("mode", "direct"); } catch (Exception impossible) { throw new RuntimeException(impossible); }
             tasks.add(member);
@@ -1390,6 +1475,7 @@ public final class SmokeTestRunner extends Instrumentation {
                         }
                         JSONArray listed = new JSONArray().put(obj("id", "proj_native", "name", "Native project", "root_path", "/fixture/project", "mode", "leader", "leader_employee_id", "bot_leader", "default_employee_id", "bot_frontend"));
                         if (sshFixture) listed.put(obj("id", "proj_ssh", "name", "Remote project", "root_path", "", "mode", "leader", "leader_employee_id", "bot_leader", "default_employee_id", "bot_frontend", "workspace", obj("kind", "ssh", "authority_id", "auth-1", "canonical_root", "/srv/app")));
+                        if (remoteOpened) listed.put(obj("id", "proj_remote_new", "name", "svc · deploy@build.example.com", "root_path", "", "mode", "leader", "leader_employee_id", "bot_leader", "default_employee_id", "bot_frontend", "workspace", obj("kind", "ssh", "authority_id", "auth-1", "canonical_root", "/home/deploy/apps/svc")));
                         if (pickedProject) listed.put(obj("id", "proj_picked", "name", "picked-app", "root_path", "/Users/fixture/Code/picked-app", "mode", "leader", "leader_employee_id", "bot_leader", "default_employee_id", "bot_frontend"));
                         value = listed; break;
                     // Folder picker: the computer lists real folder names only, starting at its home.
@@ -1432,6 +1518,23 @@ public final class SmokeTestRunner extends Instrumentation {
                             default: status = 502; value = obj("status", "offline", "error", "remote connection offline: secure desktop credential storage unavailable");
                         }
                         break;
+                    // Remote picker: the helper lists real folder names; empty path = the account's HOME.
+                    case "/api/ssh/connections/conn-1/directories": {
+                        String at = body.optString("path").isEmpty() ? "/home/deploy" : body.optString("path");
+                        JSONArray entries = new JSONArray();
+                        if (at.equals("/home/deploy")) entries.put(obj("name", ".cache", "directory", true, "path", "/home/deploy/.cache")).put(obj("name", "apps", "directory", true, "path", "/home/deploy/apps"));
+                        if (at.equals("/home/deploy/apps") && remoteFolder) entries.put(obj("name", "svc", "directory", true, "path", "/home/deploy/apps/svc"));
+                        value = obj("path", at, "parent", at.substring(0, Math.max(1, at.lastIndexOf('/'))), "entries", entries); break;
+                    }
+                    case "/api/ssh/connections/conn-1/directories/create": {
+                        String name = body.optString("name"), parent = body.optString("path");
+                        if (name.equals("apps")) { status = 409; value = obj("error", "remote folder already exists"); break; }
+                        remoteFolder = true; value = obj("path", parent + "/" + name, "parent", parent, "entries", new JSONArray()); break;
+                    }
+                    case "/api/projects/open-remote":
+                        check(body.optString("connection_id").equals("conn-1") && body.optString("path").equals("/home/deploy/apps/svc"), "open-remote body " + body);
+                        remoteOpened = true; status = 201;
+                        value = obj("id", "proj_remote_new", "name", "svc · deploy@build.example.com", "root_path", "", "mode", "leader", "leader_employee_id", "bot_leader", "default_employee_id", "bot_frontend", "workspace", obj("kind", "ssh", "authority_id", "auth-1", "canonical_root", "/home/deploy/apps/svc")); break;
                     case "/api/ssh/profiles": value = new JSONArray().put(obj("id", "prof-1", "revision", 3, "config", obj("hostname", "build.example.com", "user", "deploy", "port", 22, "auth_method", "password"))); break;
                     case "/api/ssh/connections/conn-1/trust": if (body.optBoolean("accept")) sshConnected = true; else sshStage = ""; value = obj("ok", true); break;
                     case "/api/ssh/connections/conn-1/install": sshConnected = true; status = 202; value = obj("accepted", true); break;
@@ -1441,7 +1544,10 @@ public final class SmokeTestRunner extends Instrumentation {
                                 .put(obj("id", "sudo-2", "scope", obj("host", "other.example.com", "port", 22, "user", "root", "hostKey", "SHA256:other", "kind", "sudo-password"), "task_id", "task_x", "run_id", "run_x", "project_id", "proj_other", "command", "other-project-command", "rejected", false));
                         break;
                     case "/api/ssh/credentials/requests/sudo-1": sudoPending = false; value = obj("ok", true); break;
-                    case "/api/employees": value = new JSONArray().put(fixtureCoordinator()).put(obj("id", "bot_frontend", "name", "Frontend", "role", "Mobile engineer", "provider_id", "cpa", "model_id", "fixture-model", "thinking_level", "medium")); break;
+                    case "/api/employees": value = new JSONArray().put(fixtureCoordinator()).put(obj("id", "bot_frontend", "name", "Frontend", "role", "Mobile engineer", "provider_id", "cpa", "model_id", "fixture-model", "thinking_level", "medium")).put(fixtureGpt()); break;
+                    case "/api/employees/bot_gpt":
+                        check(getRequestMethod().equals("POST") && body.length() == 1 && body.opt("fast_mode") instanceof Boolean, "Fast toggle sent unrelated configuration: " + body);
+                        gptFast = body.optBoolean("fast_mode"); value = fixtureGpt(); break;
                     case "/api/employees/bot_leader":
                         check(getRequestMethod().equals("POST") && body.length() == 1 && body.opt("enabled") instanceof Boolean, "Toggle sent unrelated configuration");
                         coordinatorEnabled = body.optBoolean("enabled"); value = fixtureCoordinator(); break;

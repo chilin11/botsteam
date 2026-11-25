@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"botsteam/internal/core"
 	"botsteam/internal/store"
@@ -74,7 +75,23 @@ func TestAssessedPlanPreservesExplicitCustomMembersAndFrozenContext(t *testing.T
 	}
 	before := promptCacheKey(custom, prompt.system)
 	child.Description = "A different routine documentation task"
-	prompt2, _, _, _ := e.assemble(ctx, child, project, custom, project.RootPath)
+	owner, err := s.GetEmployee(ctx, parent.AssignedEmployeeID)
+	if err != nil || owner == nil {
+		t.Fatal("missing real assigning Bot", err)
+	}
+	owner.Name = "夜班搭档"
+	if err = s.UpsertEmployee(ctx, owner); err != nil {
+		t.Fatal(err)
+	}
+	prompt2, _, _, err := e.assemble(ctx, child, project, custom, project.RootPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, packet := range []string{prompt2.full, newTurnPrompt(child, prompt2, nil, "", nil, sessionMarker{})} {
+		if !strings.Contains(packet, `"assigned_by":"夜班搭档"`) || strings.Contains(prompt2.system, owner.Name) {
+			t.Fatal("assigner display name missing or polluting fixed system")
+		}
+	}
 	if before != promptCacheKey(custom, prompt2.system) {
 		t.Fatal("task-local routing changed the fixed cache key")
 	}
@@ -82,16 +99,32 @@ func TestAssessedPlanPreservesExplicitCustomMembersAndFrozenContext(t *testing.T
 	if unchanged.ModelID != custom.ModelID || unchanged.ProviderID != custom.ProviderID || unchanged.ThinkingLevel != custom.ThinkingLevel {
 		t.Fatal("routing changed configured model")
 	}
-	for _, rule := range []string{"PREFER a matching junior", "not measured model ability", "If no suitable junior/mid exists", "Honor the user's explicit member choice", "not an automatic review"} {
+	for _, rule := range []string{"Route each part by responsibility", "not measured model ability", "matters only among several members with the same responsibility", "Honor the user's explicit member choice", "only exists when the team has several levels"} {
 		if !strings.Contains(leaderPolicy, rule) {
 			t.Fatal("missing grading boundary", rule)
 		}
 	}
 }
 
+// routineMember adds a user-defined junior frontend Bot: escalation only exists
+// when a team has several levels for one responsibility, which the default team
+// (one Bot per responsibility) no longer seeds.
+func routineMember(t *testing.T, s *store.Store) {
+	t.Helper()
+	now := time.Now().UTC()
+	model, err := s.GetEmployee(context.Background(), "bot_frontend")
+	if err != nil || model == nil {
+		t.Fatal("frontend preset missing", err)
+	}
+	if err := s.UpsertEmployee(context.Background(), &core.Employee{ID: "bot_frontend_junior", Name: "初级前端", Role: "frontend", TaskLevel: "junior", ProviderID: model.ProviderID, ModelID: model.ModelID, CreatedAt: now, UpdatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func capabilitySource(t *testing.T, s *store.Store, parent *core.Task, id string, status core.TaskStatus, summary string) *core.Task {
 	t.Helper()
 	ctx := context.Background()
+	routineMember(t, s)
 	source := &core.Task{ID: id, ProjectID: parent.ProjectID, ParentID: parent.ID, AssignedEmployeeID: "bot_frontend_junior", Title: "Partial page", Mode: core.ModeDirect}
 	if err := s.CreateTask(ctx, source); err != nil {
 		t.Fatal(err)
@@ -198,6 +231,7 @@ func TestCapabilityReportFailsWorkButSettlesRunAndBlocksDependencies(t *testing.
 	if err := s.CreateTask(ctx, parent); err != nil {
 		t.Fatal(err)
 	}
+	routineMember(t, s)
 	child := &core.Task{ID: "capability-child", ProjectID: parent.ProjectID, ParentID: parent.ID, AssignedEmployeeID: "bot_frontend_junior", Mode: core.ModeDirect, Title: "Bounded work"}
 	if err := s.CreateTask(ctx, child); err != nil {
 		t.Fatal(err)

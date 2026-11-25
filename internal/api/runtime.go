@@ -579,7 +579,7 @@ func (s *Server) serveComputerUse(ctx context.Context, w http.ResponseWriter, ru
 		}
 		shot, err := s.services.Computer.Screenshot(ctx, run.RunID)
 		if err != nil {
-			writeError(w, 400, err.Error())
+			s.desktopOperationError(ctx, w, err)
 			return
 		}
 		writeJSON(w, 200, map[string]any{"image_base64": base64.StdEncoding.EncodeToString(shot.Data), "mime_type": shot.MimeType,
@@ -606,7 +606,7 @@ func (s *Server) serveComputerUse(ctx context.Context, w http.ResponseWriter, ru
 	}
 	result, err := s.services.Computer.Act(ctx, run.RunID, action)
 	if err != nil {
-		writeError(w, 400, err.Error())
+		s.desktopOperationError(ctx, w, err)
 		return
 	}
 	writeJSON(w, 200, result)

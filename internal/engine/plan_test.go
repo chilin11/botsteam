@@ -239,8 +239,8 @@ func TestDependencyDeliveriesCarryActualVersionAndFailureBlocks(t *testing.T) {
 				}
 				return
 			}
-			if err != nil || assembleErr != nil || !strings.Contains(prompt.context, `"dependency_deliveries"`) || !strings.Contains(prompt.context, "Actual delivery marker") || !strings.Contains(prompt.context, `"revision":1`) {
-				t.Fatal(prompt.context, err, assembleErr)
+			if err != nil || assembleErr != nil || !strings.Contains(prompt.full, `"dependency_deliveries"`) || !strings.Contains(prompt.full, "Actual delivery marker") || !strings.Contains(prompt.full, `"revision":1`) {
+				t.Fatal(prompt.full, err, assembleErr)
 			}
 		})
 	}

@@ -19,7 +19,9 @@ const asset = file => pathToFileURL(path.join(web,file)).href;
 const html = `<!doctype html><html lang="zh-CN" data-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline' file:; script-src 'unsafe-inline' file:; img-src data: file:; font-src file:; connect-src 'none'">
 <link rel="stylesheet" href="${asset('style.css')}"><link rel="stylesheet" href="${asset('team-block.css')}"><link rel="stylesheet" href="${asset('long-conversation.css')}">
+<link rel="stylesheet" href="${asset('transcript.css')}">
 <style>body{margin:0;padding:34px 24px;background:var(--bg-canvas);color:var(--text-main);font:14px/1.6 var(--font-sans)}main{max-width:760px;margin:auto}.fixture-kicker{font-size:10px;letter-spacing:.15em;color:var(--text-dim);margin-bottom:7px}h1{font-size:19px;font-weight:550;margin:0 0 5px}.fixture-description{font-size:12px;color:var(--text-muted);margin-bottom:24px}.team-chat-avatar{align-items:center;justify-content:center;border:1px solid var(--border-medium);border-radius:8px;font-size:10px;color:var(--text-muted)}@media(max-width:480px){body{padding:22px 14px}.fixture-description{margin-bottom:16px}}</style></head><body><main><div class="fixture-kicker">BOTSTEAM / OFFLINE DESIGN FIXTURE</div><h1>让协作路径清晰可见</h1><div class="fixture-description">任务结构与团队发言共用一个对话；图中仅展示已派任务。</div><div id="mount"></div></main>
+${['vendor/marked.umd.js','markdown-dom.js','file-actions.js','workbench.js','messages.js'].map(file=>`<script src="${asset(file)}"></script>`).join('')}
 <script src="${asset('appearance.js')}"></script><script src="${asset('activity.js')}"></script><script src="${asset('pipeline.js')}"></script><script src="${asset('team-structure.js')}"></script><script src="${asset('team-block.js')}"></script>
 <script>
 window.calls={focus:[],stop:[]};
@@ -32,7 +34,7 @@ window.tasks=[
 window.plan={tasks:tasks.slice(1).map(task=>({key:task.id,task_id:task.id,assigned_employee_id:task.assigned_employee_id,title:task.title,kind:task.kind,depends_on:task.dependency_task_ids||[]})).concat([{key:'unassigned',title:'Never dispatched — must not appear in diagram'}])};
 window.runs={design:{text:'线路层级已经确定，正在检查深浅色、键盘焦点与窄屏滚动。',tools:new Map(),lastStream:'text'}};
 window.roles={leader:'leader',designer:'frontend',backend:'backend_senior',reviewer:'reviewer'};
-window.block=new BotsTeamTeamBlock.UI({employee:id=>({id,role:roles[id]}),name:emp=>names[emp.id]||emp.id,avatar:(el,emp,size)=>{el.replaceChildren();BotsTeamAppearance.mountAvatar(el,roles[emp.id]||'architect',size)},run:id=>runs[id],focus:id=>calls.focus.push(id),interrupt:(root,emp)=>calls.stop.push([root,emp]),interrupting:()=>false});
+window.block=new BotsTeamTeamBlock.UI({employee:id=>({id,role:roles[id]}),name:emp=>names[emp.id]||emp.id,avatar:(el,emp,size)=>{el.replaceChildren();BotsTeamAppearance.mountAvatar(el,roles[emp.id]||'architect',size)},runs:id=>runs[id]?[runs[id]]:[],focus:id=>calls.focus.push(id),interrupt:(root,emp)=>calls.stop.push([root,emp]),interrupting:()=>false});
 window.root=block.create();document.getElementById('mount').append(root);
 window.draw=(english=false)=>block.update(root,{plan,tasksByID:new Map(tasks.map(task=>[task.id,task])),rootID:'root',latest:true,english});draw();
 window.graph=root._structure;
@@ -125,6 +127,23 @@ app.whenReady().then(async()=>{
     results.arrival=await js(`({nodes:graph.items.size,count:graph.count.textContent,identity:arrivalButton===graph.items.get('design').button,bodyWidth:document.body.scrollWidth,viewport:innerWidth,verticalOverflow:graph.scroll.scrollHeight>graph.scroll.clientHeight})`);
     assert.equal(results.arrival.nodes,10);assert.equal(results.arrival.count,'9 tasks');assert.equal(results.arrival.identity,true);assert.ok(results.arrival.bodyWidth<=results.arrival.viewport);assert.equal(results.arrival.verticalOverflow,false);
     await screenshot('light-narrow-english-many-tasks');
+    await js(`window.msg=new BotsTeamMessageProjection();window.trace=new BotsTeamActivity.Projection();window.side=document.createElement('aside');side.className='member-transcript';document.body.append(side);
+      window.report='报告已生成。所有路径已核对。\\n\\n[测试包](./out/check.zip)';window.fileCalls=[];
+      block.o.markdownOptions=()=>({root:'/fixture',download:path=>fileCalls.push(path)});
+      block.o.runs=id=>[...msg.state(id).runs.values()];window.seq=0;window.add=(type,payload)=>{const event={task_id:'design',run_id:'r',id:++seq,created_at:new Date(1700000000000+seq*1000).toISOString(),type,payload:typeof payload==='string'?payload:JSON.stringify(payload)};msg.ingest(event);trace.ingest(event)};
+      window.show=()=>{draw();trace.renderTask(side,'design',{status:tasks[1].status});};
+      add('assistant_message_start',{index:1});add('text_delta','我先逐项');add('text_delta','核对。');add('assistant_message_end',{index:1});
+      add('tool_execution_start',{toolName:'read',toolCallId:'read1'});add('tool_execution_end',{toolName:'read',toolCallId:'read1'});
+      add('assistant_message_start',{index:2});add('text_delta','已找到缺失的校验。');add('assistant_message_end',{index:2});show();
+      window.bubble=()=>root.querySelector('.team-chat-message[data-task-id="design"]');window.parts=el=>[...el.querySelectorAll('.transcript-speech-body')].filter(n=>n.checkVisibility()).map(n=>n.innerText.trim());void 0;`);
+    await delay(550); const milestones=['我先逐项核对。','已找到缺失的校验。'];
+    assert.deepEqual(await js('parts(bubble())'),milestones);assert.deepEqual(await js('parts(side)'),milestones);
+    await js(`add('assistant_message_start',{index:3});add('assistant_message_end',{index:3});add('task_completed',{reply:report,summary:'短记录'});tasks[1].status='completed';show();bubble().scrollIntoView();`);
+    results.memberSpeech=await js('parts(bubble())');assert.deepEqual(results.memberSpeech,[...milestones,'报告已生成。']);assert.deepEqual(await js('parts(side)'),milestones);
+    assert.equal(await js('bubble().querySelector("[data-artifact-path]")'),null);await screenshot('member-compact');
+    await js(`bubble().querySelector('.team-chat-expand').focus()`);await key('Enter');
+    assert.match(await js('parts(bubble()).at(-1)'),/所有路径已核对。/);await js(`bubble().querySelector('[data-artifact-path="out/check.zip"]').click()`);assert.deepEqual(await js('fileCalls'),['out/check.zip']);
+    await screenshot('member-expanded');await js(`bubble().querySelector('.team-chat-expand').click()`);assert.deepEqual(await js('parts(bubble())'),results.memberSpeech);
     window.webContents.debugger.detach();
     results.blockedRequests=blocked;results.consoleErrors=errors;assert.deepEqual(errors,[]);assert.deepEqual(blocked,[]);
     fs.writeFileSync(path.join(output,'results.json'),JSON.stringify(results,null,2)+'\n');console.log(JSON.stringify({ok:true,output,...results},null,2));

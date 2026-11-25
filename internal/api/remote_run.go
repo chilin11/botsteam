@@ -7,8 +7,6 @@ import (
 	"botsteam/internal/piruntime"
 	"botsteam/internal/remotessh"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -70,16 +68,17 @@ func (s *Server) PrepareRemoteRun(ctx context.Context, task *core.Task, project 
 		return engine.RunSetup{}, err
 	}
 	io.Close()
-	nonce := make([]byte, 24)
-	if _, err = rand.Read(nonce); err != nil {
+	runNonce, err := newRunNonce()
+	if err != nil {
 		return engine.RunSetup{}, err
 	}
-	runNonce := hex.EncodeToString(nonce)
 	ref := remotessh.WorkspaceRef{Kind: core.WorkspaceSSH, AuthorityID: connection, RemoteOS: target.OS, PathFlavor: target.PathFlavor, CanonicalRoot: target.CanonicalRoot, RootIdentity: target.RootIdentity}
 	tools, err := svc.Manager.BindTools(connection, remotessh.ToolRunRequest{RunHandle: runID, RunNonce: runNonce, Workspace: ref})
 	if err != nil {
 		return engine.RunSetup{}, err
 	}
+	fence := fmt.Sprintf("%d:%s", status.Epoch, runNonce)
+	binding := &remoteToolBinding{runID: runID, authority: target.AuthorityID, ref: ref, tools: tools, fence: fence}
 	token, cleanup := s.services.Permissions.Register(ctx, permissions.Run{RunID: runID, TaskID: task.ID, ProjectID: project.ID, EmployeeID: emp.ID, Root: permissions.RemoteRootKey(target.AuthorityID, target.RootIdentity), ToolCapabilities: emp.ToolCapabilities})
 	cwd := filepath.Join(s.services.DataDir, "ssh-agent-cwd", project.ID)
 	if err = os.MkdirAll(cwd, 0700); err != nil {
@@ -96,7 +95,7 @@ func (s *Server) PrepareRemoteRun(ctx context.Context, task *core.Task, project 
 		return engine.RunSetup{}, errors.New("private local SSH agent CWD required")
 	}
 	svc.mu.Lock()
-	svc.localTools[runID] = tools
+	svc.localTools[runID] = binding
 	svc.mu.Unlock()
 	allowed, _ := json.Marshal(remoteToolNames(task, emp, target.OS))
 	return engine.RunSetup{
@@ -106,9 +105,12 @@ func (s *Server) PrepareRemoteRun(ctx context.Context, task *core.Task, project 
 			cfg.WorkDir = cwd
 			return piruntime.NewClient(cfg)
 		},
-		RemoteEpoch: fmt.Sprintf("%d:%s", status.Epoch, runNonce),
+		RemoteEpoch: fence,
+		// The fence moves only while the Run is live; CleanupProof closes the
+		// binding first, so the engine settles exactly the proven session.
+		RemoteFence: binding.Fence,
 		CleanupProof: func(ctx context.Context) (json.RawMessage, error) {
-			receipt, err := tools.Stop(ctx)
+			receipt, err := binding.close().Stop(ctx)
 			if err != nil {
 				return nil, err
 			}
@@ -116,10 +118,11 @@ func (s *Server) PrepareRemoteRun(ctx context.Context, task *core.Task, project 
 		},
 		Cleanup: func() {
 			cleanup()
+			current := binding.close()
 			stop, done := context.WithTimeout(context.Background(), 5*time.Second)
-			_, _ = tools.Stop(stop)
+			_, _ = current.Stop(stop)
 			done()
-			tools.Forget()
+			current.Forget()
 			svc.mu.Lock()
 			delete(svc.localTools, runID)
 			svc.mu.Unlock()

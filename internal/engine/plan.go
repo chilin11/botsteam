@@ -12,12 +12,13 @@ import (
 )
 
 type PlannedWork struct {
-	Key         string   `json:"key"`
-	EmployeeID  string   `json:"assigned_employee_id"`
-	Title       string   `json:"title"`
-	Description string   `json:"description"`
-	Acceptance  string   `json:"acceptance"`
-	DependsOn   []string `json:"depends_on,omitempty"`
+	Key               string   `json:"key"`
+	EmployeeID        string   `json:"assigned_employee_id"`
+	Title             string   `json:"title"`
+	Description       string   `json:"description"`
+	Acceptance        string   `json:"acceptance"`
+	DependsOn         []string `json:"depends_on,omitempty"`
+	DependencyTaskIDs []string `json:"dependency_task_ids,omitempty"` // Completed siblings from an earlier batch.
 
 	Assessment *WorkAssessment `json:"assessment,omitempty"`
 }
@@ -27,7 +28,8 @@ type DelegationPlan struct {
 	Tasks   []PlannedWork `json:"tasks"`
 	// Review asks the engine to append one read-only review gate after the plan. The
 	// Leader decides per plan; small or trivial edits should not request it.
-	Review bool `json:"review,omitempty"`
+	Review     bool   `json:"review,omitempty"`
+	ReviewerID string `json:"reviewer_id,omitempty"` // Empty keeps the default gate choice.
 }
 type PlanNode struct {
 	Key        string   `json:"key"`
@@ -55,10 +57,16 @@ func orderPlan(plan DelegationPlan) ([]PlannedWork, error) {
 	if strings.TrimSpace(plan.ID) == "" || len(plan.ID) > 128 || strings.TrimSpace(plan.Summary) == "" || len(plan.Summary) > 2048 || len(plan.Tasks) < 1 || len(plan.Tasks) > 8 {
 		return nil, errors.New("plan_id, summary and 1–8 bounded tasks required")
 	}
+	if plan.ReviewerID != "" && (!plan.Review || len(plan.ReviewerID) > 128) {
+		return nil, errors.New("reviewer_id requires review=true and an exact reviewer ID")
+	}
 	nodes := map[string]PlannedWork{}
 	for _, task := range plan.Tasks {
 		if task.Key == "" || len(task.Key) > 64 || strings.TrimSpace(task.EmployeeID) == "" || strings.TrimSpace(task.Title) == "" || strings.TrimSpace(task.Description) == "" || strings.TrimSpace(task.Acceptance) == "" || len(task.Title) > 512 || len(task.Description) > 12000 || len(task.Acceptance) > 2048 || len(task.DependsOn) > 8 {
 			return nil, errors.New("each task needs key, exact member ID, title, bounded brief and acceptance criteria")
+		}
+		if len(task.DependencyTaskIDs) > 16 {
+			return nil, errors.New("at most 16 earlier task dependencies per item")
 		}
 		if err := task.Assessment.validate(); err != nil {
 			return nil, fmt.Errorf("task %s: %w", task.Key, err)
@@ -139,7 +147,7 @@ func (e *Engine) delegatePlan(ctx context.Context, parentID string, build func(*
 	}
 	parentJob := e.jobs[parentID]
 	if parentJob == nil || parentJob.ctx.Err() != nil || store.Terminal(parent.Status) {
-		return nil, errors.New("only a live Leader task may submit a plan")
+		return nil, errors.New("only the active coordinator can submit a plan")
 	}
 	project, err := e.store.GetProject(ctx, parent.ProjectID)
 	if err != nil {
@@ -150,7 +158,7 @@ func (e *Engine) delegatePlan(ctx context.Context, parentID string, build func(*
 		return nil, err
 	}
 	if project == nil || leader == nil || leader.Role != "leader" || parent.Mode != core.ModeLeader || project.LeaderEmployeeID != leader.ID {
-		return nil, errors.New("only the configured project Leader in team mode may plan delegation")
+		return nil, errors.New("delegation requires the configured coordinator in team mode")
 	}
 	plan, workflow, err := build(parent)
 	if err != nil {
@@ -198,7 +206,13 @@ func (e *Engine) delegatePlan(ctx context.Context, parentID string, build func(*
 		return nil, err
 	}
 	if len(children)+len(ordered) > 32 {
-		return nil, errors.New("Leader task delegation budget exceeded (32 children)")
+		return nil, errors.New("task delegation budget exceeded (32 children)")
+	}
+	completed := make(map[string]bool, len(children))
+	for _, child := range children {
+		if child.Status == core.TaskCompleted && child.ProjectID == parent.ProjectID {
+			completed[child.ID] = true
+		}
 	}
 	receipt := &PlanReceipt{ID: plan.ID, Summary: plan.Summary, Hash: hash, Tasks: []PlanNode{}, Workflow: workflow}
 	ids := map[string]string{}
@@ -222,24 +236,33 @@ func (e *Engine) delegatePlan(ctx context.Context, parentID string, build func(*
 		}
 		id := core.NewID("task")
 		ids[work.Key] = id
-		dependencies := []string{}
+		dependencies := make([]string, 0, len(work.DependencyTaskIDs)+len(work.DependsOn))
+		for _, source := range work.DependencyTaskIDs {
+			if !completed[source] {
+				return nil, fmt.Errorf("task %s: dependency_task_ids must name completed siblings under this parent", work.Key)
+			}
+			dependencies = append(dependencies, source)
+		}
 		for _, dep := range work.DependsOn {
 			dependencies = append(dependencies, ids[dep])
 		}
 		tasks = append(tasks, &core.Task{ID: id, ProjectID: parent.ProjectID, ParentID: parentID, AssignedEmployeeID: emp.ID, Title: work.Title, Description: work.Description + "\n\nAcceptance criteria:\n" + work.Acceptance, DependencyTaskIDs: dependencies, InputHandoff: handoff, Mode: core.ModeDirect, Status: core.TaskPending})
 		receipt.Tasks = append(receipt.Tasks, PlanNode{Key: work.Key, TaskID: id, EmployeeID: emp.ID, Title: work.Title, Acceptance: work.Acceptance, DependsOn: work.DependsOn, Assessment: work.Assessment, Level: emp.TaskLevel})
 	}
+	if hasReviewer && plan.ReviewerID != "" {
+		return nil, errors.New("use reviewer_id for the review gate, not alongside an ordinary reviewer task")
+	}
 	if plan.Review && !hasReviewer {
 		if len(children)+len(tasks) >= 32 {
-			return nil, errors.New("requested review exceeds Leader task delegation budget (32 children)")
+			return nil, errors.New("requested review exceeds the task delegation budget (32 children)")
 		}
 		rows, err := e.store.ListEmployees(ctx)
 		if err != nil {
 			return nil, err
 		}
-		reviewer := reviewGateMember(rows)
+		reviewer := selectGateMember(rows, plan.ReviewerID)
 		if reviewer == nil || reviewer.ID == leader.ID {
-			return nil, errors.New("requested review needs an enabled reviewer with review capability")
+			return nil, errors.New("requested review needs an eligible reviewer: use team_list for an enabled reviewer with review capability; never silently replace an explicit choice")
 		}
 		members[reviewer.ID] = reviewer
 		task, node := reviewGateTask(parent, reviewer.ID, plan, tasks, receipt.Tasks)

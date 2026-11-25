@@ -125,3 +125,54 @@ func TestSSHProfilesNeverPersistCredentialsAndUseRevisionCAS(t *testing.T) {
 		t.Fatalf("profiles %#v %v", list, err)
 	}
 }
+
+// A running Run's fence moves to a replacement tool session exactly once and
+// never for a settled or quarantined execution.
+func TestRebindRemoteExecutionOnlyMovesARunningFence(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(filepath.Join(t.TempDir(), "rebind.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	workspace := core.WorkspaceRef{Kind: core.WorkspaceSSH, AuthorityID: "ssh-rebind", CanonicalRoot: "/srv/app", RootIdentity: "1:2", OS: "linux", Arch: "amd64", PathFlavor: "posix"}
+	project, err := s.GetProject(ctx, "proj_botsteam")
+	if err != nil {
+		t.Fatal(err)
+	}
+	project.ID, project.RootPath, project.Workspace = "rebind-project", "", &workspace
+	if err = s.UpsertProject(ctx, project); err != nil {
+		t.Fatal(err)
+	}
+	task := &core.Task{ID: "rebind-task", ProjectID: project.ID, Title: "t", Mode: core.ModeDirect, AssignedEmployeeID: "bot_leader"}
+	if err = s.CreateTask(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.CreateRun(ctx, &core.Run{ID: "rebind-run", TaskID: task.ID, EmployeeID: "bot_leader", Status: core.RunStarting}); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.ReserveRemoteExecution(ctx, RemoteExecution{RunID: "rebind-run", TaskID: task.ID, ProjectID: project.ID, AuthorityID: workspace.AuthorityID, Epoch: "1:a", Workspace: workspace}); err != nil {
+		t.Fatal(err)
+	}
+	if s.RebindRemoteExecution(ctx, "rebind-run", "1:a", "2:b") == nil {
+		t.Fatal("moved a fence before the Run was running")
+	}
+	if err = s.SetRemoteExecutionState(ctx, "rebind-run", "1:a", "running", nil); err != nil {
+		t.Fatal(err)
+	}
+	if s.RebindRemoteExecution(ctx, "rebind-run", "9:x", "2:b") == nil || s.RebindRemoteExecution(ctx, "rebind-run", "1:a", "1:a") == nil {
+		t.Fatal("moved a fence that does not match")
+	}
+	if err = s.RebindRemoteExecution(ctx, "rebind-run", "1:a", "2:b"); err != nil {
+		t.Fatal(err)
+	}
+	if s.SetRemoteExecutionState(ctx, "rebind-run", "1:a", "unknown", nil) == nil {
+		t.Fatal("old fence still matches")
+	}
+	if err = s.SetRemoteExecutionState(ctx, "rebind-run", "2:b", "unknown", nil); err != nil {
+		t.Fatal(err)
+	}
+	if s.RebindRemoteExecution(ctx, "rebind-run", "2:b", "3:c") == nil {
+		t.Fatal("moved a quarantined fence")
+	}
+}

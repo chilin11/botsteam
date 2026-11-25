@@ -45,13 +45,13 @@ public class PresetBotTest {
 
     @Test public void matchOnlySeededNamesOfTheSameBot() throws Exception {
         String[][] cases = {
-                {"bot_leader", "协调员", "Coordinator", "Leader (团队主管)", "Leader"},
-                {"bot_architect", "架构师", "Architect", "系统架构师"},
-                {"bot_backend_senior", "进阶后端", "Advanced Backend", "高级后端工程师", "高级后端", "后端开发"},
-                {"bot_backend_junior", "后端开发", "Backend Developer", "初级后端工程师", "初级后端", "后端支持"},
-                {"bot_frontend", "进阶前端", "Advanced Frontend", "前端工程师", "高级前端", "前端开发"},
-                {"bot_frontend_junior", "前端开发", "Frontend Developer", "初级前端工程师", "初级前端", "前端支持"},
-                {"bot_reviewer", "代码审查", "Code Reviewer", "代码审查员"},
+                {"bot_leader", "协调", "Coordinator", "Leader (团队主管)", "Leader", "协调员"},
+                {"bot_architect", "架构", "Architect", "系统架构师", "架构师"},
+                {"bot_designer", "设计", "Designer"},
+                {"bot_frontend", "前端", "Frontend", "前端工程师", "高级前端", "前端开发", "进阶前端"},
+                {"bot_backend_senior", "后端", "Backend", "高级后端工程师", "高级后端", "后端开发", "进阶后端"},
+                {"bot_tester", "测试", "Tester"},
+                {"bot_reviewer", "审查", "Reviewer", "代码审查员", "代码审查"},
         };
         Map<String, String> en = strings("values"), zh = strings("values-zh");
         for (String[] row : cases) {

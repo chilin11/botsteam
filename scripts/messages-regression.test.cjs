@@ -152,13 +152,25 @@ test('member replies appear in first-speech order and never move on completion o
   assert.deepEqual(visible(p),['leader','B','A'],'finishing first does not move A above B');
   const replay=create();events.forEach(event=>replay.ingest(event));assert.deepEqual(visible(replay),visible(p));
 });
-test('the pipeline sits where the Leader delegated: words after the plan in the same Run follow it',()=>{
-  const p=create();p.ingest(ev(1,'run_starting','run1',''));p.ingest(ev(2,'text_delta','run1','Opening.'));p.ingest(ev(3,'team_plan','',JSON.stringify({summary:'s',tasks:[{title:'Page'}]})));p.ingest(ev(4,'text_delta','run1',' Then more.'));
+test('the Leader dispatch message stacks until it yields; the pipeline follows it, and only later words in that Run follow the pipeline',()=>{
+  const p=create(),plan=JSON.stringify({summary:'s',tasks:[{title:'Page'}]}),events=[];
+  const add=event=>{events.push(event);p.ingest(event);};
+  add(ev(1,'run_starting','run1',''));add(ev(2,'text_delta','run1','Opening.'));add(ev(3,'team_plan','',plan));add(ev(4,'text_delta','run1',' Then more.'));
   let row=p.project([task]).find(r=>r.kind==='reply');
-  assert.equal(row.text,'Opening. Then more.');assert.equal(row.planAt,'Opening.'.length);assert.equal(row.plans.length,1);
-  const q=create();q.ingest(ev(1,'run_starting','run1',''));q.ingest(ev(2,'text_delta','run1','Only before.'));q.ingest(ev(3,'team_plan','',JSON.stringify({summary:'s',tasks:[{title:'Page'}]})));
+  assert.equal(row.text,'Opening. Then more.');assert.equal(row.planAt,undefined,'closing words before the yield stay with the opening');assert.equal(row.plans.length,1);
+  add(ev(5,'task_phase','run1',JSON.stringify({phase:'waiting_children'})));
+  row=p.project([task]).find(r=>r.kind==='reply');assert.equal(row.planAt,undefined);
+  // Speech after the Leader yielded, still in the same Run, follows the pipeline.
+  add(ev(6,'text_delta','run1',' After members.'));
+  row=p.project([task]).find(r=>r.kind==='reply');assert.equal(row.planAt,'Opening. Then more.'.length);
+  const replay=create();events.forEach(event=>replay.ingest(event));
+  assert.equal(replay.project([task]).find(r=>r.kind==='reply').planAt,row.planAt,'replay keeps the same split');
+  const q=create();q.ingest(ev(1,'run_starting','run1',''));q.ingest(ev(2,'text_delta','run1','Only before.'));q.ingest(ev(3,'team_plan','',plan));
   row=q.project([task]).find(r=>r.kind==='reply');
   assert.equal(row.planAt,undefined,'no words after the plan: pipeline stays below the text');
+  // A question to the user is also a yield.
+  const u=create();u.ingest(ev(1,'run_starting','run1',''));u.ingest(ev(2,'text_delta','run1','Ask.'));u.ingest(ev(3,'team_plan','',plan));u.ingest(ev(4,'question_pending','run1',JSON.stringify({id:'q'})));u.ingest(ev(5,'question_answered','run1',JSON.stringify({id:'q'})));u.ingest(ev(6,'text_delta','run1','Answered.'));
+  assert.equal(u.project([task]).find(r=>r.kind==='reply').planAt,'Ask.'.length);
 });
 
 test('transcript follows real assistant boundaries, not delta chunks, thinking, diagnostics or elapsed time',()=>{
