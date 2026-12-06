@@ -113,7 +113,7 @@ func (e *Engine) loopListTool(ctx context.Context, t *core.Task) (any, error) {
 	if rows, err := e.store.ListEmployees(ctx); err == nil {
 		for _, m := range rows {
 			names[m.ID] = m.Name
-			if m.IsEnabled() {
+			if m.IsEnabled() && !m.IsACPEmployee() {
 				bots = append(bots, member{m.ID, m.Name})
 			}
 		}

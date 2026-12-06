@@ -5,6 +5,7 @@
     <string name="bot_leader">协调</string>
     <string name="bot_architect">架构</string>
     <string name="bot_designer">设计</string>
+    <string name="bot_researcher">调研</string>
     <string name="bot_tester">测试</string>
     <string name="bot_backend_senior">后端</string>
     <string name="bot_frontend">前端</string>

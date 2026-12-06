@@ -246,18 +246,36 @@ func TestSeedKeepsConfiguredFormerPresets(t *testing.T) {
 }
 
 func TestRecentPresetInstructionsMigrateExactly(t *testing.T) {
+	for id, old := range map[string]string{
+		"bot_leader":   "协调团队交付：理解需求，按成员职责拆分任务并安排交接，核对跨模块接口契约，完成最终验收。",
+		"bot_designer": "负责需求规划与界面设计：澄清范围和验收标准，设计用户流程、页面布局、视觉样式与交互状态。\n\n需求模糊时先查看现状，写出简短方案（范围、流程、验收标准）；界面工作直接修改分配给你的标记与样式文件。不负责业务逻辑、数据和接口。",
+		"bot_tester":   "负责验证：复现问题、运行现有测试与构建，或检查跨模块和浏览器流程；只报告结果，不修改项目代码。\n\n报告失败时写明复现步骤、实际错误，以及有证据支持的出错位置。临时脚本和数据放在系统临时目录并清理，不安装新的测试框架。",
+	} {
+		t.Run(id, func(t *testing.T) { checkPresetUpgrade(t, id, old) })
+	}
+}
+
+func TestDesignAndArchitecturePresetUpgradePreservesOverrides(t *testing.T) {
+	checkPresetUpgrade(t, "bot_architect", "负责技术方案：技术选型、模块边界、跨模块接口契约、数据模型与迁移设计。\n\n先给出简短可执行的方案或契约（涉及的文件、接口、数据结构），让前端、后端据此并行实现；只有被明确分派时才写实现代码。")
+	checkPresetUpgrade(t, "bot_designer", "流程、信息层级或交互状态未定时给出设计与验收标准；可直接交付视觉改动，状态逻辑和数据对接归前端。\n\n只要方案时，给出影响实现的具体决定。需要视觉成品时，直接修改分配的标记与样式，用实际界面核对效果；不替开发实现业务逻辑和接口。")
+}
+
+func checkPresetUpgrade(t *testing.T, id, old string) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "copy.db")
 	s, err := store.Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	const old = "协调团队交付：理解需求，按成员职责拆分任务并安排交接，核对跨模块接口契约，完成最终验收。"
-	bot, err := s.GetEmployee(ctx, "bot_leader")
+	bot, err := s.GetEmployee(ctx, id)
 	if err != nil || bot == nil {
-		t.Fatal("coordinator missing", err)
+		t.Fatal("preset missing", err)
 	}
 	current := bot.Instructions
+	if current == old {
+		t.Fatal("expected a new factory instruction")
+	}
+	bot.Disabled, bot.DispatchFocus = id == "bot_designer", "My custom routing brief"
 	bot.Name, bot.ModelID, bot.ProviderID, bot.ThinkingLevel, bot.ToolCapabilities = "阿宁", "m", "p", "xhigh", []string{"browser"}
 	for _, text := range []string{old, old + "\n"} {
 		bot.Instructions = text
@@ -271,7 +289,7 @@ func TestRecentPresetInstructionsMigrateExactly(t *testing.T) {
 		}
 		got, err := s.GetEmployee(ctx, bot.ID)
 		if err != nil || got == nil {
-			t.Fatal("coordinator missing", err)
+			t.Fatal("preset missing after restart", err)
 		}
 		if text == old {
 			bot.Instructions, bot.UpdatedAt = current, got.UpdatedAt
@@ -281,4 +299,49 @@ func TestRecentPresetInstructionsMigrateExactly(t *testing.T) {
 		}
 	}
 	s.Close()
+}
+
+func TestUpgradePreservesCoordinatorAndExecutorOnlyTeam(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "custom-team.db")
+	s, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	removed := []string{"bot_researcher", "bot_architect", "bot_designer", "bot_frontend", "bot_backend_senior", "bot_tester", "bot_reviewer"}
+	for _, id := range removed {
+		if err := s.DeleteEmployee(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	custom := core.Employee{ID: "my-executor", Name: "Executor", Role: "generalist", ProviderID: "my-provider", ModelID: "my-model", DispatchFocus: "Own research, implementation and tests end to end.", ToolCapabilities: []string{"files", "shell"}}
+	if err := s.UpsertEmployee(ctx, &custom); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate an older roster that never had the new preset (no deletion marker).
+	raw, err := sql.Open("sqlite3", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = raw.Exec(`DELETE FROM retired_seed_employees WHERE id = 'bot_researcher'`)
+	raw.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err = store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for _, id := range removed {
+		if got, err := s.GetEmployee(ctx, id); got != nil || err != nil {
+			t.Fatalf("deleted role %s returned: %+v %v", id, got, err)
+		}
+	}
+	if got, err := s.GetEmployee(ctx, custom.ID); got == nil || err != nil || got.Name != custom.Name || got.Role != custom.Role || got.ProviderID != custom.ProviderID || got.ModelID != custom.ModelID || got.DispatchFocus != custom.DispatchFocus || !reflect.DeepEqual(got.ToolCapabilities, custom.ToolCapabilities) || !got.IsEnabled() {
+		t.Fatalf("custom role changed: %+v %v", got, err)
+	}
 }

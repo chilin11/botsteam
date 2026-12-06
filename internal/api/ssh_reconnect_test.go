@@ -228,7 +228,7 @@ func (v *fakeVault) kinds() map[string]string {
 }
 
 func TestSSHPasswordlessSetupAndReconnect(t *testing.T) {
-	dir, _ := filepath.EvalSymlinks(t.TempDir())
+	dir := evalSymlinks(t, t.TempDir())
 	os.Chmod(dir, 0700)
 	home := filepath.Join(dir, "home")
 	os.Mkdir(home, 0700)

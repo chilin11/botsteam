@@ -21,7 +21,7 @@ function dom() {
       const mark = n => { n.isConnected = true; n.children.forEach(mark); }; mark(node); }
     querySelector(sel) { const cls = sel.slice(1); const walk = n => { for (const c of n.children) { if (c.classes.has(cls)) return c; const hit = walk(c); if (hit) return hit; } return null; }; return walk(this); }
     focus() { this.focused = true; }
-    click() { this.listeners.click?.(); }
+    click() { this.listeners.click?.({ stopPropagation() {} }); }
     get offsetWidth() { return 1; }
   }
   const wrapper = new Element('div'); wrapper.isConnected = true;
@@ -48,9 +48,52 @@ test('only an available member can start new work, including on legacy APIs', ()
   d.gate.sync({project:null,employee:null}); assert.equal(d.gate.blocks(),false);
   for (const employee of [null,{enabled:false,provider_id:'p',model_id:'m'},{model_id:''},{provider_id:'default',model_id:'claude-sonnet-4'}]) {
     d.gate.sync({project,employee,team:true,english:true}); assert.equal(d.gate.blocks(),true);
-    assert.match(d.wrapper.children[0].querySelector('.model-setup-title').textContent,/team coordinator/);
+    assert.match(d.wrapper.children[0].querySelector('.model-setup-title').textContent,/team coordinator/i);
   }
   assert.equal(d.wrapper.children.length,2);
+});
+
+test('SSH ACP reviewer can start ordinary work without gaining coordination', () => {
+  const window = {};
+  vm.runInNewContext(read('web/employee-targets.js'), {window});
+  const targets = window.BotsTeamTargets.sshMCP(() => true, () => {});
+  const reviewer = {id:'bot_reviewer', role:'reviewer', provider_id:'antigravity-acp', model_id:'gemini', tool_capabilities:['files','review']};
+  assert.equal(targets.targetAvailable(reviewer), false);
+  targets.setReady(true);
+  assert.equal(targets.targetAvailable(reviewer), true);
+  assert.equal(targets.teamAvailable(reviewer), false);
+  assert.equal(targets.targetAvailable({...reviewer, tool_capabilities:['review']}), false);
+});
+
+test('loading is quiet, a failed roster read can retry, and a removed target can be changed', () => {
+  const d = dom(), calls = [];
+  const options = { project:{id:'p'}, english:true, needsProvider:true,
+    retryRoster:()=>calls.push('retry'), chooseTarget:()=>calls.push('target'), openSettings:()=>calls.push('settings') };
+  d.gate.sync({...options, rosterStatus:'loading'});
+  const card = d.wrapper.children[0], action = card.querySelector('.model-setup-action');
+  assert.equal(card.hidden,true);
+  assert.equal(d.gate.blocks(),true);
+  assert.equal(action.focused,false);
+
+  d.gate.sync({...options, rosterStatus:'error'});
+  assert.equal(card.hidden,false);
+  assert.equal(action.textContent,'Retry');
+  action.click();
+
+  d.gate.sync(options);
+  assert.match(card.querySelector('.model-setup-title').textContent,/no longer on the team/);
+  assert.equal(action.textContent,'Choose conversation target');
+  assert.equal(card.querySelector('.model-setup-provider').hidden,true);
+  action.click();
+  assert.deepEqual(calls,['retry','target']);
+
+  const employee = {id:'replacement',provider_id:'p',model_id:'m',enabled:false};
+  d.gate.sync({...options,employee});
+  assert.match(card.querySelector('.model-setup-hint').textContent,/No model change is needed/);
+  assert.equal(action.textContent,'Member settings');
+  d.gate.sync({...options,employee:{...employee,enabled:true}});
+  assert.equal(card.hidden,true);
+  assert.equal(d.gate.blocks(),false);
 });
 
 test('setup identifies the disabled member and links to roles as well as the first-run provider chooser', () => {
@@ -66,10 +109,10 @@ test('setup identifies the disabled member and links to roles as well as the fir
 
 test('composer and send path are wired without growing app.js', () => {
   assert.match(read('web/composer.js'), /BotsTeamModelGate\?\.sync\(\{employee:member,/);
-  assert.match(read('web/app.js'), /allowSend\(desc, activeTaskIDs\.size > 0\) === false \|\| window\.BotsTeamModelGate\?\.blocks\(\)\) return;/);
+  assert.match(read('web/app.js'), /allowSend\(desc, !queueNext && activeTaskIDs\.size > 0\) === false \|\| window\.BotsTeamModelGate\?\.blocks\(\)\) return;/);
   assert.match(read('web/app.js'), /onProviders:[\s\S]{0,350}loadEmployees\(\);/);
   // A slower, older roster response must not undo a newer resolved one (would re-block sending).
-  assert.match(read('web/app.js'), /generation=loadEmployees\.generation=\(loadEmployees\.generation\|\|0\)\+1;[\s\S]{0,200}generation!==loadEmployees\.generation\)return;/);
+  assert.match(read('web/app.js'), /generation=loadEmployees\.generation=\(loadEmployees\.generation\|\|0\)\+1;[\s\S]{0,200}generation === loadEmployees\.generation/);
   const html = read('web/index.html');
   assert.ok(html.includes('href="model-gate.css"') && html.indexOf('src="model-gate.js"') < html.indexOf('src="app.js"'));
 });

@@ -17,6 +17,7 @@ type PlannedWork struct {
 	Title             string   `json:"title"`
 	Description       string   `json:"description"`
 	Acceptance        string   `json:"acceptance"`
+	ReadOnly          bool     `json:"read_only,omitempty"`
 	DependsOn         []string `json:"depends_on,omitempty"`
 	DependencyTaskIDs []string `json:"dependency_task_ids,omitempty"` // Completed siblings from an earlier batch.
 
@@ -39,6 +40,7 @@ type PlanNode struct {
 	Acceptance string   `json:"acceptance"`
 	DependsOn  []string `json:"depends_on,omitempty"`
 	Kind       string   `json:"kind,omitempty"`
+	ReadOnly   bool     `json:"read_only,omitempty"`
 
 	Assessment *WorkAssessment `json:"assessment,omitempty"`
 
@@ -69,6 +71,9 @@ func orderPlan(plan DelegationPlan) ([]PlannedWork, error) {
 			return nil, errors.New("at most 16 earlier task dependencies per item")
 		}
 		if err := task.Assessment.validate(); err != nil {
+			return nil, fmt.Errorf("task %s: %w", task.Key, err)
+		}
+		if err := validateReadOnly(task.ReadOnly, task.Assessment); err != nil {
 			return nil, fmt.Errorf("task %s: %w", task.Key, err)
 		}
 		if _, ok := nodes[task.Key]; ok {
@@ -218,24 +223,27 @@ func (e *Engine) delegatePlan(ctx context.Context, parentID string, build func(*
 	ids := map[string]string{}
 	tasks := make([]*core.Task, 0, len(ordered)+1)
 	members := make(map[string]*core.Employee)
+	acpGrants := make(map[string]bool) // keyed by task, not Bot: assessments can differ
 	hasReviewer := false
 	seenEscalations := map[string]bool{}
 	for _, work := range ordered {
-		emp, err := e.dispatchEmployee(ctx, work.EmployeeID)
+		target, err := e.delegationEmployeeFor(ctx, parent, parentJob, work.EmployeeID, workflow != nil, work.Assessment, work.ReadOnly)
 		if err != nil {
 			return nil, err
 		}
+		emp := target.Employee
 		members[emp.ID] = emp
 		if emp.Role == "leader" || emp.ID == leader.ID {
 			return nil, errors.New("plan targets must be worker members; recursive delegation is disabled")
 		}
-		hasReviewer = hasReviewer || emp.Role == "reviewer"
+		hasReviewer = hasReviewer || (emp.Role == "reviewer" && emp.ID == work.EmployeeID)
 		handoff, err := e.assessmentHandoff(ctx, parent, emp, work.Assessment, seenEscalations)
 		if err != nil {
 			return nil, fmt.Errorf("task %s: %w", work.Key, err)
 		}
 		id := core.NewID("task")
 		ids[work.Key] = id
+		acpGrants[id] = target.allowACP
 		dependencies := make([]string, 0, len(work.DependencyTaskIDs)+len(work.DependsOn))
 		for _, source := range work.DependencyTaskIDs {
 			if !completed[source] {
@@ -246,8 +254,8 @@ func (e *Engine) delegatePlan(ctx context.Context, parentID string, build func(*
 		for _, dep := range work.DependsOn {
 			dependencies = append(dependencies, ids[dep])
 		}
-		tasks = append(tasks, &core.Task{ID: id, ProjectID: parent.ProjectID, ParentID: parentID, AssignedEmployeeID: emp.ID, Title: work.Title, Description: work.Description + "\n\nAcceptance criteria:\n" + work.Acceptance, DependencyTaskIDs: dependencies, InputHandoff: handoff, Mode: core.ModeDirect, Status: core.TaskPending})
-		receipt.Tasks = append(receipt.Tasks, PlanNode{Key: work.Key, TaskID: id, EmployeeID: emp.ID, Title: work.Title, Acceptance: work.Acceptance, DependsOn: work.DependsOn, Assessment: work.Assessment, Level: emp.TaskLevel})
+		tasks = append(tasks, &core.Task{ID: id, ProjectID: parent.ProjectID, ParentID: parentID, AssignedEmployeeID: emp.ID, Title: work.Title, Description: work.Description + "\n\nAcceptance criteria:\n" + work.Acceptance, DependencyTaskIDs: dependencies, InputHandoff: handoff, Mode: core.ModeDirect, Status: core.TaskPending, ReadOnly: work.ReadOnly})
+		receipt.Tasks = append(receipt.Tasks, PlanNode{Key: work.Key, TaskID: id, EmployeeID: emp.ID, Title: work.Title, Acceptance: work.Acceptance, DependsOn: work.DependsOn, ReadOnly: work.ReadOnly, Assessment: work.Assessment, Level: emp.TaskLevel})
 	}
 	if hasReviewer && plan.ReviewerID != "" {
 		return nil, errors.New("use reviewer_id for the review gate, not alongside an ordinary reviewer task")
@@ -260,12 +268,18 @@ func (e *Engine) delegatePlan(ctx context.Context, parentID string, build func(*
 		if err != nil {
 			return nil, err
 		}
-		reviewer := selectGateMember(rows, plan.ReviewerID)
+		routes := e.routesFor(ctx, parent, project)
+		routes.acp = routes.acp && workflow == nil && scopeOf(parentJob.ctx).leads(parent)
+		reviewer := routes.selectGateMember(rows, plan.ReviewerID)
 		if reviewer == nil || reviewer.ID == leader.ID {
 			return nil, errors.New("requested review needs an eligible reviewer: use team_list for an enabled reviewer with review capability; never silently replace an explicit choice")
 		}
 		members[reviewer.ID] = reviewer
 		task, node := reviewGateTask(parent, reviewer.ID, plan, tasks, receipt.Tasks)
+		if reviewer.IsACPEmployee() {
+			task.ReadOnly, node.ReadOnly = true, true
+			acpGrants[task.ID] = true
+		}
 		tasks = append(tasks, task)
 		receipt.Tasks = append(receipt.Tasks, node)
 	}
@@ -275,7 +289,7 @@ func (e *Engine) delegatePlan(ctx context.Context, parentID string, build func(*
 	}
 	jobs := make([]*job, 0, len(tasks))
 	for _, task := range tasks {
-		child := e.newJobLocked(parentJob.ctx, task)
+		child := e.newJobLocked(acpChildContext(parentJob.ctx, task, acpGrants[task.ID]), task)
 		child.admitted = members[task.AssignedEmployeeID]
 		jobs = append(jobs, child)
 	}

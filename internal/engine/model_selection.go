@@ -22,6 +22,16 @@ func (e *Engine) dispatchEmployee(ctx context.Context, id string) (*core.Employe
 	return emp, store.CheckDispatchEmployee(emp)
 }
 
+// teamEmployee is dispatchEmployee for work the user did not start by chatting
+// directly with this Bot (delegation, workflow steps, Loops, team pivots).
+func (e *Engine) teamEmployee(ctx context.Context, id string) (*core.Employee, error) {
+	emp, err := e.dispatchEmployee(ctx, id)
+	if err == nil && emp.IsACPEmployee() {
+		return nil, fmt.Errorf("%s: %w", emp.Name, core.ErrACPSolo)
+	}
+	return emp, err
+}
+
 // ResolveEmployeeModel never substitutes a Leader or global default. Only the
 // thinking preference can be inferred, and only from this Bot's explicit model.
 func (e *Engine) ResolveEmployeeModel(_ context.Context, _ *core.Project, emp *core.Employee) (*core.Employee, error) {

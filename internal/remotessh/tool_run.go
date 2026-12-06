@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -16,6 +17,16 @@ import (
 
 	"botsteam/internal/process"
 )
+
+// runHandlePattern bounds a tool session's Run handle.
+var runHandlePattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+
+// startAck is the helper's tool-session identity; stop receipts must match it.
+type startAck struct {
+	Supervisor string `json:"supervisor"`
+	Boot       string `json:"boot"`
+	Creation   string `json:"creation"`
+}
 
 // ToolRunRequest deliberately has no environment, Provider, prompt or model.
 // The agent and its credentials stay in the local application.
@@ -36,29 +47,11 @@ type ShellResult struct {
 	Output          string `json:"output"`
 	ExitCode        int    `json:"exit_code"`
 	Truncated       bool   `json:"truncated"`
+	OmittedBytes    int64  `json:"omitted_bytes,omitempty"` // absent for complete output and older helpers
 	Cleanup         string `json:"cleanup"`
 	PasswordPrompt  int    `json:"password_prompt,omitempty"`
 	Authenticated   bool   `json:"authenticated,omitempty"`
 	CredentialState string `json:"credential_state,omitempty"`
-}
-
-type shellOutput struct {
-	mu        sync.Mutex
-	data      []byte
-	truncated bool
-}
-
-func (b *shellOutput) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	n := len(p)
-	left := 128*1024 - len(b.data)
-	if n > left {
-		b.truncated = true
-		p = p[:left]
-	}
-	b.data = append(b.data, p...)
-	return n, nil
 }
 
 type shellJob struct {
@@ -67,6 +60,11 @@ type shellJob struct {
 	done   chan struct{}
 	result ShellResult
 	auth   *sudoAuth
+	// cancel stops this one command (shell_cancel) without closing the
+	// tool session, e.g. when codemode cancels calls still running after a
+	// sibling call failed.
+	cancel     chan struct{}
+	cancelOnce sync.Once
 }
 type helperToolRun struct {
 	mu        sync.Mutex
@@ -78,12 +76,13 @@ type helperToolRun struct {
 	ctx       context.Context
 	cancel    context.CancelFunc
 	jobs      map[string]*shellJob
+	queries   map[string]*queryJob
 	closed    bool
 	receipt   *CleanupReceipt
 }
 
 func (s *helperServer) beginTools(req ToolRunRequest) (*helperToolRun, error) {
-	if !sessionName.MatchString(req.RunHandle) || len(req.RunNonce) != 48 {
+	if !runHandlePattern.MatchString(req.RunHandle) || len(req.RunNonce) != 48 {
 		return nil, ErrNotStarted
 	}
 	for _, c := range req.RunNonce {
@@ -103,7 +102,7 @@ func (s *helperServer) beginTools(req ToolRunRequest) (*helperToolRun, error) {
 	if s.toolRuns == nil {
 		s.toolRuns = map[string]*helperToolRun{}
 	}
-	if s.toolRuns[req.RunHandle] != nil || s.runs[req.RunHandle] != nil || len(s.toolRuns) >= 128 {
+	if s.toolRuns[req.RunHandle] != nil || len(s.toolRuns) >= 128 {
 		return nil, ErrNotStarted
 	}
 	dir, err := os.MkdirTemp(s.path, "tools-*")
@@ -149,7 +148,7 @@ func (r *helperToolRun) startShell(req ShellRequest) error {
 	if identity != r.workspace.ref.RootIdentity {
 		return ErrEscape
 	}
-	job := &shellJob{done: make(chan struct{})}
+	job := &shellJob{done: make(chan struct{}), cancel: make(chan struct{})}
 	cmd := exec.Command("/bin/bash", "-c", req.Command)
 	var input *os.File
 	if req.Sudo {
@@ -182,6 +181,7 @@ func (r *helperToolRun) startShell(req ShellRequest) error {
 		select {
 		case <-sup.Done():
 		case <-r.ctx.Done():
+		case <-job.cancel:
 		case <-timer.C:
 		}
 		if job.auth != nil {
@@ -203,10 +203,6 @@ func (r *helperToolRun) startShell(req ShellRequest) error {
 				code = exit.ExitCode()
 			}
 		}
-		job.output.mu.Lock()
-		out := string(bytes.ToValidUTF8(job.output.data, []byte("�")))
-		truncated := job.output.truncated
-		job.output.mu.Unlock()
 		if job.auth != nil {
 			job.auth.mu.Lock()
 			if job.auth.authenticated && !job.auth.cleaned {
@@ -218,11 +214,15 @@ func (r *helperToolRun) startShell(req ShellRequest) error {
 		if cleanup != nil {
 			state = "unknown"
 		}
-		job.result = ShellResult{Done: true, Output: out, ExitCode: code, Truncated: truncated, Cleanup: state}
+		job.result = ShellResult{Done: true, ExitCode: code, Cleanup: state}
+		var secrets []string
 		if job.auth != nil {
 			job.result.PasswordPrompt, job.result.Authenticated = job.auth.state()
-			job.result.Output = job.auth.finish(job.result.Output)
+			secrets = job.auth.finish()
 		}
+		job.result.Output, job.result.OmittedBytes = job.output.finish(secrets)
+		job.result.Truncated = job.result.OmittedBytes != 0
+		clear(secrets)
 		close(job.done)
 	}()
 	return nil
@@ -245,6 +245,33 @@ func (r *helperToolRun) shellResult(id string) (ShellResult, error) {
 		return out, nil
 	}
 }
+
+// cancelShell stops one non-sudo command and waits for its own process group
+// cleanup. The tool session stays open for later calls; only a confirmed
+// result is reported, so the caller falls back to stopping the whole session
+// when cleanup is unknown. sudo commands keep the whole-session stop.
+func (r *helperToolRun) cancelShell(ctx context.Context, id string) (ShellResult, error) {
+	r.mu.Lock()
+	job := r.jobs[id]
+	closed := r.closed
+	r.mu.Unlock()
+	if job == nil {
+		return ShellResult{}, errors.New("unknown Shell call")
+	}
+	if closed || job.auth != nil {
+		return ShellResult{}, ErrCleanupUnknown
+	}
+	job.cancelOnce.Do(func() { close(job.cancel) })
+	select {
+	case <-job.done:
+	case <-ctx.Done():
+		return ShellResult{}, ErrCleanupUnknown
+	}
+	if job.result.Cleanup != "confirmed" {
+		return job.result, ErrCleanupUnknown
+	}
+	return job.result, nil
+}
 func (r *helperToolRun) stop(ctx context.Context) (CleanupReceipt, error) {
 	r.mu.Lock()
 	if r.receipt != nil {
@@ -261,6 +288,10 @@ func (r *helperToolRun) stop(ctx context.Context) (CleanupReceipt, error) {
 	for _, j := range r.jobs {
 		jobs = append(jobs, j)
 	}
+	queries := make([]*queryJob, 0, len(r.queries))
+	for _, j := range r.queries {
+		queries = append(queries, j)
+	}
 	r.mu.Unlock()
 	var err error
 	for _, job := range jobs {
@@ -274,6 +305,13 @@ func (r *helperToolRun) stop(ctx context.Context) (CleanupReceipt, error) {
 			if job.result.Cleanup != "confirmed" {
 				err = errors.Join(err, ErrCleanupUnknown)
 			}
+		case <-ctx.Done():
+			err = errors.Join(err, ErrCleanupUnknown)
+		}
+	}
+	for _, job := range queries {
+		select {
+		case <-job.done:
 		case <-ctx.Done():
 			err = errors.Join(err, ErrCleanupUnknown)
 		}
@@ -331,7 +369,7 @@ func (m *Manager) BindTools(id string, req ToolRunRequest) (*ToolRun, error) {
 	if c.toolRuns == nil {
 		c.toolRuns = map[string]*ToolRun{}
 	}
-	if c.toolRuns[req.RunHandle] != nil || c.runs[req.RunHandle] != nil || len(c.toolRuns) >= 128 {
+	if c.toolRuns[req.RunHandle] != nil || len(c.toolRuns) >= 128 {
 		return nil, ErrNotStarted
 	}
 	c.toolRuns[req.RunHandle] = r
@@ -405,8 +443,13 @@ func (r *ToolRun) shell(ctx context.Context, callID, command string, timeout int
 	if err := r.Begin(ctx); err != nil {
 		return ShellResult{}, err
 	}
+	// A cancelled call first tries to stop only its own command, so a later
+	// call in this Run still has a tool session (codemode cancels running
+	// calls when a sibling fails). Unknown cleanup, an uncertain start, sudo
+	// or an older helper without shell_cancel stop the whole session as before.
+	callStopped := false
 	defer func() {
-		if ctx.Err() != nil {
+		if ctx.Err() != nil && !callStopped {
 			stop, done := context.WithTimeout(context.Background(), 5*time.Second)
 			defer done()
 			_, _ = r.Stop(stop)
@@ -422,6 +465,9 @@ func (r *ToolRun) shell(ctx context.Context, callID, command string, timeout int
 	for {
 		var result ShellResult
 		if err := r.conn.peer.call(ctx, r.request.RunHandle, "shell_poll", ShellRequest{Nonce: r.request.RunNonce, CallID: callID}, &result); err != nil {
+			if ctx.Err() != nil && !sudo {
+				callStopped = r.cancelShell(callID)
+			}
 			return result, err
 		}
 		if !result.Done && sudo && !result.Authenticated && result.PasswordPrompt > sent {
@@ -450,6 +496,10 @@ func (r *ToolRun) shell(ctx context.Context, callID, command string, timeout int
 		}
 		select {
 		case <-ctx.Done():
+			if !sudo && r.cancelShell(callID) {
+				callStopped = true
+				return ShellResult{}, ctx.Err()
+			}
 			stop, done := context.WithTimeout(context.Background(), 5*time.Second)
 			defer done()
 			_, err := r.Stop(stop)
@@ -457,6 +507,20 @@ func (r *ToolRun) shell(ctx context.Context, callID, command string, timeout int
 		case <-timer.C:
 		}
 	}
+}
+
+// cancelShell asks the helper to stop one started command. It reports true
+// only for a done result with confirmed process-group cleanup; any error
+// (including "helper request kind forbidden" from an older helper) leaves the
+// whole-session stop to the caller.
+func (r *ToolRun) cancelShell(callID string) bool {
+	ctx, done := context.WithTimeout(context.Background(), 8*time.Second)
+	defer done()
+	var result ShellResult
+	if err := r.conn.peer.call(ctx, r.request.RunHandle, "shell_cancel", ShellRequest{Nonce: r.request.RunNonce, CallID: callID}, &result); err != nil {
+		return false
+	}
+	return result.Done && result.Cleanup == "confirmed"
 }
 func (r *ToolRun) confirmed() bool {
 	r.mu.Lock()
@@ -471,10 +535,15 @@ func (r *ToolRun) Stop(ctx context.Context) (CleanupReceipt, error) {
 	}
 	out := CleanupReceipt{RunHandle: r.request.RunHandle, RunNonce: r.request.RunNonce, Epoch: r.conn.status.Epoch, Cleanup: "confirmed", Drain: "complete", At: time.Now().UTC()}
 	if r.started {
+		// A started session must supply its own proof; never return a synthetic
+		// confirmation if a stop times out while a query is still reaping.
+		out = CleanupReceipt{}
 		if err := r.conn.peer.call(ctx, r.request.RunHandle, "tools_stop", struct{ Nonce string }{r.request.RunNonce}, &out); err != nil {
+			out.Cleanup = "unknown"
 			return out, errors.Join(ErrCleanupUnknown, err)
 		}
 		if out.Cleanup != "confirmed" || out.RunHandle != r.request.RunHandle || out.RunNonce != r.request.RunNonce || out.Epoch != r.conn.status.Epoch || out.SupervisorInstance == "" || out.HostBootIdentity != "tool-session" || out.ProcessCreationIdentity == "" || out.At.IsZero() || out.At.After(time.Now().Add(time.Minute)) {
+			out.Cleanup = "unknown"
 			return out, ErrCleanupUnknown
 		}
 		// A lost begin ACK cannot have admitted a command. The authenticated,
@@ -483,6 +552,7 @@ func (r *ToolRun) Stop(ctx context.Context) (CleanupReceipt, error) {
 			r.ack = startAck{Supervisor: out.SupervisorInstance, Boot: out.HostBootIdentity, Creation: out.ProcessCreationIdentity}
 		}
 		if out.Cleanup != "confirmed" || out.RunHandle != r.request.RunHandle || out.RunNonce != r.request.RunNonce || out.Epoch != r.conn.status.Epoch || out.SupervisorInstance != r.ack.Supervisor || out.HostBootIdentity != r.ack.Boot || out.ProcessCreationIdentity != r.ack.Creation || out.At.IsZero() {
+			out.Cleanup = "unknown"
 			return out, ErrCleanupUnknown
 		}
 	}

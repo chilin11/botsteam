@@ -46,6 +46,7 @@ final class NativeUi {
 
     final Context context;
     final boolean dark;
+    final PhoneSettings reading;
     final int canvas, surface, card, cardSubtle, input, hover, active, borderSubtle, borderMedium,
             ink, muted, dim, accent, emerald, amber, rose, buttonBg, buttonText, scrim;
     /** Floating pill fill, user bubble, send (enabled / idle), running ring. */
@@ -55,6 +56,7 @@ final class NativeUi {
 
     NativeUi(Context context, String mode) {
         this.context = context;
+        reading = new PhoneSettings(context);
         boolean system = (context.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
                 == Configuration.UI_MODE_NIGHT_YES;
         dark = THEME_NIGHT.equals(mode) || (!THEME_DAY.equals(mode) && system);

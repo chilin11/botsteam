@@ -14,15 +14,17 @@ import (
 
 type scanner interface{ Scan(...any) error }
 
-const taskColumns = `id,project_id,parent_id,title,description,assigned_employee_id,mode,status,result_summary,result_commit_sha,created_at,updated_at,input_handoff_json,input_version,dependency_ids_json,channel,kind,conversation_id`
+const taskColumns = `id,project_id,parent_id,title,description,assigned_employee_id,mode,status,result_summary,result_commit_sha,created_at,updated_at,input_handoff_json,input_version,dependency_ids_json,channel,kind,conversation_id,read_only`
 
 func scanTask(row scanner) (*core.Task, error) {
 	var t core.Task
 	var input, deps string
-	err := row.Scan(&t.ID, &t.ProjectID, &t.ParentID, &t.Title, &t.Description, &t.AssignedEmployeeID, &t.Mode, &t.Status, &t.ResultSummary, &t.ResultCommitSHA, &t.CreatedAt, &t.UpdatedAt, &input, &t.InputVersion, &deps, &t.Channel, &t.Kind, &t.ConversationID)
+	var readOnly int
+	err := row.Scan(&t.ID, &t.ProjectID, &t.ParentID, &t.Title, &t.Description, &t.AssignedEmployeeID, &t.Mode, &t.Status, &t.ResultSummary, &t.ResultCommitSHA, &t.CreatedAt, &t.UpdatedAt, &input, &t.InputVersion, &deps, &t.Channel, &t.Kind, &t.ConversationID, &readOnly)
 	if err != nil {
 		return nil, err
 	}
+	t.ReadOnly = readOnly != 0
 	if err = json.Unmarshal([]byte(input), &t.InputHandoff); err != nil {
 		return nil, fmt.Errorf("task input: %w", err)
 	}
@@ -83,20 +85,63 @@ func (s *Store) GetTask(ctx context.Context, id string) (*core.Task, error) {
 	if t.Attachments, err = taskAttachmentsAt(ctx, s.db, t.ID); err != nil {
 		return nil, err
 	}
-	var h core.HandoffContract
-	var files string
-	err = s.db.QueryRowContext(ctx, `SELECT task_id,source_employee_id,commit_sha,summary,headline,api_spec,changed_files_json,test_evidence,unresolved_issues,revision,created_at FROM handoffs WHERE task_id=?`, id).Scan(&h.SourceTaskID, &h.SourceEmployeeID, &h.CommitSHA, &h.Summary, &h.Headline, &h.APISpec, &files, &h.TestEvidence, &h.UnresolvedIssues, &h.Revision, &h.CreatedAt)
+	h, err := scanHandoff(s.db.QueryRowContext(ctx, `SELECT `+handoffColumns+` FROM handoffs WHERE task_id=?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return t, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	if err = json.Unmarshal([]byte(files), &h.ChangedFiles); err != nil {
+	t.Handoff = h
+	return t, nil
+}
+
+const handoffColumns = `task_id,source_employee_id,commit_sha,summary,headline,api_spec,changed_files_json,test_evidence,unresolved_issues,revision,created_at`
+
+func scanHandoff(row scanner) (*core.HandoffContract, error) {
+	var h core.HandoffContract
+	var files string
+	if err := row.Scan(&h.SourceTaskID, &h.SourceEmployeeID, &h.CommitSHA, &h.Summary, &h.Headline, &h.APISpec, &files, &h.TestEvidence, &h.UnresolvedIssues, &h.Revision, &h.CreatedAt); err != nil {
 		return nil, err
 	}
-	t.Handoff = &h
-	return t, nil
+	if err := json.Unmarshal([]byte(files), &h.ChangedFiles); err != nil {
+		return nil, err
+	}
+	return &h, nil
+}
+
+// TaskHandoffs loads the current handoffs of many tasks in bounded batches (the
+// same rows GetTask attaches one at a time). Tasks without a handoff are absent.
+func (s *Store) TaskHandoffs(ctx context.Context, ids []string) (map[string]*core.HandoffContract, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make(map[string]*core.HandoffContract, len(ids))
+	const batch = 500 // far below SQLite's bound-parameter limit
+	for start := 0; start < len(ids); start += batch {
+		chunk := ids[start:min(start+batch, len(ids))]
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			args[i] = id
+		}
+		rows, err := s.db.QueryContext(ctx, `SELECT `+handoffColumns+` FROM handoffs WHERE task_id IN (?`+strings.Repeat(",?", len(chunk)-1)+`)`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			h, err := scanHandoff(rows)
+			if err != nil {
+				rows.Close()
+				return nil, err
+			}
+			out[h.SourceTaskID] = h
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 func (s *Store) listTasks(ctx context.Context, where string, args ...any) ([]core.Task, error) {
 	s.mu.RLock()
@@ -118,21 +163,17 @@ func (s *Store) listTasks(ctx context.Context, where string, args ...any) ([]cor
 		return nil, err
 	}
 	rows.Close()
-	for i := range list {
-		if list[i].Attachments, err = taskAttachmentsAt(ctx, s.db, list[i].ID); err != nil {
-			return nil, err
-		}
-		if list[i].Loop, err = loopAt(ctx, s.db, list[i].ID); err != nil {
-			return nil, err
-		}
-		if list[i].Control, err = controlAt(ctx, s.db, list[i].ID); err != nil {
-			return nil, err
-		}
+	if len(list) > 0 {
+		err = s.fillListedTasks(ctx, list, where, args...)
 	}
-	return list, nil
+	return list, err
 }
 func (s *Store) ListTasksByProject(ctx context.Context, id string) ([]core.Task, error) {
 	return s.listTasks(ctx, `project_id=?`, id)
+}
+func (s *Store) ListConversationTasks(ctx context.Context, projectID, conversationID string) ([]core.Task, error) {
+	where, args := historyScope(projectID, conversationID)
+	return s.listTasks(ctx, where, args...)
 }
 func (s *Store) ListSubtasks(ctx context.Context, id string) ([]core.Task, error) {
 	return s.listTasks(ctx, `parent_id=?`, id)
@@ -151,7 +192,7 @@ func (s *Store) UpdateTaskStatus(ctx context.Context, id string, status core.Tas
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, err := s.db.ExecContext(ctx, `UPDATE tasks SET status=?,updated_at=? WHERE id=? AND status IN ('pending','running')`, status, time.Now().UTC(), id)
+	_, err := s.db.ExecContext(ctx, `UPDATE tasks SET status=?,updated_at=? WHERE id=? AND status IN ('pending','running') AND status<>?`, status, time.Now().UTC(), id, status)
 	return err
 }
 func validateHandoff(h *core.HandoffContract) error {
@@ -239,8 +280,10 @@ func (f PreRunFailure) fields() map[string]string {
 	return map[string]string{"stage": pairs[f].stage, "reason": pairs[f].reason}
 }
 
-func (s *Store) FinalizeStartupFailure(ctx context.Context, taskID, summary string, h *core.HandoffContract, cause PreRunFailure) error {
-	return s.finalizeTask(ctx, taskID, "", core.TaskFailed, core.RunFailed, summary, "", h, "", nil, &cause)
+// FinalizeStartupFailure records a failure that escaped the attempt. runID, when
+// non-empty, is the attempt's own Run; it is closed only if still unfinished.
+func (s *Store) FinalizeStartupFailure(ctx context.Context, taskID, runID, summary string, h *core.HandoffContract, cause PreRunFailure) error {
+	return s.finalizeTask(ctx, taskID, runID, core.TaskFailed, core.RunFailed, summary, "", h, "", nil, &cause)
 }
 
 // FinalizeTask commits the task, run and output together; terminal tasks are never rewritten.
@@ -273,19 +316,25 @@ func (s *Store) finalizeTask(ctx context.Context, taskID, runID string, status c
 	}
 	defer tx.Rollback()
 	now := time.Now().UTC()
-	// A user interrupt committed before successful finalization wins the race.
-	if status == core.TaskCompleted {
+	// The first committed decision wins, including a stop racing a model error.
+	if status == core.TaskCompleted || status == core.TaskFailed {
 		control, err := controlAt(ctx, tx, taskID)
 		if err != nil {
 			return err
 		}
 		if control.UserInterrupted {
+			if status == core.TaskFailed {
+				summary = "Cancelled before a verified result. Inspect the workspace before continuing."
+			}
+			startup = nil
 			status = core.TaskCancelled
 			runStatus = core.RunAborted
 			errMsg = "user_interrupted"
 			summary = BoundText("[WIP; unverified streaming preview]\n"+summary, 8192)
 			if h != nil {
 				h.Summary = summary
+				h.Headline = ""
+				h.UnresolvedIssues = "User interrupted; work is unverified."
 			}
 		}
 	}
@@ -383,6 +432,10 @@ func BoundText(s string, max int) string {
 	return s[:end] + marker
 }
 func (s *Store) ListEventsForProject(ctx context.Context, projectID string, afterID int64, limit int) ([]core.Event, error) {
+	return s.ListConversationEvents(ctx, projectID, "", afterID, limit)
+}
+
+func (s *Store) ListConversationEvents(ctx context.Context, projectID, conversationID string, afterID int64, limit int) ([]core.Event, error) {
 	if projectID == "" {
 		return nil, errors.New("project_id required")
 	}
@@ -391,7 +444,8 @@ func (s *Store) ListEventsForProject(ctx context.Context, projectID string, afte
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	rows, err := s.db.QueryContext(ctx, `SELECT e.id,e.task_id,e.run_id,e.type,e.payload,e.created_at FROM events e JOIN tasks t ON t.id=e.task_id WHERE t.project_id=? AND e.id>? ORDER BY e.id LIMIT ?`, projectID, afterID, limit)
+	where, args := historyScope(projectID, conversationID)
+	rows, err := s.db.QueryContext(ctx, `SELECT e.id,e.task_id,e.run_id,e.type,e.payload,e.created_at FROM events e JOIN tasks t ON t.id=e.task_id WHERE `+where+` AND e.id>? ORDER BY e.id LIMIT ?`, append(args, afterID, limit)...)
 	if err != nil {
 		return nil, err
 	}
@@ -409,10 +463,15 @@ func (s *Store) ListEventsForProject(ctx context.Context, projectID string, afte
 
 // LatestEventIDForProject fixes a replay boundary while new events keep arriving.
 func (s *Store) LatestEventIDForProject(ctx context.Context, projectID string) (int64, error) {
+	return s.LatestConversationEventID(ctx, projectID, "")
+}
+
+func (s *Store) LatestConversationEventID(ctx context.Context, projectID, conversationID string) (int64, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	var id int64
-	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(e.id),0) FROM events e JOIN tasks t ON t.id=e.task_id WHERE t.project_id=?`, projectID).Scan(&id)
+	where, args := historyScope(projectID, conversationID)
+	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(e.id),0) FROM events e JOIN tasks t ON t.id=e.task_id WHERE `+where, args...).Scan(&id)
 	return id, err
 }
 

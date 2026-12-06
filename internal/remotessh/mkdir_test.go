@@ -7,10 +7,19 @@ import (
 	"testing"
 )
 
+func evalSymlinks(t *testing.T, path string) string {
+	t.Helper()
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		t.Fatalf("eval symlinks %q: %v", path, err)
+	}
+	return resolved
+}
+
 // The remote workspace picker's "New Folder" creates exactly one child folder
 // and refuses names that are paths, existing entries and the private directory.
 func TestMakeDirectoryCreatesOneFolderOnly(t *testing.T) {
-	parent, _ := filepath.EvalSymlinks(t.TempDir())
+	parent := evalSymlinks(t, t.TempDir())
 	private := filepath.Join(parent, "helper-private")
 	if err := os.Mkdir(private, 0o700); err != nil {
 		t.Fatal(err)

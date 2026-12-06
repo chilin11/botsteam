@@ -10,6 +10,29 @@ import (
 	"botsteam/internal/store"
 )
 
+func (s *Server) handleRecentConversations(w http.ResponseWriter, r *http.Request) {
+	list, err := s.store.RecentConversations(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "could not read recent conversations")
+		return
+	}
+	writeJSON(w, http.StatusOK, list)
+}
+
+func (s *Server) handleListConversations(w http.ResponseWriter, r *http.Request) {
+	projectID := r.URL.Query().Get("project_id")
+	if projectID == "" {
+		writeError(w, http.StatusBadRequest, "project_id required")
+		return
+	}
+	list, err := s.store.ListConversations(r.Context(), projectID, r.URL.Query().Get("archived") == "1")
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, list)
+}
+
 func (s *Server) handleHistorySearch(w http.ResponseWriter, r *http.Request) {
 	before := int64(0)
 	if raw := r.URL.Query().Get("before"); raw != "" {

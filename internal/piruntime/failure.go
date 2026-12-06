@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Failure contains only fixed diagnoses. Raw provider text, stderr, paths and
@@ -17,8 +18,11 @@ type Failure struct {
 	Kind   string `json:"kind,omitempty"`
 	Detail string `json:"detail,omitempty"`
 	Status int    `json:"status,omitempty"`
-	cause  error
-	text   string
+	// ResetSeconds is a provider-stated quota/rate-limit reset delay, parsed
+	// from a fixed field shape; the surrounding text is never kept.
+	ResetSeconds int `json:"reset_seconds,omitempty"`
+	cause        error
+	text         string
 }
 
 func (f *Failure) Unwrap() error { return f.cause }
@@ -27,11 +31,45 @@ func (f *Failure) Error() string { return f.text }
 var statusPrefix = regexp.MustCompile(`(?i)^(?:HTTP(?:/\d(?:\.\d)?)?\s+|status(?: code)?[ :]+)?(400|401|403|404|408|429|500|502|503|504)(?:\s|:|$)`)
 var apiStatusPrefix = regexp.MustCompile(`(?i)^[a-z][a-z0-9_-]{0,31} API error \(([0-9]{3})\):`)
 
+// jsonEnvelope parses a provider JSON error body, including Pi's
+// "<status> {json}" form (for example `400 {"type":"error",...}`). prefix is
+// the explicit leading status, if any; callers still filter it by allowlist.
+func jsonEnvelope(raw string, v any) (prefix int, ok bool) {
+	if json.Unmarshal([]byte(raw), v) == nil {
+		return 0, true
+	}
+	trimmed := strings.TrimSpace(raw)
+	if m := statusPrefix.FindStringSubmatchIndex(trimmed); m != nil {
+		if rest := strings.TrimSpace(trimmed[m[1]:]); strings.HasPrefix(rest, "{") && json.Unmarshal([]byte(rest), v) == nil {
+			prefix, _ = strconv.Atoi(trimmed[m[2]:m[3]])
+			return prefix, true
+		}
+	}
+	return 0, false
+}
+
+// imageRejected matches fixed provider phrases for an unusable image in the
+// request (corrupt/truncated data, wrong media type, oversized). The phrase
+// selects a fixed diagnosis; the provider text itself is never echoed.
+func imageRejected(lower string) bool {
+	for _, phrase := range []string{"could not process image", "image does not match the provided media type", "image exceeds", "image is too large", "image too large", "invalid image", "invalid_image", "unsupported image", "failed to decode image", "unable to decode image"} {
+		if strings.Contains(lower, phrase) {
+			return true
+		}
+	}
+	return false
+}
+
 // providerFailure deliberately recognizes only structured types, explicit
 // status codes and fixed transport signatures; arbitrary text is never echoed.
 func providerFailure(raw, source, text string) *Failure {
 	f := &Failure{Source: source, Code: "unknown", text: text}
 	if len(raw) == 0 || len(raw) > 16*1024 {
+		return f
+	}
+	// Fixed marker set by control.ts after checking the gateway's reset window.
+	if raw == "botsteam_upstream_cooldown" {
+		f.Code, f.Detail, f.Status = "rate_limit", "upstream_pool_cooldown", 429
 		return f
 	}
 	var payload struct {
@@ -43,13 +81,16 @@ func providerFailure(raw, source, text string) *Failure {
 		} `json:"error"`
 	}
 	kind := ""
-	if json.Unmarshal([]byte(raw), &payload) == nil {
+	if prefix, ok := jsonEnvelope(raw, &payload); ok {
 		kind, f.Status = payload.Type, payload.Status
 		if payload.Error != nil {
 			kind = payload.Error.Type
 			if payload.Error.Status != 0 {
 				f.Status = payload.Error.Status
 			}
+		}
+		if f.Status == 0 {
+			f.Status = prefix
 		}
 	} else if match := statusPrefix.FindStringSubmatch(strings.TrimSpace(raw)); match != nil {
 		f.Status, _ = strconv.Atoi(match[1])
@@ -69,6 +110,11 @@ func providerFailure(raw, source, text string) *Failure {
 	switch {
 	case strings.Contains(lower, "complexity 'xhigh' is not supported for this image model"), strings.Contains(lower, "complexity 'max' is not supported for this image model"), strings.Contains(lower, "complexity 'minimal' is not supported for this image model"), strings.Contains(lower, "complexity 'off' is not supported for this image model"):
 		f.Code = "image_parameter"
+	case strings.Contains(lower, "tos_violation"):
+		// Antigravity ToS suspension: terminal, never retried (see internal/acp).
+		f.Code, f.Detail = "account_suspended", "tos_violation"
+	case strings.Contains(lower, "quota_exhausted"):
+		f.Code = "quota"
 	case f.Status == 503 && strings.Contains(lower, "auth_unavailable: no auth available"):
 		f.Code, f.Detail = "unavailable", "upstream_auth_unavailable"
 	case kind == "authentication_error" || f.Status == 401:
@@ -89,12 +135,39 @@ func providerFailure(raw, source, text string) *Failure {
 		f.Code, f.Detail = "network", "timeout"
 	case kind == "overloaded_error" || f.Status == 500 || f.Status == 502 || f.Status == 503 || f.Status == 504 || strings.Contains(lower, "overloaded"):
 		f.Code = "unavailable"
+	case (kind == "invalid_request_error" || f.Status == 400 || f.Status == 0) && imageRejected(lower):
+		f.Code = "image_invalid"
 	case kind == "invalid_request_error" || f.Status == 400:
 		f.Code = "invalid_request"
 	case kind == "not_found_error" || f.Status == 404:
 		f.Code = "not_found"
 	}
+	if f.Code == "quota" || f.Code == "rate_limit" {
+		if d := ResetDelay(raw); d > 0 {
+			f.ResetSeconds = int((d + time.Second - 1) / time.Second)
+		}
+	}
 	return f
+}
+
+// Providers state a reset as "Resets in 4m42s", a quotaResetDelay field or a
+// google.rpc.RetryInfo retryDelay; all are Go-style durations.
+var resetDelayPattern = regexp.MustCompile(`(?i)(?:\bresets in |\bquotaResetDelay"?\s*:\s*"?|\bretryDelay"?\s*:\s*"?)((?:\d{1,9}(?:\.\d{1,9})?(?:ns|us|µs|μs|ms|h|m|s))+)`)
+
+// ResetDelay returns a bounded (1 s – 7 days) reset delay stated in text, or 0.
+func ResetDelay(text string) time.Duration {
+	if len(text) > 16*1024 {
+		text = text[:16*1024]
+	}
+	m := resetDelayPattern.FindStringSubmatch(text)
+	if m == nil {
+		return 0
+	}
+	d, err := time.ParseDuration(strings.ReplaceAll(m[1], "μs", "µs"))
+	if err != nil || d < time.Second || d > 7*24*time.Hour {
+		return 0
+	}
+	return d
 }
 
 func agentFailure(raw json.RawMessage) error {

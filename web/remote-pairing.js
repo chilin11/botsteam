@@ -4,7 +4,7 @@
 (function () {
   "use strict";
   const SVG = "http://www.w3.org/2000/svg";
-  const node = (tag, className, text) => { const el = document.createElement(tag); el.className = className || ""; if (text !== undefined) el.textContent = text; return el; };
+  const { node } = window.BotsTeamDom;
   const button = (label, kind) => { const el = node("button", `grok-btn ${kind || "grok-btn-subtle"}`, label); el.type = "button"; return el; };
 
   class RemotePairing {

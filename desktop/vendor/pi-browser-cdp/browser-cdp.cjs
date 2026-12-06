@@ -151,10 +151,28 @@ class BrowserCdp {
         await wc.debugger.sendCommand("Page.enable");
         await wc.debugger.sendCommand("DOM.enable");
         await wc.debugger.sendCommand("Accessibility.enable");
-        // Chromium ignores input on detached guests unless it emulates focus.
-        // This does not focus or attach a native window, so background tools can
-        // interact with their own page without disturbing the visible session.
-        await wc.debugger.sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true });
+    }
+    // BrowserHost serializes guest operations. Wake the page only for work that
+    // needs focus or compositor frames; attaching to read AX/console must not
+    // make a hidden page look visible indefinitely.
+    async withFocus(wc, run) {
+        await this.attach(wc);
+        try {
+            await wc.debugger.sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true });
+            return await run();
+        }
+        finally {
+            if (this.isAttached(wc)) {
+                try {
+                    await wc.debugger.sendCommand("Emulation.setFocusEmulationEnabled", { enabled: false });
+                }
+                catch {
+                    // Detaching releases Chromium's emulation if the renderer/session
+                    // changed during the command. A subsequent snapshot can reattach.
+                    this.detach(wc);
+                }
+            }
+        }
     }
     detach(wc) {
         const target = wc && !wc.isDestroyed() ? wc : null;
@@ -223,8 +241,6 @@ class BrowserCdp {
     async click(wc, uid) {
         const backendNodeId = this.requireUid(uid);
         await this.attach(wc);
-        await wc.debugger.sendCommand("Emulation.setFocusEmulationEnabled", { enabled: false });
-        await wc.debugger.sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true });
         const resolved = (await wc.debugger.sendCommand("DOM.resolveNode", { backendNodeId }));
         const objectId = resolved.object?.objectId;
         if (!objectId)

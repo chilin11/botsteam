@@ -7,6 +7,7 @@ import (
 	"errors"
 	"image"
 	"image/png"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -105,10 +106,26 @@ func TestAttachmentValidationAndPrivateFiles(t *testing.T) {
 		name string
 		body []byte
 	}{
-		{"../escape.txt", []byte("text")}, {"evil.pdf", []byte("%PDF-1.7")}, {"evil.exe", []byte("MZ")}, {"fake.png", []byte("<html>bad</html>")}, {"binary.txt", []byte{0, 1, 2}}, {"huge.txt", bytes.Repeat([]byte("x"), core.MaxAttachmentTextBytes+1)},
+		{"../escape.txt", []byte("text")}, {"a/b.txt", []byte("text")}, {"..", []byte("x")}, {"trailing.", []byte("x")}, {"empty.bin", nil},
 	} {
 		if _, err := s.CreateAttachment(ctx, scope, tc.name, tc.body); err == nil {
 			t.Fatalf("accepted %s", tc.name)
+		}
+	}
+	// Any other file is accepted. Content that is not a valid, small known
+	// format is opaque ("file"): never inlined, served only as a download.
+	for _, tc := range []struct {
+		name string
+		body []byte
+	}{
+		{"evil.pdf", []byte("%PDF-1.7")}, {"tool.exe", []byte("MZ")}, {"fake.png", []byte("<html>bad</html>")}, {"binary.txt", []byte{0, 1, 2}}, {"huge.txt", bytes.Repeat([]byte("x"), core.MaxAttachmentTextBytes+1)},
+	} {
+		a, err := s.CreateAttachment(ctx, scope, tc.name, tc.body)
+		if err != nil || a.Kind != "file" || a.MIMEType != "application/octet-stream" {
+			t.Fatalf("%s: %+v %v", tc.name, a, err)
+		}
+		if err = s.DeleteAttachment(ctx, a.ID, scope); err != nil {
+			t.Fatal(err)
 		}
 	}
 	a, err := s.CreateAttachment(ctx, scope, "safe.txt", []byte("safe"))
@@ -195,5 +212,97 @@ func TestAttachmentImagesAndOfficeExtraction(t *testing.T) {
 	}
 	if err = s.CreateTask(ctx, attachmentTask(ids[:2]...)); err == nil {
 		t.Fatal("combined image budget bypassed")
+	}
+}
+
+// A large opaque file streams to private storage, is never loaded as a prompt
+// input, and its workspace copy is read back with its digest verified.
+func TestLargeOpaqueAttachmentStreamsAndVerifies(t *testing.T) {
+	s, path := attachmentStore(t)
+	ctx := context.Background()
+	scope := core.AttachmentScope{ProjectID: "proj_botsteam", Channel: core.ChannelDirect, EmployeeID: "bot_frontend"}
+	data := bytes.Repeat([]byte{0, 1, 2, 0xff, 'z'}, (core.MaxAttachmentInlineBytes+4096)/5)
+	a, err := s.CreateAttachmentFrom(ctx, scope, "bundle.zip", bytes.NewReader(data))
+	if err != nil || a.Kind != "file" || a.Size != int64(len(data)) {
+		t.Fatalf("%+v %v", a, err)
+	}
+	if _, err = s.CreateAttachmentFrom(ctx, scope, "too-big.bin", io.LimitReader(zeroReader{}, core.MaxAttachmentBytes+1)); err == nil {
+		t.Fatal("accepted a file over 100 MiB")
+	}
+	entries, _ := os.ReadDir(path + ".attachments")
+	if len(entries) != 1 {
+		t.Fatalf("rejected upload left %d private files", len(entries))
+	}
+	task := attachmentTask(a.ID)
+	task.Channel = core.ChannelDirect
+	if err = s.CreateTask(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	inputs, err := s.TaskAttachmentInputs(ctx, task.ID)
+	if err != nil || len(inputs) != 1 || inputs[0].Data != nil || inputs[0].Text != "" {
+		t.Fatalf("opaque file entered the prompt inputs: %v %v", len(inputs), err)
+	}
+	reader, err := s.AttachmentReader(ctx, task.ID, *a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(reader)
+	reader.Close()
+	if err != nil || !bytes.Equal(got, data) {
+		t.Fatalf("workspace copy source differs: %v", err)
+	}
+	if _, err = s.AttachmentReader(ctx, "task_other", *a); err == nil {
+		t.Fatal("reader for another task")
+	}
+	// Tampered private bytes must fail the copy instead of reaching the project.
+	file := filepath.Join(path+".attachments", a.ID)
+	tampered := append([]byte(nil), data...)
+	tampered[10] ^= 1
+	if err = os.WriteFile(file, tampered, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reader, _ = s.AttachmentReader(ctx, task.ID, *a)
+	if _, err = io.ReadAll(reader); err == nil {
+		t.Fatal("tampered attachment copied without error")
+	}
+	reader.Close()
+	if err = s.SetAttachmentWorkspacePath(ctx, task.ID, a.ID, ".botsteam-uploads/direct-bot_frontend/bundle.zip"); err != nil {
+		t.Fatal(err)
+	}
+	stored, _ := s.GetTask(ctx, task.ID)
+	if len(stored.Attachments) != 1 || stored.Attachments[0].WorkspacePath != ".botsteam-uploads/direct-bot_frontend/bundle.zip" {
+		t.Fatalf("workspace path not recorded: %+v", stored.Attachments)
+	}
+}
+
+type zeroReader struct{}
+
+func (zeroReader) Read(p []byte) (int, error) {
+	clear(p)
+	return len(p), nil
+}
+
+func TestAttachmentWorkspacePathMigratesOldDatabase(t *testing.T) {
+	s, _ := attachmentStore(t)
+	ctx := context.Background()
+	scope := core.AttachmentScope{ProjectID: "proj_botsteam", Channel: core.ChannelDirect, EmployeeID: "bot_frontend"}
+	old, err := s.CreateAttachment(ctx, scope, "old.txt", []byte("old"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.db.Exec(`ALTER TABLE attachments DROP COLUMN workspace_path`); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.migrateV2(); err != nil {
+		t.Fatal(err)
+	}
+	task := attachmentTask(old.ID)
+	task.Channel = core.ChannelDirect
+	if err = s.CreateTask(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.GetTask(ctx, task.ID)
+	if err != nil || len(got.Attachments) != 1 || got.Attachments[0].WorkspacePath != "" || got.Attachments[0].Name != "old.txt" {
+		t.Fatalf("%+v %v", got, err)
 	}
 }

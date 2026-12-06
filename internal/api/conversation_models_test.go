@@ -53,6 +53,7 @@ func TestConversationModelAPIIsScopedValidatedAndRevisionChecked(t *testing.T) {
 		status int
 	}{
 		{body("wrong-project", 0, selected), 404},
+		{body(c.ProjectID, 0, core.ModelSelection{ProviderID: core.ACPProviderID, ModelID: "gemini", ThinkingLevel: "off"}), 400},
 		{body(c.ProjectID, 0, core.ModelSelection{ProviderID: "fixture", ModelID: "missing", ThinkingLevel: "high"}), 400},
 		{body(c.ProjectID, 0, core.ModelSelection{ProviderID: "fixture", ModelID: "chat-model", ThinkingLevel: "xhigh"}), 400},
 		{`{"project_id":"` + c.ProjectID + `","employee_id":"bot_leader","revision":0}`, 400},

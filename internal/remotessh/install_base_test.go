@@ -84,7 +84,7 @@ func TestBrowseEmptyStartsAtActualAccountHome(t *testing.T) {
 	if err = json.Unmarshal(raw, &result); err != nil {
 		t.Fatal(err)
 	}
-	canonical, _ := filepath.EvalSymlinks(home)
+	canonical := evalSymlinks(t, home)
 	if result.Path != canonical || len(result.Entries) != 1 || result.Entries[0] != "project" {
 		t.Fatalf("not account home: %+v", result)
 	}

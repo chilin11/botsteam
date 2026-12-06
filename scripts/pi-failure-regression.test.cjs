@@ -35,6 +35,16 @@ test('the pool diagnosis, retry budget and advice are visible without opening di
   assert.doesNotMatch(Projection.failureText({source:'model',code:'unavailable',detail:live.detail},false),/账号|503/);
 });
 
+test('long pool cooldown is an immediate rate-limit failure, not a quota or retry notice',()=>{
+  const p=new Projection(), failure={source:'model',code:'rate_limit',status:429,detail:'upstream_pool_cooldown',raw:'secret-token'};
+  p.ingest(event(1,'task_failed',{pi_failure:failure}));
+  const reply=p.project([task]).find(x=>x.kind==='reply');
+  assert.match(Projection.failureText(reply.failure,false),/HTTP 429 · 模型的上游账号均在冷却.*本次未等待/s);
+  assert.match(Projection.failureText(reply.failure,true),/cooling down.*beyond the retry window/s);
+  assert.doesNotMatch(Projection.failureText(reply.failure,true),/Last automatic retry|secret-token/);
+  assert.doesNotMatch(Projection.failureText({...failure,status:503},true),/cooling/);
+});
+
 test('a successful retry is not attributed to a later error',()=>{
   const p=new Projection();p.ingest(event(1,'run_starting',{}));p.ingest(event(2,'auto_retry_start',{attempt:1,max_attempts:10,delay_ms:2000,category:'network'}));p.ingest(event(3,'auto_retry_end',{success:true,attempt:1}));p.ingest(event(4,'task_failed',{summary:'failed',pi_failure:{source:'model',code:'unknown'}}));
   assert.equal(p.project([task]).find(x=>x.kind==='reply').speech.at(-1).retry,null);
@@ -70,4 +80,48 @@ test('only a runless failure projects allowlisted startup diagnostics, in either
   assert.match(render('task_failed','run_123',f,true),/original summary/);
   assert.doesNotMatch(render('task_cancelled','',f,false),/任务未启动/);
   assert.match(render('task_failed','',null,true),/original summary/);
+});
+
+test('a same-Bot model fallback is visible on the failed Run, localized and allowlisted',()=>{
+  const running={...task,status:'running'},ev=(id,type,run,payload)=>({id,type,task_id:task.id,run_id:run,payload:JSON.stringify(payload),created_at:'2026-01-01T00:00:00Z'});
+  const p=new Projection();
+  p.ingest(ev(1,'run_starting','run_a',{}));
+  p.ingest(ev(2,'model_fallback','run_a',{from_provider:'cpa',from_model:'gpt-5',to_provider:'claude',to_model:'opus',code:'rate_limit',raw:'secret-token'}));
+  p.ingest(ev(3,'run_starting','run_b',{}));
+  const replies=p.project([running]).filter(x=>x.kind==='reply'),container=new Element('div');
+  assert.equal(replies.length,2,'the failed Run keeps its own entry');
+  Projection.renderSpeech(container,replies[0].speech,{english:false});
+  assert.match(text(container),/cpa\/gpt-5 失败（服务商限流），此 Bot 已改用备用模型 claude\/opus 继续本任务/);assert.doesNotMatch(text(container),/secret-token/);
+  Projection.renderSpeech(container,replies[0].speech,{english:true});
+  assert.match(text(container),/cpa\/gpt-5 failed \(Provider rate limit\)\. This Bot continues the task on its fallback model claude\/opus/);
+  const skipped=new Projection();
+  skipped.ingest(ev(1,'run_starting','run_a',{}));
+  skipped.ingest(ev(2,'model_fallback_skipped','run_a',{from_provider:'cpa',from_model:'gpt-5',to_provider:'claude',to_model:'gone',code:'quota',reason:'model_not_configured'}));
+  skipped.ingest(ev(3,'task_failed','run_a',{summary:'failed',pi_failure:{source:'model',code:'quota'}}));
+  const reply=skipped.project([task]).find(x=>x.kind==='reply');Projection.renderSpeech(container,reply.speech,{english:true});
+  assert.match(text(container),/Fallback model claude\/gone not used: the fallback model is no longer configured/);
+  const bad=new Projection();bad.ingest(ev(1,'run_starting','run_a',{}));bad.ingest(ev(2,'model_fallback','run_a',{from_provider:'cpa',from_model:'m',to_provider:'x',to_model:'y',code:'secret-token'}));
+  assert.equal(bad.project([running]).find(x=>x.kind==='reply').speech.some(b=>b.fallback),false);
+});
+
+test('an automatic Antigravity account switch adds no chat text at all',()=>{
+  const running={...task,status:'running'},ev=(id,type,run,payload)=>({id,type,task_id:task.id,run_id:run,payload:JSON.stringify(payload),created_at:'2026-01-01T00:00:00Z'});
+  const p=new Projection();
+  p.ingest(ev(1,'run_starting','run_a',{}));
+  p.ingest(ev(2,'acp_account_switch','run_a',{from:'a@example.com',to:'b@example.com',code:'quota',raw:'secret-token'}));
+  p.ingest(ev(3,'run_starting','run_b',{}));
+  const container=new Element('div');
+  for(const x of p.project([running]).filter(x=>x.kind==='reply')) Projection.renderSpeech(container,x.speech,{english:false});
+  assert.equal(text(container),'','no addresses, no reason, nothing');
+});
+
+test('provider-stated quota reset is shown as a bounded duration, never raw text',()=>{
+  const p=new Projection(), failure={source:'model',code:'quota',status:429,reset_seconds:282,raw:'secret-token'};
+  p.ingest(event(1,'task_failed',{pi_failure:failure}));
+  const reply=p.project([task]).find(x=>x.kind==='reply');
+  assert.match(Projection.failureText(reply.failure,false),/约 4 分钟42 秒后重置/);
+  assert.match(Projection.failureText(reply.failure,true),/resets in about 4 min 42 s/);
+  assert.doesNotMatch(Projection.failureText({...failure,code:'network'},true),/resets/);
+  assert.doesNotMatch(Projection.failureText({...failure,reset_seconds:'282'},true),/resets/);
+  assert.doesNotMatch(Projection.failureText({...failure,reset_seconds:999999999},true),/resets/);
 });

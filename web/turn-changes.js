@@ -1,34 +1,47 @@
-// Read-only "what this turn changed" summary from durable member handoffs.
-// Paths come from persisted deliveries, never from the current Git state.
+// Read-only turn file list from successful tool events and durable deliveries.
+// The diff uses only retained changes from that turn, never the current Git state.
 (function () {
   "use strict";
   const terminal = status => ["completed", "failed", "cancelled", "interrupted"].includes(status);
-  const node = (tag, cls, text) => { const el = document.createElement(tag); el.className = cls; if (text !== undefined) el.textContent = text; return el; };
+  const { node } = window.BotsTeamDom;
   const VISIBLE = 12;
+  // These are literal filenames from tools, not Markdown URLs (# and % are data).
+  function receiptPath(value, root) {
+    if (typeof value !== "string" || /[\\\x00-\x1f]|\[(?:bounded|redacted)\]/.test(value)) return null;
+    const prefix = String(root || "").replace(/\\/g, "/").replace(/\/+$/, "");
+    const path = (prefix && value.startsWith(prefix + "/") ? value.slice(prefix.length+1) : value).replace(/^(\.\/)+/, "");
+    return path.length <= 512 && !/[\\:\x00-\x1f]/.test(path) && path.split("/").every(part => part && part !== "." && part !== "..") ? path : null;
+  }
   class TurnChanges {
     // options: api(url), project(), language(), open(path), name(employeeID)
     constructor(options) { this.o = options; this.cards = new Map(); this.requests = new Map(); this.scope = ""; }
     // Re-selecting the same project keeps cached summaries; stamps still detect changes.
     reset() { const scope = this.o.project()?.id || ""; if (scope === this.scope && this.cards.size) return; this.cards.clear(); this.requests.clear(); this.scope = scope; }
     text(zh, en) { return this.o.language() === "en" ? en : zh; }
-    // Returns the card for a settled team turn, or null while members still run.
     card(group, latest) {
-      const project = this.o.project();
-      if (!project || !group.children.length || !group.children.every(task => terminal(task.status))) return null;
+      const project = this.o.project(), root = group.root;
+      if (!project || (root?.project_id && root.project_id !== project.id) || !group.children.every(task => terminal(task.status))) return null;
+      const rootPaths = (group.entries || []).find(entry => entry.kind === "user" && entry.task.id === group.id)?.changedFiles || [];
+      const paths = rootPaths.filter(path => receiptPath(path, window.BotsTeamWorkspace.root(project)));
+      const rootFiles = root && paths.length ? {task_id:root.id, employee_id:root.assigned_employee_id, status:root.status, changed_files:paths, observed:true} : null;
+      if (!group.children.length && (!rootFiles || !terminal(root.status))) return null;
       if (this.scope !== project.id) this.reset();
       // Order-independent: replayed events can reorder members without changing them.
       const stamp = group.children.map(task => `${task.id}:${task.status}:${task.updated_at || ""}`).sort().join("|");
+      const rootStamp = JSON.stringify(rootFiles);
       let entry = this.cards.get(group.id);
       if (!entry) {
         const el = node("details", "turn-changes"), summary = node("summary", "turn-changes-head"), title = node("span", "turn-changes-title"), meta = node("span", "turn-changes-meta"), body = node("div", "turn-changes-body");
         summary.append(title, meta); el.append(summary, body); el.dataset.parentTaskId = group.id;
-        entry = { el, title, meta, body, stamp: "", data: null, expanded: false };
+        entry = { el, title, meta, body, projectID:project.id, stamp: null, data: null, expanded: false, rootFiles:null, rootStamp:"" };
         el.open = false;
         el.addEventListener("toggle", () => { if (el.open) this.load(group.id, entry); });
         this.cards.set(group.id, entry);
       }
-      if (entry.stamp !== stamp) { entry.stamp = stamp; entry.data = null; entry.body.replaceChildren(); }
-      this.render(entry);
+      const changed = entry.stamp !== stamp || entry.rootStamp !== rootStamp || entry.language !== this.o.language();
+      if (entry.stamp !== stamp) { entry.stamp = stamp; entry.data = group.children.length ? null : []; entry.body.replaceChildren(); }
+      entry.rootStamp = rootStamp; entry.rootFiles = rootFiles; entry.language = this.o.language();
+      if (changed) this.render(entry);
       if (entry.el.open) this.load(group.id, entry);
       return entry.el;
     }
@@ -63,11 +76,12 @@
       const root = window.BotsTeamWorkspace.root(this.o.project()) || "", files = new Map(), shell = [], reported = [];
       for (const member of members) {
         const name = this.o.name(member.employee_id) || member.employee_id;
-        const paths = [...new Set((member.changed_files || []).map(path => window.BotsTeamMessages.localPath(path, root)).filter(Boolean))];
+        const paths = [...new Set((member.changed_files || []).map(path => receiptPath(path, root)).filter(Boolean))];
         if (member.shell) shell.push(name);
         if (paths.length && !member.observed) reported.push(name);
         for (const path of paths) {
-          const file = files.get(path) || { path, members: [], incomplete: false };
+          const file = files.get(path) || { path, members: [], owners: [], incomplete: false };
+          file.owners.push({task:member.task_id, name});
           if (!file.members.includes(name)) file.members.push(name);
           if (member.status !== "completed") file.incomplete = true;
           files.set(path, file);
@@ -86,7 +100,7 @@
         } else if (entry.loading) entry.body.replaceChildren(node("p", "turn-changes-note", this.text("读取成员交付…", "Reading member deliveries…")));
         return;
       }
-      const view = this.summarize(entry.data), { files } = view;
+      const view = this.summarize(entry.rootFiles ? [entry.rootFiles, ...entry.data] : entry.data), { files } = view;
       entry.meta.textContent = files.length ? this.text(`${files.length} 个文件 · ${view.owners} 位成员`, `${files.length} file${files.length === 1 ? "" : "s"} · ${view.owners} member${view.owners === 1 ? "" : "s"}`) : this.text("无文件改动记录", "No file changes recorded");
       const parts = [];
       if (files.length) {
@@ -97,9 +111,12 @@
           if (file.members.length > 1) flags.push(this.text("多人修改", "edited by several"));
           if (file.incomplete) flags.push(this.text("含未完成成员", "includes unfinished work"));
           button.dataset.incomplete = String(file.incomplete);
-          button.append(node("span", "turn-changes-path", file.path), node("span", "turn-changes-who", flags.join(" · ")));
-          button.title = `${file.path}\n${flags.join(" · ")}`;
-          button.addEventListener("click", () => this.o.open(file.path, "diff"));
+          const label = this.text("查看差异", "View diff");
+          const tail = node("span", "turn-changes-action", label); tail.setAttribute("aria-hidden", "true");
+          button.append(node("span", "turn-changes-path", file.path), node("span", "turn-changes-who", flags.join(" · ")), tail);
+          button.title = `${label} · ${file.path}\n${flags.join(" · ")}`;
+          button.setAttribute("aria-label", `${label} · ${file.path}`);
+          button.addEventListener("click", () => this.o.open(file.path, entry.el.dataset.parentTaskId, entry.projectID, file.owners));
           item.appendChild(button); list.appendChild(item);
         }
         parts.push(list);
@@ -109,12 +126,33 @@
           parts.push(more);
         }
       }
-      parts.push(node("p", "turn-changes-note", this.text("来自成员持久交付中引擎观测到的 write/edit，不是当前 Git 状态；检查结论以各成员交付为准。", "From engine-observed write/edit in persisted member deliveries, not the current Git state; check results remain member-reported.")));
+      parts.push(node("p", "turn-changes-note", this.text("来自本轮写入事件和成员交付，不是当前 Git 状态。点击文件查看当时保留的差异。", "From recorded writes and member deliveries, not the current Git state. Select a file to view its retained diff.")));
       if (view.reported.length) parts.push(node("p", "turn-changes-note", this.text(`${view.reported.join("、")} 的文件为旧版成员自报，未经引擎观测。`, `Files from ${view.reported.join(", ")} are legacy member reports, not engine-observed.`)));
       if (view.shell.length) parts.push(node("p", "turn-changes-note", this.text(`${view.shell.join("、")} 运行或尝试过终端命令，其文件影响未逐项追踪。`, `${view.shell.join(", ")} ran or attempted shell commands; their file effects were not tracked per path.`)));
       entry.body.replaceChildren(...parts);
     }
   }
+  TurnChanges.renderPatch = (viewer, data, english, employeeName, owners) => {
+    const t = (zh, en) => english ? en : zh, ops = data.operations, content = node("div", "diff-content");
+    viewer.replaceChildren(content);
+    const note = text => content.appendChild(node("p", "turn-changes-note", text));
+    if (!ops.length) return note(t("没有保留该文件的差异。写入可能来自旧轮次、已过期的记录、二进制，或未提供差异的 Shell / 原生工具。不会读取当前文件替代。", "Diff unavailable: the receipt may be old or expired, binary, or from a shell or native tool that did not report a diff. The current file is not a substitute."));
+    note(t("按写入顺序显示当时保留的增删行，不是当前 Git 状态或整轮净差异。", "Retained additions and deletions, in write order. This is neither the current Git state nor a net turn diff."));
+    if (data.omitted_earlier) note(t("仅显示最近 32 次写入。", "Only the latest 32 writes are shown."));
+    for (const owner of owners || []) if (!ops.some(op => op.task_id === owner.task)) note(t(`${owner.name}：没有保留的差异。`, `${owner.name}: no retained diff.`));
+    for (const op of ops) {
+      const group = node("section", "diff-hunk"), who = employeeName?.(op.employee_id) || op.employee_id, time = new Date(op.at).toLocaleTimeString(english ? "en" : "zh");
+      const tool = op.source === "acp" ? t("Antigravity 工具报告", "Antigravity tool report") : op.tool;
+      const head = node("div", "diff-hunk-header", `${who} · ${tool} · ${time}${op.created ? t(" · 新建", " · created") : ""}`); head.title = `${op.task_id} · ${op.at}`; group.appendChild(head); content.appendChild(group);
+      if (op.reason || !op.lines?.length) {
+        group.appendChild(node("p", "turn-changes-note", op.reason === "private" ? t("涉及可能的敏感数据，未保留差异。", "Potentially sensitive data; diff not retained.") : op.reason ? t("改动超过记录上限，未保留差异。", "Change exceeded the retention limit; diff unavailable.") : t("已写入，文本没有变化。", "Write completed with no text change."))); continue;
+      }
+      for (const line of op.lines) {
+        const row = node("div", `diff-line ${line.kind === "+" ? "add" : "del"}`), text = line.text.endsWith("\r\n") ? line.text.slice(0,-2) + " ␍" : line.text.endsWith("\n") ? line.text.slice(0,-1) : line.text + t(" 〔无行尾换行〕", " [no final newline]");
+        row.append(node("span", "diff-line-gutter", line.kind), node("span", "diff-line-text", `${line.number} │ ${text}`)); group.appendChild(row);
+      }
+    }
+  };
   // Group chat: the settled-turn cards ("本轮改动", "本轮用量") collapse into one
   // line of small links under the Leader's summary. Each link opens its card's
   // existing body below; loading and data stay inside the cards themselves. The
@@ -149,5 +187,6 @@
     if (card?._link && card._summary && card._link.children.length) card._summary.append(...Array.from(card._link.children));
     return card;
   };
+  TurnChanges.receiptPath = receiptPath;
   window.BotsTeamTurnChanges = TurnChanges;
 })();

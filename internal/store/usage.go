@@ -28,7 +28,7 @@ func (s *Store) TurnUsage(ctx context.Context, id string) (*core.TurnUsage, erro
 		return nil, err
 	}
 	defer tx.Rollback()
-	return turnUsage(ctx, tx, id)
+	return turnUsage(ctx, tx, id, true)
 }
 
 // ConversationUsage reports every root round of the conversation that owns root
@@ -80,7 +80,7 @@ func (s *Store) ConversationUsage(ctx context.Context, id string) (*core.Convers
 	rows.Close()
 	for i := range u.Turns {
 		turn := &u.Turns[i]
-		round, err := turnUsage(ctx, tx, turn.TaskID)
+		round, err := turnUsage(ctx, tx, turn.TaskID, false)
 		if err != nil {
 			return nil, err
 		}
@@ -89,13 +89,14 @@ func (s *Store) ConversationUsage(ctx context.Context, id string) (*core.Convers
 			continue
 		}
 		turn.Ready, turn.Complete, turn.Tokens, turn.Bots = true, round.Complete, round.Tokens, len(round.Bots)
+		turn.Speed = round.Speed
 		turn.KnownRuns, turn.MissingRuns, turn.PartialRuns = round.KnownRuns, round.MissingRuns, round.PartialRuns
 	}
 	u.Summarize()
 	return u, nil
 }
 
-func turnUsage(ctx context.Context, tx *sql.Tx, id string) (*core.TurnUsage, error) {
+func turnUsage(ctx context.Context, tx *sql.Tx, id string, includeDiagnostics bool) (*core.TurnUsage, error) {
 	u := &core.TurnUsage{TaskID: id}
 	var parent string
 	var status core.TaskStatus
@@ -151,10 +152,11 @@ func turnUsage(ctx context.Context, tx *sql.Tx, id string) (*core.TurnUsage, err
 	rows.Close()
 	// Each run contributes its LAST snapshot only. Event task/run identity must
 	// agree; legacy cumulative session snapshots have no reliable run scope.
-	// The snapshot is looked up per run through ix_events_task, newest first: a
+	// The snapshot is looked up per run through ix_events_task_type, newest first: a
 	// window over events would scan the whole table for every round.
-	query := usageTree + `SELECT r.task_id,r.employee_id,CASE WHEN r.effective_model<>'' THEN r.effective_model ELSE r.model_id END,r.status,r.finished_at,
-	 COALESCE((SELECT e.payload FROM events e WHERE e.task_id=r.task_id AND e.run_id=r.id AND e.type='context_usage' ORDER BY e.id DESC LIMIT 1),'')
+	query := usageTree + `SELECT r.id,r.task_id,r.employee_id,CASE WHEN r.effective_model<>'' THEN r.effective_model ELSE r.model_id END,r.status,r.finished_at,
+	 COALESCE((SELECT e.payload FROM events e WHERE e.task_id=r.task_id AND e.run_id=r.id AND e.type='context_usage' ORDER BY e.id DESC LIMIT 1),''),
+	 COALESCE((SELECT e.payload FROM events e WHERE e.task_id=r.task_id AND e.run_id=r.id AND e.type='model_observation' ORDER BY e.id DESC LIMIT 1),'')
 	FROM tree CROSS JOIN runs r WHERE r.task_id=tree.id ORDER BY r.started_at,r.rowid`
 	rows, err = tx.QueryContext(ctx, query, id, id)
 	if err != nil {
@@ -163,9 +165,9 @@ func turnUsage(ctx context.Context, tx *sql.Tx, id string) (*core.TurnUsage, err
 	defer rows.Close()
 	total := core.TokenUsage{}
 	for rows.Next() {
-		var taskID, employee, model, runStatus, raw string
+		var runID, taskID, employee, model, runStatus, raw, observation string
 		var finished sql.NullTime
-		if err = rows.Scan(&taskID, &employee, &model, &runStatus, &finished, &raw); err != nil {
+		if err = rows.Scan(&runID, &taskID, &employee, &model, &runStatus, &finished, &raw, &observation); err != nil {
 			return nil, err
 		}
 		if !finished.Valid || (runStatus != string(core.RunSettled) && runStatus != string(core.RunFailed) && runStatus != string(core.RunAborted)) {
@@ -175,6 +177,9 @@ func turnUsage(ctx context.Context, tx *sql.Tx, id string) (*core.TurnUsage, err
 			// Only the latest root Run may describe the main chat. A newer
 			// missing/partial snapshot clears older occupancy rather than guessing.
 			u.MainContext = turnContextSnapshot(raw)
+			if includeDiagnostics {
+				u.MainRuns = append(u.MainRuns, core.MainRunUsage{RunID: runID, Model: model})
+			}
 		}
 		bot := botFor(employee)
 		bot.Runs++
@@ -191,6 +196,14 @@ func turnUsage(ctx context.Context, tx *sql.Tx, id string) (*core.TurnUsage, err
 			}
 		}
 		tokens, final, known := usageSnapshot(raw)
+		if bot.Speed == nil {
+			bot.Speed = &core.ResponseSpeed{}
+		}
+		speed := runSpeedSnapshot(observation)
+		// The final snapshot only checks coverage. Never use its output as the
+		// numerator for a different (or partially observed) set of requests.
+		speed.Partial = speed.Partial || !known || !final || tokens.Output != speed.OutputTokens || runStatus != string(core.RunSettled)
+		addSpeed(bot.Speed, speed)
 		if !known {
 			bot.MissingRuns++
 			u.MissingRuns++
@@ -208,16 +221,102 @@ func turnUsage(ctx context.Context, tx *sql.Tx, id string) (*core.TurnUsage, err
 	if err = rows.Err(); err != nil {
 		return nil, err
 	}
+	var speed core.ResponseSpeed
 	for _, employee := range order {
+		if b := bots[employee]; b.Speed != nil {
+			addSpeed(&speed, *b.Speed)
+			if b.Speed.MeasuredCalls == 0 {
+				b.Speed = nil
+			}
+		}
 		sort.Strings(bots[employee].Models)
 		u.Bots = append(u.Bots, *bots[employee])
+	}
+	if speed.MeasuredCalls > 0 {
+		u.Speed = &speed
 	}
 	u.Ready = true
 	u.Complete = u.MissingRuns == 0 && u.PartialRuns == 0
 	if u.KnownRuns > 0 || u.MissingRuns == 0 {
 		u.Tokens = &total
 	}
+	if len(u.MainRuns) > 0 {
+		if err := readMainRunDiagnostics(ctx, tx, id, u.MainRuns); err != nil {
+			return nil, err
+		}
+	}
 	return u, nil
+}
+
+// One task-indexed pass, only for the settled single-turn detail. Reports can
+// arrive out of order: the earliest available record is not necessarily call 1.
+func readMainRunDiagnostics(ctx context.Context, tx *sql.Tx, taskID string, runs []core.MainRunUsage) error {
+	byID := make(map[string]*core.MainRunUsage, len(runs))
+	for i := range runs {
+		byID[runs[i].RunID] = &runs[i]
+	}
+	// "+id": seek ix_events_task_type and sort the matches rather than walk every event of the task.
+	rows, err := tx.QueryContext(ctx, `SELECT run_id,type,payload FROM events WHERE task_id=? AND type IN ('session_context','model_observation') ORDER BY +id`, taskID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var runID, kind string
+		var raw []byte
+		if err := rows.Scan(&runID, &kind, &raw); err != nil {
+			return err
+		}
+		run := byID[runID]
+		if run == nil {
+			continue
+		}
+		switch kind {
+		case "session_context":
+			var session struct{ Reason string }
+			if json.Unmarshal(raw, &session) == nil && session.Reason != "" && session.Reason != "unknown" {
+				handover := session.Reason == "main_handover"
+				run.MainHandover = &handover
+			}
+		case "model_observation":
+			var obs struct {
+				Call    int
+				Settled bool
+				Tokens  struct{ Input, CacheWrite, CacheRead *int64 }
+			}
+			if run.FirstRequest == nil && json.Unmarshal(raw, &obs) == nil && obs.Call == 1 && obs.Settled {
+				valid := func(n *int64) *int64 {
+					if n != nil && *n >= 0 && *n <= 1_000_000_000 {
+						return n
+					}
+					return nil
+				}
+				run.FirstRequest = &core.RequestInput{Input: valid(obs.Tokens.Input), CacheWrite: valid(obs.Tokens.CacheWrite), CacheRead: valid(obs.Tokens.CacheRead)}
+			}
+		}
+	}
+	return rows.Err()
+}
+
+func runSpeedSnapshot(raw string) core.ResponseSpeed {
+	var record struct {
+		Speed core.ResponseSpeed `json:"run_speed"`
+	}
+	if raw != "" && json.Unmarshal([]byte(raw), &record) == nil {
+		s := record.Speed
+		calls := int64(s.MeasuredCalls)
+		if calls > 0 && calls <= 128 && s.OutputTokens >= calls && s.OutputTokens <= calls*1_000_000_000 && s.DurationMS >= calls && s.DurationMS <= calls*604_800_000 {
+			return s
+		}
+	}
+	return core.ResponseSpeed{Partial: true}
+}
+
+func addSpeed(sum *core.ResponseSpeed, sample core.ResponseSpeed) {
+	sum.OutputTokens += sample.OutputTokens
+	sum.DurationMS += sample.DurationMS
+	sum.MeasuredCalls += sample.MeasuredCalls
+	sum.Partial = sum.Partial || sample.Partial
 }
 
 func usageSnapshot(raw string) (core.TokenUsage, bool, bool) {

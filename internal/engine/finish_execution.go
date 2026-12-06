@@ -45,8 +45,13 @@ func (e *Engine) finishExecution(j *job, t *core.Task, cause store.PreRunFailure
 		summary = "No model configured: add a model service in Settings → Providers, then send again"
 	}
 	h := BuildHandoff(t.ID, t.AssignedEmployeeID, "", summary, "", nil, "", "Inspect workspace; test results not verified", 1)
+	// A Run created by the attempt must not stay "starting" forever when its own
+	// terminal write failed; the store closes it only if still unfinished.
+	e.mu.Lock()
+	runID := j.runID
+	e.mu.Unlock()
 	if startup {
-		return errors.Join(result, e.store.FinalizeStartupFailure(cleanup, t.ID, summary, h, cause))
+		return errors.Join(result, e.store.FinalizeStartupFailure(cleanup, t.ID, runID, summary, h, cause))
 	}
-	return errors.Join(result, e.store.FinalizeTask(cleanup, t.ID, "", status, rs, summary, "", h))
+	return errors.Join(result, e.store.FinalizeTask(cleanup, t.ID, runID, status, rs, summary, "", h))
 }

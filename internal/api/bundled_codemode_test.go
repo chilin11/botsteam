@@ -37,7 +37,7 @@ func TestBundledCodemodeScriptWritesThroughGo(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	root, _ = filepath.EvalSymlinks(root)
+	root = evalSymlinks(t, root)
 	script := `await tools.write({ path: "out.txt", content: "hello codemode\n" }); return await tools.read({ path: "out.txt" });`
 	var mu sync.Mutex
 	var bodies []string

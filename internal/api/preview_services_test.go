@@ -36,7 +36,7 @@ func TestLocalPreviewServiceOutlivesRequestsAndStopsExplicitly(t *testing.T) {
 	srv, db, request := setupTestServer(t)
 	defer db.Close()
 	t.Cleanup(func() { api.StopPreviewServices(context.Background()) })
-	root, _ := filepath.EvalSymlinks(t.TempDir())
+	root := evalSymlinks(t, t.TempDir())
 	os.WriteFile(filepath.Join(root, "index.html"), []byte("<h1>service ok</h1>"), 0o600)
 	p, _ := db.GetProject(context.Background(), "proj_botsteam")
 	p.RootPath = root

@@ -65,6 +65,7 @@ type scheduledReply struct {
 }
 type scheduledFixture struct {
 	eng      *engine.Engine
+	server   *api.Server
 	db       *store.Store
 	root     string
 	ctx      context.Context
@@ -148,6 +149,7 @@ func newScheduledFixture(t *testing.T, reply func(scheduledModelRequest, int) sc
 		return engine.RunSetup{ExtensionPath: extension, Env: map[string]string{"BOTSTEAM_BRIDGE_URL": bridgeURL + "/api/runtime", "BOTSTEAM_RUN_TOKEN": token, "PI_OFFLINE": "1", "PI_TELEMETRY": "0"}, Cleanup: cleanup}, nil
 	}})
 	srv := api.NewServer(f.db, f.eng, nil, root)
+	f.server = srv
 	srv.ConfigureServices(api.Services{Permissions: broker, DataDir: filepath.Join(dir, "private")})
 	bridge := httptest.NewServer(srv)
 	bridgeURL = bridge.URL

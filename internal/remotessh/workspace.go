@@ -15,6 +15,14 @@ type fileRequest struct {
 	Offset    int64               `json:"offset,omitempty"`
 	Length    int                 `json:"length,omitempty"`
 	Search    *search.GrepRequest `json:"search,omitempty"`
+	Upload    *uploadFields       `json:"upload,omitempty"`
+}
+type uploadFields struct {
+	Token  string `json:"token"`
+	Data   []byte `json:"data,omitempty"`
+	Total  int64  `json:"total"`
+	SHA256 string `json:"sha256,omitempty"`
+	Abort  bool   `json:"abort,omitempty"`
 }
 type remoteWorkspace struct {
 	c   *connection
@@ -102,15 +110,32 @@ func (w *remoteWorkspace) ReadChunk(ctx context.Context, p string, offset int64,
 	return out, e
 }
 
+// WriteChunk sends one upload piece (≤ MaxChunkBytes); older helpers reject the kind.
+func (w *remoteWorkspace) WriteChunk(ctx context.Context, c UploadChunk) error {
+	if len(c.Data) > MaxChunkBytes {
+		return errors.New("upload chunk too large")
+	}
+	req := fileRequest{Workspace: w.ref, Path: c.Path, Offset: c.Offset, Upload: &uploadFields{Token: c.Token, Data: c.Data, Total: c.Total, SHA256: c.SHA256, Abort: c.Abort}}
+	e := w.c.peer.call(ctx, "", "write_chunk", req, nil)
+	if e != nil && e.Error() == "helper request kind forbidden" {
+		return ErrHelperOutdated
+	}
+	return e
+}
+
+// Distinct frame kinds fail closed on helpers that only understand the old
+// symlink-following search. Never retry those requests using the old kinds.
+const grepNoFollow, findNoFollow = "grep_nofollow", "find_nofollow"
+
 // Grep and Find run on the helper inside the frozen tool Run (when bound) so a
 // stopped Run cannot keep reading; older helpers reject the request kind.
 func (w *remoteWorkspace) Grep(ctx context.Context, req search.GrepRequest) (search.GrepResult, error) {
 	var out search.GrepResult
-	return out, w.search(ctx, "grep", req, &out)
+	return out, w.search(ctx, grepNoFollow, req, &out)
 }
 func (w *remoteWorkspace) Find(ctx context.Context, req search.FindRequest) (search.FindResult, error) {
 	var out search.FindResult
-	return out, w.search(ctx, "find", search.GrepRequest{Pattern: req.Pattern, Path: req.Path, Limit: req.Limit}, &out)
+	return out, w.search(ctx, findNoFollow, search.GrepRequest{Pattern: req.Pattern, Path: req.Path, Limit: req.Limit}, &out)
 }
 func (w *remoteWorkspace) search(ctx context.Context, kind string, req search.GrepRequest, out any) error {
 	handle := ""

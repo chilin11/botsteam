@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"botsteam/internal/core"
+	"botsteam/internal/piruntime"
 )
 
 var ErrQuestionInactive = errors.New("question or its Run is no longer active")
@@ -296,4 +297,52 @@ func (e *Engine) AbandonQuestion(ctx context.Context, taskID, runID, callID, id 
 	}
 	view := questionCopy(pending.view)
 	return &view, nil
+}
+
+// acpAsker binds askACP to one Run for piruntime.Config.ACPAsk.
+func (e *Engine) acpAsker(taskID, runID string) func(context.Context, string, piruntime.ACPQuestion) (piruntime.ACPAnswer, error) {
+	return func(ctx context.Context, callID string, q piruntime.ACPQuestion) (piruntime.ACPAnswer, error) {
+		return e.askACP(ctx, taskID, runID, callID, q)
+	}
+}
+
+// askACP routes one native Antigravity question through the same flow as Pi's
+// ask_user and waits for the user. A stopped turn retires the question; the
+// answer is data only, never a permission grant.
+func (e *Engine) askACP(ctx context.Context, taskID, runID, callID string, q piruntime.ACPQuestion) (piruntime.ACPAnswer, error) {
+	cancelled := piruntime.ACPAnswer{Choice: -1, Cancelled: true}
+	input := QuestionInput{Question: q.Question}
+	for _, o := range q.Options {
+		input.Options = append(input.Options, QuestionOption{Label: o.Label, Description: o.Description})
+	}
+	view, err := e.CreateQuestion(ctx, taskID, runID, callID, input)
+	if err != nil {
+		return cancelled, err
+	}
+	e.mu.Lock()
+	pending := e.questions[view.ID]
+	e.mu.Unlock()
+	if pending == nil {
+		return cancelled, ErrQuestionInactive
+	}
+	select {
+	case <-pending.done:
+	case <-ctx.Done():
+		cleanup, cancel := e.cleanupContext()
+		_, _ = e.AbandonQuestion(cleanup, taskID, runID, callID, view.ID)
+		cancel()
+		return cancelled, ctx.Err()
+	}
+	e.mu.Lock()
+	final := questionCopy(pending.view)
+	e.mu.Unlock()
+	a := final.Answer
+	switch {
+	case final.Status != "answered" || a == nil || a.Cancelled:
+		return cancelled, nil
+	case a.ChoiceIndex != nil:
+		return piruntime.ACPAnswer{Choice: *a.ChoiceIndex}, nil
+	default:
+		return piruntime.ACPAnswer{Choice: -1, Text: a.Text}, nil
+	}
 }

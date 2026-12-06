@@ -48,12 +48,14 @@ func activityPath(value string, limit int) string {
 // stay out of events; successful executor-provided numbers are projected alone.
 func toolEventPayload(raw []byte) string {
 	var event struct {
-		Type       string                     `json:"type"`
-		ToolName   string                     `json:"toolName"`
-		ToolCallID string                     `json:"toolCallId"`
-		Args       map[string]json.RawMessage `json:"args"`
-		IsError    bool                       `json:"isError"`
-		Result     struct {
+		Type               string                     `json:"type"`
+		ToolName           string                     `json:"toolName"`
+		ToolCallID         string                     `json:"toolCallId"`
+		Args               map[string]json.RawMessage `json:"args"`
+		ChangedPaths       []string                   `json:"changedPaths"`
+		IsError            bool                       `json:"isError"`
+		OutcomeUnconfirmed bool                       `json:"outcomeUnconfirmed"`
+		Result             struct {
 			Content []struct {
 				Type string `json:"type"`
 				Text string `json:"text"`
@@ -75,6 +77,9 @@ func toolEventPayload(raw []byte) string {
 	event.IsError = event.IsError || event.Result.IsError
 	args := map[string]string{}
 	out := map[string]any{"type": store.BoundText(event.Type, 128), "toolName": store.BoundText(event.ToolName, 256), "toolCallId": store.BoundText(event.ToolCallID, 256), "args": args, "isError": event.IsError}
+	if event.Type == "tool_execution_end" && event.OutcomeUnconfirmed {
+		out["outcomeUnconfirmed"] = true
+	}
 	// Memory arguments/results can be private across Bots. Never mirror their
 	// title, query, body or errors into the generic public execution stream.
 	if strings.HasPrefix(event.ToolName, "memory_") {
@@ -113,7 +118,11 @@ func toolEventPayload(raw []byte) string {
 			}
 		}
 	}
-	for _, key := range []string{"offset", "limit"} {
+	keys := []string{"offset", "limit"}
+	if event.ToolName == "task_result" {
+		keys = append(keys, "reply_offset", "reply_limit")
+	}
+	for _, key := range keys {
 		var value json.Number
 		if json.Unmarshal(event.Args[key], &value) == nil {
 			if n, err := value.Int64(); err == nil && n >= 0 {
@@ -124,7 +133,7 @@ func toolEventPayload(raw []byte) string {
 	fileTool := event.ToolName == "read" || event.ToolName == "write" || event.ToolName == "edit"
 	// A codemode script's output can carry file bodies or private memory that
 	// its nested calls returned; those calls are recorded on their own rows.
-	privateResult := event.ToolName == "Browser" || event.ToolName == "BrowserPreview" || event.ToolName == "codemode"
+	privateResult := event.ToolName == "Browser" || event.ToolName == "BrowserPreview" || event.ToolName == "codemode" || event.ToolName == "task_result"
 	summary := ""
 	if !fileTool && !privateResult {
 		for _, content := range event.Result.Content {
@@ -136,6 +145,23 @@ func toolEventPayload(raw []byte) string {
 	out["summary"] = summary
 	ended := event.Type == "tool_execution_end"
 	if ended && !event.IsError && (event.ToolName == "write" || event.ToolName == "edit") {
+		if !event.OutcomeUnconfirmed && len(event.ChangedPaths) <= 8 {
+			paths := make([]string, 0, len(event.ChangedPaths))
+			budget := 2048 // JSON-escaped budget; metadata is not shrunk by the fallback below.
+			for _, path := range event.ChangedPaths {
+				if path != "" && len(path) <= 512 && path == activityRedact(path) {
+					encoded, _ := json.Marshal(path)
+					if len(encoded)+1 > budget {
+						continue
+					}
+					budget -= len(encoded) + 1
+					paths = append(paths, path)
+				}
+			}
+			if len(paths) > 0 {
+				out["changedPaths"] = paths
+			}
+		}
 		var changes struct {
 			Added   *int64 `json:"added"`
 			Removed *int64 `json:"removed"`
@@ -145,7 +171,13 @@ func toolEventPayload(raw []byte) string {
 		}
 	}
 	if event.ToolName == "bash" || event.ToolName == "powershell" {
-		if ended {
+		if ended && !event.OutcomeUnconfirmed {
+			// Native Pi measures command wall time; event arrival includes approvals
+			// and buffering, so never infer this number from start/end timestamps.
+			var seconds *float64
+			if json.Unmarshal(structured["wall_time_seconds"], &seconds) == nil && seconds != nil && *seconds >= 0 {
+				out["wallTimeSeconds"] = *seconds
+			}
 			// Pinned Pi uses structuredContent.exit_code; older runtimes may use
 			// details.exitCode. Missing/unparseable remains absent, including success.
 			for _, value := range []json.RawMessage{structured["exit_code"], details["exitCode"]} {

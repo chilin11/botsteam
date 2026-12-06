@@ -33,6 +33,11 @@ func TestLeaderReceivesRealDirectoryAndUnknownIDsExplainRecovery(t *testing.T) {
 	if !strings.Contains(prompt.context, `"team_directory"`) || !strings.Contains(prompt.context, `"id":"bot_frontend"`) || !strings.Contains(prompt.context, `"id":"bot_tester"`) {
 		t.Fatal("Leader cannot discover actual IDs", prompt.context)
 	}
+	for _, want := range []string{"体验验收标准；不决定系统架构", "异常恢复契约；不替用户决定操作流程", "独立复现", "不重跑已覆盖的检查"} {
+		if !strings.Contains(prompt.context, want) {
+			t.Errorf("specialist routing cue missing from the actual task context: %q", want)
+		}
+	}
 	if strings.Contains(prompt.system, `"id":"bot_frontend"`) {
 		t.Fatal("dynamic roster entered fixed system prompt")
 	}

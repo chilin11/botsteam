@@ -1,10 +1,10 @@
 package main
 
 import (
+	"botsteam/internal/acp"
 	"botsteam/internal/computeruse"
 	"context"
 	"embed"
-	_ "embed"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -50,6 +50,9 @@ func main() {
 	}
 }
 func run() error {
+	if helper, err := acp.HelperMain(os.Args, os.Stdin, os.Stdout); helper {
+		return err
+	}
 	browser := browserhost.NewFromEnv() // consume private host secret before any child can inherit it
 	addrFlag := flag.String("addr", getEnvOrDefault("PORT", "0.0.0.0:8099"), "HTTP listen address (loopback or all interfaces)")
 	dbFlag := flag.String("db", getEnvOrDefault("BOTSTEAM_DB", "botsteam.db"), "SQLite path (existing state is preserved)")
@@ -59,7 +62,7 @@ func run() error {
 	importFlag := flag.String("import-provider", "", "Explicit source models.json to import, preserving unknown fields")
 	workspaceFlag := flag.String("workspace", ".", "Initial project root")
 	remoteAssetsFlag := flag.String("remote-assets", getEnvOrDefault("BOTSTEAM_REMOTE_ASSETS", ""), "Generated SSH helper assets directory (manifest.json)")
-	concurrency := flag.Int("concurrency", 4, "Maximum concurrent Pi runs")
+	concurrency := flag.Int("concurrency", 4, "Maximum concurrent model runs (Pi and ACP)")
 	openFlag := flag.Bool("open", false, "Open authenticated workbench in browser")
 	parentEOF := flag.Bool("shutdown-on-stdin-eof", false, "Desktop host only: drain workers when the private parent stdin pipe closes")
 	memEmbedAddr := flag.String("memory-embedding-addr", os.Getenv("BOTSTEAM_MEMORY_EMBEDDING_ADDR"), "Optional numeric loopback address of a trusted offline E5 embedding service")
@@ -210,7 +213,14 @@ func run() error {
 			piPath = resolved
 		}
 	}
-	eng := engine.NewEngine(db, engine.Options{PiPath: piPath, AgentDir: agentDir, MaxConcurrentRuns: *concurrency, MemorySemantic: memorySemantic, SessionDir: filepath.Join(dataDir, "sessions"), RemoteWorkspace: func(ctx context.Context, w *core.WorkspaceRef) (remotessh.WorkspaceIO, error) {
+	antigravity := acp.NewManager(dataDir) // official agy over ACP for single-Bot chats
+	// Every Antigravity run uses an isolated Google account; the IDE's shared
+	// Keychain sign-in is never used (Settings → Providers → Antigravity).
+	antigravity.RequireIsolatedAccounts()
+	eng := engine.NewEngine(db, engine.Options{PiPath: piPath, AgentDir: agentDir, MaxConcurrentRuns: *concurrency, MemorySemantic: memorySemantic, SessionDir: filepath.Join(dataDir, "sessions"), ACPTransport: antigravity.Factory, ACPBrowserMode: antigravity.BrowserMode, ACPRotateAccount: func(sessionDir, sessionID string, tried []string) (string, string, string, error) {
+		r, err := antigravity.RotateAfterLimit(sessionDir, sessionID, tried)
+		return r.FromID, r.From, r.To, err
+	}, SSHMCPAvailable: antigravity.SSHMCPAvailable, RemoteWorkspace: func(ctx context.Context, w *core.WorkspaceRef) (remotessh.WorkspaceIO, error) {
 		return remote.Workspace(api.WithReconnect(ctx), w)
 	},
 		PrepareRun: func(ctx context.Context, task *core.Task, project *core.Project, employee *core.Employee, runID string) (engine.RunSetup, error) {
@@ -220,6 +230,10 @@ func run() error {
 					return engine.RunSetup{}, errors.New("remote runtime not ready")
 				}
 				return srv.PrepareRemoteRun(ctx, task, project, employee, runID, baseURL+"/api/runtime")
+			}
+			// Local ACP uses native tools. Never issue it a BotsTeam runtime token.
+			if employee.IsACPEmployee() {
+				return apiServer.Load().PrepareLocalACPRun(ctx, task, project, employee, runID)
 			}
 			root, err := filepath.Abs(project.RootPath)
 			if err != nil {
@@ -235,12 +249,20 @@ func run() error {
 			// Directoryless chats (RootPath here is their private CWD) and missing
 			// folders get no MCP at all, including global servers.
 			directoryless := project.Mode == core.ModeDirect && project.DefaultEmployeeID != "" && project.ID == core.DirectorylessProjectID(project.DefaultEmployeeID)
-			if missing == "" && !directoryless {
+			var limits struct {
+				Tools map[string][]string `json:"botsteamAllowedTools"`
+			}
+			if missing == "" && !directoryless && !task.ReadOnly {
 				if snapshot, servers, err = mcpManager.Snapshot(project.ID, root, "", 0); err != nil {
 					return engine.RunSetup{}, err
 				}
+				if len(snapshot) > 0 {
+					if err := json.Unmarshal(snapshot, &limits); err != nil {
+						return engine.RunSetup{}, err
+					}
+				}
 			}
-			token, cleanup := broker.Register(ctx, permissions.Run{RunID: runID, TaskID: task.ID, ProjectID: project.ID, EmployeeID: employee.ID, Root: root, MCPServers: servers, ToolCapabilities: employee.ToolCapabilities, WorkspaceMissing: missing})
+			token, cleanup := broker.Register(ctx, permissions.Run{RunID: runID, TaskID: task.ID, ProjectID: project.ID, EmployeeID: employee.ID, Root: root, MCPServers: servers, MCPAllowedTools: limits.Tools, ToolCapabilities: employee.ToolCapabilities, ReadOnly: task.ReadOnly, WorkspaceMissing: missing})
 			if len(servers) > 0 {
 				run, lookupErr := broker.Lookup(token)
 				if lookupErr == nil {
@@ -251,7 +273,11 @@ func run() error {
 					return engine.RunSetup{}, lookupErr
 				}
 			}
-			return engine.RunSetup{ExtensionPath: extensionPath, Env: map[string]string{"BOTSTEAM_BRIDGE_URL": baseURL + "/api/runtime", "BOTSTEAM_RUN_TOKEN": token}, MCPSnapshot: snapshot, Cleanup: cleanup}, nil
+			env := map[string]string{"BOTSTEAM_BRIDGE_URL": baseURL + "/api/runtime", "BOTSTEAM_RUN_TOKEN": token, "BOTSTEAM_CODE_QUERY": "0"}
+			if !directoryless && missing == "" && filepath.IsAbs(project.RootPath) {
+				env["BOTSTEAM_CODE_QUERY"] = "1"
+			}
+			return engine.RunSetup{ExtensionPath: extensionPath, Env: env, MCPSnapshot: snapshot, Cleanup: cleanup}, nil
 		},
 	})
 	eventEngine.Store(eng)
@@ -267,7 +293,7 @@ func run() error {
 		return err
 	}
 	srv := api.NewServer(db, eng, webFS, workspace)
-	srv.ConfigureServices(api.Services{Permissions: broker, Plugins: pluginManager, DataDir: dataDir, MCP: mcpManager, PiPath: piPath, ExtensionPath: extensionPath, Computer: computeruse.New(), Browser: browser, Remote: remote, RemoteAccess: remoteAccess, ListenAddr: addr})
+	srv.ConfigureServices(api.Services{Permissions: broker, Plugins: pluginManager, DataDir: dataDir, MCP: mcpManager, PiPath: piPath, ExtensionPath: extensionPath, Computer: computeruse.New(), Browser: browser, Remote: remote, RemoteAccess: remoteAccess, ListenAddr: addr, Antigravity: antigravity})
 	apiServer.Store(srv)
 	// Quarantined SSH Runs reconnect and read their cleanup receipts in the background.
 	reconcileCtx, stopReconcile := context.WithCancel(context.Background())
@@ -339,7 +365,7 @@ func newRemoteService(dataDir, assets string) (*api.RemoteService, error) {
 			targets[cell] = "acceptance-run-unvalidated"
 		}
 	}
-	return api.NewRemoteService(remotessh.Options{TrustFile: filepath.Join(dir, "known_hosts"), AssetsDir: assets, PiArchivesDir: filepath.Join(dir, "pi-archives"), SupportedTargets: supported, ValidatedTargets: targets})
+	return api.NewRemoteService(remotessh.Options{TrustFile: filepath.Join(dir, "known_hosts"), AssetsDir: assets, SupportedTargets: supported, ValidatedTargets: targets})
 }
 
 func listenAddress(addr string) (string, error) {

@@ -17,7 +17,7 @@ class Element {
   addEventListener(name, listener) { const list = this.listeners.get(name) || []; list.push(listener); this.listeners.set(name, list); }
 }
 const response = (body, status = 200) => ({ ok: status < 400, status, json: async () => body });
-function fixture() {
+function fixture(extra = {}) {
   const elements = new Map(), requests = [], notices = [];
   const el = id => { if (!elements.has(id)) elements.set(id, new Element()); return elements.get(id); };
   let project = { id: 'A' }, handler = async () => response({ content: 'original', version: 'v1' }), accept = true;
@@ -27,9 +27,20 @@ function fixture() {
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../web/file-editor.js'), 'utf8'), context);
   const editor = new context.window.BotsTeamFileEditor({ api: (url, options) => { requests.push({ url, options }); return handler(url, options); },
     project: () => project, language: () => 'en', translate: key => key, notice: text => notices.push(text),
-    workbench: () => null, markdownOptions: () => ({}) });
+    workbench: () => null, markdownOptions: () => ({}), ...extra });
   return { editor, el, requests, notices, setHandler: value => { handler = value; }, setProject: value => { project = value; }, setConfirm: value => { accept = value; } };
 }
+
+test('view-only editor shows files and changes without a Save button or typing', async () => {
+  const f = fixture({ viewOnly: true }); f.editor.bind();
+  await f.editor.open('one.txt');
+  assert.equal(f.el('btn-save-file').style.display, 'none'); assert.equal(f.el('code-content').readOnly, true);
+  f.editor.setMode('diff'); assert.equal(f.el('btn-save-file').style.display, 'none');
+  f.editor.setMode('source'); assert.equal(f.el('btn-save-file').style.display, 'none');
+  assert.equal(f.editor.hasUnsavedChanges(), false);
+  const editable = fixture(); await editable.editor.open('one.txt');
+  assert.equal(editable.el('btn-save-file').style.display, ''); assert.equal(editable.el('code-content').readOnly, false);
+});
 
 test('editor owns CAS baseline and keeps typing locked through refreshes until a merge settles', async () => {
   const f = fixture(); await f.editor.open('one.txt'); f.el('code-content').value = 'my edit';

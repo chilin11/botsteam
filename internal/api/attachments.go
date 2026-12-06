@@ -1,11 +1,10 @@
 package api
 
 import (
-	"bytes"
 	"errors"
-	"io"
 	"mime"
 	"net/http"
+	"strings"
 	"time"
 
 	"botsteam/internal/core"
@@ -40,15 +39,15 @@ func (s *Server) handleUploadAttachment(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusUnsupportedMediaType, "upload one raw application/octet-stream file")
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, core.MaxAttachmentBytes)
-	data, err := io.ReadAll(r.Body)
+	// Streamed to private storage; the store enforces the 100 MiB limit.
+	a, err := s.store.CreateAttachmentFrom(r.Context(), attachmentScope(r), r.URL.Query().Get("name"), r.Body)
 	if err != nil {
-		writeError(w, http.StatusRequestEntityTooLarge, "attachment exceeds 8 MiB or could not be read")
-		return
-	}
-	a, err := s.store.CreateAttachment(r.Context(), attachmentScope(r), r.URL.Query().Get("name"), data)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+		status := http.StatusBadRequest
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) || strings.Contains(err.Error(), "100 MiB") {
+			status = http.StatusRequestEntityTooLarge
+		}
+		writeError(w, status, err.Error())
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
@@ -56,7 +55,7 @@ func (s *Server) handleUploadAttachment(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleReadAttachment(w http.ResponseWriter, r *http.Request) {
-	a, data, err := s.store.ReadAttachment(r.Context(), r.PathValue("id"), r.URL.Query().Get("project_id"))
+	a, file, err := s.store.OpenAttachment(r.Context(), r.PathValue("id"), r.URL.Query().Get("project_id"))
 	if err != nil {
 		status := http.StatusInternalServerError
 		if errors.Is(err, store.ErrAttachmentNotFound) {
@@ -75,7 +74,8 @@ func (s *Server) handleReadAttachment(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
-	http.ServeContent(w, r, a.Name, time.Time{}, bytes.NewReader(data))
+	defer file.Close()
+	http.ServeContent(w, r, a.Name, time.Time{}, file)
 }
 
 func (s *Server) handleDeleteAttachment(w http.ResponseWriter, r *http.Request) {

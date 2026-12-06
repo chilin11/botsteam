@@ -245,7 +245,11 @@ func insertPendingTask(ctx context.Context, tx *sql.Tx, t *core.Task, scheduled 
 		return err
 	}
 	deps, _ := json.Marshal(t.DependencyTaskIDs)
-	_, err = tx.ExecContext(ctx, `INSERT INTO tasks (`+taskColumns+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, t.ID, t.ProjectID, t.ParentID, t.Title, t.Description, t.AssignedEmployeeID, t.Mode, t.Status, t.ResultSummary, t.ResultCommitSHA, t.CreatedAt, t.UpdatedAt, string(input), t.InputVersion, string(deps), t.Channel, t.Kind, t.ConversationID)
+	readOnly := 0
+	if t.ReadOnly {
+		readOnly = 1
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO tasks (`+taskColumns+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, t.ID, t.ProjectID, t.ParentID, t.Title, t.Description, t.AssignedEmployeeID, t.Mode, t.Status, t.ResultSummary, t.ResultCommitSHA, t.CreatedAt, t.UpdatedAt, string(input), t.InputVersion, string(deps), t.Channel, t.Kind, t.ConversationID, readOnly)
 	if err != nil {
 		return err
 	}

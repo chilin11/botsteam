@@ -34,7 +34,11 @@ func (e *Engine) execute(j *job) (result error) {
 		if err = j.ctx.Err(); err != nil {
 			return err
 		}
-		e.setPhase(j, "waiting_dependency")
+		if len(t.DependencyTaskIDs) > 0 {
+			e.setPhase(j, "waiting_dependency")
+		} else {
+			e.resetPhase(j) // nothing to wait for: no waiting_dependency event row
+		}
 		if err = e.waitDependencies(j.ctx, t); err != nil {
 			return err
 		}
@@ -66,7 +70,7 @@ func (e *Engine) execute(j *job) (result error) {
 		}
 		// Keep the admitted model (including a frozen chat override) for this
 		// same task's queued work and final reply. Other profile settings stay live.
-		model, getErr := e.resolveTaskEmployeeModel(j.ctx, p, j.admitted, t)
+		model, getErr := e.attemptModel(j, p, t) // the admitted model, or once switched, this Bot's fallback model
 		if getErr != nil {
 			if errors.Is(getErr, ErrEmployeeDisabled) {
 				cause = store.PreRunMemberDisabled
@@ -75,9 +79,17 @@ func (e *Engine) execute(j *job) (result error) {
 			}
 			return getErr
 		}
-		emp.ProviderID, emp.ModelID, emp.ThinkingLevel = model.ProviderID, model.ModelID, model.ThinkingLevel
+		emp.ProviderID, emp.ModelID, emp.ThinkingLevel, emp.FastMode = model.ProviderID, model.ModelID, model.ThinkingLevel, attemptFastMode(j, emp)
 		root := ""
 		remote := remoteProject(p)
+		if remote && emp.IsACPEmployee() && len(t.Attachments) != 0 {
+			return core.ErrSSHACPAttachments
+		}
+		if emp.IsACPEmployee() { // role/capabilities can change while queued
+			if err = e.acpRunAllowed(j.ctx, t, emp, remote); err != nil {
+				return err
+			}
+		}
 		if err = e.checkRemoteTaskTarget(j.ctx, t, p); err != nil {
 			cause = store.PreRunWorkspaceTarget
 			return err
@@ -124,7 +136,7 @@ func (e *Engine) execute(j *job) (result error) {
 			// Retain authority identity for cleanup tracking, not normal exclusion.
 			lane = "remote:" + p.Workspace.AuthorityID
 		}
-		release, getErr := e.acquireTaskLane(j, lane, "", func() { e.setPhase(j, "run_slot_queue") })
+		release, getErr := e.acquireTaskLane(j, lane, func() { e.setPhase(j, "run_slot_queue") })
 		if getErr != nil {
 			return getErr
 		}
@@ -144,87 +156,15 @@ func (e *Engine) execute(j *job) (result error) {
 			return attemptErr
 		}
 		release() // process close and event drain have completed before root/slot release
+		if errors.Is(attemptErr, errModelFallback) || errors.Is(attemptErr, errACPRotation) {
+			continue // the same task, once, on this same Bot's fallback model
+		}
 		if !errors.Is(attemptErr, errYield) {
 			return attemptErr
 		}
 		e.setPhase(j, "waiting_children")
 		if err = e.waitChildren(j.ctx, t.ID); err != nil {
 			return err
-		}
-	}
-}
-func (e *Engine) waitDependencies(ctx context.Context, t *core.Task) error {
-	for {
-		e.mu.Lock()
-		changed := e.changed
-		e.mu.Unlock()
-		ready := true
-		for _, id := range t.DependencyTaskIDs {
-			dep, err := e.store.GetTask(ctx, id)
-			if err != nil {
-				return err
-			}
-			if dep == nil || dep.ProjectID != t.ProjectID || dep.ParentID != t.ParentID {
-				return errors.New("dependency owner mismatch or missing")
-			}
-			if store.Terminal(dep.Status) && dep.Status != core.TaskCompleted {
-				if dep.Control != nil && (dep.Control.UserInterrupted || dep.Control.BlockedBy != "") {
-					if err := e.store.BlockTask(ctx, t.ID, dep.ID); err != nil {
-						return err
-					}
-					return fmt.Errorf("%w: %s", errDependencyInterrupted, dep.ID)
-				}
-				return fmt.Errorf("%w: dependency %q (%s) ended %s", errDependencyFailed, store.BoundText(dep.Title, 160), dep.ID, dep.Status)
-			}
-			if dep.Status != core.TaskCompleted {
-				ready = false
-			}
-		}
-		if ready {
-			return nil
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-changed:
-		}
-	}
-}
-func (e *Engine) waitChildren(ctx context.Context, parentID string) error {
-	for {
-		e.mu.Lock()
-		changed := e.changed
-		e.mu.Unlock()
-		children, err := e.store.ListSubtasks(ctx, parentID)
-		if err != nil {
-			return err
-		}
-		ready := true
-		for _, child := range children {
-			if !store.Terminal(child.Status) {
-				ready = false
-				break
-			}
-		}
-		if ready {
-			// Terminal persistence can precede final job removal. Takeover must
-			// wait for Pi teardown, event draining and all file leases to settle.
-			e.mu.Lock()
-			for _, child := range children {
-				if e.jobs[child.ID] != nil {
-					ready = false
-					break
-				}
-			}
-			e.mu.Unlock()
-		}
-		if ready {
-			return nil
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-changed:
 		}
 	}
 }
@@ -239,13 +179,10 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 	if err := e.store.UpdateTaskStatus(j.ctx, t.ID, core.TaskRunning); err != nil {
 		return err
 	}
+	waitBeforeSnap, stopBeforeSnap := startTurnSnapshot(j.ctx, p, t, root, "before")
+	defer stopBeforeSnap()
 	runID := core.NewID("run")
-	prompt, _, refs, err := e.assemble(WithMissingWorkspace(j.ctx, j.missingRoot), t, p, emp, root)
-	if err != nil {
-		return err
-	}
-	// Root chat work continues one persisted Pi session (PI-Desktop style): later
-	// turns send only what is new, so earlier history stays a cached prefix.
+	// Root chat work continues one persisted Pi session; later turns send only what is new.
 	remote := remoteProject(p)
 	var plan sessionPlan
 	if remote {
@@ -257,19 +194,15 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 	if remote {
 		namespace = "ssh-"
 	}
+	var err error
 	plan, err = e.prepareMainHandover(j.ctx, t, p, emp, plan, namespace)
 	if err != nil {
 		return err
 	}
-	// A continued session's first model call tells whether the provider still
-	// cached it after this idle gap; that sample sets future member continuation.
-	// A changed model/system (root chats continue across both) changes the cache
-	// key and misses regardless of the gap, so it is no evidence about the window.
-	if plan.kind != sessionFresh && plan.marker.ConfigKey == promptCacheKey(emp, prompt.system) {
-		if at, ok := plan.lastUsed(); ok {
-			e.cacheWindows.expect(runID, cacheModelKey(emp), at)
-			defer e.cacheWindows.forget(runID)
-		}
+	if emp.IsACPEmployee() && plan.dir == "" && plan.id == "" {
+		// Correlate this isolated run with the account it opened on. An empty
+		// directory still prevents creating or resuming ACP history.
+		plan.id = runID
 	}
 	retainSession := false // an unknown remote process may still append to its history
 	if plan.release != nil {
@@ -283,30 +216,46 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 	missing := &missingSession{root: j.missingRoot, cwd: j.missingRoot}
 	defer missing.restore(&plan, t.ID)
 	leaderTurn := emp.Role == "leader" && t.Mode == core.ModeLeader
-	var team []teamMember
-	reviewGate := ""
-	if leaderTurn {
-		if team, err = e.teamMembers(j.ctx); err != nil {
-			return err
-		}
-		reviewGate = e.reviewGateID(j.ctx)
-	}
-	teamSHA, rulesSHA := contextHashes(prompt, team)
 	if plan.kind == sessionDelegated && !leaderTurn {
 		plan.kind = sessionNewTurn // only a Leader resumes after delegation
 	}
-	switch plan.kind {
-	case sessionDelegated:
+	nativeACP := emp.IsACPEmployee()
+	coordinatingACP := acpCoordinatorTask(t, emp)
+	prep, err := e.prepareAttemptPrompt(j.ctx, j.missingRoot, t, p, emp, root, plan, leaderTurn, coordinatingACP, remote)
+	if err != nil {
+		return err
+	}
+	prompt, refs, team, reviewGate := prep.prompt, prep.refs, prep.team, prep.reviewGate
+	teamSHA, rulesSHA, lazyRebuild := prep.teamSHA, prep.rulesSHA, prep.lazyRebuild
+	// A continued session's first call tests whether the provider cache stayed warm.
+	if plan.kind != sessionFresh && plan.marker.ConfigKey == runCacheKey(emp, prompt.system, t, remote) {
+		if at, ok := plan.lastUsed(); ok {
+			e.cacheWindows.expect(runID, cacheModelKey(emp), at)
+			defer e.cacheWindows.forget(runID)
+		}
+	}
+	switch {
+	case coordinatingACP && plan.kind == sessionDelegated:
+		// Full reconstruction is deferred to lazyRebuild until agy proves it
+		// could not reopen its matching native session. Preserve later user steers.
+		prompt.full = ""
+	case nativeACP: // full coordinator packet or the ordinary native member brief
+		if coordinatingACP && len(prompt.deliveryCursor) != 0 {
+			prompt.full += "\n\n" + resumeInstruction // missing engine checkpoint after yield
+		}
+		prompt.full += acpSkillsBrief(prompt.skills, plan, coordinatingACP)
+	case plan.kind == sessionDelegated:
 		if prompt.full, prompt.deliveryCursor, err = e.resumePromptSince(j.ctx, t, plan.marker.Deliveries); err != nil {
 			return err
 		}
-	case sessionNewTurn:
+	case plan.kind == sessionNewTurn:
 		control, controlErr := e.store.TaskControl(j.ctx, t.ID)
 		if controlErr != nil {
 			return controlErr
 		}
 		prompt.full, prompt.deliveryCursor = newTurnPrompt(t, prompt, team, reviewGate, control, plan.marker), nil
 	}
+	prompt.full = acpRotationPrompt(j, e.fallbackTurnPrompt(j, t, plan, leaderTurn, prompt.full))
 	loopSuffix, workflowRan, err := e.loopTurn(j.ctx, t)
 	if err != nil {
 		return err
@@ -318,12 +267,19 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 			return err
 		}
 	}
-	nextMarker := nextSessionMarker(t, plan, teamSHA, rulesSHA, promptCacheKey(emp, prompt.system), prompt.workflows != nil)
+	nextMarker := nextSessionMarker(t, plan, teamSHA, rulesSHA, runCacheKey(emp, prompt.system, t, remote), prompt.workflows != nil)
 	nextMarker.WorkspaceMissing, nextMarker.SkillsSHA = prompt.workspaceMissing != "", prompt.skills.sha
 	if plan.kind == sessionDelegated { // a resume prompt carries no workspace status or skills catalog
 		nextMarker.WorkspaceMissing, nextMarker.SkillsSHA = plan.marker.WorkspaceMissing, plan.marker.SkillsSHA
 	}
-	e.beginMemoryContext(j, plan)
+	if nativeACP {
+		nextMarker.Memory = nil
+		e.mu.Lock()
+		j.memory = nil // a preceding Pi attempt may have used the same job
+		e.mu.Unlock()
+	} else {
+		e.beginMemoryContext(j, plan)
+	}
 	run := &core.Run{ID: runID, TaskID: t.ID, EmployeeID: emp.ID, ModelID: emp.ModelID, ThinkingLevel: emp.ThinkingLevel, Status: core.RunStarting, InputPrompt: runInput(t, prompt, refs, plan)}
 	e.mu.Lock()
 	if j.ctx.Err() != nil {
@@ -333,6 +289,7 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 	err = e.store.CreateRun(j.ctx, run)
 	if err == nil {
 		j.runID = runID
+		j.runProvider = emp.ProviderID
 		j.phase = "starting"
 		j.questionsClosed = false
 	}
@@ -345,7 +302,7 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 	var setup RunSetup
 	var finishEvents func() (string, error)
 	var stopRefresh func()
-	observed := newObservedChanges(root)
+	observed := attemptObserved(j, root)
 	finalText := ""
 	yielded := false
 	loopFailure := ""
@@ -412,7 +369,13 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 			wip, streamErr = finishEvents()
 			cleanupErr = errors.Join(cleanupErr, streamErr)
 		}
-		if prompted && !remoteUnknown {
+		// Process teardown above may use its whole budget (an ACP stop can wait
+		// for agy's process group). Receipts and terminal persistence get a fresh
+		// one so a settled reply is never lost to an expired teardown context.
+		persist, cancelPersist := e.cleanupContext()
+		defer cancelPersist()
+		cleanup = persist
+		if prompted && !remoteUnknown && !nativeACP {
 			e.persistMemoryAttempt(cleanup, j, plan, &nextMarker, promptAccepted)
 		}
 		// Only a clean yielded Run can safely retry a steer that Pi never
@@ -431,7 +394,12 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 		}
 		e.baselines.Delete(runID)
 		e.usageUncertain.Delete(runID)
-		if plan.taskScope && !(yielded && j.ctx.Err() == nil && cleanupErr == nil) {
+		rotation := e.acpRotationAfter(cleanup, j, t, emp, plan.dir, plan.id, result, cleanupErr == nil && !remoteUnknown && !yielded)
+		var fallback *modelFallback
+		if rotation == nil {
+			fallback = e.fallbackAfter(cleanup, j, t, p, emp, runID, result, cleanupErr == nil && !remoteUnknown && !yielded)
+		}
+		if plan.taskScope && fallback == nil && rotation == nil && !(yielded && j.ctx.Err() == nil && cleanupErr == nil) {
 			_ = os.RemoveAll(plan.dir) // terminal: nothing will resume a task-scoped session
 		}
 		e.mu.Lock()
@@ -458,6 +426,14 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 			result = errYield
 			return
 		}
+		if rotation != nil {
+			result = e.beginACPRotation(cleanup, j, t, runID, rotation, result, observed)
+			return
+		}
+		if fallback != nil {
+			result = e.beginModelFallback(cleanup, j, t, runID, fallback, result, observed)
+			return
+		}
 		rs := core.RunSettled
 		status, summary, reason := settledTerminal(t, finalText, loopFailure)
 		if result != nil || cleanupErr != nil {
@@ -474,7 +450,7 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 			}
 			result = nil
 		}
-		unresolved := "Test evidence is model-reported only; engine did not run or verify tests."
+		unresolved := "Run did not deliver verified acceptance; inspect command receipts and recheck the workspace."
 		h := outputHandoff(t.ID, emp.ID, summary)
 		// The pump has been joined above, so observed paths are complete and race-free.
 		h.ChangedFiles, h.TestEvidence = observed.files, observed.evidence()
@@ -489,10 +465,12 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 		var diagnosis *core.PiFailure
 		var failure *piruntime.Failure
 		if status == core.TaskFailed && errors.As(result, &failure) {
-			diagnosis = &core.PiFailure{Source: failure.Source, Code: failure.Code, Kind: failure.Kind, Detail: failure.Detail, Status: failure.Status}
+			diagnosis = &core.PiFailure{Source: failure.Source, Code: failure.Code, Kind: failure.Kind, Detail: failure.Detail, Status: failure.Status, ResetSeconds: failure.ResetSeconds}
 		}
 		persistErr := e.store.FinalizeTaskWithReply(cleanup, t.ID, runID, status, rs, summary, reason, h, finalText, diagnosis)
 		// The full final reply and bounded handoff commit with the terminal event.
+		stopBeforeSnap()
+		captureTurnSnapshot(p, t, root, "after")
 		result = errors.Join(result, cleanupErr, persistErr)
 	}()
 	if e.opts.PrepareRun != nil {
@@ -519,14 +497,7 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 		env[k] = v
 	}
 	applyFastModeEnv(env, e.opts.AgentDir, emp)
-	// Stable per-member cache key: runs share the cached tools+system prefix.
-	env["BOTSTEAM_CACHE_KEY"] = promptCacheKey(emp, prompt.system)
-	// Gateways route one conversation to one backend by this hyphenated header
-	// (proxies often drop Pi's underscore session_id), keeping its cache warm.
-	env["BOTSTEAM_SESSION_AFFINITY"] = runID
-	if plan.dir != "" {
-		env["BOTSTEAM_SESSION_AFFINITY"] = plan.id
-	}
+	applyRunCacheEnv(env, t, emp, prompt.system, plan, remote, runID)
 	caps, err := json.Marshal(emp.ToolCapabilities)
 	if err != nil {
 		return err
@@ -547,23 +518,33 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 		}
 	}
 	config := piruntime.Config{PiPath: e.opts.PiPath, WorkDir: root, AgentDir: e.opts.AgentDir, SystemPrompt: prompt.system, ExtensionPath: setup.ExtensionPath, Env: env, MCPSnapshot: setup.MCPSnapshot, ProviderID: emp.ProviderID, ModelID: emp.ModelID, ThinkingLevel: thinking, AutoCompaction: &emp.AutoCompact, SessionDir: plan.dir, SessionID: plan.id, SessionFile: sessionFile}
+	config.OnStartupPhase = func(phase string) {
+		raw, _ := json.Marshal(map[string]string{"phase": phase})
+		_ = e.emit(j.ctx, t.ID, runID, "startup_phase", string(raw))
+	}
+	if nativeACP && !remote {
+		config.ACPFileDiff, config.ACPAsk = setup.ACPFileDiff, e.acpAsker(t.ID, runID)
+	}
+	if coordinatingACP {
+		if setup.ACPCoordinatorSocket == "" {
+			return errors.New("Antigravity coordinator MCP binding missing")
+		}
+		config.ACPCoordinatorSocket = setup.ACPCoordinatorSocket
+	} else if nativeACP {
+		config.ACPDeliverySocket = setup.ACPDeliverySocket
+	}
 	// Native Pi retries transient model failures within this Run; it never replays tools.
 	config.TransientRetry = true
+	config.RotateWorkBuddy = true
 	// Pi's codemode is always on; each nested call keeps per-call hooks and role filters.
 	config.Codemode = true
 	if setup.WorkDir != "" {
 		config.WorkDir = setup.WorkDir
 		config.SessionFile = plan.file
 	}
+	e.applyACP(&config, emp, remote)
 	if remote {
-		if setup.ClientFactory == nil || setup.RemoteEpoch == "" {
-			return errors.New("remote SSH transport unavailable for this Run; no local fallback")
-		}
-		session := RemoteSession{}
-		if plan.dir != "" && plan.id != "" {
-			session = RemoteSession{Key: filepath.Base(plan.dir), ID: plan.id, MustExist: plan.kind == sessionNewTurn || plan.kind == sessionDelegated}
-		}
-		if client, err = setup.ClientFactory(config, session); err != nil {
+		if client, err = setup.remoteClient(config); err != nil {
 			return err
 		}
 		// Persist the fenced execution BEFORE any remote process can exist.
@@ -583,7 +564,7 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 	}
 	if remote {
 		remoteStarted = true
-		if err = e.store.SetRemoteExecutionState(j.ctx, runID, setup.RemoteEpoch, "running", nil); err != nil {
+		if err = e.markRemoteReady(j.ctx, runID, setup); err != nil {
 			return err
 		}
 	}
@@ -594,12 +575,22 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 	if err = e.emit(j.ctx, t.ID, runID, "run_starting", emp.ID); err != nil {
 		return err
 	}
+	config.OnStartupPhase("confirming_model")
 	effective, err := client.ConfirmStartup(j.ctx)
 	if err != nil {
 		return fmt.Errorf("model configuration: %w", err)
 	}
 	if effective == nil {
 		return errors.New("model configuration returned no confirmed settings")
+	}
+	if nativeACP && t.ParentID == "" {
+		nextMarker.ACPSessionID = effective.SessionID
+		if err = e.restoreACPRootWith(j.ctx, t, &plan, &prompt, effective, "", lazyRebuild); err != nil {
+			return err
+		}
+		if lazyRebuild != nil && len(prompt.instructions) > 0 {
+			_, rulesSHA = contextHashes(prompt, prompt.team)
+		}
 	}
 	if err = e.store.UpdateRunEffectiveState(j.ctx, runID, effective.ModelID, effective.ThinkingLevel); err != nil {
 		return err
@@ -609,13 +600,37 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 		return err
 	}
 	e.setPhase(j, "running")
-	if plan.kind == sessionNewTurn || plan.kind == sessionDelegated {
-		// Threshold compaction only at the turn boundary, before any prompt is in
-		// flight and before the usage baseline, never from the in-turn refresher.
-		if e.compactBeforePrompt(j.ctx, client, t.ID, runID, emp) {
+	if thresholdCompactionBoundary(plan, t.ID, nativeACP, effective) {
+		// Use the already-open session, before making it eligible for Steer or
+		// taking the usage baseline. Never send task content as part of /compact.
+		acpSessionID := ""
+		if nativeACP {
+			acpSessionID = effective.SessionID
+		}
+		compacting := false
+		compacted, compactErr := e.compactBeforePrompt(j.ctx, client, t.ID, runID, emp, acpSessionID, plan.marker, func() { compacting = true; e.setPhase(j, "compacting") })
+		if compactErr != nil {
+			return compactErr
+		}
+		if compacted {
 			e.markMemoryRefresh(t.ID, runID)
 			e.cacheWindows.forget(runID) // rewritten history misses the cache whatever the gap
 		}
+		if j.ctx.Err() != nil {
+			return j.ctx.Err()
+		}
+		if compacting {
+			e.setPhase(j, "running")
+		}
+	}
+	// Join the pre-turn Git snapshot before attachments or prompts can mutate the workspace.
+	waitBeforeSnap()
+	// Attachments become real project files (local or SSH) before the prompt
+	// that refers to them; the same rule as promptWithAttachments' include.
+	var attachmentErrors map[string]string
+	includeAttachments := plan.kind != sessionDelegated && !(remote && emp.IsACPEmployee())
+	if includeAttachments {
+		attachmentErrors = e.saveTaskAttachments(j, t, p, root)
 		if j.ctx.Err() != nil {
 			return j.ctx.Err()
 		}
@@ -633,11 +648,17 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 	}
 	var emitRound func(context.Context, int, int) error
 	finishEvents, stopRefresh, emitRound = e.streamEvents(client, t.ID, runID, emp, observed)
+	releasePrefix, err := e.waitPrefixWarm(j.ctx, t, emp, prompt.system, rulesSHA, remote, runID)
+	if err != nil {
+		return err
+	}
+	defer releasePrefix()
 	rounds := 1
 	if t.Loop != nil && !workflowLoop(t) {
 		rounds = t.Loop.MaxRounds
 	}
-	for round := 1; round <= rounds; round++ {
+	priorRounds := j.loopSubmitted // the first prompt of this Run still needs its full context
+	for round := 1; round <= rounds-priorRounds; round++ {
 		if round > 1 {
 			if _, err := e.dispatchEmployee(j.ctx, t.AssignedEmployeeID); err != nil {
 				loopFailure = err.Error()
@@ -645,7 +666,7 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 			}
 		}
 		if t.Loop != nil {
-			shown, limit := loopProgress(t, round, rounds, workflowRan)
+			shown, limit := loopProgress(t, priorRounds+round, rounds, workflowRan)
 			if err = emitRound(j.ctx, shown, limit); err != nil {
 				return err
 			}
@@ -658,16 +679,19 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 		if round > 1 {
 			turnPrompt = "Continue the same goal and acceptance criteria. Use the previous round's actual findings; correct remaining failures, check again where possible, and finish with exactly one LOOP_STATUS: COMPLETE, LOOP_STATUS: CONTINUE, or LOOP_STATUS: BLOCKED line. Do not repeat already completed work unnecessarily."
 		}
-		packet, memoryErr := e.prepareMemoryBoundary(j.ctx, j, t, p, round == 1 && plan.kind != sessionDelegated)
-		if memoryErr != nil {
-			return memoryErr
+		var packet memoryBoundary
+		if !nativeACP {
+			packet, err = e.prepareMemoryBoundary(j.ctx, j, t, p, round == 1 && plan.kind != sessionDelegated)
+			if err != nil {
+				return err
+			}
+			checkpointMarker := plan.marker
+			if promptAccepted {
+				checkpointMarker = nextMarker
+			}
+			packet = e.stageMemoryPrompt(j.ctx, j, plan, checkpointMarker, packet)
+			turnPrompt = packet.appendTo(turnPrompt)
 		}
-		checkpointMarker := plan.marker
-		if promptAccepted {
-			checkpointMarker = nextMarker
-		}
-		packet = e.stageMemoryPrompt(j.ctx, j, plan, checkpointMarker, packet)
-		turnPrompt = packet.appendTo(turnPrompt)
 		if round == 1 {
 			prompt.full = turnPrompt
 			run.InputPrompt = runInput(t, prompt, append(append([]core.InputReference(nil), refs...), packet.inputReferences()...), plan)
@@ -676,12 +700,18 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 			}
 			e.emitSessionContext(j.ctx, t.ID, runID, plan, baseline, len(prompt.full))
 		}
-		if err = e.emitPromptInput(j.ctx, t.ID, runID, round, turnPrompt, packet.inputReferences()); err != nil {
-			return err
+		beforeWrite := func() error {
+			if err := e.emitPromptInput(j.ctx, t.ID, runID, priorRounds+round, turnPrompt, packet.inputReferences()); err != nil {
+				return err
+			}
+			if t.Loop != nil && !workflowLoop(t) && t.Loop.JobID == "" {
+				j.loopSubmitted++ // a failed RPC write cannot prove non-delivery
+			}
+			prompted = true // once the RPC write starts, a failed ACK cannot prove non-delivery
+			usageSettled = false
+			return nil
 		}
-		prompted = true // a failed acknowledgement may still have started work
-		usageSettled = false
-		disposition, promptErr := e.promptWithAttachments(j.ctx, client, t.ID, turnPrompt, round == 1 && plan.kind != sessionDelegated)
+		disposition, promptErr := e.promptWithAttachments(j.ctx, client, t.ID, turnPrompt, round == 1 && includeAttachments, attachmentErrors, beforeWrite)
 		if promptErr != nil {
 			e.markMemoryRefresh(t.ID, runID) // a lost ACK is not delivery evidence
 			return promptErr
@@ -691,9 +721,11 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 			return fmt.Errorf("unexpected prompt disposition %q", disposition)
 		}
 		promptAccepted = true
-		memoryCheckpoint := e.acceptMemoryBoundary(j, packet)
-		nextMarker.Memory = &memoryCheckpoint
-		e.recordMemoryDelivery(t.ID, runID, packet.inputReferences())
+		if !nativeACP {
+			memoryCheckpoint := e.acceptMemoryBoundary(j, packet)
+			nextMarker.Memory = &memoryCheckpoint
+			e.recordMemoryDelivery(t.ID, runID, packet.inputReferences())
+		}
 		if round == 1 {
 			if markerErr := plan.writeMarker(nextMarker); markerErr != nil {
 				if err := e.emit(j.ctx, t.ID, runID, "session_warning", `{"code":"session_checkpoint_unavailable"}`); err != nil {
@@ -750,7 +782,7 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 		if t.Loop == nil {
 			break
 		}
-		failure, done, outcomeErr := e.settledLoopOutcome(j.ctx, t, runID, finalText, round, rounds, workflowRan)
+		failure, done, outcomeErr := e.settledLoopOutcome(j.ctx, t, runID, finalText, priorRounds+round, rounds, workflowRan)
 		if outcomeErr != nil {
 			return outcomeErr
 		}
@@ -763,27 +795,3 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 }
 
 var errDependencyFailed = errors.New("upstream dependency did not complete")
-
-// skipIdleReview settles a review gate without starting a model when no upstream
-// task produced observable changes. This saves a full reviewer run (zero tokens).
-func (e *Engine) skipIdleReview(ctx context.Context, t *core.Task) (bool, error) {
-	deps := make([]*core.Task, 0, len(t.DependencyTaskIDs))
-	for _, id := range t.DependencyTaskIDs {
-		dep, err := e.store.GetTask(ctx, id)
-		if err != nil {
-			return false, err
-		}
-		if dep == nil {
-			return false, nil
-		}
-		deps = append(deps, dep)
-	}
-	if len(deps) == 0 || reviewHasWork(deps) {
-		return false, nil
-	}
-	cleanup, cancel := e.cleanupContext()
-	defer cancel()
-	summary := reviewSkippedPrefix + " No upstream write/edit or shell activity was observed, so there was nothing to review; the reviewer model was not started."
-	h := BuildHandoff(t.ID, t.AssignedEmployeeID, "", summary, "", nil, "Engine skipped the review gate: no observed upstream changes.", "", 1)
-	return true, e.store.FinalizeTask(cleanup, t.ID, "", core.TaskCompleted, core.RunSettled, summary, "", h)
-}

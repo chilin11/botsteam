@@ -21,6 +21,15 @@ public class ProviderNoticeTest {
         assertFalse(ProviderNotice.failure("model", "unavailable", 502, POOL).failureText(true, null).contains("凭据池"));
         assertTrue(ProviderNotice.failure("model", "unavailable", 503, POOL).failureText(true, null).contains("请检查服务商上游凭据池状态"));
     }
+    @Test public void longPoolCooldownIsDifferentFromQuotaOrGeneric429() {
+        String detail = "upstream_pool_cooldown";
+        String text = ProviderNotice.failure("model", "rate_limit", 429, detail).failureText(true, null);
+        assertTrue(text.contains("上游账号均在冷却 · HTTP 429"));
+        assertTrue(text.contains("本次未等待"));
+        assertFalse(text.contains("Last retry"));
+        assertFalse(ProviderNotice.failure("model", "rate_limit", 503, detail).failureText(false, null).contains("cooling"));
+        assertFalse(ProviderNotice.failure("model", "quota", 429, detail).failureText(false, null).contains("cooling"));
+    }
     @Test public void legacyRateLimitDoesNotImply429AndLastRetryIsNotTheTerminalCause() {
         ProviderNotice r = retry("rate_limit", null, "");
         assertFalse(r.retryText(true, true).contains("HTTP"));
@@ -40,5 +49,15 @@ public class ProviderNoticeTest {
         assertFalse(ProviderNotice.failure("model", "unknown", 429, secret).failureText(false, null).contains("rate limit"));
         assertFalse(ProviderNotice.failure("process", "process_exit", 503, POOL).failureText(false, null).contains("HTTP"));
         assertFalse(ProviderNotice.failure("process", "unavailable", 503, POOL).failureText(false, null).contains("pool"));
+    }
+
+    @Test public void quotaShowsProviderResetHintOnlyWhenBounded() {
+        String zh = ProviderNotice.failure("model", "quota", 429, "", 282).failureText(true, null);
+        assertTrue(zh, zh.contains("服务商提示约 4 分钟42 秒后重置。"));
+        String en = ProviderNotice.failure("model", "rate_limit", 429, "", 7260L).failureText(false, null);
+        assertTrue(en, en.contains("Provider says it resets in about 2 h 1 min."));
+        assertFalse(ProviderNotice.failure("model", "quota", 429, "", "282").failureText(false, null).contains("resets"));
+        assertFalse(ProviderNotice.failure("model", "quota", 429, "", 999_999_999).failureText(false, null).contains("resets"));
+        assertFalse(ProviderNotice.failure("model", "network", null, "", 60).failureText(false, null).contains("resets"));
     }
 }

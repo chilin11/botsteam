@@ -1,7 +1,18 @@
 'use strict';
 const { test } = require('node:test'), assert = require('node:assert/strict'), vm = require('node:vm'), fs = require('node:fs'), path = require('node:path');
-function context(extra = {}) { const c = { window: {}, TextEncoder, URL, ...extra }; vm.createContext(c); for (const name of ['mcp-interop.js','mcp.js']) vm.runInContext(fs.readFileSync(path.join(__dirname,'../web',name),'utf8'),c); return c; }
+function context(extra = {}) { const c = { window: {}, TextEncoder, URL, ...extra }; vm.createContext(c); for (const name of ['dom.js','mcp-interop.js','mcp.js']) vm.runInContext(fs.readFileSync(path.join(__dirname,'../web',name),'utf8'),c); return c; }
 const clean = value => JSON.parse(JSON.stringify(value));
+
+test('export/import retains deferred tool restrictions and rejects malformed lists', () => {
+  const io = context().window.BotsTeamMCPInterop;
+  const server = {id:'nav', type:'stdio', command:'gopls', args:['mcp'], exposure:'deferred', allowed_tools:['go_search']};
+  for (const format of ['servers','mcpServers']) {
+    const result = io.parse(io.exportConfig([server], format));
+    assert.deepEqual(clean(result.servers[0].allowed_tools), ['go_search']);
+    assert.equal(result.servers[0].exposure, 'deferred'); assert.equal(result.servers[0].enabled, false);
+  }
+  for (const bad of ['search', ['*'], ['x','x'], ['']]) assert.equal(io.parse(JSON.stringify({servers:{nav:{command:'gopls',allowed_tools:bad}}})).servers.length, 0);
+});
 
 test('imports common Claude/Cursor, VS Code and OpenCode JSON as disabled without mutating input', () => {
   const p = context().window.BotsTeamMCPInterop;

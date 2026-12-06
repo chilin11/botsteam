@@ -26,7 +26,7 @@ func generate(out string) error {
 		return e
 	}
 	assets := []remotessh.HelperAsset{}
-	for _, target := range remotessh.OfficialPiManifest() {
+	for _, target := range remotessh.HelperTargets() {
 		name := "botsteam-remote-" + target.OS + "-" + target.Arch
 		if target.OS == "windows" {
 			name += ".exe"
@@ -56,24 +56,5 @@ func generate(out string) error {
 	if e != nil {
 		return e
 	}
-	if e = os.WriteFile(filepath.Join(out, "manifest.json"), append(b, '\n'), 0644); e != nil {
-		return e
-	}
-	release := struct {
-		PiVersion string              `json:"pi_version"`
-		Source    string              `json:"pi_source_commit"`
-		URL       string              `json:"pi_release_base"`
-		Pi        []remotessh.PiAsset `json:"official_pi"`
-		Extension string              `json:"extension_sha256"`
-		Protocol  int                 `json:"protocol_major"`
-		Validated []string            `json:"validated_matrix_cells"`
-	}{remotessh.PiVersion, remotessh.PiSourceCommit, remotessh.PiReleaseBase, remotessh.OfficialPiManifest(), remotessh.RemoteControlExtensionSHA256(), remotessh.ProtocolMajor, []string{}}
-	b, e = json.MarshalIndent(release, "", "  ")
-	if e != nil {
-		return e
-	}
-	if e = os.WriteFile(filepath.Join(out, "release.json"), append(b, '\n'), 0644); e != nil {
-		return e
-	}
-	return os.WriteFile(filepath.Join(out, "control.ts"), remotessh.RemoteControlExtension(), 0644)
+	return os.WriteFile(filepath.Join(out, "manifest.json"), append(b, '\n'), 0644)
 }

@@ -29,8 +29,10 @@
     const byID = new Map(tasks.map(task => [task.id, task]));
     const rootOf = task => { let current = task, guard = 0; while (current.parent_id && byID.has(current.parent_id) && guard++ < 32) current = byID.get(current.parent_id); return current; };
     const time = task => Date.parse(task.created_at || "") || 0;
+    // A follow-up queued behind the active turn has not started yet; it must not hide that turn's live lists.
+    const queued = task => task.status === "pending" && !task.run_id && (!task.phase || task.phase === "queued");
     let latest = null;
-    for (const task of tasks) { const root = rootOf(task); if (!latest || time(root) > time(latest) || (time(root) === time(latest) && root.id > latest.id)) latest = root; }
+    for (const task of tasks) { const root = rootOf(task); if (queued(root)) continue; if (!latest || time(root) > time(latest) || (time(root) === time(latest) && root.id > latest.id)) latest = root; }
     if (!latest) return null;
     const turn = tasks.filter(task => rootOf(task).id === latest.id);
     // Settled members leave the live dock independently; their persisted lists

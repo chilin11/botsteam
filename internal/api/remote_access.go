@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"botsteam/internal/engine"
 	"botsteam/internal/remoteaccess"
 )
 
@@ -196,7 +197,7 @@ func (s *Server) serveRemote(w http.ResponseWriter, r *http.Request) {
 	}
 	// Internal engine/host identities and local Token management never cross the
 	// public boundary, including cleaned-path aliases that ServeMux redirects.
-	for _, prefix := range []string{"/api/runtime", "/api/browser-host", "/api/credential-host", "/api/remote-access", "/api/computer-use"} {
+	for _, prefix := range []string{"/api/runtime", "/api/browser-host", "/api/credential-host", "/api/remote-access", "/api/computer-use", "/api/antigravity", "/api/web-search", "/api/workbuddy"} {
 		if clean == prefix || strings.HasPrefix(clean, prefix+"/") {
 			writeError(w, 403, "local-only endpoint")
 			return
@@ -274,6 +275,12 @@ func (s *Server) serveRemote(w http.ResponseWriter, r *http.Request) {
 			}
 		}()
 		r = r.WithContext(ctx)
+	}
+	// The phone and web workbench use a signed session cookie. This marks
+	// user-submitted work after TLS/LAN and CSRF checks, not a raw API bearer.
+	// Runtime and Antigravity management routes remain local-only above.
+	if !identity.Bearer {
+		r = r.WithContext(engine.InteractiveMacRequest(r.Context()))
 	}
 	s.mux.ServeHTTP(w, r)
 }

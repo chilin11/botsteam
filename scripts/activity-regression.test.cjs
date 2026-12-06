@@ -1,6 +1,6 @@
 const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),assert=require('node:assert/strict'),{test}=require('node:test');
 class Element {
-  constructor(tag='div'){this.tagName=tag;this.children=[];this.parentNode=null;this.dataset={};this.attributes={};this.listeners={};this._text='';this.classList={toggle(){}};}
+  constructor(tag='div'){this.tagName=tag;this.children=[];this.parentNode=null;this.dataset={};this.attributes={};this.listeners={};this._text='';this.classList={add(){},toggle(){}};}
   get textContent(){return this._text+this.children.map(child=>child.textContent).join('');}
   set textContent(value){this.replaceChildren();this._text=String(value);}
   append(...children){children.forEach(child=>this.appendChild(child));}
@@ -11,7 +11,7 @@ class Element {
   setAttribute(key,value){this.attributes[key]=value;}
   addEventListener(key,fn){this.listeners[key]=fn;}
 }
-const load=()=>{const c={window:{},document:{createElement:tag=>new Element(tag)}};vm.createContext(c);vm.runInContext(fs.readFileSync(path.join(__dirname,'../web/activity.js'),'utf8'),c);return c.window.BotsTeamActivity;};
+const load=()=>{const c={window:{},document:{createElement:tag=>new Element(tag)}};vm.createContext(c);for(const file of ['dom.js','turn-changes.js','activity.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'../web',file),'utf8'),c);return c.window.BotsTeamActivity;};
 const obs=(call=1,extra={})=>({call,protocol:'anthropic-messages',system_sha256:'a'.repeat(64),tools_sha256:'b'.repeat(64),system_bytes:12,tools_bytes:20,gap_ms:call===1?null:50,requested_cache_policy:'ephemeral_5m',breakpoint_count:2,tokens:{input:4,cacheRead:30},settled:true,stop_reason:'stop',...extra});
 const event=(type,payload,extra={})=>({task_id:'task',run_id:'run',type,payload:JSON.stringify(payload),...extra});
 const session=(extra={})=>({mode:'resume',reason:'same_task',work_item_id:'SECRET DO NOT DISPLAY',baseline:'known',remote:false,prompt_bytes:50,...extra});
@@ -36,6 +36,12 @@ test('one Projection diagnostic per Run deduplicates replay and late calls do no
   assert.equal(entry(p).observations.size,2);assert.equal(p.tasks.get('task').runs.get('other').entries[0].observations.size,1);
   assert.match(A.diagnosticLines(entry(p),true).join('\n'),/Latest request #3/);
   p.clear();for(let i=1;i<=3;i++)p.ingest(event('model_observation',obs(i),{id:i}));assert.equal(entry(p).observations.size,3);
+});
+
+test('run speed metadata does not replace or leak into existing request diagnostics',()=>{
+  const p=new (load().Projection)(), speed={output_tokens:20,duration_ms:250,measured_calls:1,partial:false};
+  assert.equal(p.ingest(event('model_observation',obs(1,{tokens:{output:20},response_duration_ms:250,run_speed:speed}))),true);
+  const saved=entry(p).observations.get(1);assert.equal(saved.tokens.output,20);assert.equal(saved.run_speed,undefined);assert.equal(saved.response_duration_ms,undefined);
 });
 
 test('diagnostics stay hidden normally; explicit debug view preserves disclosure and retained data',()=>{
@@ -68,4 +74,18 @@ test('model diagnostics remain bounded with 128 calls and never add accounting s
 test('configuration rollover has a fixed label rather than arbitrary payload text',()=>{
   const A=load(),p=new A.Projection();p.ingest(event('session_context',session({mode:'fresh',reason:'configuration_changed',baseline:'not_needed'})));
   assert.match(A.diagnosticLines(entry(p),true).join('\n'),/Run configuration changed/);
+});
+
+test('completed write trace offers one current file action per literal path, not a duplicate historical diff',()=>{
+  const A=load(),root=new Element(),opens=[];
+  const render=extra=>A.renderTool(root,A.merge(null,event('tool_execution_end',{toolName:'edit',toolCallId:'write',args:{path:'/work/src/a#b%25.txt'},changedPaths:['/work/src/a#b%25.txt','src/a#b%25.txt','../escape'],...extra})),{root:'/work',english:true,status:'completed',openWrittenFile:(...args)=>opens.push(args),openTurn:()=>assert.fail('tool rows must not open a historical diff')});
+  render({});const action=root.children.at(-1).children[0];
+  assert.equal(action.dataset.artifactPath,'src/a#b%25.txt');assert.equal(root.children.at(-1).children.length,1);
+  assert.doesNotMatch(root.textContent,/View diff/);
+  action.listeners.click({stopPropagation(){}});assert.deepEqual(opens,[['src/a#b%25.txt']]);
+  root._open=true;render({});
+  const links=el=>(el.dataset.artifactPath?1:0)+el.children.reduce((n,child)=>n+links(child),0);
+  assert.equal(links(root),1,'expanded arguments must not repeat the file link');
+  root._open=false;
+  for(const extra of [{isError:true},{outcomeUnconfirmed:true},{toolName:'read'}]){render(extra);assert.equal(links(root),0);}
 });

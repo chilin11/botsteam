@@ -1,11 +1,11 @@
 // Package search implements the bounded, read-only grep/find/ls model tools
 // shared by local projects and the SSH helper.
 //
-// Callers pass an fs.FS rooted at the project (an os.Root, so no path can
-// escape it). Symbolic links are never followed, special files are ignored and
-// every call stops at fixed budgets so one result cannot flood the model
-// context. A hide filter lets the caller withhold protected paths; it is the
-// caller's policy, not this package's.
+// Callers supply a project-rooted fs.FS. The walk skips enumerated symbolic
+// links and special files and bounds the returned output. If links must never
+// be followed (including the start path or concurrent changes), the supplied
+// filesystem must enforce that on every open. A hide filter is a lexical
+// result filter, not a filesystem access boundary.
 package search
 
 import (
@@ -172,7 +172,9 @@ func Grep(ctx context.Context, fsys fs.FS, req GrepRequest, hide Hide) (GrepResu
 	}
 	re, err := regexp.Compile(expr)
 	if err != nil {
-		return out, fmt.Errorf("%w: %v", ErrInvalid, err)
+		// Models often mean fixed text such as "save(|load(": say how to fix
+		// it so the next call succeeds instead of repeating the same pattern.
+		return out, fmt.Errorf("%w: %v (pattern is a Go RE2 regex: escape metacharacters such as ( [ { . with a backslash, or pass literal:true for fixed text)", ErrInvalid, err)
 	}
 	var glob *Glob
 	if req.Glob != "" {

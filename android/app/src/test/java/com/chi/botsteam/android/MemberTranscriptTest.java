@@ -68,16 +68,30 @@ public class MemberTranscriptTest {
         ChatState.Message m = rows(source(null, "failed"), "", "PRIVATE_RAW_ERROR").get(0);
         assertEquals("", m.text); assertNull(m.conclusion); assertFalse(m.notice(false).contains("PRIVATE"));
     }
-    @Test public void rootOrDirectAndLiveSpeechAreNotShortened() {
+    @Test public void rootOrDirectRepliesAreNotShortenedLiveMemberSpeechKeepsFullText() {
         ChatState.Run r = run(); r.reply = "One. Two.\n\nThree.";
         ChatState.Message root = source(r, "completed").member(false);
         assertSame(root, rows(root, "Do not use", "").get(0)); assertEquals(r.reply, root.text); assertNull(root.conclusion);
         say(r, 2, r.reply); ChatState.Message live = rows(source(r, "running"), "", "").get(0);
-        assertNull(live.conclusion); assertEquals(r.reply, live.text);
+        // A member's live report shows its main-chat sentence; the full text stays on the row.
+        assertEquals("One.", live.conclusion); assertEquals(r.reply, live.text);
     }
     @Test public void fallbackSkipsMarkdownHeadingsAndDoesNotSplitSurrogates() {
         assertEquals("已修复崩溃。", MemberTranscript.conclusion("", "# 结论\n```text\nfake.\n```\n- **已修复崩溃。**验证通过。"));
         String longLine = "😀".repeat(180); String brief = MemberTranscript.conclusion("", longLine);
         assertEquals("😀".repeat(119) + "…", brief);
+    }
+    @Test public void sharedChatShowsOnlyTheMainChatSentenceOfAStreamingReport() {
+        ChatState.Run r = run(); r.boundary(1, false); say(r, 2, "开始调研。");
+        r.boundary(1, true); r.boundary(2, false);
+        String report = "以下是调研结论。\n\n" + "Fish Audio 免费档细节与验证步骤。\n".repeat(300) + "FINAL_RECOMMENDATION";
+        say(r, 5, report);
+        for (String status : List.of("running", "failed")) {
+            List<ChatState.Message> a = rows(source(r, status), "", "");
+            assertEquals("开始调研。", a.get(0).text); assertNull(a.get(0).conclusion);
+            ChatState.Message last = a.get(1);
+            assertEquals(report, last.text); assertEquals("以下是调研结论。", last.conclusion);
+        }
+        assertFalse(MemberTranscript.longSpeech("开始调研。"));
     }
 }

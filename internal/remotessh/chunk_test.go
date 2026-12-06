@@ -12,7 +12,7 @@ import (
 )
 
 func TestFileWorkspaceReadChunkIsRawBoundedAndNoFollow(t *testing.T) {
-	root, _ := filepath.EvalSymlinks(t.TempDir())
+	root := evalSymlinks(t, t.TempDir())
 	data := bytes.Repeat([]byte{0, 1, 2, 0xff}, MaxChunkBytes/2+10) // binary, > one chunk
 	if err := os.WriteFile(filepath.Join(root, "app.apk"), data, 0o644); err != nil {
 		t.Fatal(err)

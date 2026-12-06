@@ -1,0 +1,14 @@
+/* Below the project name; keep the name, duplicate-path hint and delete control intact. */
+.sidebar-project-activity:not([hidden]) {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 11px;
+  line-height: 15px;
+  color: var(--text-muted);
+}
+.sidebar-project-activity[data-state="running"] { color: var(--accent-emerald); }
+.sidebar-project-activity[data-state="waiting_input"],
+.sidebar-project-activity[data-state="waiting_approval"] { color: var(--accent-amber); }

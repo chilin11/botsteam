@@ -24,6 +24,8 @@
 .member-history-summary { padding: 8px 2px; color: var(--text-muted); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; cursor: pointer; }
 .member-history-summary:focus-visible { outline: 2px solid var(--text-secondary); outline-offset: 2px; }
 .member-history-body { min-width: 0; padding-block: 4px; }
+.activity-exploration > summary { padding-block: 4px; }
+.activity-exploration-body { min-width: 0; padding-inline-start: 10px; border-inline-start: 1px solid var(--border-subtle); }
 #workbench-member-container :is(.member-history-body, .member-run-trace, .member-folds, .member-inspector-body, .activity-thinking-body, .activity-parameters, .activity-parameter-value, .activity-result, .activity-output) { max-height: none; overflow-y: visible; }
 #workbench-member-container :is(.activity-output, .activity-parameter-value code) { white-space: pre-wrap; overflow-wrap: anywhere; }
 @media (max-height: 600px) {

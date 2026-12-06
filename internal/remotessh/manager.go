@@ -27,7 +27,6 @@ type connection struct {
 	consent  chan InstallConsent
 	ssh      *ssh.Client
 	peer     *peer
-	runs     map[string]*remoteTransport
 	toolRuns map[string]*ToolRun
 	forwards map[string]*Forward
 }
@@ -88,7 +87,7 @@ func (m *Manager) Connect(ctx context.Context, p Profile, credentials Credential
 	}
 	id := randomID()
 	life, cancel := context.WithCancel(ctx)
-	conn := &connection{ctx: life, cancel: cancel, profile: p, trust: make(chan TrustDecision, 1), consent: make(chan InstallConsent, 1), runs: map[string]*remoteTransport{}, forwards: map[string]*Forward{}}
+	conn := &connection{ctx: life, cancel: cancel, profile: p, trust: make(chan TrustDecision, 1), consent: make(chan InstallConsent, 1), forwards: map[string]*Forward{}}
 	conn.status = ConnectionStatus{ID: id, ProfileID: p.ID, Epoch: m.epoch.Add(1), Stage: "verifying", Platform: p.OS + "/" + p.Arch}
 	m.mu.Lock()
 	if len(m.connections) >= 64 {
@@ -106,13 +105,13 @@ func (m *Manager) Connect(ctx context.Context, p Profile, credentials Credential
 }
 
 // pruneLocked drops finished attempts (error/blocked/disconnected/lost) that own
-// no Run, tool session or forward. A lost connection that still owns a Run is
-// kept: that Run may need cleanup reconciliation. Without pruning idle lost
-// connections, repeated network drops would exhaust the connection limit.
+// no tool session or forward. A lost connection that still owns a tool session
+// is kept: that session may need cleanup reconciliation. Without pruning idle
+// lost connections, repeated network drops would exhaust the connection limit.
 func (m *Manager) pruneLocked() {
 	for id, c := range m.connections {
 		c.mu.Lock()
-		stage, owns := c.status.Stage, len(c.runs)+len(c.toolRuns)+len(c.forwards)
+		stage, owns := c.status.Stage, len(c.toolRuns)+len(c.forwards)
 		c.mu.Unlock()
 		if owns == 0 && (stage == "error" || stage == "blocked" || stage == "disconnected" || stage == "lost") {
 			delete(m.connections, id)
@@ -471,8 +470,8 @@ func (m *Manager) connect(c *connection, credentials Credentials) {
 }
 
 // Disconnect never turns transport close into a stopped claim. Normal mode
-// requests every registered Run's fenced receipt; force mode returns unknown
-// if ANY run has no matching positive receipt.
+// requests every registered tool session's fenced receipt; force mode returns
+// unknown if ANY session has no matching positive receipt.
 func (m *Manager) Disconnect(ctx context.Context, id string, expectedEpoch uint64, force bool) error {
 	c, e := m.get(id)
 	if e != nil {
@@ -483,10 +482,6 @@ func (m *Manager) Disconnect(ctx context.Context, id string, expectedEpoch uint6
 		c.mu.Unlock()
 		return errors.New("connection epoch changed")
 	}
-	runs := make([]*remoteTransport, 0, len(c.runs))
-	for _, run := range c.runs {
-		runs = append(runs, run)
-	}
 	tools := make([]*ToolRun, 0, len(c.toolRuns))
 	for _, run := range c.toolRuns {
 		tools = append(tools, run)
@@ -494,15 +489,6 @@ func (m *Manager) Disconnect(ctx context.Context, id string, expectedEpoch uint6
 	client := c.ssh
 	c.mu.Unlock()
 	var cleanup error
-	for _, run := range runs {
-		if force {
-			if !run.confirmed() {
-				cleanup = ErrCleanupUnknown
-			}
-		} else if e = run.Stop(ctx); e != nil {
-			cleanup = errors.Join(cleanup, e)
-		}
-	}
 	for _, run := range tools {
 		if force {
 			if !run.confirmed() {

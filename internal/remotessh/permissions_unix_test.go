@@ -18,7 +18,7 @@ import (
 
 func permissionWorkspace(t *testing.T) (*FileWorkspace, string) {
 	t.Helper()
-	root, _ := filepath.EvalSymlinks(t.TempDir())
+	root := evalSymlinks(t, t.TempDir())
 	private := filepath.Join(t.TempDir(), "private")
 	os.Mkdir(private, 0o700)
 	w, err := OpenFileWorkspace(root, private)

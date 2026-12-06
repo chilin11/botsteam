@@ -33,15 +33,21 @@ public class DesktopParityTest {
         assertEquals("Default", MobileFeatures.thinkingLabel("", false));
     }
 
+    @Test public void geminiPickerUsesOffOrRequiresAnExplicitChoice() {
+        assertEquals("off", MobileFeatures.geminiSelection("google/Gemini-flash", Arrays.asList("off", "high")));
+        assertEquals("", MobileFeatures.geminiSelection("gemini-pro", Arrays.asList("low", "high")));
+        assertNull(MobileFeatures.geminiSelection("gemini-host/claude", Arrays.asList("off", "high")));
+    }
+
     @Test public void attachmentScopeAndLimitsMatchServer() {
         assertEquals("/api/attachments?project_id=p+1&conversation_id=c&channel=project&employee_id=bot_leader&name=a_b.png",
                 MobileFeatures.uploadPath("p 1", "c", false, "bot_leader", "a/b.png"));
         assertEquals("/api/attachments?project_id=direct_x&conversation_id=&channel=direct&employee_id=bot_a&name=n.txt",
                 MobileFeatures.uploadPath("direct_x", "ignored", true, "bot_a", "n.txt"));
         assertEquals("/api/attachments/att_1?project_id=p&download=1", MobileFeatures.readPath("att_1", "p", true));
-        assertNull(MobileFeatures.attachmentProblem(3, 8L * 1024 * 1024, true));
+        assertNull(MobileFeatures.attachmentProblem(3, 100L * 1024 * 1024, true));
         assertNotNull(MobileFeatures.attachmentProblem(4, 1, true));
-        assertNotNull(MobileFeatures.attachmentProblem(0, 8L * 1024 * 1024 + 1, false));
+        assertNotNull(MobileFeatures.attachmentProblem(0, 100L * 1024 * 1024 + 1, false));
         assertNotNull(MobileFeatures.attachmentProblem(0, 0, false));
         assertEquals("attachment", MobileFeatures.cleanName(" \u0000 ".trim()));
         assertTrue(MobileFeatures.cleanName("中".repeat(100)).getBytes(java.nio.charset.StandardCharsets.UTF_8).length <= 200);
@@ -68,10 +74,12 @@ public class DesktopParityTest {
         catch (IOException expected) { assertEquals(1, writes.get()); }
     }
 
-    @Test public void continueOnlyForStoppedLatestRoot() {
+    @Test public void continueOnlyForRecoverableLatestRoot() {
         assertTrue(MobileFeatures.canContinue(true, "interrupted", false, "", false));
         assertTrue(MobileFeatures.canContinue(true, "cancelled", true, null, false));
-        assertFalse(MobileFeatures.canContinue(true, "failed", false, "", false));
+        assertTrue(MobileFeatures.canContinue(true, "failed", false, "", false));
+        assertFalse(MobileFeatures.canContinue(true, "completed", true, "", false));
+        assertFalse(MobileFeatures.canContinue(true, "cancelled", false, "", false));
         assertFalse(MobileFeatures.canContinue(true, "running", true, "", false));
         assertFalse(MobileFeatures.canContinue(false, "interrupted", false, "", false));
         assertFalse(MobileFeatures.canContinue(true, "interrupted", false, "task_next", false));

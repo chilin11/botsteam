@@ -88,6 +88,25 @@ func TestRuntimeFileToolsObserveActualChangesAndRetainClaims(t *testing.T) {
 	if w.Code != 403 || !strings.Contains(w.Body.String(), "owned by member") {
 		t.Fatal("lost successful file claim", w.Code, w.Body.String())
 	}
+	// The first successful write reserved a missing path before MkdirAll and
+	// Rename. A second spelling must now follow actual volume semantics.
+	const original, variant = "Drafts/Deep/Notes.txt", "drafts/deep/notes.txt"
+	w = post(token, "write", "new-claim", map[string]any{"path": original, "content": "owner"})
+	if w.Code != 200 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	_, statErr := os.Stat(filepath.Join(root, variant))
+	w = post(other, "write", "case-variant", map[string]any{"path": variant, "content": "other"})
+	if statErr == nil {
+		if w.Code != 403 || !strings.Contains(w.Body.String(), "owned by member") {
+			t.Fatal("published alias escaped claim", w.Code, w.Body.String())
+		}
+	} else if !os.IsNotExist(statErr) || w.Code != 200 {
+		t.Fatal("independent spelling denied", statErr, w.Code, w.Body.String())
+	}
+	if got, err := os.ReadFile(filepath.Join(root, original)); err != nil || string(got) != "owner" {
+		t.Fatal("original overwritten", string(got), err)
+	}
 	os.WriteFile(filepath.Join(root, "failed.txt"), []byte("unchanged"), 0600)
 	w = post(token, "edit", "bad-edit", map[string]any{"path": "failed.txt", "content": "bad", "expected_version": "stale-version"})
 	if w.Code == 200 || strings.Contains(w.Body.String(), `"changes"`) {

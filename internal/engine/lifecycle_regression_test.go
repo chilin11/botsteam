@@ -99,15 +99,7 @@ func TestPiProtocolHelper(t *testing.T) {
 func offlineEngine(t *testing.T, prepare func(context.Context, *core.Task, *core.Project, *core.Employee, string) (RunSetup, error)) (*Engine, *store.Store) {
 	t.Helper()
 	dir := t.TempDir()
-	binary, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	script := filepath.Join(dir, "pi")
-	body := "#!/bin/sh\nBOTSTEAM_TEST_PROTOCOL_HELPER=1 exec '" + strings.ReplaceAll(binary, "'", "'\\''") + "' -test.run=^TestPiProtocolHelper$ -- \"$@\"\n"
-	if err = os.WriteFile(script, []byte(body), 0700); err != nil {
-		t.Fatal(err)
-	}
+	script := fakePiScript(t, dir, "BOTSTEAM_TEST_PROTOCOL_HELPER", "TestPiProtocolHelper")
 	s, err := store.Open(filepath.Join(dir, "state.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -401,7 +393,7 @@ func TestPreRunFailureEvent(t *testing.T) {
 				t.Fatal("did not hit the injected failure")
 			}
 			// A retry of terminal persistence must not add another event or handoff revision.
-			if err := s.FinalizeStartupFailure(ctx, task.ID, "duplicate", nil, store.PreRunUnknown); err != nil {
+			if err := s.FinalizeStartupFailure(ctx, task.ID, "", "duplicate", nil, store.PreRunUnknown); err != nil {
 				t.Fatal(err)
 			}
 			got, err := s.GetTask(ctx, task.ID)

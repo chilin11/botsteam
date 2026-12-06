@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -189,8 +188,6 @@ func TestRuntimeMemoryCorrectionForgetAndOptionalConfirmation(t *testing.T) {
 func TestRuntimeSkillListIsScopedActiveBoundedMetadata(t *testing.T) {
 	e, s, task := memoryFixture(t)
 	ctx := context.Background()
-	// Even an older caller supplying SkillDir cannot trigger filesystem materialization.
-	e.opts.SkillDir = filepath.Join(t.TempDir(), "legacy-skill-dir")
 	inaccessible := []string{}
 	if err := s.UpsertProject(ctx, &core.Project{ID: "other", Name: "Other", RootPath: t.TempDir(), Mode: core.ModeDirect}); err != nil {
 		t.Fatal(err)
@@ -262,7 +259,9 @@ func TestRuntimeSkillListIsScopedActiveBoundedMetadata(t *testing.T) {
 	if err != nil || k == nil || k.Body != "DB-only reusable reference" {
 		t.Fatalf("skill was not stored in DB: %v %+v", err, k)
 	}
-	if _, err := os.Stat(e.opts.SkillDir); !os.IsNotExist(err) {
-		t.Fatalf("skill_save materialized a filesystem directory: %v", err)
-	}
+}
+
+// budgetMemories is the default (non-compact) recall packing used by these tests.
+func budgetMemories(mems []core.MemoryEntry, budget int, run *core.Task) ([]recalledMemory, []core.InputReference) {
+	return packMemories(mems, budget, run, memoryPacking{})
 }

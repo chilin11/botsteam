@@ -58,11 +58,26 @@ func providerErrorHint(raw string) string {
 		} `json:"error"`
 	}
 	kind, message := "", raw
-	if json.Unmarshal([]byte(raw), &payload) == nil {
-		kind, message = payload.Type, payload.Message
+	// The kind is trusted only from a bare JSON envelope; a status-prefixed
+	// body ("429 {...}") keeps its fixed status diagnosis below, but its
+	// message still feeds the fixed phrase checks.
+	if prefix, ok := jsonEnvelope(raw, &payload); ok {
+		message = payload.Message
 		if payload.Error != nil {
-			kind, message = payload.Error.Type, payload.Error.Message
+			message = payload.Error.Message
 		}
+		if prefix == 0 {
+			kind = payload.Type
+			if payload.Error != nil {
+				kind = payload.Error.Type
+			}
+		}
+	}
+	diagnosis := providerFailure(raw, "model", "")
+	// Fixed diagnosis for an unusable image in the request (for example a
+	// truncated base64 screenshot); never the provider's own wording.
+	if diagnosis.Code == "image_invalid" {
+		return "provider image error: an image in the request was rejected as corrupt, truncated, oversized or unsupported"
 	}
 	switch kind {
 	case "api_error", "authentication_error", "permission_error", "rate_limit_error", "overloaded_error", "invalid_request_error", "not_found_error":
@@ -71,12 +86,14 @@ func providerErrorHint(raw string) string {
 		kind = ""
 	}
 	if kind == "" {
-		diagnosis := providerFailure(raw, "model", "")
 		switch diagnosis.Code {
 		case "rate_limit":
 			kind = "provider rate limit"
 			if diagnosis.Status == 429 {
 				kind += " (HTTP 429)"
+				if diagnosis.Detail == "upstream_pool_cooldown" {
+					kind += ": all upstream credentials for this model are cooling down beyond the retry window"
+				}
 			}
 		case "quota":
 			kind = "provider quota or billing limit"
@@ -89,6 +106,11 @@ func providerErrorHint(raw string) string {
 			kind = "provider resource not found"
 			if diagnosis.Status == 404 {
 				kind += " (HTTP 404)"
+			}
+		case "invalid_request":
+			kind = "provider rejected the request"
+			if diagnosis.Status == 400 {
+				kind += " (HTTP 400)"
 			}
 		}
 	}
@@ -123,10 +145,11 @@ func providerErrorHint(raw string) string {
 // assistantText reads complete authoritative messages, never streaming deltas.
 func assistantText(raw json.RawMessage) (text string, assistant bool, err error) {
 	var m struct {
-		Role         string          `json:"role"`
-		Content      json.RawMessage `json:"content"`
-		StopReason   string          `json:"stopReason"`
-		ErrorMessage string          `json:"errorMessage"`
+		Role          string          `json:"role"`
+		Content       json.RawMessage `json:"content"`
+		StopReason    string          `json:"stopReason"`
+		ErrorMessage  string          `json:"errorMessage"`
+		ACPToolDenial string          `json:"botsteamAcpToolDenial"`
 	}
 	if json.Unmarshal(raw, &m) != nil {
 		return "", false, errors.New("invalid Pi message")
@@ -136,6 +159,9 @@ func assistantText(raw json.RawMessage) (text string, assistant bool, err error)
 	}
 	if m.StopReason == "error" || m.StopReason == "aborted" {
 		if m.StopReason == "error" {
+			if hint := ACPPermissionHint(m.ACPToolDenial); hint != "" {
+				return "", true, &Failure{Source: "agent", Code: "tool_permission_denied", Detail: m.ACPToolDenial, text: hint}
+			}
 			if hint := providerErrorHint(m.ErrorMessage); hint != "" {
 				return "", true, providerFailure(m.ErrorMessage, "model", fmt.Sprintf("Pi assistant stopped: error (%s)", hint))
 			}

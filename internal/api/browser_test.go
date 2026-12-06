@@ -15,7 +15,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -37,7 +36,7 @@ func newBrowserFixture(t *testing.T) *browserFixture {
 	t.Helper()
 	srv, db, ui := setupTestServer(t)
 	t.Cleanup(func() { db.Close() })
-	root, _ := filepath.EvalSymlinks(t.TempDir())
+	root := evalSymlinks(t, t.TempDir())
 	p, _ := db.GetProject(context.Background(), "proj_botsteam")
 	p.RootPath = root
 	if err := db.UpsertProject(context.Background(), p); err != nil {

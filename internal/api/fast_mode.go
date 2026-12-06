@@ -15,11 +15,17 @@ func (s *Server) employeeView(emp core.Employee, resolver piruntime.FastModeReso
 	if !supported {
 		emp.FastMode = false
 	}
+	fallbackSupported := resolver.Capability(emp.FallbackProviderID, emp.FallbackModelID).Supported
+	if !fallbackSupported {
+		emp.FallbackFastMode = false // inert unless the fallback is a GPT Responses model
+	}
 	return employeeResponse{
-		Employee:          emp,
-		Enabled:           emp.IsEnabled(),
-		FastModeSupported: supported,
-		PresetCopy:        store.EmployeePresetCopy(emp),
+		Employee:                  emp,
+		Enabled:                   emp.IsEnabled(),
+		FastModeSupported:         supported,
+		FallbackFastModeSupported: fallbackSupported,
+		Capabilities:              core.RuntimeCapabilitiesForProvider(emp.ProviderID),
+		PresetCopy:                store.EmployeePresetCopy(emp),
 	}
 }
 

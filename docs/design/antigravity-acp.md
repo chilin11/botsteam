@@ -1,0 +1,124 @@
+# Antigravity（agy）ACP：本机执行、跨端直聊与 Leader 委派
+
+状态：v1 已实现（2026-11-27），源码未构建替换 App。
+
+## 0. 为什么这样做
+
+- [Google ACP 编辑器指南](https://antigravity.google/docs/ide/extensions/acp)明确支持编辑器启动官方 `agy acp`，由 CLI 复用本人的官方登录并在编辑器面板内交互。[MCP 指南](https://antigravity.google/docs/mcp)支持自定义工具。BotsTeam SSH MCP 是本应用提供的工具，并非 Google 认证服务。
+- [附加条款](https://antigravity.google/terms)与 [FAQ](https://antigravity.google/docs/faq)明确允许第三方通过 ACP UI、MCP 等受支持接口使用未修改的 Antigravity；不允许提取订阅凭据、用它给外部代理循环做裸模型代理，或在多个用户间共享、汇集、转售个人权益。
+- BotsTeam 服务于本人主动发起的交互轮次：由官方 agy 持有模型与工具循环，Go 只执行具名任务工具、调度成员。远端文件和命令结果可能进入 Google 模型上下文，仅用于获准传输的数据。
+
+## 1. 边界规则（不可放宽）
+
+- 只运行官方、未修改的 `agy` 二进制，版本 ≥ 1.5.1。
+- 安装来源：官方 manifest `antigravity-cli-auto-updater-…run.app/manifests/<os_arch>.json`。下载 URL 必须以 `https://storage.googleapis.com/antigravity-public/antigravity-cli/` 开头，并校验 SHA-512 和大小上限。
+- `initialize` 时用 `clientInfo: botsteam` 表明身份。不冒充 zed、T3 或 Antigravity，不伪造 UA。
+- BotsTeam 不读取、不刷新、不转发 Google token；登录全部由 agy 完成（`antigravity acp --login`）。
+- BotsTeam 不调用 `cloudcode-pa`、`retrieveUserQuotaSummary`、`fetchAvailableModels` 等 Google 接口，也不显示额度。模型列表来自 agy 的 `session/new` 返回。
+- 子进程环境会去掉 `GOOGLE_*`、`GEMINI_*` 和 `BOTSTEAM_*`。同时设置 `AGY_CLI_DISABLE_AUTO_UPDATE`，并给它独立的 `TMPDIR`。
+- 准入按 provider `antigravity-acp` 判断，与模型名是否叫 Gemini 无关。
+
+## 2. 使用范围
+
+- SSH 项目支持交互式直聊和本轮协调委派。协调的模型服务商不影响 ACP 子任务；子任务以所选 Bot 的 Antigravity 模型在 Mac 上执行，按角色工具组用同一套 Remote SSH MCP 和项目审批读写仓库。授权绑定到该用户发起的协调轮次和对应子任务，不改派其他 Bot。
+- 远程入口只接受通过现有登录 Cookie、CSRF 与 HTTPS/局域网校验的交互提交；单独使用远程 API Bearer 不获得 ACP 资格。安装、登录和 runtime 管理端点仍不开放到远程。
+- 在协调角色的主模型中选择 ACP，并启用「统筹与派发」，即可在交互式团队根任务中使用按 Run 绑定的 `botsteam-coordinator`。真实派工返回受理回执，引擎释放父 Run 的运行槽，成员交付后自动恢复同一根任务；本机和支持的 SSH 使用同一套调度器。直聊、成员、自动审查、定时任务均不授予协调 MCP；不能用会话覆盖或协调备用模型切换到 ACP。协调可调用已保存工作流，但 ACP 仍不能充当其自动执行步骤。
+- 交互式团队的自动审查可用启用「代码审查」的 ACP 审查 Bot，支持默认和 `reviewer_id` 指定。它和其他成员一样能接普通派工；只读审查任务等待上游交付，不获得协调 MCP。SSH 审查须有「代码与文件」，只允许列目录、读取与搜索；本机的原生权限仍由 Antigravity 管理。
+- SSH MCP 只允许已验证的 agy 1.5.18 和 1.5.20：每个 Run 独立私有 Unix socket，`ssh_list/read/find/grep/write/edit/command` 复用现有 SSH helper、项目根身份、断线围栏与清理回执，不给 agy 通用工具令牌或 SSH 凭据。SSH 策略通过 `PreToolUse` 精确放行这七个 MCP 名称继续正常权限检查，拒绝本机原生工具、浏览器和其他 MCP。不加永久授权，不把模型确认当作项目审批；写入按版本匹配，命令与 sudo 沿用 SSH 审批。普通 Pi/CPA 继续使用原 SSH 扩展。这是工具边界，不是 OS 沙箱。
+  - 交互式 SSH 协调 Run 另精确放行其 `botsteam-coordinator` 工具；不放行本机文件、命令、浏览器或任意第三方 MCP。SSH 成员与单聊另精确放行 `botsteam-tools`（交付、记忆、技能、历史），其余仍只用原 SSH 白名单。
+  - **与本地同一登录**：SSH Run 与设置、本地 Run 使用同一 `--gemini-dir <账号>/profile --app-data-dir antigravity-acp`，agy 读同一份凭据，不复制、不链接令牌；设置里登录一次即可。SSH 专用设置每次启动写入该 Run 私有临时目录的 `ssh-settings.json` 并以 `--settings` 传入，另加 `--cli_dir_name botsteam-ssh`；不改本地默认设置，并发 Run 互不覆盖。
+  - **闸门按 Run 和原生会话绑定**：不再写全局 `profile/config/hooks.json`。旧版 BotsTeam 写入的全局闸门在首次账号租约时迁移删除；若该文件含 BotsTeam 以外的 hooks，SSH 拒绝启动、也不改动它。私有工作目录 `<数据目录>/ssh-acp-cwd/<项目>/.agents/hooks.json`（目录须为 0700）常驻同一份字节，并发 Run 内容相同、不重写。该 hook 调用 `botsteam ssh-run-mcp-guard`，它只信任启动环境 `BOTSTEAM_ACP_SSH_BINDING` 指向的 Run 私有 `ssh-session.json`（0700 目录、0600 文件）：仅当 hook 载荷的 `conversationId` 等于绑定的原生会话 ID，且工具名在 SSH 白名单（协调 Run 另加协调工具）内才放行，否则拒绝。绑定在 `session/new`/`session/resume` 后写入，在关闭进程前撤销。
+  - agy 启动时会为上次未关闭的会话注入「服务重启，请继续」并在后台续跑一轮，使用该会话工作区的 hooks（实测）。因会话库共用，所有 ACP 会话结束时都 `session/close`（关闭后仍可 `session/resume`）；若崩溃导致 SSH 会话在本地进程续跑，私有工作目录的闸门因无绑定拒绝所有工具，且没有 SSH MCP；本地会话在 SSH 进程续跑时被该进程的 SSH `--settings` 拒绝本机文件、命令与网页工具。
+  - 旧版独立的 `ssh-mcp-profile` 目录不再使用，也不自动删除（删除账号时随映像一并删除）；其中旧 SSH 会话无法续接，会改为新建会话（agy 对未知会话返回 `-32603`，不按未登录处理）。
+  - 工具按 Bot 工具组列出与放行：`files` 对应列表/读/搜索/写/编辑，`shell` 对应 `ssh_command`。只读工具单次最长 2 分钟（含 SSH 重连）；写入、编辑和命令不设 MCP 侧截止，可一直等原生审批，只随 Run 或断开结束。
+  - 失败只回传固定分类（版本冲突、需先读取、不存在、被拒、被并行成员占用、受保护路径、主机离线、工具会话已关），不透传主机原始错误文本。
+  - 不支持附件和图片读取；`ssh_read` 只读文本。提交含附件的 SSH ACP 任务会被拒绝并保留草稿；带附件的 Pi 任务不能切到 SSH ACP 备用模型，不把附件文本或图片作为提示词发送。
+  - 搜索要求支持逐级拒绝符号链接的新 helper；旧 helper 请重连并确认更新，不会退回旧搜索。客户端取消调用或关闭实时管道会撤销该连接仍在等待的工作，不会回滚已执行的操作。
+- ACP 与 Pi 共用引擎的总运行槽（`-concurrency`，默认 4），不再有 ACP 专用的单槽。不同会话的本机与 SSH ACP Run 可同时运行，每个 Run 启动独立的 agy 进程、原生会话、启动设置、会话绑定和 MCP socket；同一账号只共享加密映像（按引用计数挂载，最后一个 Run 释放时卸载）和原生会话库。同一会话的根任务仍按顺序执行。登录、刷新、安装/卸载与删除账号需要账号独占，与运行冲突时返回 `ErrBusy`；切换账号（手动或自动）不必等运行结束，在跑的 Run 保持开启时的账号，之后新开的 Run 才用新账号，只在账号维护期间拒绝。首次运行准备无界面浏览器时按根 Manager 串行，等待者复查后直接复用。实测官方 agy 1.5.20（本地假上游）：同一 profile 的并发进程互不接管对方会话（外来会话 ID 返回 `-32602`），在途或异常退出的会话不会被另一进程续跑。
+- 运行中插话（agy ≥ 1.5.0）：桥接收到 Steer 时在同一会话再发一个 `session/prompt`，agy 以 `end_turn` 结束前一个 prompt 并在新 prompt 下继续同一轮；收到该 `end_turn` 才在原位置记录用户消息（与 Pi Steer 一致），未被 agy 接收的插话由引擎重排为下一轮。单聊与团队成员都直接插话，`steer_after_turn` 恒为 false。
+- 自动压缩复用 Bot 的 `auto_compact` 与 `compact_threshold`。只在新轮确实续接原生会话时，读当前会话的上下文百分比；达到阈值才发一次裸 `/compact`，之后才发完整任务输入并允许 Steer。首次开会话、用量未知、同一任务恢复（含协调继续收尾）、工具回调和运行中插话都不触发。压缩期间补充仍按正常流程排队；普通压缩失败不阻止任务，未确认结束的超时不与新任务重叠。成功压缩不计入新任务用量，不作为缓存窗口样本。手动 `/compact` 和 agy 自带的溢出压缩不变。
+- 原生提问（仅本机 Run）：initialize 声明 `elicitation.form`，agy 的 ask_question（`qN` 单选 2–6 项 + `qN_other` 文本）逐题走引擎 ask_user 同一问答流（卡片、等待状态、取消）；`interaction_*` 的 `session/request_permission` 是提问而非授权，按用户所选 optionId 回答，绝不自动选 `allow_once`。多选、非单选或其他形状回 `decline`，由 agy 在聊天中提问；停止/中止回 `cancel`。SSH Run 不声明，回答不是权限授予。
+- 失败信息：配额/限流错误中的 “Resets in …”、`quotaResetDelay`、`retryDelay` 解析为 `reset_seconds`（1s–7d），消息附重置时间；Claude 思考签名失效（`Invalid signature in thinking block` 一类）按 404 处理，丢弃会话绑定，下一轮开新会话。
+- BotsTeam 知识工具（12-05，与 Pi 对齐）：协调员沿用 `botsteam-coordinator`；其他每个 ACP Run（本机与 SSH 单聊、成员、审查）固定挂 `botsteam-tools` 私有 MCP，只开放 `task_result`（强制 `reply_only`）、`memory_search/save/forget`、`skill_list/read/save`、`task_history`。按 Run 身份、角色工具组与只读（只读不能写记忆/技能）校验，运行围栏为 `ACPMemberRunActive`；SSH 设置与 guard 精确放行这些 `mcp(botsteam-tools/…)`。技能目录与 Pi 一样渐进披露：新原生会话或目录变化时随本轮简报附上（会话标记 `SkillsSHA`），`/技能名` 显式调用时附技能正文。工具目录由 `generate_coordinator.mjs` 从 control.ts 生成（已修复共享 schema 被改写、所有字符串字段都带「Unique step key」说明的问题）。
+- 项目 MCP（12-05，用户定「全给」）：本机非只读 Run 取与 Pi 相同的项目 MCP 快照（项目启用 + 对本项目开启的全局），原样交给 agy；不弹 BotsTeam 的连接确认，不套 `allowed_tools` 过滤，工具调用由 agy 自己的权限请求决定（仍只应答 `allow_once`）。agy 1.5.20 不声明 `mcpCapabilities`，只能传 stdio：stdio 服务器经后端 `mcp-exec <cwd> <命令>` 切到配置的 cwd 再 exec，并补用户真实 `HOME` 与后端 `PATH`（未配置时）；HTTP 服务器经 `mcp-http-stdio` 中继到 Streamable HTTP（URL/headers 走环境变量不进 argv，转发 `Mcp-Session-Id`/协议版本，JSON 与 SSE 响应逐行回写，结束时 DELETE 会话；不做 OAuth，无 Authorization 头需登录的服务器不可用）。这些进程是 agy 的子进程，继承账号 Seatbelt（拒钥匙串与其他账号目录）。`botsteam*` 名称保留给 BotsTeam；SSH、无目录、缺目录与只读 Run 不带项目 MCP。
+- 用量与上下文：桥接的 `get_session_stats` 读本会话 agy 本地库 `gen_metadata`（只读、仅本会话文件），按响应 ID 去重累计未缓存输入、缓存读/写与输出，上下文取最新一次生成的 agy `ContextWindowUsage`（已用估计 / 最大上下文，当前 512000）。因此与 Pi 一样：Run 开始取基线、每个工具结束刷新、结束取终值，主会话圆环和本轮用量（含缓存率）照常显示。只有未发过 prompt 的新会话在无记录时为 0；续接或已发 prompt 后读不到记录一律为未知，不显示 0。agy 漏写或延后写的尾部行会在后续刷新中按最新值替换。
+
+## 3. 封禁处理
+
+- 每轮结束后只读打开 agy 本地 `conversations/<id>.db` 的 steps 表，与 T3 的 outcome 读法相同。错误步骤会被分类：
+  - `403 TOS_VIOLATION` 归为 `account_suspended/tos_violation`；
+  - `429 QUOTA_EXHAUSTED` 归为 `quota`。
+- 初始化、创建/恢复会话、设置模型、刷新和发送提示时，若官方 RPC 返回明确的 TOS_VIOLATION，立即停止，不重试，也不转为新建会话。正常写入 `suspended.json` 后重启仍拒绝调用，直到用户手动解除；若写盘失败会报错，并至少在当前进程内保持停用。
+- 封停会扇出：任一 Run 记录封停后，同进程内其他 Run 正在等待的 ACP 调用立即以 `account_suspended` 结束，并向各自 agy 发送 `session/cancel`。普通停止只影响本 Run。
+- 面板提供申诉表单（forms.gle/hGzM9MEUv2azZsrb9）和撤销授权页（myaccount.google.com/permissions）的入口。
+
+## 4. 账号与凭据
+
+- **只用独立账号**（用户定）：正式版 `main.go` 调用 `RequireIsolatedAccounts()`，Antigravity 不再使用本机 IDE 的钥匙串登录；未添加账号时运行、登录与检查均报 `ErrNoAccount`，状态 `needs_account`，不显示 IDE 身份或其模型。旧 `local` 记录仅作为内部「未选择」占位保留，不迁移、不删除 IDE 登录。
+- **独立账号（macOS）**：设置里点「+ 添加 Google 账号」即新建、选中并启动官方 `agy acp --login`（`POST /api/antigravity/accounts/new`），无需输入名称，列表以登录后 agy 报告的 Google 地址显示；无法启动登录则回滚。每行可切换、删除（`accounts/delete`：占用中拒绝；先删钥匙串磁盘密钥再删加密映像与会话目录，挂载中拒绝）。所有实例共用二进制；每个独立账号的 HOME、凭据文件及原生会话存放在单独的加密映像，解锁密钥存入专属钥匙串条目。独立 `agy` 不能读取系统钥匙串或其他账号的映像；它不是能防御管理员或其他同用户程序的系统级安全边界。独立 HOME 不继承日常 shell/git/ssh 用户配置。
+- **对照 T3 Code（d2d4a56）**：T3 每个 Google 账号一个实例，只靠私有 `--gemini-dir`/`GEMINI_HOME`、`AGY_ACP_FORCE_FILE_STORAGE=1` 和伪造的 `SSH_CONNECTION` 让 agy 改用 `<profile>/antigravity-acp/acp_token.json` 明文文件，并把 `~/.gemini` 的技能/规则链接进实例。实测 agy 1.5.20 已不含 `AGY_ACP_FORCE_FILE_STORAGE`，且每次启动仍经 `/usr/bin/security` 读取/迁移那个所有 profile 共用的钥匙串条目（`peekKeyringStoredToken`、`migrateKeyringAndApplyFileMetadata`）；日常 IDE 已登录时，单靠环境提示可能让新实例沿用日常身份。BotsTeam 对独立账号同样设置这些提示与 `GEMINI_HOME`（须位于该账号映像内），但以 Seatbelt 拒绝钥匙串、加密映像存放凭据作为实际隔离边界；不链接 `~/.gemini` 用户配置。
+- **SSH 与本地共用账号登录**：见第 2 节。设置显示已登录即可用于 SSH；ACP `-32000` 对 SSH 和本地都表示该账号需要重新登录。
+- **额度停下后换号（用户定，自担风险）**：设置中的自动切换默认关闭（`rotation.json`），开启需确认官方 FAQ「消费方案不支持自动轮换账号」的风险。开启后仅在 `rate_limit`/`quota` 时按列表选下一个已登录的独立账号，不估算额度或冷却。同一任务不回到已离开的账号；没有其他可用账号时才尝试该 Bot 的一次性备用模型。关闭自动时，用户可在本机任务卡上点「换号并继续」。停止、鉴权失败及 TOS 封停不触发轮换。`acp_account_switch` 事件仍写入事件流，聊天不显示账号与原因。
+- 选中项是整台主机的当前 ACP 账号，决定之后新开的 Run 用哪个号；在跑的 Run 不受切换影响，登录与检查期间拒绝切换。自动换号按停下的会话实际所用账号计算（开启时登记），若并发的另一任务已切到本任务未用过的已登录账号，则直接跟随，不再前进一格。不同账号不复用原生会话 ID。新账号先收到检查已有改动的续接说明，再收到任务本身。`acpTaskBrief` 直接使用任务字段和交付，不解析 Pi 提示文本；ACP 不召回、不登记 Pi 的启动记忆。切回原账号可继续原会话；条款封停仍会全局阻止 ACP。
+- OAuth 链接及验证码只在本机设置页显示/提交；一次性码只交给同一账号、同一次官方登录的标准输入，不存入设置或日志。不要把授权码、密码或 token 粘贴到聊天。
+- **真实双账号验收**：新建 A、B 两个独立项，分别选中并授权不同的 Google 账号。依次 A → B → A 点「检查登录与模型」核对官方身份（标签、模型数不是身份证据）；重启后再检查，最后删除或退出 B，确认 A 仍是原账号、日常 IDE 登录不受影响。无需耗尽订阅额度。
+
+## 5. 架构
+
+- `internal/acp/`
+  - `manager.go`：安装状态、封禁标记（含在途调用扇出）、探测缓存；`account_use.go`：Run 共享租约、账号维护独占与映像引用计数。
+  - `install.go`：下载、校验、解压、`active.json`。
+  - `agent.go`：启动进程、握手、版本门槛、`Refresh`。
+  - `login.go`：登录流程。
+  - `outcome.go`：读取本地 steps 表并分类错误。
+  - `bridge.go`、`bridge_permission.go`：把 Pi RPC 翻译成 ACP。
+- 引擎侧：
+  - 通过 `piruntime.Config.TransportFactory`（`Options.ACPTransport`）注入，引擎和 Pi 客户端都不用改。
+  - bridge 生成 Pi 形状的事件，并写 header-only JSONL 加 `.acp.json` sidecar，供 `session/resume` 使用。
+  - 主聊天仅在原生 `session/resume` 成功且 ID 与上一轮检查点一致时省略回顾。新建、切换或升级前的旧检查点从同一聊天最近四轮恢复请求和已完成回复，长文保留首尾；不带工具日志、失败诊断或旧审批。成员派工仍只接收自己的任务简报。
+- 权限：
+  - ACP 原生工具权限由 Antigravity 与 macOS 决定；BotsTeam 不限制项目路径、不套用 Bot 工具开关、不经过项目审批，也不持有文件锁或发放 BotsTeam 工具令牌。Pi、SSH 和 BotsTeam 自有工具保持原权限。
+  - 不改 agy 会话模式。有效运行中收到 ACP `request_permission`，只回传 Antigravity 提供的 `allow_once`；没有该选项就取消，不写永久授权、不绕过上游拒绝。
+  - 原生工作不会与 Pi 共享写入锁。团队派工仍应给并行成员划分不重叠的写入范围；缺失工具结束回执不再阻塞后续原生写入。
+  - 工具结束回执：`tool_call_update` 的 `content` 是数组，消息片段的 `content` 是对象，两者按各自类型分别解析。2026-12 之前统一按对象解析，导致带输出或 diff 的完成回执全部被丢弃，工具在回合结束时被误标为结果未确认。
+  - 「本轮改动」里的差异只保留本地 ACP 成功结束时明确回传的项目内 `diff`，标为 Antigravity 工具报告；按现有私有写入日志的时限和内容上限储存，聊天事件只记录路径。未回传、超限、敏感或过期的记录不从当前工作区补造。SSH 继续使用文件工具实际写入的回执。
+  - AGY 1.5.18 本机 `run_command` 的退出码只读核对本轮本地步骤中的同一调用 ID：agy 已报完成时先保留其结果，等核对到退出码再结束；回合结束仍未核对到时，按 agy 报告的结果结束，不带退出码。agy 漏报结束时，若也没有可信步骤记录，就标为结果未确认，不猜成功或失败。SSH 工作区的 `ssh_command` 不读本机步骤，也不带退出码。
+- 显示：ACP 成员与其他 Bot 走同一套事件和界面——正文、折叠的思考、工具步骤、完整回复（团队卡片「展开全文」、成员面板「完整回复」、协调用 `task_result` 分页读取）。agy 的 ACP `plan` 更新按 `todo_write` 的同样上限（50 条、每条 500 字）转成 `todo_update`，显示为「工作清单」；只接受 Antigravity 模型的 Run。
+- 提示词：
+  - agy 收到直聊请求或 Leader 的任务说明、验收条件；有附件、上游交接或依赖交付时一并传入，不传整份团队目录。项目规则由 agy 自己读取。
+  - 依赖正文能放入提示词时传完整原回复；放不下只传任务引用，不附正文片段。成员用本 Run 的 `botsteam-tools` MCP 里的 `task_result`（强制 `reply_only`），从 `reply_offset=0` 按 `next_reply_offset` 读到 `reply_complete=true`。
+  - 系统提示用 `_meta.antigravity.systemPrompt.append` 追加，不替换原有内容。
+  - 只有拿到本 Run 协调 MCP 的 ACP 会话，在新建与恢复时都会收到简短的派工指引，工具目录也说明两个依赖字段的范围。分工明确就提交简报，只有受理后才说「已派发」。调用示例见[ACP 协调派工速查](../DELEGATION.md#acp-协调派工速查)。
+  - 长任务在首次工具前给一句可见进度（派工时跟工具调用一起说，不另开一段方案预告）；中途只在计划实质改变、遇到阻塞或需要用户决策时再简报。短问题直接答，不按工具批次或例行检查播报。
+- 延迟（2026-11 生产库只读统计，同为 gemini-4-neon-xhigh）：
+  - 每个 Run 启动一个 agy：Run 就绪约 1.6 s（Pi 约 0.4 s），首个流事件约 4 s。agy 冷启动实测 0.7–1.2 s，第二个 `session/new` 约 10 ms。
+  - 体感慢主要来自首条正文很晚（中位约 266 s，Pi 约 11 s）和单轮工具调用多，不是启动开销。部分长命令 agy 不发完成更新，在 Run 结束时才以 `outcomeUnconfirmed` 关闭，不能当作真实耗时。
+  - 已用 `session/resume`（不回放历史）。模型未变时跳过 `session/set_model`。
+  - 未做 t3code 式的长驻进程池：每轮约省 1 s，但会和按 Run 绑定的 SSH MCP socket、围栏、清理回执以及权限 Run 身份冲突。
+- 提示缓存（2026-12-05，按 T3 `antigravityUsageReader` 的解法只读解码 agy 会话库 `gen_metadata` 用量：字段 2 未缓存输入、5 缓存读、4 缓存写、3/9/10 输出与思考）：
+  - agy 把技能文件的绝对路径（位于账号 HOME 内）写进系统提示。独立账号映像原先每个租约用 `MkdirTemp(".mounted-")` 随机挂载点，系统提示每个 Run 都不同，续接 Run 的首个请求几乎全部全量失效（12-02～03 两个账号 62 次中 61 次 `cached=0`，约 16.9M 未缓存输入，占同期未缓存输入约 2/3；协调会话每次续接都是 20–50 万 token）。旧共享 profile（路径固定）同类请求均命中，运行中途请求也基本命中，与等待时长无关。
+  - 现固定为 `<账号目录>/.mounted`：只在空的、仅属主可访问、非符号链接且未被挂载的目录上挂载；旧 lease 仍不能作用于后续挂载（释放时先 `CompareAndDelete` 登记再卸载，`verify()` 固定 attachment PID 与 fsid）。不要再改回随机挂载点或把任何每 Run 变化的路径放进 agy HOME 下会进入系统提示的位置。
+  - 归一化挂载点与会话 ID 后，同一 Bot 的系统提示逐字节一致。所有非协调 ACP Run 固定挂同一个 `botsteam-tools`（不再按是否有上游依赖增减），项目 MCP 按 ID 排序，配置不变时 MCP 段不变。
+- API：
+  - `GET /api/antigravity`；
+  - `POST /api/antigravity/{install,uninstall,login,login/cancel,refresh,clear-suspension}`。
+  - `/api/models` 和 `/api/providers` 会合成 `antigravity-acp` 条目，并保留这个 provider ID 不允许占用。
+- 前端：`web/provider-antigravity.js` 面板。输入栏在项目团队视图里、以及为 Leader 选模型时，会隐藏 ACP 模型。
+
+## 6. 浏览器与调研角色
+
+- **仅 Antigravity ACP 模型自动使用无界面浏览器，无开关。** 按服务商 `antigravity-acp` 路由，不按模型名、角色或普通 Gemini 服务商判断。首次符合 ACP 准入的模型运行会自动准备固定版本的 [Google Chrome DevTools MCP](https://github.com/ChromeDevTools/chrome-devtools-mcp)；设置、登录和模型检查不安装、不注入。宿主 Mac 需在 `/Applications` 安装 Chrome，并提供兼容的 Node.js/npm。安装从 npm 官方 registry 进行，禁用 lifecycle scripts；项目无法指定包、命令或参数。
+- ACP `session/new` / `session/resume` 只追加这一项官方 stdio MCP。实际调用浏览工具时才以 `--headless --isolated` 启动临时 Chrome，不连接日常 Chrome、不需要 `DevToolsActivePort` 或远程调试、不保留网站登录。关闭遥测、CrUX 与 `file:` 导航；不更改 AGY 的会话或许可模式。
+- 可直接描述要打开、点击、核对的内容。ACP 用户消息开头的 `/browser` 会改写为无界面交互请求，不交给 AGY 原生子代理。没有浏览器依赖或准备失败时，ACP 文本工作仍可继续；浏览任务应报告缺失原因，不回退到日常 Chrome。团队目录的 `browser_runtime=headless` 表示可准备，不是已连接证明。
+- [AGY 原生 `/browser`](https://antigravity.google/docs/commands/browser) 是另一条连接日常 Chrome 的路径，BotsTeam 不用它作为 ACP 浏览器的后备。原生命令发现检查不启动浏览器、不发模型请求。静态资料调研仍可用 AGY 搜索、URL 阅读或源码，不必启动 Chrome。
+- 「调研 / Researcher」是新团队的可删预设，默认预选 Antigravity，选定模型后启用；不自动加入已有团队。协调按当下成员和能力派工：擅长调研的成员可独立交付证据、推荐、取舍和限制；只有通用 Executor 时，可由它合并调研、实现与自测。
+- ACP 调研完成后，协调恢复提示含已保存的结果；需要细节时可用 `task_result` 分页。同一协调根任务中已完成的调研，可用 `dependency_task_ids` 交给确实依赖该结果的下游；若已进入新的用户轮次，在简报中摘录必要结论并注明出处，不把旧 ID 当执行依赖。
+- 本地 ACP 所有角色共用网页规则（`acpWebPolicy`）：用 AGY 网页搜索和 URL 阅读；需要 JS 渲染、交互，或 URL 阅读被拦截/内容不全时，用无界面浏览器 MCP；浏览器里按需提取（如 `evaluate_script`），只在要找可交互元素时整页快照。不自己写 curl/wget/urllib/requests 抓网页，只有 HTTP 行为本身是研究对象（状态码、头、API、复现项目自己的 HTTP 客户端）时才用 shell HTTP。SSH 会话没有本机网页工具。
+- 实测（2026-11）：无界面浏览器 MCP 的 96 次调用中位 0.7 s；按调用 ID 配对，日志未见执行区间重叠。调用挨得近不等于并行，明显的等待多在相邻工具之间；整页快照也会增加后续上下文。活动列表分别显示「网页搜索 / 读取网页 / 无界面浏览器」，SSH MCP 调用按原生读写/命令名显示。
+
+## 7. 测试
+
+- `internal/acp`：假 agent 验证同文件连续编辑即使缺第一笔回执仍可推进，且不访问 BotsTeam 权限接口；`engine_e2e_test.go` 覆盖真实 engine、store、api 的直聊、远程准入、派工与续改。
+- `internal/engine/acp_test.go`：覆盖各个拒绝点。
+- 真实 agy 冒烟测试：`BOTSTEAM_REAL_AGY=1 go test ./internal/acp -run Real`，需用户主动开启，并使用临时 HOME，走未登录路径。
+- Headless 本机验收：隔离源代码后端、官方 AGY 1.5.18、Chrome 158、Chrome DevTools MCP 1.14.0。冷启动只检查登录（没有 MCP 安装或开关），「调研」Bot 首轮收到 `/browser` 后自动准备官方包并读回点击结果；同一 ACP 会话用自然语言续接，复用官方包并读回另一随机验证码。两轮均核对 HeadlessChrome 请求、官方 MCP 点击事件和结束后的临时进程/档案清理，正式 App 和配置未改。

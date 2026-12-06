@@ -8,7 +8,7 @@
 .message-markdown h5 { font-size: calc(13px + var(--chat-font-offset)); }
 .message-table-wrap table { font-size: calc(12.5px + var(--chat-font-offset)); }
 .message-markdown code, .code-textarea, .diff-viewer, .activity-parameter-value, .activity-result .activity-output { font-size: calc(12px + var(--code-font-offset)); }
-.activity-output, .workbench-tool-card pre { font-size: calc(11px + var(--code-font-offset)); }
+.activity-output { font-size: calc(11px + var(--code-font-offset)); }
 .appearance-group { border-top: 1px solid var(--border-subtle); }
 #pane-appearance .setting-row { gap: 16px; padding-block: 18px; align-items: center; }
 #pane-appearance .setting-row > :first-child { flex: 1 1 240px; min-width: 0; }

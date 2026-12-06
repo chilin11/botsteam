@@ -736,7 +736,7 @@ function roleLocaleFixture(fields = {}) {
     querySelectorAll: selector => selector.startsWith('#role-capabilities-chips input') ? get('role-capabilities-chips').children.map(c => c.children[0]).filter(c => !selector.endsWith(':checked') || c.checked) : [] };
   const context = {window:{}, document, TextEncoder, TextDecoder, confirm: message => { prompts.push(message); return false; }};
   vm.createContext(context);
-  for (const file of ['employee-targets', 'i18n', 'localize', 'roles', 'team-templates']) vm.runInContext(fs.readFileSync(path.join(root, `web/${file}.js`), 'utf8'), context);
+  for (const file of ['employee-targets', 'bot-fast', 'i18n', 'localize', 'settings', 'roles', 'team-templates']) vm.runInContext(fs.readFileSync(path.join(root, `web/${file}.js`), 'utf8'), context);
   const {BotsTeamRoles, BotsTeamI18n, BotsTeamLocalize, BotsTeamTemplates} = context.window;
   let language = 'en', roster = [{id:'bot_backend_senior', name:'高级后端工程师', role:'backend', task_level:'senior', model_id:'m', provider_id:'p', instructions:'raw', tool_capabilities:['files'], ...fields}];
   const t = key => BotsTeamI18n[language][key], employeeName = e => BotsTeamLocalize.presetName(e, language) || e.name;
@@ -747,14 +747,96 @@ function roleLocaleFixture(fields = {}) {
       const preset = fields.preset_copy && url.endsWith('/bot_backend_senior') && (init.body?.instructions ?? roster.find(e => e.id === 'bot_backend_senior')?.instructions) === fields.instructions;
       return response(preset ? {id:'bot_backend_senior', preset_copy:fields.preset_copy} : {id:'bot_copy'});} });
   roles.init(); roles.renderList();
-  return {get, roles, posts, prompts, BotsTeamLocalize, BotsTeamTemplates, lang:value=>{language=value; roles.localize();}};
+  return {get, roles, posts, prompts, BotFast:context.window.BotsTeamBotFast, BotsTeamLocalize, BotsTeamTemplates, lang:value=>{language=value; roles.localize();}};
 }
+
+test('role Gemini picker selects Off, preserves manual changes, and requires a choice if Off is unsupported', async () => {
+  const {roles,get,posts,lang} = roleLocaleFixture({thinking_level:'high', enabled:true});
+  const models = [{id:'gemini-flash',provider:'p',defaultThinkingLevel:'high',supportedThinkingLevels:['off','high']},
+    {id:'google/gemini-pro',provider:'p',supportedThinkingLevels:['low','high']}];
+  roles.o.models = () => models; roles.o.resolveModel = (_,id) => models.find(m=>m.id===id);
+  roles.o.formatTokens = String;
+  roles.load('bot_backend_senior');
+  const pick = id => get('role-model-options').children.find(n=>n.children[1]?.textContent===id).listeners.click();
+  pick('gemini-flash'); assert.equal(get('cfg-thinking').value,'off');
+  get('cfg-thinking').value='high'; roles.refreshModels(); pick('gemini-flash'); lang('zh');
+  assert.equal(get('cfg-thinking').value,'high');
+  get('cfg-model').value='google/gemini-pro'; get('cfg-model').listeners.change(); roles.refreshModels();
+  assert.equal(get('cfg-thinking').value,'');
+  await roles.save(); assert.equal(posts.length,0);
+  get('cfg-thinking').value='low'; await roles.save();
+  assert.equal(posts[0].init.body.model_id,'google/gemini-pro'); assert.equal(posts[0].init.body.thinking_level,'low');
+});
+
+test('fallback model is this Bot\'s own provider-grouped model; Off, primary exclusion, localization and readback', async () => {
+  const {get, roles, posts, lang} = roleLocaleFixture();
+  const [source] = roles.o.employees(), coordinator = {...source, id:'bot_leader', role:'leader'};
+  roles.o.providers = () => [{id:'p', models:[{id:'m'},{id:'m2', name:'Model Two'}]}, {id:'antigravity-acp', models:[{id:'gemini'}]}];
+  roles.o.setEmployees([source, coordinator, {...source, id:'backup', name:'Backup'}]); roles.load(source.id);
+  roles.o.api = async (url, init) => { posts.push({url,init}); return response({id:source.id, ...init.body}); };
+  const select = get('cfg-fallback-model'), value = (p, m) => JSON.stringify([p, m]);
+  const shown = () => select.children.map(o => o.tagName === 'optgroup' ? [o.label, o.children.map(c => [c.value, c.textContent])] : [o.value, o.textContent]);
+  // Grouped by provider; the primary model itself and other Bots are never choices.
+  assert.deepEqual(shown(), [['','Off'], ['p', [[value('p','m2'), 'Model Two · m2']]], ['antigravity-acp', [[value('antigravity-acp','gemini'), 'gemini']]]]);
+  assert.equal(get('cfg-fallback-group').hidden, undefined);
+  select.value = value('p','m2'); get('pane-bots').listeners.change();
+  lang('zh'); assert.equal(select.value, value('p','m2')); assert.equal(select.children[0].textContent, '关闭');
+  await roles.save();
+  assert.deepEqual({...posts[0].init.body}, {fallback_provider_id:'p', fallback_model_id:'m2', fallback_fast_mode:false});
+  assert.equal(roles.hasChanges(), false);
+  get('cfg-name').value = 'New name'; await roles.save(); assert.deepEqual({...posts[1].init.body}, {name:'New name'});
+  select.value = ''; await roles.save();
+  assert.deepEqual({...posts[2].init.body}, {fallback_provider_id:'', fallback_model_id:'', fallback_fast_mode:false});
+  // Readback must confirm the saved fallback.
+  roles.o.api = async (url, init) => { posts.push({url,init}); return response({id:source.id, fallback_provider_id:'', fallback_model_id:''}); };
+  select.value = value('p','m2'); await roles.save();
+  assert.match(get('bot-save-feedback').textContent, /Fallback model not confirmed|备用模型未获确认/);
+  // A saved but no longer listed model stays visible instead of being dropped.
+  roles.o.setEmployees([{...source, fallback_provider_id:'gone', fallback_model_id:'old'}, coordinator]); roles.load(source.id);
+  assert.equal(select.value, value('gone','old')); assert.match(select.children.at(-1).textContent, /gone \/ old/);
+  // The Coordinator may have a fallback model too, but never an Antigravity one.
+  roles.load('bot_leader');
+  assert.deepEqual(shown().map(row => row[0]), ['', 'p']);
+  assert.ok(get('cfg-provider').children.some(option => option.value === 'antigravity-acp'), 'ACP remains available as the coordinator default');
+});
+
+test('fallback Fast is a draft switch of this Bot for a GPT Responses fallback model only', async () => {
+  const {get, roles, posts, BotFast, lang} = roleLocaleFixture();
+  const [source] = roles.o.employees(), other = {...source, id:'b', name:'Second', model_id:'gpt-5', provider_id:'responses', fast_mode:true};
+  const providers = [{id:'responses', api:'openai-responses', models:[{id:'gpt-5'},{id:'gpt-6'}]}, {id:'chat', api:'openai-completions', models:[{id:'gpt-5'}]}, {id:'p', models:[{id:'m2'}]}];
+  roles.o.providers = () => providers;
+  roles.o.setEmployees([source, other]);
+  const manager = new BotFast({employees:roles.o.employees, language:roles.o.language, name:roles.o.employeeName, providers:()=>providers,
+    api:(url, init)=>{posts.push({url,init}); return Promise.reject(new Error('unexpected Bot write'));}, onSaved(){}, notice:message=>assert.fail(message)});
+  roles.o.botFast = () => manager;
+  roles.o.api = async (url, init) => { posts.push({url,init}); return response({id:source.id, ...init.body}); };
+  roles.load(source.id);
+  const select = get('cfg-fallback-model'), button = get('cfg-fallback-fast'), value = (p, m) => JSON.stringify([p, m]);
+  const choose = v => { select.value = v; select.listeners.change(); get('pane-bots').listeners.change(); };
+  get('cfg-instructions').value = 'Unsaved source instructions';
+  for (const v of ['', value('chat','gpt-5'), value('p','m2')]) {
+    choose(v); assert.equal(button.disabled, true); assert.equal(button.hidden, v !== value('chat','gpt-5')); button.listeners.click();
+    assert.equal(button.attrs['aria-pressed'], 'false');
+  }
+  choose(value('responses','gpt-6')); assert.equal(button.hidden, false); assert.equal(button.disabled, false); assert.equal(button.dataset.state, 'off');
+  button.listeners.click(); assert.equal(button.dataset.state, 'on'); assert.equal(button.attrs['aria-pressed'], 'true');
+  assert.match(button.attrs['aria-label'], /Fallback model GPT Fast mode: On/);
+  lang('zh'); assert.match(button.attrs['aria-label'], /备用模型的 GPT 快速模式：已开启/);
+  assert.equal(posts.length, 0, 'toggling never writes this or another Bot before Save');
+  assert.equal(get('cfg-instructions').value, 'Unsaved source instructions'); assert.equal(roles.hasChanges(), true);
+  await roles.save();
+  assert.deepEqual({...posts[0].init.body}, {instructions:'Unsaved source instructions', fallback_provider_id:'responses', fallback_model_id:'gpt-6', fallback_fast_mode:true});
+  assert.equal(other.fast_mode, true, 'the other Bot keeps its own Fast mode');
+  // Switching to a model without Fast support clears the draft switch.
+  choose(value('p','m2')); assert.equal(button.hidden, true); await roles.save();
+  assert.deepEqual({...posts[1].init.body}, {fallback_provider_id:'p', fallback_model_id:'m2', fallback_fast_mode:false});
+});
 
 test('only the exact stored preset name and its own ID localize (including both legacy seed generations)', () => {
   const {BotsTeamLocalize:l} = roleLocaleFixture();
   const cases = [
     ['bot_leader','协调','Coordinator','Leader','Leader (团队主管)','协调员'], ['bot_architect','架构','Architect','系统架构师','架构师'],
-    ['bot_designer','设计','Designer'], ['bot_tester','测试','Tester'],
+    ['bot_designer','设计','Designer'], ['bot_tester','测试','Tester'], ['bot_researcher','调研','Researcher'],
     ['bot_backend_senior','后端','Backend','后端开发','高级后端','高级后端工程师','进阶后端'],
     ['bot_frontend','前端','Frontend','前端开发','高级前端','前端工程师','进阶前端'],
     ['bot_reviewer','审查','Reviewer','代码审查员','代码审查']

@@ -7,6 +7,7 @@
     bot_leader: { zh: "协调", en: "Coordinator", names: ["Leader", "Leader (团队主管)", "协调员"] },
     bot_architect: { zh: "架构", en: "Architect", names: ["系统架构师", "架构师"] },
     bot_designer: { zh: "设计", en: "Designer", names: [] },
+    bot_researcher: { zh: "调研", en: "Researcher", names: [] },
     bot_frontend: { zh: "前端", en: "Frontend", names: ["前端开发", "高级前端", "前端工程师", "进阶前端"] },
     bot_backend_senior: { zh: "后端", en: "Backend", names: ["后端开发", "高级后端", "高级后端工程师", "进阶后端"] },
     bot_tester: { zh: "测试", en: "Tester", names: [] },

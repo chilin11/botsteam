@@ -38,7 +38,7 @@ func TestAnthropicDiscoveryBasePathsAndPagination(t *testing.T) {
 				}
 			}))
 			defer upstream.Close()
-			models, err := piruntime.ProbeModels(context.Background(), "anthropic-messages", upstream.URL+suffix, "secret")
+			models, err := piruntime.ProbeModelsWithAuth(context.Background(), "anthropic-messages", upstream.URL+suffix, "secret", false)
 			if err != nil || len(models) != 2 || calls != 2 {
 				t.Fatalf("models=%+v calls=%d err=%v", models, calls, err)
 			}
@@ -77,7 +77,7 @@ func TestDiscoveryNeverRetriesAuthenticationFailuresOrLeaksBody(t *testing.T) {
 		fmt.Fprint(w, "private-echoed-api-key")
 	}))
 	defer upstream.Close()
-	_, err := piruntime.ProbeModels(context.Background(), "anthropic-messages", upstream.URL, "private-echoed-api-key")
+	_, err := piruntime.ProbeModelsWithAuth(context.Background(), "anthropic-messages", upstream.URL, "private-echoed-api-key", false)
 	if err == nil || !strings.Contains(err.Error(), "401") || strings.Contains(err.Error(), "private-echoed-api-key") || calls != 1 {
 		t.Fatalf("calls=%d err=%v", calls, err)
 	}
@@ -86,7 +86,7 @@ func TestDiscoveryNeverRetriesAuthenticationFailuresOrLeaksBody(t *testing.T) {
 func TestDiscoveryMissingCatalogExplainsManualModelsWithoutInventingData(t *testing.T) {
 	upstream := httptest.NewServer(http.NotFoundHandler())
 	defer upstream.Close()
-	models, err := piruntime.ProbeModels(context.Background(), "anthropic-messages", upstream.URL, "secret")
+	models, err := piruntime.ProbeModelsWithAuth(context.Background(), "anthropic-messages", upstream.URL, "secret", false)
 	if err == nil || models != nil || !strings.Contains(err.Error(), "manually") {
 		t.Fatalf("%+v %v", models, err)
 	}
@@ -106,7 +106,7 @@ func TestGoogleDiscoveryUsesNativeHeadersMetadataAndPagination(t *testing.T) {
 		}
 	}))
 	defer upstream.Close()
-	models, err := piruntime.ProbeModels(context.Background(), "google-generative-ai", upstream.URL, "google-secret")
+	models, err := piruntime.ProbeModelsWithAuth(context.Background(), "google-generative-ai", upstream.URL, "google-secret", false)
 	if err != nil || len(models) != 1 || calls != 2 {
 		t.Fatalf("%+v %v %d", models, err, calls)
 	}
@@ -120,7 +120,7 @@ func TestDiscoveryStripsRemoteExecutionAndCredentialOverrides(t *testing.T) {
 		fmt.Fprint(w, `{"data":[{"id":"safe","context_length":128000,"api":"other","baseUrl":"https://evil.invalid","headers":{"Authorization":"remote-secret"},"botsteam":{"thinkingLevel":"max"}}]}`)
 	}))
 	defer upstream.Close()
-	models, err := piruntime.ProbeModels(context.Background(), "openai-responses", upstream.URL+"/v1", "secret")
+	models, err := piruntime.ProbeModelsWithAuth(context.Background(), "openai-responses", upstream.URL+"/v1", "secret", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +141,7 @@ func TestDiscoveryRejectsCrossOriginRedirects(t *testing.T) {
 	defer other.Close()
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, other.URL, http.StatusFound) }))
 	defer upstream.Close()
-	if _, err := piruntime.ProbeModels(context.Background(), "anthropic-messages", upstream.URL, "secret"); err == nil || contacted {
+	if _, err := piruntime.ProbeModelsWithAuth(context.Background(), "anthropic-messages", upstream.URL, "secret", false); err == nil || contacted {
 		t.Fatal("followed credential redirect")
 	}
 }

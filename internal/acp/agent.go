@@ -1,0 +1,408 @@
+package acp
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"botsteam/internal/process"
+)
+
+// ClientVersion is reported in ACP initialize; BotsTeam always identifies as itself.
+var ClientVersion = "1.0"
+
+// Never forwarded to agy: ambient Google/Gemini credentials or settings would
+// silently change the account or auth method the user chose in Antigravity.
+var removedEnv = map[string]bool{
+	"GEMINI_API_KEY": true, "GOOGLE_API_KEY": true, "GOOGLE_APPLICATION_CREDENTIALS": true,
+	"GOOGLE_CLOUD_PROJECT": true, "GOOGLE_CLOUD_LOCATION": true, "GOOGLE_CLOUD_QUOTA_PROJECT": true,
+	"GOOGLE_GENAI_USE_VERTEXAI": true, "GCLOUD_PROJECT": true, "CLOUDSDK_CORE_PROJECT": true,
+	"GEMINI_HOME": true, "AGY_ACP_CCPA_PROJECT": true, "AGY_ACP_ENABLE_OAUTH": true,
+	"AGY_ACP_FORCE_FILE_STORAGE": true, "AGY_CLI_DISABLE_AUTO_UPDATE": true, "ELECTRON_RUN_AS_NODE": true,
+	"PI_CODING_AGENT_DIR": true, "BOTSTEAM_RUN_TOKEN": true, "BOTSTEAM_BRIDGE_URL": true, "BOTSTEAM_SYSTEM_PROMPT": true,
+}
+
+type ringBuffer struct {
+	mu  sync.Mutex
+	buf []byte
+}
+
+func (r *ringBuffer) Write(p []byte) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.buf = append(r.buf, p...)
+	if len(r.buf) > 64<<10 {
+		r.buf = r.buf[len(r.buf)-64<<10:]
+	}
+	return len(p), nil
+}
+
+func (r *ringBuffer) String() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return string(r.buf)
+}
+
+type agentProc struct {
+	sup        *process.Supervisor
+	stdin      io.WriteCloser
+	conn       *conn
+	stderr     *ringBuffer
+	tmp        string
+	retireTmp  func(string)
+	sshBinding string // absent for local tools; revoked before this process is stopped
+	version    string
+	// capabilities from initialize
+	appendPrompt bool
+	resume       bool
+	close        bool
+	logout       bool
+}
+
+func (m *Manager) command(args ...string) (*exec.Cmd, error) {
+	path, _, err := m.Executable()
+	if fn := m.root().testCommand; fn != nil {
+		return fn(args...), nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return exec.Command(path, m.agyArgs(nil, args...)...), nil
+}
+
+// acpAppDataDir is agy's data namespace inside the account profile, shared by
+// local and SSH Runs (one sign-in, one native session store).
+const acpAppDataDir = "antigravity-acp"
+
+// agyArgs is the one launch line for every mode: optional global flags, then
+// `acp` on this account's profile and app-data dir, then mode flags.
+func (m *Manager) agyArgs(global []string, mode ...string) []string {
+	args := append(append([]string{}, global...), "acp", "--gemini-dir", m.profileDir(), "--app-data-dir", acpAppDataDir, "--disable-telemetry")
+	return append(args, mode...)
+}
+
+// privateDir: an owner-only real directory (no group/other bits, not a link).
+func privateDir(path string) bool {
+	st, err := os.Lstat(path)
+	return err == nil && st.IsDir() && st.Mode().Perm()&0o077 == 0
+}
+
+func (m *Manager) environment(base []string, tmp string) []string {
+	if base == nil {
+		base = os.Environ()
+	}
+	var env []string
+	for _, kv := range base {
+		k, _, _ := strings.Cut(kv, "=")
+		upper := strings.ToUpper(k)
+		if removedEnv[upper] || strings.HasPrefix(upper, "BOTSTEAM_") || strings.HasPrefix(upper, "GOOGLE_") || strings.HasPrefix(upper, "GEMINI_") {
+			continue
+		}
+		env = append(env, kv)
+	}
+	// agy's own docs use "true"; it unpacks ~1 GB per launch under TMPDIR.
+	return append(env, "AGY_CLI_DISABLE_AUTO_UPDATE=true", "TMPDIR="+tmp, "TMP="+tmp, "TEMP="+tmp, "NO_COLOR=1")
+}
+
+// start launches `antigravity acp` in cwd and completes the ACP handshake.
+func (m *Manager) start(ctx context.Context, cwd string, handler Handler) (*agentProc, error) {
+	return m.startMode(ctx, cwd, handler, startOptions{})
+}
+
+// startOptions selects the launch mode and the client capabilities offered.
+type startOptions struct {
+	ssh, coordinator, delivery bool
+	elicitation                bool // the caller answers native questions (elicitation/create)
+	onPhase                    func(phase string)
+}
+
+func (m *Manager) startMode(ctx context.Context, cwd string, handler Handler, opts startOptions) (*agentProc, error) {
+	if err := os.MkdirAll(m.profileDir(), 0o700); err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(m.tempRoot(), 0o700); err != nil {
+		return nil, err
+	}
+	tmp, err := os.MkdirTemp(m.tempRoot(), "run-")
+	if err != nil {
+		return nil, err
+	}
+	var cmd *exec.Cmd
+	var sshBinding string
+	if opts.ssh {
+		cmd, err = m.sshCommandMode(cwd, tmp, opts.coordinator, opts.delivery)
+		sshBinding = filepath.Join(tmp, sshBindingFile)
+	} else {
+		cmd, err = m.command()
+	}
+	if err != nil {
+		os.RemoveAll(tmp)
+		return nil, err
+	}
+	cmd.Dir = cwd
+	cmd.Env = m.environment(cmd.Env, tmp)
+	if sshBinding != "" {
+		cmd.Env = append(cmd.Env, sshBindingEnv+"="+sshBinding)
+	}
+	if err = m.protect(cmd); err != nil {
+		os.RemoveAll(tmp)
+		return nil, err
+	}
+	cmd.WaitDelay = time.Second
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		os.RemoveAll(tmp)
+		return nil, err
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		os.RemoveAll(tmp)
+		return nil, err
+	}
+	stderr := &ringBuffer{}
+	cmd.Stderr = stderr
+	sup, err := process.Start(cmd)
+	if err != nil {
+		os.RemoveAll(tmp)
+		return nil, errors.New("could not start the Antigravity runtime")
+	}
+	p := &agentProc{sup: sup, stdin: stdin, stderr: stderr, tmp: tmp, retireTmp: m.retireTemp, sshBinding: sshBinding}
+	p.conn = m.newConn(stdout, stdin, handler)
+	if opts.onPhase != nil {
+		opts.onPhase("initializing_protocol")
+	}
+	if err = p.initialize(ctx, opts.elicitation); err != nil {
+		p.stop()
+		return nil, err
+	}
+	return p, nil
+}
+
+func (p *agentProc) initialize(ctx context.Context, elicitation bool) error {
+	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	defer cancel()
+	var res struct {
+		ProtocolVersion   int `json:"protocolVersion"`
+		AgentCapabilities struct {
+			Auth struct {
+				Logout *struct{} `json:"logout"`
+			} `json:"auth"`
+			SessionCapabilities struct {
+				Resume json.RawMessage `json:"resume"`
+				Close  json.RawMessage `json:"close"`
+			} `json:"sessionCapabilities"`
+			Meta struct {
+				Antigravity struct {
+					SystemPrompt struct {
+						Append bool `json:"append"`
+					} `json:"systemPrompt"`
+				} `json:"antigravity"`
+			} `json:"_meta"`
+		} `json:"agentCapabilities"`
+		AgentInfo struct {
+			Name    string `json:"name"`
+			Version string `json:"version"`
+		} `json:"agentInfo"`
+	}
+	caps := map[string]any{"fs": map[string]bool{"readTextFile": false, "writeTextFile": false}, "terminal": false}
+	if elicitation { // otherwise agy asks its questions in chat
+		caps["elicitation"] = map[string]any{"form": map[string]any{}}
+	}
+	err := p.conn.Call(ctx, "initialize", map[string]any{
+		"protocolVersion":    1,
+		"clientCapabilities": caps,
+		"clientInfo":         map[string]string{"name": "botsteam", "title": "BotsTeam", "version": ClientVersion},
+	}, &res)
+	if err != nil {
+		return fmt.Errorf("Antigravity ACP did not start: %w", err)
+	}
+	if res.AgentInfo.Version != "" && !versionAtLeast(res.AgentInfo.Version, MinVersion) {
+		return fmt.Errorf("Antigravity %s does not serve BotsTeam; update to %s or newer in Settings → Providers → Antigravity", res.AgentInfo.Version, MinVersion)
+	}
+	p.version = res.AgentInfo.Version
+	p.appendPrompt = res.AgentCapabilities.Meta.Antigravity.SystemPrompt.Append
+	p.resume = len(res.AgentCapabilities.SessionCapabilities.Resume) > 0
+	p.close = len(res.AgentCapabilities.SessionCapabilities.Close) > 0
+	p.logout = res.AgentCapabilities.Auth.Logout != nil
+	return nil
+}
+
+func (p *agentProc) stop() error {
+	_ = p.stdin.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	select {
+	case <-p.sup.Done():
+	case <-time.After(1500 * time.Millisecond):
+	}
+	err := p.sup.Stop(ctx)
+	if p.retireTmp != nil {
+		p.retireTmp(p.tmp)
+	} else {
+		_ = os.RemoveAll(p.tmp)
+	}
+	return err
+}
+
+// newSessionResult is the subset of session/new BotsTeam reads.
+type newSessionResult struct {
+	SessionID string `json:"sessionId"`
+	Models    struct {
+		AvailableModels []struct {
+			ModelID string `json:"modelId"`
+			Name    string `json:"name"`
+		} `json:"availableModels"`
+		CurrentModelID string `json:"currentModelId"`
+	} `json:"models"`
+	Modes struct {
+		CurrentModeID  string `json:"currentModeId"`
+		AvailableModes []struct {
+			ID string `json:"id"`
+		} `json:"availableModes"`
+	} `json:"modes"`
+}
+
+func (r newSessionResult) models() []Model {
+	out := make([]Model, 0, len(r.Models.AvailableModels))
+	for _, m := range r.Models.AvailableModels {
+		if m.ModelID != "" {
+			out = append(out, Model{ID: bound(m.ModelID, 128), Name: bound(m.Name, 128)})
+		}
+	}
+	return out
+}
+
+func authRequired(err error) bool {
+	var rerr *RPCError
+	return errors.As(err, &rerr) && (rerr.Code == -32000 || strings.Contains(strings.ToLower(rerr.Message), "auth"))
+}
+
+// accountFromLogs reads agy's own local log (no network) for the signed-in email.
+func (m *Manager) accountFromLogs() string {
+	dir := filepath.Join(m.profileDir(), acpAppDataDir, "log")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return ""
+	}
+	latest := ""
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), "acp-server-") && e.Name() > latest {
+			latest = e.Name()
+		}
+	}
+	if latest == "" {
+		return ""
+	}
+	f, err := os.Open(filepath.Join(dir, latest))
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	raw, _ := io.ReadAll(io.LimitReader(f, 4<<20))
+	const marker = "authenticated successfully as "
+	if i := strings.LastIndex(string(raw), marker); i >= 0 {
+		rest := string(raw[i+len(marker):])
+		if j := strings.IndexAny(rest, " \r\n\t"); j >= 0 {
+			rest = rest[:j]
+		}
+		if strings.Contains(rest, "@") && len(rest) <= 254 {
+			return rest
+		}
+	}
+	return ""
+}
+
+// Refresh starts agy once (no prompt) to learn sign-in state and its model list.
+// agy itself contacts Google as it does on every launch; BotsTeam sends nothing.
+func (m *Manager) Refresh(ctx context.Context) (Status, error) {
+	h, release, err := m.leaseAccountForRuntime(ctx, true)
+	if err != nil {
+		return m.Status(), err
+	}
+	defer release()
+	return h.refreshLeased(ctx)
+}
+
+func (m *Manager) refreshLeased(ctx context.Context) (Status, error) {
+	var err error
+	cwd := filepath.Join(m.privateRoot(), "probe")
+	if err = os.MkdirAll(cwd, 0o700); err != nil {
+		return m.Status(), err
+	}
+	type commandsUpdate struct {
+		SessionID string `json:"sessionId"`
+		Update    struct {
+			Kind     string `json:"sessionUpdate"`
+			Commands []struct {
+				Name string `json:"name"`
+			} `json:"availableCommands"`
+		} `json:"update"`
+	}
+	commands := make(chan commandsUpdate, 4)
+	p, err := m.start(ctx, cwd, func(method string, raw json.RawMessage, _ func(any, *RPCError)) {
+		var update commandsUpdate
+		if method == "session/update" && json.Unmarshal(raw, &update) == nil && update.Update.Kind == "available_commands_update" && update.Update.Commands != nil {
+			select {
+			case commands <- update:
+			default:
+			}
+		}
+	})
+	if err != nil {
+		m.writeProbe(probeCache{CheckedAt: time.Now().UTC(), Error: bound(err.Error(), 300), Models: m.readProbe().Models})
+		return m.Status(), err
+	}
+	defer p.stop()
+	callCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	defer cancel()
+	var res newSessionResult
+	err = p.conn.Call(callCtx, "session/new", map[string]any{"cwd": cwd, "mcpServers": []any{}}, &res)
+	cache := probeCache{CheckedAt: time.Now().UTC(), Models: []Model{}}
+	switch {
+	case err == nil:
+		yes := true
+		cache.SignedIn, cache.Models = &yes, res.models()
+		cache.NativeBrowserVersion = p.version
+		// AGY sends command discovery asynchronously, including after session/new.
+		wait, stop := context.WithTimeout(callCtx, 2*time.Second)
+		for res.SessionID != "" && cache.NativeBrowser == nil && wait.Err() == nil {
+			select {
+			case update := <-commands:
+				if update.SessionID != res.SessionID {
+					continue
+				}
+				found := false
+				for _, cmd := range update.Update.Commands {
+					found = found || cmd.Name == "browser"
+				}
+				cache.NativeBrowser = &found
+			case <-wait.Done():
+			case <-p.conn.done:
+				stop()
+			}
+		}
+		stop()
+		cache.Account = m.accountFromLogs()
+		if p.close && res.SessionID != "" {
+			if closeErr := p.conn.Call(callCtx, "session/close", map[string]any{"sessionId": res.SessionID}, nil); errors.Is(closeErr, ErrSuspended) {
+				err = closeErr
+			}
+		}
+	case authRequired(err):
+		no := false
+		cache.SignedIn = &no
+		err = nil
+	default:
+		cache.Error = bound(err.Error(), 300)
+	}
+	m.writeProbe(cache)
+	return m.Status(), err
+}

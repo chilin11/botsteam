@@ -220,7 +220,7 @@ func (e *Engine) workflowCards(ctx context.Context, rows []core.Workflow, budget
 	names := map[string]string{}
 	if members, err := e.store.ListEmployees(ctx); err == nil {
 		for _, m := range members {
-			if m.IsEnabled() && m.Role != "leader" {
+			if m.IsEnabled() && m.Role != "leader" && !m.IsACPEmployee() {
 				names[m.ID] = m.Name
 			}
 		}

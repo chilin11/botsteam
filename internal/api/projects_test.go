@@ -34,7 +34,7 @@ func TestProjectOpensRealLocalFolder(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &project); err != nil {
 		t.Fatal(err)
 	}
-	canonical, _ := filepath.EvalSymlinks(folder)
+	canonical := evalSymlinks(t, folder)
 	if project.Name != filepath.Base(folder) || project.RootPath != canonical || project.Mode != core.ModeLeader {
 		t.Fatalf("unexpected project: %+v", project)
 	}

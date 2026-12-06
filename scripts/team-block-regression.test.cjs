@@ -21,7 +21,7 @@ function load() {
   const timers = [];
   const c = { window: {}, document: { createElement: tag => new Element(tag), createElementNS: (_, tag) => new Element(tag) }, Date, setTimeout: (fn, ms) => { const t = { fn, ms }; timers.push(t); return t; }, clearTimeout: t => { const i = timers.indexOf(t); if (i >= 0) timers.splice(i, 1); } };
   vm.createContext(c);
-  for (const file of ['activity.js', 'messages.js', 'pipeline.js', 'todos.js', 'team-structure.js', 'team-block.js']) vm.runInContext(fs.readFileSync(path.join(__dirname, '../web', file), 'utf8'), c);
+  for (const file of ['dom.js', 'activity.js', 'messages.js', 'pipeline.js', 'todos.js', 'team-block.js']) vm.runInContext(fs.readFileSync(path.join(__dirname, '../web', file), 'utf8'), c);
   return { B: c.window.BotsTeamTeamBlock, Messages:c.window.BotsTeamMessageProjection, Activity:c.window.BotsTeamActivity.Projection, G: {layout: c.window.BotsTeamPipeline.diagram}, timers };
 }
 const { B } = load();
@@ -200,8 +200,10 @@ test('live deltas are throttled, but terminal speech is applied immediately with
   const runs={'c-fe':{text:'First words.',tools:new Map()}},replies={}, {block,timers}=ui({runs,replies}),root=block.create(),tasks=[child('c-fe','fe',{status:'running'})];
   render(block,root,tasks);const item=root._messages.get('c-fe');assert.equal(item.expand.hidden,true);
   runs['c-fe'].text+=' More actual words.';render(block,root,tasks);assert.equal(item.reply.textContent,'First words.');assert.equal(timers.length,1);
-  timers.shift().fn();assert.equal(item.reply.textContent,runs['c-fe'].text);
-  replies['c-fe']='Final complete reply. Details follow.';render(block,root,[{...tasks[0],status:'completed'}]);assert.deepEqual(find(item.reply,'transcript-speech-body').map(n=>n.textContent),[runs['c-fe'].text,'Final complete reply.']);
+  // The shared conversation keeps each speech to its main-chat sentence, live too.
+  timers.shift().fn();assert.equal(item.reply.textContent,'First words. …');assert.equal(item.expand.hidden,false);
+  item.expand.listeners.click();assert.equal(item.reply.textContent,runs['c-fe'].text);item.expand.listeners.click();
+  replies['c-fe']='Final complete reply. Details follow.';render(block,root,[{...tasks[0],status:'completed'}]);assert.deepEqual(find(item.reply,'transcript-speech-body').map(n=>n.textContent),['First words. …','Final complete reply.']);
 });
 
 test('older settled turns fold once and read only cached deliveries; the latest turn stays open',()=>{
@@ -302,11 +304,11 @@ test('structure fold and node identity survive live updates and language changes
   render(block,root,tasks.slice(0,2));assert.equal(graph.items.has('c-rv'),false,'planned but not loaded is not a real diagram node');
 });
 
-test('structure module loads before team conversation and contains no external library or HTML sink',()=>{
+test('team conversation owns its structure diagram: no orphan structure module or HTML sink',()=>{
   const html=fs.readFileSync(path.join(__dirname,'../web/index.html'),'utf8');
-  assert.ok(html.indexOf('src="team-structure.js"')>html.indexOf('src="pipeline.js"'));
-  assert.ok(html.indexOf('src="team-structure.js"')<html.indexOf('src="team-block.js"'));
-  assert.doesNotMatch(fs.readFileSync(path.join(__dirname,'../web/team-structure.js'),'utf8'),/innerHTML|insertAdjacentHTML|fetch\(|ResizeObserver/);
+  assert.ok(html.indexOf('src="pipeline.js"')<html.indexOf('src="team-block.js"'));
+  assert.doesNotMatch(html,/team-structure\.js/);assert.equal(fs.existsSync(path.join(__dirname,'../web/team-structure.js')),false);
+  assert.doesNotMatch(fs.readFileSync(path.join(__dirname,'../web/team-block.js'),'utf8'),/innerHTML|insertAdjacentHTML|fetch\(|ResizeObserver/);
 });
 
 test('routing sheet uses actual tasks only, reuses SVG edges, and preserves first-seen order',()=>{
@@ -460,4 +462,35 @@ test('cumulative final reuses real sections rather than summarizing the opening;
   add('task_completed',{reply:raw});render(block,root,tasks);const item=root._messages.get('c-fe'),texts=()=>find(item.reply,'transcript-speech-body').map(n=>n.textContent);
   assert.deepEqual(texts(),['Starting🙂.','Fixed the issue.']);item.expand.listeners.click();assert.equal(texts().join(''),raw);
   assert.deepEqual(Array.from(Messages.memberSpeech(run,'Independent final.'),b=>b.text),['Starting🙂.','Fixed the issue. More detail.','Independent final.']);assert.equal(run.text,raw);assert.equal(JSON.stringify(run.segments),segments);
+});
+
+test('read-only shards render a clear badge in the delegation diagram without affecting normal tasks',()=>{
+  const roPlan={summary:'Parallel audit',tasks:[
+    {key:'acp',task_id:'t-acp',assigned_employee_id:'be',title:'Audit ACP',read_only:true},
+    {key:'eng',task_id:'t-eng',assigned_employee_id:'be',title:'Audit engine',read_only:true},
+    {key:'scan',task_id:'t-scan',assigned_employee_id:'be',title:'Run static scan'},
+  ]};
+  const tasks=[child('t-acp','be',{status:'running',title:'Audit ACP',read_only:true}),child('t-eng','be',{status:'running',title:'Audit engine',read_only:true}),child('t-scan','be',{status:'running',title:'Run static scan'})];
+  const {block}=ui(),root=block.create();
+  block.update(root,{plan:roPlan,tasksByID:byID(tasks),rootID:'root',latest:true,english:true});
+  const acpNode=root._structure.items.get('t-acp'),scanNode=root._structure.items.get('t-scan');
+  assert.equal(acpNode.kind.hidden,false);assert.equal(acpNode.kind.textContent,'READ-ONLY');assert.match(acpNode.button.title,/Read-only task/);
+  assert.equal(scanNode.kind.hidden,true);
+  block.update(root,{plan:roPlan,tasksByID:byID(tasks),rootID:'root',latest:true,english:false});
+  assert.equal(acpNode.kind.textContent,'只读');assert.match(acpNode.button.title,/只读任务/);
+});
+
+test('the shared conversation shows only the main-chat sentence of a report, live and failed; the full report is one click away',()=>{
+  const report='以下是调研结论。\n\n'+'Fish Audio 免费档细节与验证步骤。\n'.repeat(400)+'FINAL_RECOMMENDATION';
+  const runs={'c-fe':{text:'开始调研。'+report,segments:[{id:'s1',time:'2026-01-01T00:00:02Z',eventID:2,start:0,end:5},{id:'s2',time:'2026-01-01T00:00:09Z',eventID:9,start:5,end:5+report.length}],tools:new Map(),lastStream:'text'}};
+  const {block}=ui({runs}),root=block.create();
+  const bodies=item=>find(item.reply,'transcript-speech-body').map(n=>n.textContent);
+  for (const status of ['running','failed']) {
+    render(block,root,[child('c-fe','fe',{status})]);
+    const item=root._messages.get('c-fe'),shown=bodies(item).join('\n');
+    assert.doesNotMatch(shown,/FINAL_RECOMMENDATION/,`${status}: the whole report is not dumped into the main chat`);
+    assert.match(shown,/开始调研。/);assert.match(shown,/以下是调研结论。 …/);assert.ok(shown.length<80,`${status}: main chat stays short (${shown.length})`);assert.equal(item.expand.hidden,false);assert.equal(item.expand.textContent,'Read message');
+    item.expand.listeners.click();assert.match(bodies(item).join('\n'),/FINAL_RECOMMENDATION/);
+    item.expand.listeners.click();assert.doesNotMatch(bodies(item).join('\n'),/FINAL_RECOMMENDATION/);
+  }
 });

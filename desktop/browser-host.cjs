@@ -10,6 +10,10 @@ const READ_ONLY_CDP = new Set([
   'DOM.getOuterHTML', 'DOM.getAttributes', 'Runtime.enable', 'Runtime.getProperties',
   'Accessibility.enable', 'Accessibility.getFullAXTree', 'Accessibility.getPartialAXTree', 'Console.enable',
 ]);
+const FRAME_OR_INPUT_CDP = new Set([
+  'Runtime.callFunctionOn', 'Runtime.awaitPromise',
+  'Input.dispatchMouseEvent', 'Input.dispatchKeyEvent', 'Input.insertText',
+]);
 function validScope(scope) {
   if (typeof scope !== 'string' || !SCOPE.test(scope)) throw new Error('Invalid browser scope');
   return scope;
@@ -85,7 +89,7 @@ class BrowserHost {
     });
     this.backing = new BrowserWindow({
       show: false, skipTaskbar: true, width: 1280, height: 900,
-      webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false },
+      webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: true },
     });
     this.backing.loadURL('about:blank').catch(() => {});
   }
@@ -118,7 +122,7 @@ class BrowserHost {
     }
     const view = new WebContentsView({ webPreferences: {
       partition: this.partition, sandbox: true, contextIsolation: true, nodeIntegration: false,
-      webSecurity: true, allowRunningInsecureContent: false, backgroundThrottling: false,
+      webSecurity: true, allowRunningInsecureContent: false, backgroundThrottling: true,
       navigateOnDragDrop: false, disableDialogs: true, disableHtmlFullscreenWindowResize: true,
     } });
     page = { scope, view, cdp: new BrowserCdp(), snapshotId: null, epoch: 0, used: Date.now(), parent: this.backing,
@@ -244,7 +248,7 @@ class BrowserHost {
       const size = metrics.cssContentSize || metrics.contentSize || {};
       preScaled = size.width > 1280 || size.height > 2048;
     }
-    const image = await page.cdp.screenshot(wc, { fullPage });
+    const image = await page.cdp.withFocus(wc, () => page.cdp.screenshot(wc, { fullPage }));
     let bitmap = nativeImage.createFromBuffer(Buffer.from(image.data, 'base64'));
     if (bitmap.isEmpty()) throw new Error('Screenshot is empty');
     let { width, height } = bitmap.getSize();
@@ -291,6 +295,7 @@ class BrowserHost {
   async execute(page, input) {
     await page.ready;
     const wc = page.view.webContents, action = input.action;
+    const withFocus = run => page.cdp.withFocus(wc, run);
     let extra = {};
     switch (action) {
       case 'navigate': case 'back': case 'forward': case 'reload':
@@ -308,14 +313,14 @@ class BrowserHost {
         if (typeof input.uid !== 'string' || !/^e[1-9][0-9]*$/.test(input.uid)) throw new Error('Invalid accessibility UID');
         if (action === 'fill') {
           if (typeof input.text !== 'string') throw new Error('fill requires text');
-          await page.cdp.fill(wc, input.uid, input.text);
-        } else await page.cdp.click(wc, input.uid);
+          await withFocus(() => page.cdp.fill(wc, input.uid, input.text));
+        } else await withFocus(() => page.cdp.click(wc, input.uid));
         this.invalidate(page); break;
       case 'screenshot': extra = await this.screenshot(page, input.fullPage === true); break;
       case 'evaluate':
         if (typeof input.expression !== 'string') throw new Error('evaluate requires expression');
         this.invalidate(page);
-        extra.value = await page.cdp.evaluate(wc, input.expression); break;
+        extra.value = await withFocus(() => page.cdp.evaluate(wc, input.expression)); break;
       case 'console': await page.cdp.attach(wc); extra.messages = page.cdp.console(input.limit); break;
       case 'cdp': {
         const method = typeof input.method === 'string' ? input.method.trim() : '';
@@ -325,8 +330,9 @@ class BrowserHost {
         if (!READ_ONLY_CDP.has(method)) this.invalidate(page);
         // Enforce the same bounded screenshot/evaluation contract through raw CDP.
         if (method === 'Page.captureScreenshot') extra = await this.screenshot(page, false);
-        else if (method === 'Runtime.evaluate') extra.value = await page.cdp.evaluate(wc, String(params.expression || ''));
+        else if (method === 'Runtime.evaluate') extra.value = await withFocus(() => page.cdp.evaluate(wc, String(params.expression || '')));
         else if (method === 'Page.reload') await this.navigation(page, 'reload');
+        else if (FRAME_OR_INPUT_CDP.has(method)) extra.value = await withFocus(() => page.cdp.send(wc, method, params));
         else extra.value = await page.cdp.send(wc, method, params);
         break;
       }

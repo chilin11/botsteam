@@ -143,6 +143,9 @@ func (e *Engine) readMemoryPage(ctx context.Context, t *core.Task, ref memoryRef
 		return nil, err
 	}
 	row, _ := memoryForRecall(*m, t, nil)
+	if row.ProjectID != "" { // memoryForRecall omits the current project
+		row.LearnedIn = e.memoryProjectName(ctx, row.ProjectID)
+	}
 	current, err := e.taskMemoryEnvironment(ctx, t)
 	if err != nil {
 		return nil, err

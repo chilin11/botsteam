@@ -19,7 +19,7 @@ import (
 )
 
 func TestSSHPasswordsSavedAfterAuthenticationAndReusedAfterVerifiedHost(t *testing.T) {
-	dir, _ := filepath.EvalSymlinks(t.TempDir())
+	dir := evalSymlinks(t, t.TempDir())
 	os.Chmod(dir, 0700)
 	assets := filepath.Join(dir, "assets")
 	os.Mkdir(assets, 0700)

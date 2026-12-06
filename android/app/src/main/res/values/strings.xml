@@ -7,6 +7,7 @@
     <string name="bot_leader">Coordinator</string>
     <string name="bot_architect">Architect</string>
     <string name="bot_designer">Designer</string>
+    <string name="bot_researcher">Researcher</string>
     <string name="bot_tester">Tester</string>
     <string name="bot_backend_senior">Backend</string>
     <string name="bot_frontend">Frontend</string>

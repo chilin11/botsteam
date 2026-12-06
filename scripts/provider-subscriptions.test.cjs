@@ -23,16 +23,16 @@ class Element {
   find(predicate) { return this.all(predicate)[0]; }
 }
 
-function fixture({ desktop = false } = {}) {
+function fixture({ desktop = false, locks } = {}) {
   const elements = new Map(), requests = [], timers = new Map(), opened = [];
   let timerID = 0;
   const document = { documentElement: new Element(), createElement: tag => new Element(tag), getElementById(id) { if (!elements.has(id)) elements.set(id, new Element()); return elements.get(id); } };
   let handler = async () => ({ ok: true, json: async () => ({}) });
-  const window = { addEventListener() {}, open: url => opened.push(['window', url]) };
+  const window = { navigator: { locks }, addEventListener() {}, open: url => opened.push(['window', url]) };
   if (desktop) window.webkit = { messageHandlers: { openWebExternal: { postMessage: async value => { opened.push(['desktop', value.url]); } } } };
   const context = { window, document, URL, localStorage: { getItem() {}, setItem() {} }, confirm: () => true, getComputedStyle: () => ({}), requestAnimationFrame: () => 0, cancelAnimationFrame() {}, setTimeout: fn => { timers.set(++timerID, fn); return timerID; }, clearTimeout: id => timers.delete(id) };
   vm.createContext(context);
-  for (const file of ['theme.js', 'provider-presets.js', 'provider-wizard.js', 'provider-subscriptions.js', 'settings.js']) vm.runInContext(fs.readFileSync(path.join(root, 'web', file), 'utf8'), context);
+  for (const file of ['theme.js', 'provider-presets.js', 'provider-wizard.js', 'provider-subscriptions.js', 'provider-workbuddy.js', 'settings.js']) vm.runInContext(fs.readFileSync(path.join(root, 'web', file), 'utf8'), context);
   const providersSeen = [];
   const controller = new window.BotsTeamSettings({ api: (url, options) => { requests.push({ url, options }); return handler(url, options); }, language: () => 'zh', onProviders: list => providersSeen.push(list), onLanguage() {} });
   controller.init();
@@ -233,4 +233,128 @@ test('the provider list has one prominent add button, an empty state and a back 
   f.document.getElementById('btn-provider-new').listeners.click();
   f.document.getElementById('prov-chooser-search').listeners.keydown({ key: 'Escape', preventDefault() {} });
   assert.ok(pane.classList.contains('is-list'), 'Escape in the chooser returns to the list');
+});
+
+const wbState = patch => ({ accounts: [], active: '', rotate: false, pending: false, models: [], catalog: [], ...patch });
+const findButton = (root, label) => root.find(el => el.tagName === 'button' && el.textContent === label);
+const wbHandler = (f, providers, handler) => f.setHandler(async (url, options) => {
+  const match = /^\/api\/workbuddy\/(cn|global)(?:\/(\w+))?$/.exec(url);
+  if (!match) return reply(url === '/api/providers' ? providers() : {});
+  assert.equal(options?.method || 'GET', match[2] ? 'POST' : 'GET');
+  return reply(plain(await handler(match[1], match[2] || 'read', options?.body)));
+});
+
+test('WorkBuddy chooser signs in via an explicit external link and polls until completion without enabling models', async () => {
+  const f = fixture({ desktop: true }), state = wbState(), auth = 'https://auth.example/authorize?state=test';
+  let done = false;
+  wbHandler(f, () => [], (region, action) => {
+    assert.equal(region, 'cn');
+    if (action === 'read') return state;
+    if (action === 'login') { state.pending = true; return { url: auth }; }
+    assert.equal(action, 'poll');
+    if (done) Object.assign(state, { pending: false, accounts: [{ id: 'a', name: 'Alice' }], active: 'a', catalog: [{ id: 'm1' }] });
+    return { done };
+  });
+  await f.controller.load();
+  f.controller.openChooser();
+  const groups = f.document.getElementById('provider-chooser-groups');
+  f.document.getElementById('prov-chooser-search').value = 'workbuddy'; f.controller.renderChooser();
+  const tiles = groups.all(el => el.tagName === 'button' && /WorkBuddy/.test(el.textContent));
+  assert.equal(tiles.length, 2); tiles[0].click(); await settle();
+  assert.ok(f.document.getElementById('pane-providers').classList.contains('is-subscription'));
+  await findButton(f.panel(), '添加 WorkBuddy 账号').click();
+  assert.equal(f.opened.length, 0, 'no popup outside a user gesture');
+  const link = f.panel().find(el => el.tagName === 'a'); assert.equal(link.href, auth);
+  link.click(); assert.deepEqual(f.opened, [['desktop', auth]]);
+  await f.flushTimers(); assert.equal(f.panel().find(el => el.tagName === 'a'), link, 'a pending poll preserves keyboard focus');
+  done = true; await f.flushTimers();
+  assert.match(f.panel().textContent, /Alice当前账号/);
+  assert.equal(f.panel().find(el => el.tagName === 'a'), undefined);
+  assert.ok(findButton(f.panel(), '保存模型').disabled);
+  assert.ok(!f.requests.some(r => r.url.endsWith('/models')));
+});
+
+test('WorkBuddy saved provider manages accounts, refreshes catalog and saves only explicit model edits', async () => {
+  const f = fixture(), spec = { id: 'm1', name: 'One', contextWindow: 96000, maxTokens: 8192, reasoning: true };
+  const keep = { id: 'legacy', name: 'Legacy' }, other = { id: 'added-elsewhere' };
+  const state = wbState({ accounts: [{ id: 'a', name: 'Alice' }, { id: 'b', name: 'Bob' }], active: 'a', models: [keep] });
+  const actions = [];
+  wbHandler(f, () => [{ id: 'workbuddy-ai', kind: 'workbuddy', models: state.models }], (region, action, body) => {
+    assert.equal(region, 'global');
+    if (action === 'read') return state;
+    actions.push([action, plain(body)]);
+    if (action === 'select') state.active = body.id;
+    if (action === 'rotation') state.rotate = body.enabled;
+    if (action === 'remove') state.accounts = state.accounts.filter(a => a.id !== body.id);
+    if (action === 'catalog') return { models: state.catalog = [spec] };
+    if (action === 'models') state.models = body.models;
+    return { ok: true };
+  });
+  f.controller.options.language = () => 'en'; await f.controller.load();
+  const card = f.document.getElementById('providers-cards-list').children[0];
+  assert.match(card.textContent, /WorkBuddy GlobalOAuth/); card.click(); await settle();
+  assert.match(f.panel().textContent, /Active runs keep their original account/);
+  await findButton(f.panel(), 'Switch to Bob').click();
+  const rotation = f.panel().find(el => el.tagName === 'input'); rotation.checked = true; await rotation.listeners.change();
+  await findButton(f.panel(), 'Remove Alice').click();
+  await findButton(f.panel(), 'Refresh catalog').click();
+  const boxes = f.panel().all(el => el.tagName === 'input'); assert.deepEqual(boxes.map(b => b.checked), [true, false, true]);
+  assert.deepEqual(actions, [['select', { id: 'b' }], ['rotation', { enabled: true }], ['remove', { id: 'a' }], ['catalog', {}]]);
+  boxes[1].checked = true; boxes[1].listeners.change();
+  state.models.push(other); // another pane saves after this one was opened
+  await findButton(f.panel(), 'Save models').click(); await settle();
+  assert.deepEqual(actions.at(-1), ['models', { models: [keep, other, spec] }]);
+  assert.deepEqual(plain(f.providersSeen.at(-1)[0].models), [keep, other, spec]); assert.equal(f.controller.dirty, false);
+});
+
+test('WorkBuddy late login never touches another region, and reopened orphaned sign-in can be cancelled', async () => {
+  const f = fixture(), cn = wbState(), global = wbState({ pending: true }), polls = [];
+  let release; const gate = new Promise(resolve => { release = resolve; });
+  wbHandler(f, () => [], async (region, action) => {
+    const state = region === 'cn' ? cn : global;
+    if (action === 'read') return state;
+    if (action === 'login') { await gate; state.pending = true; return { url: 'https://auth.example/cn' }; }
+    if (action === 'poll') { polls.push(region); return { done: false }; }
+    assert.equal(action, 'cancel'); state.pending = false; return { ok: true };
+  });
+  await f.controller.load(); f.controller.openWorkBuddy('workbuddy-cn'); await settle();
+  const start = findButton(f.panel(), '添加 WorkBuddy 账号').click(); await settle();
+  f.controller.openWorkBuddy('workbuddy-ai'); await settle(); release(); await start;
+  await f.flushTimers(); assert.deepEqual(polls, ['global']);
+  assert.equal(f.panel().find(el => el.tagName === 'a'), undefined); assert.match(f.panel().textContent, /国际版/);
+  f.controller.openWorkBuddy('workbuddy-cn'); await settle(); assert.match(f.panel().textContent, /之前的登录/);
+  await findButton(f.panel(), '取消登录').click(); assert.ok(findButton(f.panel(), '添加 WorkBuddy 账号'));
+  await f.flushTimers(); assert.deepEqual(polls, ['global']); assert.equal(cn.pending, false);
+});
+
+test('WorkBuddy does not send a stale models POST if the panel changes during the pre-save read', async () => {
+  const f = fixture(), state = wbState({ accounts: [{ id: 'a', name: 'Alice' }], active: 'a', catalog: [{ id: 'cn-model' }] });
+  let release, wait = false; const gate = new Promise(resolve => { release = resolve; });
+  wbHandler(f, () => [], async (region, action) => {
+    assert.equal(action, 'read'); if (region === 'global') return wbState();
+    if (wait) await gate; return state;
+  });
+  await f.controller.load(); f.controller.openWorkBuddy('workbuddy-cn'); await settle();
+  const model = f.panel().all(el => el.tagName === 'input').at(-1); model.checked = true; model.listeners.change();
+  wait = true; const save = findButton(f.panel(), '保存模型').click(); await settle();
+  f.controller.openWorkBuddy('workbuddy-ai'); await settle(); release(); await save;
+  assert.match(f.panel().textContent, /国际版/); assert.equal(f.controller.dirty, false);
+  assert.ok(!f.requests.some(r => r.url.endsWith('/models')));
+});
+
+test('simultaneous saves by same-origin WorkBuddy panes merge distinct model edits', async () => {
+  let queued = Promise.resolve(); const keys = [];
+  const locks = { request(key, fn) { keys.push(key); return queued = queued.then(fn); } };
+  const panes = [fixture({ locks }), fixture({ locks })], state = wbState({ accounts: [{ id: 'a', name: 'Alice' }], active: 'a', catalog: [{ id: 'x' }, { id: 'y' }] });
+  for (const [i, f] of panes.entries()) {
+    wbHandler(f, () => [], async (region, action, body) => {
+      if (action === 'read') return state;
+      assert.equal(action, 'models'); await settle(); state.models = body.models; return { ok: true };
+    });
+    await f.controller.load(); f.controller.openWorkBuddy('workbuddy-ai'); await settle();
+    const model = f.panel().all(el => el.tagName === 'input')[1 + i]; model.checked = true; model.listeners.change();
+  }
+  await Promise.all(panes.map(f => findButton(f.panel(), '保存模型').click()));
+  assert.deepEqual(keys, ['/api/workbuddy/global', '/api/workbuddy/global']);
+  assert.deepEqual(plain(state.models), [{ id: 'x' }, { id: 'y' }]);
 });

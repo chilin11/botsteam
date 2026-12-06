@@ -20,7 +20,7 @@ import (
 // Provider/model switch keeps the same Bot history; a legacy model-scoped
 // history is copied into the Bot location once and left untouched.
 func (e *Engine) prepareMainHandover(ctx context.Context, t *core.Task, p *core.Project, emp *core.Employee, plan sessionPlan, namespace string) (sessionPlan, error) {
-	if e.opts.SessionDir == "" || t.ParentID != "" || t.Kind != "" || plan.taskScope {
+	if e.opts.SessionDir == "" || t.ParentID != "" || t.Kind != "" || t.ReadOnly || plan.taskScope {
 		return plan, nil
 	}
 	direct := t.Channel == core.ChannelDirect
@@ -36,6 +36,7 @@ func (e *Engine) prepareMainHandover(ctx context.Context, t *core.Task, p *core.
 		return plan, err
 	}
 	var previous *core.Task
+	var source sessionPlan
 	for _, prior := range priors {
 		candidate, getErr := e.store.GetTask(ctx, prior.TaskID)
 		if getErr != nil {
@@ -48,52 +49,69 @@ func (e *Engine) prepareMainHandover(ctx context.Context, t *core.Task, p *core.
 		if candidate == nil || candidate.ParentID != "" || candidate.ProjectID != t.ProjectID || !sameChat || !store.Terminal(candidate.Status) {
 			return plan, errors.New("previous main conversation turn is unavailable")
 		}
+		// A read-only continuation is an isolated root. Its prompt was sent,
+		// but it deliberately has no main-session history to hand over.
+		if candidate.ReadOnly {
+			continue
+		}
 		run, getErr := e.store.GetLatestRunByTask(ctx, candidate.ID)
 		if getErr != nil {
 			return plan, getErr
 		}
-		if run != nil {
-			// A turn none of whose Runs confirmed Pi startup (e.g. its provider was
-			// deleted, or it was stopped while starting) sent no prompt and wrote no
-			// history; inheriting it would wedge the chat. Any started Run — even an
-			// earlier one of a yielded task — keeps the turn as the source.
-			started, getErr := e.store.TaskStartedPi(ctx, candidate.ID)
-			if getErr != nil {
-				return plan, getErr
+		if run == nil {
+			continue
+		}
+		// A turn none of whose Runs confirmed Pi startup (e.g. its provider was
+		// deleted, or it was stopped while starting) sent no prompt and wrote no
+		// history; inheriting it would wedge the chat. Any started Run — even an
+		// earlier one of a yielded task — keeps the turn as the source.
+		started, getErr := e.store.TaskStartedPi(ctx, candidate.ID)
+		if getErr != nil {
+			return plan, getErr
+		}
+		if !started {
+			continue
+		}
+		if plan.marker.TaskID == candidate.ID && plan.file != "" {
+			return plan, nil
+		}
+		candidateEmployee, getErr := e.store.GetEmployee(ctx, candidate.AssignedEmployeeID)
+		if getErr != nil {
+			return plan, getErr
+		}
+		if candidateEmployee == nil {
+			return plan, errors.New("previous main Bot is unavailable; its session cannot be safely inherited")
+		}
+		// History lookup is not dispatch. The former Bot may be disabled or no
+		// longer configured; findRootHistory also probes snapshots and recorded Runs.
+		found := false
+		source, found, getErr = e.findRootHistory(ctx, namespace, candidate, p, candidateEmployee)
+		if getErr != nil {
+			return plan, getErr
+		}
+		if !found {
+			// Pi started but was stopped before any prompt reached it (for example
+			// during pre-prompt threshold compaction): no checkpoint and no history
+			// exist, so the earlier turn still owns the conversation.
+			sent, sentErr := e.store.TaskSentPrompt(ctx, candidate.ID)
+			if sentErr != nil {
+				return plan, sentErr
 			}
-			if !started {
+			if !sent {
 				continue
 			}
-			previous = candidate
-			break
+			if direct {
+				// A standalone Direct chat has no "new conversation" escape; keep the
+				// Bot's own retained history (or a fresh one) rather than wedge it.
+				return plan, nil
+			}
+			return plan, errors.New("previous main conversation history is unavailable; start a new conversation rather than silently losing context")
 		}
+		previous = candidate
+		break
 	}
 	if previous == nil {
 		return plan, nil
-	}
-	if plan.marker.TaskID == previous.ID && plan.file != "" {
-		return plan, nil
-	}
-	previousEmployee, err := e.store.GetEmployee(ctx, previous.AssignedEmployeeID)
-	if err != nil {
-		return plan, err
-	}
-	if previousEmployee == nil {
-		return plan, errors.New("previous main Bot is unavailable; its session cannot be safely inherited")
-	}
-	// History lookup is not dispatch. The former Bot may be disabled or no
-	// longer configured; findRootHistory also probes snapshots and recorded Runs.
-	source, found, err := e.findRootHistory(ctx, namespace, previous, p, previousEmployee)
-	if err != nil {
-		return plan, err
-	}
-	if !found {
-		if direct {
-			// A standalone Direct chat has no "new conversation" escape; keep the
-			// Bot's own retained history (or a fresh one) rather than wedge it.
-			return plan, nil
-		}
-		return plan, errors.New("previous main conversation history is unavailable; start a new conversation rather than silently losing context")
 	}
 	if err = e.forkMainSession(source, plan.dir); err != nil {
 		return plan, fmt.Errorf("main conversation handover: %w", err)

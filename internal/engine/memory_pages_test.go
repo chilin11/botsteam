@@ -54,7 +54,15 @@ func TestMemoryDeferredPagesLosslessAndRevoked(t *testing.T) {
 		return e.RuntimeTool(ctx, caller, name, raw)
 	}
 	fields := map[string]string{"title": "recallvault wrapper", "content": strings.Repeat("界<&𐐀\n", 390) + "末尾约束：不要发布。", "evidence": strings.Repeat("<>&", 630) + "只在本机验收。"}
-	saved, err := invoke(task.ID, "memory_save", fields)
+	source := &core.Project{ID: "recallvault-source", Name: "源项目 <A&B>", RootPath: t.TempDir(), Mode: core.ModeDirect}
+	if err := s.UpsertProject(ctx, source); err != nil {
+		t.Fatal(err)
+	}
+	sourceTask := &core.Task{ID: "recallvault-writer", ProjectID: source.ID, AssignedEmployeeID: task.AssignedEmployeeID, Title: fields["title"], Mode: core.ModeDirect}
+	if err := s.CreateTask(ctx, sourceTask); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := invoke(sourceTask.ID, "memory_save", fields)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,6 +80,10 @@ func TestMemoryDeferredPagesLosslessAndRevoked(t *testing.T) {
 	if card.ID != id || !card.ReadRequired || card.Content != "" || card.Evidence != "" {
 		t.Fatalf("bad reference card: %v", card.Representation)
 	}
+	cardWire, _ := json.Marshal(row)
+	if card.LearnedIn != source.Name || card.ProjectID != source.ID || len(cardWire) > knowledgeBudget {
+		t.Errorf("deferred card: project=%q name=%q bytes=%d", card.ProjectID, card.LearnedIn, len(cardWire))
+	}
 	var cursor, firstNext string
 	joined := map[string]string{}
 	for pageNum := range 8 {
@@ -83,6 +95,9 @@ func TestMemoryDeferredPagesLosslessAndRevoked(t *testing.T) {
 		p := result.([]memoryPage)[0]
 		if len(wire) > knowledgeBudget || p.ID != id || p.Revision != ref.Revision || len(p.Parts) == 0 || !p.Done && (p.NextCursor == "" || p.NextCursor == cursor) {
 			t.Fatalf("page %d failed to preserve revision/budget/progress", pageNum)
+		}
+		if p.LearnedIn != source.Name || p.ProjectID != source.ID {
+			t.Errorf("page %d: project=%q name=%q", pageNum, p.ProjectID, p.LearnedIn)
 		}
 		for _, part := range p.Parts {
 			if part.Offset != len(joined[part.Field]) {
@@ -107,6 +122,27 @@ func TestMemoryDeferredPagesLosslessAndRevoked(t *testing.T) {
 			t.Fatalf("%s changed during pagination", field)
 		}
 	}
+	t.Run("long display name cannot displace the reference or its content", func(t *testing.T) {
+		source.Name = strings.Repeat("<&源", 2000)
+		if err := s.UpsertProject(ctx, source); err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range []struct{ caller, project, name string }{
+			{task.ID, source.ID, store.BoundText(source.Name, 256)}, {sourceTask.ID, "", ""},
+		} {
+			for _, args := range []any{map[string]any{"query": fields["title"], "allow_deferred": true}, map[string]any{"ref": ref}} {
+				value, err := invoke(tc.caller, "memory_search", args)
+				if err != nil {
+					t.Fatal(err)
+				}
+				wire, _ := json.Marshal(value)
+				var rows []recalledMemory
+				if err := json.Unmarshal(wire, &rows); err != nil || len(wire) > knowledgeBudget || len(rows) != 1 || rows[0].ID != id || rows[0].ProjectID != tc.project || rows[0].LearnedIn != tc.name {
+					t.Fatalf("incorrect bounded source for %s: %d bytes", tc.caller, len(wire))
+				}
+			}
+		}
+	})
 	other := *task
 	other.ID, other.AssignedEmployeeID = "memory-other-owner", "bot_frontend"
 	if err := s.CreateTask(ctx, &other); err != nil {
@@ -118,7 +154,7 @@ func TestMemoryDeferredPagesLosslessAndRevoked(t *testing.T) {
 	if _, err := invoke(task.ID, "memory_search", map[string]any{"ref": ref, "cursor": "invalid"}); !errors.Is(err, errMemoryCursor) {
 		t.Fatalf("bad cursor: %v", err)
 	}
-	confirmed, err := s.ReviewMemory(ctx, id, task.ProjectID, 1, core.VerificationValidated, "independent fixture")
+	confirmed, err := s.ReviewMemory(ctx, id, source.ID, 1, core.VerificationValidated, "independent fixture")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +164,7 @@ func TestMemoryDeferredPagesLosslessAndRevoked(t *testing.T) {
 	if _, err := invoke(task.ID, "memory_search", map[string]any{"ref": memoryReference{id, confirmed.Revision}, "cursor": firstNext}); !errors.Is(err, errMemoryCursor) {
 		t.Fatalf("an old revision's cursor spliced into the new detail: %v", err)
 	}
-	if _, err := s.ReviewMemory(ctx, id, task.ProjectID, confirmed.Revision, core.VerificationStale, "retired"); err != nil {
+	if _, err := s.ReviewMemory(ctx, id, source.ID, confirmed.Revision, core.VerificationStale, "retired"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := invoke(task.ID, "memory_search", map[string]any{"ref": ref, "cursor": firstNext}); !errors.Is(err, store.ErrMemoryNotFound) {

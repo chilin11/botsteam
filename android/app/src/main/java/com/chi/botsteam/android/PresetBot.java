@@ -8,6 +8,7 @@ enum PresetBot {
     LEADER("bot_leader", "leader", R.string.bot_leader, "Leader", "Leader (团队主管)", "协调员", "协调"),
     ARCHITECT("bot_architect", "architect", R.string.bot_architect, "系统架构师", "架构师", "架构"),
     DESIGNER("bot_designer", "designer", R.string.bot_designer, "设计"),
+    RESEARCHER("bot_researcher", "researcher", R.string.bot_researcher, "调研"),
     FRONTEND("bot_frontend", "frontend", R.string.bot_frontend, "高级前端", "前端工程师", "前端开发", "进阶前端", "前端"),
     BACKEND("bot_backend_senior", "backend", R.string.bot_backend_senior, "高级后端", "高级后端工程师", "后端开发", "进阶后端", "后端"),
     TESTER("bot_tester", "qa", R.string.bot_tester, "测试"),

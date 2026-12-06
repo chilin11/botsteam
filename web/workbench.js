@@ -319,7 +319,7 @@
     messageOptions(english=this.options.language()==="en") {
       const projectID=this.options.project()?.id;
       const project=this.options.project(), scope=JSON.stringify(this.options.browserContext?.()||{}), current=()=>projectID===this.options.project()?.id&&scope===JSON.stringify(this.options.browserContext?.()||{});
-      return {english,root:window.BotsTeamWorkspace.root(project),artifactMode:artifactMode(project),sshAuthority:window.BotsTeamWorkspace.isRemote(project)?project.workspace.authority_id:"",files:this.filesLoaded?this.files:null,version:`${projectID}:${scope}:${this.filesVersion||0}`,open:path=>{if(current())this.openArtifact(path);},download:window.BotsTeamWorkspace.has(project)&&this.options.download?(path,source)=>{if(current())return this.options.download(path,source);}:null,openUrl:url=>{if(current())this.navigate(url);}};
+      return {english,root:window.BotsTeamWorkspace.root(project),artifactMode:artifactMode(project),sshAuthority:window.BotsTeamWorkspace.isRemote(project)?project.workspace.authority_id:"",files:this.filesLoaded?this.files:null,version:`${projectID}:${scope}:${this.filesVersion||0}`,open:path=>{if(current())this.openArtifact(path);},openWrittenFile:window.BotsTeamWorkspace.has(project)?path=>{if(current())this.options.openFile(path);}:null,download:window.BotsTeamWorkspace.has(project)&&this.options.download?(path,source)=>{if(current())return this.options.download(path,source);}:null,openUrl:url=>{if(current())this.navigate(url);}};
     }
     init() {
       if (window.BotsTeamNativeBrowser?.supported()) {
@@ -388,7 +388,7 @@
     open() { if (this.options.layout) this.options.layout.setOpen(true); else { this.el("files-drawer").classList.add("open"); this.el("btn-context-files").setAttribute("aria-expanded", "true"); } }
     select(tab, persist = true) {
       if (!["preview", "files", "member"].includes(tab)) tab = "preview";
-      this.tab = tab;
+      this.tab = tab; this.options.syncMemberStream?.();
       if (persist) this.options.layout?.selectTab(tab);
       for (const key of ["preview", "files", "member"]) { const b = this.el(`workbench-tab-${key}`); if (b) b.setAttribute("aria-selected", String(key === tab)); const p = this.el(`workbench-pane-${key}`); if (p) p.hidden = key !== tab; }
       const latest = this.el("member-latest-anchor"); if (latest) latest.hidden = tab !== "member";
@@ -604,7 +604,7 @@
     async inspectMember(taskID) {
       if (!taskID) return;
       clearTimeout(this._memberUpdateTimer);this._memberUpdateTimer=null;
-      this.inspectedTaskID = taskID;
+      this.inspectedTaskID = taskID; this.memberPin = undefined; // follow or pin is decided by this explicit click
       this.open();
       if (this.tab !== "member") this.select("member");
       else await this.renderMember(taskID);
@@ -612,7 +612,7 @@
     mainScope(task) {
       if(!task || task.parent_id || task.kind || !task.project_id)return "";
       const channel=task.channel||"project",chat=channel==="direct"?task.assigned_employee_id:task.conversation_id;
-      return chat?JSON.stringify(["main",task.project_id,channel,chat]):"";
+      return chat?JSON.stringify(["main",task.project_id,channel,chat,task.assigned_employee_id]):""; // one Bot's main chat
     }
     mainTasks(task) {
       const scope=this.mainScope(task);
@@ -625,12 +625,12 @@
       const scroller=this.el("workbench-member-container")?.parentElement;
       if(scroller && window.BotsTeamChatScroll){
         this.memberScroll ||= new window.BotsTeamChatScroll.FollowController(scroller, {jump:this.el("btn-member-latest")});
-        if(view.fresh)this.memberScroll.leave();this.memberScroll.begin(this.mainScope(task)||task.id);
+        if(view.fresh)this.memberScroll.leave();this.memberScroll.begin(view.scope);
       }
-      const activity=this.options.activity?.()||this.activity,options=this.messageOptions();options.history=window.BotsTeamMemberHistory?.forTrace(view.trace,activity,this.mainScope(task)?this.mainTasks(task):[task],options);
+      const activity=this.options.activity?.()||this.activity,options=this.messageOptions();options.focus=this.memberPin;options.history=window.BotsTeamMemberHistory?.forTrace(view.trace,activity,this.mainScope(task)?this.mainTasks(task):[task],options);
       if(this.mainScope(task))activity?.renderConversation(view.trace,this.mainTasks(task),options);
       else activity?.renderTask(view.trace,task.id,{...options,status:["cleanup_unknown","waiting_cleanup"].includes(task.phase)?"interrupted":task.status,phase:task.phase});
-      this.memberScroll?.end(true);
+      this.memberScroll?.end(true);if(view.fresh&&this.memberPin)window.BotsTeamMemberHistory?.reveal(this.memberScroll,view.trace,this.memberPin);
       if(view.traceTitle){const runs=activity?.tasks?.get(task.id)?.runs,steps=runs?[...runs.values()].reduce((sum,run)=>sum+run.entries.filter(entry=>entry.kind==="tool").length,0):0;view.traceTitle.textContent=window.BotsTeamMemberDetail.traceLabel(steps,this.options.language()==="en");}
       view.fresh=false;
     }
@@ -652,8 +652,10 @@
         container.replaceChildren();
         return;
       }
-      const mainScope=this.mainScope(task),scope=mainScope||task.id;
-      if(mainScope){task=this.mainTasks(task).at(-1);this.inspectedTaskID=taskID=task.id;}
+      task=window.BotsTeamMemberHistory?.continuations(task,this.options.task)||task;this.inspectedTaskID=taskID=task.id;const mainScope=this.mainScope(task);
+      this.options.syncMemberStream?.(task);
+      if(mainScope){const pick=window.BotsTeamMemberHistory.mainFocus(this.mainTasks(task),task,this.memberPin);this.memberPin=pick.pin;task=pick.task;this.inspectedTaskID=taskID=task.id;}
+      const scope=(mainScope||task.id)+(mainScope&&this.memberPin?"\u0000"+this.memberPin:"");
       if (empty) empty.hidden = true;
       const english = this.options.language() === "en";
       const emp = this.options.employee?.(task.assigned_employee_id);
@@ -742,7 +744,7 @@
       if (!detail && (task.result_summary || !["running","pending"].includes(task.status))) root.appendChild(deliveryCard);
       const open = this.memberView?.scope === scope ? this.memberView.open : {};
       const detailRefs = detail?.render(root, {task, reply, todos, english, brief: showBrief ? briefBody : null, trace, delivery: deliveryUI ? {show:(...args)=>deliveries.push(args)} : null, open, localPath,
-        renderMessage: (el, markdown) => renderMessage(el, markdown, this.messageOptions(english)), openDiff: path => this.options.openFile?.(path, "diff")});
+        renderMessage: (el, markdown) => renderMessage(el, markdown, this.messageOptions(english)), openDiff: path => this.options.openTurn?.(path, task.id, task.project_id)});
 
       // Recovery actions only; live Bot/round stop belongs to the chat/composer.
       const stopped = ["cancelled", "interrupted", "failed"].includes(task.status);

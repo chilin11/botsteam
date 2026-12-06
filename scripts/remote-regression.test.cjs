@@ -488,7 +488,6 @@ test('new compact host setup finishes without a folder; stale ready responses ca
         if (!options.method) return response([]);
         return stale ? new Promise(resolve => { release = () => resolve(response(ready)); }) : response(ready);
       }
-      if (url === '/api/ssh/pi-archives') return response({ assets: [{ platform: 'linux/amd64', cached: true }] });
       if (url === '/api/ssh/executions') return response([]);
       if (url.endsWith('/directories')) return response({ path: '/home/runner', entries: [] });
       throw new Error('unexpected ' + url);

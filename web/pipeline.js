@@ -5,7 +5,7 @@
   "use strict";
   const MAX_TASKS = 9; // 8 Leader tasks + 1 engine-appended review gate
   const terminal = status => ["completed", "failed", "cancelled", "interrupted"].includes(status);
-  const pick = (english, zh, en) => english ? en : zh;
+  const { pick } = window.BotsTeamDom;
   const cleanupPending = task => ["cleanup_unknown", "waiting_cleanup"].includes(task?.phase);
 
   // Group plan tasks into columns by dependency depth (0 = can start immediately).
@@ -55,6 +55,8 @@
     if (task.control?.user_interrupted) return { state: "stopping", label: pick(english, "停止中", "Stopping") };
     if (phase === "waiting_approval") return { state: "approval", label: pick(english, "等待你的授权", "Awaiting approval") };
     if (phase === "waiting_input") return { state: "approval", label: pick(english, "等待你的选择", "Waiting for your choice") };
+    if (status === "running" && phase === "saving_attachments") return { state: "running", label: pick(english, "保存附件中", "Saving attachments") };
+    if (status === "running" && phase === "compacting") return { state: "running", label: pick(english, "压缩上下文中", "Compacting context") };
     if (status === "running") return phase === "starting" ? { state: "running", label: pick(english, "启动中", "Starting") } : { state: "running", label: pick(english, "执行中", "Working") };
     const waiting = (work.depends_on || []).map(key => plan.tasks.find(item => item.key === key)).filter(dep => dep && tasksByID.get(dep.task_id)?.status !== "completed");
     if (waiting.length) return { state: "waiting", label: pick(english, "等待 ", "Waiting for ") + waiting.map(dep => nameOf(dep.assigned_employee_id)).join(" · ") };
@@ -120,7 +122,7 @@
       if (seen.has(id) || id === root?.id || references.has(id)) continue;
       const source = tasksByID.get(id), task = tasksByID.get(node.id);
       if (!source || !root || source.parent_id !== root.id || !sameScope(source, root) || !sameScope(source, task)) continue;
-      const work = {key: id, task_id: id, assigned_employee_id: source.assigned_employee_id, kind: source.kind};
+      const work = {key: id, task_id: id, assigned_employee_id: source.assigned_employee_id, kind: source.kind, read_only: !!source.read_only};
       references.set(id, {id, work, reference: true, ...nodeState(work, source, {tasks: []}, tasksByID, nameOf, english)});
     }
     const all = [...references.values(), ...real], byID = new Map(all.map(node => [node.id, node])), edges = [], depths = new Map();
@@ -157,7 +159,7 @@
     const placed = groups.flatMap((group, column) => group.map((node, row) => {
       const task = node.coordinator ? root : tasksByID.get(node.id);
       return {...node, employeeID: task.assigned_employee_id || node.work.assigned_employee_id || "", name: nameOf(task.assigned_employee_id || node.work.assigned_employee_id || ""),
-        title: task.title || node.work.title || "", review: (task.kind || node.work.kind) === "review", column, w: widths[column], h: height,
+        title: task.title || node.work.title || "", review: (task.kind || node.work.kind) === "review", readOnly: !!(task.read_only || node.work.read_only), column, w: widths[column], h: height,
         x: lefts[column], y: pad + heading + row * (height + gapY) + (rows - group.length) * (height + gapY) / 2};
     }));
     const lanes = groups.map((group, index) => ({x: lefts[index], y: pad, w: widths[index],

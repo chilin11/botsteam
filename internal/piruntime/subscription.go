@@ -57,7 +57,7 @@ func SubscriptionModels(agentDir string) (map[string][]ModelSpec, error) {
 		return nil, errors.New("invalid subscription models")
 	}
 	for id, entry := range file.Providers {
-		if IsSubscriptionProvider(id) {
+		if IsSubscriptionProvider(id) || WorkBuddyRegion(id) != "" {
 			out[id] = entry.Models
 		}
 	}
@@ -70,7 +70,7 @@ var subscriptionsMu sync.Mutex
 
 // SaveSubscriptionModels replaces one provider's enabled models.
 func SaveSubscriptionModels(agentDir, provider string, models []ModelSpec) error {
-	if !IsSubscriptionProvider(provider) {
+	if !IsSubscriptionProvider(provider) && WorkBuddyRegion(provider) == "" {
 		return errors.New("unknown subscription provider")
 	}
 	if err := ValidateModelSpecs(models); err != nil {

@@ -200,9 +200,6 @@ func apiMatch(base, api string) int {
 type View struct{ current *snapshot }
 
 func (m *Manager) View() View { m.mu.RLock(); defer m.mu.RUnlock(); return View{m.current} }
-func (m *Manager) Lookup(providerID, baseURL, modelID string) Defaults {
-	return m.View().Lookup(providerID, baseURL, modelID)
-}
 func (v View) Lookup(providerID, baseURL, modelID string) Defaults {
 	candidates := v.candidates(providerID, baseURL, modelID)
 	if len(candidates) == 0 {
@@ -233,9 +230,6 @@ func (v View) Lookup(providerID, baseURL, modelID string) Defaults {
 
 // Hints returns selection hints for one model with the same provider matching
 // as Lookup. Boolean capabilities need every matching source to agree.
-func (m *Manager) Hints(providerID, baseURL, modelID string) (Hints, bool) {
-	return m.View().Hints(providerID, baseURL, modelID)
-}
 func (v View) Hints(providerID, baseURL, modelID string) (Hints, bool) {
 	candidates := v.candidates(providerID, baseURL, modelID)
 	if len(candidates) == 0 {

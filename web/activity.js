@@ -35,8 +35,10 @@
     const summary=clip(redact(raw));
     return {kind:"tool", id:previous?.id || `${event.run_id || event.task_id}:${data.toolCallId || event.id}`, taskID:event.task_id, runID:event.run_id,
       name:clip(data.toolName || previous?.name, 128), args:memory?{}:{...(previous?.args || {}), ...(data.args || {})}, ended, error, exitCode,
+      unconfirmed:ended && data.outcomeUnconfirmed === true && !error && exitCode === null,
       memoryErrorCode:ended && error && data.toolName === "memory_search" && memoryErrors.has(data.memoryErrorCode) ? data.memoryErrorCode : null,
       changes:ended && !error ? changes(data.changes || data.result?.details?.changes) : null,
+      changedPaths:ended && !error && !data.outcomeUnconfirmed && Array.isArray(data.changedPaths) ? data.changedPaths.slice(0,8).filter(path=>typeof path==="string" && path.length<=512 && path===redact(path)) : [],
       commandTruncated:!!(data.commandTruncated || previous?.commandTruncated), outputTruncated:!!(data.outputTruncated || metadata?.truncated || data.result?.details?.truncation?.truncated || raw.length>2048 || raw.includes("[bounded]")),
       summary, version:(previous?.version || 0)+1};
   }
@@ -64,9 +66,12 @@
   const SESSION_MODES={fresh:["新会话","Fresh"],resume:["续聊","Resume"],delegation:["委派","Delegation"],none:["无会话","None"]};
   const SESSION_REASONS={first_turn:["首次执行","First turn"],checkpoint_missing:["缺少 checkpoint","Checkpoint missing"],history_missing:["缺少历史","History missing"],uncheckpointed:["未保存 checkpoint","Uncheckpointed"],member_idle:["成员空闲","Member idle"],concurrent_assignment:["并发任务","Concurrent assignment"],previous_turn_active:["上一轮仍在执行","Previous turn active"],explicit_continuation:["明确续聊","Explicit continuation"],same_task:["同一任务","Same task"],same_conversation:["同一对话","Same conversation"],task_isolated:["任务隔离","Task isolated"]};
   SESSION_REASONS.configuration_changed=["运行配置变化","Run configuration changed"];
+  SESSION_REASONS.chat_recap=["已从本聊天记录恢复上下文","Restored from this chat’s history"];
   const own=(object,key)=>Object.prototype.hasOwnProperty.call(object,key);
   const bounded=(value,max)=>value===null||integer(value)&&value<=max;
-  function observation(data) {
+  // The turn report owns speed. Do not retain either of its optional fields
+  // or allow them to suppress the existing per-call cache diagnostics.
+  function observation({response_duration_ms, run_speed, ...data}) {
     const required=["call","protocol","system_sha256","tools_sha256","system_bytes","tools_bytes","gap_ms","requested_cache_policy","breakpoint_count","tokens","settled","stop_reason"],allowed=[...required,"first_stream_event_ms","cache_key_present"];
     if(!required.every(key=>own(data,key))||Object.keys(data).some(key=>!allowed.includes(key))||!integer(data.call)||data.call<1||data.call>128||!PROTOCOLS.includes(data.protocol)||typeof data.requested_cache_policy!=="string"||!own(CACHE_POLICIES,data.requested_cache_policy)||typeof data.settled!=="boolean"||!["stop","length","toolUse","error","aborted","unknown"].includes(data.stop_reason)||data.settled!==["stop","length","toolUse"].includes(data.stop_reason))return null;
     if(!bounded(data.gap_ms,604800000)||data.call===1&&data.gap_ms!==null||!bounded(data.breakpoint_count,1024)||own(data,"first_stream_event_ms")&&!bounded(data.first_stream_event_ms,604800000)||own(data,"cache_key_present")&&typeof data.cache_key_present!=="boolean")return null;
@@ -115,7 +120,7 @@
     memory_search:["检索记忆","Search memory"], memory_save:["保存记忆","Save memory"], memory_update:["更新记忆","Update memory"], memory_forget:["移除记忆","Forget memory"],
     todo_write:["更新清单","Update checklist"], computer_screenshot:["截取屏幕","Take screenshot"], computer_action:["操作桌面","Desktop action"], skill_search:["检索技能","Search skills"], skill_read:["读取技能","Read skill"], skill_save:["保存技能","Save skill"], plugin_execute:["执行插件","Run plugin"]
   };
-  labels.ask_user=["询问用户","Ask user"];
+  labels.ask_user=["询问用户","Ask user"]; labels.web_search=["网页搜索","Web search"]; labels.web_fetch=["读取网页","Read web page"]; labels.headless_browser=["无界面浏览器","Headless browser"];
   // Pi codemode: one script; its nested tool calls appear as their own rows.
   labels.codemode=["脚本批量调用","Scripted tool batch"];
   function describe(call, english = false, status = "running") {
@@ -133,6 +138,7 @@
     if(call.handedOff)outcome=text("已交接 · 等待子任务","Handed off · waiting for child tasks");
     const exitCode=Number.isInteger(call.exitCode)?call.exitCode:null;
     if(isShell && call.ended)outcome=(call.error?text("失败","Failed"):text("成功","Succeeded")) + (exitCode===null?"":` · exit ${exitCode}`);
+    if(call.unconfirmed)outcome=text("结果未确认","Outcome unconfirmed");
     let output = "";
     // Never reproduce file bodies or diffs, even when replaying older raw events.
     if (!file && call.summary) {
@@ -148,7 +154,7 @@
     const subject=file?(path||text("文件未知","Unknown file")):isShell?(command||text("命令未知","Unknown command")):search?(query||path||text("目标未知","Unknown target")):detail;
     const counts=changed && call.ended && !call.error ? changes(call.changes) : null;
     const missing=commandTruncated&&outputTruncated?text("命令和输出","command and output"):commandTruncated?text("命令","command"):text("输出","output");
-    return {title, subject:isShell?previewText(subject):subject, detail:isShell?previewText(detail):detail, outcome, output:isShell?previewText(output):output, counts, changed, isShell, isPath, quietOutcome:!isShell&&!call.handedOff&&!call.error&&(call.ended||["running","pending"].includes(status)), commandTruncated, outputTruncated,
+    return {title, subject:isShell?previewText(subject):subject, detail:isShell?previewText(detail):detail, outcome, output:isShell?previewText(output):output, counts, changed, isShell, isPath, quietOutcome:!call.unconfirmed&&!isShell&&!call.handedOff&&!call.error&&(call.ended||["running","pending"].includes(status)), commandTruncated, outputTruncated,
       outputLabel:isShell?text("输出","Output"):text("结果","Result"),
       previewNote:isShell&&(commandTruncated||outputTruncated)?text(`此记录仅保留了部分${missing}。`,`Only part of the ${missing} is available in this record.`):"",
       path, error:call.error, active:!call.ended && ["running","pending"].includes(status)};
@@ -161,21 +167,24 @@
     if (window.BotsTeamChatScroll) window.BotsTeamChatScroll.updateReadingNode(container, next);
     else container.replaceChildren(...next.children);
   }
-  // Explicit preview shortcuts for real, finished results: a requested preview,
-  // a written previewable file, or a loopback dev-server URL in Shell output.
-  // They only offer a click; nothing navigates automatically.
-  function toolActions(call,view,options){
+  // Open changed files in the usual editor. Recorded turn diffs are available
+  // from the turn and delivery summaries, not as a second action for this path.
+  const changedFilePaths = (call, view, options) => view.changed && call.ended && !view.error && !call.unconfirmed && !call.handedOff && options.openWrittenFile && window.BotsTeamTurnChanges?.receiptPath
+    ? [...new Set((call.changedPaths?.length ? call.changedPaths : [view.path]).map(raw=>window.BotsTeamTurnChanges.receiptPath(raw,options.root)).filter(Boolean))] : [];
+  // Shortcuts only offer a click; nothing navigates automatically.
+  function toolActions(call,view,options,files){
     const kit=window.BotsTeamPreviewKit;
-    if(!kit||!call.ended||view.error)return null;
+    if(!call.ended||view.error||call.unconfirmed||call.handedOff)return null;
     const en=options.english, buttons=[];
     const make=(label,title,onClick,data)=>{const b=node("button","activity-action",label);b.type="button";b.title=title;Object.assign(b.dataset,data);b.addEventListener("click",event=>{event.stopPropagation();onClick();});buttons.push(b);};
+    for (const path of files) make(path, (en?"Open file · ":"打开文件 · ")+path, ()=>options.openWrittenFile(path), {artifactPath:path});
     const path=view.path&&window.BotsTeamMessages?.localPath(view.path,options.root);
-    const kind=path?kit.previewKind(path):"";
-    if(path&&options.open&&(["preview_file","BrowserPreview"].includes(call.name)||view.changed&&kind)){
+    const kind=path?kit?.previewKind(path):"";
+    if(kit&&path&&options.open&&(["preview_file","BrowserPreview"].includes(call.name)||view.changed&&kind)){
       const label=kind==="markdown"?(en?"Preview Markdown":"预览 Markdown"):(en?"Open preview":"打开预览");
       make(label,path,()=>options.open(path),{previewPath:path});
     }
-    if(view.isShell&&options.openUrl&&call.summary){
+    if(kit&&view.isShell&&options.openUrl&&call.summary){
       for(const url of kit.localUrls(redact(call.summary)))make((en?"Open ":"打开 ")+kit.portLabel(url),url,()=>options.openUrl(url),{previewUrl:url});
     }
     if(!buttons.length)return null;
@@ -187,7 +196,7 @@
     container._call=call;container._options=options;
     container.classList.add("activity-tool");
     const next=node("div",container.className),view=describe(call, options.english, options.status), open=!!container._open, expandable=!!(view.detail||view.output||view.isShell);
-    const header=node(expandable?"button":"div","activity-heading"), mark=node("span","activity-mark",call.handedOff?"↳":view.active?"◌":call.ended?(view.error?"✕":"✓"):"–");
+    const header=node(expandable?"button":"div","activity-heading"), mark=node("span","activity-mark",call.handedOff?"↳":view.active?"◌":call.unconfirmed?"–":call.ended?(view.error?"✕":"✓"):"–");
     mark.title=view.outcome;mark.setAttribute("aria-label",view.outcome);
     const title=node("strong","",view.title);title.title=view.title;header.append(mark,title);
     if(view.subject){
@@ -209,15 +218,19 @@
     }
     next.appendChild(header);
     container.classList.toggle("is-error",view.error); container.classList.toggle("is-active",view.active); container.classList.toggle("is-open",open);
-    const actions=toolActions(call,view,options);
+    const files=changedFilePaths(call,view,options), actions=toolActions(call,view,options,files);
     if(actions)next.appendChild(actions);
-    if(!open){commitRow(container,next);return;}
+    if(!open){
+      if(container._liveUnsub){container._liveUnsub();container._liveUnsub=null;}
+      commitRow(container,next);return;
+    }
     const en=options.english, args=call.args||{}, parameters=node("dl","activity-parameters");
     const field=(zh,label,value,linkPath="")=>{
       if(value===undefined||value===null||value==="")return;
       const name=node("dt","",en?label:zh), body=node("dd","activity-parameter-value");
       const path=linkPath&&window.BotsTeamMessages?.localPath(linkPath,options.root);
-      if(path&&options.open){const link=node("button","message-file-link",value);link.type="button";link.dataset.artifactPath=path;link.addEventListener("click",()=>options.open(path));body.appendChild(link);}
+      const alreadyLinked = linkPath && files.includes(window.BotsTeamTurnChanges?.receiptPath(linkPath,options.root));
+      if(path&&options.open&&!alreadyLinked){const link=node("button","message-file-link",value);link.type="button";link.dataset.artifactPath=path;link.addEventListener("click",()=>options.open(path));body.appendChild(link);}
       else body.appendChild(node("code","",value));
       parameters.append(name,body);
     };
@@ -234,7 +247,18 @@
     const result=node("section","activity-result");
     if(view.output||view.isShell){
       result.appendChild(node("div","activity-preview-note activity-output-label",view.outputLabel));
-      result.appendChild(node("pre","activity-output",view.output||(en?"No output captured.":"未捕获到输出。")));
+      const pre=node("pre","activity-output",container._liveText||view.output||(en?"No output captured.":"未捕获到输出。"));
+      result.appendChild(pre);container._livePre=pre; // re-renders replace the node; live callbacks always write the current one
+      if(view.isShell && view.active && call.id && (options.taskID || call.taskID) && window.BotsTeamHistoryGap?.CommandOutputLive){
+        if(!container._liveUnsub){
+          const hub=new window.BotsTeamHistoryGap.CommandOutputLive();
+          container._liveUnsub=hub.subscribe(options.taskID||call.taskID,call.id,{
+            onSnapshot:snap=>{container._liveText=snap?.output||"";if(container._livePre)container._livePre.textContent=container._liveText||(en?"Waiting for output…":"等待命令输出…");},
+            onDelta:delta=>{container._liveText=(container._liveText||"")+delta;if(container._livePre)container._livePre.textContent=container._liveText;},
+            onDone:()=>{container._liveUnsub=null;}
+          });
+        }
+      } else if(container._liveUnsub){container._liveUnsub();container._liveUnsub=null;}
     }
     if(view.previewNote)result.appendChild(node("p","activity-preview-note activity-preview-limit",view.previewNote));
     if(result.children.length)next.appendChild(result);
@@ -286,14 +310,17 @@
     header.addEventListener("click",()=>{container._open=!container._open;renderThinking(container,container._entry,container._options);});
     next.appendChild(header);
     container.classList.toggle("is-active",active);container.classList.toggle("is-open",open);
-    if(!open){commitRow(container,next);return;}
+    if(!open){
+      if(container._liveUnsub){container._liveUnsub();container._liveUnsub=null;}
+      commitRow(container,next);return;
+    }
     const body=node("div","activity-thinking-body message-markdown");
     if(window.BotsTeamMessages?.render)window.BotsTeamMessages.render(body,text,{english,root:options.root||""});else body.textContent=text;
     next.appendChild(body);commitRow(container,next);
   }
   // Live state shown after the newest Run's entries so a quiet model never looks stuck.
   const WAITING={queued:["排队等待中","Queued"],conversation_queue:["等待前一条回复","Waiting for the previous response"],workspace_queue:["等待工作区","Waiting for workspace"],run_slot_queue:["等待空闲执行位","Waiting for a run slot"],waiting_dependency:["等待前置交付","Waiting for dependency"],waiting_approval:["等待你的授权","Waiting for your approval"]};
-  WAITING.waiting_input=["等待你的选择","Waiting for your choice"];
+  WAITING.waiting_input=["等待你的选择","Waiting for your choice"];WAITING.saving_attachments=["正在把附件保存到工程","Saving attachments to the project"];WAITING.compacting=["正在压缩上下文，完成后自动继续","Compacting context; continues automatically"];
   function liveState(run,options,status){
     if(!options.live||!["running","pending"].includes(status)||run?.status)return null;
     const phase=options.phase||"";
@@ -327,6 +354,8 @@
         run.messageIndex=data.index;return true;
       }
       if(!run.messageOpen&&(["tool_execution_start","tool_execution_end","question_pending","question_answered","question_cancelled"].includes(event.type)||event.type.startsWith("permission_")||event.type==="task_phase"&&parse(event.payload).phase==="waiting_children"))run.textBreak=true;
+      // Some visible boundaries (approval or speech continuing an earlier paragraph) have no new tool-list row.
+      if(event.type.startsWith("permission_") || ["text_delta","thinking_delta"].includes(event.type) && event.payload) run.explorationEpoch=(run.explorationEpoch||0)+1;
       if(["model_observation","session_context"].includes(event.type)){
         if(!event.run_id)return false;
         const data=event.type==="model_observation"?observation(parse(event.payload)):sessionContext(parse(event.payload));if(!data)return false;
@@ -355,6 +384,7 @@
       }else if(["tool_execution_start","tool_execution_end"].includes(event.type)){
         run.lastStream="tool";
         const data=parse(event.payload),id=`${key}:${data.toolCallId||event.id}`,previous=run.calls.get(id),call=merge(previous,event);
+        call.explorationEpoch=previous?.explorationEpoch ?? (run.explorationEpoch||0);
         if(previous){const index=run.entries.indexOf(previous);if(index>=0)run.entries[index]=call;}else run.entries.push(call);
         run.calls.set(id,call);run.version++;
       }else if(["question_pending","question_answered","question_cancelled"].includes(event.type)){
@@ -373,7 +403,7 @@
     render(container,taskID,runID,options={}){
       const runs=this.tasks.get(taskID)?.runs,run=runs?.get(runID||"legacy"),status=run?.status||options.status||"running";
       const live=liveState(run,options,status);
-      const stamp=`${taskID}:${runID}:${run?.version||0}:${status}:${options.english}:${options.version}:${options.continued}:${!!options.showDiagnostics}:${live}`;
+      const stamp=`${taskID}:${runID}:${run?.version||0}:${status}:${options.phase}:${options.english}:${options.version}:${options.continued}:${!!options.showDiagnostics}:${live}`;
       if(container._activityStamp===stamp)return;container._activityStamp=stamp;
       const rows=container._activityRows ||= new Map(), desired=[];
       const indicator=()=>{let row=rows.get("live");if(!row){row=node("div","activity-live");row.setAttribute("role","status");const dots=node("span","response-dots");dots.setAttribute("aria-hidden","true");for(let i=0;i<3;i++)dots.appendChild(node("i",""));row._label=node("span","activity-live-label");row.append(dots,row._label);rows.set("live",row);}row._label.textContent=`${live}…`;return row;};
@@ -402,7 +432,9 @@
         desired.push(row);
       }
       if(live)desired.push(indicator());
-      if(options.history?.reconcile)options.history.reconcile(container,desired,{taskID,runID:runID||"legacy",english:options.english,rows});
+      const context={taskID,runID:runID||"legacy",english:options.english,status,phase:options.phase,rows};
+      if(options.history?.reconcile)options.history.reconcile(container,desired,context);
+      else if(window.BotsTeamMemberHistory)window.BotsTeamMemberHistory.reconcileExploration(container,desired,context);
       else {
         for(let i=0;i<desired.length;i++)if(container.children[i]!==desired[i])container.insertBefore(desired[i],container.children[i]||null);
         for(const child of Array.from(container.children))if(!desired.includes(child))child.remove();

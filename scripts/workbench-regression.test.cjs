@@ -22,7 +22,7 @@ function fixture() {
   const elements=new Map(), requests=[], notices=[];let project={id:'A',root_path:'/work/A'}, language='en',confirm=true,api=async()=>response({capabilities:[],url:'/preview/A/token/index.html'});
   const document={createElement:tag=>new Element(tag),getElementById:id=>{if(!elements.has(id)) elements.set(id,new Element());return elements.get(id);}};
   const context={window:{},document,confirm:()=>confirm,setTimeout,clearTimeout};vm.createContext(context);
-  for(const file of ['i18n.js','vendor/marked.umd.js','remote.js','activity.js','markdown-dom.js','chat-scroll.js','member-history.js','file-actions.js','workbench.js','messages.js','permissions.js']) vm.runInContext(fs.readFileSync(path.join(__dirname,'../web',file),'utf8'),context);
+  for(const file of ['dom.js','i18n.js','vendor/marked.umd.js','remote.js','activity.js','markdown-dom.js','chat-scroll.js','member-history.js','file-actions.js','workbench.js','messages.js','permissions.js']) vm.runInContext(fs.readFileSync(path.join(__dirname,'../web',file),'utf8'),context);
   const options={project:()=>project,language:()=>language,api:(url,options)=>{requests.push({url,options});return api(url,options);},notice:(...args)=>notices.push(args),openFile:async p=>notices.push(['source',p]),refreshFiles:()=>{}};
   return {document,context,options,requests,notices,el:id=>document.getElementById(id),setProject:p=>{project=p;},setLanguage:l=>{language=l;},setAPI:fn=>{api=fn;},setConfirm:v=>{confirm=v;},workbench:()=>new context.window.BotsTeamWorkbench(options),permissions:()=>{const p=new context.window.BotsTeamPermissions(options);p.init();return p;}};
 }
@@ -713,6 +713,7 @@ test('a team member opens as conclusion, files, verification and open items; bri
   const task={id:'m1',parent_id:'root',project_id:'A',assigned_employee_id:'fe',status:'failed',title:'Orders page',description:'Build the page',acceptance:'Renders 422',result_summary:'## Report\nFull member reply text.',created_at:'2026-01-01T00:00:00Z',updated_at:'2026-01-01T00:03:12Z'};
   f.setAPI(async url=>url==='/api/tasks/m1'?response({id:'m1',project_id:'A',handoff:{summary:'Added **max_rows** check.',changed_files:['/work/A/web/Orders.tsx','web/Orders.tsx','web/api.go'],test_evidence:'Engine observed 2 writes.',unresolved_issues:'- pagination'}}):response({}));
   const delivery=new f.context.window.BotsTeamDelivery({...f.options,open(){}}),cont=[],retry=[];
+  f.options.openTurn=(...args)=>f.notices.push(['turn',...args]);
   const w=new f.context.window.BotsTeamWorkbench({...f.options,task:()=>task,reply:()=>task.result_summary,employee:()=>({id:'fe',name:'Frontend',role:'frontend'}),delivery:()=>delivery,continue:id=>cont.push(id),retry:id=>retry.push(id)});w.init();
   const settle=async()=>{for(let i=0;i<6;i++)await new Promise(resolve=>setImmediate(resolve));};
   await w.inspectMember('m1');await settle();
@@ -721,8 +722,8 @@ test('a team member opens as conclusion, files, verification and open items; bri
   assert.ok(order.every(label=>at(label)>=0),text);
   assert.deepEqual([...order].sort((a,b)=>at(a)-at(b)),order,'decision under the header, then handoff sections, then folds');
   assert.match(text,/From tool records/);assert.match(text,/3m 12s/);assert.match(text,/Reassign…/);
-  const diff=descendants(view()).filter(el=>el.className==='text-btn member-handoff-diff');assert.equal(diff.length,2,'changed files are de-duplicated');
-  diff[0].listeners.click();assert.deepEqual(f.notices.at(-1),['source','web/Orders.tsx']);
+  const diff=descendants(view()).filter(el=>el.className?.split(/\s+/).includes('member-handoff-diff'));assert.equal(diff.length,2,'changed files are de-duplicated');
+  diff[0].listeners.click();assert.deepEqual(f.notices.at(-1),['turn','web/Orders.tsx','m1','A']);
   const folds=()=>descendants(view()).filter(el=>el.tagName==='details');
   assert.deepEqual(folds().map(el=>[el.className,!!el.open]),[['member-fold member-fold-brief',false],['member-fold member-fold-reply',true],['member-fold member-fold-trace',true]],'a settled member opens the full reply and still leads to its actual execution');
   folds()[1].open=true;folds()[1].listeners.toggle();

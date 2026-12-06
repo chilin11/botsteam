@@ -1,32 +1,29 @@
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict'),{test}=require('node:test'),{stripTypeScriptTypes}=require('node:module'),{createHash}=require('node:crypto');
 const read=file=>fs.readFileSync(path.join(__dirname,'..',file),'utf8');
-const local=read('resources/extensions/control.ts'),remote=read('internal/remotessh/control.ts');
+const local=read('resources/extensions/control.ts');
 const extract=source=>source.match(/^function attachModelObservation\([^]*?^\}/m)?.[0];
 const observer=extract(local);
 const hash=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const plain=value=>JSON.parse(JSON.stringify(value));
 const ctx=api=>({model:{api,provider:'fixture',id:'model'}});
-function fixture(send) {
+function fixture(send, clock=performance) {
   const hooks=new Map(),posts=[];
-  const attach=new Function(stripTypeScriptTypes(observer)+'; return attachModelObservation;')();
+  const attach=new Function('performance',stripTypeScriptTypes(observer)+'; return attachModelObservation;')(clock);
   attach({on:(name,fn)=>hooks.set(name,fn)},async(body,signal)=>{posts.push(plain(body));return send?.(body,signal);});
   return {posts,emit:async(name,event={},context=ctx('anthropic-messages'))=>hooks.get(name)?.(event,context)};
 }
 const message=(usage={input:7,output:3,cacheRead:20,cacheWrite:4},stopReason='stop')=>({message:{role:'assistant',usage,stopReason}});
 const freeze=value=>{if(value&&typeof value==='object'){Object.freeze(value);Object.values(value).forEach(freeze);}return value;};
 
-test('local and remote observer are byte-identical and observe after cache and fast-mode hooks',()=>{
-  assert.ok(observer);assert.equal(observer,extract(remote));
-  for(const source of [local,remote]){
-    const cacheHook=source.indexOf('return { ...payload, prompt_cache_key: cacheKey }');
-    assert.ok(cacheHook>0&&source.indexOf('  attachModelObservation(pi,')>cacheHook);
-  }
+test('the observer runs after cache and fast-mode hooks',()=>{
+  assert.ok(observer);
+  const cacheHook=local.indexOf('return { ...payload, prompt_cache_key: cacheKey }');
+  assert.ok(cacheHook>0&&local.indexOf('  attachModelObservation(pi,')>cacheHook);
   const fastCall=local.indexOf('  attachFastMode(pi);'),obsCall=local.indexOf('  attachModelObservation(pi,');
   assert.ok(fastCall>0&&obsCall>fastCall);
   assert.match(local,/if \(tier !== "priority"\) throw new Error/);
   assert.match(local,/ctx\?\.model\?\.api !== "openai-responses" && ctx\?\.model\?\.api !== "openai-codex-responses"/);
   assert.match(local,/attachModelObservation\(pi,[^\n]*Authorization: `Bearer \$\{token\}`/);
-  assert.match(remote,/attachModelObservation\(pi,[^\n]*"X-Botsteam-Remote-Cap": cap/);
   assert.doesNotMatch(observer,/cacheTTL|cacheWarming|service_tier:|prompt_cache_key:|\.payload\s*=|\.tools\s*=|console\./);
 });
 
@@ -75,4 +72,15 @@ test('best effort POST is abortable and bounded even if the bridge ignores its s
   let signal;const f=fixture((_body,s)=>{signal=s;return new Promise(()=>{});});
   await f.emit('before_provider_request',{payload:{system:[]}});const start=Date.now();await f.emit('message_end',message());
   assert.ok(Date.now()-start<2000);assert.ok(Date.now()-start>=1400);assert.equal(signal.aborted,true);assert.equal(f.posts.length,1);await f.emit('agent_end');assert.equal(f.posts.length,1);
+});
+
+test('speed pairs exact output with Pi duration or the matching request stopwatch; gaps, first event, aborts and other models are not samples',async()=>{
+  let now=0;const f=fixture(null,{now:()=>now}),request=()=>f.emit('before_provider_request',{payload:{}});
+  const end=(extra={},usage={output:100},reason='stop')=>f.emit('message_end',{message:{...message(usage,reason).message,provider:'fixture',model:'model',...extra}});
+  await request();now=3000;await end({durationMs:2500});
+  now=60000;await request();now=61000;await f.emit('provider_stream_event',{provider:'fixture',model:'model'});now=64000;await end();
+  await request();now+=1000;await end({model:'other'});
+  await request();now+=1000;await end({}, {output:0},'aborted');
+  await request();now+=1000;await end({}, {input:2000});
+  assert.deepEqual(f.posts.map(o=>o.response_duration_ms),[2500,4000,undefined,undefined,undefined]);
 });

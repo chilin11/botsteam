@@ -27,7 +27,7 @@ func TestCreateLocalDirectoryThenOpenProject(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil {
 		t.Fatal(err)
 	}
-	canonical, _ := filepath.EvalSymlinks(parent)
+	canonical := evalSymlinks(t, parent)
 	if !created.Created || created.Path != filepath.Join(canonical, "手机项目 🚀") {
 		t.Fatal(w.Body.String())
 	}

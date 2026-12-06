@@ -136,9 +136,8 @@ func (w *FileWorkspace) Read(ctx context.Context, p string) (FileSnapshot, error
 	return w.read(p)
 }
 
-// Search runs grep/find over the workspace through an os.Root whose identity
-// must still match the registered root, so a replaced directory is refused.
-// The walk never follows links; protected-path policy is applied by the caller.
+// Search runs native grep/find through an identity-checked workspace handle.
+// The filesystem withholds protected paths and never resolves links.
 func (w *FileWorkspace) Search(ctx context.Context, tool string, req search.GrepRequest) (any, error) {
 	if tool != "grep" && tool != "find" {
 		return nil, fmt.Errorf("%w: unknown search tool", search.ErrInvalid)
@@ -147,8 +146,8 @@ func (w *FileWorkspace) Search(ctx context.Context, tool string, req search.Grep
 	if e != nil {
 		return nil, e
 	}
-	defer root.Close()
-	return search.Run(ctx, root.FS(), tool, req, nil)
+	defer root.close()
+	return search.Run(ctx, root, tool, req, nil)
 }
 
 // ReadChunk returns raw bytes of one root-confined regular file for a user
@@ -200,6 +199,47 @@ func (w *FileWorkspace) ReadChunk(ctx context.Context, p string, offset int64, l
 		return FileChunk{}, ErrConflict
 	}
 	return FileChunk{Path: p, Size: before.Size(), Identity: fileIdentity(before), Mode: uint32(before.Mode().Perm()), Modified: before.ModTime().UTC(), Offset: offset, Data: data[:n]}, nil
+}
+
+// WriteChunk appends one ordered piece of a new upload. Only files inside
+// UploadDir can be written, the destination is never replaced, and the bytes
+// are published only after the whole file matches the client's SHA-256.
+func (w *FileWorkspace) WriteChunk(ctx context.Context, c UploadChunk) error {
+	if e := ctx.Err(); e != nil {
+		return e
+	}
+	if e := relative(c.Path, false); e != nil {
+		return e
+	}
+	if !strings.HasPrefix(c.Path, UploadDir+"/") || strings.Count(c.Path, "/") > 8 {
+		return fmt.Errorf("%w: uploads are limited to %s/", ErrEscape, UploadDir)
+	}
+	if !validUploadToken(c.Token) {
+		return errors.New("invalid upload token")
+	}
+	if !c.Abort {
+		if c.Total < 1 || c.Total > MaxUploadBytes || c.Offset < 0 || len(c.Data) == 0 || len(c.Data) > MaxChunkBytes || c.Offset+int64(len(c.Data)) > c.Total {
+			return errors.New("invalid upload range")
+		}
+		if c.Offset+int64(len(c.Data)) == c.Total && len(c.SHA256) != 64 {
+			return errors.New("final upload chunk requires a SHA-256")
+		}
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.native.upload(c)
+}
+
+func validUploadToken(t string) bool {
+	if len(t) != 32 {
+		return false
+	}
+	for _, c := range t {
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 // Apply serializes helper CAS and atomically publishes in the pinned parent
@@ -261,12 +301,4 @@ func (w *FileWorkspace) Rules(ctx context.Context) ([]RuleSnapshot, error) {
 		out = append(out, RuleSnapshot{Path: p, Content: s.Content, SHA256: s.Version})
 	}
 	return out, nil
-}
-func protectedRule(p string) bool {
-	for _, rule := range ruleNames {
-		if p == rule {
-			return true
-		}
-	}
-	return false
 }

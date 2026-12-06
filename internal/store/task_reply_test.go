@@ -152,7 +152,7 @@ func TestStartupFailureRollsBackIfTerminalEventCannotCommit(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := &core.HandoffContract{Summary: "fixture", SourceEmployeeID: task.AssignedEmployeeID}
-	if err := s.FinalizeStartupFailure(ctx, task.ID, h.Summary, h, store.PreRunWorkspacePrepare); err == nil {
+	if err := s.FinalizeStartupFailure(ctx, task.ID, "", h.Summary, h, store.PreRunWorkspacePrepare); err == nil {
 		t.Fatal("terminal event unexpectedly committed")
 	}
 	got, err := s.GetTask(ctx, task.ID)

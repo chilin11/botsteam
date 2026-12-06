@@ -112,16 +112,14 @@ func (a *sudoAuth) send(attempt int, secret []byte) error {
 	return nil
 }
 func (a *sudoAuth) close() { a.mu.Lock(); defer a.mu.Unlock(); _ = a.pipe.Close() }
-func (a *sudoAuth) finish(output string) string {
+func (a *sudoAuth) finish() []string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	output += a.pending
+	_, _ = a.output.Write([]byte(a.pending))
 	a.pending = ""
-	for _, v := range a.secrets {
-		output = strings.ReplaceAll(output, v, "[redacted]")
-	}
+	secrets := a.secrets
 	a.secrets = nil
-	return output
+	return secrets
 }
 
 type shellSecretRequest struct {

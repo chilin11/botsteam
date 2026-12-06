@@ -60,10 +60,10 @@ func (e *Engine) releaseLoopAdmission(j *job) {
 	e.mu.Unlock()
 }
 
-func (e *Engine) acquireTaskLane(j *job, lane, group string, wait func()) (func(), error) {
+func (e *Engine) acquireTaskLane(j *job, lane string, wait func()) (func(), error) {
 	admission := j.loopAdmission
 	if admission == nil {
-		return e.acquireLane(j.ctx, lane, group, wait)
+		return e.acquireLane(j.ctx, lane, wait)
 	}
 	if admission.root != lane {
 		return nil, errors.New("workspace changed after scheduled execution admission")

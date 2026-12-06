@@ -29,8 +29,51 @@ if (process.versions.electron) {
     }
     win.setContentSize(1600,900);
     for (let n=0; n<100 && await win.webContents.executeJavaScript('innerWidth') !== 1600; n++) await new Promise(resolve => setTimeout(resolve,10));
-    const team = await win.webContents.executeJavaScript(`(() => { const t=document.querySelector('#chat-timeline');t.dataset.view='project';return {timeline:getComputedStyle(t).paddingLeft,composer:getComputedStyle(document.querySelector('.dispatcher-island-wrapper')).paddingLeft}; })()`);
-    if (team.timeline !== '28px' || team.composer !== '24px') throw new Error(`team layout changed: ${JSON.stringify(team)}`);
+    // Team/project view is centered like single-Bot chat and re-centers when the workbench opens or closes.
+    for (const open of [false, true, false]) {
+      const team = await win.webContents.executeJavaScript(`(() => { document.querySelector('#files-drawer').classList.toggle('open', ${open}); const t=document.querySelector('#chat-timeline');t.dataset.view='project';
+        const w=document.querySelector('.dispatcher-island-wrapper'), px=(el,side)=>parseFloat(getComputedStyle(el)['padding'+side]), tb=t.getBoundingClientRect(), cb=document.querySelector('.dispatcher-island').getBoundingClientRect();
+        return {tl:px(t,'Left'),tr:px(t,'Right'),cl:px(w,'Left'),cr:px(w,'Right'),timelineCenter:(tb.left+tb.right)/2,composerCenter:(cb.left+cb.right)/2,composer:cb.width}; })()`);
+      // Symmetric padding and a shared center always; with room to spare (workbench closed) the 800px column is centered, not floored.
+      if (Math.abs(team.tl-team.tr)>1 || Math.abs(team.cl-team.cr)>1 || team.composer>801 || Math.abs(team.timelineCenter-team.composerCenter)>2 || (!open && (team.tl<=28 || Math.abs(team.tl-team.cl)>1))) throw new Error(`team layout not centered: ${JSON.stringify({open,...team})}`);
+    }
+    await win.webContents.executeJavaScript(`document.querySelector('#files-drawer').classList.remove('open')`);
+    // Exercise the real footer markup, styles and composer with fixture state, not a live host.
+    const js = code => win.webContents.executeJavaScript(code);
+    win.webContents.session.webRequest.onBeforeRequest((req, done) => done({cancel:
+      !req.url.startsWith('file:') || (req.url.endsWith('.js') && !/\/(composer|remote|employee-targets|model-capabilities)\.js$/.test(req.url))}));
+    await win.loadFile(path.join(root, 'web/index.html'));
+    await js(`document.documentElement.classList.remove('app-starting');
+      window.fixtureProject={id:'remote',workspace:{kind:'ssh',canonical_root:'/srv/'+'long-name-'.repeat(14)}};
+      const emp={id:'bot',enabled:true,model_id:'Gemini',thinking_level:'high'};
+      window.fixtureComposer=new BotsTeamComposer({project:()=>fixtureProject,projects:()=>[fixtureProject],
+        view:()=>({type:'project'}),target:()=>emp.id,employee:()=>emp,employeeName:()=>emp.id,language:()=>'en',
+        providers:()=>[],model:()=>null,permissions:()=>({mode:()=>'ask',loaded:true})});
+      fixtureComposer.init();document.getElementById('main-context').hidden=false;`);
+    const assert = require('node:assert/strict');
+    win.webContents.debugger.attach('1.3');
+    const key=async (key,code)=>{for(const type of ['keyDown','keyUp']) await win.webContents.debugger.sendCommand('Input.dispatchKeyEvent',{type,key,code:key,windowsVirtualKeyCode:code,nativeVirtualKeyCode:code,text:type==='keyDown'&&key==='Enter'?'\r':''});};
+    for (const width of [1280, 390]) {
+      win.setContentSize(width, 800);
+      for (let n=0; n<100 && await js('innerWidth')!==width; n++) await new Promise(resolve=>setTimeout(resolve,10));
+      const layout=await js(`(() => { const el=id=>document.getElementById(id), box=id=>el(id).getBoundingClientRect();
+        const bar=box('bot-workspace-bar'), island=box('attachment-drop-zone');
+        return {width:innerWidth, aligned:bar.left===island.left && bar.right===island.right && bar.top>=island.bottom,
+          fits:el('bot-workspace-bar').scrollWidth<=bar.width+1 && bar.right<=innerWidth && bar.bottom<=innerHeight,
+          ssh:el('composer-workspace-label').textContent.startsWith('SSH · ') && el('btn-composer-workspace').title===fixtureProject.workspace.canonical_root,
+          note:!!el('composer-note')}; })()`);
+      assert.deepEqual(layout,{width,aligned:true,fits:true,ssh:true,note:false});
+      for (const kind of ['workspace','permission']) {
+        const trigger=`btn-composer-${kind}`;
+        await js(`document.getElementById('${trigger}').focus()`);
+        await key('Enter',13);
+        const opened=await js(`(() => { const p=document.getElementById('composer-popover');return {hidden:p.hidden,top:p.getBoundingClientRect().top,focus:document.activeElement.id}; })()`);
+        assert.ok(!opened.hidden && opened.top>=0, `${width}: ${kind}: ${JSON.stringify(opened)}`);
+        await key('Escape',27);
+        assert.ok(await js(`document.getElementById('composer-popover').hidden && document.activeElement.id==='${trigger}'`));
+      }
+    }
+    assert.ok(await js(`fixtureProject={id:'bot'};fixtureComposer.refresh();document.getElementById('btn-composer-permission').hidden && document.getElementById('composer-workspace-label').textContent==='Add workspace'`));
     win.close(); app.quit();
   }).catch(error => {console.error(error); app.exit(1);});
 } else {

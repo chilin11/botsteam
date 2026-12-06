@@ -102,7 +102,7 @@ func newForwardFixture(t *testing.T) *forwardFixture {
 	t.Cleanup(func() { client.Close() })
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	fx.conn = &connection{ctx: ctx, cancel: cancel, ssh: client, peer: &peer{}, runs: map[string]*remoteTransport{}, forwards: map[string]*Forward{}, status: ConnectionStatus{ID: "conn", Stage: "ready", Epoch: 7}}
+	fx.conn = &connection{ctx: ctx, cancel: cancel, ssh: client, peer: &peer{}, forwards: map[string]*Forward{}, status: ConnectionStatus{ID: "conn", Stage: "ready", Epoch: 7}}
 	fx.manager = &Manager{connections: map[string]*connection{"conn": fx.conn}}
 	return fx
 }

@@ -4,7 +4,6 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -82,12 +81,6 @@ func TestEngine_DirectAndHandoffFlow(t *testing.T) {
 	}
 	if subtask.ParentID != task.ID {
 		t.Errorf("subtask parentID mismatch: %s vs %s", subtask.ParentID, task.ID)
-	}
-
-	// Verify handoff format
-	formattedHandoff := engine.FormatHandoffContext(backendHandoff)
-	if !strings.Contains(formattedHandoff, "c0ffee12") || !strings.Contains(formattedHandoff, "/api/v1/users") {
-		t.Errorf("formatted handoff missing commit or spec: %s", formattedHandoff)
 	}
 
 	// 3. Test cancellation

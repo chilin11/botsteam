@@ -20,23 +20,29 @@ type childDelivery struct {
 	Source          string          `json:"source"`
 }
 
-// childrenWithDeliveries lists a parent's children and loads handoffs for terminal
-// ones (list rows intentionally omit them; the 32-child budget bounds the reads).
+// childrenWithDeliveries lists a parent's children and attaches handoffs to
+// terminal ones (list rows intentionally omit them) with one batched read.
 func (e *Engine) childrenWithDeliveries(ctx context.Context, parentID string) ([]core.Task, error) {
 	rows, err := e.store.ListSubtasks(ctx, parentID)
 	if err != nil {
 		return nil, err
 	}
+	finished := []string{}
+	for _, row := range rows {
+		if store.Terminal(row.Status) {
+			finished = append(finished, row.ID)
+		}
+	}
+	if len(finished) == 0 {
+		return rows, nil
+	}
+	handoffs, err := e.store.TaskHandoffs(ctx, finished)
+	if err != nil {
+		return nil, err
+	}
 	for i := range rows {
-		if !store.Terminal(rows[i].Status) {
-			continue
-		}
-		complete, err := e.store.GetTask(ctx, rows[i].ID)
-		if err != nil {
-			return nil, err
-		}
-		if complete != nil {
-			rows[i] = *complete
+		if store.Terminal(rows[i].Status) {
+			rows[i].Handoff = handoffs[rows[i].ID]
 		}
 	}
 	return rows, nil

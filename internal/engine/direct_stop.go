@@ -43,7 +43,7 @@ func (e *Engine) StopDirect(ctx context.Context, req DirectStopRequest) ([]strin
 			}
 		}
 	}
-	tasks := []core.Task{}
+	tasks, ids := []core.Task{}, []string{}
 	for _, t := range active {
 		root := t.Mode == core.ModeDirect && t.ParentID == "" && t.Loop == nil
 		match := req.ConversationID != "" && t.ConversationID == req.ConversationID
@@ -52,21 +52,21 @@ func (e *Engine) StopDirect(ctx context.Context, req DirectStopRequest) ([]strin
 		}
 		if root && match {
 			tasks = append(tasks, t)
+			ids = append(ids, t.ID)
 		}
 	}
 	// One transaction: no cleanup failure can leave another queued target unmarked.
-	if err = e.store.InterruptControls(ctx, tasks, "Direct chat stopped by user"); err != nil {
+	if err = e.store.InterruptControls(ctx, ids, "Direct chat stopped by user"); err != nil {
 		e.mu.Unlock()
 		return nil, err
 	}
 	jobs := []*job{}
-	ids := []string{}
 	for _, t := range tasks {
-		ids = append(ids, t.ID)
 		if j := e.jobs[t.ID]; j != nil {
 			j.cancel()
 			jobs = append(jobs, j)
-		} else if t.RunID == "" {
+		} else {
+			// No registered job owns it under e.mu: settle it as never started.
 			h := BuildHandoff(t.ID, t.AssignedEmployeeID, "", "Stopped by user before execution", "", nil, "", "No verified final result", 1)
 			err = errors.Join(err, e.store.FinalizeTask(ctx, t.ID, "", core.TaskCancelled, core.RunAborted, h.Summary, "user_interrupted", h))
 		}

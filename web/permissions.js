@@ -2,7 +2,7 @@
 (function () {
   "use strict";
   const capabilities = [
-    ["file_write", "项目文件写入", "Project file writes", "受项目路径检查约束", "Confined by project path checks"],
+    ["file_write", "文件写入", "File writes", "仅管理 BotsTeam 工具；Antigravity ACP 原生工具不适用此处权限", "Applies to BotsTeam tools only; native Antigravity ACP tools are not governed here"],
     ["shell", "终端命令", "Shell commands", "使用系统账号，可访问项目以外的文件和网络", "Host account access, including files and network outside the project"],
     ["sudo", "SSH sudo 提权", "SSH sudo elevation", "以 root 执行；独立于普通终端授权，保存密码不等于授权", "Run as root; separate from Shell approval. Saving a password does not grant this permission"],
     ["plugin_execute", "执行已启用插件", "Run enabled plugins", "插件仍须手动启用；还需要授予其声明的能力", "Plugins must still be enabled and their declared capabilities granted"],

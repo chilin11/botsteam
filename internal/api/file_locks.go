@@ -3,6 +3,8 @@ package api
 import (
 	"path/filepath"
 	"sync"
+
+	"botsteam/internal/fileidentity"
 )
 
 // Shared by editor and runtime publication, never held during permission prompts.
@@ -17,16 +19,16 @@ type localFileLock struct {
 }
 
 func lockLocalFile(root, name string) func() {
-	path, _ := filepath.Abs(filepath.Join(root, name))
-	// Resolve existing parent aliases as well as an existing destination.
-	parent := filepath.Dir(path)
-	if resolved, err := filepath.EvalSymlinks(parent); err == nil {
-		path = filepath.Join(resolved, filepath.Base(path))
-	}
-	if resolved, err := filepath.EvalSymlinks(path); err == nil {
-		path = resolved
-	}
+	path := fileidentity.Local(filepath.Join(root, name))
 	localFileLocks.Lock()
+	if localFileLocks.paths[path] == nil {
+		for held := range localFileLocks.paths {
+			if fileidentity.Equal(held, path) {
+				path = held
+				break
+			}
+		}
+	}
 	l := localFileLocks.paths[path]
 	if l == nil {
 		l = &localFileLock{}

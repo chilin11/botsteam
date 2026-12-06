@@ -4,6 +4,7 @@ go 1.27.3
 
 require (
 	github.com/mattn/go-sqlite3 v1.14.52
+	golang.org/x/net v0.47.0
 	rsc.io/qr v0.2.0
 )
 

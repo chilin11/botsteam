@@ -20,16 +20,22 @@ import (
 	"time"
 )
 
-func TestBundledPiDelegatesWritesAndPreviews(t *testing.T)          { runBundledTeam(t, false, false) }
-func TestBundledPiBatchPlanDependenciesAndConvergence(t *testing.T) { runBundledTeam(t, true, false) }
+func TestBundledPiDelegatesWritesAndPreviews(t *testing.T) { runBundledTeam(t, false, false, false) }
+func TestBundledPiBatchPlanDependenciesAndConvergence(t *testing.T) {
+	runBundledTeam(t, true, false, false)
+}
+
+func TestBundledPiReceivesWholeLongDependencyBeforeTools(t *testing.T) {
+	runBundledTeam(t, true, false, true)
+}
 
 // The plan names only the frontend; the engine appends the reviewer, which receives
 // the engine-observed changed file instead of re-exploring the workspace.
 func TestBundledPiAutomaticReviewGateReceivesObservedFiles(t *testing.T) {
-	runBundledTeam(t, true, true)
+	runBundledTeam(t, true, true, false)
 }
 
-func runBundledTeam(t *testing.T, batch, gate bool) {
+func runBundledTeam(t *testing.T, batch, gate, longReply bool) {
 	piPath, _ := filepath.Abs("../../resources/pi-engine/pi")
 	if _, err := os.Stat(piPath); err != nil {
 		t.Skip("bundled platform Pi is unavailable")
@@ -41,6 +47,11 @@ func runBundledTeam(t *testing.T, batch, gate bool) {
 	os.MkdirAll(root, 0700)
 	os.MkdirAll(agent, 0700)
 	const page = `<!doctype html><html><body><h1>Hello World</h1><svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="20"/></svg></body></html>`
+	const shortReply = "Created [hello.html](./hello.html). File read back; preview requested, not visually verified."
+	workerReply := shortReply
+	if longReply {
+		workerReply += "\n" + strings.Repeat("<全文标记 😀 e\u0301> \"page-boundary\" \\\n", 500) + "[End of original reply]"
+	}
 	var requests, workerCalls, reviewerCalls, resultCalls atomic.Int32
 	var sawRoster, sawTools, sawDependency, sawDelivery, sawObserved atomic.Bool
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -110,10 +121,21 @@ func runBundledTeam(t *testing.T, batch, gate bool) {
 			case 3:
 				call("preview-page", "preview_file", map[string]any{"path": "hello.html"})
 			default:
-				final("Created [hello.html](./hello.html). File read back; preview requested, not visually verified.")
+				final(workerReply)
 			}
 		} else if strings.Contains(system.String(), "Selected role: Reviewer Fixture") {
-			if strings.Contains(user.String(), `"dependency_deliveries"`) && strings.Contains(user.String(), "preview requested, not visually verified") && strings.Contains(user.String(), `"revision":1`) {
+			_, raw, found := strings.Cut(user.String(), "Upstream deliveries (member reports, not independent verification):\n")
+			var packet struct {
+				Deliveries []struct {
+					ID       string `json:"task_id"`
+					Mode     string `json:"reply_mode"`
+					Reply    string `json:"reply"`
+					Revision int    `json:"revision"`
+				} `json:"dependency_deliveries"`
+			}
+			if !found || json.NewDecoder(strings.NewReader(raw)).Decode(&packet) != nil || len(packet.Deliveries) != 1 || packet.Deliveries[0].Mode != "inline" || packet.Deliveries[0].ID == "" || packet.Deliveries[0].Revision != 1 || packet.Deliveries[0].Reply != workerReply {
+				t.Error("reviewer did not receive the exact full upstream reply with its source before using tools")
+			} else {
 				sawDependency.Store(true)
 			}
 			if strings.Contains(user.String(), "Automatic review gate") && strings.Contains(user.String(), `"changed_files":["hello.html"]`) {
@@ -269,7 +291,7 @@ func runBundledTeam(t *testing.T, batch, gate bool) {
 			t.Fatalf("review gate missing or did not receive observed files: kind=%q member=%s observed=%t", review.Kind, review.AssignedEmployeeID, sawObserved.Load())
 		}
 	}
-	if !sawDelivery.Load() || (batch && (!sawDependency.Load() || reviewerCalls.Load() != 2 || resultCalls.Load() != 1)) {
+	if !sawDelivery.Load() || batch && (!sawDependency.Load() || resultCalls.Load() != 1 || reviewerCalls.Load() != 2) {
 		t.Fatalf("missing dependency/delivery convergence: delivery=%t dependency=%t review=%d final=%d", sawDelivery.Load(), sawDependency.Load(), reviewerCalls.Load(), resultCalls.Load())
 	}
 	actual, err := os.ReadFile(filepath.Join(root, "hello.html"))
@@ -283,6 +305,9 @@ func runBundledTeam(t *testing.T, batch, gate bool) {
 	preview := false
 	plans := 0
 	for _, ev := range events {
+		if ev.Type == "dependency_reply_page" {
+			t.Fatal("automatic handoff should not require a paging call")
+		}
 		if ev.Type == "team_plan" {
 			plans++
 		}

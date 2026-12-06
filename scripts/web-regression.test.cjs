@@ -63,24 +63,26 @@ function fixture(initialStorage = {}, markdown = false, scroll = false) {
   } };
   let source = fs.readFileSync(path.join(root, 'web/app.js'), 'utf8');
   const marker = '  initSession();'; assert.equal(source.split(marker).length, 2, 'test entry point must be uniquely anchored');
-  source = source.replace(marker, `  globalThis.harness = { switchProject, switchView, filterAndRenderTimeline: (tasks) => { if(tasks){lastLoadedTasks=tasks;if(timelineLoad){timelineLoad.status='ready';clearTimeout(timelineLoad.timer);}} filterAndRenderTimeline(tasks); }, openFile, saveCurrentFile, renderTimeline: tasks => { lastLoadedTasks=tasks; if(timelineLoad){timelineLoad.status='ready';clearTimeout(timelineLoad.timer);} renderTimeline(tasks); }, handleStreamEvent,
+  source = source.replace(marker, `  const seedTasks = tasks => { lastLoadedTasks = tasks; cancelTaskRead(); if(timelineLoad) {Object.assign(timelineLoad,{status:'ready',tasks:true,events:true,conversations:true});clearTimeout(timelineLoad.timer);} }; globalThis.harness = { switchProject, switchView, cancelTaskRead, filterAndRenderTimeline: (tasks) => { if(tasks) seedTasks(tasks); filterAndRenderTimeline(tasks); }, openFile, saveCurrentFile, renderTimeline: tasks => {seedTasks(tasks); renderTimeline(tasks); }, handleStreamEvent,
     apiFetch, startSSE, pollStatus, focusTask, copyReply, setClipboard: fn => {navigator.clipboard={writeText:fn};}, flushDrafts: () => composerDrafts.flush?.(),
     setWorkbench: value => {workbench=value;}, connection: () => streamState, simulateStartup: () => {viewSwitchSequence=0;},
     setupFileActions: postMessage => {window.webkit={messageHandlers:{fileAction:{postMessage}}};workbench=new window.BotsTeamWorkbench({project:()=>currentProject,language:()=>currentLang,notice:showNotice,browserContext});},
     hasUnsavedChanges, handleBeforeUnload, retryTimelineLoad, refreshRemoteTimeline, timelineLoadState:()=>timelineLoad?.status, setupConversations: () => { conversationsUI = new window.BotsTeamConversations({api:conversationHistoryAPI,project:()=>currentProject,language:()=>currentLang,icon:()=>{},onSelect:selectConversation,onLoaded:timelineConversationsLoaded,onLoadFailure:timelineConversationsFailed,notice:showNotice,rerender:renderConversationRail});conversationsUI.reset();return conversationsUI; },
     renderFileList, downloadRemote, markdownOptions, loadPluginsList, renderPluginsTable, loadFiles, loadTasks, loadProjects, updateWorkspaceUI, handleComposerKeydown, handleSendOrStop, saveComposerDraft, submitCurrentTask, submitSteer, currentSteerRoot, updateSendStopButton, stopCurrentTasks, openLoopTask,
     openRetry, continueTask,
+    filterSidebar: query => {sidebarSearchQuery=query; renderSidebarBots();},
     renderTargetPicker, renderSidebarBots, selectConversation, employeeDisplayName, projectDisplayName, updateModelContextTip: (...args) => roleEditor().updateModelContextTip(...args), updateContextUI, changeBotWorkspace, openBotSettings, renderBotSwitcher: (...args) => roleEditor().renderList(...args), loadBotConfigIntoForm: id => roleEditor().load(id), saveBotConfiguration: () => roleEditor().save(), loadEmployees, employees: () => employees, renderHeroTeam, contextMeter: mainContextUI,
     setLanguageForTest: value => { currentLang = value; }, setProviders: value => { configuredProviders = value; },
     project: () => currentProject, view: () => currentView, setCurrentProject: p => { currentProject = p; },
     setProjects: p => { projects = p; }, setEmployees: e => { employees = e; }, refs: () => taskCards, activeTasks: () => activeTaskIDs, setupTimelineScroll };`);
   context.window={addEventListener(){}};
   if (scroll) { context.window.requestAnimationFrame = fn => frames.push(fn); context.ResizeObserver = class { constructor(fn) {this.fn=fn;observers.push(this);} observe() {} disconnect() {} }; }
-  vm.createContext(context);for(const file of [...(markdown?['vendor/marked.umd.js','markdown-dom.js','file-actions.js','workbench.js']:[]),'employee-targets.js','file-editor.js','remote.js','chat-state.js','chat-scroll.js','conversations.js','messages.js','activity.js','pipeline.js','team-block.js','context.js','localize.js','ssh-recovery.js','i18n.js','roles.js','plugins.js','download-status.js'])vm.runInContext(fs.readFileSync(path.join(root,'web',file),'utf8'),context);vm.runInContext(source, context);
+  vm.createContext(context);for(const file of ['dom.js','project-rail.js','project-history.js',...(markdown?['vendor/marked.umd.js','markdown-dom.js','file-actions.js','workbench.js']:[]),'employee-targets.js','file-editor.js','remote.js','chat-state.js','chat-scroll.js','conversations.js','messages.js','activity.js','pipeline.js','team-block.js','context.js','localize.js','ssh-recovery.js','i18n.js','roles.js','plugins.js','download-status.js'])vm.runInContext(fs.readFileSync(path.join(root,'web',file),'utf8'),context);vm.runInContext(source, context);
   if (scroll) context.harness.setupTimelineScroll();
   context.harness.setEmployees(['bot_leader','bot','frontend','bot_frontend'].map((id,i)=>({id,name:id,role:i?'frontend':'leader',provider_id:'p',model_id:'m',enabled:true})));
   context.harness.setProjects([{ id: 'A' }, { id: 'B' }]); context.harness.switchProject('A');
-  return { ...context.harness, document, writes, taskWrites, cancelWrites, storage, sources, moves, streamReady: () => sources.at(-1)?.listeners.stream_ready?.(), setMoveResponse: fn => {moveResponse=fn;}, setFetch: fn => {fetchResponse=fn;}, setConfirm: value => { accept = value; }, setFileResponse: value => { fileResponse = value; },
+  context.harness.cancelTaskRead(); // Bootstrap A uses no backend; tests install their own snapshot source.
+  return { ...context.harness, window: context.window, document, writes, taskWrites, cancelWrites, storage, sources, moves, streamReady: () => sources.at(-1)?.listeners.stream_ready?.(), setMoveResponse: fn => {moveResponse=fn;}, setFetch: fn => {fetchResponse=fn;}, setConfirm: value => { accept = value; }, setFileResponse: value => { fileResponse = value; },
     setURLExtractor: fn => {context.window.BotsTeamMessages={...context.window.BotsTeamMessages,extractWebUrl:fn};},
     setListResponse: value => { listResponse = value; }, setSaveResponse: value => { saveResponse = value; }, setTaskResponse: value => { taskResponse = value; }, flushTimers: async delay => { for(const timer of [...timers].filter(timer=>timer.delay===delay)){timers.delete(timer);await timer.callback();} }, flushFrames: () => { for(const frame of frames.splice(0)) frame(); }, resizeTimeline: () => { for(const observer of observers) observer.fn(); } };
 }
@@ -110,8 +112,8 @@ test('project and directoryless bot switches restore each chat through empty and
   const f=fixture({},false,true), timeline=f.document.getElementById('chat-timeline');
   f.selectConversation('one'); f.filterAndRenderTimeline(scrollTasks('one')); scrollTo(timeline, 500);
   f.switchProject('B'); f.streamReady(); f.filterAndRenderTimeline(scrollTasks('one',4,{project_id:'B'})); assertBottom(timeline, 'another project opens at its own latest');
-  f.switchProject('A'); f.streamReady(); f.selectConversation('one');
   let complete; f.setFetch(url => url.startsWith('/api/tasks?') ? new Promise(resolve => {complete=resolve;}) : new Promise(()=>{}));
+  f.switchProject('A'); f.streamReady(); f.selectConversation('one');
   const loading=f.loadTasks(); assert.equal(timeline.scrollTop <= 500, true); complete({ok:true,json:async()=>scrollTasks('one')}); await loading;
   assert.equal(timeline.scrollTop, 500, 'the delayed snapshot restores the earlier reading position');
   f.setFetch(async (url,options) => url==='/api/direct' ? {ok:true,json:async()=>({id:'direct_'+JSON.parse(options.body).employee_id,root_path:''})} : new Promise(()=>{}));
@@ -295,20 +297,23 @@ test('memory correction submits observed revision and aliases; conflict retains 
   assert.equal(f.requests.filter(request => request.options?.method === 'POST').length, 1, 'conflict must not blindly retry');
 });
 
-test('active team: Enter steers with a draft; the main button always stops the whole turn', async () => {
+test('active team: empty shows single stop button; typing switches to steer icon and mode dropdown', async () => {
   const f=fixture(), input=f.document.getElementById('chat-input-text'), btn=f.document.getElementById('btn-send-stop'), label=f.document.getElementById('action-btn-label');
   f.filterAndRenderTimeline([{...task('running'),project_id:'A',phase:'waiting_children',created_at:'2026-01-01T00:00:00Z'}]);
-  assert.equal(btn.className,'grok-action-btn btn-stop');assert.equal(label.textContent,'Stop turn');
+  assert.equal(btn.disabled,false);assert.equal(btn.dataset.action,'stop');assert.equal(btn.className,'grok-action-btn btn-stop');assert.equal(label.textContent,'Stop turn');
+  assert.equal(f.document.getElementById('send-mode-wrap').hidden,true,'dropdown stays hidden while input is empty');
   assert.equal(f.document.getElementById('dispatcher-hint-text').textContent,'Enter to guide');assert.equal(input.placeholder,'Add a note…');
-  assert.equal(f.document.getElementById('dispatcher-hint-text').classList.contains('is-steering'),true,'the steering hint is always visible during a team turn, not hidden by the compact composer CSS');
-  f.handleComposerKeydown({key:'Enter',preventDefault(){}});assert.equal(f.taskWrites.length,0);
-  await f.handleSendOrStop();assert.equal(f.taskWrites[0].url,'/api/team/stop');
-  input.value='guide';f.updateSendStopButton();assert.equal(label.textContent,'Stop turn','typing never morphs the stop button');
-  assert.equal(f.document.getElementById('btn-stop-current').hidden,true,'one whole-turn stop, not two');assert.equal(f.document.getElementById('btn-steer').hidden,true);
+  assert.equal(f.document.getElementById('dispatcher-hint-text').hidden,true,'normal modes use icons, not a duplicated visible hint');
+  f.handleComposerKeydown({key:'Enter',preventDefault(){}});assert.equal(f.taskWrites.length,0,'empty Enter never stops');
+  input.value='guide';f.updateSendStopButton();assert.equal(btn.disabled,false);assert.equal(btn.dataset.action,'steer');assert.equal(btn.className,'grok-action-btn btn-send');assert.equal(label.textContent,'Steer current task');
+  assert.equal(f.document.getElementById('send-mode-wrap').hidden,false);assert.equal(f.document.getElementById('send-mode').value,'steer');
   const calls=[];f.setFetch(async(url,options)=>{calls.push({url,body:JSON.parse(options.body)});return {ok:true,json:async()=>({id:'s',status:'queued'})};});
   f.handleComposerKeydown({key:'Enter',preventDefault(){}});for(let i=0;i<5;i++)await new Promise(resolve=>setImmediate(resolve));
   assert.equal(calls[0].url,'/api/tasks/task/steer');assert.equal(calls[0].body.message,'guide');assert.equal(calls[0].body.expected_run_id,'');assert.equal(input.value,'');
-  input.value='keep this draft';await f.handleSendOrStop();assert.equal(calls.at(-1).url,'/api/team/stop','the button stops even with a draft');assert.equal(input.value,'keep this draft');
+  assert.equal(btn.dataset.action,'stop');assert.equal(f.document.getElementById('send-mode-wrap').hidden,true);
+  input.value='another guide';f.updateSendStopButton();await f.handleSendOrStop();assert.equal(calls.at(-1).url,'/api/tasks/task/steer');
+  assert.equal(input.value,'');await f.handleSendOrStop();assert.equal(calls.at(-1).url,'/api/team/stop');
+  input.value='keep this draft';await f.stopCurrentTasks();assert.equal(calls.at(-1).url,'/api/team/stop');assert.equal(input.value,'keep this draft');
 });
 
 test('sidebar views filter bot-specific ongoing conversations while project view shows full stream', async () => {
@@ -350,6 +355,7 @@ test('3D robot avatars render dimensional chassis and role-specific features', a
     { id: 'bot_reviewer', name: 'Reviewer', role: 'reviewer' }
   ]);
   await f.switchView({ type: 'bot', id: 'bot_leader' });
+  f.filterSidebar('coordinator');
   const botItem = f.document.getElementById('sidebar-bot-list').children[0];
   assert.ok(botItem);
   assert.match(botItem.textContent, /Coordinator/);
@@ -626,10 +632,40 @@ test('directoryless Bot single chat sends its private scope, direct channel and 
 
 test('sidebar shows escaped model names as small secondary text instead of repeating roles', () => {
   const f=fixture();f.setEmployees([{id:'bot',name:'Custom Bot',role:'frontend',provider_id:'provider',model_id:'<img src=x onerror=alert(1)>'}]);f.renderSidebarBots();
+  f.filterSidebar('custom');
   const list=f.document.getElementById('sidebar-bot-list'),sub=descendants(list).find(node=>node.className==='sidebar-bot-sub');
   assert.equal(sub.textContent,'<img src=x onerror=alert(1)>');assert.equal(sub.children.length,0);assert.match(sub.title,/provider/);
   const name=descendants(list).find(node=>node.className==='sidebar-item-name sidebar-bot-name');
   assert.equal(name.title,'Custom Bot','a truncated sidebar name retains its full text on hover');
+});
+
+test('sidebar shows running Bots only; idle chat stays reachable through an explicit search', async () => {
+  const f=fixture({botsteam_sidebar_all_bots:'1'}),list=()=>f.document.getElementById('sidebar-bot-list');
+  const ids=()=>descendants(list()).filter(n=>n.dataset?.botId&&n.tagName==='button').map(n=>n.dataset.botId);
+  f.renderSidebarBots(); assert.deepEqual(ids(),[]); assert.match(list().textContent,/Status unknown/);
+  const states={frontend:'running',bot:'waiting_approval'};
+  f.window.BotsTeamProjectLive={employee:id=>states[id]?{state:states[id],text:states[id]}:{state:'idle',text:''}};
+  await f.switchView({type:'bot',id:'bot_leader'});f.renderSidebarBots();
+  assert.deepEqual(ids(),['frontend'],'selected idle and waiting Bots are not running');
+  f.filterSidebar('bot_leader'); assert.deepEqual(ids(),['bot_leader']);
+  f.filterSidebar(''); assert.deepEqual(ids(),['frontend']);
+});
+
+test('sidebar team skips identical status-poll rebuilds and rebuilds when activity changes', () => {
+  const f=fixture(),list=f.document.getElementById('sidebar-bot-list');
+  const states={frontend:'running'};
+  f.window.BotsTeamProjectLive={employee:id=>states[id]?{state:states[id],text:states[id]}:{state:'idle',text:''}};
+  f.renderSidebarBots();
+  const first=[...list.children],row=first[0];
+  assert.equal(row.dataset.botId,'frontend');
+  assert.equal(descendants(row).some(n=>/sidebar-(item|bot)-dot/.test(n.className||'')),false,'no hidden dot element');
+  f.renderSidebarBots();
+  assert.equal(list.children.length,first.length);assert.ok(list.children.every((n,i)=>n===first[i]),'an identical poll keeps the same nodes');
+  states.frontend='waiting_approval';f.renderSidebarBots();
+  assert.notEqual(list.children[0],row,'changed activity rebuilds the row');
+  assert.match(list.textContent,/No Bots running/);
+  const rebuilt=list.children[0];f.setLanguageForTest('zh');f.renderSidebarBots();
+  assert.notEqual(list.children[0],rebuilt,'language change rebuilds');
 });
 
 test('late Bot scope response cannot replace a subsequently selected project', async () => {
@@ -645,6 +681,27 @@ test('late send success cannot clear another Bot draft in the same workspace', a
 test('direct stop ignores team and other Bots tasks in the same workspace', async () => {
   const f=fixture();await f.switchView({type:'bot',id:'frontend'});const all=[{...task('running'),id:'team',assigned_employee_id:'frontend',channel:'project'},{...task('running'),id:'mine',assigned_employee_id:'frontend',channel:'direct'},{...task('running'),id:'other',assigned_employee_id:'backend',channel:'direct'}];
   f.filterAndRenderTimeline(all);assert.deepEqual([...f.activeTasks()],['mine']);await f.stopCurrentTasks();assert.deepEqual(f.taskWrites,[{url:'/api/direct/stop',project_id:'direct_frontend',assigned_employee_id:'frontend'}]);assert.equal(f.cancelWrites.length,0);
+});
+
+test('lost Continue response reconciles by GET and a double tap never repeats the POST', async () => {
+  const f=fixture(), old={...task('failed'),project_id:'A',control:{revision:3}}, writes=[], reads=[];
+  f.renderTimeline([old]); const ref=f.refs().task; let reject;
+  f.setFetch(async(url,options)=>{if(options.method==='POST'){writes.push([url,JSON.parse(options.body)]);return new Promise((_,no)=>{reject=no;});}
+    reads.push(url);return {ok:true,json:async()=>[{...old,control:{revision:4,replacement_task_id:'next'}}]};});
+  const first=f.continueTask(ref);await f.continueTask(ref);reject(new Error('response lost'));await first;
+  assert.equal(writes.length,1);assert.equal(writes[0][0],'/api/tasks/task/retry');assert.equal(writes[0][1].revision,3);
+  assert.ok(reads.some(url=>url.startsWith('/api/tasks?')));assert.equal(f.refs().task.recoveryActions.hidden,true);
+});
+
+test('latest failed or stopped main turn has visible recovery outside hidden details', () => {
+  const f=fixture();
+  for (const [status,control,phase,visible] of [['failed',{},'',true],['cancelled',{user_interrupted:true},'',true],['failed',{replacement_task_id:'new'},'',false],['running',{},'cleanup_unknown',false],['completed',{user_interrupted:true},'',false]]) {
+    f.renderTimeline([{...task(status),control,phase}]); const ref=f.refs().task;
+    assert.equal(ref.recoveryActions.hidden,!visible,status);
+    if (visible) { assert.equal(ref.recoveryActions.parentElement,ref.card); assert.equal(ref.card.hidden,false); }
+  }
+  f.renderTimeline([{...task('failed'),created_at:'2026-01-01'}, {...task('running'),id:'next',created_at:'2026-01-02'}]);
+  assert.equal(f.refs().task.recoveryActions.hidden,true,'an older failure is not the current recovery target');
 });
 
 test('team reply hides all process/actions; interrupt still preserves observed task/run and recovery', async () => {
@@ -795,9 +852,9 @@ test('Bot view Enter steers instead of queuing; empty Enter does nothing', async
   const input=f.document.getElementById('chat-input-text'),calls=[];
   f.handleComposerKeydown({key:'Enter',preventDefault(){}});assert.equal(f.cancelWrites.length,0);assert.equal(f.taskWrites.length,0);
   f.setFetch(async(url,options)=>{calls.push({url,body:JSON.parse(options.body)});return {ok:true,json:async()=>({id:'s',status:'queued'})};});
-  input.value='next request';f.saveComposerDraft();assert.equal(f.document.getElementById('btn-stop-current').hidden,false);assert.equal(f.document.getElementById('action-btn-label').textContent,'Guide');
+  input.value='next request';f.saveComposerDraft();assert.equal(f.document.getElementById('btn-send-stop').dataset.action,'steer');assert.equal(f.document.getElementById('send-mode-wrap').hidden,false);assert.equal(f.document.getElementById('action-btn-label').textContent,'Steer current task');
   f.handleComposerKeydown({key:'Enter',preventDefault(){}});for(let i=0;i<5;i++)await new Promise(resolve=>setImmediate(resolve));assert.equal(f.cancelWrites.length,0);assert.equal(calls[0].url,'/api/tasks/task/steer');assert.equal(calls[0].body.message,'next request');
-  assert.equal(input.value,'');assert.equal(f.document.getElementById('btn-stop-current').hidden,true);
+  assert.equal(input.value,'');assert.equal(f.document.getElementById('btn-send-stop').dataset.action,'stop');assert.equal(f.document.getElementById('send-mode-wrap').hidden,true);
 });
 
 test('project-bound single Bot keeps direct layout and stops only this conversation', async () => {
@@ -822,9 +879,11 @@ test('successful direct and team stops do not create a top notice', async () => 
 
 test('a completed team turn does not prevent the selected single Bot from being the main chat',async()=>{
  const f=fixture({botsteam_conversation_targets:JSON.stringify({solo:'frontend'})});f.selectConversation('solo');
- f.filterAndRenderTimeline([{...task('completed'),id:'old-team',mode:'leader',conversation_id:'solo'},{...task('running'),id:'own',mode:'direct',conversation_id:'solo',assigned_employee_id:'frontend'}]);
+ f.filterAndRenderTimeline([{...task('completed'),project_id:'A',id:'old-team',mode:'leader',conversation_id:'solo'},{...task('running'),project_id:'A',id:'own',mode:'direct',conversation_id:'solo',assigned_employee_id:'frontend'}]);
  assert.equal(f.document.getElementById('chat-timeline').dataset.view,'bot');
- assert.equal(f.document.getElementById('btn-steer').hidden,false);
+ assert.equal(f.document.getElementById('btn-send-stop').dataset.action,'stop');
+ f.document.getElementById('chat-input-text').value='note'; f.updateSendStopButton();
+ assert.equal(f.document.getElementById('send-mode-wrap').hidden,false);
  // The backend rejects a Direct stop once Team/Loop roots exist in the conversation.
  await f.stopCurrentTasks();assert.deepEqual(f.taskWrites,[{url:'/api/team/stop',project_id:'A',conversation_id:'solo'}]);
 });
@@ -833,7 +892,7 @@ test('Leader picked alone after a team turn still stops through the conversation
  const f=fixture({botsteam_conversation_targets:JSON.stringify({solo:'bot_leader'})});f.selectConversation('solo');
  f.filterAndRenderTimeline([{...task('cancelled'),id:'old-team',mode:'leader',assigned_employee_id:'bot_leader',conversation_id:'solo'},{...task('running'),id:'own',mode:'direct',conversation_id:'solo',assigned_employee_id:'bot_leader'}]);
  assert.deepEqual([...f.activeTasks()],['own']);
- await f.handleSendOrStop();assert.deepEqual(f.taskWrites,[{url:'/api/team/stop',project_id:'A',conversation_id:'solo'}]);
+ await f.stopCurrentTasks();assert.deepEqual(f.taskWrites,[{url:'/api/team/stop',project_id:'A',conversation_id:'solo'}]);
 });
 
 test('composer drafts persist per scope and successful sends remove only the submitted draft', async () => {
@@ -1316,20 +1375,51 @@ test('persisted steer events render in the visible timeline and update without d
  f.handleStreamEvent(event(1,'steer_queued',{id:'s',message:'<unsafe>'}));f.filterAndRenderTimeline([root]);let text=f.document.getElementById('chat-timeline').textContent;assert.match(text,/<unsafe>/);assert.match(text,/Queued · not yet delivered/);
  f.handleStreamEvent(event(2,'steer_delivered',{id:'s'}));f.handleStreamEvent(event(2,'steer_delivered',{id:'s'}));f.filterAndRenderTimeline([root]);text=f.document.getElementById('chat-timeline').textContent;assert.equal(text.split('<unsafe>').length,2);assert.match(text,/Delivered to Bot context/);
 });
-test('running single Bot: Enter and main send steer; empty main action stops',async()=>{
+test('running single Bot: typed text steers and empty main button stops; empty Enter never stops',async()=>{
  const f=fixture();f.selectConversation('solo');const root={...task('running'),project_id:'A',channel:'project',conversation_id:'solo',mode:'direct',run_id:'run',created_at:'2026-01-01T00:00:00Z'};f.filterAndRenderTimeline([root]);
  const input=f.document.getElementById('chat-input-text'),calls=[];f.setFetch(async(url,options)=>{calls.push({url,body:JSON.parse(options.body)});return {ok:true,json:async()=>url.endsWith('/steer')?({id:'s',status:'queued'}):({ok:true,task_ids:['task']})};});
- input.value='enter guide';f.updateSendStopButton();assert.equal(f.document.getElementById('action-btn-label').textContent,'Guide');assert.equal(f.document.getElementById('dispatcher-hint-text').textContent,'Enter to guide');
+ f.handleComposerKeydown({key:'Enter',preventDefault(){}});assert.equal(calls.length,0);
+ input.value='enter guide';f.updateSendStopButton();assert.equal(f.document.getElementById('action-btn-label').textContent,'Steer current task');assert.equal(f.document.getElementById('dispatcher-hint-text').textContent,'Enter to guide');
  f.handleComposerKeydown({key:'Enter',preventDefault(){}});for(let i=0;i<5;i++)await new Promise(resolve=>setImmediate(resolve));assert.equal(calls[0].url,'/api/tasks/task/steer');assert.equal(calls[0].body.message,'enter guide');assert.equal(calls[0].body.expected_run_id,'run');assert.equal(input.value,'');
- input.value='button guide';await f.handleSendOrStop();assert.equal(calls[1].url,'/api/tasks/task/steer');assert.equal(calls[1].body.message,'button guide');assert.equal(input.value,'');
- await f.handleSendOrStop();assert.equal(calls[2].url,'/api/direct/stop');
+ input.value='button guide';f.updateSendStopButton();await f.handleSendOrStop();assert.equal(calls[1].url,'/api/tasks/task/steer');assert.equal(calls[1].body.message,'button guide');assert.equal(input.value,'');
+ await f.handleSendOrStop();assert.equal(calls.length,3);assert.equal(calls[2].url,'/api/direct/stop');
+});
+
+test('running ACP Bot queues the typed follow-up in the same conversation without a steer RPC',async()=>{
+ const f=fixture(),c=f.setupConversations();f.selectConversation('solo');c.list=[{id:'solo',project_id:'A'}];c.selected='solo';const root={...task('running'),project_id:'A',channel:'project',conversation_id:'solo',mode:'direct',run_id:'run',steer_after_turn:true,created_at:'2026-01-01T00:00:00Z'};f.filterAndRenderTimeline([root]);
+ const input=f.document.getElementById('chat-input-text'),calls=[];f.setFetch(async(url,options)=>{if(options?.method==='POST'){calls.push({url,body:JSON.parse(options.body)});return {ok:true,json:async()=>({...root,id:'queued',status:'pending'})};}return {ok:true,json:async()=>url.startsWith('/api/conversations?')&&!url.includes('archived=')?c.list:[]};});
+ input.value='只补充这条';f.updateSendStopButton();
+ assert.equal(f.document.getElementById('action-btn-label').textContent,'Queue for next turn');assert.equal(f.document.getElementById('send-mode-wrap').hidden,false);
+ assert.equal(f.document.getElementById('btn-send-stop').dataset.action,'next');assert.match(f.document.getElementById('send-mode-steer').textContent,/unavailable for ACP/);
+ await f.handleSendOrStop();assert.equal(calls.length,1);assert.equal(calls[0].url,'/api/tasks');assert.equal(calls[0].body.description,'只补充这条');assert.equal(calls[0].body.conversation_id,'solo');assert.equal(calls[0].body.assigned_employee_id,root.assigned_employee_id);assert.equal(input.value,'');
+});
+
+test('ACP coordinator queues while active and accepts current-turn notes while waiting for members', async () => {
+  for (const [afterTurn, target] of [[true,'team'],[false,'team'],[true,'frontend']]) {
+    const f = fixture({botsteam_conversation_targets:JSON.stringify({one:target})}), $ = id => f.document.getElementById(id);
+    const c = f.setupConversations(); f.selectConversation('one'); c.list=[{id:'one',project_id:'A'}]; c.selected='one';
+    const leader = f.employees().find(e => e.role === 'leader'); leader.provider_id = 'antigravity-acp';
+    const root = {...task('running'), project_id:'A', conversation_id:'one', assigned_employee_id:leader.id, mode:'leader', channel:'project', run_id:'r', phase:afterTurn?'responding':'waiting_children', steer_after_turn:afterTurn};
+    f.filterAndRenderTimeline([root]); $('chat-input-text').value='team note'; f.updateSendStopButton();
+    const posts=[]; f.setFetch(async (url, opts) => {
+      if(opts?.method === 'POST') posts.push([url,JSON.parse(opts.body)]);
+      return {ok:true,json:async()=>url.endsWith('/steer')?{id:'note',status:'queued'}:url==='/api/tasks'?{...root,id:'next',status:'pending'}:[]};
+    });
+    if(target !== 'team') {
+      assert.equal($('btn-send-stop').disabled,true); await f.handleSendOrStop(); assert.deepEqual(posts,[]); assert.equal($('chat-input-text').value,'team note'); continue;
+    }
+    assert.equal($('send-mode-wrap').hidden,false); assert.equal($('action-btn-label').textContent,afterTurn?'Queue for next turn':'Guide this team turn');
+    await f.handleSendOrStop(); assert.equal(posts.length,1);
+    if(afterTurn){const [url,body]=posts[0]; assert.equal(url,'/api/tasks'); assert.equal(body.conversation_id,'one'); assert.equal(body.mode,'leader'); assert.equal(body.assigned_employee_id,leader.id);}
+    else assert.deepEqual(posts[0],['/api/tasks/task/steer',{message:'team note',expected_run_id:'r'}]);
+  }
 });
 
 test('stopped unconfirmed steer can be restored after replay, without overwriting drafts or crossing conversations',async()=>{
  const events=[{id:1,type:'steer_queued',task_id:'task',run_id:'r',payload:JSON.stringify({id:'s',message:'Keep this steer'}),created_at:'2026-01-01T00:00:01Z'},{id:2,type:'steer_failed',task_id:'task',run_id:'r',payload:JSON.stringify({id:'s'}),created_at:'2026-01-01T00:00:02Z'}];
  for(const replay of [false,true]){
   const live=fixture(),running={...task('running'),project_id:'A',channel:'project',conversation_id:'one',mode:'leader',created_at:'2026-01-01T00:00:00Z'},root={...running,status:'cancelled'};
-  live.selectConversation('one');live.filterAndRenderTimeline([running]);live.handleStreamEvent(events[0]);await live.handleSendOrStop();assert.equal(live.taskWrites[0].url,'/api/team/stop');live.handleStreamEvent(events[1]);live.filterAndRenderTimeline([root]);
+  live.selectConversation('one');live.filterAndRenderTimeline([running]);live.handleStreamEvent(events[0]);await live.stopCurrentTasks();assert.equal(live.taskWrites[0].url,'/api/team/stop');live.handleStreamEvent(events[1]);live.filterAndRenderTimeline([root]);
   const f=replay?fixture(Object.fromEntries(live.storage)):live,input=f.document.getElementById('chat-input-text');
   if(replay){f.selectConversation('one');f.filterAndRenderTimeline([root]);for(const event of events)f.handleStreamEvent(event,true);f.filterAndRenderTimeline([root]);}
   const writesBefore=f.taskWrites.length;
@@ -1394,9 +1484,10 @@ async function scrollChromiumRegression() {
     const url = new URL(req.url,'http://localhost'), p = url.searchParams.get('project_id') || 'A';
     if (url.pathname === '/api/events') {
       res.writeHead(200,{'Content-Type':'text/event-stream'}); res.write(': isolated replay\n\n');
-      const event = {id:1,task_id:`${p}-one-0`,type:'text_delta',payload:'historical replay'};
-      const replay = setTimeout(() => res.write(`data: ${JSON.stringify(event)}\n\n`),90);
-      const ready = setTimeout(() => res.write('event: stream_ready\ndata: {}\n\n'),140);
+      const c=url.searchParams.get('conversation_id'); assert.ok(c); assert.equal(url.searchParams.get('project_updates'),'1');
+      const id=c==='one'?1:7, after=Number(url.searchParams.get('after_id')); const event = {id,project_id:p,conversation_id:c,task_id:`${p}-${c}-0`,type:'text_delta',payload:'historical replay'};
+      const replay = setTimeout(() => {if(id>after)res.write(`id: ${id}\ndata: ${JSON.stringify(event)}\n\n`);},90);
+      const ready = setTimeout(() => res.write(`event: stream_ready\ndata: {"after_id":${Math.max(after,id)}}\n\n`),140);
       req.on('close', () => {clearTimeout(replay);clearTimeout(ready);}); return;
     }
     if (url.pathname.startsWith('/api/')) {
@@ -1619,7 +1710,7 @@ test('cold project restore distinguishes loading, failure and true empty, and re
   assert.match(timeline.textContent,/Current A history/);assert.doesNotMatch(timeline.textContent,/STALE|B history/);assertBottom(timeline);
   f.switchProject('B');const failing=pending.splice(0);for(const item of failing)item.resolve({ok:false,status:500,json:async()=>({error:'unavailable'})});await settle();
   assert.equal(f.timelineLoadState(),'error');assert.match(timeline.textContent,/Could not load.*Retry/);assert.doesNotMatch(timeline.textContent,/Current A history/);
-  input.value='B draft';f.setFetch(async()=>({ok:true,json:async()=>[]}));f.streamReady();await f.retryTimelineLoad();assert.equal(f.timelineLoadState(),'ready');assert.equal(input.value,'B draft');assert.equal(timeline.firstElementChild.style.display,'');
+  input.value='B draft';f.setFetch(async()=>({ok:true,json:async()=>[]}));await f.retryTimelineLoad();f.streamReady();assert.equal(f.timelineLoadState(),'ready');assert.equal(input.value,'B draft');assert.equal(timeline.firstElementChild.style.display,'');
 });
 test('a slow SSE replay never holds a loaded project behind the loading mask', async () => {
   const f=fixture({},false,true), timeline=f.document.getElementById('chat-timeline');
@@ -1627,17 +1718,18 @@ test('a slow SSE replay never holds a loaded project behind the loading mask', a
   f.switchProject('B');for(let i=0;i<5;i++)await new Promise(resolve=>setImmediate(resolve));
   assert.equal(f.timelineLoadState(),'loading');await f.flushTimers(2500);assert.equal(f.timelineLoadState(),'ready');
 });
-test('a hung cold restore ends in a retryable target error rather than an indefinite mask', async () => {
+test('a slow cold restore stays pending with manual retry, not a false failure', async () => {
   const f=fixture();f.switchProject('B');await f.flushTimers(12000);
-  assert.equal(f.timelineLoadState(),'error');assert.match(f.document.getElementById('chat-timeline').textContent,/Could not load.*Retry/);
+  assert.equal(f.timelineLoadState(),'slow');assert.match(f.document.getElementById('chat-timeline').textContent,/Still loading.*Retry/);
 });
 test('late valid snapshots recover a timed-out SSH conversation without a manual retry', async () => {
   const f=fixture({},false,true), timeline=f.document.getElementById('chat-timeline'); f.setupConversations();
   const requests=[]; f.setFetch(url=>new Promise(resolve=>{if(url.startsWith('/api/tasks?')||url.startsWith('/api/conversations?'))requests.push({url,resolve});}));
   f.switchProject('B'); f.streamReady(); await f.flushTimers(2500); await f.flushTimers(12000);
-  assert.equal(f.timelineLoadState(),'error');
+  assert.equal(f.timelineLoadState(),'slow');
   for(const item of requests) item.resolve({ok:true,json:async()=>item.url.startsWith('/api/tasks?')?scrollTasks('one',4,{project_id:'B',result_summary:'Recovered history'}):item.url.includes('archived=')?[]:[{id:'one',project_id:'B'}]});
   for(let i=0;i<6;i++) await new Promise(resolve=>setImmediate(resolve));
+  f.streamReady(); // The scoped stream starts only after the active list selects its target.
   assert.equal(f.timelineLoadState(),'ready'); assert.match(timeline.textContent,/Recovered history/); assert.equal(f.taskWrites.length,0);
 });
 
@@ -1650,6 +1742,7 @@ test('SSH ready refreshes only the matching failed view and keeps the draft with
   let reads=0; f.setFetch(async url=>{if(url.startsWith('/api/tasks?')||url.startsWith('/api/conversations?')){reads++;return {ok:true,json:async()=>url.startsWith('/api/tasks?')?scrollTasks('one',4,{project_id:'B',result_summary:'SSH history'}):url.includes('archived=')?[]:[{id:'one',project_id:'B'}]};}return new Promise(()=>{});});
   f.refreshRemoteTimeline({authority_id:'other'}); assert.equal(reads,0); assert.equal(f.timelineLoadState(),'error');
   f.refreshRemoteTimeline({authority_id:'host-B'}); for(let i=0;i<6;i++) await new Promise(resolve=>setImmediate(resolve));
+  f.streamReady();
   assert.equal(f.timelineLoadState(),'ready'); assert.match(timeline.textContent,/SSH history/); assert.equal(f.document.getElementById('chat-input-text').value,'keep my draft'); assert.equal(f.taskWrites.length,0);
 });
 
@@ -1661,6 +1754,7 @@ test('a superseded conversation list cannot unlock the first paint before the wi
   for(let i=0;i<5;i++) await new Promise(resolve=>setImmediate(resolve));
   assert.equal(f.timelineLoadState(),'loading');
   for(const resolve of pending.slice(2)) resolve({ok:true,json:async()=>[]}); await newer;
+  f.streamReady();
   assert.equal(f.timelineLoadState(),'ready');
 });
 
@@ -1722,13 +1816,51 @@ test('unavailable project targets retain drafts and history without falling back
     $('chat-input-text').value='keep this draft'; f.saveComposerDraft(); assert.equal($('btn-send-stop').disabled,true);
     await f.submitCurrentTask(); assert.equal($('chat-input-text').value,'keep this draft'); assert.equal(f.taskWrites.length,0);
   }
-  f.renderSidebarBots(); assert.match($('sidebar-bot-list').textContent,/Paused BotDisabled/);
+  f.filterSidebar('paused'); assert.match($('sidebar-bot-list').textContent,/Paused BotDisabled/);
   await f.switchView({type:'bot',id:'off'});
   const run={...task('running'),id:'existing',project_id:'direct_off',channel:'direct',assigned_employee_id:'off'};
   f.filterAndRenderTimeline([run]); assert.match($('chat-timeline').textContent,/original goal/);
-  $('chat-input-text').value='guide the active run'; f.saveComposerDraft(); assert.equal($('btn-steer').disabled,false);
+  $('chat-input-text').value='guide the active run'; f.saveComposerDraft(); assert.equal($('btn-send-stop').disabled,false);
   const calls=[]; f.setFetch(async(url,opts)=>{calls.push(url);return {ok:true,json:async()=>url.endsWith('/steer')?{id:'receipt',status:'queued'}:[]};});
   await f.submitSteer(); await f.stopCurrentTasks(); assert.ok(calls.includes('/api/tasks/existing/steer')); assert.ok(calls.includes('/api/direct/stop')); assert.ok(!calls.includes('/api/tasks'));
+});
+
+test('SSH keeps a direct ACP target unavailable without substituting another Bot or disabling Team', async()=>{
+  const f=fixture({botsteam_conversation_targets:JSON.stringify({solo:'acp'})}), $=id=>f.document.getElementById(id);
+  f.setEmployees([{id:'acp',name:'Researcher',role:'researcher',provider_id:'antigravity-acp',model_id:'m',fallback_provider_id:'p',fallback_model_id:'m'},
+    {id:'worker',role:'backend',provider_id:'p',model_id:'m'}, {id:'boss',role:'leader',provider_id:'p',model_id:'m'}]);
+  f.setCurrentProject({id:'A',leader_employee_id:'boss',workspace:{kind:'ssh'}});
+  f.selectConversation('solo'); f.renderTargetPicker(); f.renderHeroTeam();
+  const options=descendants($('dispatch-target-select')).filter(n=>n.tagName==='option');
+  assert.equal(options.find(n=>n.value==='acp').disabled,true); assert.equal(options.find(n=>n.value==='team').disabled,false);
+  assert.equal(descendants($('hero-team')).some(n=>n.dataset.target==='acp'),false);
+  $('chat-input-text').value='remain direct'; f.saveComposerDraft(); await f.submitCurrentTask();
+  assert.equal(f.taskWrites.length,0); assert.equal($('chat-input-text').value,'remain direct');
+  assert.match($('dispatcher-hint-text').textContent,/SSH/);
+  f.setFetch(async url => ({ok:true, json:async()=>url==='/api/status'?{acp_ssh_mcp:true}:[]})); await f.pollStatus();
+  assert.ok(descendants($('dispatch-target-select')).some(n=>n.value==='acp' && n.tagName==='option' && !n.disabled));
+  f.setLanguageForTest('en');
+  const member = f.employees().find(emp => emp.id === 'acp');
+  for (const [caps, hint, enabled] of [[null,'remote files and remote commands',true],[['files'],'remote files',true],[['shell'],'remote commands',true],[['browser'],'unavailable',false],[[],'unavailable',false]]) {
+    member.tool_capabilities = caps; f.renderTargetPicker(); f.updateSendStopButton();
+    assert.equal(descendants($('dispatch-target-select')).find(n=>n.value==='acp' && n.tagName==='option').disabled,!enabled);
+    assert.ok($('dispatcher-hint-text').textContent.includes(hint));
+    if (enabled) assert.equal($('dispatcher-hint-text').textContent,`SSH MCP · ${hint}`);
+  }
+  member.tool_capabilities = ['shell'];
+  f.setFetch(async () => ({ok:true,json:async()=>({})})); await f.pollStatus();
+  assert.ok(descendants($('dispatch-target-select')).some(n=>n.value==='acp' && n.tagName==='option' && n.disabled));
+  f.setCurrentProject({id:'A',leader_employee_id:'boss',root_path:'/local'}); f.renderTargetPicker();
+  assert.ok(descendants($('dispatch-target-select')).some(n=>n.value==='acp' && n.tagName==='option' && !n.disabled));
+});
+
+test('SSH ACP team requires planning, a remote tool group, and an advertised host; direct uses no planning tools', async () => {
+  const f=fixture(), leader=f.employees().find(e=>e.role==='leader'); leader.provider_id='antigravity-acp';
+  f.setCurrentProject({id:'A',leader_employee_id:leader.id,workspace:{kind:'ssh'}});
+  const teamEnabled=()=>{ f.renderTargetPicker(); return !descendants(f.document.getElementById('dispatch-target-select')).find(n=>n.tagName==='option' && n.value==='team').disabled; };
+  assert.equal(teamEnabled(),false); f.setFetch(async url=>({ok:true,json:async()=>url==='/api/status'?{acp_ssh_mcp:true}:[]})); await f.pollStatus();
+  for(const [caps,allowed] of [[null,true],[['planning','files'],true],[['shell'],false],[['planning'],false],[[],false]]) {leader.tool_capabilities=caps; assert.equal(teamEnabled(),allowed);}
+  f.setCurrentProject({id:'A',leader_employee_id:leader.id,root_path:'/local'}); leader.tool_capabilities=['planning']; assert.equal(teamEnabled(),true);
 });
 
 test('reassigning a disabled owner requires an explicit enabled replacement', async()=>{
@@ -1747,4 +1879,101 @@ test('restoring a historical chat never dispatches to Team while its previous ta
   input.value='historical draft'; await f.submitCurrentTask(); assert.equal(f.taskWrites.length,0); assert.equal(input.value,'historical draft');
   f.filterAndRenderTimeline([{...task('completed'),conversation_id:'history',project_id:'A',assigned_employee_id:'frontend',mode:'direct'}]);
   await f.submitCurrentTask(); assert.equal(f.taskWrites.length,1); assert.equal(f.taskWrites[0].assigned_employee_id,'frontend'); assert.equal(f.taskWrites[0].mode,'direct');
+});
+
+test('ordinary restore opens only the selected stream, keeps scope-local cursors, and drops closed source callbacks', async () => {
+  const f=fixture({},false,true), c=f.setupConversations(), input=f.document.getElementById('chat-input-text'), timeline=f.document.getElementById('chat-timeline');
+  const pending=[], reads=[]; const tick=()=>new Promise(resolve=>setImmediate(resolve));
+  f.setFetch(url=>{reads.push(url);return new Promise(resolve=>pending.push({url,resolve}));});
+  const reply=(prefix,data)=>{const i=pending.findIndex(r=>r.url===prefix);assert.notEqual(i,-1,prefix);pending.splice(i,1)[0].resolve({ok:true,json:async()=>data});};
+  const rows=['one','two'].map(id=>({id,project_id:'B'})),tasks=rows.flatMap(r=>scrollTasks(r.id,2,{project_id:'B',result_summary:r.id+' body'}));
+  const baseline=f.sources.length; f.switchProject('B');await tick();assert.equal(f.sources.length,baseline,'no unscoped project replay while waiting for selection');
+  reply('/api/conversations?project_id=B',rows);await tick();const one=f.sources.at(-1);assert.equal(one.url,'/api/events?project_id=B&conversation_id=one&project_updates=1&after_id=0');
+  one.onmessage({data:JSON.stringify({id:97,task_id:'one-0',type:'text_delta',payload:'text'})});one.listeners.stream_ready({data:'{"after_id":100}'});
+  f.loadTasks();f.loadTasks();assert.equal(reads.filter(u=>u.startsWith('/api/tasks?')).length,1,'first replay boundary and concurrent consumers cannot supersede the first GET');
+  reply('/api/tasks?project_id=B',tasks);await tick();assert.equal(f.timelineLoadState(),'ready');assert.match(timeline.textContent,/one body/);assert.doesNotMatch(timeline.textContent,/two body/);
+  assert.equal(reads.filter(u=>u.startsWith('/api/tasks?')).length,2,'one catch-up only, after first paint');
+  input.value='draft one';c.select('two');const two=f.sources.at(-1);assert.equal(two.url,'/api/events?project_id=B&conversation_id=two&project_updates=1&after_id=0');
+  one.listeners.stream_ready({data:'{"after_id":999}'});assert.equal(f.timelineLoadState(),'loading');two.listeners.stream_ready({data:'{"after_id":12}'});assert.match(timeline.textContent,/two body/);
+  input.value='draft two';c.select('one');assert.equal(input.value,'draft one');assert.match(f.sources.at(-1).url,/conversation_id=one&project_updates=1&after_id=100$/);assert.match(timeline.textContent,/one body/);
+  c.select('two');assert.equal(input.value,'draft two');assert.match(f.sources.at(-1).url,/conversation_id=two&project_updates=1&after_id=12$/);
+  const readsBefore=reads.length;one.listeners.project_update();await f.flushTimers(100);assert.equal(reads.length,readsBefore);
+  const current=f.sources.at(-1);for(let i=0;i<10;i++)current.listeners.project_update({data:'{}'});await f.flushTimers(100);await f.flushTimers(25);
+  assert.equal(reads.slice(readsBefore).filter(u=>u.startsWith('/api/permissions')).length,1,'one burst of metadata refreshes, never replay background history');
+  assert.equal(reads.slice(readsBefore).filter(u=>u.startsWith('/api/tasks?')).length,0,'the in-flight catch-up absorbs invalidations');
+  assert.match(timeline.textContent,/two body/);assert.doesNotMatch(timeline.textContent,/one body/);
+  f.switchProject('A');f.switchProject('B');reply('/api/conversations?project_id=B',rows);await tick();assert.match(f.sources.at(-1).url,/conversation_id=two&project_updates=1&after_id=0$/,'project projections and cursors reset together');
+});
+
+test('project rows are the switcher: disclosure leaves history alone and navigation respects dirty edits', async () => {
+  const f = fixture(); f.setupConversations(); f.switchProject('B');
+  const list = f.document.getElementById('sidebar-project-list');
+  const button = id => list.children.flatMap(row => row.children).find(el => el.dataset.projectId === id);
+  const b = button('B'), rail = list.children.find(el => el.id === 'active-project-conversations');
+  const draft = f.document.getElementById('chat-input-text'); draft.value = 'keep this draft';
+  const count = f.sources.length;
+  b.listeners.click(); assert.equal(rail.hidden, true); assert.equal(b.getAttribute('aria-expanded'), 'false');
+  assert.equal(b.getAttribute('aria-current'), 'page'); b.listeners.click(); assert.equal(rail.hidden, false);
+  for (const [key, hidden] of [['ArrowLeft',true],['ArrowRight',false]]) { b.listeners.keydown({key,preventDefault(){}}); assert.equal(rail.hidden,hidden); }
+  assert.equal(f.sources.length, count); assert.equal(draft.value,'keep this draft');
+  await f.openFile('README.md'); f.document.getElementById('code-content').value = 'unsaved'; f.setConfirm(false);
+  button('A').listeners.click(); assert.equal(f.project().id,'B');
+  f.setConfirm(true); button('A').listeners.click(); assert.equal(f.project().id,'A'); assert.equal(button('A').getAttribute('aria-expanded'),'true');
+});
+
+test('long project history starts compact, preserves the selected search hit, and resets disclosure on close', () => {
+  const f=fixture(), c=f.setupConversations(); f.switchProject('B');
+  c.list=Array.from({length:20},(_,i)=>({id:`t${i}`,project_id:'B',title:`Chat ${i}`}));
+  const projects=f.document.getElementById('sidebar-project-list');
+  const project=()=>projects.children.flatMap(row=>row.children).find(el=>el.dataset.projectId==='B');
+  const rail=()=>projects.children.find(el=>el.id==='active-project-conversations');
+  const ids=()=>rail().children.find(el=>el.id==='project-conversation-rows').children.map(el=>el.dataset.conversationId);
+  const more=()=>rail().children.find(el=>el.className==='conversation-more');
+  c.select('t0'); assert.deepEqual(ids(),['t0','t1','t2','t3','t4']);
+  const draft=f.document.getElementById('chat-input-text'); draft.value='unsent'; const streams=f.sources.length;
+  more().dispatchEvent({type:'click',detail:1}); assert.equal(ids().length,20); assert.equal(more().getAttribute('aria-expanded'),'true');
+  project().listeners.click(); project().listeners.click(); assert.equal(ids().length,5); assert.equal(draft.value,'unsent'); assert.equal(f.sources.length,streams);
+  project().listeners.click(); assert.equal(rail().hidden,true); assert.equal(c.openHistory(c.list[18]),true);
+  assert.equal(rail().hidden,false); assert.deepEqual(ids(),['t0','t1','t2','t3','t4','t18']); assert.equal(more().textContent,'Show 14 more');
+});
+
+test('a new or settled chat shows just the send icon in the action cluster', () => {
+  const f=fixture(), $=id=>f.document.getElementById(id);
+  f.updateSendStopButton();
+  assert.equal($('btn-send-stop').dataset.action,'send'); assert.equal($('btn-send-stop').className,'grok-action-btn btn-send');
+  assert.doesNotMatch(fs.readFileSync(path.join(__dirname,'../web/index.html'),'utf8'),/id="btn-stop-current"/);
+  assert.equal($('send-mode-wrap').hidden,true); assert.equal($('dispatcher-hint-text').hidden,true);
+});
+
+test('ACP /browser passes slash command check for both idle send and mid-turn steer', async () => {
+  const f=mainContextFixture(), input=f.document.getElementById('chat-input-text');
+  f.setEmployees([{id:'bot',role:'leader',provider_id:'antigravity-acp',model_id:'gemini-4-neon-high',enabled:true}]);
+  f.setCurrentProject({id:'A',leader_employee_id:'bot'});
+  f.renderTimeline([{...task('completed'),project_id:'A',assigned_employee_id:'bot'}]);
+  input.value='/browser open http://localhost:3000'; await f.submitCurrentTask();
+  assert.equal(f.taskWrites.length,1); assert.equal(f.taskWrites[0].description,'/browser open http://localhost:3000');
+  const root={...task('running'),project_id:'A',channel:'project',conversation_id:'c1',mode:'direct',assigned_employee_id:'bot',run_id:'r1',created_at:'2026-01-01T00:00:00Z'};
+  f.selectConversation('c1'); f.filterAndRenderTimeline([root]);
+  const calls=[]; f.setFetch(async(url,options)=>{if(options?.method==='POST'){calls.push({url,body:JSON.parse(options.body)});return {ok:true,json:async()=>({id:'s1',status:'queued'})};}return {ok:true,json:async()=>[]};});
+  input.value='/browser click login'; await f.submitSteer();
+  assert.equal(calls.length,1); assert.equal(calls[0].url,'/api/tasks/task/steer'); assert.equal(calls[0].body.message,'/browser click login');
+  input.value='/unknowncmd foo'; await f.submitSteer();
+  assert.equal(calls.length,1,'unknown slash commands stay blocked during steer');
+});
+
+test('explicit next turn creates exactly one correctly scoped root; mode selection and IME never submit',async()=>{
+  for(const chat of ['team','single','direct']) {
+    const f=fixture(),direct=chat==='direct',mode=chat==='team'?'leader':'direct',employee=mode==='leader'?'bot_leader':'frontend';
+    if(direct)await f.switchView({type:'bot',id:employee});else f.selectConversation('one');
+    const root={...task('running'),project_id:f.project().id,channel:direct?'direct':'project',conversation_id:direct?'':'one',mode,assigned_employee_id:employee,run_id:'old-run'};
+    f.filterAndRenderTimeline([root]);const $=id=>f.document.getElementById(id),pick=$('send-mode'),input=$('chat-input-text');
+    assert.equal(pick.value,'steer');pick.value='next';input.value='after current';f.updateSendStopButton();assert.equal($('action-btn-label').textContent,'Queue for next turn');
+    let release;f.setTaskResponse(()=>new Promise(r=>{release=r}));
+    for(const key of [{isComposing:true},{keyCode:229},{shiftKey:true}])f.handleComposerKeydown({key:'Enter',...key,preventDefault(){}});assert.equal(f.taskWrites.length,0);
+    if(direct)f.handleSendOrStop();else f.handleComposerKeydown({key:'Enter',preventDefault(){}});
+    await f.handleSendOrStop();assert.equal(f.taskWrites.length,1);const body=f.taskWrites[0];assert.equal(body.mode,mode);assert.equal(body.assigned_employee_id,employee);assert.equal(body.channel,root.channel);assert.equal(body.conversation_id||'',root.conversation_id);
+    release({ok:true,json:async()=>({...root,id:'queued-root',status:'pending',run_id:''})});await new Promise(r=>setImmediate(r));assert.equal(input.value,'');
+    input.value='keep on error';f.setTaskResponse(async()=>({ok:false,status:409,json:async()=>({error:'conflict'})}));await f.handleSendOrStop();assert.equal(input.value,'keep on error');
+    f.filterAndRenderTimeline([{...root,id:'next-active'}]);assert.equal(pick.value,'steer');
+  }
 });

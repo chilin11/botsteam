@@ -344,6 +344,13 @@ func ListModels(agentDir string) ([]ModelInfo, error) {
 	}
 	ApplyCatalogDefaults(&mf)
 	models := subscriptionModelInfos(agentDir, mf.Providers)
+	for _, id := range WorkBuddyProviders {
+		if _, custom := mf.Providers[id]; !custom {
+			for _, m := range activeWorkBuddyModels(agentDir, id) {
+				models = append(models, ModelInfo{ID: m.ID, Name: m.Name, Provider: id, Reasoning: m.Reasoning, ContextWindow: m.ContextWindow, MaxTokens: m.MaxTokens, SupportedThinkingLevels: m.SupportedThinking()})
+			}
+		}
+	}
 	for provider, p := range mf.Providers {
 		for _, m := range p.Models {
 			if m.ID == "" {
@@ -364,66 +371,6 @@ func ListModels(agentDir string) ([]ModelInfo, error) {
 		return models[i].ID < models[j].ID
 	})
 	return models, nil
-}
-
-// DefaultModel honors a complete defaultProvider/defaultModel pair only when
-// present in models.json. Otherwise the first sorted provider/model pair wins.
-func DefaultModel(agentDir string) (ModelInfo, error) {
-	models, err := ListModels(agentDir)
-	if err != nil {
-		return ModelInfo{}, err
-	}
-	if len(models) == 0 {
-		return ModelInfo{}, errors.New("no configured models")
-	}
-	b, err := readBounded(filepath.Join(agentDir, "settings.json"), maxConfigBytes)
-	if err != nil && !os.IsNotExist(err) {
-		return ModelInfo{}, errors.New("read agent settings failed")
-	}
-	var settings struct {
-		Provider string `json:"defaultProvider"`
-		Model    string `json:"defaultModel"`
-	}
-	if b != nil && json.Unmarshal(b, &settings) != nil {
-		return ModelInfo{}, errors.New("invalid agent settings")
-	}
-	for _, m := range models {
-		if m.Provider == settings.Provider && m.ID == settings.Model {
-			return m, nil
-		}
-	}
-	return models[0], nil
-}
-
-// SyncPIDesktopProviders is retained only as an explicit legacy import API.
-// Production clients never call it implicitly. Tests must set HOME to a fixture.
-func SyncPIDesktopProviders(targetAgentDir string) (string, []string, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", nil, errors.New("resolve provider import home failed")
-	}
-	if err := ImportProviders(filepath.Join(home, ".pi/agent/models.json"), targetAgentDir); err != nil {
-		return "", nil, err
-	}
-	models, err := ListModels(targetAgentDir)
-	if err != nil {
-		return "", nil, err
-	}
-	if len(models) == 0 {
-		return "", nil, errors.New("no configured or safely discovered models")
-	}
-	primary, err := DefaultModel(targetAgentDir)
-	if err != nil {
-		return "", nil, err
-	}
-	ids := []string{primary.ID}
-	for _, m := range models {
-		if m.Provider == primary.Provider && m.ID == primary.ID {
-			continue
-		}
-		ids = append(ids, m.ID)
-	}
-	return primary.Provider, ids, nil
 }
 
 // ReadModelsFile reads models.json from agentDir.
@@ -462,15 +409,4 @@ func WriteModelsFile(agentDir string, mf ModelsFile) error {
 		return errors.New("encode models file failed")
 	}
 	return atomicPrivateWrite(filepath.Join(agentDir, "models.json"), out)
-}
-
-// ProbeModels connects to a provider endpoint and queries its /models list.
-func ProbeModels(ctx context.Context, apiType, baseURL, apiKey string) ([]ModelSpec, error) {
-	if baseURL == "" {
-		return nil, errors.New("baseUrl is required")
-	}
-	if apiType == "" {
-		apiType = "openai-completions"
-	}
-	return ProbeModelsWithAuth(ctx, apiType, baseURL, apiKey, false)
 }

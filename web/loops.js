@@ -3,7 +3,7 @@
 (function () {
   "use strict";
   const $ = id => document.getElementById(id);
-  const el = (tag, cls, text) => { const node = document.createElement(tag); node.className = cls; if (text !== undefined) node.textContent = text; return node; };
+  const { node: el } = window.BotsTeamDom;
   const pendingKey = "botsteam_pending_loops";
   const ended = job => !!job.ends_at && Date.parse(job.ends_at) <= Date.now();
   const resumable = job => job.status === "paused" && !job.current_task_id && (job.mode === "interval" || job.runs < job.max_runs) && !ended(job);

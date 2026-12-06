@@ -17,25 +17,34 @@ import (
 
 func toolRunFixture(t *testing.T, afterBegin ...func()) (*ToolRun, *helperServer, string) {
 	t.Helper()
+	return toolRunFixtureRejecting(t, "", afterBegin...)
+}
+
+// toolRunFixtureRejecting answers reject like a helper that predates that kind.
+func toolRunFixtureRejecting(t *testing.T, reject string, afterBegin ...func()) (*ToolRun, *helperServer, string) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	root, _ := filepath.EvalSymlinks(t.TempDir())
-	private, _ := filepath.EvalSymlinks(t.TempDir())
+	root := evalSymlinks(t, t.TempDir())
+	private := evalSymlinks(t, t.TempDir())
 	release := filepath.Join(private, "release-test")
 	if err := os.Mkdir(release, 0700); err != nil {
 		t.Fatal(err)
 	}
-	h := &helperServer{path: release, private: private, instance: "fixture", epoch: 1, ready: true, toolsOnly: true, workspaces: map[string]*FileWorkspace{}, runs: map[string]*helperRun{}}
+	h := &helperServer{path: release, private: private, instance: "fixture", epoch: 1, ready: true, workspaces: map[string]*FileWorkspace{}}
 	a, b := io.Pipe()
 	c, d := io.Pipe()
 	h.peer = newPeer(ctx, a, d, 1, func() { a.Close(); d.Close() }, func(ctx context.Context, f frame) (json.RawMessage, error) {
+		if reject != "" && f.Kind == reject {
+			return nil, errors.New("helper request kind forbidden")
+		}
 		out, err := h.handle(ctx, f)
 		if f.Kind == "tools_begin" && err == nil && len(afterBegin) > 0 {
 			afterBegin[0]()
 		}
 		return out, err
-	}, nil)
-	client := newPeer(ctx, c, b, 1, func() { c.Close(); b.Close() }, nil, nil)
+	})
+	client := newPeer(ctx, c, b, 1, func() { c.Close(); b.Close() }, nil)
 	t.Cleanup(func() {
 		client.fail(context.Canceled)
 		h.peer.fail(context.Canceled)
@@ -54,7 +63,7 @@ func toolRunFixture(t *testing.T, afterBegin ...func()) (*ToolRun, *helperServer
 			w.Close()
 		}
 	})
-	conn := &connection{peer: client, status: ConnectionStatus{ID: "test", Stage: "ready", Epoch: 1}, runs: map[string]*remoteTransport{}}
+	conn := &connection{peer: client, status: ConnectionStatus{ID: "test", Stage: "ready", Epoch: 1}}
 	m := &Manager{connections: map[string]*connection{"test": conn}}
 	var ref WorkspaceRef
 	if err := client.call(ctx, "", "resolve", struct{ Path string }{root}, &ref); err != nil {
@@ -139,8 +148,33 @@ func TestToolWireRejectsCredentialsAndLegacyPiLaunch(t *testing.T) {
 	if _, err := h.handle(context.Background(), frame{Kind: "tools_begin", Run: r.request.RunHandle, Body: raw}); err == nil {
 		t.Fatal("Provider environment accepted")
 	}
-	if _, err := h.handle(context.Background(), frame{Kind: "start", Run: "old", Body: json.RawMessage(`{}`)}); err == nil || !strings.Contains(err.Error(), "must stay local") {
-		t.Fatalf("legacy launch: %v", err)
+	// Removed remote-Pi and pre-no-follow kinds fall through to the default.
+	for _, kind := range []string{"start", "stop", "rpc_input", "grep", "find"} {
+		if _, err := h.handle(context.Background(), frame{Kind: kind, Run: "old", Body: json.RawMessage(`{}`)}); err == nil || err.Error() != "helper request kind forbidden" {
+			t.Fatalf("legacy %s: %v", kind, err)
+		}
+	}
+}
+
+func TestHelperInstallAcceptsOnlyToolsOnly(t *testing.T) {
+	hash := strings.Repeat("a", 64)
+	h := &helperServer{}
+	if err := h.install(context.Background(), installRequest{ManifestHash: hash}); !errors.Is(err, ErrUnsupported) || h.ready {
+		t.Fatalf("full remote Pi install: %v ready=%v", err, h.ready)
+	}
+	if err := h.install(context.Background(), installRequest{ManifestHash: "short", ToolsOnly: true}); err == nil || h.ready {
+		t.Fatalf("invalid manifest accepted: %v", err)
+	}
+	if err := h.install(context.Background(), installRequest{ManifestHash: hash, ToolsOnly: true}); err != nil || !h.ready {
+		t.Fatalf("tools-only install: %v", err)
+	}
+	if err := h.install(context.Background(), installRequest{ManifestHash: hash, ToolsOnly: true}); err == nil {
+		t.Fatal("second install accepted")
+	}
+	// The current client's exact wire body still decodes into the helper request.
+	raw, _ := json.Marshal(installRequest{ManifestHash: hash, ToolsOnly: true})
+	if string(raw) != `{"manifest_hash":"`+hash+`","tools_only":true}` {
+		t.Fatalf("install wire body changed: %s", raw)
 	}
 }
 func TestRuntimeHomeConflictDoesNotWeakenDirectoryProtection(t *testing.T) {
@@ -323,5 +357,77 @@ func TestLostToolSessionAdoptsOnlyItsOwnReceipt(t *testing.T) {
 	m.mu.Unlock()
 	if remaining != 0 {
 		t.Fatal("idle lost connection was kept; repeated drops would exhaust the limit")
+	}
+}
+
+// cancelStartedShell runs a long command, cancels it once it has started and
+// returns the Shell error.
+func cancelStartedShell(t *testing.T, r *ToolRun, root, id string) error {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	finished := make(chan error, 1)
+	go func() {
+		_, err := r.Shell(ctx, id, "printf started > "+id+".started; sleep 30; printf leaked > "+id+".leaked", 60)
+		finished <- err
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, err := os.Stat(filepath.Join(root, id+".started")); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("Shell never started")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	select {
+	case err := <-finished:
+		return err
+	case <-time.After(10 * time.Second):
+		t.Fatal("cancel did not join")
+		return nil
+	}
+}
+
+// Codemode cancels calls still running when a sibling call fails. That must
+// stop only the cancelled command; the Run's later SSH calls keep working.
+func TestCancelledShellStopsOnlyThatCommandAndKeepsToolSession(t *testing.T) {
+	r, _, root := toolRunFixture(t)
+	if err := cancelStartedShell(t, r, root, "long"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancel=%v", err)
+	}
+	time.Sleep(200 * time.Millisecond)
+	if _, err := os.Stat(filepath.Join(root, "long.leaked")); !os.IsNotExist(err) {
+		t.Fatal("cancelled command continued")
+	}
+	out, err := r.Shell(context.Background(), "after", "printf ok", 10)
+	if err != nil || out.Output != "ok" || out.Cleanup != "confirmed" {
+		t.Fatalf("later call after a cancelled sibling: %+v %v", out, err)
+	}
+	if _, err := r.Shell(context.Background(), "long", "true", 10); err == nil {
+		t.Fatal("cancelled call ID replayed")
+	}
+	if proof, err := r.Stop(context.Background()); err != nil || proof.Cleanup != "confirmed" {
+		t.Fatalf("proof=%+v %v", proof, err)
+	}
+}
+
+// An older helper without shell_cancel keeps the previous, conservative
+// behaviour: the whole tool session is stopped with a confirmed receipt.
+func TestCancelledShellOnOldHelperStillStopsWholeSession(t *testing.T) {
+	r, _, root := toolRunFixtureRejecting(t, "shell_cancel")
+	if err := cancelStartedShell(t, r, root, "long"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancel=%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "long.leaked")); !os.IsNotExist(err) {
+		t.Fatal("cancelled command continued")
+	}
+	if !r.confirmed() {
+		t.Fatal("fallback did not confirm whole-session cleanup")
+	}
+	if _, err := r.Shell(context.Background(), "after", "true", 10); !errors.Is(err, ErrToolSessionClosed) {
+		t.Fatalf("old helper fallback must close the session: %v", err)
 	}
 }

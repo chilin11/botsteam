@@ -1,7 +1,7 @@
 // User-only history lookup. No persistence, model requests or agent retrieval hooks.
 (function () {
   "use strict";
-  const node = (tag, cls, text) => { const el = document.createElement(tag); el.className = cls; if (text !== undefined) el.textContent = text; return el; };
+  const { node } = window.BotsTeamDom;
   class HistorySearch {
     constructor(options) { this.o = options; this.generation = 0; this.hits = []; this.before = 0; this.loading = false; }
     text(zh, en) { return this.o.language() === "en" ? en : zh; }

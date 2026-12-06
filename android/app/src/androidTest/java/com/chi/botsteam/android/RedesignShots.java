@@ -40,14 +40,20 @@ final class RedesignShots {
         out = new File(host.getTargetContext().getFilesDir(), "native-acceptance/shots"); out.mkdirs();
         NativeUi.setThemeMode(host.getTargetContext(), mode);
         new CredentialStore(host.getTargetContext()).clear(); new DraftStore(host.getTargetContext()).clear();
+        host.getTargetContext().getSharedPreferences("sidebar", 0).edit().remove("tab").commit();
         activity = host.startActivitySync(new Intent(host.getTargetContext(), MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         try {
             await(() -> field("connectButton", TextView.class).isEnabled());
             onMain(() -> { field("urlInput", EditText.class).setText(origin); field("tokenInput", EditText.class).setText("fixture-token-not-a-credential"); });
             Thread.sleep(300); capture("connect");
             onMain(() -> field("connectButton", TextView.class).performClick());
-            await(() -> inDrawer("王者荣耀网页游戏") != null || inDrawer("Native workspace") != null);
+            String recent = lang.equals("zh") ? "最近" : "Recent", projects = lang.equals("zh") ? "项目" : "Projects";
+            await(() -> inDrawer(recent) != null && inDrawer(recent).isSelected());
             Thread.sleep(700); capture("drawer");
+            onMain(() -> click(inDrawer("Bots")));
+            await(() -> inDrawer("Bots") != null && inDrawer("Bots").isSelected()); capture("drawer-bots");
+            onMain(() -> click(inDrawer(projects)));
+            await(() -> inDrawer("王者荣耀网页游戏") != null); capture("drawer-projects");
             onMain(() -> click(inDrawer("王者荣耀网页游戏")));
             await(() -> allText().contains("小地图"));
             Thread.sleep(2500); capture("chat");
@@ -117,7 +123,7 @@ final class RedesignShots {
         while (!target.isClickable() && target.getParent() instanceof View) target = (View) target.getParent();
         target.performClick();
     }
-    private TextView inDrawer(String value) { View drawer = field("drawer", View.class); View view = drawer == null ? null : find(drawer, value, false); return view instanceof TextView ? (TextView) view : null; }
+    private TextView inDrawer(String value) { return field("drawerOpen", Boolean.class) ? DrawerViews.text(field("drawer", View.class), value) : null; }
     private TextView findText(String value) { View view = find(activity.getWindow().getDecorView(), value, false); return view instanceof TextView ? (TextView) view : null; }
     private View byDescription(String... values) { for (String value : values) { View view = find(activity.getWindow().getDecorView(), value, true); if (view != null) return view; } return null; }
     private static View find(View view, String value, boolean description) {

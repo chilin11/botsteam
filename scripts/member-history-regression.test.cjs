@@ -59,7 +59,7 @@ function fixture(task = {}) {
   };
   const window = {addEventListener() {}, removeEventListener() {}};
   const context = {window, document, setTimeout, clearTimeout}; vm.createContext(context);
-  for (const file of ['remote.js', 'activity.js', 'chat-scroll.js', 'member-history.js', 'file-actions.js', 'member-detail.js', 'workbench.js']) vm.runInContext(fs.readFileSync(path.join(__dirname, '../web', file), 'utf8'), context);
+  for (const file of ['dom.js', 'remote.js', 'activity.js', 'chat-scroll.js', 'member-history.js', 'file-actions.js', 'member-detail.js', 'workbench.js']) vm.runInContext(fs.readFileSync(path.join(__dirname, '../web', file), 'utf8'), context);
   const current = {id:'worker', project_id:'A', parent_id:'root', conversation_id:'chat', title:'Real task title', description:'Full task instructions', assigned_employee_id:'fe', status:'running', ...task};
   const parent = {id:'root', project_id:'A', conversation_id:'chat', title:'Real root objective'};
   const tasks = [parent, current], projection = new window.BotsTeamActivity.Projection(); let language = 'en';
@@ -74,6 +74,43 @@ function fixture(task = {}) {
   const tool = (number, run = 'run-1', taskID = current.id) => emit('tool_execution_end', {toolName:'bash', toolCallId:`call-${number}`, args:{command:`check-${number}`}, exitCode:0, summary:`original output ${number}`}, run, taskID);
   return {window, document, options, tasks, current, parent, projection, workbench, container, scroller, emit, tool, setLanguage:value => {language = value;}};
 }
+
+test('exploration is live, reversible, and replayed from the same scoped call IDs', () => {
+  const f = fixture(), log = [], root = f.document.createElement('section');
+  const send = (type, data, run_id = 'r') => {const event = {id:log.length+1, task_id:'worker', run_id, type, payload:typeof data === 'string' ? data : JSON.stringify(data)}; log.push(event); f.projection.ingest(event);};
+  const call = (name, id, extra = {}, stage = 'end') => send(`tool_execution_${stage}`, {toolName:name,toolCallId:id,args:{path:`src/${id}`},...extra});
+  const render = (phase = '') => f.projection.render(root,'worker','r',{english:true,status:'running',phase});
+  call('grep','a'); call('read','b'); call('read','c',{},'start'); render();
+  const group = root.children[0], summary = group.children[0], rows = group.children[1].children;
+  assert.equal(group.tagName,'DETAILS'); assert.equal(group.open,false); assert.equal(summary.textContent,'1 search · 2 reads · Running');
+  group.open = true; const liveRow = rows[2]; liveRow.children[0].emit('click');
+  assert.match(liveRow.textContent,/src\/c/); render('waiting_input'); assert.ok(root.children.includes(liveRow));
+  call('read','c',{isError:true}); render(); assert.equal(root.children[0],group); assert.equal(group.open,true); assert.match(liveRow.textContent,/Failed/);
+  call('read','d'); send('permission_pending',{}); call('ls','e'); call('read','f');
+  call('bash','g',{args:{command:'cat README.md'}}); call('read','h'); call('read','i',{outcomeUnconfirmed:true});
+  call('read','j'); send('text_delta','A finding.'); call('read','k'); call('edit','l'); call('read','m');
+  send('question_pending',{id:'q',project_id:'A',task_id:'worker',run_id:'r',question:'Proceed?',status:'pending'}); call('find','n');
+  send('task_completed',{}); render();
+  const labels = el => el.children.map(row => row._call?.args.path || row._call?.name || row.children[0]?.textContent || row.textContent);
+  const expected = labels(root); assert.deepEqual(expected.slice(0,11),['1 search · 1 read','src/c','src/d','1 read · 1 listing','bash','src/h','src/i','src/j','A finding.','src/k','src/l']);
+  assert.equal(root.children.at(-1)._call.name,'find');
+  const replay = new f.window.BotsTeamActivity.Projection(), other = f.document.createElement('div');
+  for(const event of log) replay.ingest(event); replay.render(other,'worker','r',{english:true});
+  assert.deepEqual(labels(other),expected); assert.equal(other.children[0].open,false);
+});
+
+test('read groups respect frozen history prefix, run boundaries and truthful repeated-path counts', async () => {
+  const f = fixture();
+  const read = (i,run) => f.emit('tool_execution_end',{toolName:'read',toolCallId:String(i),args:{path:'same.go'}},run);
+  for(let i=0;i<62;i++)read(i,'r1');
+  await f.workbench.inspectMember(f.current.id);
+  const trace=f.workbench.memberView.trace, older=find(trace,'member-history-body'), prefix=older.children[0];
+  assert.equal(prefix.children[0].textContent,'38 reads');
+  const r1=trace._runViews.get('r1'); assert.equal(r1.children[1].children[0].textContent,'24 reads');
+  read(62,'r1'); read(0,'r2'); await f.workbench.renderMember(f.current.id);
+  assert.equal(older.children[0],prefix); assert.equal(prefix.children[1].children.length,38);
+  assert.equal(r1.children[1].children[0].textContent,'25 reads'); assert.equal(trace._runViews.get('r2').children[0]._call.args.path,'same.go');
+});
 
 test('member history freezes a 620-record Run prefix and preserves opened row, focus owner and selection nodes through live/terminal updates', async () => {
   const f = fixture(); f.options.planWork = () => ({batch:{id:'plan-event-7', number:3, title:'Real dispatch'}});
@@ -142,15 +179,40 @@ test('member history mainScope keeps old roots complete and open when another ro
   f.tasks.splice(0, 1);
   for (let i = 0; i < 80; i++) f.tool(i, 'first'); f.emit('task_completed', {}, 'first');
   const next = {...f.current, id:'main-next', title:'Next real request', status:'running', created_at:'2026-01-01T00:01:00Z'}; f.tasks.push(next); f.tool(80, 'second', next.id);
-  await f.workbench.inspectMember(f.current.id);
+  await f.workbench.inspectMember(next.id);
   const trace = f.workbench.memberView.trace, group = find(trace, 'member-history-group'); group.open = true;
   const third = {...next, id:'main-third', created_at:'2026-01-01T00:02:00Z'}; f.tasks.push(third); f.tool(81, 'third', third.id);
   await f.workbench.renderMember(f.workbench.inspectedTaskID);
   assert.equal(f.workbench.memberView.trace, trace); assert.equal(group.open, true); assert.equal(find(trace, 'member-history-group'), group);
   assert.equal(descendants(trace).filter(el => has(el, 'activity-tool')).length, 82);
-  assert.equal(f.workbench.inspectedTaskID, third.id);
+  assert.equal(f.workbench.inspectedTaskID, third.id, 'inspecting the newest turn follows later turns');
   const child = {...f.current, id:'child', parent_id:'main-old', status:'running'}; f.tasks.push(child); f.emit('text_delta', 'Only this member.', 'child-run', child.id);
   await f.workbench.inspectMember(child.id); assert.match(f.workbench.memberView.trace.textContent, /Only this member/); assert.doesNotMatch(f.workbench.memberView.trace.textContent, /check-/);
+});
+
+test('clicking an older coordinator turn pins and opens that turn; another Bot root never joins or takes over', async () => {
+  const f = fixture({id:'main-old', parent_id:'', channel:'project', status:'completed', title:'Old team turn', created_at:'2026-01-01T00:00:00Z'});
+  f.tasks.splice(0, 1);
+  for (let i = 0; i < 80; i++) f.tool(i, 'first'); f.emit('task_completed', {}, 'first');
+  const latest = {...f.current, id:'main-new', title:'Newest team turn', created_at:'2026-01-01T00:02:00Z'}; f.tasks.push(latest); f.tool(80, 'second', latest.id);
+  const member = {...f.current, id:'member-continue', assigned_employee_id:'other-bot', title:'Continue: page', status:'completed', created_at:'2026-01-01T00:01:00Z'};
+  const queued = {...f.current, id:'queued', status:'pending', created_at:'2026-01-01T00:03:00Z'}; f.tasks.push(member, queued); f.tool(99, 'member-run', member.id);
+  await f.workbench.inspectMember('main-old');
+  assert.equal(f.workbench.inspectedTaskID, 'main-old'); assert.equal(find(f.container, 'member-inspector-title').textContent, 'Old team turn');
+  const trace = f.workbench.memberView.trace;
+  assert.equal(find(trace._turnViews.get('main-old').body, 'member-history-group'), undefined, 'the clicked turn is not folded as earlier history');
+  assert.equal(trace._turnViews.has('member-continue'), false, "another Bot's root is not part of this Bot's main chat");
+  f.tool(81, 'second', latest.id); await f.workbench.renderMember(f.workbench.inspectedTaskID);
+  assert.equal(f.workbench.inspectedTaskID, 'main-old', 'a pinned turn stays pinned while newer turns stream');
+  await f.workbench.inspectMember('main-new'); assert.equal(f.workbench.inspectedTaskID, 'main-new', 'a queued root does not take over the header');
+});
+
+test('a member the user continued opens its newest continuation', async () => {
+  const f = fixture({status:'failed', control:{revision:1, replacement_task_id:'cont'}});
+  const cont = {...f.current, id:'cont', title:'Continue: Real task title', status:'running', control:{revision:0, retry_of:'worker'}}; f.tasks.push(cont);
+  f.emit('text_delta', 'Continuation work.', 'cont-run', cont.id);
+  await f.workbench.inspectMember('worker');
+  assert.equal(f.workbench.inspectedTaskID, 'cont'); assert.match(f.workbench.memberView.trace.textContent, /Continuation work/);
 });
 
 test('member history keeps pending questions outside the old prefix and uses truthful parent scope when batch is unavailable', async () => {

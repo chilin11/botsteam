@@ -8,53 +8,24 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sort"
 	"strings"
 	"sync"
 	"time"
 )
 
-// RunSetup binds a task-scoped extension/environment. Cleanup runs after the process exits.
-type RunSetup struct {
-	ExtensionPath string
-	WorkDir       string // private local CWD when project tools execute over SSH
-	Env           map[string]string
-	MCPSnapshot   json.RawMessage
-	Cleanup       func()
-	// SSH targets use the SAME local Client and model configuration. The factory
-	// binds remote tools without exporting Provider credentials. RemoteEpoch and
-	// CleanupProof fence and confirm the remote Shell session. RemoteFence, when
-	// set, returns the CURRENT fence: a lost connection may be replaced by a new
-	// tool session after the old one's cleanup receipt was confirmed.
-	ClientFactory func(piruntime.Config, RemoteSession) (*piruntime.Client, error)
-	RemoteEpoch   string
-	RemoteFence   func() string
-	CleanupProof  func(context.Context) (json.RawMessage, error)
-}
-
-// remoteFence is the fence to settle: the current one after any rebind.
-func (s RunSetup) remoteFence() string {
-	if s.RemoteFence != nil {
-		if fence := s.RemoteFence(); fence != "" {
-			return fence
-		}
-	}
-	return s.RemoteEpoch
-}
-
-// RemoteSession names private remote Pi history using the same local planning
-// (key, exclusivity, IDs). MustExist is set when resuming a yielded Leader.
-type RemoteSession struct {
-	Key, ID   string
-	MustExist bool
-}
 type Options struct {
 	MaxConcurrentRuns int
 	PiPath            string
 	AgentDir          string // read-only template; each Pi client owns a private snapshot
-	SkillDir          string // deprecated/ignored: Skills are DB-only, never materialized
 	PrepareRun        func(context.Context, *core.Task, *core.Project, *core.Employee, string) (RunSetup, error)
-	CleanupTimeout    time.Duration // starts on cleanup, never at prompt submission
+	ACPTransport      func(rewrite func(string) string) piruntime.TransportFactory // Antigravity Bots over ACP (acp.go); nil disables
+	// ACPRotateAccount switches, if the user enabled it, from the Antigravity
+	// account the stopped session (Pi SessionDir/SessionID) used to the next
+	// signed-in one this task has not tried.
+	ACPRotateAccount func(sessionDir, sessionID string, tried []string) (fromID, from, to string, err error)
+	ACPBrowserMode   func() string // headless or unavailable; not a live connection check
+	SSHMCPAvailable  func() bool   // Probe the current managed ACP runtime at admission and execution.
+	CleanupTimeout   time.Duration // starts on cleanup, never at prompt submission
 	// SessionDir (private, 0700) persists Leader team-turn sessions across yields so
 	// the resumed Leader keeps its history and cached prefix. Empty = ephemeral.
 	SessionDir      string
@@ -75,6 +46,8 @@ type job struct {
 	yield                           chan struct{}
 	err                             error
 	runID, phase                    string
+	runProvider                     string         // effective provider (chat override/fallback); guarded by Engine.mu
+	loopSubmitted                   int            // ordinary Loop prompts sent across attempts; owned by execute
 	questionsClosed                 bool           // guarded by Engine.mu; closed before attempt teardown
 	loopAdmission                   *loopAdmission // interval's non-blocking first execution reservation
 	steerMu                         sync.Mutex     // fences RPC sends against attempt teardown
@@ -83,6 +56,10 @@ type job struct {
 	steerBlockedID, steerBlockedRun string         // uncertain RPC; guarded by Engine.mu
 	memory                          *memoryState   // reference checkpoints; guarded by Engine.mu
 	missingRoot                     string         // unavailable local project folder for the current attempt
+	childrenSettled                 bool           // waitChildren saw every child settled; guarded by Engine.mu
+	fallback                        *modelFallback // this execution's one switch to the Bot's fallback model
+	acpRotation                     *acpRotation   // latest automatic Antigravity account switch
+	acpTried                        []string       // Antigravity accounts this task already left
 }
 type Engine struct {
 	store                  *store.Store
@@ -108,6 +85,9 @@ type Engine struct {
 
 	workerSessions sync.Map                    // shared member-session directory -> exclusive task ID
 	cacheWindows   *cacheWindows               // learned per-model window in which a continued session stays cached
+	idleCompact    *idleCompactionState        // opt-in idle compaction before prompt cache expiry
+	commandHub     *CommandOutputHub           // bounded live stdout/stderr buffer bypassing SQLite
+	prefixStagger  *prefixStagger              // cold-start single-flight coordination for concurrent sibling shards
 	questions      map[string]*pendingQuestion // live Run-bound user decisions; guarded by mu
 	loopStop       chan struct{}
 	loopDone       chan struct{}
@@ -126,6 +106,9 @@ func NewEngine(s *store.Store, opts Options) *Engine {
 	e := &Engine{store: s, opts: opts, sem: make(chan struct{}, opts.MaxConcurrentRuns), jobs: map[string]*job{}, activeRuns: map[string]*piruntime.Client{}, stopping: map[string]bool{}, roots: map[string]*rootLease{}, changed: make(chan struct{}), subscribers: map[chan core.Event]struct{}{}}
 	e.remoteReservations = map[string]func(){}
 	e.cacheWindows = newCacheWindows(opts.SessionDir)
+	e.idleCompact = newIdleCompactionState(opts.SessionDir)
+	e.commandHub = newCommandOutputHub()
+	e.prefixStagger = newPrefixStagger()
 	e.loopStop, e.loopDone = make(chan struct{}), make(chan struct{})
 	ctx, cancel := context.WithTimeout(context.Background(), opts.CleanupTimeout)
 	defer cancel()
@@ -254,7 +237,7 @@ func (e *Engine) submit(ctx context.Context, req SubmitTaskRequest, insideFence 
 			id = p.DefaultEmployeeID
 		}
 	}
-	emp, err := e.dispatchEmployee(ctx, id)
+	emp, err := e.submitEmployee(ctx, id, mode, req.Loop != nil, remoteProject(p)) // acp.go
 	if err != nil {
 		return nil, err
 	}
@@ -277,7 +260,7 @@ func (e *Engine) submit(ctx context.Context, req SubmitTaskRequest, insideFence 
 		defer cancel()
 		return nil, errors.Join(err, e.store.FinalizeTask(cleanup, t.ID, "", core.TaskFailed, core.RunFailed, "Task creation audit failed", err.Error(), nil))
 	}
-	j := e.newJobLocked(context.Background(), t)
+	j := e.newJobLocked(acpRootContext(ctx, t, p), t)
 	j.admitted = emp
 	go e.run(j)
 	return t, nil
@@ -287,7 +270,14 @@ func (e *Engine) DelegateSubtask(ctx context.Context, parentTaskID, assignedBotI
 }
 
 func (e *Engine) delegateSubtask(ctx context.Context, parentTaskID, assignedBotID, title, description string, upstreamHandoff *core.HandoffContract, assessment *WorkAssessment, dependencyTaskIDs ...string) (*core.Task, error) {
+	return e.delegateSubtaskMode(ctx, parentTaskID, assignedBotID, title, description, upstreamHandoff, assessment, false, dependencyTaskIDs...)
+}
+
+func (e *Engine) delegateSubtaskMode(ctx context.Context, parentTaskID, assignedBotID, title, description string, upstreamHandoff *core.HandoffContract, assessment *WorkAssessment, readOnly bool, dependencyTaskIDs ...string) (*core.Task, error) {
 	if err := assessment.validate(); err != nil {
+		return nil, err
+	}
+	if err := validateReadOnly(readOnly, assessment); err != nil {
 		return nil, err
 	}
 	e.mu.Lock()
@@ -321,16 +311,12 @@ func (e *Engine) delegateSubtask(ctx context.Context, parentTaskID, assignedBotI
 	if workflowLoop(parent) {
 		return nil, errWorkflowLoopOnly
 	}
-	emp, err := e.dispatchEmployee(ctx, assignedBotID)
-	if err != nil {
-		return nil, err
-	}
 	var receipt *PlanReceipt
 	if assessment != nil {
-		if parentJob == nil || parent.Mode != core.ModeLeader || emp.Role == "leader" {
+		if parentJob == nil || parent.Mode != core.ModeLeader {
 			return nil, errors.New("assessed delegation requires an active coordinator and a member target")
 		}
-		id, hash := singlePlanIdentity(assignedBotID, title, description, upstreamHandoff, dependencyTaskIDs, assessment)
+		id, hash := singlePlanIdentity(assignedBotID, title, description, upstreamHandoff, dependencyTaskIDs, assessment, readOnly)
 		existing, err := e.store.TaskPlan(ctx, parent.ID, id)
 		if err != nil {
 			return nil, err
@@ -343,6 +329,14 @@ func (e *Engine) delegateSubtask(ctx context.Context, parentTaskID, assignedBotI
 			return e.store.GetTask(ctx, prior.Tasks[0].TaskID)
 		}
 		receipt = &PlanReceipt{ID: id, Summary: title, Hash: hash}
+	}
+	target, err := e.delegationEmployeeFor(ctx, parent, parentJob, assignedBotID, false, assessment, readOnly)
+	if err != nil {
+		return nil, err
+	}
+	emp := target.Employee
+	if assessment != nil && emp.Role == "leader" {
+		return nil, errors.New("assessed delegation requires a member target")
 	}
 	children, err := e.store.ListSubtasks(ctx, parent.ID)
 	if err != nil {
@@ -372,15 +366,16 @@ func (e *Engine) delegateSubtask(ctx context.Context, parentTaskID, assignedBotI
 		ParentID:           parent.ID,
 		Title:              title,
 		Description:        description,
-		AssignedEmployeeID: assignedBotID,
+		AssignedEmployeeID: emp.ID,
 		Mode:               core.ModeDirect,
 		Status:             core.TaskPending,
+		ReadOnly:           readOnly,
 		InputHandoff:       upstreamHandoff,
 		DependencyTaskIDs:  dependencyTaskIDs,
 	}
 	var payload []byte
 	if receipt != nil {
-		receipt.Tasks = []PlanNode{{Key: "work", TaskID: child.ID, EmployeeID: emp.ID, Title: title, Assessment: assessment, Level: emp.TaskLevel}}
+		receipt.Tasks = []PlanNode{{Key: "work", TaskID: child.ID, EmployeeID: emp.ID, Title: title, ReadOnly: readOnly, Assessment: assessment, Level: emp.TaskLevel}}
 		payload, _ = json.Marshal(receipt)
 	}
 	err = e.store.CreateDispatchTasks(ctx, []*core.Task{child}, string(payload))
@@ -388,13 +383,17 @@ func (e *Engine) delegateSubtask(ctx context.Context, parentTaskID, assignedBotI
 		return nil, fmt.Errorf("create child task: %w", err)
 	}
 	if receipt == nil {
-		_ = e.emit(ctx, child.ID, "", "task_created", fmt.Sprintf("Delegated from %s to %s: %s", parent.ID, child.AssignedEmployeeID, child.Title))
+		owner := emp.ID
+		if emp.ID != assignedBotID {
+			owner += " (configured fallback for " + assignedBotID + ")"
+		}
+		_ = e.emit(ctx, child.ID, "", "task_created", fmt.Sprintf("Delegated from %s to %s: %s", parent.ID, owner, child.Title))
 	}
 	childContext := context.Background()
 	if parentJob != nil {
 		childContext = parentJob.ctx
 	}
-	j := e.newJobLocked(childContext, child)
+	j := e.newJobLocked(acpChildContext(childContext, child, target.allowACP), child)
 	j.admitted = emp
 	if parentJob != nil {
 		select {
@@ -477,31 +476,6 @@ func (e *Engine) RuntimeActivity() (runs, jobs, cleanup int) {
 	return len(e.activeRuns), len(e.jobs) + len(e.compactions), len(e.remoteReservations)
 }
 
-// LiveProjectIDs lists projects with registered local work (queued, running or
-// waiting tasks and context compactions), so the sidebar can mark projects
-// whose Bots are busy. Cleanup-only reservations are not live work.
-func (e *Engine) LiveProjectIDs() []string {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	seen := map[string]bool{}
-	out := []string{}
-	add := func(id string) {
-		if id != "" && !seen[id] {
-			seen[id] = true
-			out = append(out, id)
-		}
-	}
-	for _, j := range e.jobs {
-		add(j.projectID)
-	}
-	for _, c := range e.compactions {
-		if c != nil && c.task != nil {
-			add(c.task.ProjectID)
-		}
-	}
-	sort.Strings(out)
-	return out
-}
 func (e *Engine) AgentDir() string { return e.opts.AgentDir }
 func (e *Engine) CancelTask(ctx context.Context, id string) error {
 	_, err := e.InterruptTask(ctx, id, InterruptRequest{})
@@ -629,7 +603,7 @@ func (e *Engine) PivotWorkflow(ctx context.Context, projectID, newGoal string) (
 	if p == nil {
 		return nil, fmt.Errorf("project %s not found", projectID)
 	}
-	if _, err = e.dispatchEmployee(ctx, p.LeaderEmployeeID); err != nil {
+	if _, err = e.submitEmployee(ctx, p.LeaderEmployeeID, core.ModeLeader, false, remoteProject(p)); err != nil {
 		return nil, err
 	}
 	wips, err := e.stop(ctx, projectID, "", true)
@@ -704,13 +678,9 @@ type rootLease struct {
 	count int
 }
 
-func (e *Engine) acquire(ctx context.Context, root string) (func(), error) {
-	return e.acquireLane(ctx, root, "", nil)
-}
-
 // Different conversations can share a workspace subject to the global run
 // limit. Same-conversation ordering is enforced separately.
-func (e *Engine) acquireLane(ctx context.Context, root, _ string, onSlotWait func()) (func(), error) {
+func (e *Engine) acquireLane(ctx context.Context, root string, onSlotWait func()) (func(), error) {
 	e.mu.Lock()
 	if l := e.roots[root]; l != nil {
 		l.count++
@@ -766,6 +736,7 @@ func (e *Engine) UnsubscribeEvents(ch chan core.Event) {
 func (e *Engine) RecordHostEvent(ctx context.Context, taskID, runID, kind, payload string) error {
 	if kind == "model_observation" {
 		e.cacheWindows.observe(runID, payload, time.Now())
+		e.prefixStagger.observeRun(runID)
 	}
 	return e.emit(ctx, taskID, runID, kind, payload)
 }

@@ -88,6 +88,7 @@ app.whenReady().then(async () => {
   await win.loadURL(baseURL);
   // Exercise the real settings controller/preload/IPC despite denied browser
   // clipboard permissions. The native sink is fake: no system clipboard I/O.
+  await win.webContents.executeJavaScript(fs.readFileSync(path.join(__dirname, '../web/dom.js'), 'utf8'));
   await win.webContents.executeJavaScript(fs.readFileSync(path.join(__dirname, '../web/remote-access.js'), 'utf8'));
   const tokenCopied = await win.webContents.executeJavaScript(`(async () => {
     const root = document.createElement('div'); root.id = 'remote-access-settings'; document.body.append(root);
@@ -262,15 +263,32 @@ app.whenReady().then(async () => {
   const beforeFocus = BrowserWindow.getFocusedWindow();
   await cmd(B, 'navigate', { url: fixtureURL + '/b' });
   assert.equal(host.pages.get(B).cdp.isAttached(host.pages.get(B).view.webContents), false);
+  const guest = host.pages.get(B).view.webContents;
+  await guest.executeJavaScript(`window.hiddenFrames = 0;
+    requestAnimationFrame(function tick() {
+      window.hiddenFrames++; requestAnimationFrame(tick);
+    }); true;`);
+  const assertGuestSleeps = async label => {
+    const observe = () => guest.executeJavaScript('({ state: document.visibilityState, frames: window.hiddenFrames })');
+    const first = await observe();
+    await sleep(180);
+    const last = await observe();
+    assert.equal(last.state, 'hidden', label);
+    assert.equal(last.frames, first.frames, label);
+  };
   assert((await cmd(B, 'console')).messages.some(message => message.text.includes('fixture loaded')), 'first console must attach and read existing page logs');
   assert.equal(host.visibleScope, A);
   assert.equal(BrowserWindow.getFocusedWindow(), beforeFocus);
   let snapshot = await cmd(B, 'snapshot');
   assert.match(snapshot.tree, /- e\d+ RootWebArea/);
+  await assertGuestSleeps('console and snapshot must not keep a hidden guest rendering');
   let uid = snapshot.tree.match(/- (e\d+) textbox "Name"/)[1];
   await assert.rejects(cmd(B, 'fill', { uid, snapshot_id: 'old', text: 'no' }), /Stale snapshot/);
   await cmd(B, 'fill', { uid, snapshot_id: snapshot.snapshot_id, text: 'hello Chromium' });
   assert.equal(await evalPage(B, 'document.querySelector("input").value'), 'hello Chromium');
+  await evalPage(B, 'document.querySelector("input").setSelectionRange(14,14)');
+  await cmd(B, 'cdp', { method: 'Input.insertText', params: { text: '!' } });
+  assert.equal(await evalPage(B, 'document.querySelector("input").value'), 'hello Chromium!');
   snapshot = await cmd(B, 'snapshot');
   uid = snapshot.tree.match(/- (e\d+) textbox "Name"/)[1];
   await cmd(B, 'fill', { uid, snapshot_id: snapshot.snapshot_id, text: '' });
@@ -293,6 +311,10 @@ app.whenReady().then(async () => {
   assert(!nativeImage.createFromBuffer(Buffer.from(image.image_base64, 'base64')).isEmpty());
   assert.equal(host.backing.isVisible(), false); assert.equal(host.visibleScope, A);
   assert.equal(BrowserWindow.getFocusedWindow(), beforeFocus);
+  await assertGuestSleeps('after trusted input and screenshot');
+  assert.equal(await evalPage(B, 'new Promise(resolve => requestAnimationFrame(() => resolve(document.visibilityState)))'), 'visible');
+  await assert.rejects(evalPage(B, 'throw new Error("fixture evaluation failure")'), /fixture evaluation failure/);
+  await assertGuestSleeps('after asynchronous evaluation and a failing command');
   for (const expression of ['Promise.resolve("x".repeat(70000))', '"汉😀\\\"\\n".repeat(20000)']) {
     const long = await cmd(B, 'evaluate', { expression });
     assert.equal(long.value.truncated, true); assert(Buffer.byteLength(JSON.stringify(long), 'utf8') <= 65536);

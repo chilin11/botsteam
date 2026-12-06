@@ -42,7 +42,7 @@ function fixture() {
   document.getElementById=id=>{assert.equal(id,'question-stack');return container;};
   let handler=async()=>response([]);const calls=[],notices=[];
   const context={window:{},document,currentProject:{id:'p'},currentView:{type:'project',id:'p'},currentConversationId:'',currentLang:'en',employees:[{id:'frontend',name:'Frontend'}],employeeDisplayName:employee=>employee.name,showNotice:(text,error)=>notices.push({text,error}),apiFetch:(url,options)=>{calls.push({url,options:options&&plain(options)});return handler(url,options);}};
-  vm.createContext(context);vm.runInContext(source,context);
+  vm.createContext(context);vm.runInContext(web('dom.js'),context);vm.runInContext(source,context);
   // Execute the actual app visibility predicate and Inbox constructor wiring,
   // rather than duplicating the project/conversation/Bot policy in this test.
   const predicate=app.match(/  function taskInCurrentView\(task\) \{[^]*?\n  \}/)?.[0];
@@ -179,14 +179,17 @@ test('app stream-ready recovery, question scheduling, language and empty workspa
   const html=web('index.html');
   assert.ok(html.indexOf('src="questions.js"')<html.indexOf('src="app.js"'));assert.match(html,/<dialog class="question-dialog"[^]*?<section class="question-stack"/);assert.doesNotMatch(html,/pending-inbox/);
   assert.match(app,/changed:\(\)=>\{questionDialog\?\.refresh\(\);window\.BotsTeamLoops\?\.syncAttention\(\{loops:conversationsUI\?\.loopConversations,questions:/);assert.match(app,/new window\.BotsTeamPrompts\.QuestionDialog/);
-  assert.match(app,/stream_ready[^]*?questionInbox\?\.refresh\(\)/);assert.match(app,/questionInbox\?\.event\(ev,replay\)/);
-  assert.match(app,/ev\.type\.startsWith\("question_"\)[^\n]*scheduleTaskRefresh\(\)/);assert.match(app,/ev\.type\.startsWith\("question_"\)[^\n]*scheduleTimelineRender\(\)/);
-  assert.match(app,/function updateWorkspaceUI\(\)[^]*?questionInbox\?\.render\(\)/);assert.match(app,/function applyI18n\(\)[^]*?questionInbox\?\.render\(\)/);assert.match(app,/function activateProject\([^]*?questionInbox\?\.reset\(\)/);
+  assert.match(app,/ready:catchUp=>[^\n]*questionInbox\?\.refresh\(\)/);assert.match(app,/questionInbox\?\.event\(ev,replay\)/);
+  assert.match(app,/const changesTasks = [^\n]*ev\.type\.startsWith\("question_"\)/);assert.match(app,/ev\.type\.startsWith\("question_"\)[^\n]*scheduleTimelineRender\(\)/);
+  assert.match(app,/function updateWorkspaceUI\(\)[^]*?questionInbox\?\.render\(\)/);assert.match(app,/function activateProject\([^]*?questionInbox\?\.reset\(\)/);
+  // renderPermissions owns the inbox render; language changes and timeline renders reach it through that single call.
+  assert.match(app,/function renderPermissions\([^)]*\) \{\n[^\n]*\n\s*questionInbox\?\.render\(\);/);
+  for(const name of ['applyI18n','filterAndRenderTimeline']){const body=app.slice(app.indexOf(`function ${name}(`));const end=body.indexOf('\n  }\n');assert.match(body.slice(0,end),/renderPermissions\(\)/,name);assert.doesNotMatch(body.slice(0,end),/questionInbox\?\.render\(\)/,`${name} does not render the inbox twice`);}
 });
 
 test('waiting-input is distinct from capability approvals in message/activity/Pipeline projections',()=>{
   const document={createElement:tag=>new Element(document,tag)};document.body=new Element(document);document.activeElement=document.body;
-  const context={window:{},document};vm.createContext(context);for(const file of ['messages.js','activity.js','pipeline.js'])vm.runInContext(web(file),context);
+  const context={window:{},document};vm.createContext(context);for(const file of ['dom.js','messages.js','activity.js','pipeline.js'])vm.runInContext(web(file),context);
   const projection=new context.window.BotsTeamMessageProjection(),q=question();projection.ingest(event('question_pending',q,{id:1}));
   const task={id:'task',status:'running',project_id:'p',created_at:'2026-01-01T00:00:00Z'},reply=()=>projection.project([task]).find(entry=>entry.kind==='reply');assert.equal(reply().activity.kind,'waiting_input');
   projection.ingest(event('question_answered',{...q,status:'answered'},{id:2}));assert.notEqual(reply().activity.kind,'waiting_input');projection.ingest(event('question_pending',q,{id:3}));projection.ingest(event('task_completed',q,{id:4}));assert.equal(reply().activity,null);
@@ -197,13 +200,16 @@ test('waiting-input is distinct from capability approvals in message/activity/Pi
 test('actual SSE wiring suppresses replay, refreshes on stream_ready and ignores superseded sources',async()=>{
   const f=fixture(),sources=[],scheduled={tasks:0,timeline:0},q=question();
   Object.assign(f.context,{timelineLoad:null,timelineReplayed(){},eventSource:null,taskStreams:{},streamState:'',statusReachable:false,messageProjection:null,activityProjection:null,lastLoadedTasks:[],taskCards:{},workbench:null,renderConnectionStatus(){},loadTasks(){},pollPermissions(){},scheduleWorkspaceRefresh(){},scheduleTaskRefresh(){scheduled.tasks++;},scheduleTimelineRender(){scheduled.timeline++;},EventSource:class{constructor(url){this.url=url;this.listeners={};sources.push(this);}addEventListener(type,fn){this.listeners[type]=fn;}close(){this.closed=true;}}});
+  vm.runInContext(web('project-history.js'),f.context);
+  Object.assign(f.context,{clearTimeout,setTimeout,currentView:{type:'project'},conversationsUI:null,currentConversationId:'',syncMemberStream(){}});
   for(const name of ['startSSE','handleStreamEvent']){
     const fn=app.match(new RegExp(`  function ${name}\\([^]*?\\n  \\}`))?.[0];assert.ok(fn);vm.runInContext(fn,f.context);
   }
+  vm.runInContext(app.slice(app.indexOf('  const streams = new window.BotsTeamProjectHistory.Streams('),app.indexOf('  function startSSE(')),f.context);
   f.setAPI(async()=>response([q]));f.context.startSSE();const first=sources[0];assert.match(first.url,/project_id=p/);
   first.onmessage({data:JSON.stringify(event('question_pending',q,{id:1}))});assert.equal(f.container.hidden,true);assert.equal(f.calls.length,0);
   first.listeners.stream_ready();await tick();assert.deepEqual(ids(f),['q']);assert.equal(f.calls.length,1,'stream-ready GET restores the replayed pending question');
-  const live=question({id:'live'});first.onmessage({data:JSON.stringify(event('question_pending',live,{id:2}))});assert.deepEqual(ids(f),['q','live']);assert.equal(scheduled.tasks,2);assert.equal(scheduled.timeline,2);
+  const live=question({id:'live'});first.onmessage({data:JSON.stringify(event('question_pending',live,{id:2}))});assert.deepEqual(ids(f),['q','live']);assert.equal(scheduled.tasks,1,'only live events queue task refreshes; replay reconciles at stream_ready');assert.equal(scheduled.timeline,2);
   first.onmessage({data:JSON.stringify(event('question_answered',{...q,status:'answered'},{id:3}))});assert.deepEqual(ids(f),['live']);
   first.onerror();first.onmessage({data:JSON.stringify(event('question_pending',question({id:'replayed'}),{id:4}))});assert.deepEqual(ids(f),['live']);
   f.context.startSSE();assert.equal(first.closed,true);first.onmessage({data:JSON.stringify(event('question_pending',question({id:'obsolete-source'}),{id:5}))});assert.deepEqual(ids(f),['live']);

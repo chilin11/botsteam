@@ -79,6 +79,12 @@ func (c *Client) checkImageInput(ctx context.Context, images []ImageContent) err
 
 // PromptWithImages accepts only a new turn, never a queued or steered prompt.
 func (c *Client) PromptWithImages(ctx context.Context, message string, images []ImageContent) (string, error) {
+	return c.PromptWithImagesBeforeWrite(ctx, message, images, nil)
+}
+
+// PromptWithImagesBeforeWrite calls beforeWrite synchronously after local validation,
+// just before writing the prompt to Pi. A hook error prevents the write.
+func (c *Client) PromptWithImagesBeforeWrite(ctx context.Context, message string, images []ImageContent, beforeWrite func() error) (string, error) {
 	c.promptMu.Lock()
 	defer c.promptMu.Unlock()
 	if len(images) > 0 {
@@ -100,7 +106,7 @@ func (c *Client) PromptWithImages(ctx context.Context, message string, images []
 	if len(images) > 0 {
 		fields["images"] = images
 	}
-	r, err := c.Call(ctx, "prompt", fields)
+	r, err := c.call(ctx, "prompt", fields, beforeWrite)
 	var data struct {
 		Disposition string `json:"disposition"`
 	}

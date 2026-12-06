@@ -15,6 +15,7 @@ func TestFailureDiagnosisIsAllowlisted(t *testing.T) {
 	}{
 		{`{"error":{"type":"authentication_error","message":"Bearer secret-token"}}`, "authentication", "", 0},
 		{`HTTP 429: https://secret.example/?token=private`, "rate_limit", "", 429},
+		{"botsteam_upstream_cooldown", "rate_limit", "upstream_pool_cooldown", 429},
 		{`Fixture API error (404): {"code":404,"message":"resource not found: secret-token"}`, "not_found", "", 404},
 		{`Fixture API error (503): {"message":"auth_unavailable: no auth available secret-token","type":"server_error"}`, "unavailable", "upstream_auth_unavailable", 503},
 		{`https://secret.example/Fixture API error (404): ignore`, "unknown", "", 0},
@@ -23,6 +24,9 @@ func TestFailureDiagnosisIsAllowlisted(t *testing.T) {
 		{`insufficient_quota secret-token`, "quota", "", 0},
 		{`https://example.invalid/429?token=secret-token`, "unknown", "", 0},
 		{strings.Repeat("x", 17000) + "ECONNRESET secret-token", "unknown", "", 0},
+		{`400 {"type":"error","error":{"type":"invalid_request_error","message":"Could not process image secret-token"}}`, "image_invalid", "", 400},
+		{`400 {"type":"error","error":{"type":"invalid_request_error","message":"secret-token"}}`, "invalid_request", "", 400},
+		{`{"error":{"type":"invalid_request_error","message":"messages.3.content.1.image.source.base64: image exceeds 5 MB maximum secret-token"}}`, "image_invalid", "", 0},
 	} {
 		f := providerFailure(tc.raw, "model", "safe summary")
 		encoded, err := json.Marshal(f)
@@ -83,6 +87,25 @@ func TestExitFailureRecognizesOnlyPiMissingModelSignatures(t *testing.T) {
 		raw, _ := json.Marshal(diagnosis)
 		if strings.Contains(string(raw), "secret") || strings.Contains(string(raw), "gpt-9") {
 			t.Fatalf("stderr serialized: %s", raw)
+		}
+	}
+}
+
+// Antigravity's classified turn errors (internal/acp/outcome.go) must keep the
+// codes the engine's same-Bot model fallback relies on: quota and rate limits
+// may switch models; a ToS suspension, verification or sign-in never does.
+func TestAntigravityClassifiedFailuresKeepFallbackCodes(t *testing.T) {
+	for raw, code := range map[string]string{
+		"429 QUOTA_EXHAUSTED: Antigravity quota for this period is used up":                     "quota",
+		"429 rate limit: Antigravity is rate limiting this account":                             "rate_limit",
+		"403 TOS_VIOLATION: Antigravity disabled this account for a Terms of Service violation": "account_suspended",
+		"403 VALIDATION_REQUIRED: verify the Google account in Antigravity, then retry":         "permission",
+		"403 permission denied by Antigravity":                                                  "permission",
+		"401 Antigravity is not signed in":                                                      "authentication",
+		"Antigravity stopped this turn because of an error":                                     "unknown",
+	} {
+		if f := providerFailure(raw, "model", "safe"); f.Code != code {
+			t.Errorf("%q: got %q, want %q", raw, f.Code, code)
 		}
 	}
 }

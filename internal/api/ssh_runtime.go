@@ -107,7 +107,7 @@ func (s *Server) serveSSHFile(ctx context.Context, w http.ResponseWriter, r *htt
 		expected = before.Version
 	}
 	resource := remoteResource(p.Workspace.CanonicalRoot, clean)
-	if err = s.services.Permissions.BeginFile(ctx, run, req.CallID, resource); err != nil {
+	if err = s.services.Permissions.BeginSSHFile(ctx, run, req.CallID, p.Workspace.AuthorityID, resource); err != nil {
 		writeError(w, 403, err.Error())
 		return
 	}
@@ -128,7 +128,10 @@ func (s *Server) serveSSHFile(ctx context.Context, w http.ResponseWriter, r *htt
 		return
 	}
 	success = true
-	writeJSON(w, 200, map[string]any{"ok": true, "path": req.Args.Path, "changes": observedLineChanges(before.Content, *req.Args.Content)})
+	// The remote CAS proves the replaced version, so `before` is exact only when
+	// it is that same version (rules out a change between our read and Apply).
+	changes := s.observeWrite(run, req.Name, clean, before.Content, *req.Args.Content, before.Version != "missing", before.Version == expected)
+	writeJSON(w, 200, map[string]any{"ok": true, "path": req.Args.Path, "changes": changes})
 }
 func (s *Server) serveSSHTool(ctx context.Context, w http.ResponseWriter, r *http.Request, run permissions.Run) {
 	var req struct {
@@ -161,6 +164,22 @@ func (s *Server) serveSSHTool(ctx context.Context, w http.ResponseWriter, r *htt
 			return
 		}
 		if req.Name == "read" {
+			if sshImageFile(clean) {
+				// Images travel as raw verified bytes; the extension decodes and
+				// resizes them locally before they can reach a model request.
+				out, err := readSSHImage(ctx, io, clean)
+				switch {
+				case errors.Is(err, errSSHImageTooLarge):
+					writeError(w, 413, err.Error())
+				case errors.Is(err, errSSHImageFormat):
+					writeError(w, 422, err.Error())
+				case err != nil:
+					remoteError(w, err)
+				default:
+					writeJSON(w, 200, out)
+				}
+				return
+			}
 			out, err := io.Read(ctx, clean)
 			if err != nil {
 				remoteError(w, err)
@@ -211,11 +230,17 @@ func (s *Server) serveSSHTool(ctx context.Context, w http.ResponseWriter, r *htt
 			writeError(w, 409, "SSH tool Run is no longer bound; no replay")
 			return
 		}
+		// Approval belongs to the connection/root verified for THIS call, not
+		// a newer session obtained by another call while consent was pending.
+		profile, status := tools.CredentialTarget()
+		if status.ID != io.Ref().AuthorityID {
+			writeError(w, 409, "SSH tool session changed during consent; no replay")
+			return
+		}
 		var out remotessh.ShellResult
 		if !args.Sudo {
 			out, err = tools.Shell(ctx, req.CallID, args.Command, args.Timeout)
 		} else {
-			profile, status := tools.CredentialTarget()
 			vault := svc.opts.Credentials
 			if vault == nil {
 				writeError(w, 503, "credential service unavailable")

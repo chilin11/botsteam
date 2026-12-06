@@ -42,7 +42,7 @@ func TestLocalDirectoriesListsOnlyRealSubfolders(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
 		t.Fatal(err)
 	}
-	canonical, _ := filepath.EvalSymlinks(base)
+	canonical := evalSymlinks(t, base)
 	if out.Path != canonical || out.Parent != filepath.Dir(canonical) {
 		t.Fatalf("path/parent: %+v", out)
 	}
@@ -68,7 +68,7 @@ func TestLocalDirectoriesDefaultsHomeAndRejectsBadPaths(t *testing.T) {
 	srv.ServeHTTP(w, request("GET", "/api/local/directories", nil))
 	var out map[string]any
 	_ = json.Unmarshal(w.Body.Bytes(), &out)
-	canonical, _ := filepath.EvalSymlinks(home)
+	canonical := evalSymlinks(t, home)
 	if w.Code != 200 || out["path"] != canonical {
 		t.Fatal(w.Code, w.Body.String())
 	}

@@ -25,10 +25,12 @@ type hello struct {
 	UserID     string `json:"user_id"`
 	Protocol   int    `json:"protocol"`
 }
+
+// installRequest selects the helper mode. ToolsOnly is the only supported
+// mode; the field stays on the wire so a helper never guesses the mode.
 type installRequest struct {
-	Asset        PiAsset `json:"asset"`
-	ManifestHash string  `json:"manifest_hash"`
-	ToolsOnly    bool    `json:"tools_only,omitempty"`
+	ManifestHash string `json:"manifest_hash"`
+	ToolsOnly    bool   `json:"tools_only,omitempty"`
 }
 
 func verifyLocal(file, sha string, size int64) error {
@@ -106,7 +108,7 @@ func uploadVerified(ctx context.Context, sf *sftp.Client, local, remote, sha str
 }
 func (m *Manager) install(ctx context.Context, c *connection) error {
 	platform := c.profile.OS + "/" + c.profile.Arch
-	var asset PiAsset // model runtime stays local; only the helper is installed
+	// The model runtime stays local; only the helper is installed.
 	helper, e := loadHelperAsset(m.opts.AssetsDir, platform)
 	if e != nil {
 		return e
@@ -141,15 +143,14 @@ func (m *Manager) install(ctx context.Context, c *connection) error {
 	}{"local-agent-remote-tools-v1", helper, ProtocolMajor})
 	hash := digest(raw)
 	// A deterministic helper-only release is reused after full SFTP readback.
-	// Existing remote Pi releases are left untouched and are never started here.
 	leaf := "release-" + hash[:32]
 	native := strings.TrimSuffix(c.profile.InstallPath, "/") + "/" + leaf
 	if c.profile.OS == "windows" {
 		native = strings.TrimSuffix(c.profile.InstallPath, `\`) + `\` + leaf
 	}
 	remote := path.Join(base, leaf)
-	helperRemote, piRemote := path.Join(remote, helperName(c.profile.OS)), path.Join(remote, asset.Name)
-	reused := !createBase && releaseReusable(ctx, sf, remote, helperRemote, piRemote, helper, asset)
+	helperRemote := path.Join(remote, helperName(c.profile.OS))
+	reused := !createBase && releaseReusable(ctx, sf, remote, helperRemote, helper)
 	if !reused {
 		plan := InstallPlan{ManifestHash: hash, Platform: platform, HelperSHA256: helper.SHA256, NativePath: native, SFTPPath: remote,
 			Upgrade: !createBase && hasEarlierRelease(sf, base, leaf)}
@@ -241,7 +242,8 @@ func (m *Manager) install(ctx context.Context, c *connection) error {
 		closeWire()
 		return errors.New("native helper hello/nonce/platform/path mapping mismatch")
 	}
-	p := newPeer(c.ctx, output, input, c.status.Epoch, closeWire, func(ctx context.Context, f frame) (json.RawMessage, error) { return c.callback(ctx, f) }, func(f frame) error { return c.event(f) })
+	// The helper never initiates requests or events toward the client.
+	p := newPeer(c.ctx, output, input, c.status.Epoch, closeWire, nil)
 	c.mu.Lock()
 	c.peer = p
 	c.mu.Unlock()
@@ -283,18 +285,11 @@ func helperName(goos string) string {
 }
 
 // releaseReusable requires a private directory holding exactly the pinned
-// helper (verified by full SFTP readback) and an official archive of the
-// pinned size (the helper verifies its SHA256 before use).
-func releaseReusable(ctx context.Context, sf *sftp.Client, dir, helperPath, piPath string, helper HelperAsset, asset PiAsset) bool {
+// helper, verified by full SFTP readback.
+func releaseReusable(ctx context.Context, sf *sftp.Client, dir, helperPath string, helper HelperAsset) bool {
 	st, e := sf.Lstat(dir)
 	if e != nil || !st.IsDir() || st.Mode()&os.ModeSymlink != 0 || st.Mode().Perm()&0077 != 0 {
 		return false
-	}
-	if asset.Name != "" {
-		pi, e := sf.Lstat(piPath)
-		if e != nil || !pi.Mode().IsRegular() || pi.Size() != asset.Bytes {
-			return false
-		}
 	}
 	h, e := sf.Lstat(helperPath)
 	if e != nil || !h.Mode().IsRegular() || h.Size() != helper.Bytes {

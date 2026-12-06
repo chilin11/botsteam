@@ -11,15 +11,25 @@ type TokenUsage struct {
 	Total      int64 `json:"total"`
 }
 
+// ResponseSpeed sums matched per-request output/duration pairs, not wall time.
+// Parallel requests contribute their own model time. Nil means no usable pair.
+type ResponseSpeed struct {
+	OutputTokens  int64 `json:"output_tokens"`
+	DurationMS    int64 `json:"duration_ms"`
+	MeasuredCalls int   `json:"measured_calls"`
+	Partial       bool  `json:"partial"`
+}
+
 type BotUsage struct {
-	EmployeeID  string     `json:"employee_id"`
-	Models      []string   `json:"models"`
-	Tasks       int        `json:"tasks"`
-	Runs        int        `json:"runs"`
-	KnownRuns   int        `json:"known_runs"`
-	MissingRuns int        `json:"missing_runs"`
-	PartialRuns int        `json:"partial_runs"`
-	Tokens      TokenUsage `json:"tokens"`
+	EmployeeID  string         `json:"employee_id"`
+	Models      []string       `json:"models"`
+	Tasks       int            `json:"tasks"`
+	Runs        int            `json:"runs"`
+	KnownRuns   int            `json:"known_runs"`
+	MissingRuns int            `json:"missing_runs"`
+	PartialRuns int            `json:"partial_runs"`
+	Tokens      TokenUsage     `json:"tokens"`
+	Speed       *ResponseSpeed `json:"speed,omitempty"`
 }
 
 // TurnContext is the absolute main-session occupancy at this turn's end, not
@@ -29,38 +39,58 @@ type TurnContext struct {
 	ContextWindow *int64 `json:"contextWindow"`
 }
 
+// MainRunUsage describes a root Run, not a Bot's aggregate (which can include
+// descendants). Diagnostics are independent of the accounting snapshots.
+type MainRunUsage struct {
+	RunID        string        `json:"run_id"`
+	Model        string        `json:"model,omitempty"`
+	FirstRequest *RequestInput `json:"first_request,omitempty"`
+	MainHandover *bool         `json:"main_handover,omitempty"`
+}
+
+// RequestInput contains only observed call-1 prompt counters. A nil component
+// was not reported; a measured zero is meaningful.
+type RequestInput struct {
+	Input      *int64 `json:"input,omitempty"`
+	CacheWrite *int64 `json:"cache_write,omitempty"`
+	CacheRead  *int64 `json:"cache_read,omitempty"`
+}
+
 type TurnUsage struct {
 	TaskID    string `json:"task_id"`
 	ProjectID string `json:"project_id"`
 	// Status is the root's own state. A stopped or failed round still consumed
 	// tokens, so it is reported once settled, never only when completed.
-	Status         TaskStatus   `json:"status,omitempty"`
-	Ready          bool         `json:"ready"`
-	Complete       bool         `json:"complete"`
-	Tokens         *TokenUsage  `json:"tokens,omitempty"`
-	Bots           []BotUsage   `json:"bots,omitempty"`
-	KnownRuns      int          `json:"known_runs,omitempty"`
-	MissingRuns    int          `json:"missing_runs,omitempty"`
-	PartialRuns    int          `json:"partial_runs,omitempty"`
-	TaskIDs        []string     `json:"-"`
-	MainEmployeeID string       `json:"main_employee_id,omitempty"`
-	MainContext    *TurnContext `json:"main_context,omitempty"`
+	Status         TaskStatus     `json:"status,omitempty"`
+	Ready          bool           `json:"ready"`
+	Complete       bool           `json:"complete"`
+	Tokens         *TokenUsage    `json:"tokens,omitempty"`
+	Speed          *ResponseSpeed `json:"speed,omitempty"`
+	Bots           []BotUsage     `json:"bots,omitempty"`
+	KnownRuns      int            `json:"known_runs,omitempty"`
+	MissingRuns    int            `json:"missing_runs,omitempty"`
+	PartialRuns    int            `json:"partial_runs,omitempty"`
+	TaskIDs        []string       `json:"-"`
+	MainEmployeeID string         `json:"main_employee_id,omitempty"`
+	MainContext    *TurnContext   `json:"main_context,omitempty"`
+	MainRuns       []MainRunUsage `json:"main_runs,omitempty"`
 }
 
 // ConversationTurn is one root round of a conversation, in chronological order.
 // Tokens is nil while the round is unsettled or when no Run of it is known.
 type ConversationTurn struct {
-	TaskID      string      `json:"task_id"`
-	Status      TaskStatus  `json:"status"`
-	CreatedAt   time.Time   `json:"created_at"`
-	Ready       bool        `json:"ready"`
-	Complete    bool        `json:"complete"`
-	Tokens      *TokenUsage `json:"tokens,omitempty"`
-	Bots        int         `json:"bots,omitempty"`
-	KnownRuns   int         `json:"known_runs,omitempty"`
-	MissingRuns int         `json:"missing_runs,omitempty"`
-	PartialRuns int         `json:"partial_runs,omitempty"`
-	TaskIDs     []string    `json:"-"`
+	TaskID      string         `json:"task_id"`
+	Status      TaskStatus     `json:"status"`
+	CreatedAt   time.Time      `json:"created_at"`
+	Ready       bool           `json:"ready"`
+	Complete    bool           `json:"complete"`
+	Tokens      *TokenUsage    `json:"tokens,omitempty"`
+	Speed       *ResponseSpeed `json:"speed,omitempty"`
+	Bots        int            `json:"bots,omitempty"`
+	KnownRuns   int            `json:"known_runs,omitempty"`
+	MissingRuns int            `json:"missing_runs,omitempty"`
+	PartialRuns int            `json:"partial_runs,omitempty"`
+	TaskIDs     []string       `json:"-"`
 }
 
 // ConversationUsage adds up the settled rounds of one conversation with exactly

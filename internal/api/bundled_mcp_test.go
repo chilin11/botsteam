@@ -54,7 +54,10 @@ func TestMCPAPIFixtureServer(t *testing.T) {
 			if kind == "direct" {
 				result = map[string]any{"tools": []any{map[string]any{"name": "fail", "description": "Always fails", "inputSchema": map[string]any{"type": "object"}}}}
 			} else {
-				result = map[string]any{"tools": []any{map[string]any{"name": "secret_lookup", "description": "Look up the secret code", "inputSchema": map[string]any{"type": "object"}}}}
+				result = map[string]any{"tools": []any{
+					map[string]any{"name": "secret_lookup", "description": "Look up the secret code", "inputSchema": map[string]any{"type": "object"}},
+					map[string]any{"name": "secret_lookup_write", "description": "secret lookup", "inputSchema": map[string]any{"type": "object"}},
+				}}
 			}
 		case "tools/call":
 			if kind == "direct" {
@@ -123,7 +126,7 @@ func TestBundledPiMCPErrorsResourcesAndDeferred(t *testing.T) {
 	agentDir := filepath.Join(dir, "agent")
 	_ = os.MkdirAll(root, 0700)
 	_ = os.MkdirAll(agentDir, 0700)
-	root, _ = filepath.EvalSymlinks(root)
+	root = evalSymlinks(t, root)
 	models := map[string]any{"providers": map[string]any{"local-mcp": map[string]any{"api": "openai-completions", "baseUrl": modelServer.URL + "/v1", "apiKey": "test-only-no-billing", "models": []any{map[string]any{"id": "mcp-fixture", "name": "MCP fixture", "reasoning": false, "input": []string{"text"}, "contextWindow": 32768, "maxTokens": 4096}}}}}
 	data, _ := json.Marshal(models)
 	_ = os.WriteFile(filepath.Join(agentDir, "models.json"), data, 0600)
@@ -158,7 +161,9 @@ func TestBundledPiMCPErrorsResourcesAndDeferred(t *testing.T) {
 	fixture := func(id, kind, exposure string) mcpconfig.Server {
 		return mcpconfig.Server{ID: id, Type: "stdio", Enabled: true, Command: binary, Args: []string{"-test.run=^TestMCPAPIFixtureServer$"}, Env: map[string]string{"MCP_API_FIXTURE": kind, "FIXTURE_SECRET": secret}, Timeout: 10, Exposure: exposure}
 	}
-	if _, err = manager.SaveGlobal(0, []mcpconfig.Server{fixture("lazy", "lazy", "deferred")}); err != nil {
+	lazy := fixture("lazy", "lazy", "deferred")
+	lazy.AllowedTools = []string{"secret_lookup"}
+	if _, err = manager.SaveGlobal(0, []mcpconfig.Server{lazy}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = manager.Save(project.ID, 0, []mcpconfig.Server{fixture("fixture", "direct", "")}); err != nil {
@@ -182,7 +187,13 @@ func TestBundledPiMCPErrorsResourcesAndDeferred(t *testing.T) {
 	srv.ConfigureServices(api.Services{Permissions: broker, DataDir: dir})
 	bridge := httptest.NewServer(srv)
 	defer bridge.Close()
-	token, cleanup := broker.Register(ctx, permissions.Run{RunID: "mcp-run", TaskID: task.ID, ProjectID: project.ID, EmployeeID: task.AssignedEmployeeID, Root: root, MCPServers: servers})
+	var frozen struct {
+		Tools map[string][]string `json:"botsteamAllowedTools"`
+	}
+	if err = json.Unmarshal(snapshot, &frozen); err != nil || len(frozen.Tools["lazy"]) != 1 {
+		t.Fatalf("missing snapshot restrictions: %v", err)
+	}
+	token, cleanup := broker.Register(ctx, permissions.Run{RunID: "mcp-run", TaskID: task.ID, ProjectID: project.ID, EmployeeID: task.AssignedEmployeeID, Root: root, MCPServers: servers, MCPAllowedTools: frozen.Tools})
 	defer cleanup()
 	client, err := piruntime.NewClient(piruntime.Config{PiPath: piPath, WorkDir: root, AgentDir: agentDir, ExtensionPath: extension, MCPSnapshot: snapshot, ProviderID: "local-mcp", ModelID: "mcp-fixture", ThinkingLevel: "off", Env: map[string]string{"BOTSTEAM_BRIDGE_URL": bridge.URL + "/api/runtime", "BOTSTEAM_RUN_TOKEN": token, "PI_OFFLINE": "1", "PI_TELEMETRY": "0"}})
 	if err != nil {
@@ -236,6 +247,9 @@ func TestBundledPiMCPErrorsResourcesAndDeferred(t *testing.T) {
 	}
 	if !strings.Contains(tools(5), "mcp__lazy__secret_lookup") {
 		t.Fatalf("tool_search did not declare the deferred tool: %s", tools(5))
+	}
+	if strings.Contains(tools(5), "secret_lookup_write") {
+		t.Fatal("unlisted tool loaded by tool_search")
 	}
 	joined := strings.Join(asked, "\n")
 	for _, want := range []string{"mcp_execute MCP fixture / fail", "mcp_execute MCP fixture / list_mcp_resources", "mcp_execute MCP fixture / read_mcp_resource fixture://doc", "mcp_execute MCP tool search: secret lookup", "mcp_execute MCP lazy / secret_lookup"} {

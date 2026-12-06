@@ -3,20 +3,26 @@
   "use strict";
   class Projects {
     constructor(options) { this.options = options; this.busy = false; this.deleting = new Set(); this.removed = new Set(); }
-    watchAdditions(current, onAdded) {
+    watchOrder(current, onOrder, refreshConversations) {
       let pending = false;
       const refresh = async () => {
         if (document.hidden || pending) return;
         pending = true;
+        const before = current().map(p => p.id);
         try {
           const response = await this.options.api("/api/projects");
           if (!response.ok) return;
           const rows = await response.json();
           if (!Array.isArray(rows)) return;
-          // Compare at completion: a picker or deletion may have finished while reading.
-          const known = new Set(current().map(project => project.id));
-          const added = rows.filter(project => project?.id && !known.has(project.id) && !this.removed.has(project.id));
-          if (added.length) onAdded(added);
+          const local = current();
+          // A picker, send or deletion raced this read. The next tick has a fresh snapshot.
+          if (before.length !== local.length || before.some((id, i) => id !== local[i].id)) return;
+          const known = new Map(local.map(p => [p.id, p]));
+          const ordered = rows.filter(p => p?.id && !this.removed.has(p.id)).map(p => known.get(p.id) || p);
+          const seen = new Set(ordered.map(p => p.id));
+          ordered.push(...local.filter(p => !seen.has(p.id))); // Do not close a local workspace from a poll.
+          if (ordered.length !== local.length || ordered.some((p, i) => p.id !== local[i].id)) onOrder(ordered);
+          await refreshConversations?.();
         } catch { /* A transient read failure leaves the current sidebar intact. */ }
         finally { pending = false; }
       };

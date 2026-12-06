@@ -308,7 +308,13 @@ func (s *Server) handleFileDiff(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 403, "allowed relative project file required")
 		return
 	}
-	result, err := computeFileDiff(r.Context(), rootPath, name)
+	source := strings.TrimSpace(r.URL.Query().Get("source"))
+	var result *fileDiff
+	if source != "" && source != "uncommitted" {
+		result, err = computeSourceFileDiff(r.Context(), rootPath, name, source, r.URL.Query().Get("task_id"), r.URL.Query().Get("commit"))
+	} else {
+		result, err = computeFileDiff(r.Context(), rootPath, name)
+	}
 	if errors.Is(err, errNoSuchFile) {
 		writeError(w, 404, err.Error())
 		return

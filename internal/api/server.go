@@ -34,6 +34,9 @@ type Server struct {
 	employeeMu    sync.Mutex // serialize partial profile updates across both upsert routes
 	mcpProbeMu    sync.Mutex
 	imageMu       sync.Mutex
+	turnPatchMu   sync.Mutex // bounds and orders private file-operation receipts
+	webSearchMu   sync.Mutex
+	webSearchHTTP *http.Client // optional isolated transport for fixtures
 }
 
 // NewServer configures HTTP routing using standard library http.NewServeMux.
@@ -50,7 +53,7 @@ func NewServer(s *store.Store, eng *engine.Engine, webFS fs.FS, workspaceRoot ..
 		mux:           http.NewServeMux(),
 	}
 	srv.security = newSecurityState()
-	srv.services.Browser = browserhost.NewFromEnv()
+	srv.services.Browser = browserhost.New("") // unconfigured until ConfigureServices; main consumed the host token
 	srv.routes()
 	srv.extraRoutes()
 	srv.remoteRoutes()
@@ -62,6 +65,7 @@ func NewServer(s *store.Store, eng *engine.Engine, webFS fs.FS, workspaceRoot ..
 	srv.mux.HandleFunc("GET /api/computer-use/permissions", srv.computerPermissions)
 	srv.mux.HandleFunc("POST /api/computer-use/permissions", srv.computerPermissions)
 	srv.imageGenerationRoutes()
+	srv.webSearchRoutes()
 	return srv
 }
 
@@ -76,13 +80,20 @@ func (s *Server) routes() {
 	})
 	s.mux.HandleFunc("GET /api/status", func(w http.ResponseWriter, r *http.Request) {
 		runs, jobs, cleanup := s.engine.RuntimeActivity()
+		pending := map[string]bool{}
+		if s.services.Permissions != nil {
+			pending = s.services.Permissions.PendingRuns()
+		}
+		ids, activity := s.engine.LiveProjectActivity(pending)
 		writeJSON(w, http.StatusOK, map[string]any{
-			"active_runs":          s.engine.ActiveCount(),
-			"live_runs":            runs,
-			"live_jobs":            jobs,
-			"cleanup_pending_runs": cleanup,
-			"live_project_ids":     s.engine.LiveProjectIDs(),
-			"max_concurrency":      s.engine.ConcurrencyLimit(),
+			"active_runs":           s.engine.ActiveCount(),
+			"live_runs":             runs,
+			"live_jobs":             jobs,
+			"cleanup_pending_runs":  cleanup,
+			"live_project_ids":      ids,
+			"live_project_activity": activity,
+			"max_concurrency":       s.engine.ConcurrencyLimit(),
+			"acp_ssh_mcp":           s.acpSSHReady(r.Context()),
 		})
 	})
 	// Projects
@@ -105,6 +116,8 @@ func (s *Server) routes() {
 	s.registerTaskNotificationRoutes()
 	s.mux.HandleFunc("GET /api/models", s.handleGetModels)
 	s.registerSubscriptionRoutes() // provider_subscriptions.go; Provider management like PI-Desktop
+	s.registerAntigravityRoutes()  // antigravity.go; official agy over ACP
+	s.registerACPLoginActions()
 	s.mux.HandleFunc("GET /api/providers", s.handleListProviders)
 	s.mux.HandleFunc("POST /api/providers", s.guardSubscriptionProviderID(s.handleSaveProvider))
 	s.mux.HandleFunc("DELETE /api/providers/{id}", s.handleDeleteProvider)
@@ -118,9 +131,11 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("DELETE /api/skills/{id}", s.handleDeleteSkill)
 	s.mux.HandleFunc("GET /api/tasks/{id}", s.handleGetTask)
 	s.mux.HandleFunc("GET /api/tasks/{id}/changes", s.handleTurnChanges)
+	s.mux.HandleFunc("GET /api/tasks/{id}/changes/file", s.handleTurnPatch)
 	s.mux.HandleFunc("GET /api/tasks/{id}/usage", s.handleTurnUsage)
 	s.mux.HandleFunc("GET /api/tasks/{id}/conversation-usage", s.handleConversationUsage)
 	s.mux.HandleFunc("GET /api/conversations", s.handleListConversations)
+	s.mux.HandleFunc("GET /api/conversations/recent", s.handleRecentConversations)
 	s.mux.HandleFunc("GET /api/history/search", s.handleHistorySearch)
 	s.mux.HandleFunc("GET /api/history/projects/{id}", s.handleHistoryProject)
 	s.mux.HandleFunc("GET /api/conversations/{id}", s.handleGetConversation)
@@ -151,6 +166,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/files/download", s.handleRemoteDownload)
 	s.mux.HandleFunc("POST /api/file", s.handleSaveFile)
 	s.mux.HandleFunc("GET /api/diff", s.handleFileDiff)
+	s.registerEnhancementRoutes()
 
 	// Embedded Static Frontend
 	if s.webFS != nil {
@@ -177,9 +193,11 @@ func (s *Server) handleListProjects(w http.ResponseWriter, r *http.Request) {
 
 type employeeResponse struct {
 	core.Employee
-	Enabled           bool              `json:"enabled"`
-	FastModeSupported bool              `json:"fast_mode_supported"`
-	PresetCopy        *store.PresetCopy `json:"preset_copy,omitempty"`
+	Enabled                   bool                     `json:"enabled"`
+	FastModeSupported         bool                     `json:"fast_mode_supported"`
+	FallbackFastModeSupported bool                     `json:"fallback_fast_mode_supported"`
+	Capabilities              core.RuntimeCapabilities `json:"capabilities"`
+	PresetCopy                *store.PresetCopy        `json:"preset_copy,omitempty"`
 }
 
 func (s *Server) handleListEmployees(w http.ResponseWriter, r *http.Request) {
@@ -215,6 +233,11 @@ func (s *Server) handleUpsertEmployee(w http.ResponseWriter, r *http.Request) {
 	}
 	if v, present := fields["dispatch_focus"]; present && (string(v) == "null" || !utf8.Valid(v)) {
 		writeError(w, http.StatusBadRequest, store.ErrInvalidDispatchFocus.Error())
+		return
+	}
+	fallback, err := parseFallbackFields(fields)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	fastValue, fastPresent, err := parseFastModeField(fields)
@@ -299,13 +322,13 @@ func (s *Server) handleUpsertEmployee(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := s.applyEmployeeFastMode(&req, fields, fastPresent, fastValue); err != nil {
+	if err := s.applyEmployeeModelSettings(&req, fields, fastPresent, fastValue, fallback, existing == nil); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	if err := s.store.UpsertEmployee(r.Context(), &req); err != nil {
 		status := http.StatusInternalServerError
-		if errors.Is(err, store.ErrInvalidDispatchFocus) {
+		if errors.Is(err, store.ErrInvalidDispatchFocus) || errors.Is(err, store.ErrInvalidFallbackModel) {
 			status = http.StatusBadRequest
 		}
 		writeError(w, status, err.Error())
@@ -331,26 +354,23 @@ func (s *Server) handleDeleteEmployee(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleGetModels(w http.ResponseWriter, r *http.Request) {
 	models, err := piruntime.ListModels(s.agentDir())
 	if err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"models": []piruntime.ModelInfo{}})
-		return
+		models = []piruntime.ModelInfo{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"models": models})
+	writeJSON(w, http.StatusOK, map[string]any{"models": append(models, s.antigravityModels()...)})
 }
 func (s *Server) handleListTasks(w http.ResponseWriter, r *http.Request) {
 	projectID := r.URL.Query().Get("project_id")
 	if projectID == "" {
 		projectID = "proj_botsteam"
 	}
-	tasks, err := s.store.ListTasksByProject(r.Context(), projectID)
+	tasks, err := s.store.ListConversationTasks(r.Context(), projectID, r.URL.Query().Get("conversation_id"))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	for i := range tasks {
-		if err := s.taskView(r.Context(), &tasks[i]); err != nil {
-			writeError(w, 500, "could not read task execution state")
-			return
-		}
+	if err := s.listTaskViews(r.Context(), projectID, tasks); err != nil {
+		writeError(w, 500, "could not read task execution state")
+		return
 	}
 	writeJSON(w, http.StatusOK, tasks)
 }
@@ -389,20 +409,6 @@ func (s *Server) handleGetTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, task)
-}
-
-func (s *Server) handleListConversations(w http.ResponseWriter, r *http.Request) {
-	projectID := r.URL.Query().Get("project_id")
-	if projectID == "" {
-		writeError(w, http.StatusBadRequest, "project_id required")
-		return
-	}
-	list, err := s.store.ListConversations(r.Context(), projectID, r.URL.Query().Get("archived") == "1")
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	writeJSON(w, http.StatusOK, list)
 }
 
 func (s *Server) handleCreateConversation(w http.ResponseWriter, r *http.Request) {
@@ -518,12 +524,7 @@ func (s *Server) taskView(ctx context.Context, task *core.Task) error {
 
 func (s *Server) handleDelegateSubtask(w http.ResponseWriter, r *http.Request) {
 	parentID := r.PathValue("id")
-	var req struct {
-		AssignedEmployeeID string                `json:"assigned_employee_id"`
-		Title              string                `json:"title"`
-		Description        string                `json:"description"`
-		Handoff            *core.HandoffContract `json:"handoff,omitempty"`
-	}
+	var req engine.SingleAssignment
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
@@ -533,7 +534,7 @@ func (s *Server) handleDelegateSubtask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	subtask, err := s.engine.DelegateSubtask(r.Context(), parentID, req.AssignedEmployeeID, req.Title, req.Description, req.Handoff)
+	subtask, err := s.engine.AssignSubtask(r.Context(), parentID, req)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return

@@ -1,40 +1,34 @@
 package remotessh
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
 	"time"
 
-	"botsteam/internal/process"
 	"botsteam/internal/search"
 )
 
+// helperServer is tools-only: the agent, its model requests and Provider
+// credentials stay in the local App. It never launches a remote Pi.
 type helperServer struct {
-	mu                sync.Mutex
-	path, private, pi string
-	instance          string
-	epoch             uint64
-	peer              *peer
-	ready             bool
-	installing        bool
-	toolsOnly         bool
-	workspaces        map[string]*FileWorkspace
-	runs              map[string]*helperRun
-	toolRuns          map[string]*helperToolRun
-	heartbeat         time.Time
-	sudoPath          string          // test fixture override; never accepted from a protocol request
-	services          PreviewServices // user-started preview services; die with this connection
+	mu            sync.Mutex
+	path, private string
+	instance      string
+	epoch         uint64
+	peer          *peer
+	ready         bool
+	workspaces    map[string]*FileWorkspace
+	toolRuns      map[string]*helperToolRun
+	heartbeat     time.Time
+	sudoPath      string          // test fixture override; never accepted from a protocol request
+	services      PreviewServices // user-started preview services; die with this connection
 }
 
 // ServeHelper serves exactly one bounded SSH stdio connection. No daemon,
@@ -85,9 +79,9 @@ func ServeHelper(ctx context.Context, opts HelperOptions) error {
 	}
 	life, cancel := context.WithCancel(ctx)
 	defer cancel()
-	s := &helperServer{path: canonical, private: private, instance: randomID(), epoch: first.Epoch, workspaces: map[string]*FileWorkspace{}, runs: map[string]*helperRun{}, heartbeat: time.Now()}
+	s := &helperServer{path: canonical, private: private, instance: randomID(), epoch: first.Epoch, workspaces: map[string]*FileWorkspace{}, heartbeat: time.Now()}
 	peerReady := make(chan struct{})
-	s.peer = newPeer(life, opts.Stdin, opts.Stdout, first.Epoch, cancel, func(ctx context.Context, f frame) (json.RawMessage, error) { <-peerReady; return s.handle(ctx, f) }, nil)
+	s.peer = newPeer(life, opts.Stdin, opts.Stdout, first.Epoch, cancel, func(ctx context.Context, f frame) (json.RawMessage, error) { <-peerReady; return s.handle(ctx, f) })
 	close(peerReady) // publish s.peer before any handler can use its lifetime
 	// Missing heartbeats stop admission and all supervised processes; a receipt
 	// is persisted only AFTER actual wait/event drain and private cleanup.
@@ -108,24 +102,12 @@ func ServeHelper(ctx context.Context, opts HelperOptions) error {
 cleanup:
 	s.mu.Lock()
 	s.ready = false
-	runs := make([]*helperRun, 0, len(s.runs))
-	for _, r := range s.runs {
-		runs = append(runs, r)
-	}
-	s.mu.Unlock()
-	s.mu.Lock()
 	tools := make([]*helperToolRun, 0, len(s.toolRuns))
 	for _, r := range s.toolRuns {
 		tools = append(tools, r)
 	}
 	s.mu.Unlock()
 	var result error
-	for _, r := range runs {
-		stop, done := context.WithTimeout(context.Background(), 4*time.Second)
-		_, e := r.stop(stop)
-		done()
-		result = errors.Join(result, e)
-	}
 	for _, r := range tools {
 		stop, done := context.WithTimeout(context.Background(), 4*time.Second)
 		_, e := r.stop(stop)
@@ -184,10 +166,9 @@ func (s *helperServer) handle(ctx context.Context, f frame) (json.RawMessage, er
 	}
 	s.mu.Lock()
 	ready := s.ready
-	toolsOnly := s.toolsOnly
 	s.mu.Unlock()
 	if !ready {
-		return nil, errors.New("helper/Pi installation not ready")
+		return nil, errors.New("helper installation not ready")
 	}
 	switch f.Kind {
 	case "tools_begin":
@@ -203,6 +184,8 @@ func (s *helperServer) handle(ctx context.Context, f frame) (json.RawMessage, er
 			return nil, err
 		}
 		return marshal(r.ack)
+	case queryStart, queryPoll, queryCancel:
+		return s.handleCodeQuery(ctx, f)
 	case "shell_secret":
 		defer clear(f.Body)
 		var req shellSecretRequest
@@ -217,7 +200,7 @@ func (s *helperServer) handle(ctx context.Context, f frame) (json.RawMessage, er
 			return nil, ErrOffline
 		}
 		return nil, r.shellSecret(req)
-	case "shell_start", "shell_poll", "tools_stop":
+	case "shell_start", "shell_poll", "shell_cancel", "tools_stop":
 		var req ShellRequest
 		if err := decodeToolRequest(f.Body, &req); err != nil {
 			return nil, err
@@ -240,6 +223,15 @@ func (s *helperServer) handle(ctx context.Context, f frame) (json.RawMessage, er
 		}
 		if f.Kind == "shell_poll" {
 			out, err := r.shellResult(req.CallID)
+			if err != nil {
+				return nil, err
+			}
+			return marshal(out)
+		}
+		if f.Kind == "shell_cancel" {
+			bounded, done := context.WithTimeout(ctx, 6*time.Second)
+			defer done()
+			out, err := r.cancelShell(bounded, req.CallID)
 			if err != nil {
 				return nil, err
 			}
@@ -300,7 +292,7 @@ func (s *helperServer) handle(ctx context.Context, f frame) (json.RawMessage, er
 		}
 		s.mu.Unlock()
 		return marshal(w.Ref())
-	case "list", "read", "read_chunk", "apply", "diff", "rules", "git_head", "grep", "find":
+	case "list", "read", "read_chunk", "write_chunk", "apply", "diff", "rules", "git_head", grepNoFollow, findNoFollow:
 		var req fileRequest
 		if e := decode(f.Body, &req); e != nil {
 			return nil, e
@@ -331,6 +323,12 @@ func (s *helperServer) handle(ctx context.Context, f frame) (json.RawMessage, er
 			result, e = w.Read(ctx, req.Path)
 		case "read_chunk":
 			result, e = w.ReadChunk(ctx, req.Path, req.Offset, req.Length)
+		case "write_chunk":
+			if req.Upload == nil {
+				return nil, errors.New("upload fields required")
+			}
+			u := req.Upload
+			result, e = struct{}{}, w.WriteChunk(ctx, UploadChunk{Path: req.Path, Token: u.Token, Offset: req.Offset, Data: u.Data, Total: u.Total, SHA256: u.SHA256, Abort: u.Abort})
 		case "apply":
 			result, e = w.Apply(ctx, req.Path, req.Expected, req.Content)
 		case "diff":
@@ -339,248 +337,42 @@ func (s *helperServer) handle(ctx context.Context, f frame) (json.RawMessage, er
 			result, e = w.Rules(ctx)
 		case "git_head":
 			result, e = w.GitHead(ctx, req.Path, s.private)
-		case "grep", "find":
+		case grepNoFollow, findNoFollow:
 			if req.Search == nil {
 				return nil, fmt.Errorf("%w: search arguments required", search.ErrInvalid)
 			}
-			result, e = w.Search(ctx, f.Kind, *req.Search)
+			tool := "grep"
+			if f.Kind == findNoFollow {
+				tool = "find"
+			}
+			result, e = w.Search(ctx, tool, *req.Search)
 		}
 		if e != nil {
 			return nil, notFound(e)
 		}
 		return marshal(result)
-	case "start":
-		if toolsOnly {
-			return nil, errors.New("remote Pi execution disabled; Provider credentials must stay local")
-		}
-		var req StartRequest
-		if e := decode(f.Body, &req); e != nil {
-			return nil, e
-		}
-		if req.RunHandle != f.Run {
-			return nil, errors.New("Run handle mismatch")
-		}
-		r, e := s.start(ctx, req)
-		if e != nil {
-			return nil, e
-		}
-		return marshal(r.ack)
-	case "stop":
-		var req struct {
-			Nonce string `json:"nonce"`
-		}
-		if e := decode(f.Body, &req); e != nil {
-			return nil, e
-		}
-		s.mu.Lock()
-		r := s.runs[f.Run]
-		s.mu.Unlock()
-		if r == nil || r.request.RunNonce != req.Nonce {
-			return nil, ErrCleanupUnknown
-		}
-		receipt, e := r.stop(ctx)
-		if e != nil {
-			return nil, e
-		}
-		return marshal(receipt)
-	case "rpc_input":
-		s.mu.Lock()
-		r := s.runs[f.Run]
-		s.mu.Unlock()
-		if r == nil {
-			return nil, errors.New("unknown Run")
-		}
-		return nil, r.writeRPC(ctx, f.Body)
 	default:
+		// Includes the removed remote-Pi kinds (start, stop, rpc_input) and the
+		// pre-no-follow grep/find names.
 		return nil, errors.New("helper request kind forbidden")
 	}
 }
-func (s *helperServer) install(ctx context.Context, req installRequest) error {
-	if req.ToolsOnly {
-		if len(req.ManifestHash) != 64 {
-			return errors.New("invalid tool helper manifest")
-		}
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		if s.ready || s.installing {
-			return errors.New("helper install already attempted")
-		}
-		s.ready = true
-		s.toolsOnly = true
-		return nil
+
+// install accepts only the tools-only mode the client has always requested;
+// a full remote Pi installation is no longer supported.
+func (s *helperServer) install(_ context.Context, req installRequest) error {
+	if !req.ToolsOnly {
+		return fmt.Errorf("%w: remote Pi installation removed; only tools_only is supported", ErrUnsupported)
 	}
-	want, e := piAsset(runtime.GOOS + "/" + runtime.GOARCH)
-	if e != nil {
-		return e
-	}
-	if req.Asset != want || len(req.ManifestHash) != 64 {
-		return errors.New("official pinned manifest mismatch")
+	if len(req.ManifestHash) != 64 {
+		return errors.New("invalid tool helper manifest")
 	}
 	s.mu.Lock()
-	if s.ready || s.installing {
-		s.mu.Unlock()
+	defer s.mu.Unlock()
+	if s.ready {
 		return errors.New("helper install already attempted")
 	}
-	s.installing = true
-	s.mu.Unlock()
-	archive := filepath.Join(s.path, want.Name)
-	if e = verifyLocal(archive, want.SHA256, want.Bytes); e != nil {
-		return e
-	}
-	destination := filepath.Join(s.path, "official-pi")
-	// Always re-extract from the just-verified archive; never trust a prior tree.
-	if st, statErr := os.Lstat(destination); statErr == nil {
-		if !st.IsDir() || st.Mode()&os.ModeSymlink != 0 {
-			return errors.New("unexpected official Pi destination type")
-		}
-		if e = os.RemoveAll(destination); e != nil {
-			return e
-		}
-	}
-	if e = ExtractArchive(archive, want.Format, destination); e != nil {
-		return e
-	}
-	pi, e := findPi(destination, runtime.GOOS, runtime.GOARCH)
-	if e != nil {
-		return e
-	}
-	probeDir, e := os.MkdirTemp(s.path, "probe-*")
-	if e != nil {
-		return e
-	}
-	defer os.RemoveAll(probeDir)
-	// Version and RPC probes have a private HOME/agent directory and no provider
-	// secrets. They send only get_state/get_session_stats/abort, NEVER a prompt.
-	var version limitBuffer
-	cmd := exec.Command(pi, "--version")
-	cmd.Dir = probeDir
-	cmd.Env = isolatedEnv(probeDir, nil)
-	cmd.Stdout = &version
-	cmd.Stderr = io.Discard
-	supervisor, e := process.Start(cmd)
-	if e != nil {
-		return e
-	}
-	stop := context.AfterFunc(ctx, func() {
-		c, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		supervisor.Stop(c)
-	})
-	e = supervisor.Wait()
-	stop()
-	if e != nil {
-		return errors.New("official Pi version probe failed")
-	}
-	if supervisor.CleanupError() != nil {
-		return ErrCleanupUnknown
-	}
-	if version.overflow || !bytes.Contains(version.b, []byte(PiVersion)) {
-		return errors.New("official Pi version mismatch")
-	}
-	if e = probeRPC(ctx, pi, probeDir); e != nil {
-		return e
-	}
-	marker, _ := json.Marshal(struct {
-		Manifest string `json:"manifest"`
-		Pi       string `json:"pi"`
-		Protocol int    `json:"protocol"`
-	}{req.ManifestHash, PiVersion, ProtocolMajor})
-	if e = atomicPrivateWrite(filepath.Join(s.path, "ready.json"), marker); e != nil {
-		return e
-	}
-	s.mu.Lock()
-	s.pi = pi
 	s.ready = true
-	s.mu.Unlock()
-	return nil
-}
-
-type limitBuffer struct {
-	b        []byte
-	overflow bool
-}
-
-func (b *limitBuffer) Write(p []byte) (int, error) {
-	n := len(p)
-	if len(b.b)+n > 64*1024 {
-		b.overflow = true
-		p = p[:max(0, 64*1024-len(b.b))]
-	}
-	b.b = append(b.b, p...)
-	return n, nil
-}
-func piArgs(system, extension string) []string {
-	args := []string{"--mode", "rpc", "--no-session", "--no-extensions", "--no-mcp", "--no-skills", "--no-prompt-templates", "--no-themes", "--no-context-files", "--no-approve", "--system-prompt", system, "--append-system-prompt", ""}
-	if extension != "" {
-		args = append(args, "-e", extension)
-	}
-	return args
-}
-func probeRPC(ctx context.Context, pi, dir string) error {
-	probe, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	cmd := exec.Command(pi, piArgs("Protocol probe; no model requests.", "")...)
-	cmd.Dir = dir
-	cmd.Env = isolatedEnv(dir, nil)
-	cmd.Stderr = io.Discard
-	in, e := cmd.StdinPipe()
-	if e != nil {
-		return e
-	}
-	out, e := cmd.StdoutPipe()
-	if e != nil {
-		return e
-	}
-	sup, e := process.Start(cmd)
-	if e != nil {
-		return e
-	}
-	defer func() {
-		in.Close()
-		out.Close()
-		c, done := context.WithTimeout(context.Background(), 3*time.Second)
-		defer done()
-		sup.Stop(c)
-	}()
-	stop := context.AfterFunc(probe, func() { in.Close(); out.Close() })
-	defer stop()
-	scanner := bufio.NewScanner(out)
-	scanner.Buffer(make([]byte, 4096), maxFrameBytes/2)
-	for _, kind := range []string{"get_state", "get_session_stats", "abort"} {
-		id := randomID()
-		command, _ := json.Marshal(map[string]string{"id": id, "type": kind})
-		if _, e = in.Write(append(command, '\n')); e != nil {
-			return errors.New("Pi RPC probe write failed")
-		}
-		found := false
-		for scanner.Scan() {
-			var rec struct {
-				ID      string `json:"id"`
-				Type    string `json:"type"`
-				Success bool   `json:"success"`
-			}
-			if json.Unmarshal(scanner.Bytes(), &rec) != nil {
-				return errors.New("Pi RPC probe invalid output")
-			}
-			if rec.ID == id && rec.Type == "response" {
-				if !rec.Success {
-					return errors.New("Pi RPC probe command rejected")
-				}
-				found = true
-				break
-			}
-		}
-		if !found {
-			return errors.New("Pi RPC probe incomplete/unsupported")
-		}
-	}
-	in.Close()
-	out.Close()
-	cleanup, cancelCleanup := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancelCleanup()
-	if e = sup.Stop(cleanup); e != nil {
-		return e
-	}
 	return nil
 }
 

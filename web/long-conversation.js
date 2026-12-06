@@ -1,7 +1,7 @@
 // Presentation-only batch navigation. No chat/event copy or API.
 (function () {
   "use strict";
-  const node = (tag, cls, text) => { const el = document.createElement(tag); el.className = cls || ""; if (text !== undefined) el.textContent = text; return el; };
+  const { node } = window.BotsTeamDom;
   const reconcile = (parent, desired) => { for (let i = 0; i < desired.length; i++) if (parent.children[i] !== desired[i]) parent.insertBefore(desired[i], parent.children[i] || null); for (const child of Array.from(parent.children)) if (!desired.includes(child)) child.remove(); };
   class LongConversation {
     constructor(nav, options) {

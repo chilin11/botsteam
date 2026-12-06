@@ -8,7 +8,7 @@ import java.util.List;
  * Token usage of one conversation as reported by GET /api/tasks/{root}/conversation-usage.
  * Pure data and arithmetic (no JSON, no views): the server decides what counts; this class only
  * adds up rounds the server reported as settled and never turns "unknown" into a number.
- * Every surface shows the same two figures: total tokens (K/M/B) and cache rate.
+ * Round speed is a separate measurement; it never changes the token and cache figures.
  */
 final class UsageModel {
     private UsageModel() {}
@@ -42,13 +42,27 @@ final class UsageModel {
         }
     }
 
+    /** Paired output tokens / model time, not the elapsed time of the round. */
+    static final class Speed {
+        final long perSecond;
+        final boolean partial;
+        private Speed(long rate, boolean partial) { this.perSecond = rate; this.partial = partial; }
+        static Speed of(long output, long durationMs, long calls, boolean partial) {
+            if (output <= 0 || durationMs <= 0 || calls <= 0 || calls > output || calls > durationMs) return null;
+            return new Speed(Math.round((double) output / durationMs * 1000), partial);
+        }
+        String rate() { return (perSecond == 0 ? "<1" : Long.toString(perSecond)) + " tok/s"; }
+    }
+
     /** One root round. {@code tokens} is null while unsettled or when no Run of it is known. */
     static final class Round {
         final String task, status;
         final boolean ready, complete;
         final Tokens tokens;
         final int bots, knownRuns, missingRuns, partialRuns;
-        Round(String task, String status, boolean ready, boolean complete, Tokens tokens, int bots, int knownRuns, int missingRuns, int partialRuns) {
+        final Speed speed;
+        Round(String task, String status, boolean ready, boolean complete, Tokens tokens, int bots, int knownRuns, int missingRuns, int partialRuns, Speed speed) {
+            this.speed = ready ? speed : null;
             this.task = task; this.status = status; this.ready = ready; this.tokens = ready ? tokens : null;
             this.complete = ready && complete && tokens != null; this.bots = bots; this.knownRuns = knownRuns; this.missingRuns = missingRuns; this.partialRuns = partialRuns;
         }

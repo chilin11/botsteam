@@ -13,6 +13,17 @@ func (s *Store) TaskStartedPi(ctx context.Context, taskID string) (bool, error) 
 	return started, err
 }
 
+// TaskSentPrompt reports whether any Run of taskID recorded run_prompt_input,
+// which is emitted before a prompt is handed to Pi. Without it Pi never received
+// the turn (e.g. stopped during pre-prompt compaction) and wrote no history.
+func (s *Store) TaskSentPrompt(ctx context.Context, taskID string) (bool, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var sent bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM events WHERE task_id=? AND type='run_prompt_input')`, taskID).Scan(&sent)
+	return sent, err
+}
+
 // TaskRunModels lists the distinct requested and confirmed model IDs recorded by
 // taskID's Runs, oldest first. It is read-only history lookup data.
 func (s *Store) TaskRunModels(ctx context.Context, taskID string) ([]string, error) {

@@ -50,5 +50,9 @@ func TestTaskViewShowsUnknownCleanupWithoutChangingTaskStatus(t *testing.T) {
 		if task.Phase != entry.phase || task.Status != old {
 			t.Fatalf("task view: %+v", task)
 		}
+		batch := []core.Task{{ID: entry.id, ProjectID: parent.ProjectID, Status: old}}
+		if err := s.listTaskViews(ctx, parent.ProjectID, batch); err != nil || batch[0].Phase != task.Phase || batch[0].Status != old {
+			t.Fatalf("bulk view differs from individual view: %+v %v", batch, err)
+		}
 	}
 }

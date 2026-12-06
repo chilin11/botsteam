@@ -67,6 +67,7 @@ final class BotAvatar extends View {
             default: break;
         }
         if (role.equals("architect") || role.equals("reviewer")) return role;
+        if (role.equals("researcher")) return "architect";
         if (role.equals("designer")) return "frontend_junior";
         if (role.equals("qa")) return "backend_junior";
         if (role.equals("backend")) return junior ? "backend_junior" : "backend_senior";

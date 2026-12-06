@@ -56,7 +56,8 @@ func (s *Store) InterruptControl(ctx context.Context, id, expectedRun, reason st
 }
 
 // InterruptControls commits a frozen stop snapshot atomically before any cleanup.
-func (s *Store) InterruptControls(ctx context.Context, tasks []core.Task, reason string) error {
+// The whole-target stop expects no particular Run.
+func (s *Store) InterruptControls(ctx context.Context, taskIDs []string, reason string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -64,8 +65,8 @@ func (s *Store) InterruptControls(ctx context.Context, tasks []core.Task, reason
 		return err
 	}
 	defer tx.Rollback()
-	for _, task := range tasks {
-		if _, err = interruptControlTx(ctx, tx, task.ID, task.RunID, reason); err != nil {
+	for _, id := range taskIDs {
+		if _, err = interruptControlTx(ctx, tx, id, "", reason); err != nil {
 			return err
 		}
 	}

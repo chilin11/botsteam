@@ -16,6 +16,11 @@ const historySelection = `WITH RECURSIVE history_tasks(id) AS (
  UNION SELECT t.id FROM tasks t JOIN history_tasks p ON t.parent_id=p.id WHERE t.project_id=?
 ) `
 
+// Every writer pairs a Run with its own task_id, so the run_id branch only
+// matters for rows with an empty task_id; scoping it keeps both branches on
+// ix_events_task instead of scanning all events.
+const historyEventsDelete = `DELETE FROM events WHERE task_id IN (SELECT id FROM history_tasks) OR (task_id='' AND run_id IN (SELECT id FROM runs WHERE task_id IN (SELECT id FROM history_tasks)))`
+
 func historyArgs(projectID, conversationID string) []any {
 	return []any{projectID, conversationID, conversationID, projectID}
 }
@@ -106,7 +111,7 @@ func (s *Store) DeleteHistory(ctx context.Context, projectID, conversationID str
 	for _, statement := range []string{
 		`DELETE FROM memory_revisions WHERE memory_id IN (SELECT id FROM memories WHERE scope='task' AND task_id IN (SELECT id FROM history_tasks))`,
 		`DELETE FROM memories WHERE scope='task' AND task_id IN (SELECT id FROM history_tasks)`,
-		`DELETE FROM events WHERE task_id IN (SELECT id FROM history_tasks) OR run_id IN (SELECT id FROM runs WHERE task_id IN (SELECT id FROM history_tasks))`,
+		historyEventsDelete,
 		`DELETE FROM remote_executions WHERE task_id IN (SELECT id FROM history_tasks)`,
 		`DELETE FROM handoff_revisions WHERE task_id IN (SELECT id FROM history_tasks)`,
 		`DELETE FROM handoffs WHERE task_id IN (SELECT id FROM history_tasks)`,

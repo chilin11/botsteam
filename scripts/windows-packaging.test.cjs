@@ -90,14 +90,10 @@ test('desktop staging allowlist and Mac PkgInfo/icon operations are retained', a
   assert.match(source, /models\.dev-NOTICE\.md/);
 });
 
-test('Windows release pins match the shared Go manifest; ARM64 is metadata only', async () => {
-  const go = await fs.readFile(path.join(project, 'internal/remotessh/manifest.go'), 'utf8');
-  assert.match(go, new RegExp(`PiSourceCommit = "${manifest.sourceCommit}"`));
-  assert.match(go, new RegExp(`PiVersion = "${manifest.version}"`));
+test('Windows release pins are self-consistent; ARM64 is metadata only', async () => {
   assert.equal(manifest.tag, `v${manifest.version}`);
   assert.equal(manifest.assets.x64.url, `https://github.com/earendil-works/pi/releases/download/v${manifest.version}/pi-windows-x64.zip`);
   for (const asset of Object.values(manifest.assets)) {
-    assert.ok(go.includes(`"${asset.name}", "${asset.sha256}", ${asset.bytes}, "zip"`));
     assert.equal(asset.sha256.length, 64);
   }
   assert.equal(selectAsset(), manifest.assets.x64);

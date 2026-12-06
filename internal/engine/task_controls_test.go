@@ -175,3 +175,69 @@ func TestLeaderContinuationKeepsTeamModeAndDoesNotGrow(t *testing.T) {
 		t.Fatal("non-Leader continuation must run directly", reassigned.Mode)
 	}
 }
+
+// A member that failed (e.g. provider 503) while its Leader still waits for the
+// rest of the batch is continued in place: the continuation joins the same
+// Leader turn instead of queueing behind it, the Leader waits for it, and the
+// replaced task is no longer a Leader takeover candidate.
+func TestMemberContinuationJoinsWaitingLeaderTurn(t *testing.T) {
+	e, s, parent, parentJob := planFixture(t)
+	ctx := context.Background()
+	failed := &core.Task{ID: "member-failed", ProjectID: parent.ProjectID, ParentID: parent.ID, AssignedEmployeeID: "bot_frontend", Mode: core.ModeDirect, Title: "Page"}
+	if err := s.CreateTask(ctx, failed); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.FinalizeTask(ctx, failed.ID, "", core.TaskFailed, core.RunFailed, "Execution failed: model request failed", "", nil); err != nil {
+		t.Fatal(err)
+	}
+	e.setPhase(parentJob, "waiting_children")
+	next, err := e.RetryTask(ctx, failed.ID, RetryRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next.ParentID != parent.ID || next.AssignedEmployeeID != "bot_frontend" || next.Mode != core.ModeDirect {
+		t.Fatalf("continuation did not join the waiting Leader turn: %+v", next)
+	}
+	e.mu.Lock()
+	ready, err := e.childrenSettledLocked(ctx, parent.ID)
+	child := e.jobs[next.ID]
+	e.mu.Unlock()
+	if err != nil || ready || child == nil {
+		t.Fatal("Leader would resume before the continuation settles", ready, err)
+	}
+	children, _ := s.ListSubtasks(ctx, parent.ID)
+	control, _ := s.TaskControl(ctx, parent.ID)
+	for _, candidate := range leaderTakeoverCandidates(children, control) {
+		if candidate.ID == failed.ID {
+			t.Fatal("replaced member is still a Leader takeover candidate")
+		}
+	}
+	parentJob.cancel()
+	<-child.done
+	if child.ctx.Err() == nil {
+		t.Fatal("stopping the Leader turn must stop the joined continuation")
+	}
+}
+
+func TestMemberContinuationRefusedWhileLeaderTakesOver(t *testing.T) {
+	e, s, parent, parentJob := planFixture(t)
+	ctx := context.Background()
+	failed := &core.Task{ID: "member-failed", ProjectID: parent.ProjectID, ParentID: parent.ID, AssignedEmployeeID: "bot_frontend", Mode: core.ModeDirect, Title: "Page"}
+	if err := s.CreateTask(ctx, failed); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.FinalizeTask(ctx, failed.ID, "", core.TaskFailed, core.RunFailed, "Execution failed: model request failed", "", nil); err != nil {
+		t.Fatal(err)
+	}
+	e.setPhase(parentJob, "waiting_children")
+	if err := e.waitChildren(ctx, parent.ID); err != nil {
+		t.Fatal(err)
+	}
+	// Every child settled: the Leader is resuming and owns the failed scope.
+	if _, err := e.RetryTask(ctx, failed.ID, RetryRequest{}); !errors.Is(err, errLeaderFinishingScope) {
+		t.Fatal("continuation duplicated the Leader takeover", err)
+	}
+	if c, _ := s.TaskControl(ctx, failed.ID); c.ReplacementID != "" {
+		t.Fatal("refused continuation left a replacement link")
+	}
+}

@@ -54,3 +54,44 @@ func TestRoleEmptyIsNotLegacyAndIndependentPermissionsRemain(t *testing.T) {
 		cancel()
 	}
 }
+
+func TestReadOnlyRunBlocksMutationsAndAllowsReadTools(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	broker := New(time.Second, nil)
+	token, cleanup := broker.Register(ctx, Run{RunID: "ro-run", TaskID: "ro-task", ProjectID: "proj_botsteam", EmployeeID: "bot_backend_senior", ReadOnly: true})
+	defer cleanup()
+	run, err := broker.Lookup(token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !run.ReadOnly {
+		t.Fatal("ReadOnly flag not preserved by Lookup")
+	}
+	for _, allowed := range []string{"read", "grep", "find", "ls", "code_query", "memory_search", "task_history", "task_result", "skill_list", "skill_read", "todo_write", "ask_user", "web_search", "Browser", "computer_screenshot"} {
+		if !run.AllowsTool(allowed) {
+			t.Fatalf("read-only run unexpectedly blocked %q", allowed)
+		}
+	}
+	for _, blocked := range []string{"write", "edit", "bash", "powershell", "computer_action", "plugin_call", "plugin_list", "memory_save", "memory_forget", "skill_save", "tool_search", "list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource", "mcp__demo__mutate"} {
+		if run.AllowsTool(blocked) {
+			t.Fatalf("read-only run unexpectedly allowed %q", blocked)
+		}
+	}
+	for _, cap := range []string{"file_write", "shell", "sudo", "computer_control", "plugin_execute", "mcp_execute"} {
+		if run.AllowsPermission(cap) {
+			t.Fatalf("read-only run allowed mutating capability %q", cap)
+		}
+		if err := broker.Ask(ctx, run, cap, "fixture", "blocked"); !errors.Is(err, ErrDenied) {
+			t.Fatalf("read-only run requested approval for %q: %v", cap, err)
+		}
+	}
+	for _, cap := range []string{"file_read", "network", "browser_observe", "browser_control", "computer_observe"} {
+		if !run.AllowsPermission(cap) {
+			t.Fatalf("read-only run blocked non-mutating capability %q", cap)
+		}
+	}
+	if len(broker.List("")) != 0 {
+		t.Fatal("read-only rejections created approval entries")
+	}
+}

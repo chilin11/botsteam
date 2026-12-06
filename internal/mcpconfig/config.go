@@ -31,20 +31,22 @@ var envPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 var headerPattern = regexp.MustCompile("^[A-Za-z0-9-]+$")
 var queryPattern = regexp.MustCompile(`^[A-Za-z0-9_.\-\[\]]{1,128}$`)
 var placeholderPattern = regexp.MustCompile(`\$\{(workspaceFolder|workspaceRoot)\}`)
+var toolNamePattern = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
 
 type Server struct {
-	ID       string            `json:"id"`
-	Type     string            `json:"type"`
-	Enabled  bool              `json:"enabled"`
-	Command  string            `json:"command,omitempty"`
-	Args     []string          `json:"args,omitempty"`
-	Cwd      string            `json:"cwd,omitempty"`
-	Env      map[string]string `json:"env,omitempty"`
-	URL      string            `json:"url,omitempty"`
-	Headers  map[string]string `json:"headers,omitempty"`
-	Query    map[string]string `json:"query,omitempty"`    // private URL query parameters (API keys); redacted like headers
-	Timeout  int               `json:"timeout,omitempty"`  // seconds per request, 1–600; 0 = DefaultTimeout
-	Exposure string            `json:"exposure,omitempty"` // "" or "direct" (declared), "deferred" (Pi tool_search)
+	ID           string            `json:"id"`
+	Type         string            `json:"type"`
+	Enabled      bool              `json:"enabled"`
+	Command      string            `json:"command,omitempty"`
+	Args         []string          `json:"args,omitempty"`
+	Cwd          string            `json:"cwd,omitempty"`
+	Env          map[string]string `json:"env,omitempty"`
+	URL          string            `json:"url,omitempty"`
+	Headers      map[string]string `json:"headers,omitempty"`
+	Query        map[string]string `json:"query,omitempty"`         // private URL query parameters (API keys); redacted like headers
+	Timeout      int               `json:"timeout,omitempty"`       // seconds per request, 1–600; 0 = DefaultTimeout
+	Exposure     string            `json:"exposure,omitempty"`      // "" or "direct" (declared), "deferred" (Pi tool_search)
+	AllowedTools []string          `json:"allowed_tools,omitempty"` // advertised tool names; absent/empty preserves unrestricted legacy configuration
 }
 type Config struct {
 	Revision int      `json:"revision"`
@@ -175,6 +177,10 @@ func (m *Manager) save(key string, revision int, servers []Server, globalEnabled
 	}
 	for i := range servers {
 		for _, prev := range old.Servers {
+			if prev.ID == servers[i].ID && servers[i].AllowedTools == nil {
+				// Old clients omit the new field. Only an explicit [] removes a restriction.
+				servers[i].AllowedTools = prev.AllowedTools
+			}
 			if prev.ID != servers[i].ID || prev.Type != servers[i].Type {
 				continue
 			}
@@ -257,6 +263,16 @@ func validate(servers []Server) error {
 		}
 		if s.Exposure != "" && s.Exposure != "direct" && s.Exposure != "deferred" {
 			return errors.New("MCP exposure must be direct or deferred")
+		}
+		if len(s.AllowedTools) > 128 {
+			return errors.New("at most 128 allowed MCP tools per server")
+		}
+		tools := map[string]bool{}
+		for _, name := range s.AllowedTools {
+			if !toolNamePattern.MatchString(name) || tools[name] {
+				return errors.New("allowed MCP tools must be unique literal tool names")
+			}
+			tools[name] = true
 		}
 		if len(s.Args) > 64 || len(s.Env) > 64 || len(s.Headers) > 32 || len(s.Query) > 16 {
 			return errors.New("too many MCP arguments or secret fields")

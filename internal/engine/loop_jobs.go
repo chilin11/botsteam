@@ -94,7 +94,7 @@ func (e *Engine) CreateLoopJob(ctx context.Context, req CreateLoopJobRequest) (*
 		}
 		mode, employeeID = core.ModeLeader, p.LeaderEmployeeID
 	}
-	emp, err := e.dispatchEmployee(ctx, employeeID)
+	emp, err := e.teamEmployee(ctx, employeeID)
 	if err != nil {
 		return nil, err
 	}
@@ -219,6 +219,7 @@ func (e *Engine) loopScheduler() {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	lastPoll := time.Now().UTC()
+	lastIdleSweep := time.Time{}
 	for {
 		e.mu.Lock()
 		changed := e.changed
@@ -233,6 +234,20 @@ func (e *Engine) loopScheduler() {
 		now := time.Now().UTC()
 		if err := e.rebaseAfterSchedulerGap(ctx, lastPoll, now); err == nil {
 			_ = e.DispatchLoops(ctx, now)
+		}
+		if e.IdleCompactionConfig().Enabled && (lastIdleSweep.IsZero() || now.Sub(lastIdleSweep) >= 30*time.Second) {
+			lastIdleSweep = now
+			sweepCtx, sweepCancel := context.WithCancel(context.Background())
+			go func() {
+				defer sweepCancel()
+				select {
+				case <-e.loopStop:
+					sweepCancel()
+				case <-sweepCtx.Done():
+				}
+			}()
+			e.SweepIdleCompactions(sweepCtx, now)
+			sweepCancel()
 		}
 		lastPoll = now
 		cancel()
@@ -308,7 +323,7 @@ func (e *Engine) DispatchLoops(ctx context.Context, now time.Time) error {
 			}
 			continue
 		}
-		emp, err := e.dispatchEmployee(ctx, job.EmployeeID)
+		emp, err := e.teamEmployee(ctx, job.EmployeeID)
 		if err == nil && job.Workflow != nil {
 			err = e.store.CheckWorkflowMembers(ctx, job.Workflow)
 		}

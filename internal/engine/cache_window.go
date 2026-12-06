@@ -185,9 +185,9 @@ func (c *cacheWindows) observe(runID, payload string, now time.Time) {
 	var o struct {
 		Call   int `json:"call"`
 		Tokens struct {
-			Input      int64 `json:"input"`
-			CacheRead  int64 `json:"cacheRead"`
-			CacheWrite int64 `json:"cacheWrite"`
+			Input      int64  `json:"input"`
+			CacheRead  *int64 `json:"cacheRead"` // missing/null means unknown, not a miss
+			CacheWrite int64  `json:"cacheWrite"`
 		} `json:"tokens"`
 	}
 	if json.Unmarshal([]byte(payload), &o) != nil || o.Call != 1 {
@@ -201,14 +201,14 @@ func (c *cacheWindows) observe(runID, payload string, now time.Time) {
 	}
 	delete(c.probes, runID)
 	gap := now.Sub(probe.lastUsed)
-	if gap <= 0 {
+	if gap <= 0 || o.Tokens.CacheRead == nil {
 		return
 	}
 	var warm bool
 	switch {
-	case o.Tokens.CacheRead >= cacheWarmTokens:
+	case *o.Tokens.CacheRead >= cacheWarmTokens:
 		warm = true
-	case o.Tokens.CacheRead == 0 && o.Tokens.Input+o.Tokens.CacheWrite >= cacheColdTokens:
+	case *o.Tokens.CacheRead == 0 && o.Tokens.Input+o.Tokens.CacheWrite >= cacheColdTokens:
 		warm = false
 	default:
 		return // too small to tell

@@ -44,7 +44,7 @@ func TestCredentialHostRejectsUIRunAndLANIdentities(t *testing.T) {
 }
 func TestCredentialHostOneShotResultAndDedicatedInput(t *testing.T) {
 	f := newBrowserFixture(t)
-	dir, _ := filepath.EvalSymlinks(t.TempDir())
+	dir := evalSymlinks(t, t.TempDir())
 	os.Chmod(dir, 0700)
 	vault := credentialhost.New()
 	remote, err := api.NewRemoteService(remotessh.Options{TrustFile: filepath.Join(dir, "known_hosts"), Credentials: vault})

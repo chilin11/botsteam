@@ -17,7 +17,7 @@ const maxModelObservationCalls = 128
 const maxObservationDuration = 7 * 24 * 60 * 60 * 1000
 
 // Only fixed metadata crosses this boundary. Missing tokens mean unknown, not 0.
-// These per-request diagnostics never feed context_usage or TurnUsage.
+// Per-request diagnostics never feed token accounting or context occupancy.
 type modelObservation struct {
 	Call                 int                    `json:"call"`
 	Protocol             string                 `json:"protocol"`
@@ -27,6 +27,7 @@ type modelObservation struct {
 	ToolsBytes           *int64                 `json:"tools_bytes"`
 	GapMS                *int64                 `json:"gap_ms"`
 	FirstStreamEventMS   *int64                 `json:"first_stream_event_ms,omitempty"`
+	ResponseDurationMS   *int64                 `json:"response_duration_ms,omitempty"`
 	RequestedCachePolicy string                 `json:"requested_cache_policy"`
 	BreakpointCount      *int64                 `json:"breakpoint_count"`
 	CacheKeyPresent      *bool                  `json:"cache_key_present,omitempty"`
@@ -75,6 +76,9 @@ func (o modelObservation) valid() bool {
 	if !observationRange(o.GapMS, maxObservationDuration) || !observationRange(o.FirstStreamEventMS, maxObservationDuration) || !observationRange(o.BreakpointCount, 1024) {
 		return false
 	}
+	if d := o.ResponseDurationMS; d != nil && (*d <= 0 || *d > maxObservationDuration || !o.Settled || o.Tokens.Output == nil || *o.Tokens.Output <= 0) {
+		return false
+	}
 	for _, value := range []*int64{o.Tokens.Input, o.Tokens.Output, o.Tokens.CacheRead, o.Tokens.CacheWrite} {
 		if !observationRange(value, 1_000_000_000) || !o.Settled && value != nil {
 			return false
@@ -88,8 +92,10 @@ type modelObservationKey struct {
 	runID  string
 }
 type modelObservationTracker struct {
-	mu    sync.Mutex
-	calls [maxModelObservationCalls]bool
+	mu      sync.Mutex
+	calls   [maxModelObservationCalls]bool
+	highest int
+	speed   core.ResponseSpeed
 }
 
 // Run tokens do not survive restart. Retain only a 128-call ledger
@@ -117,7 +123,7 @@ func (s *Server) serveModelObservation(w http.ResponseWriter, r *http.Request, r
 		}
 	}
 	for name := range fields {
-		if !observationEnum(name, "call", "protocol", "system_sha256", "tools_sha256", "system_bytes", "tools_bytes", "gap_ms", "first_stream_event_ms", "requested_cache_policy", "breakpoint_count", "cache_key_present", "tokens", "settled", "stop_reason") {
+		if !observationEnum(name, "call", "protocol", "system_sha256", "tools_sha256", "system_bytes", "tools_bytes", "gap_ms", "first_stream_event_ms", "response_duration_ms", "requested_cache_policy", "breakpoint_count", "cache_key_present", "tokens", "settled", "stop_reason") {
 			writeError(w, 400, "invalid bounded model observation")
 			return
 		}
@@ -167,11 +173,28 @@ func (s *Server) serveModelObservation(w http.ResponseWriter, r *http.Request, r
 	// Exactly one immutable record per call, even for late/out-of-order reports.
 	// A partial/error record stays unknown rather than inventing a zero usage.
 	if !tracker.calls[o.Call-1] {
-		payload, _ := json.Marshal(o)
+		// Persist a run-local cumulative diagnostic. Historical turn lists then
+		// need only the latest indexed observation, not every request payload.
+		highest, speed := max(tracker.highest, o.Call), tracker.speed
+		if o.ResponseDurationMS != nil {
+			speed.MeasuredCalls++
+			speed.OutputTokens += *o.Tokens.Output
+			speed.DurationMS += *o.ResponseDurationMS
+		}
+		speed.Partial = speed.MeasuredCalls != highest || highest == maxModelObservationCalls
+		record := struct {
+			modelObservation
+			Speed *core.ResponseSpeed `json:"run_speed,omitempty"`
+		}{modelObservation: o}
+		if speed.MeasuredCalls > 0 {
+			record.Speed = &speed
+		}
+		payload, _ := json.Marshal(record)
 		if err := s.engine.RecordHostEvent(r.Context(), run.TaskID, run.RunID, "model_observation", string(payload)); err != nil {
 			writeError(w, 409, "model observation not recorded")
 			return
 		}
+		tracker.highest, tracker.speed = highest, speed
 		tracker.calls[o.Call-1] = true
 	}
 	writeJSON(w, 200, map[string]bool{"ok": true})

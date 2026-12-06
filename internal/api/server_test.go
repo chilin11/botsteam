@@ -19,6 +19,15 @@ import (
 	"botsteam/internal/store"
 )
 
+func evalSymlinks(t *testing.T, path string) string {
+	t.Helper()
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		t.Fatalf("eval symlinks %q: %v", path, err)
+	}
+	return resolved
+}
+
 func setupTestServer(t *testing.T) (*api.Server, *store.Store, func(string, string, io.Reader) *http.Request) {
 	t.Helper()
 	tmpDir := t.TempDir()

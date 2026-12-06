@@ -38,7 +38,7 @@ func TestBundledMissingProjectFolderKeepsChatting(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	root, _ = filepath.EvalSymlinks(root)
+	root = evalSymlinks(t, root)
 	var mu sync.Mutex
 	var bodies []string
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

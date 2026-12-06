@@ -10,7 +10,7 @@ class Element {
 function fixture() {
   const document={createElement:tag=>new Element(tag),body:new Element('body'),querySelector:()=>null,addEventListener(){},getElementById:()=>null};
   const context={window:{confirm:()=>true},document,AbortController,URLSearchParams,setTimeout,clearTimeout,localStorage:{getItem:()=>null,setItem(){}}};vm.createContext(context);
-  for(const file of ['localize.js','history-search.js','history-navigation.js','conversations.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'../web',file),'utf8'),context);
+  for(const file of ['dom.js','localize.js','history-search.js','history-navigation.js','conversations.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'../web',file),'utf8'),context);
   return context;
 }
 const response = data => ({ok:true,status:200,json:async()=>data});

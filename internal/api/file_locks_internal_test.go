@@ -56,7 +56,11 @@ func TestLocalFileLockBlocksRealHandlersAndReclaimsAliases(t *testing.T) {
 	version := fileVersion([]byte(base))
 	editor, _ := json.Marshal(map[string]any{"project_id": p.ID, "path": "file.txt", "version": version, "base": base, "content": "ONE\ntwo\nthree\n"})
 	bot, _ := json.Marshal(map[string]any{"name": "edit", "call_id": "publish", "args": map[string]any{"path": "file.txt", "expected_version": version, "content": "one\ntwo\nTHREE\n"}})
-	unlock := lockLocalFile(alias, "./file.txt")
+	lockName := "./file.txt"
+	if st, err := os.Stat(filepath.Join(root, "FILE.TXT")); err == nil && st.Mode().IsRegular() {
+		lockName = "./FILE.TXT" // editor and runtime must wait even under different casing
+	}
+	unlock := lockLocalFile(alias, lockName)
 	released := false
 	defer func() {
 		if !released {
@@ -74,7 +78,7 @@ func TestLocalFileLockBlocksRealHandlersAndReclaimsAliases(t *testing.T) {
 		s.serveRuntimeFile(ctx, w, httptest.NewRequest("POST", "/api/runtime/file", strings.NewReader(string(bot))), run)
 		done <- w
 	}()
-	canonical, _ := filepath.EvalSymlinks(path)
+	canonical := evalSymlinks(t, filepath.Join(alias, lockName))
 	deadline := time.After(3 * time.Second)
 	for {
 		localFileLocks.Lock()

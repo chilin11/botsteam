@@ -64,7 +64,7 @@ func (d *fakeDesktop) actions() []string {
 func TestComputerUseRequiresApprovalAndReturnsScreenshotImage(t *testing.T) {
 	srv, db, request := setupTestServer(t)
 	defer db.Close()
-	root, _ := filepath.EvalSymlinks(t.TempDir())
+	root := evalSymlinks(t, t.TempDir())
 	p, _ := db.GetProject(context.Background(), "proj_botsteam")
 	p.RootPath = root
 	db.UpsertProject(context.Background(), p)

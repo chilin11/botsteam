@@ -12,6 +12,7 @@
 .chat-attachments { margin-top:8px; justify-content:flex-end; }
 .chat-attachment { max-width:min(100%, 230px); padding:8px; border:1px solid var(--border-subtle); border-radius:10px; }
 .chat-attachment .attachment-thumbnail { display:block; margin-bottom:6px; }
+.chat-attachment .attachment-path { display:block; margin-top:3px; color:var(--text-muted); font-size:11px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; direction:rtl; text-align:left; unicode-bidi:isolate; }
 .chat-attachment .attachment-thumbnail img { width:auto; height:auto; max-width:210px; max-height:160px; object-fit:contain; }
 .attachment-preview { width:min(90vw, 1000px); max-height:90vh; padding:16px; border:1px solid var(--border-subtle); border-radius:14px; background:var(--bg-card); color:var(--text-main); }
 .attachment-preview::backdrop { background:rgba(0,0,0,.6); }

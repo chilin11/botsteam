@@ -22,7 +22,7 @@ const html = `<!doctype html><html lang="zh-CN" data-theme="dark"><head><meta ch
 <link rel="stylesheet" href="${asset('transcript.css')}">
 <style>body{margin:0;padding:34px 24px;background:var(--bg-canvas);color:var(--text-main);font:14px/1.6 var(--font-sans)}main{max-width:760px;margin:auto}.fixture-kicker{font-size:10px;letter-spacing:.15em;color:var(--text-dim);margin-bottom:7px}h1{font-size:19px;font-weight:550;margin:0 0 5px}.fixture-description{font-size:12px;color:var(--text-muted);margin-bottom:24px}.team-chat-avatar{align-items:center;justify-content:center;border:1px solid var(--border-medium);border-radius:8px;font-size:10px;color:var(--text-muted)}@media(max-width:480px){body{padding:22px 14px}.fixture-description{margin-bottom:16px}}</style></head><body><main><div class="fixture-kicker">BOTSTEAM / OFFLINE DESIGN FIXTURE</div><h1>让协作路径清晰可见</h1><div class="fixture-description">任务结构与团队发言共用一个对话；图中仅展示已派任务。</div><div id="mount"></div></main>
 ${['vendor/marked.umd.js','markdown-dom.js','file-actions.js','workbench.js','messages.js'].map(file=>`<script src="${asset(file)}"></script>`).join('')}
-<script src="${asset('appearance.js')}"></script><script src="${asset('activity.js')}"></script><script src="${asset('pipeline.js')}"></script><script src="${asset('team-structure.js')}"></script><script src="${asset('team-block.js')}"></script>
+<script src="${asset('appearance.js')}"></script><script src="${asset('activity.js')}"></script><script src="${asset('dom.js')}"></script><script src="${asset('pipeline.js')}"></script><script src="${asset('team-block.js')}"></script>
 <script>
 window.calls={focus:[],stop:[]};
 window.names={leader:'Leader',designer:'Designer',backend:'Backend',reviewer:'Reviewer'};

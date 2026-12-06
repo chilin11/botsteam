@@ -1,7 +1,7 @@
 // Local-only remote-access settings. Secrets never enter browser storage.
 (function () {
   "use strict";
-  const node = (tag, className, text) => { const el = document.createElement(tag); el.className = className || ""; if (text !== undefined) el.textContent = text; return el; };
+  const { node } = window.BotsTeamDom;
   const button = label => { const el = node("button", "grok-btn grok-btn-subtle", label); el.type = "button"; return el; };
   const statusLine = () => { const el = node("p", "remote-access-feedback"); el.setAttribute("role", "status"); el.setAttribute("aria-live", "polite"); return el; };
   class RemoteAccess {

@@ -36,7 +36,7 @@ final class ApiClient implements AutoCloseable {
     private static final int JSON_LIMIT = 12 * 1024 * 1024;
     private static final int BODY_LIMIT = 2 * 1024 * 1024;
     private static final int ERROR_LIMIT = 64 * 1024;
-    private static final int UPLOAD_LIMIT = 8 * 1024 * 1024;
+    private static final long UPLOAD_LIMIT = 100L * 1024 * 1024;
     private final String origin;
     private final Object lock = new Object();
     private final Object refreshLock = new Object();
@@ -182,22 +182,35 @@ final class ApiClient implements AutoCloseable {
         return object(request(method, path, body, Math.max(15_000, Math.min(120_000, readTimeoutMillis))));
     }
 
-    /** One raw application/octet-stream upload (attachments). Exactly one write; never retried. */
-    JSONObject upload(String path, byte[] data) throws IOException {
-        if (data == null || data.length == 0 || data.length > UPLOAD_LIMIT) throw new Failure(0, "The upload must be 1 byte to 8 MiB.");
+    /** Opens the upload body afresh; a re-login after 401 reads it again from the start. */
+    interface UploadSource { java.io.InputStream open() throws IOException; }
+
+    /** One raw application/octet-stream upload (attachments ≤ 100 MiB), streamed, never held in memory.
+     *  size ≤ 0 means unknown (chunked). Exactly one write per session; never retried otherwise. */
+    JSONObject upload(String path, UploadSource source, long size) throws IOException {
+        if (source == null || size > UPLOAD_LIMIT) throw new Failure(0, "The upload must be 1 byte to 100 MiB.");
         ensureCsrf();
-        return authorized(() -> uploadOnce(path, data));
+        return authorized(() -> uploadOnce(path, source, size));
     }
 
-    private JSONObject uploadOnce(String path, byte[] data) throws IOException {
+    private JSONObject uploadOnce(String path, UploadSource source, long size) throws IOException {
         HttpURLConnection connection = null;
         try {
             checkOpen();
-            connection = open("POST", path, "application/json", 60_000, 0);
+            connection = open("POST", path, "application/json", 300_000, 0);
             connection.setRequestProperty("Content-Type", "application/octet-stream");
             connection.setDoOutput(true);
-            connection.setFixedLengthStreamingMode(data.length);
-            try (OutputStream out = connection.getOutputStream()) { checkOpen(); out.write(data); }
+            if (size > 0) connection.setFixedLengthStreamingMode(size); else connection.setChunkedStreamingMode(64 * 1024);
+            try (java.io.InputStream in = source.open(); OutputStream out = connection.getOutputStream()) {
+                if (in == null) throw new Failure(0, "The file could not be read.");
+                byte[] buffer = new byte[64 * 1024]; long total = 0; int count;
+                while ((count = in.read(buffer)) != -1) {
+                    checkOpen(); total += count;
+                    if (total > UPLOAD_LIMIT || size > 0 && total > size) throw new Failure(0, "The upload must be 1 byte to 100 MiB.");
+                    out.write(buffer, 0, count);
+                }
+                if (total == 0 || size > 0 && total != size) throw new Failure(0, "The file changed while uploading; not retried.");
+            }
             checkOpen();
             int status = connection.getResponseCode();
             if (status >= 400 && status != 401 && status != 403) throw new Failure(status, "The upload failed (HTTP " + status + ").", errorBody(connection));

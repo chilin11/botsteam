@@ -55,7 +55,7 @@ func TestPluginRuntimeCatalogSchemaAndNativeCall(t *testing.T) {
 		t.Fatal(err)
 	}
 	srv.ConfigureServices(api.Services{Permissions: broker, Plugins: manager})
-	root, _ := filepath.EvalSymlinks(t.TempDir())
+	root := evalSymlinks(t, t.TempDir())
 	project, _ := db.GetProject(ctx, "proj_botsteam")
 	project.RootPath = root
 	if err := db.UpsertProject(ctx, project); err != nil {

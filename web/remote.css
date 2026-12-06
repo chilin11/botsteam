@@ -38,8 +38,6 @@
 .ssh-confirm input { margin-top:4px; flex:none; }
 .ssh-directory-form { display:flex; gap:8px; align-items:flex-end; }
 .ssh-directory-form .ssh-field { flex:1; }
-.ssh-source-badge { font-size:9px; border:1px solid var(--border-medium); border-radius:4px; padding:1px 4px; margin-left:6px; color:var(--text-muted); }
-.ssh-connection-control { font-size:11px; max-width:160px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .ssh-actions { grid-column:1/-1; display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
 .ssh-pick { align-self:end; justify-self:start; min-height:36px; }
 .ssh-section { display:flex; flex-direction:column; align-items:stretch; gap:12px; min-width:0; padding-top:16px; border-top:1px solid var(--border-subtle); }
@@ -106,4 +104,6 @@
 @media(prefers-reduced-motion:reduce) { .ssh-dialog,.ssh-dialog *,#remote-ssh-settings * { animation:none!important; transition:none!important; } }
 .ssh-recovery-row { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:6px 0 2px; }
 .ssh-recovery-row[hidden] { display:none; }
+.acp-switch-row { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:6px 0 2px; }
+.acp-switch-row[hidden] { display:none; }
 #file-list .empty-state .text-btn { margin-left:6px; }

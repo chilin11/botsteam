@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"unicode/utf8"
 
 	"botsteam/internal/core"
 )
@@ -50,14 +51,21 @@ func (e *Engine) questionDecisions(ctx context.Context, taskID string, afterID i
 }
 
 func (e *Engine) takeoverPacket(ctx context.Context, rows []core.Task, control *core.TaskControl) ([]leaderTakeover, []string, error) {
-	decisions := map[string]questionDecisionPage{}
+	decisions, partial := map[string]questionDecisionPage{}, map[string]int{}
 	for _, child := range leaderTakeoverCandidates(rows, control) {
 		page, err := e.questionDecisions(ctx, child.ID, 0)
 		if err != nil {
 			return nil, nil, err
 		}
 		decisions[child.ID] = page
+		streamed, err := e.store.GetTaskStreamedText(ctx, child.ID)
+		if err != nil {
+			return nil, nil, err
+		}
+		if streamed != nil {
+			partial[child.ID] = utf8.RuneCountInString(streamed.Text)
+		}
 	}
-	work, omitted := leaderTakeoverPacket(rows, control, decisions)
+	work, omitted := leaderTakeoverPacket(rows, control, decisions, partial)
 	return work, omitted, nil
 }

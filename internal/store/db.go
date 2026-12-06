@@ -187,11 +187,16 @@ func (s *Store) migrate() error {
 		created_at DATETIME NOT NULL
 	);
 	CREATE INDEX IF NOT EXISTS ix_events_task ON events(task_id, id);
+	-- Latest/any event of one kind for a task (results, outcomes, plans, usage).
+	CREATE INDEX IF NOT EXISTS ix_events_task_type ON events(task_id, type, id);
 	`
 	if _, err := s.db.Exec(schema); err != nil {
 		return err
 	}
 	if err := s.migrateV2(); err != nil {
+		return err
+	}
+	if err := s.migrateFallbackModels(); err != nil {
 		return err
 	}
 	if err := s.migrateRemote(); err != nil {
@@ -208,7 +213,7 @@ func (s *Store) migrate() error {
 
 func (s *Store) seedDefaults() error {
 	now := time.Now().UTC()
-	// One Bot per responsibility; the Coordinator routes work by these roles.
+	// Optional starter profiles; the live roster and dispatch focus govern ordinary assignments.
 	seed := func(id, name, role, avatar, level, thinking string) core.Employee {
 		return core.Employee{ID: id, Name: name, Role: role, Avatar: avatar, TaskLevel: level, ThinkingLevel: thinking, Instructions: roleCopy[id].Instructions.ZH, CreatedAt: now, UpdatedAt: now}
 	}
@@ -220,6 +225,17 @@ func (s *Store) seedDefaults() error {
 		seed("bot_backend_senior", "后端", "backend", "🛠️", "senior", "high"),
 		seed("bot_tester", "测试", "qa", "🧪", "senior", "medium"),
 		seed("bot_reviewer", "审查", "reviewer", "🔍", "senior", "medium"),
+	}
+	// Existing teams may deliberately use just the Coordinator and a general executor.
+	// Add Researcher only to a fresh roster, never as a new seat on upgrade.
+	var existing bool
+	if err := s.db.QueryRow(`SELECT EXISTS (SELECT 1 FROM employees)`).Scan(&existing); err != nil {
+		return err
+	}
+	if !existing {
+		researcher := seed("bot_researcher", "调研", "researcher", "🧭", "senior", "off")
+		researcher.ProviderID = core.ACPProviderID // users choose a model before dispatch
+		defaultEmployees = append(defaultEmployees, researcher)
 	}
 
 	for _, emp := range defaultEmployees {
@@ -341,7 +357,7 @@ func (s *Store) seedDefaults() error {
 
 // --- Employee Operations ---
 
-const employeeColumns = `id, name, role, avatar, task_level, provider_id, model_id, thinking_level, instructions, auto_compact, compact_threshold, created_at, updated_at, tool_capabilities, disabled, dispatch_focus, service_tier`
+const employeeColumns = `id, name, role, avatar, task_level, provider_id, model_id, thinking_level, instructions, auto_compact, compact_threshold, created_at, updated_at, tool_capabilities, disabled, dispatch_focus, service_tier, fallback_provider_id, fallback_model_id, fallback_fast_mode`
 
 var ErrInvalidDispatchFocus = fmt.Errorf("dispatch_focus must be a valid UTF-8 string of at most %d bytes", core.MaxDispatchFocusBytes)
 
@@ -363,7 +379,7 @@ func (s *Store) ListEmployees(ctx context.Context) ([]core.Employee, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+employeeColumns+`
 		FROM employees ORDER BY role = 'leader' DESC,
 			CASE id WHEN 'bot_leader' THEN 0 WHEN 'bot_architect' THEN 1 WHEN 'bot_designer' THEN 2 WHEN 'bot_frontend' THEN 3
-				WHEN 'bot_backend_senior' THEN 4 WHEN 'bot_tester' THEN 5 WHEN 'bot_reviewer' THEN 6 ELSE 7 END,
+				WHEN 'bot_backend_senior' THEN 4 WHEN 'bot_tester' THEN 5 WHEN 'bot_reviewer' THEN 6 WHEN 'bot_researcher' THEN 7 ELSE 8 END,
 			created_at ASC, name ASC
 	`)
 	if err != nil {
@@ -385,7 +401,7 @@ func (s *Store) ListEmployees(ctx context.Context) ([]core.Employee, error) {
 func scanEmployee(row scanner) (*core.Employee, error) {
 	var emp core.Employee
 	var caps, serviceTier string
-	if err := row.Scan(&emp.ID, &emp.Name, &emp.Role, &emp.Avatar, &emp.TaskLevel, &emp.ProviderID, &emp.ModelID, &emp.ThinkingLevel, &emp.Instructions, &emp.AutoCompact, &emp.CompactThreshold, &emp.CreatedAt, &emp.UpdatedAt, &caps, &emp.Disabled, &emp.DispatchFocus, &serviceTier); err != nil {
+	if err := row.Scan(&emp.ID, &emp.Name, &emp.Role, &emp.Avatar, &emp.TaskLevel, &emp.ProviderID, &emp.ModelID, &emp.ThinkingLevel, &emp.Instructions, &emp.AutoCompact, &emp.CompactThreshold, &emp.CreatedAt, &emp.UpdatedAt, &caps, &emp.Disabled, &emp.DispatchFocus, &serviceTier, &emp.FallbackProviderID, &emp.FallbackModelID, &emp.FallbackFastMode); err != nil {
 		return nil, err
 	}
 	emp.FastMode = serviceTier == "fast"
@@ -409,6 +425,9 @@ func (s *Store) UpsertEmployee(ctx context.Context, emp *core.Employee) error {
 		return ErrInvalidDispatchFocus
 	}
 	emp.DispatchFocus = focus
+	if err := normalizeEmployeeFallback(emp); err != nil {
+		return err
+	}
 	caps, err := json.Marshal(emp.ToolCapabilities)
 	if err != nil {
 		return err
@@ -429,9 +448,14 @@ func (s *Store) UpsertEmployee(ctx context.Context, emp *core.Employee) error {
 	if emp.FastMode {
 		serviceTier = "fast"
 	}
-	_, err = s.db.ExecContext(ctx, `
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	_, err = tx.ExecContext(ctx, `
 		INSERT INTO employees (`+employeeColumns+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			name = excluded.name,
 			role = excluded.role,
@@ -447,9 +471,15 @@ func (s *Store) UpsertEmployee(ctx context.Context, emp *core.Employee) error {
 			compact_threshold = excluded.compact_threshold,
 			tool_capabilities = excluded.tool_capabilities,
 			service_tier = excluded.service_tier,
+			fallback_provider_id = excluded.fallback_provider_id,
+			fallback_model_id = excluded.fallback_model_id,
+			fallback_fast_mode = excluded.fallback_fast_mode,
 			updated_at = excluded.updated_at
-	`, emp.ID, emp.Name, emp.Role, emp.Avatar, emp.TaskLevel, emp.ProviderID, emp.ModelID, emp.ThinkingLevel, emp.Instructions, emp.AutoCompact, emp.CompactThreshold, emp.CreatedAt, emp.UpdatedAt, string(caps), emp.Disabled, emp.DispatchFocus, serviceTier)
-	return err
+	`, emp.ID, emp.Name, emp.Role, emp.Avatar, emp.TaskLevel, emp.ProviderID, emp.ModelID, emp.ThinkingLevel, emp.Instructions, emp.AutoCompact, emp.CompactThreshold, emp.CreatedAt, emp.UpdatedAt, string(caps), emp.Disabled, emp.DispatchFocus, serviceTier, emp.FallbackProviderID, emp.FallbackModelID, emp.FallbackFastMode)
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 func (s *Store) DeleteEmployee(ctx context.Context, id string) error {
 	s.mu.Lock()
@@ -521,7 +551,9 @@ func (s *Store) ListProjects(ctx context.Context) ([]core.Project, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, name, root_path, mode, default_employee_id, leader_employee_id, settings_json, created_at, updated_at, workspace_json
 		FROM projects p
-		ORDER BY COALESCE((SELECT MAX(t.created_at) FROM tasks t WHERE t.project_id = p.id), p.created_at) DESC, p.created_at DESC, p.id
+		ORDER BY max(p.created_at,
+			coalesce((SELECT max(c.created_at) FROM conversations c WHERE c.project_id=p.id), ''),
+			coalesce((SELECT max(`+taskActivity+`) FROM tasks t WHERE t.project_id=p.id), '')) DESC, p.created_at DESC, p.id
 	`)
 	if err != nil {
 		return nil, err

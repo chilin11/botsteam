@@ -17,7 +17,7 @@ class Element {
 function fixture(remote=false) {
   const root=new Element(), requests=[], copied=[], timers=new Map(); let handler=async()=>({enabled:false,token:'bt_'+'a'.repeat(64),revision:1}), confirm=true;
   const context={window:{},document:{documentElement:{dataset:{remote:String(remote)}},createElement:()=>new Element(),getElementById:()=>root},navigator:{clipboard:{writeText:async text=>copied.push(text)}},confirm:()=>confirm,setTimeout:fn=>{const id=timers.size+1;timers.set(id,fn);return id;},clearTimeout:id=>timers.delete(id)};
-  vm.createContext(context);vm.runInContext(fs.readFileSync(path.join(__dirname,'../web/remote-access.js'),'utf8'),context);
+  vm.createContext(context);for(const file of ['dom.js','remote-access.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'../web',file),'utf8'),context);
   const controller=new context.window.BotsTeamRemoteAccess({language:()=> 'en',api:async(url,options)=>{requests.push({url,options});const data=await handler(url,options);return {ok:!data.error,json:async()=>data};}});
   return {controller,context,root,requests,copied,timers,setHandler:fn=>handler=fn,setConfirm:value=>confirm=value};
 }
@@ -144,7 +144,7 @@ function pairingFixture(initial) {
   const root=new Element(), requests=[], confirms=[]; let config={...initial}, revision=1, confirmAnswer=true, failNext='';
   const context={window:{},document:{documentElement:{dataset:{remote:'false'}},createElement:()=>new Element(),createElementNS:()=>new Element(),getElementById:()=>root},navigator:{clipboard:{writeText:async()=>{}}},confirm:message=>{confirms.push(message);return confirmAnswer;},setTimeout:()=>0,clearTimeout(){},setInterval:()=>0,clearInterval(){},Date};
   vm.createContext(context);
-  for(const file of ['remote-pairing.js','remote-access.js']) vm.runInContext(fs.readFileSync(path.join(__dirname,'../web',file),'utf8'),context);
+  for(const file of ['dom.js','remote-pairing.js','remote-access.js']) vm.runInContext(fs.readFileSync(path.join(__dirname,'../web',file),'utf8'),context);
   const view=()=>({token:'bt_'+'a'.repeat(64),revision,...config});
   const api=async(url,options={})=>{
     requests.push({url,method:options.method||'GET',body:options.body&&JSON.parse(JSON.stringify(options.body))});

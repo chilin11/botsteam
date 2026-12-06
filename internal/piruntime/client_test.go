@@ -141,23 +141,23 @@ func TestPiClient_ModelAndThinkingReadback(t *testing.T) {
 	}
 }
 
-func TestSyncPIDesktopProviders(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	source := filepath.Join(home, ".pi", "agent")
-	if err := os.MkdirAll(source, 0700); err != nil {
-		t.Fatal(err)
-	}
+// Explicit -import-provider path: copy a models.json into the private agent dir.
+func TestImportProviders(t *testing.T) {
+	source := filepath.Join(t.TempDir(), "models.json")
 	fixture := `{"providers":{"fixture":{"api":"openai-completions","baseUrl":"http://127.0.0.1:9/v1","apiKey":"dummy","models":[{"id":"fixture-model","name":"Fixture"}]}}}`
-	if err := os.WriteFile(filepath.Join(source, "models.json"), []byte(fixture), 0600); err != nil {
+	if err := os.WriteFile(source, []byte(fixture), 0600); err != nil {
 		t.Fatal(err)
 	}
-	provider, models, err := piruntime.SyncPIDesktopProviders(t.TempDir())
+	target := t.TempDir()
+	if err := piruntime.ImportProviders(source, target); err != nil {
+		t.Fatal(err)
+	}
+	models, err := piruntime.ListModels(target)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if provider != "fixture" || len(models) != 1 || models[0] != "fixture-model" {
-		t.Fatalf("unexpected provider import: %s %v", provider, models)
+	if len(models) != 1 || models[0].Provider != "fixture" || models[0].ID != "fixture-model" {
+		t.Fatalf("unexpected provider import: %+v", models)
 	}
 }
 func TestPiClient_ExtensionRPCAndAutoCompactionToggle(t *testing.T) {

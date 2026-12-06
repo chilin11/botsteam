@@ -1,0 +1,18 @@
+//go:build !darwin
+
+package acp
+
+import (
+	"errors"
+	"os/exec"
+)
+
+var errAccountVaultUnsupported = errors.New("isolated Antigravity accounts require macOS")
+
+func openAccountVault(dir string) (home string, release func() error, err error) {
+	return "", nil, errAccountVaultUnsupported
+}
+
+func removeAccountVault(dir string) error { return errAccountVaultUnsupported }
+
+func isolateAccountCommand(cmd *exec.Cmd, home string) error { return errAccountVaultUnsupported }

@@ -14,15 +14,27 @@ import (
 )
 
 func TestSearchOverHelperFramesStaysInRoot(t *testing.T) {
-	root, _ := filepath.EvalSymlinks(t.TempDir())
-	os.MkdirAll(filepath.Join(root, "src"), 0o755)
-	os.WriteFile(filepath.Join(root, "src", "main.go"), []byte("package main\n// TODO here\n"), 0o644)
+	root := t.TempDir()
+	for _, dir := range []string{"src", "archive.db"} {
+		if err := os.Mkdir(filepath.Join(root, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"src/main.go", "archive.db/example.go"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte("package sample\n// TODO here\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
 	outside := t.TempDir()
-	os.WriteFile(filepath.Join(outside, "leak.go"), []byte("// TODO outside\n"), 0o644)
-	os.Symlink(outside, filepath.Join(root, "link"))
-	private := filepath.Join(t.TempDir(), "private")
-	os.Mkdir(private, 0o700)
-	helper := &helperServer{private: private, ready: true, workspaces: map[string]*FileWorkspace{}, runs: map[string]*helperRun{}}
+	if err := os.WriteFile(filepath.Join(outside, "sample.go"), []byte("// TODO outside\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for link, target := range map[string]string{"outside": outside, "alias": "src", "shortcut.go": "src/main.go"} {
+		if err := os.Symlink(target, filepath.Join(root, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	helper := &helperServer{private: t.TempDir(), ready: true, workspaces: map[string]*FileWorkspace{}}
 	t.Cleanup(func() {
 		for _, w := range helper.workspaces {
 			w.Close()
@@ -37,28 +49,73 @@ func TestSearchOverHelperFramesStaysInRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	workspace := &remoteWorkspace{c: &connection{peer: client}, ref: ref}
-	got, err := workspace.Grep(ctx, search.GrepRequest{Pattern: "TODO"})
-	if err != nil {
-		t.Fatal(err)
+	for _, start := range []string{"", "src", "src/main.go"} {
+		got, err := workspace.Grep(ctx, search.GrepRequest{Pattern: "TODO", Path: start})
+		if err != nil || got.FilesSearched != 1 || len(got.Matches) != 1 || got.Matches[0].Path != "src/main.go" || got.Matches[0].Line != 2 {
+			t.Fatalf("grep(%q) = %+v, %v", start, got, err)
+		}
+		found, err := workspace.Find(ctx, search.FindRequest{Pattern: "**/*.go", Path: start})
+		if err != nil || len(found.Paths) != 1 || found.Paths[0] != "src/main.go" {
+			t.Fatalf("find(%q) = %+v, %v", start, found, err)
+		}
 	}
-	if len(got.Matches) != 1 || got.Matches[0].Path != "src/main.go" || got.Matches[0].Line != 2 {
-		t.Fatalf("grep crossed the root or missed: %+v", got.Matches)
-	}
-	found, err := workspace.Find(ctx, search.FindRequest{Pattern: "**/*.go"})
-	if err != nil || len(found.Paths) != 1 || found.Paths[0] != "src/main.go" {
-		t.Fatalf("find = %+v, %v", found, err)
-	}
-	if _, err := workspace.Grep(ctx, search.GrepRequest{Pattern: "x", Path: "../"}); err == nil {
-		t.Fatal("escaping start path accepted")
+	for _, start := range []string{"alias", "alias/main.go", "shortcut.go", "outside", "archive.db", "archive.db/example.go", "../"} {
+		if got, err := workspace.Grep(ctx, search.GrepRequest{Pattern: "TODO", Path: start}); err == nil || len(got.Matches) != 0 {
+			t.Errorf("grep(%q) must refuse start, got %+v, %v", start, got, err)
+		}
+		if got, err := workspace.Find(ctx, search.FindRequest{Pattern: "*.go", Path: start}); err == nil || len(got.Paths) != 0 {
+			t.Errorf("find(%q) must refuse start, got %+v, %v", start, got, err)
+		}
 	}
 }
 
 func TestSearchOnAnOlderHelperAsksForReinstall(t *testing.T) {
-	client := pipePeers(t, func(context.Context, frame) (json.RawMessage, error) {
+	client := pipePeers(t, func(_ context.Context, f frame) (json.RawMessage, error) {
+		if f.Kind == "grep" || f.Kind == "find" {
+			t.Error("client requested search without no-follow support")
+			return json.RawMessage(`{}`), nil
+		}
 		return nil, errors.New("helper request kind forbidden")
 	})
 	workspace := &remoteWorkspace{c: &connection{peer: client}}
 	if _, err := workspace.Grep(context.Background(), search.GrepRequest{Pattern: "a"}); !errors.Is(err, ErrHelperOutdated) {
 		t.Fatalf("expected ErrHelperOutdated, got %v", err)
+	}
+	if _, err := workspace.Find(context.Background(), search.FindRequest{Pattern: "*.go"}); !errors.Is(err, ErrHelperOutdated) {
+		t.Fatalf("expected ErrHelperOutdated, got %v", err)
+	}
+}
+
+func TestOpenSearchRootPinsRegisteredDirectory(t *testing.T) {
+	base := t.TempDir()
+	dir := filepath.Join(base, "project")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "original.txt"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	w, err := OpenFileWorkspace(dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	pinned, err := openSearchRoot(w.ref.CanonicalRoot, w.ref.RootIdentity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pinned.close()
+	if err := os.Rename(dir, filepath.Join(base, "moved")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := pinned.ReadDir(".")
+	if err != nil || len(entries) != 1 || entries[0].Name() != "original.txt" {
+		t.Fatalf("pinned listing = %v, %v", entries, err)
+	}
+	if _, err := w.Search(context.Background(), "find", search.GrepRequest{Pattern: "*.txt"}); !errors.Is(err, ErrEscape) {
+		t.Fatalf("search must reject changed root identity: %v", err)
 	}
 }

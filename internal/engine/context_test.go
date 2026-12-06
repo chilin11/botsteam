@@ -156,15 +156,7 @@ func contextFixture(t *testing.T, prepare func(context.Context, *core.Task, *cor
 	t.Helper()
 	e, s := offlineEngine(t, prepare)
 	dir := t.TempDir()
-	binary, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	script := filepath.Join(dir, "pi")
-	body := "#!/bin/sh\nBOTSTEAM_CONTEXT_HELPER=1 exec '" + strings.ReplaceAll(binary, "'", "'\\''") + "' -test.run=^TestContextPiHelper$ -- \"$@\"\n"
-	if err := os.WriteFile(script, []byte(body), 0700); err != nil {
-		t.Fatal(err)
-	}
+	script := fakePiScript(t, dir, "BOTSTEAM_CONTEXT_HELPER", "TestContextPiHelper")
 	e.opts.PiPath, e.opts.SessionDir = script, filepath.Join(dir, "sessions")
 	trace := filepath.Join(dir, "trace.jsonl")
 	t.Setenv("BOTSTEAM_CONTEXT_TRACE", trace)
@@ -726,8 +718,8 @@ func TestContextIdleCompactionSupportsLocalSSHHistory(t *testing.T) {
 			launch = row
 		}
 	}
-	want, _ := filepath.EvalSymlinks(cwd)
-	got, _ := filepath.EvalSymlinks(fmt.Sprint(launch["cwd"]))
+	want := evalSymlinks(t, cwd)
+	got := evalSymlinks(t, fmt.Sprint(launch["cwd"]))
 	if launch == nil || got != want || launch["file"] != file {
 		t.Fatalf("compaction launched outside the private SSH agent CWD: %v", launch)
 	}

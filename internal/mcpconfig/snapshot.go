@@ -83,6 +83,7 @@ func (m *Manager) build(servers []Server, root string) (json.RawMessage, []strin
 		return nil, nil, errors.New("too many enabled MCP servers for one task (max 32)")
 	}
 	entries := map[string]any{}
+	filters := map[string][]string{}
 	ids := []string{}
 	oauth := false
 	for _, s := range servers {
@@ -91,6 +92,9 @@ func (m *Manager) build(servers []Server, root string) (json.RawMessage, []strin
 			return nil, nil, err
 		}
 		entries[s.ID] = entry
+		if len(s.AllowedTools) > 0 {
+			filters[s.ID] = s.AllowedTools
+		}
 		ids = append(ids, s.ID)
 		oauth = oauth || usesOAuth(s)
 	}
@@ -99,6 +103,9 @@ func (m *Manager) build(servers []Server, root string) (json.RawMessage, []strin
 		return nil, ids, nil
 	}
 	payload := map[string]any{"mcpServers": entries, "autoEnableCodemode": false}
+	if len(filters) > 0 {
+		payload["botsteamAllowedTools"] = filters
+	}
 	if oauth && m.EnsureOAuthStore() == nil {
 		// BotsTeam-private token store (never ~/.pi); read by control.ts only.
 		payload["botsteamOAuthStore"] = m.OAuthStorePath()

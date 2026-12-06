@@ -18,7 +18,7 @@
 
 ## 2．主动查：保留旧数组，给大记录一条读到末尾的路（默认实现）
 
-- 入口在 `internal/engine/knowledge.go:42,94`；本地 `resources/extensions/control.ts` 和 SSH 的 `internal/remotessh/control.ts` 同步描述，不增加工具名，不给 runtime 开用户管理/历史修订 API。
+- 入口在 `internal/engine/knowledge.go:42,94`；本地与 SSH 的 Pi 都运行在本机，共用 `resources/extensions/control.ts` 的描述，不增加工具名，不给 runtime 开用户管理/历史修订 API。
 - 协议：旧 `{query}` 保留原行/数组形状和 ≤5 条/6144 B；新版扩展在查询转发时带 `allow_deferred:true`。完整行优先按原次序尝试；**单行独放仍超预算**时才以 `{id,revision,representation:"deferred",trust,read_required:true}` 原位替代。仅当剩余预算不足不必把可整读行都降为卡片。`[]` 仍表示无可返回结果。升级后旧助手可继续发 `{query}`；部署顺序先 Go、后扩展，独立老后端不宣称支持新读法。
 - 同名工具增加与 `query` 互斥的 `{ref:{id,revision},cursor?:…}`。从 run 得身份；每页重新校验 task/owner、现行 ACL、有效态、秘密过滤和**精确当前修订**（`internal/store/memory_audit.go:13` 还会查到 revoked，只可作为校验起点）。不可见/不存在/非活跃同一无资料错误；仍可见但已换版仅提示重搜，不返回新旧正文或改读历史。cursor 是与 id/rev 绑定的有界定位值，不是授权。
 - 一页也是单元素 JSON 数组。页带 `id,revision,representation:"parts",parts:[{field,offset,text}],next_cursor,done`，按固定字段次序覆盖标题、完整正文、依据及来源/适用性/信任等详情；字符串分段取 Unicode 边界，`offset` 为该字段 UTF-8 字节位置。测**整个**序列化数组（含转义和游标）≤6144 B；游标必须向前，拒绝非法/越界值。搜索提示无正文；第一页不是摘要，须同版从头连续取到 `done:true` 方可依此行动。中途撤销、换版、超时或缺页则丢弃残段并重搜，不拼接不同修订。

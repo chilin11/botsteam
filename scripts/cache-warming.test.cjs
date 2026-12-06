@@ -15,7 +15,7 @@ class Element {
 function fixture(){
   const window={},container=new Element('div'),requests=[];
   let handler=async()=>({ok:true,json:async()=>({cache_warming:'off',revision:'one'})}),language='en';
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../web/cache-warming.js'),'utf8'),{window,document:{createElement:tag=>new Element(tag)}});
+  const context=vm.createContext({window,document:{createElement:tag=>new Element(tag)}});for(const file of ['dom.js','cache-warming.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'../web',file),'utf8'),context);
   const controller=new window.BotsTeamCacheWarming({api:(url,options)=>{requests.push({url,options});return handler(url,options);},language:()=>language});
   controller.mount(container);
   const buttons=()=>container.children[0].children[1].children;

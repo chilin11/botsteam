@@ -63,6 +63,25 @@ func TestTurnUsageUsesLatestRunSnapshotsAndRealAncestry(t *testing.T) {
 	}
 	run("unrelated", "other", "bot_frontend", "other-model")
 	snapshot("other", "unrelated", 10000, true)
+	event := func(task, run, kind, payload string) {
+		t.Helper()
+		if _, err := s.RecordEvent(ctx, task, run, kind, payload); err != nil {
+			t.Fatal(err)
+		}
+	}
+	obs := func(task, run string, call, input int) {
+		event(task, run, "model_observation", fmt.Sprintf(`{"call":%d,"settled":true,"tokens":{"input":%d,"cacheRead":70,"cacheWrite":0,"output":9999}}`, call, input))
+	}
+	// Call reports may arrive out of order; never use another task's record,
+	// a child Run's first call, or a later call as the fallback.
+	obs("turn", "yield", 2, 900)
+	obs("other", "yield", 1, 901)
+	obs("turn", "yield", 1, 12)
+	obs("turn", "resume", 3, 902)
+	obs("child", "worker", 1, 903)
+	obs("turn", "worker", 1, 904)
+	event("turn", "yield", "session_context", `{"reason":"main_handover"}`)
+	event("other", "resume", "session_context", `{"reason":"main_handover"}`)
 	for _, id := range []string{"resume", "worker", "legacy", "unrelated"} {
 		if err := s.FinishRun(ctx, id, core.RunSettled, 0, ""); err != nil {
 			t.Fatal(err)
@@ -79,7 +98,7 @@ func TestTurnUsageUsesLatestRunSnapshotsAndRealAncestry(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if u.Ready || u.Tokens != nil || len(u.Bots) != 0 {
+		if u.Ready || u.Tokens != nil || len(u.Bots) != 0 || len(u.MainRuns) != 0 {
 			t.Fatalf("intermediate totals escaped: %+v", u)
 		}
 	}
@@ -109,8 +128,57 @@ func TestTurnUsageUsesLatestRunSnapshotsAndRealAncestry(t *testing.T) {
 	if u.MainEmployeeID != "bot_leader" || u.MainContext == nil || *u.MainContext.Tokens != 300 || *u.MainContext.ContextWindow != 700000 {
 		t.Fatalf("main chat must use the last root snapshot, not child context or summed usage: %+v", u)
 	}
+	if len(u.MainRuns) != 2 {
+		t.Fatalf("wanted exactly the root Runs: %+v", u.MainRuns)
+	}
+	first, next := u.MainRuns[0], u.MainRuns[1]
+	if first.RunID != "yield" || first.Model != "old-model" || first.MainHandover == nil || !*first.MainHandover || first.FirstRequest == nil || first.FirstRequest.Input == nil || *first.FirstRequest.Input != 12 || first.FirstRequest.CacheRead == nil || *first.FirstRequest.CacheRead != 70 || first.FirstRequest.CacheWrite == nil || *first.FirstRequest.CacheWrite != 0 {
+		t.Fatalf("wrong call 1 metadata: %+v, %+v", first, first.FirstRequest)
+	}
+	if next.RunID != "resume" || next.FirstRequest != nil || next.MainHandover != nil {
+		t.Fatalf("borrowed diagnostics: %+v", next)
+	}
+	event("turn", "resume", "session_context", `{"reason":"same_conversation"}`)
+	event("turn", "resume", "model_observation", `{"call":1,"settled":true,"tokens":{"input":4,"cacheWrite":-1}}`)
+	u, err = s.TurnUsage(ctx, "turn")
+	if err != nil {
+		t.Fatal(err)
+	}
+	next = u.MainRuns[1]
+	if next.MainHandover == nil || *next.MainHandover || next.FirstRequest == nil || next.FirstRequest.Input == nil || *next.FirstRequest.Input != 4 || next.FirstRequest.CacheRead != nil || next.FirstRequest.CacheWrite != nil || u.Tokens.Total != 90 {
+		t.Fatalf("partial diagnostic must keep only measured inputs and not affect totals: %+v %+v", next, next.FirstRequest)
+	}
 	if bots["bot_frontend"].PartialRuns != 1 || bots["bot_reviewer"].KnownRuns != 0 || bots["bot_reviewer"].MissingRuns != 1 {
 		t.Fatalf("missing/partial diagnostics: %+v", u.Bots)
+	}
+	if u.Speed != nil {
+		t.Fatal("legacy observations have no request duration")
+	}
+	speed := func(task, run string, out, ms, calls int) {
+		event(task, run, "model_observation", fmt.Sprintf(`{"run_speed":{"output_tokens":%d,"duration_ms":%d,"measured_calls":%d}}`, out, ms, calls))
+	}
+	speed("turn", "yield", 2, 3000, 1) // aborted Run: partial, not its whole output
+	speed("turn", "resume", 2, 40, 1)  // obsolete cumulative observation
+	speed("turn", "resume", 6, 1000, 2)
+	speed("child", "worker", 8, 4000, 1)  // overlapping model time adds, not wall time
+	speed("other", "resume", 10000, 1, 1) // wrong task
+	u, err = s.TurnUsage(ctx, "turn")
+	want := core.ResponseSpeed{OutputTokens: 16, DurationMS: 8000, MeasuredCalls: 4, Partial: true}
+	if err != nil || u.Speed == nil || *u.Speed != want || u.Tokens.Total != 90 {
+		t.Fatalf("wrong paired speeds: %+v %v", u, err)
+	}
+	for _, b := range u.Bots {
+		if b.EmployeeID == "bot_reviewer" && b.Speed != nil || b.EmployeeID == "bot_leader" && (b.Speed == nil || b.Speed.OutputTokens != 8 || !b.Speed.Partial) {
+			t.Fatal(b)
+		}
+	}
+	cu, err := s.ConversationUsage(ctx, "turn")
+	if err != nil || cu.Turns[0].Speed == nil || *cu.Turns[0].Speed != want {
+		t.Fatal(cu, err)
+	}
+	cu.Turns[0].Unsettle()
+	if cu.Turns[0].Speed != nil {
+		t.Fatal("live conversation round leaked speed")
 	}
 	if _, err := s.TurnUsage(ctx, "child"); !errors.Is(err, ErrUsageRootRequired) {
 		t.Fatal(err)
@@ -145,12 +213,18 @@ func TestTurnUsageRejectsUnknownSnapshotsAndUnfinishedRuns(t *testing.T) {
 	if err != nil || u.Ready || u.Tokens != nil {
 		t.Fatalf("unfinished run: %+v %v", u, err)
 	}
+	if _, err := s.RecordEvent(ctx, "turn", "run", "model_observation", `{"call":1,"settled":false,"tokens":{"input":17,"cacheRead":0,"cacheWrite":0}}`); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.FinishRun(ctx, "run", core.RunSettled, 0, ""); err != nil {
 		t.Fatal(err)
 	}
 	u, err = s.TurnUsage(ctx, "turn")
 	if err != nil || !u.Ready || u.Complete || u.Tokens != nil || u.MissingRuns != 1 {
 		t.Fatalf("unknown is not zero: %+v %v", u, err)
+	}
+	if len(u.MainRuns) != 1 || u.MainRuns[0].FirstRequest != nil || u.MainRuns[0].MainHandover != nil {
+		t.Fatalf("unsettled or absent metadata treated as measured: %+v", u.MainRuns)
 	}
 	body, _ := json.Marshal(u)
 	var wire map[string]any

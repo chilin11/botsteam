@@ -1,9 +1,9 @@
 // Per-root usage from durable FINAL run snapshots, never a sum of live counters.
-// Shows this turn only, as two figures: total tokens and cache rate. No conversation totals.
+// Total/cache accounting is independent of optional request-paired output speed.
 (function () {
   "use strict";
   const terminal = status => ["completed", "failed", "cancelled", "interrupted"].includes(status);
-  const node = (tag, cls, text) => { const el = document.createElement(tag); el.className = cls; if (text !== undefined) el.textContent = text; return el; };
+  const { node } = window.BotsTeamDom;
   const parts = [["total", "合计", "Total"], ["input", "输入", "Input"], ["output", "输出", "Output"], ["cache_read", "缓存读", "Cache read"], ["cache_write", "缓存写", "Cache write"]];
   class TurnUsage {
     // `results` outlives a chat switch: a revisit shows settled usage at once instead of
@@ -89,6 +89,15 @@
       const rate = this.cache(tokens);
       return `${this.number(tokens?.total)} Tokens${rate === "—" ? "" : ` · ${this.text("缓存", "Cache")} ${rate}`}`;
     }
+    speed(sample) {
+      if (![sample?.output_tokens, sample?.duration_ms, sample?.measured_calls].every(n => Number.isSafeInteger(n) && n > 0)) return "";
+      const rounded = Math.round(sample.output_tokens / sample.duration_ms * 1000);
+      return `${rounded || "<1"} tok/s${sample.partial ? this.text("（部分）", " (partial)") : ""}`;
+    }
+    speedDetail(sample) {
+      if (!this.speed(sample)) return this.text("输出速度未知：没有配对的输出 token 和响应耗时。", "Output speed unknown: no paired output tokens and response time.");
+      return this.text(`已测 ${this.exact(sample.measured_calls)} 次请求：${this.exact(sample.output_tokens)} 输出 token ÷ ${this.exact(sample.duration_ms)} ms；并行请求分别计时，不含工具和任务等待。`, `Measured ${this.exact(sample.measured_calls)} requests: ${this.exact(sample.output_tokens)} output tokens / ${this.exact(sample.duration_ms)} ms. Parallel request times are added; tools and time between requests are excluded.`);
+    }
     // Exact counts stay one hover away instead of filling the table.
     detail(tokens) { return tokens ? parts.map(([key, zh, en]) => `${this.text(zh, en)} ${this.exact(tokens[key])}`).join(" · ") : ""; }
     render(entry) {
@@ -112,16 +121,18 @@
       const count = data.bots.length, total = data.tokens ? this.figure(data.tokens) : this.text("用量未知", "Usage unknown");
       // A stopped or failed round still spent these tokens; say how it ended instead of hiding it.
       const ended = { cancelled: ["已停止", "stopped"], failed: ["失败", "failed"], interrupted: ["已中断", "interrupted"] }[data.status];
-      entry.meta.textContent = `${total}${ended ? ` · ${this.text(...ended)}` : ""}${data.complete ? "" : this.text(" · 不完整", " · incomplete")}`;
+      const speed = this.speed(data.speed);
+      entry.meta.textContent = `${total}${speed ? ` · ${speed}` : ""}${ended ? ` · ${this.text(...ended)}` : ""}${data.complete ? "" : this.text(" · 不完整", " · incomplete")}`;
       entry.meta.title = this.detail(data.tokens);
       entry.el.dataset.complete = String(data.complete);
       const table = node("table", "turn-usage-table"), head = node("thead", ""), headings = node("tr", ""), body = node("tbody", "");
-      for (const label of [this.text("Bot / 模型", "Bot / model"), "Tokens", this.text("缓存", "Cache")]) {
+      for (const label of [this.text("Bot / 模型", "Bot / model"), "Tokens", this.text("缓存", "Cache"), ...(speed ? [this.text("输出速度", "Output speed")] : [])]) {
         const cell = node("th", "", label); cell.scope = "col"; headings.appendChild(cell);
       }
       head.appendChild(headings); table.append(head, body);
-      const appendCounts = (row, tokens) => {
+      const appendCounts = (row, tokens, sample) => {
         for (const value of [this.number(tokens?.total), this.cache(tokens)]) { const cell = node("td", "turn-usage-number", value); cell.title = this.detail(tokens); row.appendChild(cell); }
+        if (speed) { const cell = node("td", "turn-usage-number", this.speed(sample) || "—"); cell.title = this.speedDetail(sample); row.appendChild(cell); }
       };
       for (const bot of data.bots) {
         const row = node("tr", "turn-usage-bot"), identity = node("th", "turn-usage-identity"); identity.scope = "row";
@@ -133,23 +144,27 @@
           note.title = this.text("未知/旧版 Run 未计入；过程采样并非最终用量。", "Unknown/legacy runs excluded; partial samples are not final usage.");
           identity.appendChild(note);
         }
-        row.appendChild(identity); appendCounts(row, known ? bot.tokens : null); body.appendChild(row);
+        row.appendChild(identity); appendCounts(row, known ? bot.tokens : null, bot.speed); body.appendChild(row);
       }
       // A total row only when several Bots worked; a single Bot's row already is the turn.
       if (count > 1 && data.tokens) {
         const foot = node("tfoot", ""), row = node("tr", ""), label = node("th", "", this.text(data.complete ? "合计" : "已知小计 · 不完整", data.complete ? "Total" : "Known subtotal · incomplete")); label.scope = "row";
-        row.appendChild(label); appendCounts(row, data.tokens); foot.appendChild(row); table.appendChild(foot);
+        row.appendChild(label); appendCounts(row, data.tokens, data.speed); foot.appendChild(row); table.appendChild(foot);
       }
       const scroller = node("div", "turn-usage-table-scroll"); scroller.tabIndex = 0; scroller.appendChild(table);
-      const note = node("p", "turn-usage-note", this.text("缓存率 = 缓存读 ÷（输入 + 缓存读 + 缓存写）。悬停数字查看输入 / 输出 / 缓存明细。", "Cache = cache read ÷ (input + cache read + cache write). Hover a number for the input / output / cache breakdown."));
-      entry.body.replaceChildren(scroller, note);
+      entry.body.replaceChildren(scroller);
     }
     // Preserve the single-chat DOM structure; append exactly once after its real root.
-    layout(groups, entries, nodes) {
-      const after = new Map();
-      // A card last shown as a group-chat footer link gets its summary back.
-      for (const group of groups) { const card = window.BotsTeamTurnChanges?.restore ? window.BotsTeamTurnChanges.restore(this.card(group)) : this.card(group); if (card && group.entries.length) after.set(group.entries.at(-1).id, card); }
-      return nodes.flatMap((el, index) => after.has(entries[index].id) ? [el, after.get(entries[index].id)] : [el]);
+    layout(groups, entries, nodes, changes) {
+      const after = new Map(), visible = new Set(entries.filter((_, i) => nodes[i]).map(entry => entry.id));
+      // Anchor after the last visible root entry, never a hidden member reply.
+      for (const group of groups) {
+        const last = group.entries.findLast(entry => visible.has(entry.id));
+        if (!last) continue;
+        const cards = [changes?.(group), this.card(group)].filter(Boolean).map(card => window.BotsTeamTurnChanges?.restore ? window.BotsTeamTurnChanges.restore(card) : card);
+        if (cards.length) after.set(last.id, cards);
+      }
+      return nodes.flatMap((el, index) => after.has(entries[index].id) ? [el, ...after.get(entries[index].id)] : [el]);
     }
   }
   window.BotsTeamTurnUsage = TurnUsage;

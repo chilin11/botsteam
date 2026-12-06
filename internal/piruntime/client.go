@@ -1,6 +1,7 @@
 package piruntime
 
 import (
+	"botsteam/internal/core"
 	"botsteam/internal/process"
 	"bufio"
 	"bytes"
@@ -50,29 +51,31 @@ func (b *safeBuffer) String() string {
 
 // Client owns one process group and one RPC stream. It cannot be restarted.
 type Client struct {
-	cfg        Config
-	cmd        *exec.Cmd
-	stdin      io.WriteCloser
-	stdout     io.ReadCloser
-	stderr     *safeBuffer
-	supervisor *process.Supervisor
-	transport  ProcessTransport
-	cleanupErr error
-	tempDir    string
-	seq        uint64
-	mu         sync.Mutex
-	started    bool
-	pending    map[string]chan *EventRecord
-	runErr     error
-	closed     atomic.Bool
-	stopOnce   sync.Once
-	stopCh     chan struct{}
-	doneCh     chan struct{}
-	readDone   chan struct{}
-	writeSem   chan struct{}
-	uiSem      chan struct{}
-	runCtx     context.Context
-	cancel     context.CancelFunc
+	cfg            Config
+	cmd            *exec.Cmd
+	stdin          io.WriteCloser
+	stdout         io.ReadCloser
+	stderr         *safeBuffer
+	supervisor     *process.Supervisor
+	transport      ProcessTransport
+	cleanupErr     error
+	tempDir        string
+	templateDir    string // Original host configuration root; never passed to Pi.
+	closeWorkBuddy func()
+	seq            uint64
+	mu             sync.Mutex
+	started        bool
+	pending        map[string]chan *EventRecord
+	runErr         error
+	closed         atomic.Bool
+	stopOnce       sync.Once
+	stopCh         chan struct{}
+	doneCh         chan struct{}
+	readDone       chan struct{}
+	writeSem       chan struct{}
+	uiSem          chan struct{}
+	runCtx         context.Context
+	cancel         context.CancelFunc
 
 	subMu       sync.RWMutex
 	subscribers map[chan EventRecord]bool // true: reliable (never dropped)
@@ -114,6 +117,9 @@ func ResolvePiPath() string {
 }
 
 func NewClient(cfg Config) (*Client, error) {
+	if (cfg.ACPCoordinatorSocket != "" || cfg.ACPDeliverySocket != "" || cfg.ACPResumeOnly) && (cfg.TransportFactory == nil || !core.IsACPProvider(cfg.ProviderID)) {
+		return nil, errors.New("team MCP binding and resume-only sessions require the ACP transport")
+	}
 	if cfg.TransportFactory == nil && cfg.PiPath == "" {
 		cfg.PiPath = ResolvePiPath()
 	}
@@ -127,6 +133,7 @@ func NewClient(cfg Config) (*Client, error) {
 		cfg.ApprovalTimeout = defaultTimeout
 	}
 	var tempDir string
+	templateDir := cfg.AgentDir
 	if cfg.TransportFactory == nil {
 		var err error
 		tempDir, err = snapshotAgentConfig(cfg.AgentDir)
@@ -178,7 +185,7 @@ func NewClient(cfg Config) (*Client, error) {
 		env[k] = v
 	}
 	cfg.Env = env
-	return &Client{cfg: cfg, tempDir: tempDir, stderr: newSafeBuffer(128 * 1024),
+	return &Client{cfg: cfg, templateDir: templateDir, tempDir: tempDir, stderr: newSafeBuffer(128 * 1024),
 		pending: make(map[string]chan *EventRecord), subscribers: make(map[chan EventRecord]bool),
 		stopCh: make(chan struct{}), doneCh: make(chan struct{}), readDone: make(chan struct{}),
 		writeSem: make(chan struct{}, 1), uiSem: make(chan struct{}, 1), changed: make(chan struct{})}, nil
@@ -241,6 +248,19 @@ func (c *Client) Start(ctx context.Context) error {
 			session = []string{"--session-dir", c.cfg.SessionDir, "--session", c.cfg.SessionFile}
 		}
 	}
+	if WorkBuddyRegion(c.cfg.ProviderID) != "" {
+		closeRelay, err := c.startWorkBuddy(ctx)
+		if err != nil {
+			return err
+		}
+		c.closeWorkBuddy = closeRelay
+		defer func() {
+			if !c.started && closeRelay != nil {
+				closeRelay()
+				c.closed.Store(true)
+			}
+		}()
+	}
 	args := []string{"--mode", "rpc"}
 	args = append(args, session...)
 	args = append(args, "--no-extensions", "--no-mcp", "--no-skills", "--no-prompt-templates", "--no-themes", "--no-context-files", "--no-approve", "--system-prompt", c.cfg.SystemPrompt, "--append-system-prompt", "")
@@ -276,10 +296,6 @@ func (c *Client) Start(ctx context.Context) error {
 	delete(env, "BOTSTEAM_MCP_PROBE")
 	if c.cfg.Env["BOTSTEAM_MCP_PROBE"] == "1" {
 		env["BOTSTEAM_MCP_PROBE"] = "1"
-	}
-	delete(env, "BOTSTEAM_MODEL_CATALOG")
-	if c.cfg.Env["BOTSTEAM_MODEL_CATALOG"] == "1" {
-		env["BOTSTEAM_MODEL_CATALOG"] = "1"
 	}
 	// Sessions are fresh and ephemeral; inherited session roots must not reconnect runs.
 	delete(env, "PI_CODING_AGENT_SESSION_DIR")
@@ -322,6 +338,9 @@ func (c *Client) supervise() {
 	case <-c.readDone:
 	}
 	c.cancel()
+	if c.closeWorkBuddy != nil {
+		c.closeWorkBuddy()
+	}
 	_ = c.stdin.Close() // also interrupts a blocked command write
 	stopTimeout := 6 * time.Second
 	if c.transport != nil {
@@ -464,56 +483,17 @@ func (c *Client) handleExtensionUI(rec EventRecord) {
 	_ = c.SendRaw(response)
 }
 
-func (c *Client) send(ctx context.Context, record any) error {
-	b, err := json.Marshal(record)
-	if err != nil {
-		return errors.New("encode Pi command failed")
-	}
-	if len(b) >= maxRecordBytes {
-		return errors.New("Pi command exceeds 8 MiB limit")
-	}
-	select {
-	case c.writeSem <- struct{}{}:
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-c.doneCh:
-		return c.processError()
-	}
-	c.mu.Lock()
-	stdin := c.stdin
-	valid := c.started && !c.closed.Load()
-	c.mu.Unlock()
-	if !valid || stdin == nil {
-		<-c.writeSem
-		return errors.New("Pi client is not running")
-	}
-	result := make(chan error, 1)
-	go func() {
-		defer func() { <-c.writeSem }()
-		_, err := stdin.Write(append(b, '\n'))
-		result <- err
-	}()
-	select {
-	case err := <-result:
-		if err != nil {
-			return errors.New("write Pi command failed")
-		}
-		return nil
-	case <-ctx.Done():
-		c.requestStop() // a partly written RPC stream cannot be reused safely
-		return ctx.Err()
-	case <-c.doneCh:
-		return c.processError()
-	}
-}
-
 func (c *Client) SendRaw(record any) error {
 	ctx, cancel := context.WithTimeout(context.Background(), c.cfg.CommandTimeout)
 	defer cancel()
-	return c.send(ctx, record)
+	return c.send(ctx, record, nil)
 }
 
 func (c *Client) Call(ctx context.Context, cmdType string, extra map[string]any, timeouts ...time.Duration) (*EventRecord, error) {
+	return c.call(ctx, cmdType, extra, nil, timeouts...)
+}
+
+func (c *Client) call(ctx context.Context, cmdType string, extra map[string]any, beforeWrite func() error, timeouts ...time.Duration) (*EventRecord, error) {
 	timeout := c.cfg.CommandTimeout
 	if len(timeouts) > 0 && timeouts[0] > 0 {
 		timeout = timeouts[0]
@@ -530,7 +510,7 @@ func (c *Client) Call(ctx context.Context, cmdType string, extra map[string]any,
 	c.pending[id] = ch
 	c.mu.Unlock()
 	defer func() { c.mu.Lock(); delete(c.pending, id); c.mu.Unlock() }()
-	if err := c.send(ctx, commandEnvelope{ID: id, Type: cmdType, Extra: extra}); err != nil {
+	if err := c.send(ctx, commandEnvelope{ID: id, Type: cmdType, Extra: extra}, beforeWrite); err != nil {
 		return nil, err
 	}
 	var resp *EventRecord
@@ -625,7 +605,7 @@ func (c *Client) Compact(ctx context.Context, customInstructions ...string) (*Co
 	timeout := max(c.cfg.CommandTimeout, compactTimeout)
 	r, err := c.Call(ctx, "compact", extra, timeout)
 	if err != nil {
-		return nil, err
+		return nil, compactError(r, err)
 	}
 	var res CompactResult
 	if err := json.Unmarshal(r.Data, &res); err != nil {

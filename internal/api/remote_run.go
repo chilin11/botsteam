@@ -6,6 +6,7 @@ import (
 	"botsteam/internal/permissions"
 	"botsteam/internal/piruntime"
 	"botsteam/internal/remotessh"
+	"botsteam/internal/sshmcp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,8 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -22,11 +25,18 @@ import (
 // compaction and BrowserPreview are never offered remotely.
 func remoteToolNames(t *core.Task, emp *core.Employee, remoteOS string) []string {
 	caps := emp.ToolCapabilities
-	tools := []string{"todo_write", "ask_user", "memory_search", "memory_save", "memory_forget", "task_history", "task_result", "skill_save", "skill_list", "skill_read", "GenerateImages"}
-	if core.AllowsToolCapability(caps, "files") {
-		tools = append(tools, "read", "write", "edit", "ls", "grep", "find")
+	tools := []string{"todo_write", "ask_user", "memory_search", "task_history", "task_result", "skill_list", "skill_read", "GenerateImages", "web_search"}
+	if !t.ReadOnly {
+		tools = append(tools, "memory_save", "memory_forget", "skill_save")
 	}
-	if core.AllowsToolCapability(caps, "shell") {
+	if core.AllowsToolCapability(caps, "files") {
+		if t.ReadOnly {
+			tools = append(tools, "read", "ls", "grep", "find", "code_query")
+		} else {
+			tools = append(tools, "read", "write", "edit", "ls", "grep", "find", "code_query")
+		}
+	}
+	if !t.ReadOnly && core.AllowsToolCapability(caps, "shell") {
 		if remoteOS == "windows" {
 			tools = append(tools, "powershell")
 		} else {
@@ -45,15 +55,19 @@ func remoteToolNames(t *core.Task, emp *core.Employee, remoteOS string) []string
 	return tools
 }
 
-// hookFromEnv copies only allowlisted, nonsecret Run identifiers.
-var remoteHookEnv = map[string]string{"BOTSTEAM_CACHE_KEY": "cache_key", "BOTSTEAM_SESSION_AFFINITY": "session_affinity"}
-
 // PrepareRemoteRun keeps Pi, model requests, credentials and history LOCAL.
 // Only explicit root-confined file operations and approved commands cross SSH.
 func (s *Server) PrepareRemoteRun(ctx context.Context, task *core.Task, project *core.Project, emp *core.Employee, runID, bridgeURL string) (engine.RunSetup, error) {
 	svc := s.services.Remote
-	if svc == nil || !remoteProject(project) || s.services.Permissions == nil || bridgeURL == "" || s.services.ExtensionPath == "" {
+	acp := emp.IsACPEmployee()
+	if svc == nil || !remoteProject(project) || s.services.Permissions == nil || (!acp && (bridgeURL == "" || s.services.ExtensionPath == "")) {
 		return engine.RunSetup{}, errors.New("remote tools unavailable; no local fallback")
+	}
+	if acp && !core.AllowsToolCapability(emp.ToolCapabilities, "files") && !core.AllowsToolCapability(emp.ToolCapabilities, "shell") {
+		return engine.RunSetup{}, errors.New("SSH ACP requires the files or shell tool group")
+	}
+	if acp && task.ReadOnly && !core.AllowsToolCapability(emp.ToolCapabilities, "files") {
+		return engine.RunSetup{}, errors.New("read-only SSH ACP requires the files tool group")
 	}
 	target := project.Workspace
 	connection, status, err := svc.ensure(WithReconnect(ctx), target.AuthorityID)
@@ -79,45 +93,118 @@ func (s *Server) PrepareRemoteRun(ctx context.Context, task *core.Task, project 
 	}
 	fence := fmt.Sprintf("%d:%s", status.Epoch, runNonce)
 	binding := &remoteToolBinding{runID: runID, authority: target.AuthorityID, ref: ref, tools: tools, fence: fence}
-	token, cleanup := s.services.Permissions.Register(ctx, permissions.Run{RunID: runID, TaskID: task.ID, ProjectID: project.ID, EmployeeID: emp.ID, Root: permissions.RemoteRootKey(target.AuthorityID, target.RootIdentity), ToolCapabilities: emp.ToolCapabilities})
-	cwd := filepath.Join(s.services.DataDir, "ssh-agent-cwd", project.ID)
+	run := permissions.Run{RunID: runID, TaskID: task.ID, ProjectID: project.ID, EmployeeID: emp.ID, Root: permissions.RemoteRootKey(target.AuthorityID, target.RootIdentity), ToolCapabilities: emp.ToolCapabilities, ReadOnly: task.ReadOnly}
+	cwdDir := "ssh-agent-cwd"
+	if acp {
+		cwdDir = "ssh-acp-cwd"
+	}
+	cwd := filepath.Join(s.services.DataDir, cwdDir, project.ID)
 	if err = os.MkdirAll(cwd, 0700); err != nil {
-		cleanup()
 		_, _ = tools.Stop(context.Background())
 		tools.Forget()
 		return engine.RunSetup{}, err
 	}
 	st, err := os.Lstat(cwd)
 	if err != nil || !st.IsDir() || st.Mode()&os.ModeSymlink != 0 || st.Mode().Perm()&0077 != 0 {
-		cleanup()
 		_, _ = tools.Stop(context.Background())
 		tools.Forget()
 		return engine.RunSetup{}, errors.New("private local SSH agent CWD required")
 	}
 	svc.mu.Lock()
+	if svc.localTools[runID] != nil {
+		svc.mu.Unlock()
+		_, _ = tools.Stop(context.Background())
+		tools.Forget()
+		return engine.RunSetup{}, errors.New("SSH Run is already bound")
+	}
 	svc.localTools[runID] = binding
 	svc.mu.Unlock()
-	allowed, _ := json.Marshal(remoteToolNames(task, emp, target.OS))
+	var socket, extension string
+	var env map[string]string
+	life, cancel := context.WithCancel(ctx)
+	broker := s.services.Permissions
+	token, unregister := broker.Register(life, run)
+	var closeSocket func()
+	var coordinator engine.RunSetup
+	revoke := sync.OnceFunc(func() {
+		cancel() // cancel broker waits and remote calls before joining callbacks
+		if closeSocket != nil {
+			closeSocket()
+		}
+		if coordinator.Cleanup != nil {
+			coordinator.Cleanup()
+		}
+		unregister()
+	})
+	var ready atomic.Bool
+	var activate func()
+	if acp {
+		activate = func() { ready.Store(true) }
+		allow := sshmcp.Allow{Files: core.AllowsToolCapability(emp.ToolCapabilities, "files"), Shell: core.AllowsToolCapability(emp.ToolCapabilities, "shell"), ReadOnly: task.ReadOnly}
+		socket, closeSocket, err = sshmcp.Host(life, allow, func(callCtx context.Context, name string, args json.RawMessage) (any, error) {
+			if !ready.Load() {
+				return nil, errors.New("SSH ACP Run not ready")
+			}
+			// Keep the broker token inside Go. Lookup supplies the frozen Run,
+			// root, role capabilities and cancellation context for this socket.
+			identity, err := broker.Lookup(token)
+			if err != nil {
+				return nil, err
+			}
+			return s.acpSSHTool(callCtx, identity, name, args)
+		})
+		if err == nil {
+			coordinator, err = s.prepareACPTeamTools(life, task, project, emp, runID, ready.Load)
+		}
+		if err != nil {
+			revoke()
+			svc.mu.Lock()
+			delete(svc.localTools, runID)
+			svc.mu.Unlock()
+			_, _ = tools.Stop(context.Background())
+			tools.Forget()
+			return engine.RunSetup{}, err
+		}
+	} else {
+		allowed, _ := json.Marshal(remoteToolNames(task, emp, target.OS))
+		extension = s.services.ExtensionPath
+		env = map[string]string{"BOTSTEAM_BRIDGE_URL": bridgeURL, "BOTSTEAM_RUN_TOKEN": token, "BOTSTEAM_SSH_TOOLS": string(allowed)}
+	}
 	return engine.RunSetup{
-		ExtensionPath: s.services.ExtensionPath, WorkDir: cwd,
-		Env: map[string]string{"BOTSTEAM_BRIDGE_URL": bridgeURL, "BOTSTEAM_RUN_TOKEN": token, "BOTSTEAM_SSH_TOOLS": string(allowed)},
-		ClientFactory: func(cfg piruntime.Config, _ engine.RemoteSession) (*piruntime.Client, error) {
+		ExtensionPath: extension, WorkDir: cwd, Env: env,
+		ACPCoordinatorSocket: coordinator.ACPCoordinatorSocket,
+		ACPDeliverySocket:    coordinator.ACPDeliverySocket,
+		ClientFactory: func(cfg piruntime.Config) (*piruntime.Client, error) {
 			cfg.WorkDir = cwd
+			if cfg.ACPCoordinatorSocket != coordinator.ACPCoordinatorSocket || cfg.ACPDeliverySocket != coordinator.ACPDeliverySocket {
+				return nil, errors.New("coordinator socket does not match this SSH Run")
+			}
+			if acp {
+				if socket == "" || cfg.TransportFactory == nil || !core.IsACPProvider(cfg.ProviderID) {
+					return nil, errors.New("SSH ACP transport or binding missing; no local fallback")
+				}
+				cfg.ACPRemoteSocket = socket
+				cfg.Env = nil // no Pi bridge, Run token, or extension capabilities
+			}
 			return piruntime.NewClient(cfg)
 		},
 		RemoteEpoch: fence,
+		RemoteReady: activate,
 		// The fence moves only while the Run is live; CleanupProof closes the
 		// binding first, so the engine settles exactly the proven session.
 		RemoteFence: binding.Fence,
 		CleanupProof: func(ctx context.Context) (json.RawMessage, error) {
+			if acp { // join all side effects before proving which fence was stopped
+				revoke()
+			}
 			receipt, err := binding.close().Stop(ctx)
 			if err != nil {
 				return nil, err
 			}
 			return json.Marshal(receipt)
 		},
-		Cleanup: func() {
-			cleanup()
+		Cleanup: sync.OnceFunc(func() {
+			revoke()
 			current := binding.close()
 			stop, done := context.WithTimeout(context.Background(), 5*time.Second)
 			_, _ = current.Stop(stop)
@@ -126,7 +213,7 @@ func (s *Server) PrepareRemoteRun(ctx context.Context, task *core.Task, project 
 			svc.mu.Lock()
 			delete(svc.localTools, runID)
 			svc.mu.Unlock()
-		},
+		}),
 	}, nil
 }
 

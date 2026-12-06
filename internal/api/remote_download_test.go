@@ -26,7 +26,7 @@ func (w helperWorkspace) GitHead(context.Context, string) (remotessh.GitBaseline
 
 func downloadFixture(t *testing.T) (helperWorkspace, []byte) {
 	t.Helper()
-	root, _ := filepath.EvalSymlinks(t.TempDir())
+	root := evalSymlinks(t, t.TempDir())
 	write := func(name string, data []byte, mode os.FileMode) {
 		os.MkdirAll(filepath.Dir(filepath.Join(root, name)), 0o755)
 		if err := os.WriteFile(filepath.Join(root, name), data, mode); err != nil {

@@ -10,7 +10,7 @@ const data=(id='root',extra={})=>({task_id:id,project_id:'A',ready:true,complete
 const group=(status='completed',children=[])=>({id:'root',root:{id:'root',status,updated_at:'done'},children,entries:[{id:'user:root'},{id:'reply:root'}]});
 function fixture(){
   let scope='A:bot:fe',project={id:'A'},lang='en',api=async()=>({ok:true,json:async()=>data()});const calls=[],timers=[];
-  const c={window:{},document:{createElement:tag=>new Element(tag)},setTimeout:fn=>{timers.push(fn);return timers.length;},clearTimeout:()=>{}};vm.createContext(c);vm.runInContext(fs.readFileSync(path.join(__dirname,'../web/turn-usage.js'),'utf8'),c);
+  const c={window:{},document:{createElement:tag=>new Element(tag)},setTimeout:fn=>{timers.push(fn);return timers.length;},clearTimeout:()=>{}};vm.createContext(c);for(const file of ['dom.js','turn-usage.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'../web',file),'utf8'),c);
   const ui=new c.window.BotsTeamTurnUsage({api:url=>{calls.push(url);return api(url);},project:()=>project,scope:()=>scope,language:()=>lang,name:()=>'<b>Frontend</b>'});
   return {ui,calls,timers,setScope:s=>{scope=s;project={id:s.split(':')[0]};ui.reset();},setAPI:fn=>{api=fn;},setLang:l=>{lang=l;}};
 }
@@ -18,7 +18,7 @@ test('usage is absent until the entire turn settles, holds its line while readin
   const f=fixture();for(const status of ['running','pending'])assert.equal(f.ui.card(group(status)),null);
   assert.equal(f.ui.card(group('completed',[{id:'child',status:'running'}])),null);assert.equal(f.calls.length,0);
   const g=group(),card=f.ui.card(g);assert.equal(card.hidden,false,'the line is reserved while the read is in flight');assert.equal(card.open,false);assert.doesNotMatch(card.textContent,/237/);await tick();
-  assert.equal(card.hidden,false);assert.match(card.children[0].textContent,/^Usage this turn237 Tokens · Cache 86%$/);assert.match(card.textContent,/<b>Frontend<\/b>/);assert.match(card.textContent,/Cache = cache read ÷ \(input \+ cache read \+ cache write\)/);assert.doesNotMatch(card.textContent,/Running total|Conversation total|Context at turn end|Runs/);assert.equal(card.children[1].children.some(el=>el.tagName==='b'),false);
+  assert.equal(card.hidden,false);assert.match(card.children[0].textContent,/^Usage this turn237 Tokens · Cache 86%$/);assert.match(card.textContent,/<b>Frontend<\/b>/);assert.doesNotMatch(card.textContent,/Running total|Conversation total|Context at turn end|Runs/);assert.equal(card.children[1].children.length,1);
   f.ui.card(g);await tick();assert.equal(f.calls.length,1);
   f.setLang('zh');f.ui.card(g);assert.match(card.children[0].textContent,/^本轮用量237 Tokens · 缓存 86%$/);
   const nodes=[new Element('user'),new Element('reply')],layout=f.ui.layout([g],g.entries,nodes);assert.equal(layout.length,3);assert.equal(layout[2],card);assert.equal(layout[0],nodes[0]);
@@ -106,7 +106,7 @@ test('a usage card shown as a group-chat footer link gets its summary back in a 
     setAttribute(k,v){this.attributes[k]=String(v);} addEventListener(k,fn){this.listeners[k]=fn;}
   }
   const c={window:{},document:{createElement:tag=>new Node(tag)},setTimeout:()=>0,clearTimeout:()=>{}};vm.createContext(c);
-  for(const file of ['turn-usage.js','turn-changes.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'../web',file),'utf8'),c);
+  for(const file of ['dom.js','turn-usage.js','turn-changes.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'../web',file),'utf8'),c);
   const ui=new c.window.BotsTeamTurnUsage({api:async()=>({ok:true,json:async()=>data()}),project:()=>({id:'A'}),scope:()=>'A:project',language:()=>'en',name:()=>'Frontend'});
   const g=group(),card=ui.card(g);await tick();const summary=card.children[0];
   assert.match(summary.textContent,/237 Tokens/);
@@ -150,4 +150,32 @@ test('revisiting a chat shows settled usage at once without another read',async(
   assert.equal(again.hidden,false);assert.match(again.textContent,/237 Tokens/);assert.equal(f.calls.length,1);
   f.setScope('B:bot:fe');f.ui.card(group());assert.equal(f.calls.length,2,'another project never reuses the result');
   f.setScope('A:bot:fe');f.ui.card({...group(),root:{id:'root',status:'completed',updated_at:'later'}});assert.equal(f.calls.length,3,'a changed round reads again');
+});
+test('expanded usage keeps only the table, even when main Run diagnostics are available',async()=>{
+  const f=fixture(),payload=data('root',{complete:false,main_runs:[
+    {run_id:'yield',model:'m1',first_request:{input:10,cache_write:0,cache_read:40},main_handover:true},
+    {run_id:'resume',model:'m2',first_request:{input:0},main_handover:false},
+    {run_id:'legacy'},
+  ]});
+  f.setAPI(async()=>({ok:true,json:async()=>payload}));const g=group(),card=f.ui.card(g);await tick();
+  assert.match(card.children[0].textContent,/237 Tokens · Cache 86% · incomplete$/);
+  assert.deepEqual(card.children[1].children.map(el=>el.className),['turn-usage-table-scroll']);
+  assert.doesNotMatch(card.textContent,/Uncached input|Main Run|First-request input|Main history handover|Cache =/);
+  f.setLang('zh');f.ui.card(g);
+  assert.match(card.children[0].textContent,/237 Tokens · 缓存 86% · 不完整$/);
+  assert.deepEqual(card.children[1].children.map(el=>el.className),['turn-usage-table-scroll']);
+  assert.doesNotMatch(card.textContent,/未缓存输入|主 Run|首次请求总输入|主会话历史交接|缓存率 =/);
+});
+
+test('collapsed turn and per-Bot rows show only measured response speed, independent of token/cache completeness',async()=>{
+  const f=fixture(),sample={output_tokens:100,duration_ms:4000,measured_calls:2,partial:true};
+  f.setAPI(async()=>({ok:true,json:async()=>data('root',{speed:sample,bots:[{...data().bots[0],speed:{...sample,partial:false}},data().bots[0]]})}));
+  const g=group(),card=f.ui.card(g);await tick();
+  assert.match(card.children[0].textContent,/237 Tokens · Cache 86% · 25 tok\/s \(partial\)$/);
+  const table=tableOf(card),rows=table.children[1].children;
+  assert.equal(rows[0].children.at(-1).textContent,'25 tok/s');assert.equal(rows[1].children.at(-1).textContent,'—');
+  assert.doesNotMatch(card.textContent,/Measured .* requests/);
+  assert.match(rows[0].children.at(-1).title,/Measured 2 requests: 100 output tokens \/ 4,000 ms/);
+  for(const invalid of [null,{...sample,duration_ms:0},{...sample,output_tokens:-1},{...sample,measured_calls:null}])assert.equal(f.ui.speed(invalid),'');
+  f.setLang('zh');f.ui.card(g);assert.match(card.children[0].textContent,/25 tok\/s（部分）/);
 });

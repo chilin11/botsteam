@@ -43,18 +43,21 @@ type sessionPlan struct {
 
 // Delivery cursors are committed only after a settled turn, not prompt acceptance.
 type sessionMarker struct {
-	TaskID           string            `json:"task_id"`
-	WorkItem         string            `json:"work_item,omitempty"` // member work item (Leader turn or retry chain) of TaskID
-	SessionID        string            `json:"session_id,omitempty"`
-	TeamSHA          string            `json:"team_sha,omitempty"`
-	ConfigKey        string            `json:"config_key,omitempty"`
-	RulesSHA         string            `json:"rules_sha,omitempty"`
-	Workflows        bool              `json:"workflows,omitempty"`         // a saved_workflows catalog is in this session
-	SkillsSHA        string            `json:"skills_sha,omitempty"`        // catalog of visible custom skills this session saw
-	WorkspaceMissing bool              `json:"workspace_missing,omitempty"` // the session was last told its folder is missing
-	Deliveries       map[string]string `json:"deliveries,omitempty"`
-	Memory           *memoryCheckpoint `json:"memory,omitempty"` // reference delivery only, never content
-	UpdatedAt        string            `json:"updated_at"`
+	TaskID              string            `json:"task_id"`
+	WorkItem            string            `json:"work_item,omitempty"` // member work item (Leader turn or retry chain) of TaskID
+	SessionID           string            `json:"session_id,omitempty"`
+	ACPSessionID        string            `json:"acp_session_id,omitempty"` // native history that actually received the root turn
+	ACPCompactedSession string            `json:"acp_compacted_session,omitempty"`
+	ACPCompactedTotal   int               `json:"acp_compacted_total,omitempty"`
+	TeamSHA             string            `json:"team_sha,omitempty"`
+	ConfigKey           string            `json:"config_key,omitempty"`
+	RulesSHA            string            `json:"rules_sha,omitempty"`
+	Workflows           bool              `json:"workflows,omitempty"`         // a saved_workflows catalog is in this session
+	SkillsSHA           string            `json:"skills_sha,omitempty"`        // catalog of visible custom skills this session saw
+	WorkspaceMissing    bool              `json:"workspace_missing,omitempty"` // the session was last told its folder is missing
+	Deliveries          map[string]string `json:"deliveries,omitempty"`
+	Memory              *memoryCheckpoint `json:"memory,omitempty"` // reference delivery only, never content
+	UpdatedAt           string            `json:"updated_at"`
 }
 
 const markerFile = "botsteam-turn.json"
@@ -121,17 +124,27 @@ func (e *Engine) planSessionNamespace(ctx context.Context, t *core.Task, emp *co
 	if e.opts.SessionDir == "" || emp == nil || t.Kind != "" || !safeSessionName(t.ID) {
 		return sessionPlan{reason: "task_isolated", workItemID: t.ID, remote: remote}
 	}
+	if t.ReadOnly {
+		return sessionPlan{kind: sessionFresh, reason: "read_only_isolated", workItemID: t.ID, remote: remote}
+	}
 	leaderTurn := emp.Role == "leader" && t.Mode == core.ModeLeader
+	var system string
+	if acpCoordinatorTask(t, emp) {
+		system = acpCoordinatorSystem(emp, remote || namespace == "ssh-")
+	} else if emp.IsACPEmployee() {
+		system = acpRunSystem(emp, remote || namespace == "ssh-")
+	} else {
+		system = systemPrompt(emp, leaderTurn && core.AllowsToolCapability(emp.ToolCapabilities, "planning"))
+	}
 	key, taskScope, isolation := "", false, ""
 	workItemID := t.ID
 	var release func()
 	switch {
 	case t.ParentID != "":
 		workItemID = e.memberWorkItem(ctx, t)
-		leading := leaderTurn && core.AllowsToolCapability(emp.ToolCapabilities, "planning")
 		// One session per conversation and Bot configuration, like a teammate who
 		// remembers this chat; whether to continue it is decided below.
-		key = "w-" + shortHash(t.ProjectID, t.ConversationID, emp.ID, emp.ProviderID, emp.ModelID, systemPrompt(emp, leading))
+		key = "w-" + shortHash(t.ProjectID, memberConversationScope(t), emp.ID, emp.ProviderID, emp.ModelID, system)
 		dir := filepath.Join(e.opts.SessionDir, namespace+key)
 		if _, busy := e.workerSessions.LoadOrStore(dir, t.ID); busy {
 			key, taskScope, isolation = "t-"+t.ID, true, "concurrent_assignment"
@@ -152,7 +165,7 @@ func (e *Engine) planSessionNamespace(ctx context.Context, t *core.Task, emp *co
 		return sessionPlan{reason: "task_isolated", workItemID: workItemID, remote: remote}
 	}
 	plan := load(key, taskScope)
-	configKey := promptCacheKey(emp, systemPrompt(emp, leaderTurn && core.AllowsToolCapability(emp.ToolCapabilities, "planning")))
+	configKey := runCacheKey(emp, system, t, remote || namespace == "ssh-")
 	if key != "t-"+t.ID {
 		private := load("t-"+t.ID, true)
 		// A root task's private history belongs to its Bot; model/system changes
@@ -429,13 +442,9 @@ func contextHashes(prompt promptPayload, team []teamMember) (teamSHA, rulesSHA s
 	return shortHash(string(t)), shortHash(string(r))
 }
 
-// resumePrompt is the only new input of a resumed Leader session: child
+// resumePromptSince is the only new input of a resumed Leader session: child
 // statuses and bounded deliveries, without repeating the original task context.
-func (e *Engine) resumePrompt(ctx context.Context, task *core.Task) (string, error) {
-	text, _, err := e.resumePromptSince(ctx, task, nil)
-	return text, err
-}
-
+// A nil cursor treats every finished child as unseen.
 func (e *Engine) resumePromptSince(ctx context.Context, task *core.Task, cursor map[string]string) (string, map[string]string, error) {
 	rows, err := e.childrenWithDeliveries(ctx, task.ID)
 	if err != nil {

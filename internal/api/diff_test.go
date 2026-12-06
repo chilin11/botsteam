@@ -22,12 +22,21 @@ func runGit(t *testing.T, dir string, args ...string) {
 	}
 }
 
+func evalSymlinks(t *testing.T, path string) string {
+	t.Helper()
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		t.Fatalf("eval symlinks %q: %v", path, err)
+	}
+	return resolved
+}
+
 func repo(t *testing.T) string {
 	t.Helper()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}
-	dir, _ := filepath.EvalSymlinks(t.TempDir())
+	dir := evalSymlinks(t, t.TempDir())
 	runGit(t, dir, "init", "-q")
 	return dir
 }
@@ -74,7 +83,7 @@ func TestDiffStatusesFollowGitHead(t *testing.T) {
 	if _, err = computeFileDiff(ctx, dir, "missing.go"); err != errNoSuchFile {
 		t.Fatalf("missing = %v", err)
 	}
-	plain, _ := filepath.EvalSymlinks(t.TempDir())
+	plain := evalSymlinks(t, t.TempDir())
 	write(t, filepath.Join(plain, "a.txt"), "hi\n")
 	if d, err := computeFileDiff(ctx, plain, "a.txt"); err != nil || d.Status != "added" || d.Baseline != "none" {
 		t.Fatalf("non-git project = %+v %v", d, err)

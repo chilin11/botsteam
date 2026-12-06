@@ -85,7 +85,7 @@ function iconIssues(appearance, sources) {
 const rules = {
   "tool-description-limit"() {
     const issues = [];
-    for (const file of ["resources/extensions/control.ts", "internal/remotessh/control.ts"]) {
+    for (const file of ["resources/extensions/control.ts"]) {
       for (const text of descriptionLiterals(read(file))) if (text.length > TOOL_DESCRIPTION_LIMIT) issues.push(`${file}: ${text.length}-char description "${text.slice(0, 60)}…" exceeds ${TOOL_DESCRIPTION_LIMIT}; move usage detail into field descriptions`);
       const { tools } = toolCatalog(file);
       for (const [name, t] of Object.entries(tools)) if (t.description.length > TOOL_DESCRIPTION_LIMIT) issues.push(`${file}: tool ${name} description is ${t.description.length} chars`);
@@ -93,7 +93,7 @@ const rules = {
     return { issues };
   },
   "tool-catalog-chars": { ratchet: true, measure() {
-    return Object.fromEntries(["resources/extensions/control.ts", "internal/remotessh/control.ts"].map(f => [f, toolCatalog(f).chars]));
+    return Object.fromEntries(["resources/extensions/control.ts"].map(f => [f, toolCatalog(f).chars]));
   } },
   "web-entry-scripts"() {
     return { issues: webEntryIssues(read("web/index.html"), name => read(`web/${name}`)) };
@@ -128,16 +128,6 @@ const rules = {
     for (const name of listed) if (!exists(`desktop/${name}`)) issues.push(`desktop/package.cjs lists missing desktop/${name}`);
     return { issues };
   },
-  "control-ts-parity"() {
-    // Local and SSH extensions share barrier/observer code verbatim. Functions
-    // in ALLOWED_DIFFERENCES may intentionally differ (none at present).
-    const ALLOWED_DIFFERENCES = new Set([]);
-    const fns = source => Object.fromEntries([...source.matchAll(/^(?:async )?function (\w+)\([^]*?^\}/gm)].map(x => [x[1], x[0]]));
-    const local = fns(read("resources/extensions/control.ts")), remote = fns(read("internal/remotessh/control.ts"));
-    const issues = [];
-    for (const name of Object.keys(local)) if (remote[name] && local[name] !== remote[name] && !ALLOWED_DIFFERENCES.has(name)) issues.push(`function ${name} differs between resources/extensions/control.ts and internal/remotessh/control.ts`);
-    return { issues };
-  },
   "shell-effect-marker"() {
     // Detection must use the shared tail marker; "Shell commands ran" misses
     // failed/attempted Shell notes.
@@ -150,7 +140,7 @@ const rules = {
   "large-files": { ratchet: true, measure() {
     // Files above 800 lines may not grow; split new features into modules.
     const out = {};
-    for (const file of [...goSources(), ...webSources(), ...walk("desktop", f => f.endsWith(".cjs")), "resources/extensions/control.ts", "internal/remotessh/control.ts"]) {
+    for (const file of [...goSources(), ...webSources(), ...walk("desktop", f => f.endsWith(".cjs")), "resources/extensions/control.ts"]) {
       const n = lines(read(file));
       if (n > 800) out[file] = n;
     }

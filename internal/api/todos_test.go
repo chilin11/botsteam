@@ -18,7 +18,7 @@ func TestTodoWriteReplacesChecklistAsDurableEvent(t *testing.T) {
 	srv, db, _ := setupTestServer(t)
 	defer db.Close()
 	ctx := context.Background()
-	root, _ := filepath.EvalSymlinks(t.TempDir())
+	root := evalSymlinks(t, t.TempDir())
 	p, _ := db.GetProject(ctx, "proj_botsteam")
 	p.RootPath = root
 	db.UpsertProject(ctx, p)

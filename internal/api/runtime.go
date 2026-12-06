@@ -3,6 +3,7 @@ package api
 import (
 	"botsteam/internal/computeruse"
 	"botsteam/internal/core"
+	"botsteam/internal/engine"
 	"botsteam/internal/store"
 	"context"
 	"crypto/sha256"
@@ -13,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -170,6 +172,10 @@ func (s *Server) serveRuntime(w http.ResponseWriter, r *http.Request, run permis
 		}
 		s.serveBrowser(ctx, w, r, run)
 	case "/api/runtime/catalog":
+		if run.ReadOnly {
+			writeError(w, 403, "plugin catalog is disabled for read-only tasks")
+			return
+		}
 		if s.runtimeIsSSH(ctx, run) {
 			writeError(w, 403, "plugin catalog unavailable for SSH workspaces")
 			return
@@ -265,6 +271,10 @@ func (s *Server) serveRuntime(w http.ResponseWriter, r *http.Request, run permis
 			writeError(w, 403, missingWorkspaceMessage(run.WorkspaceMissing))
 			return
 		}
+		if req.Name == "code_query" {
+			s.serveCodeQuery(ctx, w, run, req.Args)
+			return
+		}
 		if req.Name == "GenerateImages" {
 			s.serveGenerateImages(ctx, w, r, run, req.CallID, req.Args)
 			return
@@ -286,6 +296,10 @@ func (s *Server) serveRuntime(w http.ResponseWriter, r *http.Request, run permis
 			}
 		}
 		var err error
+		if req.Name == "web_search" {
+			s.serveWebSearch(ctx, w, run, req.Args)
+			return
+		}
 		if req.Name == "BrowserPreview" {
 			s.serveBrowserPreview(ctx, w, r, run, req.Args)
 			return
@@ -349,7 +363,7 @@ func (s *Server) serveRuntime(w http.ResponseWriter, r *http.Request, run permis
 			}
 			result, err = s.services.Plugins.Call(ctx, run, req.CallID, args.PluginID, args.Tool, args.Input)
 		} else {
-			result, err = s.engine.RuntimeTool(ctx, run.TaskID, req.Name, req.Args)
+			result, err = s.engine.RuntimeTool(engine.WithRuntimeRun(ctx, run.RunID), run.TaskID, req.Name, req.Args)
 		}
 		if err != nil {
 			writeError(w, 400, err.Error())
@@ -377,6 +391,9 @@ func (s *Server) builtinPermission(run permissions.Run, tool string, input json.
 		}
 		for _, id := range run.MCPServers {
 			if parts[0] == id {
+				if names, limited := run.MCPAllowedTools[id]; limited && !slices.Contains(names, parts[1]) {
+					return "", "", "", errors.New("MCP tool is not enabled in this run's trusted snapshot")
+				}
 				digest := sha256.Sum256(input)
 				return "mcp_execute", "MCP " + id + " / " + permissions.SafeText(parts[1], 256), fmt.Sprintf("MCP tool uses configured host/network access; input SHA256 %x. Not an OS sandbox.", digest[:]), nil
 			}
@@ -409,6 +426,9 @@ func (s *Server) builtinPermission(run permissions.Run, tool string, input json.
 			return "mcp_execute", "MCP tool search: " + permissions.SafeText(args.Query, 256), "Loads declarations of already-enabled MCP tools; each loaded tool call is authorized separately.", nil
 		}
 		target := args.Server
+		if _, limited := run.MCPAllowedTools[target]; limited || (target == "" && len(run.MCPAllowedTools) > 0) {
+			return "", "", "", errors.New("select an unrestricted MCP server for resource access")
+		}
 		if target == "" {
 			target = strings.Join(run.MCPServers, ", ")
 		}
@@ -484,7 +504,13 @@ func (s *Server) handleSSEEvents(w http.ResponseWriter, r *http.Request) {
 	if after < 0 {
 		after = 0
 	}
-	replayThrough, err := s.store.LatestEventIDForProject(r.Context(), projectID)
+	conversationID := r.URL.Query().Get("conversation_id")
+	projectUpdates := conversationID != "" && r.URL.Query().Get("project_updates") == "1"
+	boundaryScope := conversationID
+	if projectUpdates {
+		boundaryScope = ""
+	}
+	replayThrough, err := s.store.LatestConversationEventID(r.Context(), projectID, boundaryScope)
 	if err != nil {
 		writeError(w, 500, "event history unavailable")
 		return
@@ -497,35 +523,27 @@ func (s *Server) handleSSEEvents(w http.ResponseWriter, r *http.Request) {
 	defer tick.Stop()
 	heartbeat := time.NewTicker(15 * time.Second)
 	defer heartbeat.Stop()
-	// A named checkpoint separates historical replay from subsequent live actions.
-	// Clients must not reopen old previews while restoring their conversation.
-	synced := false
-	checkpoint := func() error {
-		if _, err := fmt.Fprintf(w, "event: stream_ready\ndata: {\"after_id\":%d}\n\n", after); err != nil {
-			return err
+	writeEvent := func(ev core.Event) bool {
+		raw, err := json.Marshal(ev)
+		if err != nil {
+			return false
 		}
-		flusher.Flush()
-		synced = true
-		return nil
+		_, err = fmt.Fprintf(w, "id: %d\ndata: %s\n\n", ev.ID, raw)
+		return err == nil
 	}
-	if after >= replayThrough {
-		if checkpoint() != nil {
-			return
-		}
-	}
-	for {
-		events, err := s.store.ListEventsForProject(r.Context(), projectID, after, 200)
+	const pageSize = 200
+	// Only the selected history is replayed, even if live project notices are
+	// enabled. A sparse conversation can end before the global high-water mark.
+	for after < replayThrough {
+		events, err := s.store.ListConversationEvents(r.Context(), projectID, conversationID, after, pageSize)
 		if err != nil {
 			return
 		}
 		for _, ev := range events {
-			if !synced && ev.ID > replayThrough {
-				if checkpoint() != nil {
-					return
-				}
+			if ev.ID > replayThrough {
+				break
 			}
-			raw, _ := json.Marshal(ev)
-			if _, err = fmt.Fprintf(w, "id: %d\ndata: %s\n\n", ev.ID, raw); err != nil {
+			if !writeEvent(ev) {
 				return
 			}
 			after = ev.ID
@@ -533,12 +551,46 @@ func (s *Server) handleSSEEvents(w http.ResponseWriter, r *http.Request) {
 		if len(events) > 0 {
 			flusher.Flush()
 		}
-		if !synced && after >= replayThrough {
-			if checkpoint() != nil {
+		if len(events) < pageSize || events[len(events)-1].ID >= replayThrough {
+			after = replayThrough
+			break
+		}
+	}
+	if _, err = fmt.Fprintf(w, "event: stream_ready\ndata: {\"after_id\":%d}\n\n", after); err != nil {
+		return
+	}
+	flusher.Flush()
+	for {
+		var events []core.Event
+		if projectUpdates {
+			events, err = s.store.ListConversationUpdates(r.Context(), projectID, conversationID, after, pageSize)
+		} else {
+			events, err = s.store.ListConversationEvents(r.Context(), projectID, conversationID, after, pageSize)
+		}
+		if err != nil {
+			return
+		}
+		changed, written := false, false
+		for _, ev := range events {
+			after = ev.ID
+			if ev.TaskID == "" {
+				changed = changed || invalidatesProjectView(ev.Type)
+				continue
+			}
+			if !writeEvent(ev) {
+				return
+			}
+			written = true
+		}
+		if changed {
+			if _, err = fmt.Fprint(w, "event: project_update\ndata: {}\n\n"); err != nil {
 				return
 			}
 		}
-		if len(events) == 200 {
+		if written || changed {
+			flusher.Flush()
+		}
+		if len(events) == pageSize {
 			continue
 		}
 		select {
@@ -621,7 +673,7 @@ func missingWorkspaceMessage(path string) string {
 // workspaceRuntimeTool reports bridge tools that need the project folder.
 func workspaceRuntimeTool(name string, args json.RawMessage) bool {
 	switch name {
-	case "preview_file", "BrowserPreview", "plugin_call", "computer_screenshot", "computer_action", "grep", "find", "ls":
+	case "preview_file", "BrowserPreview", "plugin_call", "computer_screenshot", "computer_action", "grep", "find", "ls", "code_query":
 		return true
 	case "GenerateImages":
 		var req struct {

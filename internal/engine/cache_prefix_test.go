@@ -252,11 +252,28 @@ func TestMemberSessionReusesSameConfigurationAndIsolatesConcurrentWork(t *testin
 		}
 	}
 	assignment := &assignmentContext{Assessment: &WorkAssessment{Class: "routine", Reason: "Continue the same specified page"}, Level: "senior"}
-	prompt := promptPayload{assignment: assignment, dependencies: []dependencyOutcome{{TaskID: "new-dependency", Summary: "Current upstream contract"}}}
+	prompt := promptPayload{assignment: assignment, dependencies: []dependencyOutcome{{TaskID: "new-dependency", Reply: "Current upstream contract", ReplyMode: dependencyInline}}}
 	text := newTurnPrompt(next, prompt, nil, "", &core.TaskControl{TaskID: next.ID}, continued.marker)
 	for _, field := range []string{"New delegated assignment", parent.ID, next.ID, "Current upstream contract", `"work_class":"routine"`} {
 		if !strings.Contains(text, field) {
 			t.Fatal("continued worker is missing current identity/assignment/dependencies", field, text)
+		}
+	}
+}
+
+func TestLegacyMemberScopeFollowsParentWithoutSharingAcrossRoots(t *testing.T) {
+	e := &Engine{opts: Options{SessionDir: t.TempDir()}}
+	emp := &core.Employee{ID: "bot_designer", Role: "designer"}
+	keys := func(id, parent string) [3]string {
+		task := &core.Task{ID: id, ParentID: parent, ProjectID: "p"}
+		plan := e.planSession(context.Background(), task, emp)
+		defer plan.release()
+		return [3]string{plan.dir, sessionAffinity(task, emp, "sys", plan, false, id), prefixStaggerKey(task, emp, "sys", "rules", false)}
+	}
+	a, sibling, other := keys("a", "one"), keys("b", "one"), keys("c", "two")
+	for i := range a {
+		if a[i] == "" || a[i] != sibling[i] || a[i] == other[i] {
+			t.Fatalf("scope %d did not follow the parent: %q / %q / %q", i, a[i], sibling[i], other[i])
 		}
 	}
 }

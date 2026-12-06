@@ -167,6 +167,8 @@
         return button;
       };
       let shown = this.subscriptionTiles?.(box, query, tile) || 0; // web/provider-subscriptions.js
+      shown += this.antigravityTiles?.(box, query, tile) || 0; // web/provider-antigravity.js
+      shown += this.workBuddyTiles?.(box, query, tile) || 0;
       for (const [key, zh, en] of groups) {
         const items = presets.filter(preset => preset.group === key && matches(preset));
         if (!items.length) continue;

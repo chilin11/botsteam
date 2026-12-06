@@ -6,7 +6,6 @@ package remotessh
 import (
 	"botsteam/internal/search"
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"time"
@@ -28,10 +27,12 @@ var (
 	ErrNotFound          = errors.New("remote file not found")
 	// ErrPermission is the SSH user's OS permission, never a workspace escape.
 	ErrPermission = errors.New("permission denied for the SSH user")
-	// ErrNotStarted is definitive: no remote process exists for this Run.
+	// ErrNotStarted is definitive: no remote tool session exists for this Run.
 	ErrNotStarted = errors.New("remote Run not started")
 	// ErrHelperOutdated means the installed helper predates a requested feature.
 	ErrHelperOutdated = errors.New("remote helper is outdated; reconnect to reinstall it")
+	// ErrExists means an upload's destination name is already taken.
+	ErrExists = errors.New("remote file already exists")
 )
 
 // Profile is an explicit application profile, never an ssh_config or command.
@@ -86,8 +87,6 @@ type ConnectionStatus struct {
 type InstallPlan struct {
 	ManifestHash string `json:"manifest_hash"`
 	Platform     string `json:"platform"`
-	PiURL        string `json:"pi_url"`
-	PiSHA256     string `json:"pi_sha256"`
 	HelperSHA256 string `json:"helper_sha256"`
 	NativePath   string `json:"native_path"`
 	SFTPPath     string `json:"sftp_path"`
@@ -101,16 +100,12 @@ type InstallConsent struct {
 	Platform     string
 }
 
-// Callback is bound by the local caller to the REAL Run identity. The helper
-// supplies no task/project/Bot identity and cannot select local HTTP endpoints.
-type RuntimeCallback func(ctx context.Context, kind string, body json.RawMessage) (json.RawMessage, error)
 type Options struct {
-	Credentials   *credentialhost.Host
-	TrustFile     string // application-owned pins; parent directory must already be private
-	AssetsDir     string // generated helper binaries + manifest.json (build-remote script)
-	PiArchivesDir string // explicitly provisioned, fixed official archives; no auto-download
-	OnStatus      func(ConnectionStatus)
-	OnTrust       func(context.Context, TrustChallenge) (bool, error) // optional; otherwise RespondTrust
+	Credentials *credentialhost.Host
+	TrustFile   string // application-owned pins; parent directory must already be private
+	AssetsDir   string // generated helper binaries + manifest.json (build-remote script)
+	OnStatus    func(ConnectionStatus)
+	OnTrust     func(context.Context, TrustChallenge) (bool, error) // optional; otherwise RespondTrust
 	// SupportedTargets names remote OS/arch:shell capabilities, independent of
 	// client OS. Supporting a target is not a claim that every matrix cell was tested.
 	SupportedTargets map[string]bool
@@ -183,6 +178,33 @@ type ChunkReader interface {
 	ReadChunk(ctx context.Context, path string, offset int64, length int) (FileChunk, error)
 }
 
+// UploadDir is the only workspace folder chunked uploads may write into, and
+// MaxUploadBytes bounds one uploaded file.
+const (
+	UploadDir      = ".botsteam-uploads"
+	MaxUploadBytes = 100 << 20
+)
+
+// UploadChunk is one ordered piece of a new file. Offset 0 creates a private
+// temporary file next to Path; the piece ending at Total verifies SHA256 and
+// publishes Path without replacing an existing file (ErrExists). Abort removes
+// the temporary file. Token names the upload and must be 32 lowercase hex.
+type UploadChunk struct {
+	Path   string
+	Token  string
+	Offset int64
+	Data   []byte
+	Total  int64
+	SHA256 string
+	Abort  bool
+}
+
+// ChunkWriter uploads a new binary file into the workspace upload folder. It
+// is optional so older helpers fail with ErrHelperOutdated.
+type ChunkWriter interface {
+	WriteChunk(ctx context.Context, chunk UploadChunk) error
+}
+
 // Searcher runs the bounded read-only grep/find tools on the helper. It is
 // optional so older helpers fail with ErrHelperOutdated instead of a vague error.
 type Searcher interface {
@@ -190,44 +212,18 @@ type Searcher interface {
 	Find(ctx context.Context, req search.FindRequest) (search.FindResult, error)
 }
 
-// StartRequest contains only this Run's explicitly selected nonpersistent data.
-// AgentSettings is nonsecret models/settings JSON. Provider secrets belong in
-// Env only; session/auth/config discovery and remote plugins/MCP are disabled.
-type StartRequest struct {
-	RunHandle       string            `json:"run_handle"`
-	RunNonce        string            `json:"run_nonce"`
-	Workspace       WorkspaceRef      `json:"workspace"`
-	SystemPrompt    string            `json:"system_prompt"`
-	ProviderID      string            `json:"provider_id"`
-	ModelID         string            `json:"model_id"`
-	ThinkingLevel   string            `json:"thinking_level"`
-	Env             map[string]string `json:"env"`
-	AgentSettings   json.RawMessage   `json:"agent_settings,omitempty"`
-	Extension       []byte            `json:"extension"`
-	ExtensionSHA256 string            `json:"extension_sha256"`
-	AllowedTools    []string          `json:"allowed_tools"`
-	// Hooks carries only allowlisted, nonsecret Run identifiers (cache key,
-	// session affinity, toolset); the helper maps them to fixed env.
-	Hooks map[string]string `json:"hooks,omitempty"`
-	// SessionKey/SessionID select private remote Pi history in the stable helper
-	// base. SessionMustExist fails closed instead of resuming an empty history.
-	SessionKey       string `json:"session_key,omitempty"`
-	SessionID        string `json:"session_id,omitempty"`
-	SessionMustExist bool   `json:"session_must_exist,omitempty"`
-}
+// CleanupReceipt is a tool session's durable, nonce/epoch-bound stop proof.
 type CleanupReceipt struct {
-	RunHandle               string `json:"run_handle"`
-	Epoch                   uint64 `json:"epoch"`
-	RunNonce                string `json:"run_nonce"`
-	SupervisorInstance      string `json:"supervisor_instance"`
-	HostBootIdentity        string `json:"host_boot_identity"`
-	ProcessCreationIdentity string `json:"process_creation_identity"`
-	Cleanup                 string `json:"cleanup"` // confirmed or unknown; never infer from channel close
-	Exit                    string `json:"exit,omitempty"`
-	// Drain reports whether every Pi event reached the client. An incomplete
-	// drain (lost transport) never confirms or denies remote process cleanup.
-	Drain string    `json:"drain,omitempty"`
-	At    time.Time `json:"at"`
+	RunHandle               string    `json:"run_handle"`
+	Epoch                   uint64    `json:"epoch"`
+	RunNonce                string    `json:"run_nonce"`
+	SupervisorInstance      string    `json:"supervisor_instance"`
+	HostBootIdentity        string    `json:"host_boot_identity"`
+	ProcessCreationIdentity string    `json:"process_creation_identity"`
+	Cleanup                 string    `json:"cleanup"` // confirmed or unknown; never infer from channel close
+	Exit                    string    `json:"exit,omitempty"`
+	Drain                   string    `json:"drain,omitempty"`
+	At                      time.Time `json:"at"`
 }
 
 // HelperOptions is for cmd/botsteam-remote, never for an arbitrary daemon.
@@ -236,33 +232,4 @@ type HelperOptions struct {
 	Nonce      string
 	Stdin      io.Reader
 	Stdout     io.Writer
-}
-
-// FileGrantRequest goes to the local callback as kind="remote-file". The
-// parent authorizes this exact operation and returns FileGrantResponse. It
-// derives authority/root/Run/epoch itself, never from remote identity claims.
-type FileGrantRequest struct {
-	CallID          string `json:"call_id"`
-	Operation       string `json:"operation"` // read, apply, list
-	Path            string `json:"path"`
-	ExpectedVersion string `json:"expected_version"`
-	ContentSHA256   string `json:"content_sha256"`
-}
-type FileGrant struct {
-	ID           string `json:"id"`
-	RunHandle    string `json:"run_handle"`
-	RunNonce     string `json:"run_nonce"`
-	Epoch        uint64 `json:"epoch"`
-	AuthorityID  string `json:"authority_id"`
-	RootIdentity string `json:"root_identity"`
-	FileGrantRequest
-	ExpiresAt time.Time `json:"expires_at"`
-}
-type FileGrantResponse struct {
-	Grant FileGrant `json:"grant"`
-}
-type FileExecution struct {
-	GrantID string `json:"grant_id"`
-	FileGrantRequest
-	Content string `json:"content,omitempty"`
 }

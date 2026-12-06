@@ -144,6 +144,15 @@ func (w stableWorkspace) ReadChunk(ctx context.Context, p string, offset int64, 
 	return reader.ReadChunk(ctx, p, offset, length)
 }
 
+// WriteChunk forwards the optional upload writer of the wrapped workspace.
+func (w stableWorkspace) WriteChunk(ctx context.Context, c remotessh.UploadChunk) error {
+	writer, ok := w.WorkspaceIO.(remotessh.ChunkWriter)
+	if !ok {
+		return remotessh.ErrHelperOutdated
+	}
+	return writer.WriteChunk(ctx, c)
+}
+
 // PreviewService forwards the optional helper preview-service controller.
 func (w stableWorkspace) PreviewService(ctx context.Context, op string, req remotessh.PreviewServiceRequest) (remotessh.PreviewServiceStatus, error) {
 	controller, ok := w.WorkspaceIO.(remotessh.PreviewServiceController)
@@ -226,13 +235,9 @@ func (s *Server) remoteRoutes() {
 	s.mux.HandleFunc("POST /api/ssh/connections/{id}/directories", s.handleSSHDirectories)
 	s.mux.HandleFunc("POST /api/ssh/connections/{id}/directories/create", s.handleSSHCreateDirectory)
 	s.mux.HandleFunc("GET /api/ssh/connections/{id}/activity", s.handleSSHActivity)
-	s.mux.HandleFunc("GET /api/ssh/connections/{id}/providers", s.handleSSHProviders)
-	s.mux.HandleFunc("POST /api/ssh/connections/{id}/provider-consent", s.handleSSHProviderConsent)
 	s.mux.HandleFunc("POST /api/ssh/connections/{id}/disconnect", s.handleSSHDisconnect)
 	s.mux.HandleFunc("POST /api/ssh/connections/{id}/setup-key", s.handleSSHSetupKey)
 	s.mux.HandleFunc("POST /api/ssh/reconnect", s.handleSSHReconnect)
-	s.mux.HandleFunc("GET /api/ssh/pi-archives", s.handleSSHPiArchives)
-	s.mux.HandleFunc("POST /api/ssh/pi-archives", s.handleSSHPiArchives)
 	s.mux.HandleFunc("POST /api/projects/open-remote", s.handleOpenRemote)
 	s.mux.HandleFunc("GET /api/ssh/executions", func(w http.ResponseWriter, r *http.Request) {
 		rows, err := s.store.ListRemoteExecutions(r.Context(), "")
@@ -312,7 +317,6 @@ type sshConnectionView struct {
 	remotessh.ConnectionStatus
 	AuthorityID      string `json:"authority_id,omitempty"`
 	ProfileLabel     string `json:"profile_label,omitempty"`
-	PiArchiveCached  bool   `json:"pi_archive_cached"`
 	ValidationTarget string `json:"validation_target"`
 }
 
@@ -451,39 +455,6 @@ func (s *Server) handleSSHInstall(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 202, map[string]bool{"accepted": true})
 }
 
-// handleSSHPiArchives lists or explicitly downloads the pinned official Pi asset.
-func (s *Server) handleSSHPiArchives(w http.ResponseWriter, r *http.Request) {
-	if !s.sshAvailable(w) {
-		return
-	}
-	dir := s.services.Remote.opts.PiArchivesDir
-	if r.Method == "GET" {
-		list := []map[string]any{}
-		for _, asset := range remotessh.OfficialPiManifest() {
-			platform := asset.OS + "/" + asset.Arch
-			list = append(list, map[string]any{"platform": platform, "name": asset.Name, "bytes": asset.Bytes, "sha256": asset.SHA256, "url": remotessh.PiReleaseBase + asset.Name, "cached": remotessh.PiArchiveAvailable(dir, platform)})
-		}
-		writeJSON(w, 200, map[string]any{"version": remotessh.PiVersion, "assets": list})
-		return
-	}
-	var input struct {
-		Platform string `json:"platform"`
-		Confirm  bool   `json:"confirm_download"`
-	}
-	if decode(r, &input) != nil || !input.Confirm {
-		writeError(w, 400, "explicit confirmation of the pinned official download required")
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
-	defer cancel()
-	client := &http.Client{Timeout: 10 * time.Minute}
-	asset, err := remotessh.FetchOfficialPi(ctx, client, dir, input.Platform)
-	if err != nil {
-		writeError(w, 502, err.Error())
-		return
-	}
-	writeJSON(w, 200, map[string]any{"platform": input.Platform, "name": asset.Name, "sha256": asset.SHA256, "cached": true})
-}
 func (s *Server) handleSSHDirectories(w http.ResponseWriter, r *http.Request) {
 	if !s.sshAvailable(w) {
 		return
@@ -599,15 +570,6 @@ func (s *Server) handleOpenRemote(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 201, project)
-}
-
-// Compatibility routes for older frontends. Provider export is no longer an
-// SSH operation: the agent uses the App's local configuration directly.
-func (s *Server) handleSSHProviders(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, 200, []any{})
-}
-func (s *Server) handleSSHProviderConsent(w http.ResponseWriter, r *http.Request) {
-	writeError(w, 410, "Provider disclosure is disabled: model requests and keys stay in the local App")
 }
 func (s *Server) sshActivity(ctx context.Context, id string) ([]core.Task, int, error) {
 	service := s.services.Remote

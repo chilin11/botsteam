@@ -61,7 +61,7 @@ func TestMCPStdioFixture(t *testing.T) {
 	} // intentionally stubborn; Go must kill this task group
 }
 
-func TestNativeMCPCatalogAndDiscovery(t *testing.T) {
+func TestNativeMCPDiscovery(t *testing.T) {
 	pi := piruntime.ResolvePiPath()
 	if _, err := os.Stat(pi); err != nil {
 		t.Skip("standalone Pi unavailable")
@@ -72,11 +72,6 @@ func TestNativeMCPCatalogAndDiscovery(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
-	models, err := piruntime.ReadNativeCatalog(ctx, pi, extension)
-	if err != nil || len(models) == 0 {
-		t.Fatalf("native catalog: %d %v", len(models), err)
-	}
-	t.Logf("native built-in models: %d; exact gpt-6.1-sol metadata: %+v", len(models), piruntime.NativeCapacity(models, "gpt-6.1-sol"))
 	binary, _ := os.Executable()
 	record := filepath.Join(t.TempDir(), "processes")
 	snapshot, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{"local_fixture": map[string]any{"type": "stdio", "command": binary, "args": []string{"-test.run=^TestMCPStdioFixture$"}, "cwd": t.TempDir(), "env": map[string]string{"MCP_FIXTURE": "1", "MCP_RECORD": record}, "enabled": true, "exposure": "direct", "timeout": 3}}, "autoEnableCodemode": false})

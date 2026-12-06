@@ -19,7 +19,7 @@ func TestRuntimeSearchToolsAreRootConfined(t *testing.T) {
 	srv, db, _ := setupTestServer(t)
 	defer db.Close()
 	ctx := context.Background()
-	root, _ := filepath.EvalSymlinks(t.TempDir())
+	root := evalSymlinks(t, t.TempDir())
 	write := func(rel, body string) {
 		full := filepath.Join(root, rel)
 		os.MkdirAll(filepath.Dir(full), 0o755)

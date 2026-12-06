@@ -65,6 +65,19 @@ func planFixture(t *testing.T) (*Engine, *store.Store, *core.Task, *job) {
 }
 func planFixtureAs(t *testing.T, mode core.ExecutionMode, member string) (*Engine, *store.Store, *core.Task, *job) {
 	t.Helper()
+	return planFixtureAt(t, mode, member, nil)
+}
+func evalSymlinks(t *testing.T, path string) string {
+	t.Helper()
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		t.Fatalf("eval symlinks %q: %v", path, err)
+	}
+	return resolved
+}
+
+func planFixtureAt(t *testing.T, mode core.ExecutionMode, member string, workspace *core.WorkspaceRef) (*Engine, *store.Store, *core.Task, *job) {
+	t.Helper()
 	ctx := context.Background()
 	s, err := store.Open(filepath.Join(t.TempDir(), "plan.db"))
 	if err != nil {
@@ -72,9 +85,12 @@ func planFixtureAs(t *testing.T, mode core.ExecutionMode, member string) (*Engin
 	}
 	configureTestRoster(t, s)
 	e := NewEngine(s, Options{PiPath: "/nonexistent/offline-pi", MaxConcurrentRuns: 1})
-	root, _ := filepath.EvalSymlinks(t.TempDir())
+	root := evalSymlinks(t, t.TempDir())
 	p, _ := s.GetProject(ctx, "proj_botsteam")
 	p.RootPath = root
+	if workspace != nil {
+		p.ID, p.RootPath, p.Workspace = "proj_remote_fixture", "", workspace
+	}
 	if err = s.UpsertProject(ctx, p); err != nil {
 		t.Fatal(err)
 	}
@@ -213,7 +229,7 @@ func TestDependencyDeliveriesCarryActualVersionAndFailureBlocks(t *testing.T) {
 			if status == core.TaskCancelled {
 				runStatus = core.RunAborted
 			}
-			if err := s.FinalizeTask(ctx, dep.ID, "", status, runStatus, handoff.Summary, "", handoff); err != nil {
+			if err := s.FinalizeTaskWithReply(ctx, dep.ID, "", status, runStatus, handoff.Summary, "", handoff, handoff.Summary); err != nil {
 				t.Fatal(err)
 			}
 			child := &core.Task{ID: "downstream", ProjectID: parent.ProjectID, ParentID: parent.ID, AssignedEmployeeID: "bot_reviewer", Mode: core.ModeDirect, Title: "Review", DependencyTaskIDs: []string{dep.ID}}

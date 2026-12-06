@@ -141,18 +141,22 @@ test('foreground polling and focus discover external projects without opening th
   f.window.setInterval = (fn, ms) => { assert.equal(ms, 5000); hooks.tick = fn; };
   let reply;
   f.manager.options.api = url => { reads.push(url); return new Promise(resolve => { reply = resolve; }); };
-  f.manager.watchAdditions(() => list, added => { updates.push(added.length); list.unshift(...added); });
+  f.manager.watchOrder(() => list, ordered => { updates.push(ordered.length); list.splice(0, list.length, ...ordered); });
   f.document.hidden = true; await hooks.tick(); await hooks.visibilitychange(); assert.equal(reads.length, 0);
   f.document.hidden = false; const first = hooks.visibilitychange(); await hooks.focus(); await hooks.tick();
   assert.deepEqual(reads, ['/api/projects']);
   list.unshift({id:'desktop'}); f.manager.removed.add('deleted');
   const rows = ['phone','desktop','deleted','active'].map(id => ({id}));
   reply({ok:true,json:async()=>rows}); await first;
-  assert.deepEqual(list.map(p=>p.id), ['phone','desktop','active']);
+  assert.deepEqual(list.map(p=>p.id), ['desktop','active'], 'stale read cannot reorder a picker result');
   for (const result of [{ok:false}, {ok:true,json:async()=>null}, {ok:true,json:async()=>rows}]) {
     const next = hooks.tick(); reply(result); await next;
   }
-  assert.deepEqual(updates, [1], 'unchanged or failed reads must not repaint the rail');
-  const focused = hooks.focus(); reply({ok:true,json:async()=>[{id:'phone-2'}, ...rows]}); await focused;
-  assert.equal(list[0].id, 'phone-2'); assert.deepEqual(f.opened, []);
+  assert.deepEqual(list.map(p=>p.id), ['phone','desktop','active']);
+  assert.deepEqual(updates, [3]);
+  const moved = [rows[3], ...rows.slice(0,3)];
+  const focused = hooks.focus(); reply({ok:true,json:async()=>moved}); await focused;
+  assert.deepEqual(list.map(p=>p.id), ['active','phone','desktop'], 'work in a known project reorders it without navigation');
+  const unchanged = hooks.tick(); reply({ok:true,json:async()=>moved}); await unchanged;
+  assert.deepEqual(updates, [3,3]); assert.deepEqual(f.opened, []);
 });

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-	"unicode/utf8"
 )
 
 func toolEvent(kind, name, id, path string, failed bool) []byte {
@@ -27,6 +26,9 @@ func TestObservedChangesOnlyCountSuccessfulWrites(t *testing.T) {
 	o.record("tool_execution_end", toolEvent("tool_execution_end", "read", "r1", "", false))
 	o.record("tool_execution_start", toolEvent("tool_execution_start", "write", "w2", "src/a.go", false))
 	o.record("tool_execution_end", toolEvent("tool_execution_end", "write", "w2", "", false))
+	o.record("tool_execution_start", toolEvent("tool_execution_start", "edit", "unknown", "unknown.txt", false))
+	o.record("tool_execution_end", []byte(`{"toolName":"edit","toolCallId":"unknown","outcomeUnconfirmed":true}`))
+	o.record("tool_execution_end", []byte(`{"toolName":"bash","toolCallId":"unknown-shell","outcomeUnconfirmed":true}`))
 	if strings.Join(o.files, ",") != "src/a.go,web/b.js" || o.shell {
 		t.Fatalf("unexpected observation: %v shell=%t", o.files, o.shell)
 	}
@@ -206,45 +208,33 @@ func TestResumeIncludesEveryDeliveryOfAFullReviewedPlan(t *testing.T) {
 	}
 }
 
-func TestDependencyOutcomesHaveATotalBudget(t *testing.T) {
-	list := []dependencyOutcome{}
-	for i := 0; i < 8; i++ {
-		files := []string{}
-		for j := 0; j < 40; j++ {
-			files = append(files, fmt.Sprintf("src/module%d/file%d.go", i, j))
-		}
-		list = append(list, dependencyOutcome{TaskID: fmt.Sprintf("t%d", i), Summary: strings.Repeat("实现细节", 333), ChangedFiles: files, Evidence: strings.Repeat("e", 400), Blockers: strings.Repeat("b", 600)})
-	}
-	before, _ := json.Marshal(list)
-	list = boundDependencies(list, dependencyBudget)
-	after, _ := json.Marshal(list)
-	if len(before) <= dependencyBudget || len(after) > dependencyBudget {
-		t.Fatalf("budget not applied: before=%d after=%d", len(before), len(after))
-	}
-	for _, d := range list {
-		if !d.Truncated || !utf8.ValidString(d.Summary) || d.Summary == "" {
-			t.Fatalf("shortened outcome must stay valid, non-empty and flagged: %+v", d.TaskID)
-		}
-	}
-	long := []dependencyOutcome{}
-	for i := 0; i < 8; i++ {
+func TestDependencyMetadataBudgetNeverDropsFullReplies(t *testing.T) {
+	const count = 8
+	list := make([]dependencyOutcome, count)
+	want := make([]string, count)
+	for i := range list {
 		files := []string{}
 		for j := 0; j < 40; j++ {
 			files = append(files, fmt.Sprintf("%s/%02d.go", strings.Repeat("deep/", 49), j))
 		}
-		long = append(long, dependencyOutcome{TaskID: fmt.Sprintf("t%d", i), Title: strings.Repeat("T", 100), Summary: strings.Repeat("s", 4000), ChangedFiles: files})
+		want[i] = strings.Repeat("设计细节😀\n", 6000) + fmt.Sprint(i)
+		list[i] = dependencyOutcome{TaskID: fmt.Sprintf("t%d", i), Title: strings.Repeat("T", 100), Reply: want[i], ReplyMode: dependencyInline, ChangedFiles: files, Evidence: strings.Repeat("e", 400), Blockers: strings.Repeat("b", 600)}
 	}
-	long = boundDependencies(long, dependencyBudget)
-	if raw, _ := json.Marshal(long); len(raw) > dependencyBudget {
-		t.Fatalf("long-path outcomes exceeded the total budget: %d", len(raw))
-	}
-	for i, d := range long {
-		if d.TaskID != fmt.Sprintf("t%d", i) || !d.Truncated {
-			t.Fatal("task IDs must survive so details remain queryable")
+	bounded := boundDependencyMetadata(list, dependencyMetadataBudget)
+	metadata := make([]dependencyOutcome, len(bounded))
+	copy(metadata, bounded)
+	for i, dep := range bounded {
+		if dep.TaskID != fmt.Sprintf("t%d", i) || dep.ReplyMode != dependencyInline || dep.Reply != want[i] || !dep.Truncated {
+			t.Fatalf("dependency %d lost identity or part of its reply", i)
 		}
+		metadata[i].Reply = ""
 	}
-	small := []dependencyOutcome{{TaskID: "x", Summary: "ok"}}
-	if got := boundDependencies(small, dependencyBudget); got[0].Truncated {
+	if raw, _ := json.Marshal(metadata); len(raw) > dependencyMetadataBudget {
+		t.Fatalf("metadata exceeded budget: %d", len(raw))
+	}
+	small := []dependencyOutcome{{TaskID: "x", Reply: "ok", ReplyMode: dependencyInline}}
+	if got := boundDependencyMetadata(small, dependencyMetadataBudget); got[0].Truncated {
 		t.Fatal("small outcomes must be untouched")
 	}
+
 }

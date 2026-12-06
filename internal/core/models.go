@@ -62,26 +62,38 @@ const (
 
 // Employee is a persistent bot profile with specific role, level, model, and thinking configuration.
 type Employee struct {
-	ID               string    `json:"id"`
-	Name             string    `json:"name"`
-	Role             string    `json:"role"` // e.g. "leader", "backend", "frontend", "reviewer"
-	Avatar           string    `json:"avatar"`
-	TaskLevel        string    `json:"task_level"`               // e.g. "senior", "mid", "junior"
-	ProviderID       string    `json:"provider_id"`              // provider name in Pi models.json or CPA gateway
-	ModelID          string    `json:"model_id"`                 // model identifier
-	Disabled         bool      `json:"-"`                        // explicit local opt-out, independent of model configuration
-	ThinkingLevel    string    `json:"thinking_level"`           // off, minimal, low, medium, high, xhigh, max
-	FastMode         bool      `json:"fast_mode"`                // OpenAI Responses priority tier (service_tier: "priority")
-	Instructions     string    `json:"instructions"`             // system prompt guidance
-	DispatchFocus    string    `json:"dispatch_focus,omitempty"` // coordinator-visible routing guidance, independent of private instructions
-	AutoCompact      bool      `json:"auto_compact"`
-	CompactThreshold int       `json:"compact_threshold"`
-	ToolCapabilities []string  `json:"tool_capabilities"` // nil preserves legacy defaults; empty disables all groups
-	CreatedAt        time.Time `json:"created_at"`
-	UpdatedAt        time.Time `json:"updated_at"`
+	ID                 string    `json:"id"`
+	Name               string    `json:"name"`
+	Role               string    `json:"role"` // e.g. "leader", "backend", "frontend", "reviewer"
+	Avatar             string    `json:"avatar"`
+	TaskLevel          string    `json:"task_level"`               // e.g. "senior", "mid", "junior"
+	ProviderID         string    `json:"provider_id"`              // provider name in Pi models.json or CPA gateway
+	ModelID            string    `json:"model_id"`                 // model identifier
+	Disabled           bool      `json:"-"`                        // explicit local opt-out, independent of model configuration
+	ThinkingLevel      string    `json:"thinking_level"`           // off, minimal, low, medium, high, xhigh, max
+	FastMode           bool      `json:"fast_mode"`                // OpenAI Responses priority tier (service_tier: "priority")
+	Instructions       string    `json:"instructions"`             // system prompt guidance
+	DispatchFocus      string    `json:"dispatch_focus,omitempty"` // coordinator-visible routing guidance, independent of private instructions
+	FallbackProviderID string    `json:"fallback_provider_id"`     // backup model of this same Bot; empty pair disables
+	FallbackModelID    string    `json:"fallback_model_id"`        // used once per task after a provider/model failure
+	FallbackFastMode   bool      `json:"fallback_fast_mode"`       // GPT Fast mode for the fallback model only
+	AutoCompact        bool      `json:"auto_compact"`
+	CompactThreshold   int       `json:"compact_threshold"`
+	ToolCapabilities   []string  `json:"tool_capabilities"` // nil preserves legacy defaults; empty disables all groups
+	CreatedAt          time.Time `json:"created_at"`
+	UpdatedAt          time.Time `json:"updated_at"`
 }
 
 const MaxDispatchFocusBytes = 480
+
+// IsCoordinator identifies the reserved profile even if its display name or role was edited.
+func (e *Employee) IsCoordinator() bool {
+	if e == nil {
+		return false
+	}
+	role := strings.TrimSpace(e.Role)
+	return e.ID == "bot_leader" || strings.EqualFold(role, "leader") || strings.EqualFold(role, "coordinator")
+}
 
 // HasConfiguredModel checks the stored selection, not runtime or conversation defaults.
 func (e *Employee) HasConfiguredModel() bool {
@@ -94,6 +106,15 @@ func (e *Employee) HasConfiguredModel() bool {
 
 func (e *Employee) IsEnabled() bool {
 	return e.HasConfiguredModel() && !e.Disabled
+}
+
+// HasFallbackModel reports a complete backup model that differs from the primary.
+func (e *Employee) HasFallbackModel() bool {
+	if e == nil {
+		return false
+	}
+	p, m := strings.TrimSpace(e.FallbackProviderID), strings.TrimSpace(e.FallbackModelID)
+	return p != "" && m != "" && (p != e.ProviderID || m != e.ModelID)
 }
 
 // Project represents a codebase work target.
@@ -198,6 +219,7 @@ type Task struct {
 	Channel            string           `json:"channel"`                   // project chat or a direct Bot conversation
 	ConversationID     string           `json:"conversation_id,omitempty"` // project-chat thread; children inherit it, direct tasks have none
 	Kind               string           `json:"kind,omitempty"`            // "" for normal work; TaskKindReview for an engine-appended review gate
+	ReadOnly           bool             `json:"read_only,omitempty"`       // task-level read-only downgrade (forbids file writes, shell, plugins/MCP, memory/skill writes)
 	Loop               *LoopConfig      `json:"loop,omitempty"`
 	Status             TaskStatus       `json:"status"`
 	ResultSummary      string           `json:"result_summary,omitempty"`
@@ -210,6 +232,7 @@ type Task struct {
 	Control           *TaskControl     `json:"control,omitempty"`
 	RunID             string           `json:"run_id,omitempty"`
 	Phase             string           `json:"phase,omitempty"`
+	SteerAfterTurn    bool             `json:"steer_after_turn,omitempty"` // always false now: Antigravity takes mid-turn steering too; kept for older clients
 	Attachments       []Attachment     `json:"attachments"`
 	AttachmentIDs     []string         `json:"-"` // creation-only, transactionally consumed
 
@@ -236,6 +259,8 @@ type PiFailure struct {
 	Kind   string `json:"kind,omitempty"`
 	Detail string `json:"detail,omitempty"`
 	Status int    `json:"status,omitempty"`
+	// ResetSeconds: provider-stated quota/rate-limit reset delay, when known.
+	ResetSeconds int `json:"reset_seconds,omitempty"`
 }
 
 // Run records one specific Pi execution attempt for a task.

@@ -35,6 +35,9 @@ func (e *Engine) RuntimeTool(ctx context.Context, taskID, name string, args json
 		return nil, fmt.Errorf("task %s not found", taskID)
 	}
 
+	if name == "team_list" || name == "delegate_task" || name == "delegate_tasks" {
+		ctx = e.acpToolContext(ctx, t)
+	}
 	switch name {
 	case "team_list":
 		return e.teamDirectory(ctx, t)
@@ -57,8 +60,14 @@ func (e *Engine) RuntimeTool(ctx context.Context, taskID, name string, args json
 	case "memory_search":
 		return e.recallMemory(ctx, t, args)
 	case "memory_save":
+		if t.ReadOnly {
+			return nil, errors.New("memory_save is disabled for read-only tasks")
+		}
 		return e.proposeMemory(ctx, t, args)
 	case "memory_forget":
+		if t.ReadOnly {
+			return nil, errors.New("memory_forget is disabled for read-only tasks")
+		}
 		return e.forgetMemory(ctx, t, args)
 	case "task_history":
 		return e.recallHistory(ctx, t, args)
@@ -73,6 +82,9 @@ func (e *Engine) RuntimeTool(ctx context.Context, taskID, name string, args json
 		return e.store.SearchSkills(ctx, t.ProjectID, t.AssignedEmployeeID, req.Query)
 
 	case "skill_save":
+		if t.ReadOnly {
+			return nil, errors.New("skill_save is disabled for read-only tasks")
+		}
 		var req struct {
 			Name             string `json:"name"`
 			Description      string `json:"description"`
@@ -142,13 +154,10 @@ func (e *Engine) RuntimeTool(ctx context.Context, taskID, name string, args json
 			return nil, errors.New("delegation requires the project's team collaboration mode")
 		}
 		var req struct {
-			AssignedEmployeeID string                `json:"assigned_employee_id"`
-			Title              string                `json:"title"`
-			Description        string                `json:"description"`
-			Acceptance         string                `json:"acceptance,omitempty"`
-			Handoff            *core.HandoffContract `json:"handoff,omitempty"`
-			DependencyTaskIDs  []string              `json:"dependency_task_ids,omitempty"`
-			Assessment         *WorkAssessment       `json:"assessment,omitempty"`
+			SingleAssignment
+			Acceptance        string          `json:"acceptance,omitempty"`
+			DependencyTaskIDs []string        `json:"dependency_task_ids,omitempty"`
+			Assessment        *WorkAssessment `json:"assessment,omitempty"`
 		}
 		if err := decodeArgs(args, &req); err != nil {
 			return nil, err
@@ -161,7 +170,7 @@ func (e *Engine) RuntimeTool(ctx context.Context, taskID, name string, args json
 			return nil, err
 		}
 		if target == nil {
-			members, lookupErr := e.teamMembers(ctx)
+			members, lookupErr := e.routedTeamMembers(ctx, e.routesFor(ctx, t, project))
 			if lookupErr != nil {
 				return nil, lookupErr
 			}
@@ -181,18 +190,22 @@ func (e *Engine) RuntimeTool(ctx context.Context, taskID, name string, args json
 			}
 			req.Description = strings.TrimRight(req.Description, "\n") + "\n\nAcceptance criteria:\n" + acceptance
 		}
-		child, err := e.delegateSubtask(ctx, t.ID, req.AssignedEmployeeID, req.Title, req.Description, req.Handoff, req.Assessment, req.DependencyTaskIDs...)
+		child, err := e.assignSubtask(ctx, t.ID, req.SingleAssignment, req.Assessment, req.DependencyTaskIDs...)
 		if err != nil {
 			return nil, err
 		}
 
-		return map[string]any{
+		res := map[string]any{
 			"task_id":              child.ID,
 			"parent_id":            child.ParentID,
 			"assigned_employee_id": child.AssignedEmployeeID,
 			"title":                child.Title,
 			"status":               child.Status,
-		}, nil
+		}
+		if child.ReadOnly {
+			res["read_only"] = true
+		}
+		return res, nil
 
 	case "task_result":
 		return e.taskResult(ctx, t, args)

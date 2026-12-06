@@ -34,6 +34,15 @@ func scanConversation(row scanner) (*core.Conversation, error) {
 
 const conversationStats = `,(SELECT count(*) FROM tasks t WHERE t.conversation_id=c.id AND t.parent_id=''),(SELECT count(*) FROM tasks t WHERE t.conversation_id=c.id AND t.status IN ('pending','running'))`
 
+// Sidebar activity is derived from durable work, not settings/rename timestamps,
+// telemetry or list reads. Members inherit the same conversation as their root.
+// Both lists use the same task clock and the existing task/run/steer scope indexes.
+const taskActivity = `max(t.created_at, t.updated_at,
+	coalesce((SELECT max(coalesce(r.finished_at,r.started_at)) FROM runs r WHERE r.task_id=t.id), ''),
+	coalesce((SELECT max(m.created_at) FROM steer_messages m WHERE m.task_id=t.id), ''))`
+
+const conversationOrder = `max(c.created_at, coalesce((SELECT max(` + taskActivity + `) FROM tasks t WHERE t.conversation_id=c.id), '')) DESC, c.created_at DESC, c.id`
+
 // ConversationTitle derives a one-line default title from the first message.
 func ConversationTitle(text string) string {
 	text = strings.Join(strings.Fields(text), " ")
@@ -56,7 +65,7 @@ func newConversationTx(ctx context.Context, tx *sql.Tx, projectID, title, source
 func bindConversationTx(ctx context.Context, tx *sql.Tx, t *core.Task) error {
 	now := time.Now().UTC()
 	if t.ConversationID == "" {
-		err := tx.QueryRowContext(ctx, `SELECT c.id FROM conversations c WHERE c.project_id=? AND c.archived=0 AND NOT EXISTS (SELECT 1 FROM loop_jobs j WHERE j.conversation_id=c.id) ORDER BY c.updated_at DESC,c.id DESC LIMIT 1`, t.ProjectID).Scan(&t.ConversationID)
+		err := tx.QueryRowContext(ctx, `SELECT c.id FROM conversations c WHERE c.project_id=? AND c.archived=0 AND NOT EXISTS (SELECT 1 FROM loop_jobs j WHERE j.conversation_id=c.id) ORDER BY `+conversationOrder+` LIMIT 1`, t.ProjectID).Scan(&t.ConversationID)
 		if errors.Is(err, sql.ErrNoRows) {
 			t.ConversationID, err = newConversationTx(ctx, tx, t.ProjectID, "", core.TitleSourceDefault, now)
 		}
@@ -176,12 +185,71 @@ func (s *Store) syncDerived() error {
 }
 
 func parseSQLiteTime(v string) time.Time {
+	if t, ok := storedTime(v); ok {
+		return t
+	}
+	return time.Now().UTC() // legacy orphan backfill
+}
+
+func storedTime(v string) (time.Time, bool) {
 	for _, layout := range []string{"2006-01-02 15:04:05.999999999-07:00", "2006-01-02T15:04:05.999999999Z07:00", "2006-01-02 15:04:05.999999999", time.RFC3339Nano} {
 		if t, err := time.Parse(layout, v); err == nil {
-			return t.UTC()
+			return t.UTC(), true
 		}
 	}
-	return time.Now().UTC()
+	return time.Time{}, false
+}
+
+// RecentConversation identifies a navigable chat, not a task or a run.
+type RecentConversation struct {
+	ProjectID      string    `json:"project_id"`
+	ProjectName    string    `json:"project_name"`
+	ConversationID string    `json:"conversation_id"`
+	EmployeeID     string    `json:"employee_id,omitempty"`
+	Title          string    `json:"title"`
+	Channel        string    `json:"channel"`
+	ActivityAt     time.Time `json:"activity_at"`
+}
+
+// RecentConversations ranks both navigation scopes in one read snapshot. Members
+// advance their project thread's clock, but cannot create a row without a root.
+func (s *Store) RecentConversations(ctx context.Context) ([]RecentConversation, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rows, err := s.db.QueryContext(ctx, `WITH recent(project_id,conversation_id,employee_id,title,channel,activity) AS (
+		SELECT c.project_id,c.id,'',c.title,'project',max(`+taskActivity+`)
+		FROM conversations c JOIN tasks t ON t.conversation_id=c.id AND t.project_id=c.project_id
+		WHERE c.archived=0 AND t.channel='project' AND c.project_id NOT GLOB 'direct_*'
+		AND NOT EXISTS (SELECT 1 FROM loop_jobs j WHERE j.conversation_id=c.id)
+		GROUP BY c.id HAVING max(t.parent_id='')=1
+		UNION ALL
+		SELECT t.project_id,'',e.id,e.name,'direct',max(`+taskActivity+`)
+		FROM tasks t JOIN employees e ON e.id=t.assigned_employee_id
+		WHERE t.channel='direct' AND t.parent_id='' AND t.conversation_id='' AND t.mode='direct'
+		GROUP BY t.project_id,e.id
+	)
+	SELECT p.id,p.name,r.conversation_id,r.employee_id,r.title,r.channel,r.activity
+	FROM recent r JOIN projects p ON p.id=r.project_id
+	WHERE p.id NOT GLOB 'direct_*' OR p.default_employee_id=r.employee_id
+	ORDER BY r.activity DESC,p.id,r.channel,r.conversation_id,r.employee_id LIMIT 50`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []RecentConversation{}
+	for rows.Next() {
+		var r RecentConversation
+		var activity string
+		if err := rows.Scan(&r.ProjectID, &r.ProjectName, &r.ConversationID, &r.EmployeeID, &r.Title, &r.Channel, &activity); err != nil {
+			return nil, err
+		}
+		var ok bool
+		if r.ActivityAt, ok = storedTime(activity); !ok {
+			return nil, errors.New("invalid stored conversation activity time")
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
 }
 
 func (s *Store) ListConversations(ctx context.Context, projectID string, archived bool) ([]core.Conversation, error) {
@@ -191,7 +259,7 @@ func (s *Store) ListConversations(ctx context.Context, projectID string, archive
 	if archived {
 		flag = 1
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT `+conversationColumns+conversationStats+` FROM conversations c WHERE c.project_id=? AND c.archived=? ORDER BY c.updated_at DESC,c.id DESC LIMIT 200`, projectID, flag)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+conversationColumns+conversationStats+` FROM conversations c WHERE c.project_id=? AND c.archived=? ORDER BY `+conversationOrder+` LIMIT 200`, projectID, flag)
 	if err != nil {
 		return nil, err
 	}

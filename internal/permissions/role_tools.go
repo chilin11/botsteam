@@ -1,13 +1,19 @@
 package permissions
 
-import "botsteam/internal/core"
+import (
+	"botsteam/internal/core"
+	"strings"
+)
 
 // Role tool groups control native tool availability, not the host OS account.
 // Plugins/MCP retain their independent approvals; shell is not a file sandbox.
 func (r Run) AllowsTool(name string) bool {
+	if r.ReadOnly && readOnlyBlockedTool(name) {
+		return false
+	}
 	group := ""
 	switch name {
-	case "read", "write", "edit", "grep", "find", "ls":
+	case "read", "write", "edit", "grep", "find", "ls", "code_query":
 		group = "files"
 	case "bash", "powershell":
 		group = "shell"
@@ -21,7 +27,24 @@ func (r Run) AllowsTool(name string) bool {
 	return group == "" || core.AllowsToolCapability(r.ToolCapabilities, group)
 }
 
+func readOnlyBlockedTool(name string) bool {
+	if strings.HasPrefix(name, "mcp__") {
+		return true
+	}
+	switch name {
+	case "write", "edit", "bash", "powershell", "computer_action", "plugin_call", "plugin_list", "memory_save", "memory_forget", "skill_save", "tool_search", "list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource":
+		return true
+	}
+	return false
+}
+
 func (r Run) AllowsPermission(capability string) bool {
+	if r.ReadOnly {
+		switch capability {
+		case "file_write", "shell", "sudo", "computer_control", "plugin_execute", "mcp_execute":
+			return false
+		}
+	}
 	group := ""
 	switch capability {
 	case "file_read", "file_write":

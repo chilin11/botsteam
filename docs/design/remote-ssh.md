@@ -1,6 +1,6 @@
 # Remote SSH：远程工作区，本地团队控制
 
-> **当前源码默认已改为本地 Agent + SSH 远端工具，尚未推送或安装。** Pi、CPA/Provider 请求、密钥、会话历史留在当前 App；远端仅执行文件操作、Git、Shell、构建与发布。新连接只安装小型 helper，不再下载或安装远端 Pi，也不再请求 Provider 投放。详见 [当前执行边界](ssh-local-agent.md)。下列原远端 Pi 设计与已发布版本的验收记录作为历史保留，不能当作新模式已在公网 VPS 验收。
+> **当前源码默认已改为本地 Agent + SSH 远端工具，尚未推送或安装。** Pi、CPA/Provider 请求、密钥、会话历史留在当前 App；远端仅执行文件操作、Git、Shell、构建与发布。新连接只安装小型 helper，不再下载或安装远端 Pi，也不再请求 Provider 投放。详见 [当前执行边界](ssh-local-agent.md)。下列原远端 Pi 设计与已发布版本的验收记录作为历史保留，不能当作新模式已在公网 VPS 验收。远端 Pi 的执行代码（helper 完整安装与 start/stop/rpc、Pi 归档、`internal/remotessh/control.ts`、`/api/ssh/pi-archives`）已从源码删除；helper 只接受 `tools_only` 安装，`cmd/remote-assets` 只生成 helper 与 `manifest.json`。
 
 ## 0. 历史远端 Pi 实现状态（非当前默认）
 
@@ -241,6 +241,8 @@ Terminal 仍使用 settled/failed/aborted；Task 仍使用现有终态语义。
 **文件夹（2026-11）**：远端目录选择器提供“新建文件夹”（`POST /api/ssh/connections/{id}/directories/create`，只在当前目录下建一级，拒绝路径分隔符、已存在项与 helper 私有目录），对应本地系统选择器的“新建文件夹”。Agent `write` 新文件（`expected_version=missing`）时与本地 write 一样自动创建缺失的父目录：逐级 `mkdirat` 后再以 `O_NOFOLLOW` 打开，链接/文件冒充目录仍拒绝，版本冲突不建任何目录。
 
 **下载到本机（2026-11）**：远程项目的文件面板每个文件可“下载”，面板头可“下载整个项目（zip）”；点开二进制/超 512 KiB 的文件会改为询问是否下载（文件列表也因此列出大文件）。`GET /api/files/download?project_id=&path=[&folder=1][&check=1]`：`check=1` 只预检并返回 `{name, files, bytes}`，错误留在 App 内，用户确认后再取正文。helper 新增 `read_chunk`（每段 ≤512 KiB 原始字节，沿用 `O_NOFOLLOW` 根内逐级打开，只读普通文件；每段核对 dev/inode/size/mtime，变化即中止下载）。文件夹按 zip 流式输出：保留权限位（`gradlew` 等仍可执行），已压缩格式 Store；与文件面板同样跳过 `.git`、`.env*`、密钥/凭据，另跳过依赖目录（`node_modules`、`.venv`、`.gradle` 等）；上限 20000 个文件 / 2 GiB，超限在开始前给出 413。Electron 只放行本 App 源的 `/api/files/download` 下载，不预设路径，由系统保存对话框选位置，完成后通知可点开 Finder；其它下载仍全部拒绝。旧 helper 不认识 `read_chunk` 时返回“需重连以重装远端组件”（409）。
+
+**Bot 读远端图片（2026-11）**：SSH `read` 遇到 `.png/.jpg/.jpeg/.gif/.webp` 时复用同一 `read_chunk` 读完整原始字节（≤20 MiB），按文件签名和结尾标记（PNG IEND、JPEG EOI、GIF trailer、WebP RIFF 长度）校验后返回 `image_base64`；本地扩展再用 Pi 导出的 `resizeImage` 解码并缩放（与本地原生 read 相同上限），模型无 image 输入则明确报错不发送。此前 Bot 只能经 Shell `base64` 绕道，而 Shell 输出只保留前 128 KiB，截断的 PNG 进入会话后上游返回 400 “Could not process image”，且之后每次请求都失败。扩展另有 `attachImageGuard`：`tool_result` 在图片进入历史前、`context` 在每次请求前做同样的结构校验，纠正错标的 MIME，把不可用的图片换成简短说明（不缩放，Computer Use/Browser 截图坐标不变），旧会话里已有的坏图也随之自愈。上游图片错误归类为 `image_invalid`，并解析 Pi 的 `400 {json}` 错误格式。
 
 **已实现（2026-11）**：没有单独的“端口”面板，入口就是工作台地址栏和 Agent 的 `Browser` 工具。
 - 远程项目里 `http(s)://localhost|127.x|[::1]:PORT` 一律表示 **SSH 主机**的 `127.0.0.1:PORT`。工作台导航前调 `POST /api/browser/forward`（UI 认证 + CSRF，仅远程项目、仅 loopback URL）；Agent 的 `Browser navigate` 在 Browser 授权**通过之后**由 Go 自动建立转发并改写 URL。其他 URL 不变，本地项目不受影响。

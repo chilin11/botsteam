@@ -76,7 +76,7 @@ func TestImageGenerationSettingsAndRuntime(t *testing.T) {
 	srv, db, request := setupTestServer(t)
 	defer db.Close()
 	data := t.TempDir()
-	root, _ := filepath.EvalSymlinks(t.TempDir())
+	root := evalSymlinks(t, t.TempDir())
 	broker := permissions.New(time.Second, nil)
 	srv.ConfigureServices(api.Services{DataDir: data, Permissions: broker})
 	call := func(method, path, body string) *httptest.ResponseRecorder {

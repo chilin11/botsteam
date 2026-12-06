@@ -13,8 +13,7 @@ import (
 // The helper-side executor must list through pinned handles, skip links and
 // special files, refuse escapes, and enforce CAS without overwriting conflicts.
 func TestFileWorkspaceListReadCASAndEscape(t *testing.T) {
-	root := t.TempDir()
-	root, _ = filepath.EvalSymlinks(root)
+	root := evalSymlinks(t, t.TempDir())
 	os.WriteFile(filepath.Join(root, "a.txt"), []byte("one\n"), 0600)
 	os.Mkdir(filepath.Join(root, "dir"), 0700)
 	os.WriteFile(filepath.Join(root, "dir", "b.txt"), []byte("two\n"), 0600)
@@ -70,8 +69,8 @@ func TestFileWorkspaceListReadCASAndEscape(t *testing.T) {
 // only through pinned no-follow handles: links, files-as-folders and stale
 // versions never create anything.
 func TestFileWorkspaceNewFileCreatesParentsWithoutFollowingLinks(t *testing.T) {
-	root, _ := filepath.EvalSymlinks(t.TempDir())
-	outside, _ := filepath.EvalSymlinks(t.TempDir())
+	root := evalSymlinks(t, t.TempDir())
+	outside := evalSymlinks(t, t.TempDir())
 	os.Symlink(outside, filepath.Join(root, "linked"))
 	os.WriteFile(filepath.Join(root, "plain.txt"), []byte("x"), 0600)
 	private := filepath.Join(t.TempDir(), "private")

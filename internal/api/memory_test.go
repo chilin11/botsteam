@@ -97,7 +97,7 @@ func TestProjectSkillsEndpointReturnsSafeMetadata(t *testing.T) {
 	}
 	// Project skill bodies stay private; only the app's static built-in documents carry a body.
 	if len(result) != 1+len(store.BuiltinSkills()) || result[0].Name != "safe-skill" || result[0].Body != "" || !result[1].Builtin || result[1].Body == "" {
-		t.Fatal(fmt.Sprintf("unexpected skills: %+v", result))
+		t.Fatalf("unexpected skills: %+v", result)
 	}
 	list, err := s.ListMemories(context.Background(), store.MemoryFilter{Scope: core.ScopeGlobal})
 	if err != nil || len(list) == 0 {

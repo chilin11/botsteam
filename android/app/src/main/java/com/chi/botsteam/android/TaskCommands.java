@@ -45,6 +45,13 @@ final class TaskCommands {
         }
     }
 
+    enum Followup { STEER, QUEUE, KEEP_DRAFT, HANDOVER }
+    static Followup followup(boolean afterTurn, boolean handover, boolean rootTeam, boolean targetTeam, boolean sameBot) {
+        if (handover) return Followup.HANDOVER;
+        if (!afterTurn) return Followup.STEER;
+        return sameBot && rootTeam == targetTeam ? Followup.QUEUE : Followup.KEEP_DRAFT;
+    }
+
     static Request create(String project, String conversation, String bot, boolean directoryless,
                           boolean team, String text) {
         return create(project, conversation, bot, directoryless, team, text, Collections.emptyList());

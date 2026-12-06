@@ -25,13 +25,14 @@ const server = http.createServer((req,res)=>{
       writes.push({route,body:JSON.parse(body||'{}')});
       if(route==='/api/questions/question-fixture/answer'){fixture.question.status='answered';return json(res,fixture.question);}
       if(route==='/api/permissions/approval-fixture/resolve'){fixture.permissions[0].status='denied';permissionGETFailure=true;return json(res,{ok:true});}
+      if(route==='/api/tasks/recovery-root/retry')return json(res,{id:'recovery-next'},201);
       json(res,{error:'Unexpected fixture mutation'},405);
     });return;
   }
   if(route.startsWith('/api/')) {
     if(route==='/api/session')return json(res,{csrf:'isolated-fixture'});
     if(route==='/api/projects')return json(res,[fixture.project]);
-    if(route==='/api/employees')return json(res,fixture.employees);
+    if(route==='/api/employees')return json(res,process.env.BOTSTEAM_RECOVERY_ONLY ? fixture.employees.map(e=>({...e,provider_id:'fixture'})) : fixture.employees);
     if(route==='/api/tasks')return json(res,fixture.tasks);
     if(route==='/api/permissions')return permissionGETFailure?json(res,[],500):json(res,fixture.permissions);
     if(route==='/api/questions')return json(res,fixture.question.status==='pending'?[fixture.question]:[]);
@@ -66,6 +67,17 @@ app.whenReady().then(async()=>{
   try {
     await win.loadURL(origin);await js(`localStorage.setItem('botsteam_theme','light');localStorage.setItem('botsteam_lang','zh');`);await win.reload();
     await wait(`window.__longTest?.long()?.list().length===14 && document.getElementById('question-dialog').open && document.querySelector('.approval-card')`,'loaded actual App and direct question');
+    if (process.env.BOTSTEAM_RECOVERY_ONLY) {
+      await nativeKey('Escape');
+      const failure={id:'recovery-root',project_id:fixture.project.id,conversation_id:'',channel:'project',mode:'leader',assigned_employee_id:fixture.employees[0].id,title:'Recovery fixture',description:'Recovery fixture',status:'failed',result_summary:'Model request failed',created_at:'2099-01-01T00:00:00Z'};
+      const selector='#chat-timeline .task-recovery-actions:not([hidden]) .continue-task-button:not([hidden])';
+      await js(`__longTest.render([${JSON.stringify(failure)}])`);
+      await wait(`document.querySelector('${selector}')?.getClientRects().length > 0`,'visible recovery in Chromium');
+      const point=await js(`(()=>{const b=document.querySelector('${selector}');b.scrollIntoView({block:'center'});const r=b.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()`);
+      for(const type of ['mousePressed','mouseReleased'])await win.webContents.debugger.sendCommand('Input.dispatchMouseEvent',{type,...point,button:'left',clickCount:1});
+      await wait(`!document.querySelector('${selector}')`,'read back snapshot');
+      assert.equal(writes.filter(w=>w.route==='/api/tasks/recovery-root/retry').length,1);assert.deepEqual(errors,[]);console.log('PASS: visible recovery, native click, one retry and snapshot read-back');return;
+    }
     await delay(250);
     results.initial=await js(`(()=>{const all=__longTest.long().list();return {batches:all.length,collapsed:all.filter(b=>b.dataset.collapsed==='true').length,graphsOpen:all.every(b=>b._structure.open),live:all.filter(b=>b._batchInfo.active).length,inline:document.querySelectorAll('.task-inline-todo').length,todo:!document.getElementById('todo-dock').hidden,composer:document.querySelector('.dispatcher-island-wrapper').getBoundingClientRect().height,timeline:document.getElementById('chat-timeline').clientHeight,theme:getComputedStyle(document.body).backgroundColor,stops:[...document.querySelectorAll('.team-chat-stop')].filter(b=>!b.hidden).length,scope:document.getElementById('approval-inbox').textContent.includes('OTHER_CHAT'),pending:!!document.querySelector('.pending-inbox-entry')};})()`);
     assert.equal(results.initial.batches,14);check(results.initial.collapsed>=10,'earlier settled batches compact');assert.equal(results.initial.graphsOpen,true);assert.equal(results.initial.inline,0);assert.equal(results.initial.todo,true);assert.equal(results.initial.stops,1);assert.equal(results.initial.scope,false);assert.equal(results.initial.pending,false);check(results.initial.timeline>250,'original Todo and approvals leave transcript room');

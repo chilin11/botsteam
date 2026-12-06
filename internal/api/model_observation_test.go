@@ -49,7 +49,7 @@ func TestModelObservationIdentityValidationAndLifetime(t *testing.T) {
 		srv.ServeHTTP(w, r)
 		return w
 	}
-	body := modelObservationBody(1)
+	body := strings.Replace(modelObservationBody(1), `"call":1`, `"call":1,"response_duration_ms":250`, 1)
 	for _, auth := range []string{srv.LoginToken(), "wrong", ""} {
 		if w := send("POST", auth, body); w.Code != 401 {
 			t.Fatalf("non-Run identity: %d", w.Code)
@@ -59,7 +59,11 @@ func TestModelObservationIdentityValidationAndLifetime(t *testing.T) {
 		t.Fatal(w.Code)
 	}
 	bad := []string{`{}`, `null`, body + ` {}`, strings.Repeat(" ", 8193) + body, strings.Replace(body, `"call":1`, `"call":129`, 1), strings.Replace(body, `"call":1`, `"call":0`, 1), strings.Replace(body, `"gap_ms":null`, `"gap_ms":0`, 1), strings.Replace(body, `"settled":true`, `"settled":null`, 1), strings.Replace(body, `"settled":true`, `"settled":false`, 1), strings.Replace(body, `"input":10`, `"input":-1`, 1), strings.Replace(body, `"input":10`, `"input":1000000001`, 1), strings.Replace(body, `"breakpoint_count":2`, `"breakpoint_count":1025`, 1), strings.Replace(body, `"first_stream_event_ms":7`, `"first_stream_event_ms":604800001`, 1), strings.Replace(body, strings.Repeat("a", 64), strings.Repeat("A", 64), 1), strings.Replace(body, `"system_bytes":12`, `"system_bytes":null`, 1), strings.Replace(body, `"protocol":"anthropic-messages"`, `"protocol":"https://secret.invalid"`, 1), strings.Replace(body, `"ephemeral_5m"`, `"1h-secret"`, 1), strings.Replace(body, `"tokens":{`, `"tokens":{"prompt":"SECRET",`, 1)}
-	for _, field := range []string{"task_id", "run_id", "headers", "url", "prompt", "messages", "System_SHA256"} {
+	for _, invalid := range []string{"0", "-1", "604800001", "0.5"} {
+		bad = append(bad, strings.Replace(body, `"response_duration_ms":250`, `"response_duration_ms":`+invalid, 1))
+	}
+	bad = append(bad, strings.Replace(body, `"output":2`, `"output":0`, 1))
+	for _, field := range []string{"task_id", "run_id", "headers", "url", "prompt", "messages", "System_SHA256", "run_speed"} {
 		bad = append(bad, strings.TrimSuffix(body, "}")+`,"`+field+`":"SECRET"}`)
 	}
 	for i, raw := range bad {
@@ -84,6 +88,25 @@ func TestModelObservationIdentityValidationAndLifetime(t *testing.T) {
 	json.Unmarshal([]byte(events[0].Payload), &saved)
 	if _, ok := saved["tokens"].(map[string]any)["cacheWrite"]; ok {
 		t.Fatal("unknown converted to zero")
+	}
+	// Duplicates were ignored. A missing call creates a partial sample, and
+	// a delayed measured call fills the gap without averaging per-call rates.
+	for _, call := range []int{3, 2} {
+		b := strings.Replace(modelObservationBody(call), `"first_stream_event_ms":7`, `"response_duration_ms":2000`, 1)
+		if w := send("POST", token, b); w.Code != 200 {
+			t.Fatal(w.Code, w.Body.String())
+		}
+		events, _ := db.ListEvents(ctx, task.ID, 0, 100)
+		var saved struct {
+			Speed core.ResponseSpeed `json:"run_speed"`
+		}
+		if err := json.Unmarshal([]byte(events[len(events)-1].Payload), &saved); err != nil {
+			t.Fatal(err)
+		}
+		n := int64(len(events))
+		if saved.Speed.MeasuredCalls != int(n) || saved.Speed.OutputTokens != 2*n || saved.Speed.DurationMS != 250+2000*(n-1) || saved.Speed.Partial != (call == 3) {
+			t.Fatal(saved.Speed)
+		}
 	}
 	if err := db.FinishRun(ctx, "observation-run", core.RunSettled, 0, ""); err != nil {
 		t.Fatal(err)

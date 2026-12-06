@@ -46,7 +46,7 @@ test('running guide and compact refuse to drop ready attachments; sent receipt c
 });
 test('size/count limits reject before request; delete conflicts preserve the attachment',async()=>{
   const f=fixture(async(_url,opts)=>opts.method==='DELETE'?{ok:false,status:409,json:async()=>({error:'already sent'})}:ok(meta()));
-  await f.attachments.add([file('large.txt',8*1024*1024+1)]);assert.equal(f.calls.length,0);
+  await f.attachments.add([file('large.bin',100*1024*1024+1)]);assert.equal(f.calls.length,0);
   await f.attachments.remove(f.attachments.group()[0]);await f.attachments.add([file()]);await f.attachments.remove(f.attachments.group()[0]);
   assert.equal(f.attachments.has(),true);assert.equal(f.attachments.group()[0].error,'already sent');
   await f.attachments.add([file(),file(),file(),file()]);assert.equal(f.calls.length,2);assert.match(f.notices.at(-1),/At most 4/);

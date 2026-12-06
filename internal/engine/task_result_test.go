@@ -26,12 +26,20 @@ func TestTaskResultFullReplyForLeaderAndTeamMember(t *testing.T) {
 	if err := s.FinalizeTaskWithReply(ctx, upstream.ID, "", core.TaskCompleted, core.RunSettled, summary, "", nil, reply); err != nil {
 		t.Fatal(err)
 	}
-	for _, caller := range []string{parent.ID, downstream.ID} {
-		t.Run(caller, func(t *testing.T) {
+	for _, tc := range []struct {
+		caller    string
+		replyOnly bool
+	}{{parent.ID, false}, {downstream.ID, false}, {downstream.ID, true}} {
+		caller := tc.caller
+		name := caller
+		if tc.replyOnly {
+			name += "_reply_only"
+		}
+		t.Run(name, func(t *testing.T) {
 			var all strings.Builder
 			offset, pages := 0, 0
 			for {
-				args, _ := json.Marshal(map[string]any{"task_id": upstream.ID, "reply_offset": offset})
+				args, _ := json.Marshal(map[string]any{"task_id": upstream.ID, "reply_offset": offset, "reply_only": tc.replyOnly})
 				value, err := e.RuntimeTool(ctx, caller, "task_result", args)
 				if err != nil {
 					t.Fatal(err)
@@ -44,7 +52,12 @@ func TestTaskResultFullReplyForLeaderAndTeamMember(t *testing.T) {
 				if !utf8.ValidString(text) || result["reply_offset"] != offset || result["reply_source"] != "terminal_event" {
 					t.Fatalf("invalid reply page metadata: %v", result["reply_source"])
 				}
-				if result["result_summary"] != summary || result["result_summary_truncated"] != true {
+				if tc.replyOnly {
+					raw, _ := json.Marshal(text)
+					if result["result_summary"] != nil || result["handoff"] != nil || len(raw) > 6<<10 {
+						t.Fatal("reply-only page repeated metadata or exceeded transport budget")
+					}
+				} else if result["result_summary"] != summary || result["result_summary_truncated"] != true {
 					t.Fatal("summary compatibility or truncation flag lost")
 				}
 				all.WriteString(text)
@@ -53,7 +66,7 @@ func TestTaskResultFullReplyForLeaderAndTeamMember(t *testing.T) {
 					break
 				}
 				next, ok := result["next_reply_offset"].(int)
-				if !ok || next <= offset || pages > 20 {
+				if !ok || next <= offset || pages > 35 {
 					t.Fatal("reply paging did not advance")
 				}
 				offset = next
@@ -101,7 +114,8 @@ func TestTaskResultFullReplyScopeAndOffsets(t *testing.T) {
 		t.Fatal(err)
 	}
 	outsider := &core.Task{ID: "other-chat", ProjectID: parent.ProjectID, ConversationID: otherChat.ID, AssignedEmployeeID: "bot_backend_senior", Mode: core.ModeDirect, Title: "Other chat"}
-	for _, task := range []*core.Task{child, outsider} {
+	undeclared := &core.Task{ID: "sibling-without-dependency", ProjectID: parent.ProjectID, ParentID: parent.ID, AssignedEmployeeID: "bot_backend_senior", Mode: core.ModeDirect, Title: "Independent work"}
+	for _, task := range []*core.Task{child, outsider, undeclared} {
 		if err := s.CreateTask(ctx, task); err != nil {
 			t.Fatal(err)
 		}
@@ -121,6 +135,11 @@ func TestTaskResultFullReplyScopeAndOffsets(t *testing.T) {
 	if err := s.FinalizeTaskWithReply(ctx, child.ID, "", core.TaskCompleted, core.RunSettled, "summary", "", nil, "private full reply🙂"); err != nil {
 		t.Fatal(err)
 	}
+	for _, caller := range []string{parent.ID, outsider.ID, undeclared.ID} {
+		if _, err := call(caller, map[string]any{"task_id": child.ID, "reply_only": true}); err == nil {
+			t.Fatalf("narrow dependency reader did not deny %s", caller)
+		}
+	}
 	result, err := call(outsider.ID, map[string]any{"task_id": child.ID})
 	if err != nil {
 		t.Fatal(err)
@@ -128,7 +147,7 @@ func TestTaskResultFullReplyScopeAndOffsets(t *testing.T) {
 	if result["reply_available"] != false || result["reply_unavailable_reason"] != "outside_conversation" {
 		t.Fatal("another chat received the full reply")
 	}
-	for _, key := range []string{"reply", "reply_total_chars", "reply_event_id", "user_decisions", "description"} {
+	for _, key := range []string{"reply", "reply_total_chars", "reply_event_id", "user_decisions", "description", "command_evidence"} {
 		if _, ok := result[key]; ok {
 			t.Fatal("cross-chat private result field", key)
 		}
@@ -163,5 +182,60 @@ func TestTaskResultConversationFence(t *testing.T) {
 				t.Fatal("wrong full-reply scope")
 			}
 		})
+	}
+}
+
+// A Run can stream its whole answer and still fail during teardown. The Leader
+// must be able to read that text (and be told it exists) before redoing work.
+func TestTaskResultExposesFailedRunStreamedText(t *testing.T) {
+	e, s, parent, _ := planFixture(t)
+	ctx := context.Background()
+	child := &core.Task{ID: "task_streamed_failed", ProjectID: parent.ProjectID, ParentID: parent.ID, AssignedEmployeeID: "bot_architect", Mode: core.ModeDirect, Title: "Research"}
+	if err := s.CreateTask(ctx, child); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.RecordEvent(ctx, child.ID, "run_old", "text_delta", "stale earlier attempt"); err != nil {
+		t.Fatal(err)
+	}
+	report := strings.Repeat("调研结论🙂\n", 2000) + "FINAL_RECOMMENDATION"
+	for _, chunk := range []string{report[:7], report[7:9000], report[9000:]} {
+		if _, err := s.RecordEvent(ctx, child.ID, "run_new", "text_delta", chunk); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.FinalizeStartupFailure(ctx, child.ID, "", "Execution failed before a final result", nil, store.PreRunUnknown); err != nil {
+		t.Fatal(err)
+	}
+	var all strings.Builder
+	for offset, pages := 0, 0; ; pages++ {
+		args, _ := json.Marshal(map[string]any{"task_id": child.ID, "reply_offset": offset})
+		value, err := e.RuntimeTool(ctx, parent.ID, "task_result", args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result := value.(map[string]any)
+		if result["reply_available"] != false || result["reply_complete"] != false || result["partial_output_available"] != true || result["partial_output_run_id"] != "run_new" {
+			t.Fatalf("streamed text must be offered separately from a final reply: %v", result)
+		}
+		all.WriteString(result["partial_output"].(string))
+		if result["partial_output_complete"] == true {
+			break
+		}
+		next := result["next_reply_offset"].(int)
+		if next <= offset || pages > 20 {
+			t.Fatal("partial output paging did not advance")
+		}
+		offset = next
+	}
+	if all.String() != report {
+		t.Fatal("partial output lost text or mixed in an earlier Run")
+	}
+	rows := []core.Task{{ID: child.ID, ParentID: parent.ID, AssignedEmployeeID: child.AssignedEmployeeID, Status: core.TaskFailed, Title: child.Title}}
+	work, _, err := e.takeoverPacket(ctx, rows, &core.TaskControl{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(work) != 1 || work[0].PartialOutputChars != utf8.RuneCountInString(report) {
+		t.Fatalf("takeover does not point at the streamed answer: %+v", work)
 	}
 }

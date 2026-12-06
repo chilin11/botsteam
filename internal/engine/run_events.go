@@ -100,6 +100,7 @@ func (e *Engine) streamEvents(client *piruntime.Client, taskID, runID string, em
 				}
 				e.observeMemoryReceipt(taskID, runID, rec.Type, rec.Raw)
 				if rec.Type == "message_update" {
+					e.prefixStagger.observeRun(runID)
 					// Partial-message updates repeat the whole message; decode only
 					// visible text and reasoning deltas.
 					if !bytes.Contains(rec.Raw, []byte(`"text_delta"`)) && !bytes.Contains(rec.Raw, []byte(`"thinking_delta"`)) {
@@ -159,6 +160,9 @@ func (e *Engine) streamEvents(client *piruntime.Client, taskID, runID string, em
 							} `json:"message"`
 						}
 						if json.Unmarshal(rec.Raw, &boundary) == nil && boundary.Message.Role == "assistant" {
+							if rec.Type == "message_end" {
+								e.prefixStagger.observeRun(runID)
+							}
 							if rec.Type == "message_start" || !messageOpen {
 								messageIndex++
 								messageOpen = true
@@ -169,14 +173,33 @@ func (e *Engine) streamEvents(client *piruntime.Client, taskID, runID string, em
 							}
 						}
 					}
+					if rec.Type == "tool_execution_update" {
+						e.publishToolOutputDelta(taskID, rec.Raw)
+						continue
+					}
 					if rec.Type == "tool_execution_start" || rec.Type == "tool_execution_end" {
-						observed.record(rec.Type, rec.Raw)
-						emit(rec.Type, toolEventPayload(rec.Raw))
+						if rec.Type == "tool_execution_start" {
+							e.prefixStagger.observeRun(runID)
+						}
+						payload := toolEventPayload(rec.Raw)
+						observed.record(rec.Type, []byte(payload)) // same executor status used for handoff and replay
+						emit(rec.Type, payload)
 						if rec.Type == "tool_execution_end" {
+							var endMeta struct {
+								ToolCallID string `json:"toolCallId"`
+							}
+							if json.Unmarshal(rec.Raw, &endMeta) == nil && endMeta.ToolCallID != "" {
+								e.commandHub.Finish(taskID, endMeta.ToolCallID)
+							}
 							select {
 							case statsRequests <- struct{}{}:
 							default:
 							}
+						}
+					}
+					if rec.Type == ACPPlanEvent && emp.IsACPEmployee() {
+						if payload, ok := acpPlanPayload(rec.Raw); ok {
+							emit("todo_update", payload) // same durable checklist as a Pi Bot's todo_write
 						}
 					}
 				}
@@ -228,27 +251,71 @@ func compactThreshold(emp *core.Employee) float64 {
 	return 75
 }
 
-// compactBeforePrompt applies the Bot's auto-compact threshold to a resumed
-// session while NO prompt is in flight, so Pi's abort-then-compact cannot cut
-// off work. Failure is reported but does not fail the turn: Pi's native
-// overflow compaction still protects the request.
-func (e *Engine) compactBeforePrompt(ctx context.Context, client *piruntime.Client, taskID, runID string, emp *core.Employee) bool {
-	if emp == nil || !emp.AutoCompact {
-		return false
+// Pi keeps its existing turn boundaries. ACP must actually resume a native
+// session, and never compacts while continuing the very same task (e.g. a
+// Leader taking back control after its members finish).
+func thresholdCompactionBoundary(plan sessionPlan, taskID string, nativeACP bool, effective *piruntime.EffectiveSettings) bool {
+	if nativeACP {
+		return plan.kind == sessionNewTurn && plan.marker.TaskID != "" && plan.marker.TaskID != taskID && effective != nil && effective.ACPResumed && effective.SessionID != ""
+	}
+	return plan.kind == sessionNewTurn || plan.kind == sessionDelegated
+}
+
+// Threshold compaction is pre-prompt only; no refresher or Steer may start it.
+func (e *Engine) compactBeforePrompt(ctx context.Context, client *piruntime.Client, taskID, runID string, emp *core.Employee, acpSessionID string, marker sessionMarker, onStart func()) (bool, error) {
+	if emp == nil || !emp.AutoCompact || emp.IsACPEmployee() && acpSessionID == "" {
+		return false, nil
 	}
 	stats, err := client.GetSessionStats(ctx)
-	if err != nil || stats == nil || stats.ContextUsage == nil || stats.ContextUsage.Percent == nil || *stats.ContextUsage.Percent < compactThreshold(emp) {
-		return false
+	if err != nil || stats == nil || stats.ContextUsage == nil || stats.ContextUsage.Percent == nil || *stats.ContextUsage.Percent < compactThreshold(emp) || acpSessionID != "" && stats.SessionID != acpSessionID {
+		return false, nil
 	}
-	result, err := client.Compact(ctx, "Auto-compact context due to threshold limit")
+	if acpSessionID != "" && marker.ACPCompactedSession == acpSessionID && marker.ACPCompactedTotal > 0 && stats.Tokens.Total <= marker.ACPCompactedTotal {
+		// Manual /compact already compacted this native session and no new model
+		// generation has updated gen_metadata yet; do not re-compact stale usage.
+		return false, nil
+	}
+	preUsed := 0
+	if stats.ContextUsage.Tokens != nil {
+		preUsed = *stats.ContextUsage.Tokens
+	}
+	if onStart != nil {
+		onStart()
+	}
+	notes := "Auto-compact context due to threshold limit"
+	if emp.IsACPEmployee() {
+		notes = "" // agy accepts exactly /compact, never retention notes.
+	}
+	result, err := client.Compact(ctx, notes)
 	if err != nil || result == nil {
-		if ctx.Err() == nil {
+		if ctx.Err() == nil && !errors.Is(err, piruntime.ErrNothingToCompact) {
 			_ = e.emit(ctx, taskID, runID, "session_warning", `{"code":"auto_compaction_failed"}`)
 		}
-		return false
+		if emp.IsACPEmployee() && errors.Is(err, context.DeadlineExceeded) {
+			// The client timed out without a terminal reply. The native command
+			// may still be running; teardown cancels it rather than overlapping it.
+			return false, fmt.Errorf("Antigravity auto-compaction did not settle before the task was sent: %w", err)
+		}
+		return false, nil
 	}
 	if raw, err := json.Marshal(result); err == nil {
 		_ = e.emit(ctx, taskID, runID, "context_compacted", string(raw))
 	}
-	return true
+	if emp.IsACPEmployee() {
+		// Clear the pre-compact high-occupancy ring immediately if agy's
+		// gen_metadata has not yet recorded a lower post-compact generation.
+		cleared := &piruntime.SessionStats{SessionID: acpSessionID, ContextUsage: &piruntime.ContextUsage{ContextWindow: stats.ContextUsage.ContextWindow}}
+		if cur, err := client.GetSessionStats(ctx); err == nil && cur != nil && cur.ContextUsage != nil {
+			if cur.ContextUsage.ContextWindow > 0 {
+				cleared.ContextUsage.ContextWindow = cur.ContextUsage.ContextWindow
+			}
+			if cur.ContextUsage.Tokens != nil && *cur.ContextUsage.Tokens < preUsed {
+				cleared.ContextUsage = cur.ContextUsage
+			}
+		}
+		if raw, err := json.Marshal(cleared); err == nil {
+			_ = e.emit(ctx, taskID, "", "context_usage", string(raw))
+		}
+	}
+	return true, nil
 }

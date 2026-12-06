@@ -4,18 +4,20 @@
   const terminal = status => ["completed", "failed", "cancelled", "interrupted"].includes(status);
   const parse = value => {try{return JSON.parse(value)||{};}catch{return {};}};
   // Accept only the runtime's fixed vocabulary; never render upstream error text.
-  const failureCodes=["unknown","authentication","permission","quota","rate_limit","network","unavailable","invalid_request","not_found","image_parameter","process_exit","process_start","model_unavailable"];
+  const failureCodes=["unknown","authentication","permission","quota","rate_limit","network","unavailable","invalid_request","not_found","image_parameter","image_invalid","process_exit","process_start","model_unavailable"];
   const failureKinds=["api_error","authentication_error","permission_error","rate_limit_error","overloaded_error","invalid_request_error","not_found_error"];
   const failureDetails=["connection_reset","connection_refused","connection_closed","timeout"];
   const httpStatus = value => [400,401,403,404,408,429,500,502,503,504].includes(value) ? value : 0;
   const poolDetail = (value,status) => value === "upstream_auth_unavailable" && status === 503;
+  const poolCooldown = (value,status) => value === "upstream_pool_cooldown" && status === 429;
   const safeFailure = value => {
     if(!value || !["model","agent","process"].includes(value.source) || !failureCodes.includes(value.code))return null;
     const processCodes=["process_exit","process_start","model_unavailable"];if(value.source==="process" ? !processCodes.includes(value.code) : processCodes.includes(value.code))return null;
     const kind=failureKinds.includes(value.kind)?value.kind:"";
     const status=value.source==="process" ? (Number.isInteger(value.status)&&value.status>=1&&value.status<=255?value.status:0) : httpStatus(value.status);
-    const detail=(value.code==="network" && failureDetails.includes(value.detail)) || (value.code==="unavailable" && poolDetail(value.detail,status)) ? value.detail : "";
-    return {source:value.source,code:value.code,kind,detail,status};
+    const detail=(value.code==="network" && failureDetails.includes(value.detail)) || (value.code==="unavailable" && poolDetail(value.detail,status)) || (value.code==="rate_limit" && poolCooldown(value.detail,status)) ? value.detail : "";
+    const reset=["quota","rate_limit"].includes(value.code)&&Number.isInteger(value.reset_seconds)&&value.reset_seconds>=1&&value.reset_seconds<=604800?value.reset_seconds:0;
+    return {source:value.source,code:value.code,kind,detail,status,reset_seconds:reset};
   };
   const failureLabels={
     unknown:["Pi 执行失败，原因未知","Pi execution failed; cause unknown","检查模型和服务商配置，或查看本地诊断。","Check the model and provider configuration, or inspect local diagnostics."],
@@ -28,11 +30,13 @@
     invalid_request:["服务商拒绝了请求参数","Provider rejected the request","检查模型、协议和相关参数是否受支持。","Check that the model, protocol and parameters are supported."],
     not_found:["服务商未找到请求的资源","Provider resource not found","检查模型 ID、服务地址和账号权限。","Check the model ID, endpoint and account access."],
     image_parameter:["图像模型参数不受支持","Unsupported image model parameter","检查上游图像工具及其参数；不要直接修改聊天推理等级。","Check upstream image tools and parameters; do not assume the chat reasoning level is at fault."],
+    image_invalid:["服务商无法处理对话中的图片","Provider could not process an image","请求里有损坏、截断、过大或格式不支持的图片；BotsTeam 会在后续请求中略去这类图片，可直接继续。查看图片请用 read 读取图片文件。","An image in the request was corrupt, truncated, oversized or unsupported; BotsTeam omits such images from later requests, so you can continue. To view an image, read the image file."],
     process_exit:["Pi 进程意外退出","Pi process exited unexpectedly","检查本地运行环境后再试；任务可能已修改文件。","Check the local runtime before retrying; the task may have modified files."],
     process_start:["Pi 进程启动失败","Pi process could not start","检查 Pi 可执行文件和工作目录是否可用。","Check that the Pi executable and workspace are available."],
     model_unavailable:["所选模型已不可用","Selected model is unavailable","这个 Bot 使用的服务商或模型已不在配置中（可能已被删除）。请在 设置 → 模型与角色 重新选择模型，或重新添加服务商。","The provider or model this Bot uses is no longer configured (it may have been deleted). Choose another model in Settings → Models & roles, or add the provider again."]
   };
   const failureDetailLabels={connection_reset:["连接被重置","Connection reset"],connection_refused:["连接被拒绝","Connection refused"],connection_closed:["连接意外关闭","Connection closed unexpectedly"],timeout:["连接超时","Connection timed out"],upstream_auth_unavailable:["网关暂无可用的上游账号","No upstream account available at the gateway"]};
+  failureDetailLabels.upstream_pool_cooldown=["模型的上游账号均在冷却","All upstream accounts for this model are cooling down"];
   const retryReasons={rate_limit:["服务商限流","Provider rate limit"],network:["网络中断","Network error"],overloaded:["服务商暂时不可用","Provider unavailable"],quota:["服务商额度限制","Provider quota limit"],unknown:["模型请求暂时失败","Temporary model request failure"]};
   const retryProgress=(r,en,last=false)=>`${last?(en?"Last automatic retry":"最后一次自动重试"):(en?"Retry":"重试")} ${r.attempt}/${r.max}` + (Number.isInteger(r.delay)?(en?` · Backoff ${Math.ceil(r.delay/1000)}s`:` · 本次间隔 ${Math.ceil(r.delay/1000)} 秒`):"");
   function retryText(r,en) {
@@ -40,13 +44,33 @@
     const reason = specific ? failureDetailLabels[r.detail] : retryReasons[r.category] || retryReasons.unknown;
     return [httpStatus(r.status)?`HTTP ${r.status}`:"",reason[en?1:0],retryProgress(r,en)].filter(Boolean).join(" · ");
   }
+  // Provider-stated reset delay (quota/rate limit); BotsTeam does not estimate it.
+  function resetText(seconds,en) {
+    const h=Math.floor(seconds/3600), m=Math.floor(seconds%3600/60), sec=seconds%60;
+    const span=en?[h?`${h} h`:"",m?`${m} min`:"",!h&&sec?`${sec} s`:""].filter(Boolean).join(" "):[h?`${h} 小时`:"",m?`${m} 分钟`:"",!h&&sec?`${sec} 秒`:""].filter(Boolean).join("");
+    return en?`Provider says it resets in about ${span}.`:`服务商提示约 ${span}后重置。`;
+  }
   function failureParts(f,en,retry) {
     const label=failureLabels[f.code], detail=failureDetailLabels[f.detail];
     const head=[f.source!=="process"&&f.status?`HTTP ${f.status}`:"",detail?detail[en?1:0]:label[en?1:0]].filter(Boolean).join(" · ");
-    const advice=f.detail==="upstream_auth_unavailable"?(en?"Wait for the gateway’s upstream accounts to recover, then continue the task.":"等网关恢复可用账号后，再继续任务。"):label[en?3:2];
-    return [head,retry?retryProgress(retry,en,true):"",advice].filter(Boolean);
+    const advice=f.detail==="upstream_pool_cooldown"?(en?"The gateway's reset is beyond the retry window; this attempt stopped without waiting.":"网关恢复时间超出重试窗口，本次未等待。")
+      : f.detail==="upstream_auth_unavailable"?(en?"Wait for the gateway’s upstream accounts to recover, then continue the task.":"等网关恢复可用账号后，再继续任务。"):label[en?3:2];
+    return [head,retry?retryProgress(retry,en,true):"",f.reset_seconds?resetText(f.reset_seconds,en):"",advice].filter(Boolean);
   }
   const failureText=(value,en=false,retry=null)=>{const f=safeFailure(value);return f?failureParts(f,en,retry).join("\n\n"):"";};
+  // Same-Bot model fallback notices: fixed vocabulary plus bounded model IDs only.
+  const fallbackReasons={bot_unavailable:["此 Bot 当前不可用","this Bot is unavailable"],antigravity_not_allowed:["Antigravity 不能用于此任务","Antigravity is not allowed for this task"],model_not_configured:["备用模型已不在配置中","the fallback model is no longer configured"],antigravity_ssh_attachments_unsupported:["SSH Antigravity 不支持本任务的附件","SSH Antigravity does not support this task’s attachments"],loop_round_limit:["Loop 轮数已用完","the Loop round limit was reached"]};
+  const modelRef=(provider,model)=>typeof provider==="string"&&typeof model==="string"&&provider&&model&&provider.length<=256&&model.length<=256?`${provider}/${model}`:"";
+  const safeFallback=(data,skipped)=>{
+    const from=modelRef(data.from_provider,data.from_model),to=modelRef(data.to_provider,data.to_model);
+    if(!from||!to||!failureCodes.includes(data.code)||skipped&&!Object.hasOwn(fallbackReasons,data.reason))return null;
+    return {from,to,code:data.code,reason:skipped?data.reason:""};
+  };
+  function fallbackText(f,en=false) {
+    if(f.reason)return en?`Fallback model ${f.to} not used: ${fallbackReasons[f.reason][1]}.`:`未切换到备用模型 ${f.to}：${fallbackReasons[f.reason][0]}。`;
+    const cause=(failureLabels[f.code]||failureLabels.unknown)[en?1:0];
+    return en?`${f.from} failed (${cause}). This Bot continues the task on its fallback model ${f.to}; the failed attempt may have left partial changes.`:`${f.from} 失败（${cause}），此 Bot 已改用备用模型 ${f.to} 继续本任务；失败那次可能留下部分改动。`;
+  }
   const startupLabels={
     "project:read_failed":["无法读取项目配置。","Could not load the project settings."],
     "project:not_found":["找不到此项目。","Project not found."],
@@ -121,9 +145,11 @@
   }
   function speech(run,text,continued) {
     let blocks=streamedSpeech(run);
+    const notice=run.fallback&&{id:`${run.id}:fallback`,start:run.text.length,time:run.fallback.at,text:fallbackText(run.fallback),fallback:run.fallback};
     if(run.terminal && run.status==="failed") {
       const summary=startupText(run.startup,false) || text || failureText(run.failure);
       if(summary)blocks.push({id:`${run.id}:failure`,start:run.text.length,time:run.endedAt,text:summary,final:true,startup:run.startup,failure:run.failure,retry:run.lastRetry,runID:run.runID});
+      if(notice)blocks.push(notice);
       return blocks.filter(block=>block.text).map((block,index)=>({...block,continuation:continued||index>0}));
     }
     if(text!==run.text){
@@ -136,6 +162,7 @@
         else {last.text=text;last.final=true;}
       } else if(text)blocks=[{id:`${run.id}:final`,start:0,time:run.endedAt||run.time,text,final:true}];
     }
+    if(notice)blocks.push(notice);
     return blocks.filter(block=>block.text).map((block,index)=>({...block,continuation:continued||index>0}));
   }
   const speechRange=(blocks,from=0,to=Infinity)=>blocks.flatMap(block=>{
@@ -145,7 +172,7 @@
   class Messages {
     constructor() { this.clear(); }
     clear() { this.states = new Map(); }
-    state(id) { if (!this.states.has(id)) this.states.set(id, {lastID:0, runs:new Map(), plans:new Map(), imageIDs:new Set(), steers:new Map(), steerEvents:new Set()}); return this.states.get(id); }
+    state(id) { if (!this.states.has(id)) this.states.set(id, {lastID:0, runs:new Map(), plans:new Map(), imageIDs:new Set(), steers:new Map(), steerEvents:new Set(), changedFiles:new Set()}); return this.states.get(id); }
     ingest(event) {
       const state = this.state(event.task_id);
       const data=parse(event.payload);
@@ -183,7 +210,7 @@
         }
         if(owner&&!owner.messageOpen)owner.speechBreak=true;
       }
-      if (!["auto_retry_start","auto_retry_end","image_generated","run_starting","run_ready","text_delta","thinking_delta","assistant_message_start","assistant_message_end","task_phase","tool_execution_start","tool_execution_end","loop_round","task_completed","task_failed","task_cancelled","task_interrupted"].includes(event.type)&&!event.type.startsWith("permission_")&&!event.type.startsWith("question_")) return true;
+      if (!["model_fallback","model_fallback_skipped","acp_account_switch","auto_retry_start","auto_retry_end","image_generated","run_starting","startup_phase","run_ready","text_delta","thinking_delta","assistant_message_start","assistant_message_end","task_phase","tool_execution_start","tool_execution_end","loop_round","task_completed","task_failed","task_cancelled","task_interrupted"].includes(event.type)&&!event.type.startsWith("permission_")&&!event.type.startsWith("question_")) return true;
       const key = image?.run_id || event.run_id || "legacy";
       let run = state.runs.get(key);
       if(!run&&event.type==="tool_execution_end")return true;
@@ -191,13 +218,15 @@
       if (image) { run.images.set(image.id, image); state.imageIDs.add(image.id); }
       run.lastAt=event.created_at;run.lastEventID=event.id;
       if(event.type==="run_starting")run.phase="starting";
-      if(event.type==="run_ready")run.phase="responding";
+      if(event.type==="startup_phase"&&typeof data.phase==="string"&&data.phase){run.startupPhase=data.phase;if(!run.phase)run.phase="starting";}
+      if(event.type==="run_ready"){run.phase="responding";run.startupPhase="";}
       if(event.type==="auto_retry_start" && Number.isInteger(data.attempt) && Number.isInteger(data.max_attempts) && data.attempt>=1 && data.attempt<=data.max_attempts && data.max_attempts<=100 && Number.isInteger(data.delay_ms) && data.delay_ms>=0 && data.delay_ms<=3600000 && Object.hasOwn(retryReasons,data.category)) {
         run.lastRetry=run.retry={attempt:data.attempt,max:data.max_attempts,delay:data.delay_ms,category:data.category};
         if(httpStatus(data.status))run.retry.status=data.status;
         if(data.category==="overloaded"&&poolDetail(data.detail,data.status) || data.category==="network"&&failureDetails.includes(data.detail))run.retry.detail=data.detail;
       }
       if(event.type==="auto_retry_end"){run.retry=null;if(data.success===true)run.lastRetry=null;}
+      if(event.type==="model_fallback"||event.type==="model_fallback_skipped"){const f=safeFallback(data,event.type==="model_fallback_skipped");if(f)run.fallback={...f,at:event.created_at};}
       if(event.type==="loop_round" && Number.isSafeInteger(data.round) && Number.isSafeInteger(data.max_rounds) && data.round>=1 && (data.max_rounds===0 || data.round<=data.max_rounds))run.loopRound={round:data.round,max:data.max_rounds};
       messageBoundary(run,event,data);
       if(!run.messageOpen&&(interrupted(event.type)||event.type.startsWith("permission_")||event.type==="task_phase"&&data.phase==="waiting_children"))run.speechBreak=true;
@@ -216,6 +245,10 @@
         const at=Date.parse(event.created_at);
         // Only a short target (file path or command) is kept for one-line status rows.
         const args=data.args&&typeof data.args==="object"?data.args:{},text=value=>typeof value==="string"?value.slice(0,1024):"";
+        if(event.type==="tool_execution_end" && !data.isError && !data.outcomeUnconfirmed && (data.toolName==="write" || data.toolName==="edit")) {
+          const paths = Array.isArray(data.changedPaths) && data.changedPaths.length ? data.changedPaths : [args.path];
+          for(const path of paths) if(typeof path==="string" && path.length && path.length<=1024 && state.changedFiles.size<64) state.changedFiles.add(path);
+        }
         if(Number.isFinite(at)&&(!run.lastActivity||at>=run.lastActivity.at))run.lastActivity={at,tool:data.toolName||"",ended:event.type==="tool_execution_end",error:!!data.isError,args:{path:text(args.path||args.file_path||args.filePath),command:text(args.command||args.cmd)}};
       }
       if(["permission_requested","permission_pending"].includes(event.type))run.approvals.add(data.id||event.id);
@@ -237,19 +270,19 @@
       if(run?.approvals?.size||task.phase==="waiting_approval")return {kind:"waiting_approval"};
       if(run?.questions?.size||task.phase==="waiting_input")return {kind:"waiting_input"};
       if(run?.retry)return {kind:"retry",...run.retry};
-      if(["waiting_children","waiting_dependency","conversation_queue","workspace_queue","run_slot_queue","queued"].includes(run?.phase||task.phase))return {kind:run?.phase||task.phase};
+      if(["waiting_children","waiting_dependency","conversation_queue","workspace_queue","run_slot_queue","queued","compacting","saving_attachments"].includes(run?.phase||task.phase))return {kind:run?.phase||task.phase};
       if(run?.tools?.size)return {kind:"tool",tool:[...run.tools.values()].at(-1)};
       if(run?.lastStream==="thinking" && run.thinking)return {kind:"thinking"};
       if(run?.phase==="typing"&&now-(run.textAt||0)>=0&&now-run.textAt<1600)return {kind:"typing"};
       if(task.status==="pending")return {kind:"queued"};
-      return {kind:run?.phase==="starting"?"starting":"responding"};
+      return {kind:run?.phase==="starting"?"starting":"responding", startupPhase:run?.phase==="starting"?(run?.startupPhase||""):""};
     }
     project(tasks) {
       const entries=[];
       for (const task of tasks) {
         if (task.title === "[Pivot] User requested task stop.") continue;
         const state=this.state(task.id);
-        if (!task.parent_id) entries.push({id:`user:${task.id}`,kind:"user",task,time:task.created_at,eventID:0});
+        if (!task.parent_id) entries.push({id:`user:${task.id}`,kind:"user",task,time:task.created_at,eventID:0,changedFiles:[...state.changedFiles]});
         if (!task.parent_id) for(const steer of state.steers.values()) if(steer.time) entries.push({...steer,recipients:[...steer.recipients.values()],task});
         // A plan belongs to the Leader Run that created it: delegate_tasks persists
         // team_plan inside that Run, so the owner is the last Run whose first event
@@ -266,7 +299,7 @@
         const last=runs.at(-1);
         for (const run of runs) {
           const latest=run===last,plans=owned.get(run)||[];
-          if (!latest && !plans.length && !run.text && !run.summary && !run.finalText && !run.thinking && !run.images?.size) continue;
+          if (!latest && !plans.length && !run.text && !run.summary && !run.finalText && !run.thinking && !run.images?.size && !run.fallback) continue;
           const status=latest ? (run.terminal&&!terminal(task.status)?run.status:task.status) : (run.terminal ? run.status : "settled");
           const text=run.finalText ?? (latest && terminal(status) ? (task.result_summary || run.summary || run.text) : (run.summary || run.text));
           const activity=this.response(task,run,latest);
@@ -405,13 +438,14 @@
       const labels={typing:["正在回复","Replying"],responding:["等待响应","Waiting for response"],starting:["正在启动","Starting"],queued:["已收到 · 等待执行","Received · queued"],waiting_children:["等待本轮成员交付","Waiting for this turn’s members"],waiting_dependency:["等待前置交付","Waiting for dependency"],workspace_queue:["等待工作区","Waiting for workspace"],run_slot_queue:["等待空闲执行位","Waiting for a run slot"],waiting_approval:["等待你的授权","Waiting for your approval"],dispatch_paused:["自动派工已暂停","Auto-dispatch paused"]};
       labels.thinking=["思考中", "Thinking"]; labels.stopping=["正在停止", "Stopping"];
       labels.conversation_queue = ["等待前一条回复", "Waiting for the previous response"];
-      labels.waiting_input=["等待你的选择","Waiting for your choice"];
+      labels.waiting_input=["等待你的选择","Waiting for your choice"];labels.saving_attachments=["正在把附件保存到工程","Saving attachments to the project"];labels.compacting=["正在压缩上下文，完成后自动继续","Compacting context; continues automatically"];
       labels.cleanup_unknown=["已中断 · 清理待核验","Interrupted · cleanup unconfirmed"];
       labels.waiting_cleanup=["等待远端清理","Waiting for remote cleanup"];
-      const label=state.kind==="retry" ? retryText(state,english) : state.kind==="tool" ? (window.BotsTeamTeamBlock?.actionText(entry,english) || window.BotsTeamActivity?.describe({name:state.tool,args:{}},english).title || (english?"Using tool":"正在使用工具")) : (labels[state.kind]||labels.responding)[english?1:0];
+      const startupText = state.kind === "starting" && state.startupPhase ? window.BotsTeamCapabilities?.startupLabel?.(state.startupPhase, english) : "";
+      const label=state.kind==="retry" ? retryText(state,english) : state.kind==="tool" ? (window.BotsTeamTeamBlock?.actionText(entry,english) || window.BotsTeamActivity?.describe({name:state.tool,args:{}},english).title || (english?"Using tool":"正在使用工具")) : (startupText || (labels[state.kind]||labels.responding)[english?1:0]);
       const loop = entry.loopRound; const displayLabel = loop ? `Loop ${loop.round}${loop.max ? `/${loop.max}` : ""} · ${label}` : label;
       if(ref.presenceLabel.textContent!==displayLabel)ref.presenceLabel.textContent=displayLabel;ref.presence.dataset.state=state.kind;
-      ref.presence.dataset.busy=String(["typing","thinking","responding","starting","tool","queued","waiting_children","conversation_queue","workspace_queue","run_slot_queue"].includes(state.kind));
+      ref.presence.dataset.busy=String(["typing","thinking","responding","starting","tool","queued","waiting_children","conversation_queue","workspace_queue","run_slot_queue","compacting","saving_attachments"].includes(state.kind));
       if(speechOnly)ref.presenceTime.hidden=true;
     }
     layout(entries,nodes,tasks,scope,english=false){
@@ -450,19 +484,26 @@
     }
   }
   // Presentation only: markers never enter raw text, copy or final reply data.
+  const timeFormats=new Map(),timeFormat=locale=>{let format=timeFormats.get(locale);if(!format)timeFormats.set(locale,format=new Intl.DateTimeFormat(locale,{hour:"numeric",minute:"numeric",second:"numeric",hour12:false}));return format;};
+  // Re-render a row only when an input changed: primitives compare with ===, the small
+  // structured notices (startup/failure/retry/fallback) by their serialized value.
+  const speechStamp=(block,options)=>[block.text,block.plain,block.engine,block.runID,options.english,options.root,options.version,JSON.stringify([block.startup,block.failure,block.retry,block.fallback])];
   function renderSpeech(container,blocks,options={}) {
     if(!container._speechActive){container.replaceChildren();container._speechActive=true;}
     const rows=container._speechRows ||= new Map(),desired=[];
     for(const block of blocks){
       let row=rows.get(block.id);
-      if(!row){row=node("section","transcript-speech");row._marker=node("div","transcript-continuation");row._label=node("span","");row._time=node("time","");row._marker.append(row._label,row._time);row._body=node("div","transcript-speech-body message-markdown");row.append(row._marker,row._body);rows.set(block.id,row);}
+      if(!row){row=node("section","transcript-speech");row._marker=node("div","transcript-continuation");row._label=node("span","");row._label.hidden=true;row._time=node("time","");row._timeText="";row._marker.append(row._label,row._time);row._body=node("div","transcript-speech-body message-markdown");row.append(row._marker,row._body);rows.set(block.id,row);}
       const at=Date.parse(block.time),timed=block.continuation&&Number.isFinite(at);
-      row._marker.hidden=!timed;row._label.hidden=true;row._label.textContent="";
-      row._time.hidden=!timed;row._time.textContent="";
-      if(timed){row._time.dateTime=block.time;row._time.textContent=new Date(at).toLocaleTimeString(options.english?"en-GB":"zh-CN",{hour12:false});row._time.title=block.time;}
-      const stamp=JSON.stringify([block.text,block.plain,block.engine,block.startup,block.failure,block.retry,block.runID,options.english,options.root,options.version]);
-      if(row._stamp!==stamp){
-        if(block.startup)row._body.textContent=startupText(block.startup,!!options.english);
+      const timeText=timed?timeFormat(options.english?"en-GB":"zh-CN").format(at):"";
+      if(row._marker.hidden!==!timed){row._marker.hidden=!timed;row._time.hidden=!timed;}
+      if(row._timeText!==timeText)row._time.textContent=row._timeText=timeText;
+      if(timed&&row._time.dateTime!==block.time){row._time.dateTime=block.time;row._time.title=block.time;}
+      const stamp=speechStamp(block,options);
+      if(!row._stamp||stamp.some((value,i)=>value!==row._stamp[i])){
+        row.classList?.toggle("model-fallback-notice",!!block.fallback);
+        if(block.fallback)row._body.textContent=fallbackText(block.fallback,!!options.english);
+        else if(block.startup)row._body.textContent=startupText(block.startup,!!options.english);
         else if(block.failure){
           const f=block.failure,en=!!options.english,[title,...body]=failureParts(f,en,block.retry),head=node("strong","pi-failure-heading",title);
           const details=node("details","pi-failure-details"),summary=node("summary","",en?"Diagnostics":"诊断详情"),lines=[];
@@ -486,6 +527,6 @@
   Messages.speechRange=speechRange;
   window.BotsTeamMessageProjection = Messages;
   window.BotsTeamConversationUI = ConversationUI;
-  Messages.failureText=failureText;Messages.retryText=retryText;Messages.engineSummary=engineSummary;
+  Messages.failureText=failureText;Messages.retryText=retryText;Messages.fallbackText=fallbackText;Messages.engineSummary=engineSummary;
   Messages.startupText=startupText;
 })();

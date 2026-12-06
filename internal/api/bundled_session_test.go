@@ -186,6 +186,9 @@ func TestBundledLeaderResumesSameSessionWithStableCacheKey(t *testing.T) {
 	if !firstUsage.Complete || firstUsage.KnownRuns != 5 || len(firstUsage.Bots) != 2 || firstUsage.Tokens == nil || *firstUsage.Tokens != (core.TokenUsage{Input: 240, Output: 60, CacheRead: 360, Total: 660}) {
 		t.Fatalf("delegated turn with rework usage (6 requests, 5 runs): %+v", firstUsage)
 	}
+	if s := firstUsage.Speed; s == nil || s.OutputTokens != 60 || s.MeasuredCalls != 6 || s.DurationMS <= 0 {
+		t.Fatalf("missing request-matched output speed for delegated turn: %+v", s)
+	}
 	// Second user turn in the same conversation continues the same Pi session.
 	followUp, err := eng.SubmitTask(ctx, engine.SubmitTaskRequest{ProjectID: p.ID, Mode: core.ModeLeader, Title: "Second user question", ConversationID: task.ConversationID})
 	if err != nil {
@@ -205,6 +208,9 @@ func TestBundledLeaderResumesSameSessionWithStableCacheKey(t *testing.T) {
 	nextUsage := usageFor(followUp.ID)
 	if !nextUsage.Complete || nextUsage.Tokens == nil || *nextUsage.Tokens != (core.TokenUsage{Input: 40, Output: 10, CacheRead: 60, Total: 110}) {
 		t.Fatalf("follow-up must exclude every earlier request: %+v", nextUsage)
+	}
+	if s := nextUsage.Speed; s == nil || s.OutputTokens != 10 || s.MeasuredCalls != 1 || s.DurationMS <= 0 {
+		t.Fatalf("follow-up speed includes missing or historical observations: %+v", s)
 	}
 	third, err := eng.SubmitTask(ctx, engine.SubmitTaskRequest{ProjectID: p.ID, Mode: core.ModeLeader, Title: "Third user request", ConversationID: task.ConversationID})
 	if err != nil {

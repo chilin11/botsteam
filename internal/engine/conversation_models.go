@@ -16,6 +16,15 @@ func employeeWithModel(emp *core.Employee, selection core.ModelSelection) *core.
 }
 
 func (e *Engine) resolveTaskEmployeeModel(ctx context.Context, project *core.Project, emp *core.Employee, task *core.Task) (*core.Employee, error) {
+	resolved, err := e.resolveTaskModel(ctx, project, emp, task)
+	if err == nil && resolved.IsACPEmployee() {
+		// Backstop for queued, retried or recovered work (acp.go).
+		err = e.acpRunAllowed(ctx, task, resolved, remoteProject(project))
+	}
+	return resolved, err
+}
+
+func (e *Engine) resolveTaskModel(ctx context.Context, project *core.Project, emp *core.Employee, task *core.Task) (*core.Employee, error) {
 	if err := store.CheckDispatchEmployee(emp); err != nil {
 		return nil, err
 	}

@@ -70,5 +70,6 @@ func (c *Client) ConfirmStartup(ctx context.Context) (*EffectiveSettings, error)
 	if state.Model.ID != effective.ModelID || state.Model.Provider != effective.ProviderID || state.ThinkingLevel != effective.ThinkingLevel {
 		return nil, errors.New("Pi startup settings changed during confirmation")
 	}
+	effective.SessionID, effective.ACPResumed = state.SessionID, state.ACPResumed
 	return effective, nil
 }

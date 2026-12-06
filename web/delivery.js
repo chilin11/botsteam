@@ -2,7 +2,7 @@
 (function () {
   "use strict";
   const terminal = status => ["completed", "failed", "cancelled", "interrupted"].includes(status);
-  const node = (tag, cls, text) => { const el = document.createElement(tag); el.className = cls; if (text !== undefined) el.textContent = text; return el; };
+  const { node } = window.BotsTeamDom;
   class Delivery {
     constructor(options) { this.o = options; this.cache = new Map(); this.values = new Map(); this.failed = new Set(); this.scope = ""; }
     reset() { this.cache.clear(); this.values.clear(); this.failed.clear(); this.scope = this.o.project()?.id || ""; }
@@ -52,7 +52,7 @@
         this.failed.delete(cacheKey);
         const handoff = await this.fetch(scope, task);
         if (this.o.project()?.id !== scope || container.dataset.deliveryStamp !== stamp) return;
-        (options.render || ((box, value, root) => this.render(box, value, root)))(container, handoff, window.BotsTeamWorkspace.root(project) || "");
+        (options.render || ((box, value, root) => this.render(box, value, root, task.id, scope)))(container, handoff, window.BotsTeamWorkspace.root(project) || "");
       } catch (error) {
         this.cache.delete(cacheKey);
         if (this.o.project()?.id !== scope || container.dataset.deliveryStamp !== stamp) return;
@@ -62,19 +62,20 @@
       }
     }
     text(zh, en) { return this.o.language() === "en" ? en : zh; }
-    render(container, handoff, root) {
+    render(container, handoff, root, taskID, projectID) {
       container.replaceChildren();
       if (!handoff) { container.appendChild(node("p", "delivery-note", this.text("此任务尚无持久化交付。", "No persisted delivery is available for this task."))); return; }
       const observed = String(handoff.test_evidence || "").startsWith("Engine observed");
       const heading = node("h4", "delivery-title", this.text("交付", "Delivery") + ` · v${handoff.revision || 1}`);
       container.appendChild(heading);
-      const files = [...new Set((handoff.changed_files || []).map(path => window.BotsTeamMessages.localPath(path, root)).filter(Boolean))];
+      const normalize = window.BotsTeamTurnChanges?.receiptPath || window.BotsTeamMessages.localPath;
+      const files = [...new Set((handoff.changed_files || []).map(path => normalize(path, root)).filter(Boolean))];
       container.appendChild(node("p", "delivery-note", observed ? this.text("文件来自成功的写入工具记录；检查结论仍以成员报告为准。", "Files come from successful write tools; check results remain member-reported.") : this.text("以下为成员交接记录，未经过引擎独立验证。", "This handoff is member-reported and has not been independently verified.")));
       if (files.length) {
         const list = node("div", "delivery-files");
         for (const path of files) {
           const button = node("button", "delivery-file", path); button.type = "button"; button.title = path;
-          button.addEventListener("click", () => this.o.open(path)); list.appendChild(button);
+          button.addEventListener("click", () => this.o.open(path, taskID, projectID)); list.appendChild(button);
         }
         container.appendChild(list);
       } else container.appendChild(node("p", "delivery-note", this.text("未记录 write/edit 文件。", "No write/edit files were recorded.")));

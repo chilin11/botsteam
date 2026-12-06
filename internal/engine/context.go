@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"botsteam/internal/core"
@@ -124,6 +125,15 @@ func (e *Engine) CompactTask(ctx context.Context, taskID, instructions string) (
 
 	root := p.RootPath
 	remote := remoteProject(p)
+	acpChat := emp.IsACPEmployee()
+	if acpChat && (remote || core.IsDirectorylessProject(p)) {
+		// Only a local project chat keeps one stable native agy session to resume.
+		return nil, fmt.Errorf("%w: Antigravity compaction is only available in local project chats", ErrContextUnsupported)
+	}
+	if acpChat && strings.TrimSpace(instructions) != "" {
+		// agy answers text after /compact as a new message; refuse before starting anything.
+		return nil, fmt.Errorf("%w: Antigravity /compact takes no retention notes; send /compact on its own", ErrContextUnsupported)
+	}
 	if remote {
 		// SSH chats keep Pi and its JSONL LOCAL in a private CWD. Compaction is a
 		// local summarization only: no SSH tools, connection or Run authority.
@@ -161,7 +171,7 @@ func (e *Engine) CompactTask(ctx context.Context, taskID, instructions string) (
 	for k, v := range setup.Env {
 		env[k] = v
 	}
-	env["BOTSTEAM_CACHE_KEY"] = promptCacheKey(emp, system)
+	env["BOTSTEAM_CACHE_KEY"] = runCacheKey(emp, system, t, remote)
 	env["BOTSTEAM_SESSION_AFFINITY"] = plan.id
 	caps, err := json.Marshal(emp.ToolCapabilities)
 	if err != nil {
@@ -184,11 +194,19 @@ func (e *Engine) CompactTask(ctx context.Context, taskID, instructions string) (
 			return nil, err
 		}
 	}
+	if acpChat {
+		// agy's own /compact on this chat's existing native session; never a new one.
+		e.applyACP(&config, emp, false)
+		config.ACPResumeOnly = true
+	}
 	client, err = piruntime.NewClient(config)
 	if err != nil {
 		return nil, err
 	}
 	if err = client.Start(compactCtx); err != nil {
+		if errors.Is(err, piruntime.ErrNothingToCompact) {
+			return nil, fmt.Errorf("%w: %w", ErrContextUnavailable, err)
+		}
 		return nil, err
 	}
 	if _, err = client.ConfirmStartup(compactCtx); err != nil {
@@ -198,10 +216,17 @@ func (e *Engine) CompactTask(ctx context.Context, taskID, instructions string) (
 	if err != nil {
 		return nil, err
 	}
-	if state.SessionID != plan.id {
+	if acpChat {
+		if !state.ACPResumed {
+			return nil, fmt.Errorf("%w: Antigravity did not reopen this chat", ErrContextUnavailable)
+		}
+	} else if state.SessionID != plan.id {
 		return nil, fmt.Errorf("%w: Pi resumed a different session", ErrContextUnavailable)
 	}
 	res, err = client.Compact(compactCtx, instructions)
+	if errors.Is(err, piruntime.ErrNothingToCompact) {
+		return nil, fmt.Errorf("%w: %w", ErrContextUnavailable, err)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -211,11 +236,33 @@ func (e *Engine) CompactTask(ctx context.Context, taskID, instructions string) (
 	defer stop()
 	payload, _ := json.Marshal(res)
 	result = e.emit(audit, taskID, "", "context_compacted", string(payload))
-	stats, statsErr := client.GetSessionStats(audit)
-	if statsErr == nil && stats != nil {
-		stats.SessionID = plan.id
-		payload, _ = json.Marshal(stats)
+	var statsErr error
+	if acpChat {
+		// agy's local gen_metadata only records updated context occupancy on the
+		// next model generation; invalidate the pre-compact reading immediately
+		// while preserving the known window size (empty run_id excludes TurnUsage).
+		cleared := &piruntime.SessionStats{SessionID: plan.id, ContextUsage: &piruntime.ContextUsage{}}
+		if cur, err := client.GetSessionStats(audit); err == nil && cur != nil {
+			if cur.ContextUsage != nil {
+				cleared.ContextUsage.ContextWindow = cur.ContextUsage.ContextWindow
+			}
+			// Remember the gen_metadata total token watermark at manual compact so
+			// the next turn's auto-compact does not re-compact stale pre-compact rows.
+			if state.SessionID != "" {
+				plan.marker.ACPCompactedSession = state.SessionID
+				plan.marker.ACPCompactedTotal = cur.Tokens.Total
+			}
+		}
+		payload, _ = json.Marshal(cleared)
 		result = errors.Join(result, e.emit(audit, taskID, "", "context_usage", string(payload)))
+	} else {
+		var stats *piruntime.SessionStats
+		stats, statsErr = client.GetSessionStats(audit)
+		if statsErr == nil && stats != nil {
+			stats.SessionID = plan.id
+			payload, _ = json.Marshal(stats)
+			result = errors.Join(result, e.emit(audit, taskID, "", "context_usage", string(payload)))
+		}
 	}
 	if plan.marker.Memory == nil {
 		plan.marker.Memory = &memoryCheckpoint{Overflow: true}

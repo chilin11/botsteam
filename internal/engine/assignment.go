@@ -11,6 +11,23 @@ import (
 	"botsteam/internal/core"
 )
 
+// SingleAssignment is the ordinary scope shared by HTTP and coordinator tools.
+type SingleAssignment struct {
+	AssignedEmployeeID string                `json:"assigned_employee_id"`
+	Title              string                `json:"title"`
+	Description        string                `json:"description"`
+	Handoff            *core.HandoffContract `json:"handoff,omitempty"`
+	ReadOnly           bool                  `json:"read_only,omitempty"`
+}
+
+func (e *Engine) AssignSubtask(ctx context.Context, parentID string, req SingleAssignment) (*core.Task, error) {
+	return e.assignSubtask(ctx, parentID, req, nil)
+}
+
+func (e *Engine) assignSubtask(ctx context.Context, parentID string, req SingleAssignment, assessment *WorkAssessment, deps ...string) (*core.Task, error) {
+	return e.delegateSubtaskMode(ctx, parentID, req.AssignedEmployeeID, req.Title, req.Description, req.Handoff, assessment, req.ReadOnly, deps...)
+}
+
 // WorkAssessment is a Leader assessment, not a capability benchmark or permission.
 // Exact member selection stays with the Leader: role/focus cannot safely be inferred
 // from a model's price, name or a keyword in the task. Old callers may omit it.
@@ -23,23 +40,37 @@ type WorkAssessment struct {
 
 type assignmentContext struct {
 	AssignedBy string          `json:"assigned_by,omitempty"`
+	ReadOnly   bool            `json:"read_only,omitempty"`
 	Assessment *WorkAssessment `json:"assessment,omitempty"`
 	Level      string          `json:"member_level,omitempty"`
 }
 
 const escalationRequiredPrefix = "ESCALATION_REQUIRED:"
 
-func singlePlanIdentity(memberID, title, description string, h *core.HandoffContract, deps []string, a *WorkAssessment) (string, string) {
+func singlePlanIdentity(memberID, title, description string, h *core.HandoffContract, deps []string, a *WorkAssessment, readOnly bool) (string, string) {
 	request := struct {
 		MemberID, Title, Description string
 		Handoff                      *core.HandoffContract
 		Dependencies                 []string
 		Assessment                   *WorkAssessment
-	}{memberID, title, description, h, deps, a}
+		ReadOnly                     bool `json:"read_only,omitempty"`
+	}{memberID, title, description, h, deps, a, readOnly}
 	raw, _ := json.Marshal(request)
 	digest := sha256.Sum256(raw)
 	hash := fmt.Sprintf("%x", digest[:])
 	return "single-" + hash[:32], hash
+}
+
+func validateReadOnly(readOnly bool, a *WorkAssessment) error {
+	if !readOnly || a == nil {
+		return nil
+	}
+	for _, group := range a.RequiredTools {
+		if group == "shell" {
+			return errors.New("read_only task cannot require shell")
+		}
+	}
+	return nil
 }
 
 func (a *WorkAssessment) validate() error {
@@ -105,7 +136,7 @@ func (e *Engine) taskAssignment(ctx context.Context, task *core.Task) (*assignme
 	if err != nil {
 		return nil, err
 	}
-	assignment := &assignmentContext{AssignedBy: name}
+	assignment := &assignmentContext{AssignedBy: name, ReadOnly: task.ReadOnly}
 	nodes, err := e.planNodes(ctx, task.ParentID)
 	if err != nil {
 		return nil, err
@@ -116,7 +147,7 @@ func (e *Engine) taskAssignment(ctx context.Context, task *core.Task) (*assignme
 			return assignment, nil
 		}
 	}
-	if name == "" {
+	if name == "" && !task.ReadOnly {
 		return nil, nil
 	}
 	return assignment, nil
@@ -128,7 +159,8 @@ func (e *Engine) assessmentHandoff(ctx context.Context, parent *core.Task, targe
 	if err := a.validate(); err != nil {
 		return nil, err
 	}
-	if a != nil {
+	// Native Antigravity tools are not governed by the BotsTeam tool groups.
+	if a != nil && !target.IsACPEmployee() {
 		for _, group := range a.RequiredTools {
 			if !core.AllowsToolCapability(target.ToolCapabilities, group) {
 				return nil, fmt.Errorf("%s lacks required tool group %q; check team_list and the task scope before assigning", target.Name, group)

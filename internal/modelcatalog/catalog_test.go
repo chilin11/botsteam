@@ -11,12 +11,12 @@ import (
 func TestBundledExactPublisherAndRelay(t *testing.T) {
 	m := Default()
 	for _, target := range [][2]string{{"openai", "https://api.openai.com/v1"}, {"CPA", "http://127.0.0.1:8317/v1"}} {
-		d := m.Lookup(target[0], target[1], "gpt-6.1-sol")
+		d := m.View().Lookup(target[0], target[1], "gpt-6.1-sol")
 		if d.ContextWindow != 1050000 || d.MaxTokens != 128000 || d.Source != "models.dev" {
 			t.Fatalf("published defaults: %+v", d)
 		}
 	}
-	if d := m.Lookup("CPA", "", "not-a-model-latest"); d.Source != "" {
+	if d := m.View().Lookup("CPA", "", "not-a-model-latest"); d.Source != "" {
 		t.Fatal(d)
 	}
 	if m.Status().SHA256 != "ef0b84868031f00cfa0e4f9ac93599b79d07c932cc7587026c5a784e75a88c69" {
@@ -32,19 +32,19 @@ func TestEndpointScopeAndAmbiguity(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := &Manager{current: s}
-	if d := m.Lookup("custom", "https://relay.example/v1", "exact"); d.ContextWindow != 64000 || d.MaxTokens != 4000 {
+	if d := m.View().Lookup("custom", "https://relay.example/v1", "exact"); d.ContextWindow != 64000 || d.MaxTokens != 4000 {
 		t.Fatal(d)
 	}
-	if d := m.Lookup("relay", "", "exact"); d.ContextWindow != 64000 {
+	if d := m.View().Lookup("relay", "", "exact"); d.ContextWindow != 64000 {
 		t.Fatal(d)
 	}
-	if d := m.Lookup("custom", "http://local/v1", "exact"); d.ContextWindow != 1000000 {
+	if d := m.View().Lookup("custom", "http://local/v1", "exact"); d.ContextWindow != 1000000 {
 		t.Fatal(d)
 	}
-	if d := m.Lookup("custom", "", "ambiguous"); d.ContextWindow != 0 || d.MaxTokens != 4000 {
+	if d := m.View().Lookup("custom", "", "ambiguous"); d.ContextWindow != 0 || d.MaxTokens != 4000 {
 		t.Fatal(d)
 	}
-	if d := m.Lookup("relay", "", "exact-latest"); d.Source != "" {
+	if d := m.View().Lookup("relay", "", "exact-latest"); d.Source != "" {
 		t.Fatal("variant guessed", d)
 	}
 	if apiMatch("https://relay.example.evil/v1", "https://relay.example/v1") != 0 || apiMatch("https://relay.example/v10", "https://relay.example/v1") != 0 {
@@ -70,7 +70,7 @@ func TestRefreshReplacesOnlyValidGeneration(t *testing.T) {
 	if _, err := m.Refresh(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if m.Lookup("openai", "", "exact").ContextWindow != 2000000 || frozen.Lookup("openai", "", "exact").ContextWindow != 1000000 {
+	if m.View().Lookup("openai", "", "exact").ContextWindow != 2000000 || frozen.Lookup("openai", "", "exact").ContextWindow != 1000000 {
 		t.Fatal("generation not frozen")
 	}
 	previous := m.Status()
@@ -92,7 +92,7 @@ func TestRefreshReplacesOnlyValidGeneration(t *testing.T) {
 
 func TestImageInputUsesExactPublisherAndAgreement(t *testing.T) {
 	for _, id := range []string{"gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-astra", "claude-opus-5-5", "claude-haiku-5-5"} {
-		d := Default().Lookup("CPA", "http://127.0.0.1:8317/v1", id)
+		d := Default().View().Lookup("CPA", "http://127.0.0.1:8317/v1", id)
 		if strings.Join(d.Input, ",") != "text,image" {
 			t.Fatalf("%s: published image input missing: %+v", id, d)
 		}
@@ -121,11 +121,11 @@ func TestImageInputUsesExactPublisherAndAgreement(t *testing.T) {
 
 func TestHintsDescribeModelsForPreselectionOnly(t *testing.T) {
 	m := Default()
-	h, ok := m.Hints("openai", "https://api.openai.com/v1", "gpt-5")
+	h, ok := m.View().Hints("openai", "https://api.openai.com/v1", "gpt-5")
 	if !ok || !h.ToolCall || !h.Reasoning || !h.TextOutput || h.Family != "gpt" || h.Released != "2025-08-07" || h.Deprecated {
 		t.Fatalf("gpt-5 hints: %+v %v", h, ok)
 	}
-	if _, ok := m.Hints("openai", "https://api.openai.com/v1", "no-such-model-xyz"); ok {
+	if _, ok := m.View().Hints("openai", "https://api.openai.com/v1", "no-such-model-xyz"); ok {
 		t.Fatal("unknown models have no hints")
 	}
 	v := m.View()
@@ -135,7 +135,7 @@ func TestHintsDescribeModelsForPreselectionOnly(t *testing.T) {
 	if v.NoReasoning("openai", "https://api.openai.com/v1", "gpt-5") || v.NoReasoning("openai", "https://api.openai.com/v1", "no-such-model-xyz") {
 		t.Fatal("reasoning and unknown models must not be turned off")
 	}
-	if d := m.Lookup("openai", "https://api.openai.com/v1", "gpt-5"); d.ContextWindow != 400000 || d.MaxTokens != 128000 {
+	if d := m.View().Lookup("openai", "https://api.openai.com/v1", "gpt-5"); d.ContextWindow != 400000 || d.MaxTokens != 128000 {
 		t.Fatalf("capacity lookup unchanged by hints refactor: %+v", d)
 	}
 }

@@ -126,7 +126,7 @@ func TestRemoteAccessAuthenticationCSRFAndLocalOnlyRoutes(t *testing.T) {
 			t.Fatalf("shared route %s: %d %s", endpoint, w.Code, w.Body.String())
 		}
 	}
-	for _, endpoint := range []string{"/api/remote-access", "/api/remote-access/rotate", "/api/runtime/questions", "/api/browser-host/poll", "/api/x/../remote-access", "/api//runtime/questions", "/api/computer-use/permissions", "/api/x/../computer-use/permissions"} {
+	for _, endpoint := range []string{"/api/antigravity", "/api/antigravity/refresh", "/api/x/../antigravity/login", "/api/remote-access", "/api/remote-access/rotate", "/api/runtime/questions", "/api/browser-host/poll", "/api/x/../remote-access", "/api//runtime/questions", "/api/computer-use/permissions", "/api/x/../computer-use/permissions", "/api/web-search/settings", "/api/x/../web-search/settings"} {
 		r := remoteRequest("GET", endpoint, "")
 		r.AddCookie(cookie)
 		r.Header.Set("Authorization", "Bearer "+view.Token)

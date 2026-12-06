@@ -19,8 +19,8 @@ func TestEmployeePresetCopyIsReadOnlyAndRequiresExactInstructions(t *testing.T) 
 	w := httptest.NewRecorder()
 	srv.ServeHTTP(w, request("GET", "/api/employees", nil))
 	var rows []row
-	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &rows) != nil || len(rows) != 7 {
-		t.Fatal("expected the seven seeded profiles")
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &rows) != nil || len(rows) != 8 {
+		t.Fatal("expected the eight seeded profiles")
 	}
 	for _, e := range rows {
 		if e.Instructions == "" || e.Copy["instructions"]["zh"] != e.Instructions {

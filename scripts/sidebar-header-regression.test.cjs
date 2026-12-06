@@ -39,21 +39,22 @@ test('project rows preserve recent order and only disambiguate visible duplicate
   const node = () => ({children: [], dataset: {}, replaceChildren(){this.children=[];}, appendChild(n){this.children.push(n);}, append(...ns){this.children.push(...ns);}, addEventListener(){}, setAttribute(){}});
   const list = node(), projects = Array.from({length:200}, (_,i)=>({id:`p${i}`, name:i<2?'same':`Project ${i}`, root:`/work/${i}/`}));
   let lookups = 0;
-  const ctx = {projects, document:{getElementById:()=>list, createElement:node}, currentView:{type:'bot'}, currentLang:'en', projectManager:null,
-    sidebarSearchQuery:'', projectDisplayName:p=>{lookups++;return p.name;}, mountIcon(){}, window:{BotsTeamWorkspace:{root:p=>p.root,isRemote:()=>false}}};
-  vm.createContext(ctx); vm.runInContext(app.slice(app.indexOf('  function renderSidebarProjects()'), app.indexOf('  function renderSidebarBots()')),ctx);
-  ctx.renderSidebarProjects();
+  const ctx = {document:{getElementById:id=>id==='sidebar-project-list'?list:null, createElement:node}, window:{BotsTeamWorkspace:{root:p=>p.root,isRemote:()=>false}}};
+  vm.createContext(ctx); vm.runInContext(read('project-rail.js'),ctx);
+  const rail = new ctx.window.BotsTeamProjectRail(), render = query => rail.render({projects, query, name:p=>{lookups++;return p.name;},icon(){}, rail(){}});
+  render('');
   const buttons = () => list.children.map(row=>row.children[0]);
   assert.deepEqual(buttons().map(b=>b.dataset.projectId),projects.map(p=>p.id));
   const paths = () => buttons().flatMap(b=>b.children[1].children.filter(n=>n.className==='sidebar-project-path').map(n=>n.textContent));
   assert.deepEqual(paths(), ['/work/0/','/work/1/']);
   assert.equal(lookups, projects.length, 'compute each project name once per render');
-  ctx.sidebarSearchQuery = '/work/1/'; ctx.renderSidebarProjects();
+  render('/work/1/');
   assert.deepEqual(buttons().map(b=>b.dataset.projectId), ['p1']); assert.deepEqual(paths(), []);
 });
 
 test('workspace and Bot lists scroll independently under fixed section headers', () => {
   const html = read('index.html');
+  assert.doesNotMatch(html, /id="sidebar-project-switch"/, 'one project list, no duplicate header picker');
   assert.match(html, /class="sidebar-sections"/);
   assert.match(html, /<section class="sidebar-section sidebar-project-section">[\s\S]*?id="sidebar-project-list"[\s\S]*?<\/section>\s*<section class="sidebar-section sidebar-team-section">/);
   assert.doesNotMatch(html, /class="sidebar-scroll"/, 'the two sections must not share a scrolling ancestor');

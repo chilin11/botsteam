@@ -1,8 +1,10 @@
 package api
 
 import (
+	"botsteam/internal/acp"
 	"botsteam/internal/browserhost"
 	"botsteam/internal/computeruse"
+	"botsteam/internal/engine"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -14,7 +16,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"sync"
 
 	"botsteam/internal/mcpconfig"
 	"botsteam/internal/permissions"
@@ -37,6 +38,8 @@ type Services struct {
 	RemoteAccess *remoteaccess.Manager
 	// ListenAddr is the backend listen address; LAN pairing needs a non-loopback bind.
 	ListenAddr string
+	// Antigravity runs Google's official agy over ACP for single-Bot chats; nil disables it.
+	Antigravity *acp.Manager
 }
 
 func (s *Server) ConfigureServices(services Services) {
@@ -51,7 +54,6 @@ func (s *Server) ConfigureServices(services Services) {
 
 type securityState struct {
 	token, session, csrf, preview string
-	fileMu                        sync.Mutex
 }
 
 func secret() string {
@@ -174,7 +176,8 @@ func (s *Server) serveSecure(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// /api/session handled above
+	// Local workbench requests may originate interactive ACP tasks on this Mac.
+	r = r.WithContext(engine.InteractiveMacRequest(r.Context()))
 	s.mux.ServeHTTP(w, r)
 }
 func decode(r *http.Request, v any) error {

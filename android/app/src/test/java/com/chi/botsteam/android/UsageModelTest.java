@@ -13,7 +13,7 @@ import java.util.Collections;
 public final class UsageModelTest {
     private static UsageModel.Tokens tokens(long n) { return new UsageModel.Tokens(n, 2 * n, 3 * n, 4 * n); }
     private static UsageModel.Round round(String id, String status, boolean ready, boolean complete, UsageModel.Tokens tokens) {
-        return new UsageModel.Round(id, status, ready, complete, tokens, 1, tokens == null || tokens.total == 0 ? 0 : 1, complete ? 0 : 1, 0);
+        return new UsageModel.Round(id, status, ready, complete, tokens, 1, tokens == null || tokens.total == 0 ? 0 : 1, complete ? 0 : 1, 0, null);
     }
 
     @Test public void tokensRejectInconsistentOrImpossibleCounts() {
@@ -68,8 +68,8 @@ public final class UsageModelTest {
         assertTrue(idle.idle()); assertFalse(spent.idle());
         assertFalse("a completed round with a real zero is still reported", empty.idle());
         assertTrue(spent.counted()); assertTrue("a real zero is still a settled number", idle.counted());
-        UsageModel.Round ran = new UsageModel.Round("d", "failed", true, true, UsageModel.Tokens.ZERO, 1, 1, 0, 0);
-        UsageModel.Round missing = new UsageModel.Round("e", "interrupted", true, false, null, 1, 0, 1, 0);
+        UsageModel.Round ran = new UsageModel.Round("d", "failed", true, true, UsageModel.Tokens.ZERO, 1, 1, 0, 0, null);
+        UsageModel.Round missing = new UsageModel.Round("e", "interrupted", true, false, null, 1, 0, 1, 0, null);
         assertFalse("a Run that reported zero is not an unstarted round", ran.idle());
         assertFalse("a missing Run snapshot is not a zero", missing.idle()); assertNull(missing.tokens);
     }
@@ -80,6 +80,16 @@ public final class UsageModelTest {
         assertEquals("0", UsageModel.label(UsageModel.Tokens.ZERO, true));
         assertEquals("2.72M", UsageModel.label(new UsageModel.Tokens(181_376, 25_528, 2_516_224, 0), true));
         assertEquals("~2.72M", UsageModel.label(new UsageModel.Tokens(181_376, 25_528, 2_516_224, 0), false));
+    }
+
+    @Test public void speedUsesOnlyPairedObservations() {
+        UsageModel.Speed speed = UsageModel.Speed.of(100, 4_000, 2, true);
+        assertEquals("25 tok/s", speed.rate()); assertTrue(speed.partial);
+        assertEquals("<1 tok/s", UsageModel.Speed.of(1, 4_000, 1, false).rate());
+        assertNull(UsageModel.Speed.of(0, 1_000, 1, false));
+        assertNull(UsageModel.Speed.of(2, 0, 1, false));
+        assertNull(UsageModel.Speed.of(2, 100, 0, false));
+        assertNull(new UsageModel.Round("work", "running", false, false, null, 1, 0, 0, 0, speed).speed);
     }
 
     @Test public void exactCountsKeepEveryDigit() {

@@ -1,5 +1,5 @@
 const fs = require('node:fs'), vm = require('node:vm'), path = require('node:path'), assert = require('node:assert/strict'), { test } = require('node:test');
-const load = () => { const c = { window: {} }; vm.createContext(c); vm.runInContext(fs.readFileSync(path.join(__dirname, '../web/pipeline.js'), 'utf8'), c); return c.window.BotsTeamPipeline; };
+const load = () => { const c = { window: {} }; vm.createContext(c); for (const file of ['dom.js', 'pipeline.js']) vm.runInContext(fs.readFileSync(path.join(__dirname, '../web', file), 'utf8'), c); return c.window.BotsTeamPipeline; };
 const P = load();
 const plan = { summary: 'API + page', tasks: [
   { key: 'api', task_id: 't-api', assigned_employee_id: 'backend', title: 'API', acceptance: 'go test' },

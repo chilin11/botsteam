@@ -32,7 +32,7 @@
     }
     render() {
       if(!this.container)return;
-      const node=(tag,cls,text)=>{const el=document.createElement(tag);el.className=cls;if(text!==undefined)el.textContent=text;return el;};
+      const {node}=window.BotsTeamDom;
       const group=node("div","grok-form-group"), title=node("strong","",this.text("Prompt 缓存保活","Prompt cache warming"));
       const choices=node("div","choice-group"); choices.setAttribute("role","group"); choices.setAttribute("aria-label",title.textContent);
       const labels=[this.text("关闭（默认）","Off (default)"),this.text("仅运行中","While running"),this.text("运行中＋空闲时","Running + idle")];

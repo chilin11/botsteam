@@ -13,6 +13,12 @@
     #saving = false;
     #saveProject = "";
     #bound = false;
+    #turnPane = null;
+    #diffSource = "uncommitted";
+    #diffCommit = "";
+    #diffSources = null;
+    #diffSafety = null;
+    #targetLine = 0;
 
     constructor(options) { this.options = options; }
     get path() { return this.#file.path; }
@@ -28,6 +34,7 @@
     }
 
     reset() {
+      this.closeTurn();
       this.#openSequence++;
       this.#diffSequence++;
       this.#file = emptyFile();
@@ -45,7 +52,8 @@
       save.disabled = !this.path || this.#file.missing || this.#saving;
       save.setAttribute("aria-busy", String(this.#saving));
       // Workspace refreshes must not unlock typing during an in-flight merge.
-      this.el("code-content").readOnly = this.#saving || !!this.options.readOnly?.();
+      // viewOnly: the app shows files and changes for reading; Bots do the edits.
+      this.el("code-content").readOnly = this.#saving || !!this.options.viewOnly || !!this.options.readOnly?.();
     }
 
     bind() {
@@ -56,7 +64,28 @@
       this.el("btn-editor-mode-source")?.addEventListener("click", () => this.setMode("source"));
       this.el("btn-editor-mode-diff")?.addEventListener("click", () => this.setMode("diff"));
       this.el("btn-editor-mode-preview")?.addEventListener("click", () => this.options.workbench()?.previewEditorFile(this.path, mode => this.setMode(mode)));
+      this.el("btn-editor-annotate")?.addEventListener("click", () => this.annotateSourceSelection());
       this.el("code-content").addEventListener("input", () => this.updateState());
+      this.el("diff-viewer")?.addEventListener("keydown", e => {
+        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f") {
+          const input = this.el("diff-viewer")?.querySelector(".diff-search-input");
+          if (input) { e.preventDefault(); input.focus(); input.select(); }
+        }
+      });
+    }
+
+    annotateSourceSelection() {
+      const comments = this.options.reviewComments?.();
+      const area = this.el("code-content");
+      if (!comments || !area || !this.path || this.#file.missing) return;
+      const text = area.value || "";
+      const startPos = Math.max(0, area.selectionStart || 0);
+      const endPos = Math.max(startPos, area.selectionEnd || startPos);
+      const startLine = text.slice(0, startPos).split("\n").length;
+      const endLine = Math.max(startLine, text.slice(0, endPos).split("\n").length);
+      const lines = text.split("\n").slice(startLine - 1, endLine).join("\n");
+      const toolbar = this.el("editor-pane")?.querySelector(".editor-toolbar");
+      if (toolbar) comments.openInlinePopover(toolbar, { path: this.path, startLine, endLine, side: "new", snippet: lines, mode: "source" });
     }
 
     setMode(mode) {
@@ -70,7 +99,9 @@
       this.el("code-content").style.display = diff || preview ? "none" : "block";
       this.el("diff-viewer").style.display = diff ? "flex" : "none";
       this.options.workbench()?.syncEditorPreview(kind && !this.#file.missing, preview, this.el("code-content").value, this.options.markdownOptions());
-      this.el("btn-save-file").style.display = diff || preview ? "none" : "";
+      this.el("btn-save-file").style.display = diff || preview || this.options.viewOnly ? "none" : "";
+      const annotateBtn = this.el("btn-editor-annotate");
+      if (annotateBtn) annotateBtn.hidden = diff || preview || !this.path || this.#file.missing || !this.options.reviewComments?.();
       if (diff) return this.loadDiff(this.path);
       this.#diffSequence++;
       this.updateState();
@@ -82,28 +113,99 @@
       const projectID = project.id, sequence = ++this.#diffSequence, english = this.english();
       const stale = () => sequence !== this.#diffSequence || projectID !== this.options.project()?.id || path !== this.path || this.#mode !== "diff";
       diffNotice(viewer, english ? "Loading diff…" : "正在读取改动对比…");
+      const taskID = this.options.latestTaskID?.() || "";
+      const isRemote = !!window.BotsTeamWorkspace?.isRemote?.(project);
+      const source = isRemote ? "uncommitted" : this.#diffSource;
+      if (source === "commit" && !this.#diffCommit && this.#diffSources?.commits?.length) {
+        this.#diffCommit = this.#diffSources.commits[0].sha;
+      }
+      let diffURL = `/api/diff?project_id=${encodeURIComponent(projectID)}&path=${encodeURIComponent(path)}`;
+      if (source && source !== "uncommitted") {
+        diffURL += `&source=${encodeURIComponent(source)}`;
+        if (source === "turn" && taskID) diffURL += `&task_id=${encodeURIComponent(taskID)}`;
+        if (source === "commit" && this.#diffCommit) diffURL += `&commit=${encodeURIComponent(this.#diffCommit)}`;
+      }
+      const diffReq = this.options.api(diffURL);
+      const metaReq = isRemote ? null : Promise.all([
+        Promise.resolve().then(() => this.options.api(`/api/diff/sources?project_id=${encodeURIComponent(projectID)}${taskID ? `&task_id=${encodeURIComponent(taskID)}` : ""}`)).then(r => r?.ok ? r.json() : null).catch(() => null),
+        Promise.resolve().then(() => this.options.api(`/api/projects/${encodeURIComponent(projectID)}/workspace-safety`)).then(r => r?.ok ? r.json() : null).catch(() => null)
+      ]);
       try {
-        const res = await this.options.api(`/api/diff?project_id=${encodeURIComponent(projectID)}&path=${encodeURIComponent(path)}`);
+        const res = await diffReq;
         const data = await res.json();
         if (stale()) return;
         if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
-        renderDiffViewer(viewer, data, english);
+        const draw = () => renderDiffViewer(viewer, data, english, {
+          path,
+          source,
+          commit: this.#diffCommit,
+          sources: isRemote ? null : this.#diffSources,
+          safety: isRemote ? null : this.#diffSafety,
+          reviewComments: this.options.reviewComments?.() || null,
+          targetLine: this.#targetLine,
+          onSourceChange: (nextSource, nextCommit) => {
+            this.#diffSource = nextSource;
+            if (nextCommit !== undefined) this.#diffCommit = nextCommit;
+            this.loadDiff(path);
+          }
+        });
+        draw();
+        this.#targetLine = 0;
+        if (metaReq) {
+          metaReq.then(([sources, safety]) => {
+            if (stale()) return;
+            let updated = false;
+            if (sources && typeof sources === "object") { this.#diffSources = sources; updated = true; }
+            if (safety && typeof safety === "object") { this.#diffSafety = safety; updated = true; }
+            if (updated) draw();
+          });
+        }
       } catch (error) {
         if (!stale()) diffNotice(viewer, error.message || String(error), true);
       }
     }
 
-    async open(path, mode = "source") {
+    // Historical evidence gets its own read-only pane, not an editor identity.
+    // The source draft, CAS baseline and current-Git diff remain untouched.
+    closeTurn() {
+      if (!this.#turnPane) return;
+      this.#turnPane.remove(); this.#turnPane = null;
+      this.el("editor-pane").style.display = this.path ? "flex" : "none";
+    }
+    async openTurn(path, taskID, projectID, owners = []) {
+      if (!taskID || !projectID || this.options.project()?.id !== projectID) return;
+      if (this.#saving) return this.options.notice(this.english() ? "Wait for the file save to finish." : "请等待文件保存完成。", true);
+      this.closeTurn(); this.#openSequence++;
+      const workbench = this.options.workbench(), english = this.english(); workbench?.open?.(); workbench?.select("files");
+      const editor = this.el("editor-pane"), pane = document.createElement("section"), head = document.createElement("div"), title = document.createElement("span"), back = document.createElement("button"), viewer = document.createElement("div");
+      pane.className = "editor-pane"; pane.style.display = "flex"; head.className = "editor-toolbar"; title.className = "editor-file-path";
+      title.textContent = `${english ? "Turn diff · read only" : "本轮差异 · 只读"} · ${path}`; title.title = `${taskID} · ${path}`;
+      back.className = "text-btn"; back.type = "button"; back.textContent = english ? "Close" : "关闭"; back.addEventListener("click", () => this.closeTurn());
+      head.append(title, back); viewer.className = "diff-viewer"; pane.append(head, viewer); editor.after(pane); editor.style.display = "none"; this.#turnPane = pane;
+      diffNotice(viewer, english ? "Loading recorded changes…" : "正在读取写入记录…");
+      const stale = () => this.#turnPane !== pane || this.options.project()?.id !== projectID;
+      try {
+        const res = await this.options.api(`/api/tasks/${encodeURIComponent(taskID)}/changes/file?project_id=${encodeURIComponent(projectID)}&path=${encodeURIComponent(path)}`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json(); if (stale()) return;
+        if (data.task_id !== taskID || data.project_id !== projectID || data.path !== path || !Array.isArray(data.operations)) throw new Error("Invalid receipt scope");
+        window.BotsTeamTurnChanges.renderPatch(viewer, data, english, this.options.employeeName, owners);
+      } catch (err) { if (!stale()) diffNotice(viewer, (english ? "Historical diff unavailable · " : "本轮差异不可用 · ") + err.message, true); }
+    }
+    async open(path, mode = "source", line = 0) {
+      this.#targetLine = Number(line) > 0 ? Number(line) : 0;
       const workbench = this.options.workbench(), project = this.options.project();
       workbench?.open?.();
       workbench?.select("files");
       if (!project || !path) return;
+      this.closeTurn();
       if (this.#saving && this.#saveProject === project.id) {
         this.options.notice(this.english() ? "File saving; wait before opening another file." : "文件正在保存，请稍后再打开其他文件。", true);
         return;
       }
       if (path === this.path) {
         if (mode && mode !== this.#mode) this.setMode(mode);
+        else if (this.#targetLine > 0 && this.#mode === "source") this.scrollToSourceLine(this.#targetLine);
         return;
       }
       if (!this.#file.missing && this.dirty && !confirm(this.english() ? "Discard unsaved edits and open another file?" : "丢弃未保存的修改并打开其他文件？")) return;
@@ -127,6 +229,10 @@
         if (download) download.hidden = missing || !window.BotsTeamWorkspace?.isRemote(project);
         document.querySelectorAll("[data-file-path]").forEach(item => item.classList.toggle("active", item.dataset.filePath === path));
         this.setMode(mode || "source");
+        if (this.#targetLine > 0 && this.#mode === "source") {
+          this.scrollToSourceLine(this.#targetLine);
+          this.#targetLine = 0;
+        }
         this.updateState();
       } catch (error) {
         if (stale()) return;
@@ -137,8 +243,18 @@
       }
     }
 
+    scrollToSourceLine(line) {
+      const area = this.el("code-content");
+      if (!area || line <= 0) return;
+      const lines = (area.value || "").split("\n");
+      let offset = 0;
+      for (let i = 0; i < Math.min(line - 1, lines.length); i++) offset += lines[i].length + 1;
+      area.focus();
+      area.setSelectionRange(offset, offset + (lines[line - 1]?.length || 0));
+    }
+
     async save() {
-      if (!this.path || !this.#file.projectID || this.#file.missing || this.#saving) return;
+      if (this.#turnPane || !this.path || !this.#file.projectID || this.#file.missing || this.#saving) return;
       const { projectID, path, version, content: base } = this.#file, sequence = this.#openSequence;
       const editor = this.el("code-content"), content = editor.value;
       this.#saving = true;
@@ -178,34 +294,120 @@
     viewer.replaceChildren(notice);
   }
 
-  function renderDiffViewer(viewer, data, english) {
+  function parseHunkStarts(header) {
+    const m = /^@@\s+-(\d+)(?:,\d+)?\s+\+(\d+)(?:,\d+)?\s+@@/.exec(String(header || ""));
+    return m ? { oldLine: parseInt(m[1], 10) || 1, newLine: parseInt(m[2], 10) || 1 } : { oldLine: 1, newLine: 1 };
+  }
+
+  function renderDiffViewer(viewer, data, english, opts = {}) {
     const el = (tag, cls, text) => { const node = document.createElement(tag); node.className = cls; if (text !== undefined) node.textContent = text; return node; };
+    const t = (zh, en) => english ? en : zh;
     const status = ["modified", "added", "deleted", "unchanged"].includes(data.status) ? data.status : "modified";
     const labels = { modified: ["已修改", "Modified"], added: ["新增", "Added"], deleted: ["已删除", "Deleted"], unchanged: ["无改动", "Unchanged"] };
+    const topNodes = [];
+
+    // Multi-source Diff bar + in-diff search
+    if (opts.sources?.is_git || opts.onSourceChange) {
+      const bar = el("div", "diff-source-bar");
+      const tabs = el("div", "diff-source-tabs");
+      const defs = [
+        { id: "uncommitted", zh: "未提交", en: "Uncommitted", enabled: true },
+        { id: "turn", zh: "本轮快照", en: "Turn snapshot", enabled: !!opts.sources?.has_turn_ref },
+        { id: "branch", zh: opts.sources?.base_branch ? `分支 vs ${opts.sources.base_branch}` : "分支对比", en: opts.sources?.base_branch ? `Branch vs ${opts.sources.base_branch}` : "Branch vs Base", enabled: !!opts.sources?.base_branch },
+        { id: "commit", zh: "提交", en: "Commits", enabled: !!(opts.sources?.commits?.length) }
+      ];
+      for (const def of defs) {
+        const btn = el("button", "diff-source-tab" + ((opts.source || "uncommitted") === def.id ? " active" : ""), english ? def.en : def.zh);
+        btn.type = "button";
+        btn.disabled = !def.enabled;
+        btn.addEventListener("click", () => opts.onSourceChange?.(def.id));
+        tabs.appendChild(btn);
+      }
+      bar.appendChild(tabs);
+      if ((opts.source || "uncommitted") === "commit" && opts.sources?.commits?.length) {
+        const sel = el("select", "diff-commit-select");
+        sel.setAttribute("aria-label", t("选择提交", "Select commit"));
+        for (const c of opts.sources.commits) {
+          const opt = el("option", "", `${c.short_sha} · ${c.subject.slice(0, 40)}`);
+          opt.value = c.sha;
+          if (c.sha === opts.commit) opt.selected = true;
+          sel.appendChild(opt);
+        }
+        sel.addEventListener("change", () => opts.onSourceChange?.("commit", sel.value));
+        bar.appendChild(sel);
+      }
+      if (opts.safety && (opts.source === "turn" || opts.safety.is_worktree)) {
+        const pillText = opts.safety.is_worktree ? t("独立 Worktree", "Isolated worktree") : t("只读快照 · 共享目录", "Read-only · shared dir");
+        bar.appendChild(el("span", "diff-safety-pill", pillText));
+      }
+      const searchWrap = el("div", "diff-search-wrap");
+      const searchInput = el("input", "diff-search-input");
+      searchInput.type = "search";
+      searchInput.placeholder = t("Diff 内搜索 (⌘F)", "Search diff (⌘F)");
+      const searchCount = el("span", "diff-search-count", "");
+      searchWrap.append(searchInput, searchCount);
+      bar.appendChild(searchWrap);
+      bar._searchInput = searchInput;
+      bar._searchCount = searchCount;
+      topNodes.push(bar);
+    }
+
     const metaBar = el("div", "diff-meta-bar"), metaLeft = el("div", "diff-meta-left");
     const counts = el("span", "diff-counts");
     counts.append(el("span", "diff-add-count", `+${Number(data.additions) || 0}`), el("span", "diff-del-count", `-${Number(data.deletions) || 0}`));
-    const baseline = el("span", "diff-baseline", data.baseline === "git_head" ? (english ? "vs Git HEAD" : "对比 Git HEAD") : (english ? "No Git baseline" : "无 Git 基线"));
-    metaLeft.append(el("span", `diff-status-pill ${status}`, labels[status][english ? 1 : 0]), counts, baseline);
-    const copy = el("button", "diff-copy-btn", english ? "Copy diff" : "复制 Diff");
+    const baselineLabel = data.baseline === "git_head" ? t("对比 Git HEAD", "vs Git HEAD")
+      : data.baseline === "turn_snapshot" ? t("隐藏 Ref 本轮快照（只读）", "Hidden Ref turn snapshot (read-only)")
+      : data.baseline === "turn_snapshot_live" ? t("本轮起点快照 → 当前工作区", "Turn start snapshot → live tree")
+      : data.baseline && data.baseline !== "none" ? data.baseline
+      : t("无 Git 基线", "No Git baseline");
+    metaLeft.append(el("span", `diff-status-pill ${status}`, labels[status][english ? 1 : 0]), counts, el("span", "diff-baseline", baselineLabel));
+    const copy = el("button", "diff-copy-btn", t("复制 Diff", "Copy diff"));
     copy.type = "button";
     copy.disabled = !data.diff;
     copy.addEventListener("click", () => {
       navigator.clipboard?.writeText(data.diff).then(() => {
-        copy.textContent = english ? "Copied" : "已复制";
-        setTimeout(() => { copy.textContent = english ? "Copy diff" : "复制 Diff"; }, 1800);
+        copy.textContent = t("已复制", "Copied");
+        setTimeout(() => { copy.textContent = t("复制 Diff", "Copy diff"); }, 1800);
       }).catch(() => {});
     });
     metaBar.append(metaLeft, copy);
+    topNodes.push(metaBar);
+
     const content = el("div", "diff-content");
-    viewer.replaceChildren(metaBar, content);
+    viewer.replaceChildren(...topNodes, content);
     const note = text => content.appendChild(el("div", "diff-empty-notice", text));
-    if (data.truncated) return note(english ? "File or change is too large to display line by line (512 KiB / 2000 edits)." : "文件或改动过大，无法逐行展示（上限 512 KiB / 2000 处编辑）。");
-    if (data.binary) return note(english ? "Binary file changed; no line diff." : "二进制文件有变化，无法逐行对比。");
-    if (status === "unchanged" || !data.diff) return note(english ? "Matches Git HEAD · no uncommitted changes." : "与 Git HEAD 一致 · 没有未提交改动。");
-    let hunk = null;
+    if (data.truncated) return note(t("文件或改动过大，无法逐行展示（上限 512 KiB / 2000 处编辑）。", "File or change is too large to display line by line (512 KiB / 2000 edits)."));
+    if (data.binary) return note(t("二进制文件有变化，无法逐行对比。", "Binary file changed; no line diff."));
+    if (status === "unchanged" || !data.diff) return note(t("没有差异改动。", "No changes in this diff view."));
+
+    let hunk = null, oldLine = 1, newLine = 1;
+    const lineRows = [];
+    let anchorRow = null;
+    const clearSelection = () => { for (const r of lineRows) r.row.classList.remove("is-selected"); };
+
+    const openAnnotationForRange = (fromEntry, toEntry) => {
+      const comments = opts.reviewComments;
+      if (!comments || !opts.path) return;
+      const i1 = lineRows.indexOf(fromEntry), i2 = lineRows.indexOf(toEntry);
+      const lo = Math.min(i1, i2), hi = Math.max(i1, i2);
+      const slice = lineRows.slice(lo, hi + 1);
+      clearSelection();
+      for (const item of slice) item.row.classList.add("is-selected");
+      const first = slice[0], last = slice[slice.length - 1];
+      const side = slice.every(item => item.kind === "del") ? "old" : "new";
+      const startNum = side === "old" ? first.oldLine : (first.newLine || first.oldLine);
+      const endNum = side === "old" ? last.oldLine : (last.newLine || last.oldLine);
+      const snippet = slice.map(item => item.rawText).join("\n");
+      comments.openInlinePopover(last.row, {
+        path: opts.path, startLine: startNum, endLine: endNum, side, snippet, mode: "diff",
+        onSaved: () => clearSelection()
+      });
+    };
+
     for (const line of String(data.diff).split("\n")) {
       if (line.startsWith("@@")) {
+        const starts = parseHunkStarts(line);
+        oldLine = starts.oldLine; newLine = starts.newLine;
         hunk = el("div", "diff-hunk");
         hunk.appendChild(el("div", "diff-hunk-header", line));
         content.appendChild(hunk);
@@ -213,9 +415,75 @@
       }
       if (!hunk || !line) continue;
       const kind = line[0] === "+" ? "add" : line[0] === "-" ? "del" : "context";
+      const curOld = kind === "add" ? 0 : oldLine++;
+      const curNew = kind === "del" ? 0 : newLine++;
+      const rawText = line.slice(1);
       const row = el("div", `diff-line ${kind}`);
-      row.append(el("span", "diff-line-gutter", kind === "add" ? "+" : kind === "del" ? "−" : " "), el("span", "diff-line-text", line.slice(1)));
+      const displayNum = curNew || curOld;
+      row.dataset.line = String(displayNum);
+      const entry = { row, kind, oldLine: curOld, newLine: curNew, rawText };
+      lineRows.push(entry);
+
+      if (opts.reviewComments && opts.path) {
+        const numBtn = el("span", "diff-line-num", String(displayNum));
+        numBtn.title = t("点击批注此行，Shift+点击可框选多行", "Click to comment on line; Shift+click for range");
+        numBtn.addEventListener("click", e => {
+          if (e.shiftKey && anchorRow) openAnnotationForRange(anchorRow, entry);
+          else { anchorRow = entry; openAnnotationForRange(entry, entry); }
+        });
+        const addBtn = el("button", "diff-line-add-comment", "+");
+        addBtn.type = "button";
+        addBtn.setAttribute("aria-label", t(`批注第 ${displayNum} 行`, `Comment on line ${displayNum}`));
+        addBtn.addEventListener("click", e => {
+          if (e.shiftKey && anchorRow) openAnnotationForRange(anchorRow, entry);
+          else { anchorRow = entry; openAnnotationForRange(entry, entry); }
+        });
+        row.append(numBtn, addBtn);
+      }
+      row.append(el("span", "diff-line-gutter", kind === "add" ? "+" : kind === "del" ? "−" : " "), el("span", "diff-line-text", rawText));
       hunk.appendChild(row);
+    }
+
+    if (opts.targetLine > 0) {
+      const target = lineRows.find(r => r.newLine === opts.targetLine || r.oldLine === opts.targetLine);
+      if (target) {
+        target.row.classList.add("is-selected");
+        target.row.scrollIntoView?.({ block: "center" });
+      }
+    }
+
+    // Bind in-diff search
+    const sourceBar = topNodes[0];
+    if (sourceBar?._searchInput) {
+      let hits = [], idx = -1;
+      const runSearch = () => {
+        const q = sourceBar._searchInput.value.trim().toLowerCase();
+        hits = []; idx = -1;
+        for (const item of lineRows) {
+          item.row.classList.remove("is-search-hit", "is-search-current");
+          if (q && item.rawText.toLowerCase().includes(q)) {
+            item.row.classList.add("is-search-hit");
+            hits.push(item.row);
+          }
+        }
+        if (hits.length) {
+          idx = 0;
+          hits[0].classList.add("is-search-current");
+          hits[0].scrollIntoView?.({ block: "center" });
+        }
+        sourceBar._searchCount.textContent = q ? (hits.length ? `${idx + 1}/${hits.length}` : "0/0") : "";
+      };
+      sourceBar._searchInput.addEventListener("input", runSearch);
+      sourceBar._searchInput.addEventListener("keydown", e => {
+        if (e.key === "Enter" && hits.length) {
+          e.preventDefault();
+          hits[idx]?.classList.remove("is-search-current");
+          idx = (idx + (e.shiftKey ? -1 : 1) + hits.length) % hits.length;
+          hits[idx].classList.add("is-search-current");
+          hits[idx].scrollIntoView?.({ block: "center" });
+          sourceBar._searchCount.textContent = `${idx + 1}/${hits.length}`;
+        }
+      });
     }
   }
 

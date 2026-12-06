@@ -42,6 +42,46 @@ app.whenReady().then(async () => {
     const settle = () => new Promise(resolve => setTimeout(resolve, 120));
     // A slow runner may deliver the wheel a few frames later; wait for the effect, bounded.
     const until = async (source, ms = 3000) => { const end = Date.now() + ms; while (Date.now() < end) { if (await js(source)) return true; await new Promise(resolve => setTimeout(resolve, 50)); } return false; };
+    await js(fs.readFileSync(path.join(root, 'web/sidebar-recent.js'), 'utf8'));
+    const recent = await js(`(async () => {
+      const projects = document.querySelector('#tab-sidebar-projects'), tab = document.querySelector('#tab-sidebar-recent'), list = document.querySelector('#sidebar-recent-list');
+      const chats = Array.from({length:11}, (_,i) => ({project_id:'p',channel:'project',conversation_id:'c'+i,title:'Chat '+i,project_name:'Project'}));
+      chats.push({project_id:'p',channel:'direct',employee_id:'member',title:'Member',project_name:'Project'});
+      let clicks = [], errors = [], unreadable = false, block, release, query = '';
+      const rail = new BotsTeamRecentRail({api:async path => { if (block && path.startsWith('/api/history/projects/')) await block;
+        return {ok:!unreadable,status:503,json:async()=>path.endsWith('/recent')?chats:path.includes('/history/')?{id:'p'}:{id:'c0',project_id:'p'}}; },
+        language:()=> 'en', query:()=>query, navigation:()=>0, project:()=>({id:'p'}), selected:()=>false, busy:()=>false, canLeave:()=>true,
+        name:()=> 'Member', notice:x=>errors.push(x), activateProject:(p,v)=>{clicks.push([p.id,v.type,v.id]);return true;}, conversations:()=>({openHistory:c=>{clicks.push(c.id);return true;}})});
+      const flush = () => new Promise(resolve=>setTimeout(resolve,0));
+      projects.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight'})); await flush();
+      const initial = [list.querySelectorAll('.sidebar-recent-row').length,tab.getAttribute('aria-selected'), getComputedStyle(document.querySelector('#sidebar-project-list')).display];
+      list.querySelector('.sidebar-recent-more').click(); const expanded = list.querySelectorAll('.sidebar-recent-row').length;
+      list.firstElementChild.click(); await flush(); list.lastElementChild.click(); await flush();
+      block = new Promise(resolve=>release=resolve); list.firstElementChild.click(); projects.click(); release(); await flush();
+      tab.click(); await flush(); query = 'member'; rail.render(); const filtered = list.querySelectorAll('.sidebar-recent-row').length;
+      unreadable = true; await rail.refresh(true); const kept = !!list.querySelector('.sidebar-recent-row') && /Retry/.test(list.textContent);
+      projects.click(); return {initial,expanded,clicks,errors,filtered,kept};
+    })()`);
+    assert.deepEqual(recent, {initial:[10,'true','none'],expanded:12,clicks:[['p','project','p'],'c0',['p','bot','member']],errors:[],filtered:1,kept:true});
+    await js(fs.readFileSync(path.join(root, 'web/send-mode.js'), 'utf8'));
+    win.setContentSize(390, 720); await settle();
+    const modes = await js(`(() => {
+      const $=id=>document.getElementById(id), wrap=$('send-mode-wrap'), toggle=$('send-mode'), send=$('btn-send-stop'), menu=$('send-mode-menu');
+      const [steer,next]=menu.children, visible=e=>getComputedStyle(e).display!=='none';
+      const idle = visible(send) && !document.getElementById('btn-stop-current') && !visible(wrap), input=$('chat-input-text'); let changes=0;
+      input.disabled=false;
+      const ui = new BotsTeamSendModeMenu(wrap,()=>{ changes++; ui.sync('run-a',false); input.focus(); });
+      wrap.hidden=false; ui.sync('run-a',false); toggle.click();
+      const rect=menu.getBoundingClientRect(), anchor=toggle.getBoundingClientRect();
+      const fit=rect.left>=0 && rect.right<=innerWidth && rect.top>=0 && rect.bottom<anchor.top;
+      const key=(node,key)=>node.dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true,cancelable:true}));
+      key(steer,'ArrowDown'); const arrow=document.activeElement===next; next.click();
+      const selected=toggle.value==='next' && next.getAttribute('aria-checked')==='true' && menu.hidden && document.activeElement===input;
+      toggle.click(); key(next,'Escape'); const escape=menu.hidden && document.activeElement===toggle;
+      ui.sync('run-acp',true); toggle.click(); const acp=steer.disabled && document.activeElement===next; steer.click();
+      wrap.hidden=true; ui.sync('',false); return {idle,fit,arrow,selected,escape,acp,changes,closed:menu.hidden};
+    })()`);
+    assert.deepEqual(modes,{idle:true,fit:true,arrow:true,selected:true,escape:true,acp:true,changes:1,closed:true});
     const reports = [];
     for (const [width, height, bots, theme] of [[1280, 960, 7, 'dark'], [1100, 600, 7, 'light'], [860, 580, 20, 'light'], [390, 720, 20, 'dark']]) {
       win.setContentSize(width, height); await settle();

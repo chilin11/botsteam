@@ -16,7 +16,9 @@ type teamMember struct {
 	// Prefer the public routing brief; legacy profiles use the first instruction paragraph.
 	Focus string `json:"focus,omitempty"`
 
-	Tools []string `json:"tool_capabilities"`
+	Tools          []string `json:"tool_capabilities"`
+	ToolRuntime    string   `json:"tool_runtime,omitempty"`
+	BrowserRuntime string   `json:"browser_runtime,omitempty"`
 }
 
 const memberFocusBytes = 240
@@ -33,20 +35,22 @@ func memberFocus(instructions string) string {
 	return text
 }
 
-// reviewGateMember returns the reviewer used for automatic review gates, or nil.
-// A team opts in with a reviewer whose review capability is enabled.
-func reviewGateMember(rows []core.Employee) *core.Employee {
-	return selectGateMember(rows, "")
+func hasReviewCapability(emp *core.Employee) bool {
+	return emp.Role == "reviewer" && core.AllowsToolCapability(emp.ToolCapabilities, "review")
 }
 
-func selectGateMember(rows []core.Employee, requestedID string) *core.Employee {
+func (routes delegationRoutes) acpReviewEligible(emp *core.Employee) bool {
+	return routes.acp && hasReviewCapability(emp) && (!routes.remote || core.AllowsToolCapability(emp.ToolCapabilities, "files"))
+}
+
+func (routes delegationRoutes) selectGateMember(rows []core.Employee, requestedID string) *core.Employee {
 	var best *core.Employee
 	rank := map[string]int{"principal": 0, "senior": 1, "mid": 2, "junior": 3}
 	for i := range rows {
 		if requestedID != "" && rows[i].ID != requestedID {
 			continue
 		}
-		if !rows[i].IsEnabled() || rows[i].Role != "reviewer" || !core.AllowsToolCapability(rows[i].ToolCapabilities, "review") {
+		if !rows[i].IsEnabled() || rows[i].ID == routes.leaderID || !hasReviewCapability(&rows[i]) || (rows[i].IsACPEmployee() && !routes.acpReviewEligible(&rows[i])) {
 			continue
 		}
 		r, ok := rank[rows[i].TaskLevel]
@@ -60,36 +64,63 @@ func selectGateMember(rows []core.Employee, requestedID string) *core.Employee {
 	return best
 }
 
-func (e *Engine) teamMembers(ctx context.Context) ([]teamMember, error) {
+func (e *Engine) routedTeamMembers(ctx context.Context, routes delegationRoutes) ([]teamMember, error) {
 	rows, err := e.store.ListEmployees(ctx)
 	if err != nil {
 		return nil, err
 	}
 	members := make([]teamMember, 0, len(rows))
+	// Browser availability reads the install and PATH; resolve it once per roster.
+	acpBrowser, acpBrowserKnown := "", false
 	for _, row := range rows {
-		if !row.IsEnabled() {
-			continue
+		actual := &row
+		// The roster includes the active ACP leader as self, never as an
+		// eligible delegation target (routes.available still rejects it).
+		self := actual.IsACPEmployee() && actual.Role == "leader" && routes.acp && routes.leaderID == actual.ID && actual.IsEnabled() && core.AllowsToolCapability(actual.ToolCapabilities, "planning")
+		if !self && routes.available(actual, nil) != nil {
+			continue // unavailable members are not listed; no other Bot substitutes
 		}
 		tools := []string{}
-		for _, group := range []string{"files", "shell", "browser", "computer", "review", "planning"} {
-			if core.AllowsToolCapability(row.ToolCapabilities, group) && (group != "planning" || row.Role == "leader") {
-				tools = append(tools, group)
+		runtime, browser := "", ""
+		if actual.IsACPEmployee() && routes.remote {
+			runtime, tools = "antigravity_ssh_mcp", sshMCPGroups(actual)
+		} else if actual.IsACPEmployee() {
+			runtime = "antigravity"
+			tools = []string{"files", "shell"} // native agy tools, not BotsTeam grants
+			if !acpBrowserKnown && e.opts.ACPBrowserMode != nil {
+				acpBrowser, acpBrowserKnown = e.opts.ACPBrowserMode(), true
 			}
+			if browser = acpBrowser; browser != "" {
+				tools = append(tools, "browser")
+			}
+		} else {
+			for _, group := range []string{"files", "shell", "browser", "computer", "review", "planning"} {
+				if core.AllowsToolCapability(actual.ToolCapabilities, group) && (group != "planning" || actual.Role == "leader") {
+					tools = append(tools, group)
+				}
+			}
+		}
+		if actual.IsACPEmployee() && routes.acpReviewEligible(actual) {
+			tools = append(tools, "review")
+		}
+		if self {
+			tools = append(tools, "planning")
 		}
 		focus := row.DispatchFocus
 		if focus == "" {
 			focus = memberFocus(row.Instructions)
 		}
-		members = append(members, teamMember{ID: row.ID, Name: row.Name, Role: row.Role, Level: row.TaskLevel, Focus: focus, Tools: tools})
+		members = append(members, teamMember{ID: row.ID, Name: row.Name, Role: row.Role, Level: actual.TaskLevel, Focus: focus, Tools: tools, ToolRuntime: runtime, BrowserRuntime: browser})
 	}
 	return members, nil
 }
 func (e *Engine) teamDirectory(ctx context.Context, t *core.Task) (any, error) {
-	members, err := e.teamMembers(ctx)
+	p, err := e.store.GetProject(ctx, t.ProjectID)
 	if err != nil {
 		return nil, err
 	}
-	p, err := e.store.GetProject(ctx, t.ProjectID)
+	routes := e.routesFor(ctx, t, p)
+	members, err := e.routedTeamMembers(ctx, routes)
 	if err != nil {
 		return nil, err
 	}
@@ -102,20 +133,31 @@ func (e *Engine) teamDirectory(ctx context.Context, t *core.Task) (any, error) {
 			}
 		}
 	}
-	out := map[string]any{"members": members, "leader_id": leader, "self_id": t.AssignedEmployeeID, "can_delegate": t.Mode == core.ModeLeader && t.AssignedEmployeeID == leader, "instruction": "Use exact member IDs. Match the requested outcome to focus, exclusions and indispensable tool groups across the whole roster, not preset titles. Level breaks ties within a responsibility. Honor explicit choices; report a mismatch instead of silently substituting. Tool groups do not grant project permissions."}
-	if id := e.reviewGateID(ctx); id != "" {
+	instruction := "Use exact member IDs. An explicit user assignment overrides default role, focus and level routing. For unnamed work compare eligible members against the acceptance criterion, focus, exclusions and indispensable tools. Profiles describe their owners, not which titles must receive other tasks. Never invent a replacement. Tool groups do not grant permissions."
+	if remoteProject(p) {
+		instruction += " antigravity_ssh_mcp members use only the listed SSH tool groups. Files includes versioned writes with project approval; shell requires remote shell approval. Do not assign browser or local desktop work to them."
+	} else {
+		instruction += " For Antigravity, browser_runtime=headless means ACP prepares isolated browser MCP tools automatically; describe the interaction, not how to attach to Chrome. Static source research need not require interactive browser control."
+	}
+	out := map[string]any{"members": members, "leader_id": leader, "self_id": t.AssignedEmployeeID, "can_delegate": t.Mode == core.ModeLeader && t.AssignedEmployeeID == leader, "instruction": instruction}
+	if id := e.reviewGateID(ctx, routes); id != "" {
 		out["review_gate_member_id"] = id
 	}
 	return out, nil
 }
 
-// dependencyOutcome is the compact upstream delivery given to a downstream worker.
-// The summary appears once (the handoff copy is not repeated) and every field is bounded.
+// dependencyOutcome carries the entire saved reply plus bounded ancillary metadata.
+const (
+	dependencyInline      = "inline"
+	dependencyUnavailable = "unavailable"
+)
+
 type dependencyOutcome struct {
 	TaskID       string   `json:"task_id"`
 	Title        string   `json:"title"`
 	EmployeeID   string   `json:"member_id"`
-	Summary      string   `json:"summary"`
+	Reply        string   `json:"reply,omitempty"`
+	ReplyMode    string   `json:"reply_mode"`
 	Revision     int      `json:"revision,omitempty"` // consumed handoff version
 	ChangedFiles []string `json:"changed_files,omitempty"`
 	Evidence     string   `json:"evidence,omitempty"`
@@ -124,42 +166,39 @@ type dependencyOutcome struct {
 }
 
 func compactDependency(dep *core.Task) dependencyOutcome {
-	out := dependencyOutcome{TaskID: dep.ID, Title: store.BoundText(dep.Title, 512), EmployeeID: dep.AssignedEmployeeID, Summary: store.BoundText(dep.ResultSummary, 4000)}
-	out.Truncated = len(out.Summary) != len(dep.ResultSummary) || strings.HasSuffix(dep.ResultSummary, "\n[bounded]")
+	out := dependencyOutcome{TaskID: dep.ID, Title: store.BoundText(dep.Title, 512), EmployeeID: dep.AssignedEmployeeID, ReplyMode: dependencyUnavailable}
+	out.Truncated = out.Title != dep.Title
 	if h := dep.Handoff; h != nil {
 		out.Revision = h.Revision
 		out.Evidence, out.Blockers = store.BoundText(h.TestEvidence, 400), store.BoundText(h.UnresolvedIssues, 600)
+		out.Truncated = out.Truncated || out.Evidence != h.TestEvidence || out.Blockers != h.UnresolvedIssues || strings.HasSuffix(out.Evidence, "\n[bounded]") || strings.HasSuffix(out.Blockers, "\n[bounded]")
 		for i, path := range h.ChangedFiles {
 			if i == 40 {
 				out.Truncated = true
 				break
 			}
-			out.ChangedFiles = append(out.ChangedFiles, store.BoundText(path, 256))
+			short := store.BoundText(path, 256)
+			out.Truncated = out.Truncated || short != path
+			out.ChangedFiles = append(out.ChangedFiles, short)
 		}
 	}
 	return out
 }
 
-// dependencyBudget bounds all dependency outcomes in one task context. A review gate
-// can depend on eight siblings; without a total cap it would receive tens of KiB.
-const dependencyBudget = 16 * 1024
+// The budget applies only to metadata, not to the text a member needs to do the work.
+const dependencyMetadataBudget = 16 * 1024
 
-// boundDependencies shrinks the largest summaries first, then file lists and notes,
-// marking each shortened outcome truncated so the member can call task_result.
-func boundDependencies(list []dependencyOutcome, budget int) []dependencyOutcome {
-	size := func() int { raw, _ := json.Marshal(list); return len(raw) }
+func boundDependencyMetadata(list []dependencyOutcome, budget int) []dependencyOutcome {
+	metadata := make([]dependencyOutcome, len(list))
+	size := func() int {
+		copy(metadata, list)
+		for i := range metadata {
+			metadata[i].Reply = ""
+		}
+		raw, _ := json.Marshal(metadata)
+		return len(raw)
+	}
 	for guard := 0; size() > budget && guard < 64; guard++ {
-		largest := -1
-		for i := range list {
-			if len(list[i].Summary) > 400 && (largest < 0 || len(list[i].Summary) > len(list[largest].Summary)) {
-				largest = i
-			}
-		}
-		if largest >= 0 {
-			list[largest].Summary = store.BoundText(list[largest].Summary, len(list[largest].Summary)/2)
-			list[largest].Truncated = true
-			continue
-		}
 		changed := false
 		for i := range list {
 			if len(list[i].ChangedFiles) > 8 {
@@ -192,9 +231,6 @@ func boundDependencies(list []dependencyOutcome, budget int) []dependencyOutcome
 					list[i].ChangedFiles[j], list[i].Truncated, changed = store.BoundText(path, 96), true, true
 				}
 			}
-			if len(list[i].Summary) > 120 {
-				list[i].Summary, list[i].Truncated, changed = store.BoundText(list[i].Summary, len(list[i].Summary)/2), true, true
-			}
 			if len(list[i].Title) > 120 {
 				list[i].Title, list[i].Truncated, changed = store.BoundText(list[i].Title, 120), true, true
 			}
@@ -206,12 +242,12 @@ func boundDependencies(list []dependencyOutcome, budget int) []dependencyOutcome
 	return list
 }
 
-func (e *Engine) reviewGateID(ctx context.Context) string {
+func (e *Engine) reviewGateID(ctx context.Context, routes delegationRoutes) string {
 	rows, err := e.store.ListEmployees(ctx)
 	if err != nil {
 		return ""
 	}
-	if reviewer := reviewGateMember(rows); reviewer != nil {
+	if reviewer := routes.selectGateMember(rows, ""); reviewer != nil {
 		return reviewer.ID
 	}
 	return ""

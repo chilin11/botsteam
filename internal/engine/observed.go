@@ -19,12 +19,13 @@ const shellUntrackedMarker = "any file effects from shell are not tracked"
 // It is engine-observed evidence, unlike the model's own final report. Shell commands
 // can also modify files; those effects are not tracked and are reported separately.
 type observedChanges struct {
-	root       string
-	pending    map[string]string // toolCallId -> path while a write/edit is in flight
-	seen       map[string]bool
-	files      []string
-	shell      bool // a shell command succeeded
-	shellTried bool // a shell command ended with an error; it may still have changed files
+	root         string
+	pending      map[string]string // toolCallId -> path while a write/edit is in flight
+	seen         map[string]bool
+	files        []string
+	shell        bool // a shell command succeeded
+	shellTried   bool // a shell command ended with an error; it may still have changed files
+	shellStarted bool // a request is not evidence of a successful process exit
 }
 
 func newObservedChanges(root string) *observedChanges {
@@ -36,10 +37,12 @@ func (o *observedChanges) record(kind string, raw []byte) {
 		return
 	}
 	var event struct {
-		ToolName   string `json:"toolName"`
-		ToolCallID string `json:"toolCallId"`
-		IsError    bool   `json:"isError"`
-		Args       struct {
+		ToolName           string   `json:"toolName"`
+		ToolCallID         string   `json:"toolCallId"`
+		IsError            bool     `json:"isError"`
+		OutcomeUnconfirmed bool     `json:"outcomeUnconfirmed"`
+		ChangedPaths       []string `json:"changedPaths"`
+		Args               struct {
 			Path string `json:"path"`
 		} `json:"args"`
 	}
@@ -48,12 +51,18 @@ func (o *observedChanges) record(kind string, raw []byte) {
 	}
 	switch kind {
 	case "tool_execution_start":
+		if event.ToolName == "bash" || event.ToolName == "powershell" {
+			o.shellStarted = true
+		}
 		if (event.ToolName == "write" || event.ToolName == "edit") && event.ToolCallID != "" && strings.TrimSpace(event.Args.Path) != "" {
 			o.pending[event.ToolCallID] = event.Args.Path
 		}
 	case "tool_execution_end":
 		path, ok := o.pending[event.ToolCallID]
 		delete(o.pending, event.ToolCallID)
+		if event.OutcomeUnconfirmed {
+			return // no evidence of an edit or successful shell execution
+		}
 		if event.ToolName == "bash" || event.ToolName == "powershell" {
 			if event.IsError {
 				o.shellTried = true
@@ -61,7 +70,14 @@ func (o *observedChanges) record(kind string, raw []byte) {
 				o.shell = true
 			}
 		}
-		if ok && !event.IsError {
+		if event.IsError || (event.ToolName != "write" && event.ToolName != "edit") {
+			return
+		}
+		if len(event.ChangedPaths) > 0 {
+			for _, path := range event.ChangedPaths {
+				o.add(path)
+			}
+		} else if ok {
 			o.add(path)
 		}
 	}
@@ -93,11 +109,18 @@ func (o *observedChanges) evidence() string {
 	} else {
 		parts = append(parts, "Engine observed no successful write/edit tool calls.")
 	}
+	if o.shellStarted || o.shell || o.shellTried {
+		parts = append(parts, "Command receipts: task_result.command_evidence (exit codes are not suite verdicts; recheck workspace).")
+	}
 	if o.shell {
 		parts = append(parts, shellObservedNote)
 	} else if o.shellTried {
 		parts = append(parts, shellAttemptedNote)
+	} else if o.shellStarted {
+		parts = append(parts, "Shell outcome unconfirmed; "+shellUntrackedMarker+".")
 	}
-	parts = append(parts, "Test results are model-reported only.")
+	if !o.shellStarted && !o.shell && !o.shellTried {
+		parts = append(parts, "Test results are model-reported only.")
+	}
 	return strings.Join(parts, " ")
 }

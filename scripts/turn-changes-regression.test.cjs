@@ -22,10 +22,10 @@ function fixture() {
     {task_id:'c2',employee_id:'be',status:'failed',changed_files:['src/a.js'],observed:true,shell:true},
     {task_id:'c3',employee_id:'old',status:'completed',changed_files:['legacy.txt'],observed:false,shell:false}]})});
   const context={window:{},document:{createElement:tag=>new Element(tag),getElementById:()=>new Element()}};vm.createContext(context);
-  for(const file of ['remote.js','file-actions.js','workbench.js','turn-changes.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'../web',file),'utf8'),context);
+  for(const file of ['dom.js','remote.js','file-actions.js','workbench.js','turn-changes.js','messages.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'../web',file),'utf8'),context);
   const names={fe:'Frontend',be:'Backend',old:'Legacy'};
   const ui=new context.window.BotsTeamTurnChanges({api:url=>{requests.push(url);return api(url);},project:()=>project,language:()=>language,open:p=>opens.push(p),name:id=>names[id]});
-  return {ui,requests,opens,setProject:p=>{project=p;},setLanguage:l=>{language=l;},setAPI:fn=>{api=fn;}};
+  return {ui,requests,opens,Projection:context.window.BotsTeamMessageProjection,setProject:p=>{project=p;},setLanguage:l=>{language=l;},setAPI:fn=>{api=fn;}};
 }
 const group=(statuses,id='root')=>({id,children:statuses.map((status,i)=>({id:`c${i+1}`,status,updated_at:`t${i}`}))});
 
@@ -64,4 +64,33 @@ test('failed reads can be retried and late responses never fill another project'
   finish({ok:true,json:async()=>({task_id:'late',project_id:'A',members:[{task_id:'c1',employee_id:'fe',status:'completed',changed_files:['secret.txt'],observed:true}]})});await tick();await tick();
   assert.doesNotMatch(late.textContent,/secret\.txt/);
   f.setAPI(async()=>({ok:true,json:async()=>({task_id:'root',project_id:'A',members:[]})}));const wrong=f.ui.card(group(['completed']),true);wrong.open=true;wrong.listeners.toggle();await tick();assert.match(wrong.textContent,/different task or project/);
+});
+
+test('direct turn lists literal files written by every Run, with no extra summary request',()=>{
+  const f=fixture(), p=new f.Projection(), task={id:'solo',project_id:'A',status:'completed',assigned_employee_id:'fe',created_at:'2025-01-01T00:00:00Z'};
+  let id=0;const ev=(run,type,data)=>p.ingest({id:++id,task_id:task.id,run_id:run,type,payload:JSON.stringify(data),created_at:task.created_at});
+  const file=path=>({toolName:'edit',toolCallId:path,args:{path},isError:false});
+  ev('initial','tool_execution_start',file('missing-end.txt'));
+  ev('initial','tool_execution_end',file('/work/A/docs/a#b%25.md'));
+  ev('initial','tool_execution_end',{...file('failed.txt'),isError:true});
+  ev('initial','tool_execution_end',{...file('unconfirmed.txt'),outcomeUnconfirmed:true});
+  ev('resume','run_starting',{});
+  ev('resume','tool_execution_end',{...file('fallback.txt'),changedPaths:['one.txt','two.txt','one.txt']});
+  ev('resume','task_completed',{reply:'finished'});
+  const g=p.group(p.project([task]),[task])[0];
+  const card=f.ui.card(g), rows=descendants(card).filter(el=>el.className==='turn-changes-row');
+  assert.equal(card.open,false);assert.match(card.textContent,/3 files/);
+  assert.deepEqual(rows.map(row=>row.children[0].textContent),['docs/a#b%25.md','one.txt','two.txt']);
+  rows[0].listeners.click();assert.deepEqual(f.opens,['docs/a#b%25.md']);
+  card.open=true;card.listeners.toggle();assert.deepEqual(f.requests,[]);
+  assert.equal(f.ui.card(g),card);assert.equal(descendants(card).filter(el=>el.className==='turn-changes-row')[0],rows[0],'rerender should preserve the focused row');
+});
+
+test('team changes combine coordinator writes and member deliveries without duplicating the file',async()=>{
+  const f=fixture(), root={id:'root',project_id:'A',status:'completed',assigned_employee_id:'fe'};
+  const g={...group(['completed','failed','completed']),root,entries:[{kind:'user',task:root,changedFiles:['src/a.js','leader-only.js']}]};
+  const card=f.ui.card(g);card.open=true;card.listeners.toggle();await tick();
+  const rows=descendants(card).filter(el=>el.className==='turn-changes-row');
+  assert.deepEqual(rows.map(row=>row.children[0].textContent),['src/a.js','leader-only.js','src/b.js','legacy.txt']);
+  assert.match(rows[0].textContent,/View diff/);
 });

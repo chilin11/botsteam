@@ -2,7 +2,7 @@
 // it never submits a new chat message or grants a runtime capability.
 (function () {
   "use strict";
-  const node=(tag,cls,text)=>{const e=document.createElement(tag);e.className=cls;if(text!==undefined)e.textContent=text;return e;};
+  const { node } = window.BotsTeamDom;
   const valid=q=>q&&typeof q.id==="string"&&!!q.id&&typeof q.task_id==="string"&&!!q.task_id&&typeof q.run_id==="string"&&!!q.run_id&&typeof q.project_id==="string"&&!!q.project_id&&typeof q.question==="string"&&Array.isArray(q.options)&&q.options.length>=2&&q.options.length<=6&&q.options.every(o=>o&&typeof o.label==="string"&&(!o.description||typeof o.description==="string"));
   const runKey=(task,run)=>JSON.stringify([task,run]);
   const bounded=(set,key)=>{set.add(key);while(set.size>256)set.delete(set.values().next().value);};

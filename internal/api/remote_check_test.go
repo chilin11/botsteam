@@ -73,14 +73,18 @@ func TestPublicAddressCheckDiagnosesProxies(t *testing.T) {
 		{"no X-Forwarded-Proto", forward(srv, "127.0.0.1", "bots.example.com", map[string]string{"X-Forwarded-For": "203.0.113.10"}), "missing_https_header"},
 		{"proxy on a public server", forward(srv, "203.0.113.5", "bots.example.com", map[string]string{"X-Forwarded-Proto": "https"}), "proxy_not_private"},
 		{"a different BotsTeam", forward(other, "127.0.0.1", "bots.example.com", cf), "other_instance"},
-		{"tunnel up, backend down", func(*http.Request) (*http.Response, error) { return &http.Response{StatusCode: 502, Body: http.NoBody, Header: http.Header{}}, nil }, "proxy_no_backend"},
+		{"tunnel up, backend down", func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: 502, Body: http.NoBody, Header: http.Header{}}, nil
+		}, "proxy_no_backend"},
 		{"Cloudflare Access", func(*http.Request) (*http.Response, error) {
 			return &http.Response{StatusCode: 302, Body: http.NoBody, Header: http.Header{"Location": {"https://team.cloudflareaccess.com/cdn-cgi/access/login"}}}, nil
 		}, "access_login"},
 		{"some other site", func(*http.Request) (*http.Response, error) {
 			return &http.Response{StatusCode: 200, Body: http.NoBody, Header: http.Header{}}, nil
 		}, "not_botsteam"},
-		{"DNS", func(*http.Request) (*http.Response, error) { return nil, &net.DNSError{Err: "no such host", Name: "bots.example.com"} }, "dns"},
+		{"DNS", func(*http.Request) (*http.Response, error) {
+			return nil, &net.DNSError{Err: "no such host", Name: "bots.example.com"}
+		}, "dns"},
 		{"refused", func(*http.Request) (*http.Response, error) { return nil, errors.New("weird") }, "network"},
 	}
 	for _, c := range cases {

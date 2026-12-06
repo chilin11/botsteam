@@ -101,3 +101,100 @@ test('a conversation override cannot revive a disabled Bot; the model chip opens
   composer.close=()=>{}; assert.equal(composer.employee().model_id,'chat-model'); composer.toggle('model');
   assert.deepEqual(settings,[['bots','leader']]); await composer.saveModel(composer.employee(),'chat',{id:'chat-model'},'high'); assert.equal(f.calls.length,0);
 });
+
+// Real context controller, composer actions and conversation writer; only DOM,
+// native Pi/HTTP and focus are fixtures. No model or paid request is made.
+function switchFixture(realCapabilities=false) {
+  const f=fixture(), nodes=new Map(), notices=[], writes=[];
+  const element=()=>({children:[],style:{},classList:{toggle(){}},value:'',
+    addEventListener(event,fn){this[event]=fn;},setAttribute(){},removeAttribute(){},focus(){this.focused=true;},
+    appendChild(n){this.children.push(n);},append(...nodes){this.children.push(...nodes);},replaceChildren(...nodes){this.children=nodes;},querySelectorAll(){return [];}});
+  f.context.document.createElement=element;
+  const el=f.context.document.getElementById=id=>{if(!nodes.has(id))nodes.set(id,element());return nodes.get(id);};
+  vm.runInContext(fs.readFileSync(path.join(__dirname,'../web/context.js'),'utf8'),f.context);
+  const member={id:'leader',provider_id:'p',model_id:'old',thinking_level:'off'},dest={id:'next',contextWindow:64000};
+  const tasks=[{id:'root/A',assigned_employee_id:'leader',created_at:'1',status:'completed'}];
+  const state={switchReady:true,enabled:true,tasks}, snapshot={contextUsage:{tokens:40000,contextWindow:200000}};
+  const ok=data=>({ok:true,json:async()=>data}); let compact=()=>ok({tokensBefore:40000,estimatedTokensAfter:5000}), composer;
+  const context=new f.context.window.BotsTeamContext.Context({language:()=> 'en',notice:msg=>notices.push(msg),onContextChange:()=>composer?.refreshSwitchChoice(),
+    state:()=>({...state,scope:f.c.selected,navigation:f.c.navigation,modelRevision:f.c.current()?.model_revision,employee:f.c.modelEmployee(member)}),
+    api:async(url,options)=>{if(!options)return ok({contextUsage:{tokens:null}});writes.push(url);assert.equal(options.method,'POST');return compact();}});
+  if(realCapabilities) vm.runInContext(fs.readFileSync(path.join(__dirname,'../web/settings.js'),'utf8'),f.context);
+  else f.context.window.BotsTeamModelCapabilities={supported:()=>['off'],defaultThinking:()=> 'off'};
+  composer=new f.context.window.BotsTeamComposer({employee:()=>member,conversations:()=>f.c,context:()=>context,providers:()=>[{id:'p',models:[dest,{id:'old'}]},{id:'antigravity-acp',kind:'acp'}],model:()=>({id:member.model_id}),language:()=> 'en',conversationScoped:()=>true,notice:msg=>notices.push(msg),
+    saveModel:(e,p,m,t)=>{writes.push('model:'+f.c.selected);return f.c.saveModel(e.id,{provider_id:p,model_id:m.id,thinking_level:t});},resetModel:e=>f.c.saveModel(e.id,null)});
+  composer.scope='A:a';composer.kind='model';composer.refresh=()=>{};composer.renderModels=()=>{};
+  context.refresh();context.ingest(tasks[0].id,snapshot);
+  const choose=(p='p',m=dest)=>composer.chooseModel(composer.employee(),p,m);
+  return {...f,member,tasks,state,snapshot,context,composer,notices,writes,ok,choose,buttons:()=>el('composer-popover-body').children.slice(1),setCompact:fn=>compact=fn};
+}
+
+test('new Gemini chats default to Off or require an explicit supported choice before writing', async()=>{
+  const f=switchFixture(true); f.state.switchReady=false;
+  const flash={id:'google/gemini-flash',defaultThinkingLevel:'high',supportedThinkingLevels:['off','high']};
+  await f.choose('p',flash); assert.equal(f.c.modelSelection('leader').thinking_level,'off');
+  f.composer.kind='reasoning'; await f.composer.saveModel(f.composer.employee(),'p',flash,'high');
+  f.composer.kind='model'; await f.choose('p',flash); assert.equal(f.c.modelSelection('leader').thinking_level,'high');
+  const pro={id:'gemini-pro',defaultThinkingLevel:'low',supportedThinkingLevels:['low','high']};
+  const before=f.calls.length; f.composer.kind='model'; f.choose('p',pro);
+  assert.equal(f.calls.length,before); const buttons=f.buttons(); assert.equal(buttons[1].children[0].textContent,'High');
+  await buttons[1].click(); assert.equal(f.calls.length,before+1); assert.equal(f.c.modelSelection('leader').thinking_level,'high');
+  assert.equal(f.c.modelSelection('leader').model_id,'gemini-pro'); assert.deepEqual(f.notices,[]);
+});
+
+test('measured large Pi history: default focus keeps history; merely choosing or cancelling never sends a request',async()=>{
+  const f=switchFixture();f.choose();let [keep,compact]=f.buttons();
+  assert.match(keep.children[0].textContent,/Keep full history/);assert.equal(keep.focused,true);assert.match(compact.children[0].textContent,/Compact then switch/);
+  assert.deepEqual(f.writes,[]);f.composer.close();await compact.click();assert.deepEqual(f.writes,[]);
+  f.composer.kind='model';f.choose();[keep]=f.buttons();await keep.click();assert.deepEqual(f.writes,['model:a']);assert.equal(f.c.modelSelection('leader').model_id,'next');
+});
+
+test('explicit compaction awaits one scoped native acknowledgement before one model save',async()=>{
+  const f=switchFixture();let finish;f.setCompact(()=>new Promise(resolve=>finish=resolve));f.choose();const [keep,compact]=f.buttons();
+  const first=compact.click();await compact.click();await keep.click();assert.deepEqual(f.writes,['/api/tasks/root%2FA/compact']);assert.equal(f.c.modelSelection('leader'),undefined);
+  finish(f.ok({tokensBefore:40000,estimatedTokensAfter:5000}));await first;assert.deepEqual(f.writes,['/api/tasks/root%2FA/compact','model:a']);assert.equal(f.c.modelSelection('leader').model_id,'next');
+});
+
+test('native failure keeps old selection; save failure after compaction is reported separately without retry',async()=>{
+  const f=switchFixture();f.setCompact(()=>({ok:false,status:409,json:async()=>({error:'busy'})}));f.choose();await f.buttons()[1].click();
+  assert.deepEqual(f.writes,['/api/tasks/root%2FA/compact']);assert.equal(f.composer.employee().model_id,'old');assert.match(f.notices.at(-1),/Compaction failed: busy/);
+  const bad=switchFixture();bad.setCompact(()=>bad.ok({}));bad.choose();await bad.buttons()[1].click();assert.equal(bad.calls.length,0);assert.match(bad.notices.at(-1),/No compaction receipt/);
+  const g=switchFixture();g.setHandler(async(url,options)=>options?{ok:false,status:409,json:async()=>({error:'revision conflict'})}:g.ok(url.includes('archived=1')?[]:g.c.list));g.choose();await g.buttons()[1].click();
+  assert.deepEqual(g.writes,['/api/tasks/root%2FA/compact','model:a']);assert.equal(g.composer.employee().model_id,'old');assert.match(g.notices.at(-1),/compacted.*not confirmed.*revision conflict/);
+});
+
+test('scope and root must still match after compaction (including A–B–A, even before UI refresh)',async()=>{
+  for(const change of [f=>f.c.select('b'), f=>{f.c.select('b');f.c.select('a');},f=>f.tasks.push({...f.tasks[0],id:'another',created_at:'2'}),f=>f.state.switchReady=false,f=>f.c.current().model_revision++]){
+    const f=switchFixture();let finish;f.setCompact(()=>new Promise(resolve=>finish=resolve));f.choose();const saving=f.buttons()[1].click();change(f);finish(f.ok({tokensBefore:40000,estimatedTokensAfter:5000}));await saving;
+    assert.deepEqual(f.writes,['/api/tasks/root%2FA/compact']);assert.equal(f.calls.length,0);
+  }
+});
+
+test('only recent measured root occupancy in an idle supported scope can offer compaction',()=>{
+  const f=switchFixture(),ctx=f.context,root=f.tasks[0];const read=tokens=>ctx.ingest(root.id,{tokens:{total:999999},contextUsage:{tokens,contextWindow:100000}});
+  read(32767);assert.equal(ctx.switchOffer(100000),null);assert.ok(ctx.switchOffer(40000),'known smaller destination can be near capacity');read(32768);assert.ok(ctx.switchOffer(100000));
+  read(null);ctx.compacted(root.id,{estimatedTokensAfter:80000});assert.equal(ctx.switchOffer(100000),null,'estimates and billed totals are not observations');
+  read(40000);f.choose();const old=f.buttons()[1];root.status='pending';ctx.refresh();assert.equal(f.composer.switchChoice,null);old.click();assert.deepEqual(f.writes,[]);
+  root.status='completed';for(const blocked of [{kind:'loop'},{phase:'waiting_cleanup'},{phase:'cleanup_unknown'}]){Object.assign(root,blocked);assert.equal(ctx.switchOffer(100000),null);for(const k of Object.keys(blocked))delete root[k];}
+  f.tasks.push({...root,id:'new',created_at:'2'});assert.equal(ctx.switchOffer(100000),null,'no fallback to older root reading');f.tasks.pop();
+  f.member.provider_id='antigravity-acp';assert.equal(ctx.switchOffer(100000),null);
+});
+
+test('ACP destination in a direct chat, same model and missing measurement never offer compaction',async()=>{
+  const scoped=switchFixture(); scoped.member.role='leader'; await scoped.choose('antigravity-acp',{id:'acp'}); assert.deepEqual(scoped.writes,[]);
+  const direct=switchFixture();direct.composer.options.conversations=()=>null;direct.composer.options.conversationScoped=()=>false;
+  direct.member.role='leader';
+  direct.composer.options.saveModel=()=>direct.writes.push('bot default');await direct.choose('antigravity-acp',{id:'acp'});assert.deepEqual(direct.writes,['bot default']);
+  for(const [model,unknown] of [['old',false],['next',true]]){
+    const f=switchFixture();if(unknown)f.context.ingest(f.tasks[0].id,{contextUsage:{tokens:null}});await f.choose('p',{id:model});assert.deepEqual(f.writes,['model:a']);assert.ok(!f.composer.switchChoice);
+  }
+});
+
+test('reset to a different inherited model offers a choice; a changed default cannot be substituted after compacting',async()=>{
+  for(const drift of [false,true]){
+    const f=switchFixture();f.c.current().model_overrides={leader:{provider_id:'p',model_id:'next',thinking_level:'off'}};
+    f.context.refresh();f.context.ingest(f.tasks[0].id,f.snapshot);let finish;f.setCompact(()=>new Promise(resolve=>finish=resolve));f.choose('',null);
+    const saving=f.buttons()[1].click();if(drift)f.member.model_id='elsewhere';finish(f.ok({tokensBefore:40000}));await saving;
+    assert.equal(f.calls.length,drift?0:1);assert.equal(f.composer.employee().model_id,drift?'next':'old');
+  }
+});

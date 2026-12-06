@@ -23,5 +23,21 @@
     return el;
   }
 
-  window.BotsTeamMotion = { enter, reduced };
+  // Ambient loops (live ripples, shimmer, team signals) keep the compositor drawing
+  // every frame. Pause them while the window is unfocused or hidden; style.css lists
+  // which loops honour this, and the static state stays visible.
+  function syncAmbient() {
+    const root = document.documentElement;
+    const active = document.visibilityState === "visible" && (typeof document.hasFocus !== "function" || document.hasFocus());
+    if (active) delete root.dataset.ambient;
+    else root.dataset.ambient = "paused";
+  }
+  if (typeof addEventListener === "function") {
+    addEventListener("focus", syncAmbient);
+    addEventListener("blur", syncAmbient);
+    document.addEventListener("visibilitychange", syncAmbient);
+    syncAmbient();
+  }
+
+  window.BotsTeamMotion = { enter, reduced, syncAmbient };
 })();

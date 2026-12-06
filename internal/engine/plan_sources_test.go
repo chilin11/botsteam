@@ -20,7 +20,7 @@ func TestBatchUsesEarlierDecisionWithoutRebriefing(t *testing.T) {
 		}
 		if done {
 			h := BuildHandoff(task.ID, task.AssignedEmployeeID, "", decision, "", nil, "contract.go:18", "", 1)
-			if err := s.FinalizeTask(ctx, task.ID, "", core.TaskCompleted, core.RunSettled, decision, "", h); err != nil {
+			if err := s.FinalizeTaskWithReply(ctx, task.ID, "", core.TaskCompleted, core.RunSettled, decision, "", h, decision); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -68,7 +68,7 @@ func TestBatchUsesEarlierDecisionWithoutRebriefing(t *testing.T) {
 		}
 		for _, message := range []string{prompt.full, newTurnPrompt(child, prompt, nil, "", nil, sessionMarker{})} {
 			_, brief, found := strings.Cut(message, "Task goal: "+child.Title+"\n")
-			if !found || !strings.Contains(brief, "Upstream conclusions for this assignment") || !strings.Contains(brief, decision) || strings.Count(message, decision) != 1 || !strings.Contains(brief, source) || !strings.Contains(brief, `"revision":1`) || !strings.Contains(brief, "contract.go:18") {
+			if !found || !strings.Contains(brief, "Upstream deliveries") || !strings.Contains(brief, decision) || strings.Count(message, decision) != 1 || !strings.Contains(brief, source) || !strings.Contains(brief, `"revision":1`) || !strings.Contains(brief, "contract.go:18") {
 				t.Fatalf("missing or repeated decision in %s assignment: %s", node.Key, brief)
 			}
 		}

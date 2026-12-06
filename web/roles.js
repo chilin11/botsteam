@@ -20,7 +20,7 @@
     }
     text(zh, en) { return this.o.language() === "en" ? en : zh; }
     levelName(level) { return { principal: this.o.translate("levelPrincipal"), senior: this.o.translate("levelSenior"), mid: this.o.translate("levelMid"), junior: this.o.translate("levelJunior") }[level] || level; }
-    isLeader(employee) { return employee.role === "leader" || employee.id === "bot_leader"; }
+    isLeader(employee) { return employee.id === "bot_leader" || /^(leader|coordinator)$/i.test(employee.role?.trim()); }
     capName(key) { return CAPABILITIES.includes(key) ? this.o.translate(`cap${key[0].toUpperCase()}${key.slice(1)}`) : key; }
     dutyAndLevel(role, level) {
       return `${this.o.translate("cfgRole")}: ${this.o.roleName(role)} · ${this.o.translate("cfgLevel")}: ${this.levelName(level || "senior")}`;
@@ -35,6 +35,16 @@
       el("cfg-instructions").addEventListener("input", () => { if (this.instructionSource) this.showInstructions(null); }); // even retyping the displayed translation is an edit
       el("cfg-dispatch-focus").addEventListener("input", () => this.updateFocusBytes());
       el("cfg-provider").addEventListener("change", () => this.changeProvider());
+      // Draft fields of THIS Bot: saved with the role, never a write to another Bot.
+      el("cfg-fallback-fast").addEventListener("click", () => {
+        if (this.saving || !this.fallbackFastCapability().supported) return;
+        this.fallbackFast = !this.fallbackFast;
+        this.renderFallbackFast(); this.draftChanged();
+      });
+      el("cfg-fallback-model").addEventListener("change", () => {
+        if (!this.fallbackFastCapability().supported) this.fallbackFast = false;
+        this.renderFallbackFast();
+      });
       el("role-model-search").addEventListener("input", () => this.renderModelPicker());
       for (const event of ["input", "change"]) el("pane-bots").addEventListener(event, () => this.draftChanged());
       const updateAvatar = () => this.o.avatar(el("avatar-preview"), { role: this.currentRole() }, 52);
@@ -45,10 +55,10 @@
         if (this.saving || !leader) return;
         el("cfg-model").value = leader.model_id || "";
         this.renderProviders(leader.provider_id || "");
-        this.refreshModels(); this.draftChanged();
+        this.modelDraftChanged();
       });
-      el("cfg-model").addEventListener("input", () => { this.renderModelPicker(); this.updateModelContextTip(); });
-      el("cfg-model").addEventListener("change", () => this.updateModelContextTip());
+      el("cfg-model").addEventListener("input", () => { this.renderModelPicker(); this.updateModelContextTip(); this.renderFallback(); });
+      el("cfg-model").addEventListener("change", () => this.modelDraftChanged());
       el("cfg-compact-threshold").addEventListener("input", event => { el("cfg-threshold-val").textContent = `${event.target.value}%`; });
       this.templates = window.BotsTeamTemplates?.init(this);
     }
@@ -69,6 +79,8 @@
         name: this.rawName(), role: this.currentRole(), task_level: el("cfg-level").value || "mid", avatar: value("cfg-avatar-input") || "🤖",
         provider_id: value("cfg-provider"), model_id: value("cfg-model"), thinking_level: el("cfg-thinking").value, instructions: this.rawInstructions(),
         dispatch_focus: el("cfg-dispatch-focus").value,
+        fallback_provider_id: this.fallbackPair()?.provider_id || "", fallback_model_id: this.fallbackPair()?.model_id || "",
+        fallback_fast_mode: !!this.fallbackPair() && !!this.fallbackFast,
         auto_compact: el("cfg-auto-compact").checked, compact_threshold: parseInt(el("cfg-compact-threshold").value, 10) || 75,
         tool_capabilities: this.capabilities()
       };
@@ -101,6 +113,7 @@
       // Controls rebuilt while busy (model options, capability chips) were never captured above.
       if (!busy) {
         this.renderModelPicker();
+        this.renderFallbackFast();
         document.querySelectorAll("#role-capabilities-chips input").forEach(input => { input.disabled = false; });
       }
     }
@@ -135,7 +148,8 @@
         this.o.avatar(avatar, employee, 26);
         const tools = document.createElement("div"); tools.className = "role-nav-card-sub";
         const caps = Array.isArray(employee.tool_capabilities) ? employee.tool_capabilities : CAPABILITIES;
-        tools.textContent = this.text(`已选工具与能力：${caps.length}/${CAPABILITIES.length}`, `Tools & capabilities: ${caps.length}/${CAPABILITIES.length}`);
+        const native = employee.provider_id === "antigravity-acp";
+        tools.textContent = native ? this.text("Antigravity 原生工具", "Native Antigravity tools") : this.text(`已选工具与能力：${caps.length}/${CAPABILITIES.length}`, `Tools & capabilities: ${caps.length}/${CAPABILITIES.length}`);
         const level = document.createElement("div"); level.className = "role-nav-card-sub";
         level.textContent = `${this.o.translate("cfgLevel")}: ${this.levelName(employee.task_level || "senior")}`;
         const info = document.createElement("div"), name = document.createElement("div"), sub = document.createElement("div"), model = document.createElement("div");
@@ -144,7 +158,7 @@
         sub.textContent = `${this.text("职责", "Duty")}: ${this.o.roleName(employee.role)}`;
         const thinking = employee.thinking_level && window.BotsTeamModelCapabilities ? window.BotsTeamModelCapabilities.label(employee.thinking_level, english) : "";
         model.textContent = [window.BotsTeamTargets.available(employee) ? this.text("已启用", "Enabled") : this.text("已停用", "Disabled"), employee.model_id || this.text("未选模型", "No model"), thinking].filter(Boolean).join(" · ");
-        const details = caps.map(key => this.capName(key)).join(", ") || this.text("无", "None");
+        const details = native ? this.text("本机原生工具权限由 Antigravity 管理", "Antigravity manages permissions for its native local tools") : (caps.map(key => this.capName(key)).join(", ") || this.text("无", "None"));
         card.title = `${name.textContent}\n${this.dutyAndLevel(employee.role, employee.task_level)}\n${tools.textContent} · ${details}\n${employee.provider_id ? `${employee.provider_id} / ` : ""}${model.textContent}`;
         card.setAttribute("aria-label", card.title);
         info.append(name, sub, level, tools, model);
@@ -168,6 +182,7 @@
         this.showInstructions(this.untouchedInstructionSource());
         for (const chip of el("role-capabilities-chips").children) chip.children[1].textContent = this.capName(chip.children[0].value);
         this.renderProviders();
+        this.renderFallback();
         this.renderHeading();
         this.renderModelPicker();
       }
@@ -188,6 +203,51 @@
       preset.value = builtIn ? role : "custom";
       input.value = builtIn ? "" : role || "";
       input.hidden = builtIn;
+    }
+    editingLeader() { return this.isLeader({id: this.editingID, role: this.currentRole().trim()}); }
+    // Backup model of THIS Bot (never another Bot), grouped by provider like the primary picker.
+    fallbackValue(provider, model) { return provider && model ? JSON.stringify([provider, model]) : ""; }
+    fallbackPair(value = el("cfg-fallback-model").value) {
+      try { const [provider_id, model_id] = JSON.parse(value || "[]"); return provider_id && model_id ? { provider_id, model_id } : null; } catch { return null; }
+    }
+    renderFallback(selected = el("cfg-fallback-model").value) {
+      const select = el("cfg-fallback-model"), primary = this.fallbackValue(el("cfg-provider").value, el("cfg-model").value.trim());
+      const option = (value, label) => { const node = document.createElement("option"); node.value = value; node.textContent = label; return node; };
+      select.replaceChildren(option("", this.text("关闭", "Off")));
+      const providers = new Set([...this.o.providers().map(item => item.id), ...this.o.models().map(item => item.provider)].filter(Boolean));
+      let listed = !selected;
+      for (const provider of providers) {
+        if (provider === "antigravity-acp" && this.editingLeader()) continue; // ACP coordination requires an explicit primary model.
+        const models = this.providerModels(provider).filter(model => this.fallbackValue(provider, model.id) !== primary);
+        if (!models.length) continue;
+        const group = document.createElement("optgroup"); group.label = provider;
+        for (const model of models) {
+          const value = this.fallbackValue(provider, model.id); listed ||= value === selected;
+          group.appendChild(option(value, model.name && model.name !== model.id ? `${model.name} · ${model.id}` : model.id));
+        }
+        select.appendChild(group);
+      }
+      const saved = this.fallbackPair(selected);
+      // A saved model that is no longer listed stays visible; it is never dropped silently.
+      if (!listed && saved && selected !== primary) select.appendChild(option(selected, `${saved.provider_id} / ${saved.model_id}${this.text(" · 未列出", " · unlisted")}`));
+      select.value = selected === primary ? "" : selected;
+      if (select.selectedIndex === -1) select.value = "";
+      this.renderFallbackFast();
+    }
+    fallbackFastCapability() {
+      const pair = this.fallbackPair(), fast = this.o.botFast?.();
+      return pair && fast ? fast.capability(pair) : { isGPT: false, supported: false };
+    }
+    renderFallbackFast() {
+      const button = el("cfg-fallback-fast"), cap = this.fallbackFastCapability(), on = !!this.fallbackFast && cap.supported;
+      const mode = on ? this.text("已开启", "On") : this.text("已关闭", "Off");
+      button.hidden = !cap.isGPT; button.disabled = this.saving || !cap.supported;
+      button.dataset.state = on ? "on" : "off";
+      button.setAttribute("aria-pressed", String(on)); button.setAttribute("aria-busy", "false");
+      button.setAttribute("aria-label", this.text(`备用模型的 GPT 快速模式：${mode}`, `Fallback model GPT Fast mode: ${mode}`));
+      button.title = cap.supported
+        ? this.text(`备用模型 GPT 快速模式：${mode}。只在此 Bot 切换到备用模型时生效，随角色一起保存；可能额外消耗额度。`, `Fallback model GPT Fast mode: ${mode}. Applies only when this Bot switches to its fallback model; saved with the role. May use more quota.`)
+        : this.text("仅 OpenAI Responses 或 Codex 订阅协议上的 GPT 模型支持快速模式。", "Fast mode is only available for GPT models on OpenAI Responses or Codex subscription.");
     }
     updateFocusBytes() {
       const input = el("cfg-dispatch-focus"), size = new TextEncoder().encode(input.value).length;
@@ -233,16 +293,20 @@
       this.o.avatar(el("avatar-preview"), role, 52);
       this.renderProviders(role.provider_id || "");
       el("cfg-model").value = role.model_id || "";
+      this.thinkingModelKey = this.modelKey(); this.needsThinkingChoice = false;
       this.updateModelContextTip(false, role.thinking_level || thinkingFallback);
       el("cfg-auto-compact").checked = role.auto_compact !== false;
       el("cfg-compact-threshold").value = role.compact_threshold || 75;
       el("cfg-threshold-val").textContent = `${role.compact_threshold || 75}%`;
       this.showInstructions(role);
       el("cfg-dispatch-focus").value = role.dispatch_focus ?? "";
+      this.fallbackFast = !!role.fallback_fast_mode;
+      this.renderFallback(this.fallbackValue(role.fallback_provider_id, role.fallback_model_id));
       this.updateFocusBytes();
       this.renderCapabilities(role.tool_capabilities);
     }
     renderHeading() {
+      this.renderFallbackFast();
       const source = this.o.leader(), sync = el("btn-sync-leader-model");
       sync.hidden = !source || source.id === this.editingID;
       if (!sync.hidden) {
@@ -307,8 +371,7 @@
       select.value = previous;
       window.BotsTeamChoices?.refresh("cfg-provider");
     }
-    providerModels() {
-      const provider = el("cfg-provider").value;
+    providerModels(provider = el("cfg-provider").value) {
       const all = this.o.models().filter(model => model.provider === provider);
       for (const model of this.o.providers().find(item => item.id === provider)?.models || []) {
         const index = all.findIndex(item => item.id === model.id);
@@ -342,7 +405,7 @@
           if (this.saving) return;
           el("cfg-model").value = item.id;
           el("role-model-picker").open = false;
-          this.refreshModels(); this.draftChanged(); summary.focus();
+          this.modelDraftChanged(); summary.focus();
         });
         list.appendChild(button);
       }
@@ -358,16 +421,30 @@
       const input = el("cfg-model");
       if (!this.providerModels().some(model => model.id === input.value.trim())) input.value = "";
       el("role-model-search").value = "";
-      this.refreshModels(); this.draftChanged();
+      this.modelDraftChanged();
+    }
+    modelKey() { return JSON.stringify([el("cfg-provider").value, el("cfg-model").value.trim()]); }
+    modelDraftChanged() {
+      const key = this.modelKey(); let level;
+      if (key !== this.thinkingModelKey) {
+        this.thinkingModelKey = key;
+        level = window.BotsTeamModelCapabilities?.geminiSelection(el("cfg-model").value, this.thinkingLevels(this.selectedModel()));
+        this.needsThinkingChoice = level === "";
+      }
+      this.refreshModels(level); this.draftChanged();
     }
     updateModelContextTip(applyDefault = false, savedThinking) {
       const english = this.o.language() === "en", capabilities = window.BotsTeamModelCapabilities;
       const tip = el("cfg-model-context-tip"), model = this.selectedModel();
-      const select = el("cfg-thinking"), previous = savedThinking ?? (select.value || "off");
+      const select = el("cfg-thinking"), previous = savedThinking ?? (select.value || (this.needsThinkingChoice ? "" : "off"));
       const supported = this.thinkingLevels(model);
       const defaultLevel = capabilities?.defaultThinking(model) || model?.botsteam?.thinkingLevel || model?.defaultThinkingLevel || "";
       const preferred = applyDefault ? (defaultLevel || (supported.includes(previous) ? previous : supported[0])) : previous;
       select.replaceChildren();
+      if (preferred === "") {
+        const option = document.createElement("option"); option.value = ""; option.disabled = true;
+        option.textContent = this.text("请选择推理强度", "Choose a reasoning level"); select.appendChild(option);
+      }
       for (const level of supported) {
         const option = document.createElement("option"); option.value = level;
         option.textContent = capabilities ? capabilities.label(level, english) : level;
@@ -377,7 +454,7 @@
         const option = document.createElement("option"); option.value = preferred; option.disabled = true;
         option.textContent = `${preferred} · ${this.text("不在此模型支持列表中", "not supported by this model")}`; select.appendChild(option);
       }
-      select.value = preferred || "off";
+      select.value = preferred;
       const effective = model && capabilities ? capabilities.effective(model) : model;
       const context = effective?.contextWindow ? `${this.o.formatTokens(effective.contextWindow)} tokens` : this.o.translate("unknownWindow");
       const output = effective?.maxTokens ? ` · ${this.text("最大输出", "Max output")} ${this.o.formatTokens(effective.maxTokens)}` : "";
@@ -386,9 +463,10 @@
       window.BotsTeamChoices?.refresh("cfg-thinking");
     }
     // Provider or model metadata changed: refresh the picker, the thinking levels and dependants.
-    refreshModels() {
+    refreshModels(thinking) {
       this.renderModelPicker();
-      this.updateModelContextTip();
+      this.renderFallback();
+      this.updateModelContextTip(false, thinking);
       window.BotsTeamChoices?.refreshAll();
       this.o.onModelsChanged?.();
     }
@@ -423,7 +501,11 @@
       // (e.g. null = inherited tools) or overwrite unrelated settings from an old draft.
       const payload = Object.fromEntries(Object.entries(form).filter(([key, val]) => JSON.stringify(val) !== JSON.stringify(original[key])));
       const modelChanged = "provider_id" in payload || "model_id" in payload;
+      const geminiChanged = modelChanged && window.BotsTeamModelCapabilities?.geminiSelection(form.model_id, []) !== undefined;
+      if (geminiChanged) payload.thinking_level = form.thinking_level;
       if (modelChanged) payload.enabled = form.enabled; // keep an unconfigured, unchecked Bot off when adding a model
+      const fallbackChanged = ["fallback_provider_id", "fallback_model_id", "fallback_fast_mode"].some(key => key in payload);
+      if (fallbackChanged) Object.assign(payload, { fallback_provider_id: form.fallback_provider_id, fallback_model_id: form.fallback_model_id, fallback_fast_mode: form.fallback_fast_mode && this.fallbackFastCapability().supported });
       if (!form.name.trim()) { this.feedback("请填写显示名。", "Enter a display name."); return; }
       if ("role" in payload && !form.role.trim()) { this.feedback("请输入自定义职责名称，或选择预设职责。", "Enter a custom responsibility or choose a preset."); el("cfg-role").focus(); return; }
       if ("dispatch_focus" in payload && this.updateFocusBytes() > FOCUS_MAX_BYTES) {
@@ -432,7 +514,7 @@
       }
       if (form.enabled && (modelChanged || payload.enabled) && !window.BotsTeamTargets.hasModel(form)) { this.feedback("请先配置服务商和模型，再启用成员。也可停用后保存。", "Choose a provider and model to enable this member, or save it disabled."); return; }
       const model = this.selectedModel();
-      if (form.enabled && (modelChanged || payload.enabled || "thinking_level" in payload) && model && !this.thinkingLevels(model).includes(form.thinking_level)) {
+      if ((geminiChanged || form.enabled && (modelChanged || payload.enabled || "thinking_level" in payload)) && model && !this.thinkingLevels(model).includes(form.thinking_level)) {
         this.feedback("请选择此模型支持的思考等级，或先在服务商中配置模型能力。", "Choose a thinking level supported by this model, or update the model's capabilities first.");
         return;
       }
@@ -443,6 +525,7 @@
         const response = await this.o.api(targetID ? `/api/employees/${encodeURIComponent(targetID)}` : "/api/employees", { method: "POST", body: payload });
         const data = await response.json();
         if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+        if (fallbackChanged && ((data.fallback_provider_id ?? "") !== payload.fallback_provider_id || (data.fallback_model_id ?? "") !== payload.fallback_model_id || !!data.fallback_fast_mode !== payload.fallback_fast_mode)) throw new Error(this.text("备用模型未获确认，请刷新核对。", "Fallback model not confirmed. Refresh to check."));
         this.editingID = targetID || data.id;
         // Missing copy in the POST view invalidates any old preset metadata in the cached roster.
         const role = { ...payload, ...data, id: this.editingID, preset_copy: data.preset_copy }, employees = this.o.employees();

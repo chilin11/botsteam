@@ -49,6 +49,14 @@ final class MobileFeatures {
         return out;
     }
 
+    /** null means not Gemini; an empty choice means Off is unavailable and the user must pick. */
+    static String geminiSelection(String modelId, List<String> supported) {
+        String id = modelId.trim().toLowerCase(Locale.ROOT);
+        String leaf = id.substring(id.lastIndexOf('/') + 1);
+        if (!leaf.matches("gemini(?:[-_.].+)?")) return null;
+        return supported.contains("off") ? "off" : "";
+    }
+
     /** Keep the current level when staying on the same model, else the model default, medium, first. */
     static String preferredThinking(List<String> supported, String modelDefault, boolean sameModel, String current) {
         if (sameModel && current != null && supported.contains(current)) return current;
@@ -73,7 +81,7 @@ final class MobileFeatures {
     // ------------------------------------------------------------ Attachments (web/attachments.js)
 
     static final int MAX_ATTACHMENTS = 4;
-    static final long MAX_ATTACHMENT_BYTES = 8L * 1024 * 1024;
+    static final long MAX_ATTACHMENT_BYTES = 100L * 1024 * 1024;
 
     /** Upload scope must equal the task that will consume it; employee only matters for direct chats. */
     static String uploadPath(String project, String conversation, boolean direct, String employee, String name) {
@@ -101,7 +109,7 @@ final class MobileFeatures {
     /** Null when the file may be queued, else the reason it is refused before any upload. */
     static String attachmentProblem(int already, long size, boolean zh) {
         if (already >= MAX_ATTACHMENTS) return zh ? "每条消息最多 4 个附件。" : "At most 4 attachments per message.";
-        if (size <= 0 || size > MAX_ATTACHMENT_BYTES) return zh ? "文件须非空且不超过 8 MB。" : "Files must be nonempty and at most 8 MB.";
+        if (size <= 0 || size > MAX_ATTACHMENT_BYTES) return zh ? "文件须非空且不超过 100 MB。" : "Files must be nonempty and at most 100 MB.";
         return null;
     }
 
@@ -115,11 +123,10 @@ final class MobileFeatures {
 
     // ------------------------------------------------------------ Continue (web/app.js updateTaskActions)
 
-    /** Desktop shows Continue only on the latest root that the user stopped / that was interrupted. */
+    /** Offer manual recovery for a terminal failure or interruption, never for a live provider retry. */
     static boolean canContinue(boolean latestRoot, String status, boolean userInterrupted, String replacement, boolean loop) {
-        boolean live = "running".equals(status) || "pending".equals(status);
-        boolean stopped = (userInterrupted || "interrupted".equals(status)) && !live;
-        return latestRoot && stopped && (replacement == null || replacement.isEmpty()) && !loop;
+        boolean recoverable = "failed".equals(status) || "interrupted".equals(status) || (userInterrupted && "cancelled".equals(status));
+        return latestRoot && recoverable && (replacement == null || replacement.isEmpty()) && !loop;
     }
 
     static final String CONTINUATION_MARKER = "\n\nExplicit user continuation of ";

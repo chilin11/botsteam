@@ -54,8 +54,18 @@ final class ActivitySummary {
             case "bash": case "shell": case "exec": case "run_command": case "terminal": return "command";
             case "read": case "read_file": case "view": return "read";
             case "edit": case "write": case "multiedit": case "multi_edit": case "apply_patch": case "write_file": return "edit";
-            case "grep": case "find": case "ls": case "glob": case "search": return "search";
+            case "grep": case "find": case "ls": case "glob": case "search": case "web_search": case "code_query": return "search";
             default: return "other";
+        }
+    }
+
+    static String title(String name, boolean zh) {
+        switch (name) {
+            case "code_query": return zh ? "代码查询" : "Code query";
+            case "web_search": return zh ? "网页搜索" : "Web search";
+            case "web_fetch": return zh ? "读取网页" : "Read web page";
+            case "headless_browser": return zh ? "无界面浏览器" : "Headless browser";
+            default: return name.isEmpty() ? (zh ? "工具" : "Tool") : name;
         }
     }
 

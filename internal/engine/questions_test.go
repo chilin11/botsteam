@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"botsteam/internal/core"
+	"botsteam/internal/piruntime"
 )
 
 func questionFixture(t *testing.T) (*Engine, *core.Task, *job) {
@@ -175,5 +176,65 @@ func TestQuestionTeardownClosesWaitAndRejectsLateCreate(t *testing.T) {
 	}
 	if len(e.PendingQuestions(task.ProjectID)) != 0 {
 		t.Fatal("teardown left an active question")
+	}
+}
+
+func TestACPQuestionUsesSameFlowAndStopRetiresIt(t *testing.T) {
+	e, task, j := questionFixture(t)
+	waitPending := func() UserQuestion {
+		t.Helper()
+		for i := 0; i < 200; i++ {
+			if qs := e.PendingQuestions(task.ProjectID); len(qs) == 1 {
+				return qs[0]
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		t.Fatal("native question never became pending")
+		return UserQuestion{}
+	}
+	q := piruntime.ACPQuestion{Question: "Deploy where?", Options: []piruntime.ACPQuestionOption{{Label: "staging"}, {Label: "production"}}}
+	type result struct {
+		a   piruntime.ACPAnswer
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		a, err := e.askACP(context.Background(), task.ID, j.runID, "agy-question-1", q)
+		done <- result{a, err}
+	}()
+	pending := waitPending()
+	if pending.Question != "Deploy where?" || pending.Options[1].Label != "production" {
+		t.Fatal("native question lost its shape", pending)
+	}
+	one := 1
+	if _, err := e.ResolveQuestion(context.Background(), pending.ID, task.ID, j.runID, QuestionAnswer{ChoiceIndex: &one}); err != nil {
+		t.Fatal(err)
+	}
+	if r := <-done; r.err != nil || r.a.Choice != 1 || r.a.Cancelled {
+		t.Fatal("choice not returned", r)
+	}
+	go func() {
+		a, err := e.askACP(context.Background(), task.ID, j.runID, "agy-question-2", q)
+		done <- result{a, err}
+	}()
+	pending = waitPending()
+	if _, err := e.ResolveQuestion(context.Background(), pending.ID, task.ID, j.runID, QuestionAnswer{Text: "canary first"}); err != nil {
+		t.Fatal(err)
+	}
+	if r := <-done; r.err != nil || r.a.Choice != -1 || r.a.Text != "canary first" {
+		t.Fatal("custom answer not returned", r)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		a, err := e.askACP(ctx, task.ID, j.runID, "agy-question-3", q)
+		done <- result{a, err}
+	}()
+	waitPending()
+	cancel()
+	if r := <-done; !r.a.Cancelled || !errors.Is(r.err, context.Canceled) {
+		t.Fatal("a stopped turn must cancel, not answer", r)
+	}
+	if len(e.PendingQuestions(task.ProjectID)) != 0 || j.phase != "running" {
+		t.Fatal("stopped native question stayed pending", j.phase)
 	}
 }

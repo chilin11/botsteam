@@ -1,8 +1,7 @@
 /* Chat attachments stay in their originating scope; writes are never replayed automatically. */
 (() => {
   "use strict";
-  const MAX_FILES = 4, MAX_BYTES = 8 * 1024 * 1024;
-  const ACCEPT = ".png,.jpg,.jpeg,.webp,.txt,.md,.csv,.tsv,.json,.yaml,.yml,.log,.xml,.docx,.xlsx,.pptx";
+  const MAX_FILES = 4, MAX_BYTES = 100 * 1024 * 1024;
   const node = (tag, cls, text) => { const el = document.createElement(tag); if (cls) el.className = cls; if (text) el.textContent = text; return el; };
   const size = n => n < 1024 ? `${n} B` : n < 1048576 ? `${Math.ceil(n / 1024)} KB` : `${(n / 1048576).toFixed(1)} MB`;
   const url = (item, project, download = false) => `/api/attachments/${encodeURIComponent(item.id)}?${new URLSearchParams({project_id:project, ...(download ? {download:"1"} : {})})}`;
@@ -32,7 +31,8 @@
         button.setAttribute("aria-label", `${english ? "Preview" : "预览"} ${item.name}`);
         button.onclick = () => preview(item, task.project_id, english); button.append(image); card.append(button);
       }
-      card.append(link); list.append(card);
+      if (item.workspace_path) { const saved = node("small", "attachment-path", item.workspace_path); saved.title = (english ? "Saved in the project at " : "已保存到工程：") + item.workspace_path; card.append(link, saved); } else card.append(link);
+      list.append(card);
     }
     container._attachmentList = list; container.append(list);
   }
@@ -43,13 +43,22 @@
       this.input = document.getElementById("chat-attachment-input");
       this.list = document.getElementById("chat-attachment-drafts");
       this.hint = document.getElementById("chat-attachment-hint");
-      this.input.accept = ACCEPT;
+      this.input.accept = ""; // any file: it is saved into the project workspace
       this.button.addEventListener("click", () => this.input.click());
       this.input.addEventListener("change", () => { const files = [...this.input.files]; this.input.value = ""; this.add(files); });
       const composer = document.getElementById("chat-input-text"), drop = document.getElementById("attachment-drop-zone");
+      const LARGE_PASTE_BYTES = 32 * 1024;
       composer.addEventListener("paste", event => {
         const files = [...(event.clipboardData?.items || [])].filter(item => item.kind === "file").map(item => item.getAsFile()).filter(Boolean);
-        if (files.length && !this.disabled()) { event.preventDefault(); this.add(files); }
+        if (files.length && !this.disabled()) { event.preventDefault(); this.add(files); return; }
+        const text = event.clipboardData?.getData?.("text/plain") || "";
+        if (text && new Blob([text]).size >= LARGE_PASTE_BYTES && !this.disabled() && this.o.allowLargePaste?.() !== false) {
+          event.preventDefault();
+          const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+          const file = typeof File === "function" ? new File([text], `pasted-${stamp}.txt`, { type: "text/plain" }) : Object.assign(new Blob([text], { type: "text/plain" }), { name: `pasted-${stamp}.txt` });
+          this.o.notice?.(this.text("粘贴内容超过 32 KB，已自动转为文本附件以免卡顿。", "Pasted text exceeds 32 KB; attached as a text file."));
+          this.add([file]);
+        }
       });
       drop.addEventListener("dragover", event => {
         if ([...(event.dataTransfer?.types || [])].includes("Files")) { event.preventDefault(); event.dataTransfer.dropEffect = this.disabled() ? "none" : "copy"; }
@@ -81,12 +90,12 @@
     async upload(item) {
       item.status = "uploading"; item.error = ""; this.changed();
       try {
-        if (!item.size || item.size > MAX_BYTES) throw new Error(this.text("文件须非空且不超过 8 MB。", "Files must be nonempty and at most 8 MB."));
+        if (!item.size || item.size > MAX_BYTES) throw new Error(this.text("文件须非空且不超过 100 MB。", "Files must be nonempty and at most 100 MB."));
         const params = new URLSearchParams({project_id:item.scope.project_id, conversation_id:item.scope.conversation_id || "", channel:item.scope.channel, employee_id:item.scope.employee_id || "", name:item.name});
         const result = await this.o.api(`/api/attachments?${params}`, {method:"POST", headers:{"Content-Type":"application/octet-stream"}, body:item.file});
         const data = await result.json();
         if (!result.ok) throw new Error(data.error || `HTTP ${result.status}`);
-        if (!data || typeof data.id !== "string" || !data.id || !["image", "text", "document"].includes(data.kind)) throw new Error(this.text("上传回执无效；未自动重试。", "Invalid upload receipt; not retried."));
+        if (!data || typeof data.id !== "string" || !data.id || !["image", "text", "document", "file"].includes(data.kind)) throw new Error(this.text("上传回执无效；未自动重试。", "Invalid upload receipt; not retried."));
         item.meta = data; item.status = "ready"; item.file = null;
       } catch (error) { item.status = "error"; item.error = error.message; }
       this.changed();
@@ -112,7 +121,7 @@
     }
     allowSend(text, running = false) {
       if (!this.has()) return true;
-      const message = running ? this.text("附件暂不支持运行中补充，请等待本轮结束后发送；文字和附件已保留。", "Attachments cannot guide a running turn yet. Wait until it finishes; text and files are kept.")
+      const message = running ? this.text("Steer 不发送附件。请选「排队到下一轮」；文字和附件已保留。", "Steer cannot send files. Choose Queue for next turn; text and files are kept.")
         : /^\/(?:compact(?:\s|$)|$)/i.test(text) ? this.text("请先移除附件再执行压缩命令；附件仍在草稿中。", "Remove attachments before compacting; files remain in the draft.") : "";
       if (message) { this.o.notice(message, true); return false; }
       return this.capture() !== null;
@@ -128,9 +137,9 @@
       const group = this.group(), disabled = this.disabled();
       const signature = JSON.stringify([this.scope().key, disabled, !!this.o.running?.(), this.o.language(), group.map(item => [item.name, item.size, item.status, item.error, item.meta?.id])]);
       if (signature === this.signature) return; this.signature = signature;
-      this.button.disabled = disabled; this.button.title = this.button.ariaLabel = this.text("添加图片或文件（最多 4 个，每个 8 MB）", "Attach images or files (up to 4, 8 MB each)");
+      this.button.disabled = disabled; this.button.title = this.button.ariaLabel = this.text("添加文件（最多 4 个，每个 100 MB，发送时保存到工程里）", "Attach files (up to 4, 100 MB each; saved into the project when sent)");
       this.input.disabled = disabled; this.list.hidden = !group.length; this.hint.hidden = !group.length;
-      this.hint.textContent = this.o.running?.() ? this.text("附件将保留到本轮结束，请稍后发送。", "Files are kept for the next turn; send after this one finishes.") : this.text("PNG / JPEG / WebP 发送给视觉模型（每轮图片合计 ≤ 4 MB）；文本与 DOCX / XLSX / PPTX 提取全文发送（≤ 128 KB）。草稿附件仅在本页保留。", "PNG / JPEG / WebP go to a vision model (images ≤ 4 MB per turn); text and DOCX / XLSX / PPTX are sent in full (≤ 128 KB). Draft files are kept in this page only.");
+      this.hint.textContent = this.o.running?.() ? this.text("附件可随下一轮发送，不会加入当前任务。", "Files can be queued for the next turn, not added to the current task.") : this.text("发送时文件会保存到工程的 .botsteam-uploads/ 里（SSH 工程保存到远端），Bot 可以直接读取、解压或移动。图片（合计 ≤ 4 MB）和文本 / Office（≤ 128 KB）还会直接交给模型。草稿附件仅在本页保留。", "When sent, files are saved into the project's .botsteam-uploads/ folder (on the remote host for SSH projects) so the Bot can read, unpack or move them. Images (≤ 4 MB total) and text / Office files (≤ 128 KB) also go straight to the model. Draft files are kept in this page only.");
       this.list.replaceChildren();
       for (const item of group) {
         const card = node("div", "attachment-draft"), info = node("div", "attachment-info"), name = node("span", "attachment-name", item.name);

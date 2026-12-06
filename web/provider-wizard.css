@@ -66,3 +66,17 @@
 .provider-empty p { max-width: 380px; margin: 0 0 6px; color: var(--text-muted); font-size: 12.5px; line-height: 1.6; }
 .provider-list-extras { display: flex; flex-direction: column; gap: 12px; margin-top: 28px; padding-top: 16px; border-top: 1px solid var(--border-subtle); }
 @media (max-width: 640px) { .provider-list-head { flex-direction: column; } }
+.antigravity-rules { margin: 6px 0 0; padding-left: 18px; display: grid; gap: 3px; }
+/* Antigravity account pool (web/provider-antigravity.js antigravityPool) */
+.antigravity-pool { display: flex; flex-direction: column; gap: 8px; }
+.antigravity-pool-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+.antigravity-pool-list { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.antigravity-pool-row { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid var(--border-subtle); border-radius: 8px; background: var(--bg-card); }
+.antigravity-pool-row.is-active { border-color: color-mix(in srgb, var(--accent-emerald) 45%, var(--border-subtle)); }
+.antigravity-pool-main { display: flex; flex: 1; flex-direction: column; gap: 2px; min-width: 0; }
+.antigravity-pool-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.antigravity-pool-tools { display: flex; flex-shrink: 0; gap: 6px; }
+.antigravity-pool-name { overflow: hidden; color: var(--text-main); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.antigravity-pool-main .field-hint { margin: 0; }
+.antigravity-pool-auto { display: flex; align-items: flex-start; gap: 8px; color: var(--text-main); font-size: 12px; line-height: 1.5; }
+.antigravity-pool-auto input { margin-top: 2px; }

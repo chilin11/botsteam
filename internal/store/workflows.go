@@ -135,6 +135,9 @@ func checkMembers(ctx context.Context, q rowQuerier, w *core.Workflow) error {
 		if emp.Role == "leader" {
 			return fmt.Errorf("step %d: the Coordinator runs the workflow; choose a different Bot for this step", i+1)
 		}
+		if emp.IsACPEmployee() {
+			return fmt.Errorf("step %d: %w", i+1, core.ErrACPSolo)
+		}
 	}
 	return nil
 }

@@ -11,14 +11,10 @@ const project = path.resolve(__dirname, '..');
 const darwin = require('../resources/pi-engine/darwin.json');
 const windows = require('../resources/pi-engine/windows.json');
 
-test('one Pi release is pinned for macOS, Windows and the remote manifest', () => {
-  const go = fs.readFileSync(path.join(project, 'internal/remotessh/manifest.go'), 'utf8');
+test('one Pi release is pinned for macOS and Windows', () => {
   assert.equal(windows.version, darwin.version);
   assert.equal(windows.sourceCommit, darwin.sourceCommit);
   assert.equal(windows.checksums.sha256, darwin.checksums.sha256);
-  assert.match(go, new RegExp(`PiVersion = "${darwin.version}"`));
-  assert.match(go, new RegExp(`PiSourceCommit = "${darwin.sourceCommit}"`));
-  assert.ok(go.includes(`"darwin", "arm64", "${darwin.asset.name}", "${darwin.asset.sha256}", ${darwin.asset.bytes}, "tar.gz"`));
   assert.equal(darwin.tag, `v${darwin.version}`);
   assert.equal(darwin.asset.url, `${darwin.repository}/releases/download/${darwin.tag}/${darwin.asset.name}`);
 });

@@ -14,10 +14,10 @@ import (
 )
 
 func TestPreviewServiceOverHelperFramesStartsStopsAndDiesWithOwner(t *testing.T) {
-	root, _ := filepath.EvalSymlinks(t.TempDir())
+	root := evalSymlinks(t, t.TempDir())
 	private := filepath.Join(t.TempDir(), "private")
 	os.Mkdir(private, 0o700)
-	helper := &helperServer{private: private, ready: true, workspaces: map[string]*FileWorkspace{}, runs: map[string]*helperRun{}}
+	helper := &helperServer{private: private, ready: true, workspaces: map[string]*FileWorkspace{}}
 	t.Cleanup(func() {
 		helper.services.StopAll(context.Background())
 		for _, w := range helper.workspaces {
@@ -93,7 +93,7 @@ func TestPreviewServiceAndPortsOnAnOlderHelperAskForReinstall(t *testing.T) {
 }
 
 func TestPortsOverHelperFrames(t *testing.T) {
-	helper := &helperServer{ready: true, workspaces: map[string]*FileWorkspace{}, runs: map[string]*helperRun{}}
+	helper := &helperServer{ready: true, workspaces: map[string]*FileWorkspace{}}
 	client := pipePeers(t, helper.handle)
 	var out []ListeningPort
 	err := client.call(context.Background(), "", "ports", struct{}{}, &out)

@@ -1,0 +1,39 @@
+// Build time only; no JS dependency in the backend or stdio relay.
+import {readFileSync, writeFileSync} from 'node:fs';
+import {stripTypeScriptTypes} from 'node:module';
+const src = readFileSync(new URL('../../resources/extensions/control.ts', import.meta.url), 'utf8');
+const start = src.indexOf('const object ='), end = src.indexOf('\n};', src.indexOf('const tools:'));
+if (start < 0 || end < start) throw Error('Pi tool catalog missing');
+const tools = new Function(stripTypeScriptTypes(src.slice(start,end+3))+';return tools;')();
+// Positive list, NOT all Pi tools. New extension tools never become accessible by default.
+const allow = ['team_list','delegate_task','delegate_tasks','task_result','workflow_list','workflow_run','memory_search','memory_save','memory_forget','skill_list','skill_read','skill_save','task_history'];
+// Deep copies: control.ts shares field schemas (e.g. `text`); editing one below must not rename every string field.
+const catalog = allow.map(name => JSON.parse(JSON.stringify({name, description:tools[name].description, inputSchema:tools[name].parameters})));
+// ACP-only guidance; keep native Pi descriptions and parameters unchanged.
+const single = catalog.find(t => t.name === 'delegate_task');
+const batch = catalog.find(t => t.name === 'delegate_tasks');
+const fields = batch.inputSchema.properties.tasks.items.properties;
+const priorDelivery = 'Only completed child task IDs of this exact coordinator root. For findings from a previous user turn (even in the same chat) or a failed task, put the relevant context in description instead.';
+single.description = 'Coordinator only. Submit one ready task now using an exact member ID, a brief and checkable acceptance. Use read_only=true for read-only work; native Antigravity still manages its own permissions. An acceptance receipt means assigned, not complete. Then yield; resumes after delivery.';
+batch.description = 'Coordinator only. Submit 1–8 tasks you can scope now in one call with a stable plan_id, exact member IDs and short briefs. Use read_only=true for read-only work and review=true to add a review gate. An acceptance receipt means assigned, not complete. Then yield; resumes after delivery.';
+batch.inputSchema.properties.summary.description = 'One line describing this batch, separate from the Antigravity toolSummary wrapper field.';
+fields.key.description = 'Unique step key within this batch, e.g. ux_design.';
+fields.depends_on.description = 'Keys in this same batch, not task IDs. Example: architecture uses ["ux_design"] if it needs the design delivery; omit if independent.';
+fields.dependency_task_ids.description = priorDelivery;
+single.inputSchema.properties.dependency_task_ids.description = priorDelivery;
+// Do not allow callers to submit a handoff with a model-chosen source or evidence.
+delete single.inputSchema.properties.handoff;
+// Do not generate a schema the stdlib host cannot enforce. In particular a
+// future unbounded object must not silently admit caller identity fields.
+function checkSchema(schema) {
+  const keys = ['type','properties','required','additionalProperties','items','enum','description','minItems','maxItems','minLength','maxLength','minimum','maximum'];
+  if (!['object','array','integer','string','boolean'].includes(schema.type) || Object.keys(schema).some(k => !keys.includes(k)) || (schema.type === 'object' && schema.additionalProperties !== false)) throw Error('Unsupported coordinator schema: '+JSON.stringify(schema));
+  for (const child of Object.values(schema.properties ?? {})) checkSchema(child);
+  if (schema.type === 'array') checkSchema(schema.items);
+}
+catalog.forEach(tool=>checkSchema(tool.inputSchema));
+const dest = new URL('./coordinator_tools.json', import.meta.url);
+const data = '[\n'+catalog.map(tool=>'  '+JSON.stringify(tool)).join(',\n')+'\n]\n';
+if (process.argv.includes('--check')) {
+  if (readFileSync(dest,'utf8') !== data) throw Error('Run go generate ./internal/sshmcp');
+} else writeFileSync(dest,data);

@@ -48,6 +48,21 @@ test('dock shows only the newest turn: root first, then its members; older turns
   assert.equal(T.select([],lists),null);
 });
 
+test('a follow-up queued behind the active turn does not hide that turn\'s live checklist',()=>{
+  // Real case: Leader waiting on members, a member running with todos, the user queues the next turn.
+  const active={id:'root',status:'pending',phase:'waiting_children',run_id:'run_leader',created_at:'2026-12-03T20:21:09Z',assigned_employee_id:'bot_leader'};
+  const member={id:'qa',parent_id:'root',status:'running',phase:'running',run_id:'run_qa',created_at:'2026-12-03T20:41:16Z',assigned_employee_id:'bot_frontend'};
+  const lists=new Map([['qa',[todo('verify','in_progress')]]]);
+  for(const next of [{status:'pending'},{status:'pending',phase:'queued'}]){
+    const queued={id:'next',created_at:'2026-12-03T20:36:34Z',assigned_employee_id:'bot_leader',...next};
+    const sel=T.select([active,queued,member],lists);
+    assert.equal(sel?.rootID,'root',JSON.stringify(next));
+    assert.deepEqual(sel.groups.map(g=>g.task.id),['qa']);
+  }
+  const started={id:'next',status:'running',phase:'running',run_id:'run_next',created_at:'2026-12-03T20:36:34Z',assigned_employee_id:'bot_leader'};
+  assert.equal(T.select([active,started,member],lists),null,'once the next turn really starts it owns the dock');
+});
+
 test('live dock clears on a settled turn without deleting history or hiding active children',()=>{
   const root={id:'root',status:'running',created_at:'2026-10-28T11:00:00Z'},child={id:'child',parent_id:'root',status:'running'};
   const lists=new Map([['root',[todo('plan','completed')]],['child',[todo('work','in_progress')]]]);

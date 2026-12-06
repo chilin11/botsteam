@@ -2,7 +2,7 @@
 // plus project servers. Credentials stay in private server storage, never localStorage.
 (function () {
   "use strict";
-  const node=(tag,cls,text)=>{const el=document.createElement(tag);el.className=cls||"";if(text!==undefined)el.textContent=text;return el;};
+  const { node } = window.BotsTeamDom;
   const copy=value=>JSON.parse(JSON.stringify(value));
   const empty=()=>({revision:0,servers:[],signed_in:[]});
   const oauthCapable=server=>server.type==="http"&&!Object.keys(server.headers||{}).some(key=>key.toLowerCase()==="authorization");
@@ -47,7 +47,9 @@
         const bar=node("div","mcp-toolbar");
         bar.append(this.button(this.text("添加服务","Add server"),()=>{if(!this.canLeave())return;this.selected="";this.edit({id:"",type:"stdio",enabled:false},"project");}),this.button(this.text("重新加载","Reload"),()=>{if(!this.canLeave())return;this.loaded=false;this.load();}));
         bar.append(this.button(this.text("导入配置","Import config"),()=>this.interchange(false,"project")),this.button(this.text("导出配置（无密钥）","Export config (no secrets)"),()=>this.interchange(true,"project")));
-        this.root.append(node("h4","",this.text("项目服务","Project servers")),bar,this.lists.project,node("h4","",this.text("此项目中的全局服务","Global servers in this project")),this.lists.inherited);
+        this.root.append(node("h4","",this.text("项目服务","Project servers")),bar,this.lists.project);
+        this.root.append(node("p","field-hint",this.text("Pi 的 gopls、Serena、ast-grep 代码查询默认用于本地和 Remote SSH 项目，无需添加 MCP 服务。工具在项目所在主机按需启动。","Pi code queries (gopls, Serena, ast-grep) are built in for local and Remote SSH projects. No MCP setup is needed; tools start on the project host when used.")));
+        this.root.append(node("h4","",this.text("此项目中的全局服务","Global servers in this project")),this.lists.inherited);
       }
       const gbar=node("div","mcp-toolbar");
       gbar.append(this.button(this.text("添加全局服务","Add global server"),()=>{if(!this.canLeave())return;this.selected="";this.edit({id:"",type:"stdio",enabled:false},"global");}),this.button(this.text("导入到全局","Import to global"),()=>this.interchange(false,"global")),this.button(this.text("导出全局（无密钥）","Export global (no secrets)"),()=>this.interchange(true,"global")));
@@ -110,12 +112,15 @@
       const url=this.field("mcp-url","Streamable HTTP URL",server.url,"url"),headers=this.secrets("HTTP headers",server.headers),query=this.secrets(this.text("URL 查询参数（私密，如 apiKey）","URL query parameters (private, e.g. apiKey)"),server.query);sections.http.append(url.wrap,headers.group,query.group);
       const timeout=this.field("mcp-timeout",this.text("单次请求超时（秒，1–600，留空=60）","Request timeout (seconds, 1–600, blank = 60)"),server.timeout?String(server.timeout):"","number");
       const exposures=this.choices(this.text("工具暴露方式","Tool exposure"),[["direct",this.text("直接声明","Direct")],["deferred",this.text("按需搜索（tool_search）","Deferred (tool_search)")]],exposure,value=>{exposure=value;});
+      const tools=this.field("mcp-allowed-tools",this.text("允许的工具（每行一个原始工具名；留空允许全部工具）","Allowed tools (one original tool name per line; blank allows all tools)"),(server.allowed_tools||[]).join("\n"),"textarea");
       const enabled=node("label","model-reasoning-toggle"),checkbox=node("input");checkbox.id="mcp-enabled";checkbox.type="checkbox";checkbox.checked=!!server.enabled;checkbox.disabled=this.busy||!this.loaded;checkbox.addEventListener("change",()=>{this.dirty=true;});enabled.append(checkbox,node("span","",scope==="global"?this.text("默认在所有项目启用（各项目可单独关闭）","On by default in every project (each project can switch it off)"):this.text("为后续任务启用","Enable for future tasks")));
       const actions=node("div","mcp-actions");
       this.readDraft=()=>{
         const result={id:id.input.value.trim(),type,enabled:checkbox.checked};
         const seconds=timeout.input.value.trim();if(seconds){const n=Number(seconds);if(!Number.isInteger(n)||n<1||n>600)throw new Error(this.text("超时须为 1–600 的整数秒","Timeout must be a whole number of seconds, 1–600"));result.timeout=n;}
         if(exposure==="deferred")result.exposure="deferred";
+        const names=tools.input.value.split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
+        if(names.length||server.allowed_tools)result.allowed_tools=names;
         if(type==="stdio"){let parsed;try{parsed=JSON.parse(args.input.value);}catch{throw new Error(this.text("参数必须是 JSON 字符串数组","Arguments must be a JSON string array"));}if(!Array.isArray(parsed)||parsed.some(value=>typeof value!=="string"))throw new Error(this.text("参数必须是字符串数组","Arguments must be a string array"));Object.assign(result,{command:command.input.value.trim(),args:parsed,cwd:cwd.input.value.trim(),env:env.values()});}
         else{const q=query.values();Object.assign(result,{url:url.input.value.trim(),headers:headers.values(),...(Object.keys(q).length?{query:q}:{})});}
         return result;
@@ -130,7 +135,7 @@
       }
       if(this.selected)actions.append(this.button(this.text("删除","Delete"),()=>this.remove(),"grok-btn grok-btn-danger"));
       const hints=node("p","field-hint",this.text("仅支持字面量配置：不执行 !command，也不展开 ${变量}（仅 ${workspaceFolder} 与 ~/ 会替换）。密钥请放私密字段（env、headers、URL 查询参数），勿放参数。移除字段可删除密钥；留空保留。HTTP 服务若没有 Authorization 头，可用 OAuth 登录；任务从不自行打开浏览器。工具多时可选“按需搜索”：模型先用 tool_search 加载，每次调用仍需授权。","Literal configuration only: no !command or ${variables} (only ${workspaceFolder} and ~/ are replaced). Keep credentials in private fields (env, headers, URL query), not arguments. Remove a field to delete its secret; blank keeps it. HTTP servers without an Authorization header can use OAuth Sign in; tasks never open a browser. For servers with many tools choose Deferred: the model loads them with tool_search; every call is still authorized."));
-      this.form.append(node("h4","",scope==="global"?this.text("全局服务","Global server"):this.text("项目服务","Project server")),id.wrap,transports,sections.stdio,sections.http,timeout.wrap,exposures,enabled,hints,actions);setType(type);this.renderList();
+      this.form.append(node("h4","",scope==="global"?this.text("全局服务","Global server"):this.text("项目服务","Project server")),id.wrap,transports,sections.stdio,sections.http,timeout.wrap,exposures,tools.wrap,enabled,hints,actions);setType(type);this.renderList();
     }
     interchange(exporting,scope){
       if(this.busy||!this.loaded||!this.canLeave())return;
@@ -138,6 +143,7 @@
       this.scope=scope;this.selected="";this.dirty=false;this.form.replaceChildren();this.readDraft=null;
       const servers=()=>this.list(scope).servers;
       const hint=node("p","field-hint",exporting?this.text("导出全部服务，不含启用状态；env/headers/查询参数值全部清空，须在目标工具重新填写。参数和 URL 是原值，分享前仍应检查。","Exports all servers without enable state; env/header/query values are empty. Re-enter them in the target client. Arguments and URLs are unchanged: inspect before sharing."):this.text("支持 Claude/Cursor mcpServers、VS Code servers、OpenCode mcp 的 JSON。${变量}/${input:…}/{env:…} 不会导入：对应私密字段留空，保存后填写。不会读取其他应用配置、安装或连接服务；不要分享含密钥的 JSON。","Accepts Claude/Cursor mcpServers, VS Code servers and OpenCode mcp JSON. ${VAR}/${input:…}/{env:…} values are never imported: the private field stays empty for you to fill after saving. No other app files are read; no install or connection. Never share secret-bearing JSON."));
+      if(exporting&&servers().some(s=>s.allowed_tools?.length))hint.append(node("span","",this.text(" 工具白名单是 BotsTeam 字段，其他客户端可能忽略；启用前请在目标端重新确认。"," Tool allowlists are BotsTeam-specific. Other clients may ignore them; check before enabling.")));
       const input=this.field("mcp-interchange-json",this.text("MCP 配置 JSON","MCP configuration JSON"),exporting?interop.exportConfig(servers()):"","textarea");input.input.rows=9;input.input.readOnly=exporting;
       const summary=node("pre","field-hint"),actions=node("div","mcp-actions");
       if(exporting){
@@ -169,7 +175,7 @@
     }
     async save(){
       if(this.busy||!this.loaded||this.scope==="project"&&this.projectID!==this.current())return;
-      try{const server=this.readDraft();if(server.enabled&&!confirm(this.text("启用后，任务可请求连接该 MCP。程序使用你的系统账号，HTTP 会联网，不是沙箱。连接/调用仍受项目授权控制。继续？","Enable this MCP for task connection requests? Programs use your OS account; HTTP uses the network, not a sandbox. Connection/calls still require project permission. Continue?")))return;
+      try{const server=this.readDraft();if(!server)return;if(server.enabled&&!confirm(this.text("启用后，任务可请求连接该 MCP。程序使用你的系统账号，HTTP 会联网，不是沙箱。连接/调用仍受项目授权控制。继续？","Enable this MCP for task connection requests? Programs use your OS account; HTTP uses the network, not a sandbox. Connection/calls still require project permission. Continue?")))return;
         const previous=this.selected;this.selected=server.id;const ok=await this.persist([...this.list().servers.filter(item=>item.id!==previous),server]);if(!ok)this.selected=previous;
       }catch(error){this.feedback(error.message);}
     }

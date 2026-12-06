@@ -22,13 +22,39 @@
     }
     el(id) { return document.getElementById(id); }
     text(zh, en) { return this.options.language() === "en" ? en : zh; }
+    // Read capability contract first (Antigravity /compact takes no retention notes).
+    caps(state = this.options.state()) { return window.BotsTeamCapabilities?.of(state.employee) || null; }
+    native(state = this.options.state()) { const c = this.caps(state); return c ? c.runtime === "antigravity-acp" : state.employee?.provider_id === "antigravity-acp"; }
+    allowsNotes(state = this.options.state()) { const c = this.caps(state); return c ? !!c.compact_retention_notes : !this.native(state); }
+    allowsNativeBrowser(state = this.options.state()) { const c = this.caps(state); return c ? !!c.native_browser : this.native(state); }
+    compactHint(state) {
+      return this.native(state) ? this.text("压缩主会话上下文 · Antigravity 原生压缩", "Compact main-chat context · Antigravity native")
+        : this.text("压缩主会话上下文 · 可附保留重点", "Compact main-chat context · optional retention instructions");
+    }
     state() {
       const state = this.options.state();
       const roots = state.tasks.filter(task => !task.parent_id && task.assigned_employee_id === state.employee?.id);
-      roots.sort((a, b) => String(a.created_at || "").localeCompare(String(b.created_at || "")));
+      roots.sort((a, b) => String(a.created_at || "").localeCompare(String(b.created_at || "")) || String(a.id).localeCompare(String(b.id)));
       return { ...state, roots, root: roots.at(-1), busy: state.tasks.some(task => ["pending", "running"].includes(task.status)) || state.blocked };
     }
     isBusy() { return this.busyScope === this.scope && !!this.busyScope; }
+    // A switch can only act on the latest idle Pi root, never the older snapshot
+    // or estimated occupancy the ring may display while a new reading is pending.
+    switchKey(state = this.state()) {
+      if (!state.switchReady || !state.enabled || !state.root || state.root.kind || state.busy || this.busyScope || state.employee?.provider_id === "antigravity-acp") return null;
+      if (state.tasks.some(task => !["completed", "cancelled", "failed", "interrupted"].includes(task.status) || ["cleanup_unknown", "waiting_cleanup"].includes(task.phase))) return null;
+      return JSON.stringify([state.scope, state.navigation, state.modelRevision, state.root.id, state.employee.id, state.employee.provider_id, state.employee.model_id, state.employee.thinking_level]);
+    }
+    switchOffer(targetWindow) {
+      const state = this.state(), key = this.switchKey(state);
+      if (!key) return null;
+      const reading = this.snapshots.get(state.root.id)?.contextUsage, used = count(reading?.tokens);
+      const windows = [reading?.contextWindow, targetWindow].filter(size => count(size) > 0);
+      // Offer on sizeable absolute history or at the meter's warning band in
+      // either known window. This is a UI threshold, not a savings estimate.
+      if (!used || (used < 32768 && !windows.some(size => used >= size * 0.6))) return null;
+      return { key, used };
+    }
     refresh() {
       const state = this.state(), modelKey = `${state.employee?.id || ""}:${state.employee?.provider_id || ""}:${state.employee?.model_id || ""}`;
       const scope = `${state.scope}:${modelKey}`;
@@ -60,8 +86,9 @@
       const button = this.el("btn-context-compact"), compacting = this.busyScope === this.scope;
       button.textContent = compacting ? this.text("压缩中…", "Compacting…") : this.text("压缩上下文", "Compact context");
       button.disabled = !state.root || state.busy || !!this.busyScope;
-      button.title = state.busy ? this.text("会话忙碌，请等待任务结束后压缩", "Chat is busy; compact after its tasks finish") : this.text("压缩主会话上下文，也可输入 /compact [保留重点]", "Compact main-chat context, or type /compact [what to retain]");
+      button.title = state.busy ? this.text("会话忙碌，请等待任务结束后压缩", "Chat is busy; compact after its tasks finish") : this.native(state) ? this.text("压缩主会话上下文（Antigravity 原生 /compact）", "Compact main-chat context (Antigravity native /compact)") : this.text("压缩主会话上下文，也可输入 /compact [保留重点]", "Compact main-chat context, or type /compact [what to retain]");
       button.setAttribute("aria-busy", String(compacting));
+      this.options.onContextChange?.();
     }
     async load(taskID, scope = this.scope) {
       const request = ++this.request, version = this.versions.get(taskID) || 0;
@@ -84,8 +111,8 @@
     }
     compacted(taskID, result) {
       const estimate = count(result?.estimatedTokensAfter);
-      if (estimate === null || estimate === 0) return;
-      this.estimates.set(taskID, estimate);
+      if (estimate > 0) this.estimates.set(taskID, estimate);
+      else this.estimates.delete(taskID); // Successful compaction invalidates the old reading, even without an estimate.
       if (this.estimates.size > 100) this.estimates.delete(this.estimates.keys().next().value);
       if (this.state().root?.id !== taskID && !this.snapshots.has(taskID)) return;
       const previous = this.snapshots.get(taskID);
@@ -93,18 +120,21 @@
       this.versions.set(taskID, (this.versions.get(taskID) || 0) + 1);
       this.render();
     }
-    async compact(instructions = "") {
+    async compact(instructions = "", expectedSwitchKey = null) {
       const state = this.state(), scope = this.scope;
+      const stillHere = () => { const live = this.options.state(); return scope === this.scope && state.navigation === live.navigation && state.scope === live.scope; };
       const fail = message => { this.options.notice(message, true); return false; };
+      if (expectedSwitchKey && this.switchKey(state) !== expectedSwitchKey) return false;
       if (!state.root) return fail(this.text("主会话尚无可压缩的上下文。", "No main-chat context is available to compact yet."));
       if (state.busy || this.busyScope) return fail(this.text("会话忙碌，请等待任务结束后再压缩。", "Chat is busy. Wait for its tasks to finish before compacting."));
       this.busyScope = scope; this.options.onBusy?.(); this.render(state);
-      this.el("main-context-feedback").textContent = this.text("正在使用 Pi 原生压缩…", "Using Pi native compaction…");
+      this.el("main-context-feedback").textContent = this.native(state) ? this.text("正在使用 Antigravity 原生压缩…", "Using Antigravity native compaction…") : this.text("正在使用 Pi 原生压缩…", "Using Pi native compaction…");
       try {
         const response = await this.options.api(`/api/tasks/${encodeURIComponent(state.root.id)}/compact`, { method: "POST", body: { instructions } });
         const data = await response.json();
-        if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
-        if (scope === this.scope) {
+        if (!response.ok) throw new Error(data?.error || `HTTP ${response.status}`);
+        if (expectedSwitchKey && !(count(data?.tokensBefore) > 0 || data?.firstKeptEntryId || data?.summary)) throw new Error(this.text("未收到压缩确认；未切换模型。", "No compaction receipt; model not switched."));
+        if (stillHere()) {
           this.compacted(state.root.id, data);
           const before = count(data.tokensBefore), after = count(data.estimatedTokensAfter);
           this.el("main-context-feedback").textContent = `${this.text("已压缩", "Compacted")}${before !== null && after !== null && after > 0 ? ` · ${tokens(before)} → ~${tokens(after)}` : ""}`;
@@ -112,7 +142,7 @@
         }
         return true;
       } catch (error) {
-        if (scope === this.scope) {
+        if (stillHere()) {
           this.el("main-context-feedback").textContent = this.text("压缩未完成", "Compaction did not complete");
           fail(`${this.text("压缩失败：", "Compaction failed: ")}${error.message}`);
         }
@@ -137,7 +167,7 @@
     }
     matches(text) {
       const lower = text.toLowerCase(), out = [];
-      if ("/compact".startsWith(lower)) out.push({ name: "compact", description: this.text("压缩主会话上下文 · 可附保留重点", "Compact main-chat context · optional retention instructions") });
+      if ("/compact".startsWith(lower)) out.push({ name: "compact", description: this.compactHint() });
       for (const skill of this.skills()) if (`/${skill.name}`.startsWith(lower) && out.length < 7) out.push(skill);
       return out;
     }
@@ -148,7 +178,7 @@
       this.el("slash-commands").hidden = !visible;
       input.setAttribute("aria-expanded", String(visible));
       this.el("btn-slash-compact").hidden = !items.some(item => item.name === "compact");
-      this.el("slash-compact-description").textContent = this.text("压缩主会话上下文 · 可附保留重点", "Compact main-chat context · optional retention instructions");
+      this.el("slash-compact-description").textContent = this.compactHint();
       const list = this.el("slash-skill-list");
       if (list?.replaceChildren) {
         list.replaceChildren(...items.filter(item => item.name !== "compact").map(item => {
@@ -183,9 +213,12 @@
       const parsed = command(text);
       if (parsed) return this.compact(parsed.instructions);
       const name = /^\/([a-z0-9]+(?:-[a-z0-9]+)*)(?:\s|$)/.exec(text.trim())?.[1];
+      if (this.allowsNativeBrowser() && name === "browser") return null;
       this.skills(); await this.skillLoad;
       if (name && this.skillList.some(skill => skill.name === name)) return null;
-      const names = ["/compact [保留重点]", ...this.skillList.slice(0, 8).map(skill => `/${skill.name}`)].join(", ");
+      const builtins = this.allowsNotes() ? ["/compact [保留重点]"] : ["/compact"];
+      if (this.allowsNativeBrowser()) builtins.push("/browser");
+      const names = [...builtins, ...this.skillList.slice(0, 8).map(skill => `/${skill.name}`)].join(", ");
       this.options.notice(this.text(`可用命令：${names}`, `Available commands: ${names.replace("保留重点", "what to retain")}`), true);
       return false;
     }

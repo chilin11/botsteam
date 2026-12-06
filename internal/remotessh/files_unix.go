@@ -3,6 +3,8 @@
 package remotessh
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"golang.org/x/sys/unix"
@@ -10,7 +12,6 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"syscall"
 )
 
 type nativeRoot struct{ fd int }
@@ -119,12 +120,18 @@ func (n *nativeRoot) walk(p string, create bool) (int, string, error) {
 	return fd, parts[len(parts)-1], nil
 }
 func (n *nativeRoot) read(p string) (*os.File, error) {
+	return n.openRead(p, false)
+}
+
+// openRead pins each ancestor with parent and refuses links on the final open
+// too. Search accepts directories for WalkDir, never special files.
+func (n *nativeRoot) openRead(p string, allowDir bool) (*os.File, error) {
 	fd, name, e := n.parent(p)
 	if e != nil {
 		return nil, e
 	}
 	defer unix.Close(fd)
-	child, e := unix.Openat(fd, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	child, e := unix.Openat(fd, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_NOCTTY|unix.O_CLOEXEC, 0)
 	if errors.Is(e, unix.ELOOP) {
 		return nil, ErrEscape
 	}
@@ -136,7 +143,7 @@ func (n *nativeRoot) read(p string) (*os.File, error) {
 	}
 	f := os.NewFile(uintptr(child), name)
 	st, e := f.Stat()
-	if e != nil || !st.Mode().IsRegular() {
+	if e != nil || !(st.Mode().IsRegular() || allowDir && st.IsDir()) {
 		f.Close()
 		return nil, ErrEscape
 	}
@@ -265,6 +272,82 @@ func (n *nativeRoot) replace(p string, data []byte, expected string) error {
 	return unix.Fsync(fd)
 }
 
+// upload writes one piece of a new file into a private temporary file in the
+// pinned parent; the last piece verifies the digest and hard-links the result
+// to its name, which fails (ErrExists) instead of replacing an existing file.
+func (n *nativeRoot) upload(c UploadChunk) error {
+	walk := n.parent
+	if c.Offset == 0 && !c.Abort {
+		walk = n.parentCreate
+	}
+	fd, name, e := walk(c.Path)
+	if e != nil {
+		if c.Abort && errors.Is(e, os.ErrNotExist) {
+			return nil
+		}
+		return e
+	}
+	defer unix.Close(fd)
+	temp := ".botsteam-upload-" + c.Token
+	if c.Abort {
+		if e = unix.Unlinkat(fd, temp, 0); e != nil && !errors.Is(e, unix.ENOENT) {
+			return e
+		}
+		return nil
+	}
+	flags := unix.O_RDWR | unix.O_NOFOLLOW | unix.O_CLOEXEC
+	if c.Offset == 0 {
+		flags |= unix.O_CREAT | unix.O_EXCL
+	}
+	tmp, e := unix.Openat(fd, temp, flags, 0600)
+	if denied(e) {
+		return fmt.Errorf("%w: folder for %q is not writable", ErrPermission, name)
+	}
+	if errors.Is(e, unix.EEXIST) || errors.Is(e, unix.ENOENT) {
+		return ErrConflict // a restarted or foreign upload; the client aborts and retries
+	}
+	if e != nil {
+		return ErrEscape
+	}
+	f := os.NewFile(uintptr(tmp), temp)
+	defer f.Close()
+	fail := func(err error) error { _ = unix.Unlinkat(fd, temp, 0); return err }
+	var st unix.Stat_t
+	if e = unix.Fstat(tmp, &st); e != nil || st.Mode&unix.S_IFMT != unix.S_IFREG || st.Nlink != 1 || st.Size != c.Offset {
+		return fail(ErrConflict) // pieces must arrive in order, exactly once
+	}
+	if _, e = f.WriteAt(c.Data, c.Offset); e != nil {
+		return fail(e)
+	}
+	if c.Offset+int64(len(c.Data)) < c.Total {
+		return nil
+	}
+	if e = f.Sync(); e != nil {
+		return fail(e)
+	}
+	if _, e = f.Seek(0, io.SeekStart); e != nil {
+		return fail(e)
+	}
+	hash := sha256.New()
+	if read, err := io.Copy(hash, io.LimitReader(f, c.Total+1)); err != nil || read != c.Total || hex.EncodeToString(hash.Sum(nil)) != c.SHA256 {
+		return fail(errors.New("uploaded file checksum mismatch"))
+	}
+	if e = f.Chmod(os.FileMode(newFileMode())); e != nil {
+		return fail(e)
+	}
+	if e = unix.Linkat(fd, temp, fd, name, 0); e != nil {
+		if errors.Is(e, unix.EEXIST) {
+			return fail(ErrExists)
+		}
+		if denied(e) {
+			return fail(fmt.Errorf("%w: cannot create %q", ErrPermission, name))
+		}
+		return fail(e)
+	}
+	_ = unix.Unlinkat(fd, temp, 0)
+	return unix.Fsync(fd)
+}
+
 // writeInPlace keeps owner, group, mode and hard links of a file the SSH user
 // may write but does not own. It must still be the same inode that was checked.
 func writeInPlace(fd int, name string, checked *unix.Stat_t, data []byte) error {
@@ -288,24 +371,4 @@ func writeInPlace(fd int, name string, checked *unix.Stat_t, data []byte) error 
 		e = f.Sync()
 	}
 	return e
-}
-
-// openSearchRoot opens the workspace for a read-only walk and rejects a root
-// that no longer has the identity recorded when the workspace was registered.
-func openSearchRoot(canonical, identity string) (*os.Root, error) {
-	root, e := os.OpenRoot(canonical)
-	if e != nil {
-		return nil, e
-	}
-	st, e := root.Stat(".")
-	if e != nil {
-		root.Close()
-		return nil, e
-	}
-	sys, ok := st.Sys().(*syscall.Stat_t)
-	if !ok || fmt.Sprintf("%d:%d", sys.Dev, sys.Ino) != identity {
-		root.Close()
-		return nil, ErrEscape
-	}
-	return root, nil
 }

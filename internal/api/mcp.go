@@ -32,6 +32,10 @@ func (s *Server) mcpProject(w http.ResponseWriter, r *http.Request, id string, n
 	if !needRoot {
 		return "", true // configuration is keyed by project, not by its folder
 	}
+	if project.Workspace.IsRemote() {
+		writeError(w, 400, "host MCP connection tests require a local project; SSH paths are not host directories")
+		return "", false
+	}
 	if writeRootUnavailable(w, core.LocalRootUnavailable(project)) {
 		return "", false
 	}

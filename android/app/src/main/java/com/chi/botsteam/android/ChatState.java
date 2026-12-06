@@ -9,25 +9,34 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-/** One project's in-memory event projection. Cursor is never persisted without its text. */
+/** One stream's in-memory projection. Its cursor is never separated from its transcript. */
 final class ChatState {
-    final String project;
+    final String project, conversation;
+    long lastRead;
+    static final class ProjectData {
+        final InboxSnapshot<JSONObject> permissions = new InboxSnapshot<>(), questions = new InboxSnapshot<>();
+        long inboxAt;
+    }
+    final ProjectData common;
     long cursor;
     boolean streamLimited;
     /** True once a task snapshot arrived; an empty transcript before that is "loading", not "empty". */
-    boolean loaded;
+    boolean loaded, tasksFailed;
     /** True once the event stream reached its replay boundary (or gave up waiting for it). */
     boolean replayed;
     final LinkedHashMap<String, JSONObject> tasks = new LinkedHashMap<>();
     final LinkedHashMap<String, Run> runs = new LinkedHashMap<>();
     private final Map<String, StartupNotice> startupFailures = new LinkedHashMap<>();
     boolean startupSnapshotPending;
-    final LinkedHashMap<String, JSONObject> permissions = new LinkedHashMap<>();
-    final LinkedHashMap<String, JSONObject> questions = new LinkedHashMap<>();
+    final InboxSnapshot<JSONObject> permissions, questions;
     /** team_plan receipts keyed by the dispatching (parent) task, in event order. */
     final LinkedHashMap<String, List<JSONObject>> plans = new LinkedHashMap<>();
     final SteerState steering = new SteerState();
-    ChatState(String project) { this.project = project; }
+    ChatState(String project) { this(project, "", new ProjectData()); }
+    ChatState(String project, String conversation, ProjectData common) {
+        this.project = project; this.conversation = conversation; this.common = common;
+        permissions = common.permissions; questions = common.questions;
+    }
 
     static String string(JSONObject object, String key) {
         return object == null || object.isNull(key) ? "" : object.optString(key, "");
@@ -60,7 +69,8 @@ final class ChatState {
         LinkedHashMap<String, JSONObject> replacement = new LinkedHashMap<>();
         for (int i = 0; i < values.length(); i++) {
             JSONObject task = values.optJSONObject(i);
-            if (task != null && project.equals(string(task, "project_id")) && !string(task, "id").isEmpty()) replacement.put(string(task, "id"), task);
+            if (task != null && project.equals(string(task, "project_id")) && !string(task, "id").isEmpty()
+                    && (conversation.isEmpty() || belongs(task, conversation, "", false))) replacement.put(string(task, "id"), task);
         }
         tasks.clear(); tasks.putAll(replacement); loaded = true;
     }
@@ -92,11 +102,10 @@ final class ChatState {
         }
         if (id <= cursor) return;
         cursor = id;
-        if (type.startsWith("permission_")) {
-            JSONObject value = json(payload); if (!string(value, "id").isEmpty()) permissions.put(string(value, "id"), value); return;
-        }
-        if (type.startsWith("question_")) {
-            JSONObject value = json(payload); if (!string(value, "id").isEmpty()) questions.put(string(value, "id"), value); return;
+        if (type.startsWith("permission_") || type.startsWith("question_")) {
+            InboxSnapshot<JSONObject> inbox = type.startsWith("permission_") ? permissions : questions;
+            inbox.changed();
+            JSONObject value = json(payload); if (!string(value, "id").isEmpty()) inbox.rows.put(string(value, "id"), value); return;
         }
         if (type.equals("team_plan")) {
             // Durable Leader plan receipt (run_id is empty): the only source of real pipeline stages.
@@ -127,6 +136,13 @@ final class ChatState {
             case "thinking_delta": run.append(run.thinking, payload, id, string(event, "created_at")); break;
             case "run_starting": run.employee = payload; break;
             case "task_phase": run.phase = string(json(payload), "phase"); break;
+            case "model_fallback": case "model_fallback_skipped": {
+                JSONObject f = json(payload);
+                String from = modelRef(f, "from_provider", "from_model"), to = modelRef(f, "to_provider", "to_model");
+                String skipped = type.equals("model_fallback_skipped") ? string(f, "reason") : "";
+                if (!from.isEmpty() && !to.isEmpty() && (!type.equals("model_fallback_skipped") || !skipped.isEmpty())) run.fallback = new String[]{from, to, string(f, "code"), skipped};
+                break;
+            }
             case "auto_retry_start": {
                 JSONObject retry = json(payload);
                 run.retry = ProviderNotice.retry(string(retry, "category"), retry.opt("status"), string(retry, "detail"),
@@ -148,7 +164,7 @@ final class ChatState {
                 if (type.equals("task_failed")) {
                     JSONObject f = result.optJSONObject("pi_failure");
                     run.failure = f == null ? ProviderNotice.legacyFailure(string(result, "summary"))
-                            : ProviderNotice.failure(string(f, "source"), string(f, "code"), f.opt("status"), string(f, "detail"));
+                            : ProviderNotice.failure(string(f, "source"), string(f, "code"), f.opt("status"), string(f, "detail"), f.opt("reset_seconds"));
                     // Retain only the legacy SSH marker for the existing reconnect action, never the error text.
                     run.summary = SshState.offlineSummary(string(result, "summary")) ? SshState.OFFLINE_PREFIX : "";
                     if (MemberTranscript.escalated(string(result, "summary")) && f == null) run.summary = string(result, "summary");
@@ -158,6 +174,10 @@ final class ChatState {
                 break;
             default: break;
         }
+    }
+    private static String modelRef(JSONObject f, String provider, String model) {
+        String p = string(f, provider), m = string(f, model);
+        return p.isEmpty() || m.isEmpty() || p.length() > 256 || m.length() > 256 ? "" : p + "/" + m;
     }
     List<JSONObject> active(String conversation, String bot, boolean direct) {
         List<JSONObject> result = new ArrayList<>();
@@ -208,14 +228,14 @@ final class ChatState {
                 String ownerRun = string(owner, "run_id");
                 boolean current = ownerRun.isEmpty() ? run == latest.get(run.task) : run.id.equals(ownerRun);
                 boolean member = !direct && !run.task.equals(taskId);
-                boolean prior = status.equals("failed") && run.status.isEmpty() && !current;
+                boolean prior = status.equals("failed") && run.status.isEmpty() && !current && run.fallback == null;
                 String text = run.reply.isEmpty() ? run.text.toString() : run.reply;
                 if (text.isEmpty() && !status.equals("failed")) text = run.summary;
                 if (text.isEmpty() && member && current && status.equals("completed")) {
                     text = string(owner, "result_summary");
                     if (text.isEmpty()) text = string(owner.optJSONObject("handoff"), "headline");
                 }
-                if (text.isEmpty() && terminal(status) && run.tools.isEmpty() && run.thinking.length() == 0
+                if (text.isEmpty() && terminal(status) && run.tools.isEmpty() && run.thinking.length() == 0 && run.fallback == null
                         && (!status.equals("failed") || prior)) continue;
                 Message message = new Message(run.key, run.task, run.id, false, text, string(owner, "assigned_employee_id"), status, run)
                         .member(member).at(run.time.isEmpty() ? string(owner, "created_at") : run.time);
@@ -258,6 +278,8 @@ final class ChatState {
         /** Arrival order of speech and tool calls, so tool groups fold between paragraphs. */
         final List<Segment> segments = new ArrayList<>();
         ProviderNotice retry, failure;
+        /** {from, to, code, skipped reason} of a same-Bot model fallback on this Run, or null. */
+        String[] fallback;
         boolean retryActive;
         boolean truncated;
         boolean speechBreak;
@@ -328,6 +350,9 @@ final class ChatState {
                     && (failure == null || failure == ProviderNotice.UNKNOWN_FAILURE)) return ""; // Work escalated, not a provider failure.
             if (status.equals("failed") && startup != null) return startup.text(zh);
             ProviderNotice retry = run == null ? null : run.retry;
+            String fallback = run == null || run.fallback == null ? "" : ProviderNotice.fallbackText(run.fallback[0], run.fallback[1], run.fallback[2], run.fallback[3], zh);
+            if (!fallback.isEmpty() && (run.fallback[3].isEmpty() || !status.equals("failed"))) return fallback;
+            if (!fallback.isEmpty()) return (failure == null ? ProviderNotice.UNKNOWN_FAILURE : failure).failureText(zh, retry) + "\n" + fallback;
             if (status.equals("failed")) return (failure == null ? ProviderNotice.UNKNOWN_FAILURE : failure).failureText(zh, retry);
             return retry == null || terminal(status) ? "" : retry.retryText(zh, run.retryActive);
         }

@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"botsteam/internal/fileidentity"
 )
 
 var ErrDenied = errors.New("permission denied")
@@ -29,15 +31,17 @@ func ValidCapability(s string) bool { return capabilities[s] }
 
 // Run identity is supplied by Go, never by the model or a plugin.
 type Run struct {
-	RunID            string          `json:"run_id"`
-	TaskID           string          `json:"task_id"`
-	ProjectID        string          `json:"project_id"`
-	EmployeeID       string          `json:"employee_id"`
-	Root             string          `json:"-"`
-	Context          context.Context `json:"-"`
-	MCPServers       []string        `json:"-"` // immutable Go-owned server allowlist, never model input
-	ToolCapabilities []string        `json:"-"` // frozen role-native tool groups; nil is legacy all
-	WorkspaceMissing string          `json:"-"` // deleted/moved project folder: every workspace tool is refused
+	RunID            string              `json:"run_id"`
+	TaskID           string              `json:"task_id"`
+	ProjectID        string              `json:"project_id"`
+	EmployeeID       string              `json:"employee_id"`
+	Root             string              `json:"-"`
+	Context          context.Context     `json:"-"`
+	MCPServers       []string            `json:"-"` // immutable Go-owned server allowlist, never model input
+	MCPAllowedTools  map[string][]string `json:"-"` // restricted servers only; also excludes their shared resource access
+	ToolCapabilities []string            `json:"-"` // frozen role-native tool groups; nil is legacy all
+	ReadOnly         bool                `json:"-"` // task-level read-only downgrade: forbids writes, shell, plugins/MCP, memory/skill saves
+	WorkspaceMissing string              `json:"-"` // deleted/moved project folder: every workspace tool is refused
 }
 type Request struct {
 	ID         string    `json:"id"`
@@ -57,14 +61,21 @@ type entry struct {
 	decision chan bool
 }
 type lease struct {
-	runID    string
-	gate     chan struct{}
-	newClaim string // file claim created by this call; dropped if the call is aborted
+	runID string
+	gate  chan struct{}
+	file  *claim
 }
+
+type fileKey struct{ authority, path string }
 
 // claim records which live run is changing a file while teammates run in parallel.
 type claim struct {
 	runID, taskID, employeeID string
+	key                       fileKey
+	resource                  string // original spelling for the UI; never includes the authority scope
+	gate                      chan struct{}
+	pending                   int // includes same-run callers waiting on the gate
+	committed                 bool
 }
 
 // ErrClaimed means another live run in the same workspace owns the file.
@@ -77,7 +88,7 @@ type Broker struct {
 	requests      map[string]*entry
 	gates         map[string]chan struct{}
 	leases        map[string]lease
-	claims        map[string]claim // absolute file path -> owning run
+	claims        map[fileKey]*claim
 	ttl           time.Duration
 	audit         func(Request)
 	policies      map[string]Policy
@@ -90,7 +101,7 @@ func New(ttl time.Duration, audit func(Request)) *Broker {
 	if ttl <= 0 {
 		ttl = 2 * time.Minute
 	}
-	return &Broker{runs: map[string]Run{}, requests: map[string]*entry{}, gates: map[string]chan struct{}{}, leases: map[string]lease{}, claims: map[string]claim{}, ttl: ttl, audit: audit}
+	return &Broker{runs: map[string]Run{}, requests: map[string]*entry{}, gates: map[string]chan struct{}{}, leases: map[string]lease{}, claims: map[fileKey]*claim{}, ttl: ttl, audit: audit}
 }
 func randomID() string {
 	var b [24]byte
@@ -101,6 +112,13 @@ func randomID() string {
 }
 func (b *Broker) Register(ctx context.Context, run Run) (string, func()) {
 	run.MCPServers = append([]string(nil), run.MCPServers...)
+	if run.MCPAllowedTools != nil {
+		frozen := make(map[string][]string, len(run.MCPAllowedTools))
+		for id, names := range run.MCPAllowedTools {
+			frozen[id] = slices.Clone(names)
+		}
+		run.MCPAllowedTools = frozen
+	}
 	run.ToolCapabilities = slices.Clone(run.ToolCapabilities)
 	token := randomID()
 	run.Context = ctx
@@ -163,7 +181,7 @@ func (b *Broker) activeLocked(run Run) bool {
 // Begin serializes side-effecting plugin calls across all runs of the same project.
 // The lease lasts until the matching tool_result (or run cancellation), not approval alone.
 func (b *Broker) Begin(ctx context.Context, run Run, callID string) error {
-	return b.begin(ctx, run, callID, run.ProjectID)
+	return b.begin(ctx, run, callID, nil)
 }
 
 // BeginFile claims an absolute file path for this run and serializes writes to that
@@ -171,31 +189,65 @@ func (b *Broker) Begin(ctx context.Context, run Run, callID string) error {
 // already claimed by another live run is rejected instead of silently overwritten.
 // Claims last for the whole run because a member's later edits build on its earlier ones.
 func (b *Broker) BeginFile(ctx context.Context, run Run, callID, path string) error {
+	return b.beginFile(ctx, run, callID, fileKey{path: fileidentity.Local(path)}, path)
+}
+
+// BeginSSHFile scopes the absolute remote path by verified authority, not project
+// or root: nested checkouts on the same host can still address the same file.
+func (b *Broker) BeginSSHFile(ctx context.Context, run Run, callID, authority, path string) error {
+	if authority == "" {
+		return errors.New("SSH authority required")
+	}
+	return b.beginFile(ctx, run, callID, fileKey{authority, path}, path)
+}
+
+func (b *Broker) beginFile(ctx context.Context, run Run, callID string, key fileKey, resource string) error {
 	b.mu.Lock()
-	if c, ok := b.claims[path]; ok && c.runID != run.RunID {
+	if !b.activeLocked(run) {
+		b.mu.Unlock()
+		return ErrInactive
+	}
+	c := b.claims[key]
+	if c == nil && key.authority == "" {
+		for held, other := range b.claims {
+			if held.authority == "" && fileidentity.Equal(held.path, key.path) {
+				key, c = held, other
+				break
+			}
+		}
+	}
+	if c != nil && c.runID != run.RunID {
 		if b.liveRunLocked(c.runID) {
 			b.mu.Unlock()
-			return fmt.Errorf("%w: %s is owned by member %s (task %s) running in parallel; do not edit it or work around this with shell. Continue with your own files and report the needed change", ErrClaimed, path, c.employeeID, c.taskID)
+			return fmt.Errorf("%w: %s is owned by member %s (task %s) running in parallel; do not edit it or work around this with shell. Continue with your own files and report the needed change", ErrClaimed, resource, c.employeeID, c.taskID)
 		}
-		delete(b.claims, path)
+		c = nil
 	}
-	_, owned := b.claims[path]
-	created := !owned && b.activeLocked(run)
-	if created {
-		b.claims[path] = claim{run.RunID, run.TaskID, run.EmployeeID}
+	if c == nil {
+		c = &claim{runID: run.RunID, taskID: run.TaskID, employeeID: run.EmployeeID, key: key, resource: resource, gate: make(chan struct{}, 1)}
+		b.claims[key] = c
 	}
+	c.pending++
 	b.mu.Unlock()
-	err := b.begin(ctx, run, callID, run.ProjectID+"\x00"+path)
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if err != nil && created && b.claims[path].runID == run.RunID {
-		delete(b.claims, path)
-	}
-	if l, ok := b.leases[run.RunID+":"+callID]; err == nil && ok && created {
-		l.newClaim = path
-		b.leases[run.RunID+":"+callID] = l
+	err := b.begin(ctx, run, callID, c)
+	if err != nil {
+		b.mu.Lock()
+		b.finishClaim(c, false)
+		b.mu.Unlock()
 	}
 	return err
+}
+
+// Called under b.mu: an aborted call cannot drop a sibling's pending ownership.
+func (b *Broker) finishClaim(c *claim, success bool) {
+	if c == nil {
+		return
+	}
+	c.pending--
+	c.committed = c.committed || success
+	if c.pending == 0 && !c.committed && b.claims[c.key] == c {
+		delete(b.claims, c.key)
+	}
 }
 
 // Abort releases a call that was denied before execution and drops any file claim
@@ -207,9 +259,7 @@ func (b *Broker) Abort(run Run, callID string) {
 	if l, ok := b.leases[key]; ok {
 		<-l.gate
 		delete(b.leases, key)
-		if l.newClaim != "" && b.claims[l.newClaim].runID == run.RunID {
-			delete(b.claims, l.newClaim)
-		}
+		b.finishClaim(l.file, false)
 	}
 }
 
@@ -218,10 +268,10 @@ func (b *Broker) Claims(projectID string) map[string]string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	out := map[string]string{}
-	for path, c := range b.claims {
+	for _, c := range b.claims {
 		for _, r := range b.runs {
 			if r.RunID == c.runID && r.ProjectID == projectID {
-				out[path] = c.taskID
+				out[c.resource] = c.taskID
 			}
 		}
 	}
@@ -235,7 +285,7 @@ func (b *Broker) liveRunLocked(runID string) bool {
 	}
 	return false
 }
-func (b *Broker) begin(ctx context.Context, run Run, callID, gateKey string) error {
+func (b *Broker) begin(ctx context.Context, run Run, callID string, file *claim) error {
 	if callID == "" || len(callID) > 256 {
 		return errors.New("tool call ID required")
 	}
@@ -249,10 +299,15 @@ func (b *Broker) begin(ctx context.Context, run Run, callID, gateKey string) err
 		b.mu.Unlock()
 		return errors.New("duplicate tool call")
 	}
-	gate := b.gates[gateKey]
-	if gate == nil {
-		gate = make(chan struct{}, 1)
-		b.gates[gateKey] = gate
+	var gate chan struct{}
+	if file != nil {
+		gate = file.gate
+	} else {
+		gate = b.gates[run.ProjectID]
+		if gate == nil {
+			gate = make(chan struct{}, 1)
+			b.gates[run.ProjectID] = gate
+		}
 	}
 	b.mu.Unlock()
 	var runDone <-chan struct{}
@@ -276,7 +331,7 @@ func (b *Broker) begin(ctx context.Context, run Run, callID, gateKey string) err
 		<-gate
 		return errors.New("duplicate tool call")
 	}
-	b.leases[key] = lease{runID: run.RunID, gate: gate}
+	b.leases[key] = lease{runID: run.RunID, gate: gate, file: file}
 	return nil
 }
 
@@ -291,6 +346,7 @@ func (b *Broker) Release(run Run, callID string) {
 	if l, ok := b.leases[key]; ok {
 		<-l.gate
 		delete(b.leases, key)
+		b.finishClaim(l.file, true)
 	}
 }
 func (b *Broker) Ask(ctx context.Context, run Run, capability, resource, reason string) error {
@@ -394,6 +450,21 @@ func (b *Broker) List(projectID string) []Request {
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
 	return out
 }
+
+// PendingRuns returns the run IDs with an unanswered request: the cheap view
+// status polling needs, without copying and sorting settled requests.
+func (b *Broker) PendingRuns() map[string]bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	out := map[string]bool{}
+	for _, e := range b.requests {
+		if e.request.Status == "pending" {
+			out[e.request.RunID] = true
+		}
+	}
+	return out
+}
+
 func (b *Broker) record(r Request) {
 	if b.audit != nil {
 		b.audit(r)

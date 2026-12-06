@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"botsteam/internal/core"
 	"botsteam/internal/piruntime"
 )
 
@@ -36,6 +37,8 @@ var subscriptionLogins = struct {
 }{byID: map[string]*piruntime.OAuthLogin{}}
 
 func (s *Server) registerSubscriptionRoutes() {
+	s.mux.HandleFunc("GET /api/workbuddy/{region}", s.workBuddySettings)
+	s.mux.HandleFunc("POST /api/workbuddy/{region}/{action}", s.workBuddySettings)
 	s.mux.HandleFunc("GET /api/subscriptions", s.handleListSubscriptions)
 	s.mux.HandleFunc("POST /api/subscriptions/{id}/login", s.handleStartSubscriptionLogin)
 	s.mux.HandleFunc("GET /api/subscriptions/{id}/catalog", s.handleSubscriptionCatalog)
@@ -73,6 +76,10 @@ func (s *Server) handleListProviders(w http.ResponseWriter, r *http.Request) {
 		}
 		views = append(views, providerView{ID: id, Kind: "subscription", Models: models})
 	}
+	views = s.appendWorkBuddyProviders(views, mf, enabled)
+	if view, ok := s.antigravityProviderView(); ok {
+		views = append(views, view)
+	}
 	sort.Slice(views, func(i, j int) bool { return views[i].ID < views[j].ID })
 	writeJSON(w, http.StatusOK, views)
 }
@@ -107,6 +114,14 @@ func (s *Server) guardSubscriptionProviderID(next http.HandlerFunc) http.Handler
 		}
 		if inUse {
 			writeError(w, http.StatusConflict, "provider id "+id+" is used by a subscription sign-in; choose another id")
+			return
+		}
+		if piruntime.WorkBuddyRegion(id) != "" {
+			writeError(w, http.StatusConflict, "provider id is reserved for WorkBuddy subscriptions")
+			return
+		}
+		if core.IsACPProvider(id) {
+			writeError(w, http.StatusConflict, "provider id "+id+" is reserved for Antigravity; choose another id")
 			return
 		}
 		r.Body = io.NopCloser(bytes.NewReader(body))

@@ -2,7 +2,7 @@
 
 ## 分层与状态所有权
 
-BotsTeam 保留 Go + SQLite 控制面、唯一 Pi 编码运行时、vanilla JS 网页、Electron 宿主和原生 Android。按职责增加内聚模块，不为了统一目录或减少行数迁移框架。
+BotsTeam 保留 Go + SQLite 控制面、默认 Pi 编码运行时（及可选的官方 Antigravity ACP 适配 `internal/acp`）、vanilla JS 网页、Electron 宿主和原生 Android。按职责增加内聚模块，不为了统一目录或减少行数迁移框架。
 
 ```text
 web/ 或 android/ ── HTTP / SSE ── internal/api
@@ -65,6 +65,12 @@ resources/extensions/control.ts ── Pi 工具与 Go 权限/执行 API 之间�
 
 `internal/engine/run_events.go` 集中可靠订阅、消息边界、文字/思考合批、工具变更观测及单一统计刷新 worker。`lifecycle.go` 保留唯一关闭顺序：停止刷新 → 最终统计 → 关闭 Client → 排空事件/清理 → 终态事务。提取事件处理不能改变这条顺序、可靠订阅或 SSH unknown 隔离。
 
+### 会话历史：任务快照与事件流
+
+- `/api/tasks?project_id=P[&conversation_id=C]`：不传 C 保留项目视图；传 C 只返回这段对话的根任务和成员。列表按批读取附件元数据、Loop、控制和清理状态。桌面工作台仍需项目任务快照来驱动跨会话的侧栏和控制；它不是单独的聊天正文库。
+- `/api/events?project_id=P&conversation_id=C&after_id=N`：只回放 C 的事件；`stream_ready` 把历史和实时分开。可加 `project_updates=1` 接收其他会话的实时状态变动提示：`event: project_update`，`data: {}`，不带任务身份或正文。`stream_ready.after_id` 是本次读取已追平的水位，即便其他会话有更高事件号也不会一直等待。游标只能配合**相同项目、相同会话的已有投影**复用；不能跨会话取最大值。
+- SSE 每页最多 200 条是传输分批，不是丢弃较早事件或按轮懒加载。桌面冷进入所选普通会话不依赖归档列表成功；12 秒是慢提示，不是请求失败或数据库超时。Android 任务正文、权限、待回答问题独立刷新，审批写请求不因读取恢复而重放。
+
 ### Android 任务命令
 
 `TaskCommands.java` 是不依赖 Android UI 的请求模块，集中 `create/stop/cancel` 的路径、不可变 payload 和单次发送；`MainActivity` 保留线程、busy、错误反馈和展示。
@@ -76,7 +82,7 @@ resources/extensions/control.ts ── Pi 工具与 Go 权限/执行 API 之间�
 ## 新功能放在哪里
 
 1. **新增 API/领域行为**：先明确 `core` 契约；按领域在 `api/<feature>.go` 接入现有路由/鉴权；调度进 `engine`，事务进 `store`，测试放同包 `*_test.go`。不在前端补偿服务端原子性。
-2. **新增 Pi 工具**：在 `resources/extensions/control.ts` 做薄转发，Go 执行端复用能力授权和 Run scope。工具说明受字符预算限制；不要另加运行时。旧 SSH 扩展共有函数受 `control-ts-parity` 约束，不把它误当当前 SSH 主执行入口。
+2. **新增 Pi 工具**：在 `resources/extensions/control.ts` 做薄转发，Go 执行端复用能力授权和 Run scope。工具说明受字符预算限制；不要另加运行时。本地与 SSH 的 Pi 均运行在本机，共用这份 `control.ts`（旧远端 Pi 扩展已删除）。
 3. **新增网页功能**：沿用独立 `web/<feature>.js` 模块和显式依赖。新脚本加到 `web/index.html`，构造器提供方先于 `app.js`。VM 夹具使用该功能时也须加载真实模块，避免 stub 掩盖接入遗漏。
 4. **新增 Electron 能力**：新建窄模块，由 `main.cjs` 装配；IPC 限可信主 frame，并同步 `desktop/package.cjs` 白名单。第三方 vendor 保留源码/许可证，不手改机械生成代码。
 5. **新增 Android 任务操作**：优先扩展 `TaskCommands` 并补请求契约测试；连接/认证留在 `ApiClient`/现有安全模块。Activity 只处理用户意图，不散落业务端点。
@@ -84,7 +90,7 @@ resources/extensions/control.ts ── Pi 工具与 Go 权限/执行 API 之间�
 
 ## 接入检查
 
-- `npm run check`：工具预算、安全 DOM、桌面白名单、前端入口脚本存在/语法/重复/构造器加载顺序、图标名已定义（未定义的名字会静默回落成机器人图标）、共享扩展函数及大文件棘轮。入口规则不是完整 JS 依赖分析，真实页面验收仍必要。
+- `npm run check`：工具预算、安全 DOM、桌面白名单、前端入口脚本存在/语法/重复/构造器加载顺序、图标名已定义（未定义的名字会静默回落成机器人图标）及大文件棘轮。入口规则不是完整 JS 依赖分析，真实页面验收仍必要。
 - `node --test scripts/*.test.cjs`：现有 UI/协议回归；编辑器独立用例在 `scripts/file-editor.test.cjs`。
 - `BOTSTEAM_PI_PATH="$PWD/resources/pi-engine/pi" go test -count=1 -race ./...`、`go vet ./...`；开发时先选最小相关模块，集成负责人再集中做发布检查。
 - `npm run desktop:test`：隔离 Electron/Chromium 宿主验证，不使用正式数据库或付费模型。
@@ -97,4 +103,4 @@ resources/extensions/control.ts ── Pi 工具与 Go 权限/执行 API 之间�
 - 本地 Run 准备仍在 `main.go` 闭包，远端准备属于 `api.Server`，存在对象装配回环；后续先提取可独立测试的本地准备函数，不在发布前迁移整个远端服务。
 - `app.js` 仍含聊天编排、时间线渲染和权限审批卡片；`MainActivity` 仍含连接/流/导航。后续按真实功能边界逐步提取，不以一次清空入口或零大文件为目标。
 - 时间线卡片（`createChatCard`）里仍构建一套始终隐藏的「执行详情」区域（上下文仪表、打断/继续/改派按钮）：主对话已是纯发言视图，这些操作实际由工作台成员详情与成员栏提供。它被大量回归用例引用，发布后再连同用例一起收敛。
-- `style.css` 是按迭代叠加的单文件（约 1750 行），同一选择器在多处被后续规则覆盖；本轮只做定点修复。后续按区域拆分并合并重复断点，需配合真实页面截图回归。
+- `style.css` 是按迭代叠加的单文件（约 1640 行），同一选择器在多处被后续规则覆盖；本轮只做定点修复。后续按区域拆分并合并重复断点，需配合真实页面截图回归。

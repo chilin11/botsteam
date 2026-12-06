@@ -9,8 +9,9 @@
 //   node scripts/pi-engine.cjs install [--archive F]  # download (or use F), verify, replace, record inventory
 //
 // To upgrade: edit version/tag/sourceCommit/checksums/asset in darwin.json from the
-// official release, run install, then update windows.json and internal/remotessh/manifest.go
-// (scripts/pi-engine.test.cjs keeps the three pins on one version).
+// official release, run install, then update windows.json
+// (scripts/pi-engine.test.cjs keeps both pins on one version). SSH hosts never get a
+// remote Pi download; the remote runtime is unrelated to these pins.
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');

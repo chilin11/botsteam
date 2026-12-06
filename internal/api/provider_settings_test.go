@@ -105,10 +105,10 @@ func TestProviderDiscoveryHonorsCancellationAndUnsupportedProtocols(t *testing.T
 	cancel()
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { t.Error("canceled discovery reached server") }))
 	defer upstream.Close()
-	if _, err := piruntime.ProbeModels(ctx, "openai-completions", upstream.URL, ""); err == nil {
+	if _, err := piruntime.ProbeModelsWithAuth(ctx, "openai-completions", upstream.URL, "", false); err == nil {
 		t.Fatal("canceled request succeeded")
 	}
-	if _, err := piruntime.ProbeModels(context.Background(), "unsupported", upstream.URL, ""); err == nil {
+	if _, err := piruntime.ProbeModelsWithAuth(context.Background(), "unsupported", upstream.URL, "", false); err == nil {
 		t.Fatal("unsupported protocol guessed")
 	}
 }

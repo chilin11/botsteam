@@ -16,15 +16,35 @@ import (
 	"botsteam/internal/officialplugins/docreader"
 )
 
+// validAttachmentName accepts one plain filename; it is reused as the
+// workspace copy's name, so no separators, dot names or control characters.
+func validAttachmentName(name string) bool {
+	return name != "" && len(name) <= 255 && utf8.ValidString(name) && !strings.ContainsAny(name, "/\\:") && name != "." && name != ".." &&
+		strings.IndexFunc(name, unicode.IsControl) < 0 && !strings.HasSuffix(name, ".") && !strings.HasSuffix(name, " ")
+}
+
+// classifyAttachment accepts any file. Known formats small enough are also
+// understood (vision / extracted text); everything else is an opaque "file"
+// that only reaches the Bot as its workspace copy. data is nil above the
+// inline limit, so large files are never loaded into memory here.
+func classifyAttachment(name string, size int64, data []byte) (core.Attachment, string) {
+	if data != nil {
+		if a, text, err := validateAttachment(name, data); err == nil {
+			return a, text
+		}
+	}
+	return core.Attachment{Name: name, Size: size, Kind: "file", MIMEType: "application/octet-stream"}, ""
+}
+
 // validateAttachment never trusts a browser MIME header or a filename alone.
 func validateAttachment(name string, data []byte) (core.Attachment, string, error) {
 	a := core.Attachment{Name: name, Size: int64(len(data))}
 	fail := func(msg string) (core.Attachment, string, error) { return a, "", errors.New(msg) }
-	if name == "" || len(name) > 255 || !utf8.ValidString(name) || strings.ContainsAny(name, "/\\") || name == "." || name == ".." || strings.IndexFunc(name, unicode.IsControl) >= 0 {
+	if !validAttachmentName(name) {
 		return fail("attachment name must be a plain filename of at most 255 UTF-8 bytes")
 	}
-	if len(data) == 0 || len(data) > core.MaxAttachmentBytes {
-		return fail("attachment must be 1 byte to 8 MiB")
+	if len(data) == 0 || len(data) > core.MaxAttachmentInlineBytes {
+		return fail("attachment too large to read inline")
 	}
 	ext := strings.ToLower(path.Ext(name))
 	switch ext {

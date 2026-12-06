@@ -8,7 +8,8 @@
     // options: api(url, init), project(), language(), icon(el, name, size), onSelect(id), notice(message, error)
     constructor(options) { this.o = options; this.loops = window.BotsTeamLoops?.Rail ? new window.BotsTeamLoops.Rail({api: options.api, project: options.project, language: options.language, onChange: () => options.rerender?.()}) : null; this.list = []; this.archived = []; this.loopConversations = new Map(); this.selected = ""; this.scope = ""; this.sequence = 0; this.navigation = 0; this.showArchived = false; this.editing = ""; this.editDrafts = new Map(); this.busy = false; this.deleted = new Set(); }
     text(zh, en) { return this.o.language() === "en" ? en : zh; }
-    reset() { this.sequence++; this.navigation++; this.list = []; this.archived = []; this.loopConversations.clear(); this.selected = ""; this.scope = this.o.project()?.id || ""; this.showArchived = false; this.editing = ""; this.editDrafts.clear(); }
+    archiveVersion = 0; observed = new Set();
+    reset() { this.sequence++; this.navigation++; this.archiveVersion++; this.archiveError = false; this.archiveExtra = null; this.observed.clear(); this.list = []; this.archived = []; this.loopConversations.clear(); this.selected = ""; this.scope = this.o.project()?.id || ""; this.showArchived = this.showOlder = false; this.editing = ""; this.editDrafts.clear(); }
     current() { return this.loopConversations.get(this.selected) || this.list.find(item => item.id === this.selected) || null; }
     title(item) { return item?.title || this.text("新对话", "New conversation"); }
     modelSelection(employeeID) { return this.scope === this.o.project()?.id ? this.current()?.model_overrides?.[employeeID] : undefined; }
@@ -54,7 +55,7 @@
       if (this.scope !== job.project_id) this.reset();
       this.sequence++; this.navigation++; // Old ordinary loads/creates must not undo explicit navigation.
       this.loopConversations.set(job.conversation_id, {id:job.conversation_id, project_id:job.project_id, title:job.title || job.goal, loop_id:job.id});
-      this.selected = job.conversation_id; this.o.onSelect(this.selected); return true;
+      this.selected = job.conversation_id; this.o.onSelect(this.selected); this.o.onLoaded?.(job.project_id); return true;
     }
     leaveLoop() {
       if (!this.loopConversations.has(this.selected)) return;
@@ -63,38 +64,69 @@
       this.selected = this.list.find(item => item.id === saved)?.id || this.list[0]?.id || "";
       this.remember(); this.o.onSelect(this.selected);
     }
+    async fetchList(scope, archived) {
+      const response = await this.o.api(`/api/conversations?project_id=${encodeURIComponent(scope)}${archived ? "&archived=1" : ""}`);
+      const data = await response.json();
+      if (!response.ok) throw new Error(data?.error || `HTTP ${response.status}`);
+      if (!Array.isArray(data)) throw new Error("Invalid conversation list");
+      return data.filter(item => item.project_id === scope && !this.deleted.has(`${scope}:${item.id}`));
+    }
+    // Refresh the active rail only. A background read must not select a different
+    // chat, drop out-of-window history, or invalidate an in-flight navigation.
+    async refreshOrder() {
+      const scope = this.scope, sequence = this.sequence, previous = this.list;
+      if (!this.selected || this.o.project()?.id !== scope || this.busy || this.editing) return;
+      const all = await this.fetchList(scope, false);
+      if (this.sequence !== sequence || this.list !== previous || this.o.project()?.id !== scope || this.busy || this.editing) return;
+      const ordered = all.filter(item => !item.loop_id);
+      const selected = previous.find(item => item.id === this.selected);
+      if (selected && !ordered.some(item => item.id === selected.id)) ordered.push(selected);
+      if (ordered.length === previous.length && ordered.every((item, i) => item.id === previous[i].id)) return;
+      this.list = ordered; this.o.rerender?.();
+    }
+    async loadArchive(scope) {
+      const version = ++this.archiveVersion, current = () => this.archiveVersion === version && this.o.project()?.id === scope;
+      try {
+        const items = await this.fetchList(scope, true);
+        if (!current()) return;
+        if (this.archiveExtra && !items.some(row => row.id === this.archiveExtra.id)) items.push(this.archiveExtra);
+        for (const item of items) if (item.loop_id) this.loopConversations.set(item.id, item);
+        this.archived = items.filter(item => !item.loop_id); this.archiveError = false;
+      } catch { if (!current()) return; this.archiveError = true; } // Keep the previous archive on failure.
+      this.o.rerender?.();
+    }
     async load(preferred = "", selection = {}) {
       const project = this.o.project(); if (!project) return;
       if (this.scope !== project.id) this.reset();
       const sequence = ++this.sequence, scope = project.id;
-      const fetchList = async archived => {
-        const response = await this.o.api(`/api/conversations?project_id=${encodeURIComponent(scope)}${archived ? "&archived=1" : ""}`);
-        const data = await response.json();
-        if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
-        if (!Array.isArray(data)) throw new Error("Invalid conversation list");
-        return data.filter(item => item.project_id === scope && !this.deleted.has(`${scope}:${item.id}`));
-      };
+      this.archiveExtra = null;
+      this.loadArchive(scope); // Never gate active history on an optional archive read.
       try {
-        const [all, allArchived] = await Promise.all([fetchList(false), fetchList(true)]);
-        // Search can open history older than the sidebar's 200-row window.
-        const wanted = preferred || this.selected;
-        if (wanted && !this.loopConversations.has(wanted) && ![...all, ...allArchived].some(item => item.id === wanted) && !this.deleted.has(`${scope}:${wanted}`)) {
+        const all = await this.fetchList(scope, false);
+        if (sequence !== this.sequence || this.o.project()?.id !== scope) return;
+        let saved = ""; try { saved = localStorage.getItem(storageKey(scope)) || ""; } catch { /* preference only */ }
+        // Resolve an out-of-window search/restore without waiting for the archive.
+        const wanted = preferred || this.selected || saved;
+        if (wanted && !this.loopConversations.has(wanted) && !all.some(item => item.id === wanted) && !this.deleted.has(`${scope}:${wanted}`)) {
           const response = await this.o.api(`/api/conversations/${encodeURIComponent(wanted)}?project_id=${encodeURIComponent(scope)}`);
           if (response.ok) {
             const item = await response.json();
-            if (item?.id === wanted && item.project_id === scope) (item.archived ? allArchived : all).push(item);
+            if (sequence !== this.sequence || this.o.project()?.id !== scope) return;
+            if (item?.id === wanted && item.project_id === scope) {
+              if (!item.archived) all.push(item);
+              else if (!item.loop_id) { this.archiveExtra = item; if (!this.archived.some(row => row.id === item.id)) this.archived.push(item); }
+            }
           } else if (response.status !== 404) throw new Error(`HTTP ${response.status}`);
         }
         if (sequence !== this.sequence || this.o.project()?.id !== scope) return;
-        for (const item of [...all, ...allArchived]) if (item.loop_id) this.loopConversations.set(item.id, item);
-        const list = all.filter(item => !item.loop_id), archived = allArchived.filter(item => !item.loop_id);
-        this.list = list; this.archived = archived;
-        let saved = ""; try { saved = localStorage.getItem(storageKey(scope)) || ""; } catch { /* ignore */ }
+        for (const item of all) if (item.loop_id) this.loopConversations.set(item.id, item);
+        const list = this.list = all.filter(item => !item.loop_id);
+        this.archived = this.archived.filter(row => !list.some(item => item.id === row.id));
         const next = preferred && list.some(item => item.id === preferred) ? preferred : this.loopConversations.has(this.selected) ? this.selected : [this.selected, saved].find(id => id && list.some(item => item.id === id)) || list[0]?.id || "";
         if (next !== this.selected) { this.selected = next; this.remember(); this.o.onSelect(next, selection); }
         else this.o.rerender?.(); // titles/order may change without a selection change
         this.o.onLoaded?.(scope); this.loops?.load(true);
-      } catch (error) { if (sequence === this.sequence && this.o.project()?.id === scope) { this.o.onLoadFailure?.(scope); this.o.notice(error.message, true); } }
+      } catch (error) { if (sequence === this.sequence && this.o.project()?.id === scope) { this.observed.clear(); this.o.onLoadFailure?.(scope); this.o.notice(error.message, true); } }
     }
     select(id) { if (!id || id === this.selected || !this.list.some(item => item.id === id)) return; this.sequence++; this.navigation++; this.selected = id; this.remember(); this.o.onSelect(id); }
     openHistory(item) {
@@ -102,11 +134,17 @@
       if (this.scope !== item.project_id) this.reset();
       this.sequence++; this.navigation++;
       if (item.loop_id) this.loopConversations.set(item.id, item);
-      else this.list = [item, ...this.list.filter(value => value.id !== item.id)];
-      this.selected = item.id; this.remember(); this.o.onSelect(item.id); this.o.onLoaded?.(item.project_id); return true;
+      else this.list = this.list.some(value => value.id === item.id) ? this.list.map(value => value.id === item.id ? item : value) : [...this.list, item];
+      this.selected = item.id; this.remember(); this.o.onSelect(item.id, {revealProject:true}); this.o.onLoaded?.(item.project_id); return true;
     }
     // Loop IDs are known, but never become ordinary navigation candidates.
-    observe(ids) { if ([...ids].some(id => id && !this.loopConversations.has(id) && !this.deleted.has(`${this.scope}:${id}`) && !this.list.some(item => item.id === id) && !this.archived.some(item => item.id === id))) this.load(); }
+    observe(ids) {
+      // Rows outside the sidebar window (including a slow/unavailable archive) are
+      // not new on every task refresh. Only a newly observed conversation triggers discovery.
+      const unknown = [...ids].filter(id => id && !this.loopConversations.has(id) && !this.deleted.has(`${this.scope}:${id}`) && !this.list.some(item => item.id === id) && !this.archived.some(item => item.id === id));
+      const changed = unknown.some(id => !this.observed.has(id)); this.observed = new Set(unknown);
+      if (changed) this.load();
+    }
     async request(url, body) {
       const response = await this.o.api(url, { method: "POST", body }); const data = await response.json();
       if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
@@ -171,11 +209,29 @@
       add.disabled=this.busy;
       add.addEventListener("click", event => { event.stopPropagation(); this.create(); });
       head.append(label, add); container.appendChild(head);
-      const list = node("div", "conversation-list"); list.setAttribute("role", "list");
-      for (const item of this.list) list.appendChild(this.row(item, live.has(item.id), cleanup.has(item.id)));
-      if (!this.list.length) list.appendChild(node("p", "conversation-empty", this.text("发送第一条消息即开始对话", "Send a message to start a conversation")));
-      container.appendChild(list);
+      const list = node("div", "conversation-list"); list.id = "project-conversation-rows"; list.setAttribute("role", "list");
+      const recent = this.list.filter((item, index) => index < 5 || item.id === this.selected || item.id === this.editing);
+      const hiddenCount = this.list.length - recent.length;
+      const paintRows = () => {
+        list.replaceChildren();
+        for (const item of this.showOlder ? this.list : recent) list.appendChild(this.row(item, live.has(item.id), cleanup.has(item.id)));
+        if (!this.list.length) list.appendChild(node("p", "conversation-empty", this.text("发送第一条消息即开始对话", "Send a message to start a conversation")));
+      };
+      paintRows(); container.appendChild(list);
+      if (hiddenCount) {
+        const more = node("button", "conversation-more"); more.type = "button"; more.setAttribute("aria-controls", list.id);
+        const label = () => { more.setAttribute("aria-expanded", String(!!this.showOlder)); more.textContent = this.showOlder ? this.text("收起较早对话", "Show fewer chats") : this.text(`再显示 ${hiddenCount} 个对话`, `Show ${hiddenCount} more`); };
+        more.addEventListener("click", event => {
+          this.showOlder = !this.showOlder; paintRows(); label();
+          if (this.showOlder && event.detail === 0) list.children[this.list.findIndex(item => !recent.includes(item))]?.querySelector(".conversation-main")?.focus();
+        });
+        label(); container.appendChild(more);
+      }
       this.renderLoops(container, live);
+      if (this.archiveError) {
+        const retry = node("button", "conversation-archived-toggle", this.text("归档列表载入失败 · 重试", "Archived list unavailable · Retry")); retry.type = "button";
+        retry.addEventListener("click", () => this.loadArchive(this.scope)); container.appendChild(retry);
+      }
       if (this.archived.length) {
         const toggle = node("button", "conversation-archived-toggle", `${this.showArchived ? "▾" : "▸"} ${this.text("已归档", "Archived")} ${this.archived.length}`); toggle.type = "button";
         toggle.setAttribute("aria-expanded", String(this.showArchived));

@@ -180,7 +180,23 @@ func TestAttachmentsBundledPiLoopAndNextTurn(t *testing.T) {
 		t.Fatalf("history lacks attachments: %+v", task.Attachments)
 	}
 	next := upload("next.txt", []byte("NEXT_TURN_ATTACHMENT"))
-	submit("Next question", []string{next.ID}, nil)
+	// Any file type is accepted and saved into the project for the Bot's tools.
+	opaque := bytes.Repeat([]byte{0x7f, 'E', 'L', 'F', 0, 0xff}, 3<<20/6)
+	tool := upload("tool.bin", opaque)
+	if tool.Kind != "file" {
+		t.Fatalf("opaque upload kind %q", tool.Kind)
+	}
+	nextTask := submit("Next question", []string{next.ID, tool.ID}, nil)
+	folder := core.AttachmentUploadDir + "/direct-" + emp.ID + "/"
+	if saved, _ := os.ReadFile(filepath.Join(root, folder+"tool.bin")); !bytes.Equal(saved, opaque) {
+		t.Fatal("opaque attachment was not saved into the project")
+	}
+	if saved, _ := os.ReadFile(filepath.Join(root, folder+"next.txt")); string(saved) != "NEXT_TURN_ATTACHMENT" {
+		t.Fatal("text attachment was not saved into the project")
+	}
+	if len(nextTask.Attachments) != 2 || nextTask.Attachments[1].WorkspacePath != folder+"tool.bin" {
+		t.Fatalf("workspace path not in history: %+v", nextTask.Attachments)
+	}
 	mu.Lock()
 	captured := append([]string(nil), messages...)
 	mu.Unlock()
@@ -192,8 +208,8 @@ func TestAttachmentsBundledPiLoopAndNextTurn(t *testing.T) {
 			t.Fatalf("round %d lost/duplicated native image or text", i)
 		}
 	}
-	if !strings.Contains(captured[2], "NEXT_TURN_ATTACHMENT") {
-		t.Fatal("next-turn attachment did not reach model")
+	if !strings.Contains(captured[2], "NEXT_TURN_ATTACHMENT") || !strings.Contains(captured[2], folder+"tool.bin") || strings.Contains(captured[2], base64.StdEncoding.EncodeToString(opaque[:600])) {
+		t.Fatal("next-turn attachments did not reach the model as text plus workspace paths")
 	}
 	for _, id := range []string{img.ID, txt.ID} {
 		w := request("GET", "/api/attachments/"+id+"?project_id="+p.ID, nil, false)
@@ -221,7 +237,7 @@ func TestAttachmentsBundledPiLoopAndNextTurn(t *testing.T) {
 	}
 	// Only POST /api/attachments is exempt from the global 2 MiB body cap: a
 	// valid >2 MiB image uploads (and its unsent draft deletes), while other
-	// APIs keep the 2 MiB cap and uploads keep the exact 8 MiB per-file cap.
+	// APIs keep the 2 MiB cap and uploads keep the exact 100 MiB per-file cap.
 	noise := image.NewRGBA(image.Rect(0, 0, 900, 900))
 	seed := uint32(1)
 	for i := range noise.Pix {

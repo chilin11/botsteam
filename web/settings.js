@@ -15,8 +15,10 @@
   const capacity=(model,key)=>model?.[key]||model?.botsteam?.capacityDefaults?.[key]||piDefaults[key];
   const effectiveModel = model => ({...piDefaults, ...model, contextWindow:capacity(model,"contextWindow"), maxTokens:capacity(model,"maxTokens"), reasoning:reasoningEnabled(model)});
   const defaultThinking = model => model?.botsteam?.thinkingLevel || model?.defaultThinkingLevel || (supportedThinking(model).includes("medium") ? "medium" : supportedThinking(model)[0] || "off");
+  // Picker preference only: do not rewrite the provider's advertised default.
+  const geminiSelection = (id, levels) => /(?:^|\/)gemini(?:[-_.][^/]+)?$/i.test(id?.trim()) ? (levels.includes("off") ? "off" : "") : undefined;
   const clone = value => JSON.parse(JSON.stringify(value));
-  window.BotsTeamModelCapabilities = Object.freeze({ levels: thinkingLevels, supported: supportedThinking, label: thinkingLabel, defaults:piDefaults, effective:effectiveModel, defaultThinking });
+  window.BotsTeamModelCapabilities = Object.freeze({ levels: thinkingLevels, supported: supportedThinking, label: thinkingLabel, defaults:piDefaults, effective:effectiveModel, defaultThinking, geminiSelection });
   const node = (tag, className, text) => {
     const el = document.createElement(tag);
     el.className = className || "";
@@ -45,12 +47,12 @@
       this.skillSaving = false;
     }
     // The save bar shows an unsaved marker whenever the provider draft differs.
-    get dirty() { return !!this._dirty || !!this.imageGeneration?.dirty; }
+    get dirty() { return !!this._dirty || !!this.imageGeneration?.dirty || !!this.webSearch?.dirty; }
     set dirty(value) {
       this._dirty = !!value;
       if (typeof document !== "undefined") document.querySelector?.("#pane-providers .provider-save-bar")?.classList.toggle("is-dirty", this._dirty);
     }
-    get busy() { return !!this._busy || !!this.imageGeneration?.busy || !!this.cacheWarming?.busy || !!this.permissionDefaults?.busy; }
+    get busy() { return !!this._busy || !!this.imageGeneration?.busy || !!this.cacheWarming?.busy || !!this.permissionDefaults?.busy || !!this.webSearch?.busy; }
     set busy(value) { this._busy = !!value; }
     el(id) { return document.getElementById(id); }
     setChoice(id, value) {
@@ -72,6 +74,7 @@
     }
     init() {
       if(window.BotsTeamCacheWarming){this.cacheWarming=new window.BotsTeamCacheWarming({api:this.options.api,language:this.options.language});this.cacheWarming.mount(this.el("cache-warming-settings"));}
+      if(window.BotsTeamWebSearch){this.webSearch=new window.BotsTeamWebSearch({api:this.options.api,language:this.options.language});this.webSearch.mount(this.el("web-search-settings"));}
       if (window.BotsTeamPermissionDefaults) { this.permissionDefaults = new window.BotsTeamPermissionDefaults({api: this.options.api, language: this.options.language, onChange: () => this.options.onPermissionDefaults?.()}); this.permissionDefaults.mount(); }
       if (window.BotsTeamComputerPermissions) { this.computerPermissions = new window.BotsTeamComputerPermissions(this.options); this.computerPermissions.mount(); }
       if (window.BotsTeamImageGeneration) {
@@ -166,6 +169,11 @@
         this.imageGeneration?.hide();
       }
       if (this.tab === "permissions" && tab !== this.tab) this.computerPermissions?.hide();
+      if (this.tab === "providers" && tab !== this.tab) {
+        if (!this.canDiscardWebSearch()) return false;
+        if (this.workBuddy && !this.backToProviders()) return false;
+        this.webSearch?.hide();
+      }
       if (tab !== "remote-access") this.remoteAccess?.leave();
       if (tab !== "remote-ssh") this.remoteSSH?.hideManager();
       this.tab = settingsTabs.includes(tab) ? tab : "providers";
@@ -180,7 +188,7 @@
       });
       this.el("pane-providers").parentElement?.scrollTo(0, 0);
       if (this.tab === "permissions") { this.permissionDefaults?.load(); this.options.onPermissions?.(); this.computerPermissions?.show(); }
-      if(this.tab==="providers"){this.cacheWarming?.load();this.focusChooser?.();}
+      if(this.tab==="providers"){this.cacheWarming?.load();this.webSearch?.load();this.focusChooser?.();}
       if(this.tab==="skills"){this.loadSkills();this.options.onSkills?.();}
       if(this.tab==="plugins")this.options.onPlugins?.();
       if(this.tab==="mcp")this.options.onMCP?.();
@@ -190,20 +198,21 @@
       return true;
     }
     // Call only after the app's unsaved-settings guard permits closing.
-    hide() { this.computerPermissions?.hide(); this.remoteSSH?.hideManager(); this.remoteAccess?.leave(); this.imageGeneration?.hide(); this.cacheWarming?.hide(); this.backToProviders?.(true); }
+    hide() { this.computerPermissions?.hide(); this.remoteSSH?.hideManager(); this.remoteAccess?.leave(); this.imageGeneration?.hide(); this.cacheWarming?.hide(); this.webSearch?.hide(); this.backToProviders?.(true); }
     async load() {
       const sequence = ++this.sequence;
       try {
         this.cacheWarming?.load();
+        if(this.tab==="providers")this.webSearch?.load();
         this.catalogStatus().catch(()=>{});
-        const [providers] = await Promise.all([this.json("/api/providers"), this.loadSubscriptions?.()]);
+        const [providers] = await Promise.all([this.json("/api/providers"), this.loadSubscriptions?.(), this.loadAntigravity?.()]);
         if (sequence !== this.sequence) return;
         this.providers = Array.isArray(providers) ? providers : [];
         this.options.onProviders(this.providers);
         this.renderProviders();
         if (!this.loaded) {
           // A slow initial load must not erase a draft typed in the meantime.
-          if (!this._dirty) { this.edit(null, true); this.setProviderView?.("list"); }
+          if (!this._dirty && !this.workBuddy) { this.edit(null, true); this.setProviderView?.("list"); }
           this.loaded = true;
         }
       } catch (error) {
@@ -211,11 +220,20 @@
       }
     }
     canDiscard() {
-      return !this.busy && (!this._dirty || confirm(this.text("放弃尚未保存的服务商修改？", "Discard unsaved provider changes?"))) && (!this.imageGeneration || this.imageGeneration.canDiscard());
+      return !this.busy && (!this._dirty || confirm(this.text("放弃尚未保存的服务商修改？", "Discard unsaved provider changes?"))) && (!this.imageGeneration || this.imageGeneration.canDiscard()) && this.canDiscardWebSearch();
+    }
+    canDiscardWebSearch() {
+      if (!this.webSearch?.dirty) return true;
+      if (!confirm(this.text("放弃未保存的搜索设置？", "Discard unsaved search settings?"))) return false;
+      this.webSearch.apply(this.webSearch.config); this.webSearch.render(); return true;
     }
     edit(provider, force = false) {
       if (provider?.kind === "subscription" && this.openSubscription) return this.openSubscription(provider.id, force); // web/provider-subscriptions.js
+      if (provider?.kind === "acp" && this.openAntigravity) return this.openAntigravity(force); // web/provider-antigravity.js
+      if (provider?.kind === "workbuddy") return this.openWorkBuddy?.(provider.id, force) || false;
       if (this.busy || (!force && !this.canDiscard())) return false;
+      this.closeAntigravity?.();
+      this.closeWorkBuddy?.();
       this.closeSubscription?.();
       this.modelEpoch=(this.modelEpoch||0)+1;
       this.selected = provider ? provider.id : null;
@@ -283,11 +301,13 @@
         button.type = "button";
         button.setAttribute("aria-pressed", String(this.selected === provider.id));
         const subscription = provider.kind === "subscription";
-        const title = subscription ? window.BotsTeamProviderSubscriptions?.services[provider.id]?.name || provider.id : provider.id;
+        const acp = provider.kind === "acp";
+        const workBuddy = provider.kind === "workbuddy";
+        const title = workBuddy ? this.workBuddyName?.(provider.id) || provider.id : acp ? "Antigravity" : subscription ? window.BotsTeamProviderSubscriptions?.services[provider.id]?.name || provider.id : provider.id;
         const mark = node("span", "provider-monogram", title.slice(0, 1).toUpperCase());
         const info = node("span", "provider-card-info");
         let host = ""; try { host = new URL(provider.baseUrl).host; } catch { /* subscriptions have no URL */ }
-        const protocol = subscription ? this.text("订阅登录", "Subscription") : {"openai-completions":"Chat", "openai-responses":"Responses", "anthropic-messages":"Anthropic", "google-generative-ai":"Gemini"}[provider.api] || provider.api;
+        const protocol = workBuddy ? "OAuth" : acp ? this.text("ACP · 本机直聊与委派", "ACP · local chat and delegation") : subscription ? this.text("订阅登录", "Subscription") : {"openai-completions":"Chat", "openai-responses":"Responses", "anthropic-messages":"Anthropic", "google-generative-ai":"Gemini"}[provider.api] || provider.api;
         info.append(node("span", "provider-card-name", title), node("span", "provider-card-sub", [protocol, host, `${provider.models?.length || 0} ${this.text("个模型", "models")}`].filter(Boolean).join(" · ")));
         const chevron = node("span", "provider-card-chevron"); window.BotsTeamAppearance?.mountIcon(chevron, "chevron-right", 16);
         button.append(mark, info, chevron);
@@ -553,6 +573,6 @@
       finally { this.setBusy(false); }
     }
   }
-  Object.assign(Settings.prototype, window.BotsTeamSkills?.methods || {}, window.BotsTeamProviderWizard?.methods || {}, window.BotsTeamProviderSubscriptions?.methods || {});
+  Object.assign(Settings.prototype, window.BotsTeamSkills?.methods || {}, window.BotsTeamProviderWizard?.methods || {}, window.BotsTeamProviderSubscriptions?.methods || {}, window.BotsTeamProviderAntigravity?.methods || {}, window.BotsTeamProviderWorkBuddy?.methods || {});
   window.BotsTeamSettings = Settings;
 })();

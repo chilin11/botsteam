@@ -36,6 +36,10 @@ func (s *Server) handleConversationModel(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusNotFound, store.ErrConversationNotFound.Error())
 		return
 	}
+	if selection != nil && core.IsACPProvider(selection.ProviderID) {
+		writeError(w, http.StatusBadRequest, "Antigravity is chosen on the Bot itself (Settings → Bots), not per conversation")
+		return
+	}
 	if selection != nil {
 		models, err := piruntime.ListModels(s.agentDir())
 		if err != nil {

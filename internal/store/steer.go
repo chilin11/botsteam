@@ -31,6 +31,32 @@ func (s *Store) GetSteer(ctx context.Context, id string) (*SteerMessage, error) 
 	return &m, err
 }
 
+// DeliveredSteerContext restores only this task's confirmed user instructions
+// when a native coordinator loses its own history. Never truncate a decision.
+func (s *Store) DeliveredSteerContext(ctx context.Context, taskID string) ([]string, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rows, err := s.db.QueryContext(ctx, `SELECT message FROM steer_messages WHERE task_id=? AND status='delivered' ORDER BY created_at,id LIMIT 65`, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var messages []string
+	used := 0
+	for rows.Next() {
+		var text string
+		if err := rows.Scan(&text); err != nil {
+			return nil, err
+		}
+		used += len(text)
+		if len(messages) == 64 || used > 64<<10 {
+			return nil, errors.New("cannot safely restore all prior user corrections after loss of coordinator history")
+		}
+		messages = append(messages, text)
+	}
+	return messages, rows.Err()
+}
+
 // RunBelongsToTask reports whether runID is a recorded Run of taskID.
 func (s *Store) RunBelongsToTask(ctx context.Context, runID, taskID string) (bool, error) {
 	s.mu.RLock()

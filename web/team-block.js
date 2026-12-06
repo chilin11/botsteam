@@ -3,7 +3,7 @@
 (function () {
   "use strict";
   const terminal = status => ["completed", "failed", "cancelled", "interrupted"].includes(status);
-  const pick = (english, zh, en) => english ? en : zh;
+  const { pick, node: el, svg: svgEl } = window.BotsTeamDom;
   const SETTLED_OK = ["done", "approved", "skipped"];
   const THROTTLE_MS = 500;
 
@@ -32,6 +32,12 @@
     }
     return sentence;
   }
+  // A member reply has two readers (policy: the first plain sentence is the
+  // main-chat answer, the rest is the full report). The shared conversation
+  // shows only that answer, live as well as settled, so a report never streams
+  // into it; the full report stays one click away here and in the detail pane.
+  const squash = text => String(text || "").replace(/\s+/g, "");
+  const longSpeech = block => !block?.plain && squash(plainText(block?.text)).length > squash(firstSentence(block?.text, 0, true)).length + 8;
   function issueCount(text) {
     const lines = String(text || "").split("\n").map(line => line.trim()).filter(Boolean);
     const items = lines.filter(line => /^(?:[-*+•]|\d+[.)])\s+/.test(line));
@@ -120,7 +126,7 @@
         if (!seen.has(id)) { seen.add(id); nodes.push({...node, id, dependencies}); }
       }
     }
-    const unplanned = extraTasks.filter(task => !seen.has(task.id)), works = unplanned.map(task => ({key: task.id, task_id: task.id, title: task.title, assigned_employee_id: task.assigned_employee_id, depends_on: task.dependency_task_ids || [], kind: task.kind}));
+    const unplanned = extraTasks.filter(task => !seen.has(task.id)), works = unplanned.map(task => ({key: task.id, task_id: task.id, title: task.title, assigned_employee_id: task.assigned_employee_id, depends_on: task.dependency_task_ids || [], kind: task.kind, read_only: !!task.read_only}));
     const lookup = {tasks: [...works, ...[...tasksByID.values()].filter(task => !unplanned.includes(task)).map(task => ({key: task.id, task_id: task.id, assigned_employee_id: task.assigned_employee_id}))]};
     for (const work of works) nodes.push({id: work.task_id, work, dependencies: work.depends_on, ...pipeline.nodeState(work, tasksByID.get(work.task_id), lookup, tasksByID, nameOf, english)});
     return nodes;
@@ -179,11 +185,9 @@
     return {total, settled, failed, waiting, allSettled, allOk, progress, tone: issues.length ? "rose" : ""};
   }
 
-  const el = (tag, cls, text) => { const node = document.createElement(tag); node.className = cls; if (text !== undefined) node.textContent = text; return node; };
   const setText = (node, text) => { if (node.textContent !== text) node.textContent = text; };
   const reconcile = (parent, desired) => { for (let i = 0; i < desired.length; i++) if (parent.children[i] !== desired[i]) parent.insertBefore(desired[i], parent.children[i] || null); for (const node of Array.from(parent.children)) if (!desired.includes(node)) node.remove(); };
 
-  const svgEl = (tag, attrs = {}) => { const node = document.createElementNS("http://www.w3.org/2000/svg", tag); for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value); return node; };
   // Orthogonal polyline with rounded corners: long links and the narrow-window gutter.
   function rounded(points, radius = 8) {
     let d = `M${points[0][0]},${points[0][1]}`;
@@ -363,12 +367,12 @@
         const avatarKey = this.o.avatarKey?.(node.employeeID) ?? node.employeeID;
         if (item.avatarKey !== avatarKey) { item.avatarKey = avatarKey; this.o.avatar?.(item.avatar, node.employeeID); }
         setText(item.name, node.name); setText(item.title, node.title || pick(english, "未命名任务", "Untitled task")); setText(item.status, node.label);
-        item.kind.hidden = !node.review && !node.coordinator && !node.reference;
-        setText(item.kind, node.reference ? pick(english, node.review ? "前序审查" : "前序任务", node.review ? "PRIOR REVIEW" : "PRIOR TASK") : node.coordinator ? pick(english, "协调", "COORDINATE") : pick(english, "审查", "REVIEW"));
+        item.kind.hidden = !node.review && !node.coordinator && !node.reference && !node.readOnly;
+        setText(item.kind, node.reference ? pick(english, node.review ? "前序审查" : "前序任务", node.review ? "PRIOR REVIEW" : "PRIOR TASK") : node.coordinator ? pick(english, "协调", "COORDINATE") : node.review ? pick(english, "审查", "REVIEW") : pick(english, "只读", "READ-ONLY"));
         setText(item.mark, SETTLED_OK.includes(node.state) ? "✓" : ["failed", "changes", "approval", "blocked"].includes(node.state) ? "!" : ["stopped", "stopping"].includes(node.state) ? "■" : node.state === "running" ? "●" : "◷");
         const incoming = view.edges.filter(edge => edge.to === node.id);
         const relations = incoming.map(edge => (edge.kind === "rework" ? pick(english, "审查返工：", "Review fixes from: ") : pick(english, edge.kind === "dependency" ? "依赖：" : "派工：", edge.kind === "dependency" ? "Depends on: " : "Delegated by: ")) + positions.get(edge.from).name + " · " + P.routeState(edge, positions.get(edge.from), node, english).label);
-        const description = [node.name, node.title, node.label, node.reference ? pick(english, "前序来源 · 不计入本批任务", "Prior source · not counted in this batch") : "", ...relations, pick(english, "查看任务详情", "Inspect task details")].filter(Boolean).join("\n");
+        const description = [node.name, node.title, node.label, node.readOnly && !node.review ? pick(english, "只读任务", "Read-only task") : "", node.reference ? pick(english, "前序来源 · 不计入本批任务", "Prior source · not counted in this batch") : "", ...relations, pick(english, "查看任务详情", "Inspect task details")].filter(Boolean).join("\n");
         item.button.title = description; item.button.setAttribute("aria-label", description);
       }
       for (const [id, item] of this.items) if (!keep.has(id)) { item.button.remove(); this.items.delete(id); if (this.focused === id) this.focused = ""; if (this.hovered === id) this.hovered = ""; }
@@ -490,7 +494,7 @@
       item.content = content; item.replyKey = content.key; item.replyAt = Date.now();
       item.source.hidden = source === "reply" || source === "stream" && (!content.earlier.length || !terminal(content.task?.status));
       setText(item.source, source === "summary" ? pick(english, "交付摘要 · 非完整回复", "Delivery summary · not the full reply") : pick(english, "过程发言 · 非最终回复", "Earlier speech · not a final reply"));
-      item.li.dataset.foldable = String(!!delivery && delivery.text !== compact);
+      item.li.dataset.foldable = String(!!delivery && delivery.text !== compact || content.earlier.some(longSpeech));
       item.expand.hidden = item.li.dataset.foldable !== "true";
       this.setExpanded(root, item);
     }
@@ -498,9 +502,12 @@
       const open = root._openReplies.get(item.id) === true, english = root._ctx.english;
       item.li.dataset.expanded = String(open); item.expand.setAttribute("aria-expanded", String(open));
       const {earlier, delivery, compact, source} = item.content;
-      const blocks = [...earlier];
+      // Long process speech (including a report still streaming, or a failed
+      // Run's unsaved answer) folds to its first sentence; the main chat stays
+      // a conversation and the full text is one click (or the detail pane) away.
+      const blocks = open ? [...earlier] : earlier.map(block => longSpeech(block) ? {...block, id:`${block.id}:preview`, text:`${firstSentence(block.text, 120, true)} …`, plain:true} : block);
       if (delivery) {
-        if (open || item.expand.hidden) blocks.push(delivery);
+        if (open || item.expand.hidden || delivery.text === compact) blocks.push(delivery);
         else if (compact) blocks.push({...delivery, id:`${delivery.id}:preview`, text:compact, plain:true});
       }
       item.reply.hidden = !blocks.length;

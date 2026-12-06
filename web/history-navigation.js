@@ -47,7 +47,21 @@
       const timeline = document.getElementById("chat-timeline");
       const matches = [...timeline.querySelectorAll("[data-task-id]")].filter(node => node.dataset.taskId === task.id);
       const target = hit.source === "reply" || hit.source === "summary" ? matches.find(node => node.dataset.messageId?.startsWith("assistant:") || node.classList.contains("chat-bot-message")) || matches.at(-1) : matches[0];
-      if (!target || o.ready && !o.ready()) throw new Error(english ? "Conversation opened; history is still loading. Retry locating the result." : "会话已打开，历史仍在读取，请重试定位结果。");
+      if (!target || o.ready && !o.ready()) {
+        // Fallback to gap-preserving window fetch when jumping to an older event outside the current replay window.
+        if (hit.event_id && window.BotsTeamHistoryGap?.HistoryGap) {
+          const gap = new window.BotsTeamHistoryGap.HistoryGap({ api: o.api, language: o.language });
+          const win = await gap.jumpToEvent(task.project_id, hit.conversation_id || "", hit.event_id, 30);
+          if (win?.events?.length) {
+            const topBanner = gap.renderBanner("before", win.gap_before, () => o.loadTasks?.(true));
+            const botBanner = gap.renderBanner("after", win.gap_after, () => o.loadTasks?.(true));
+            if (topBanner && timeline) timeline.prepend(topBanner);
+            if (botBanner && timeline) timeline.append(botBanner);
+            return true;
+          }
+        }
+        throw new Error(english ? "Conversation opened; history is still loading. Retry locating the result." : "会话已打开，历史仍在读取，请重试定位结果。");
+      }
       target.scrollIntoView({block:"center",behavior:"instant"}); o.locate(target);
       target.classList.add("is-located"); setTimeout(() => target.classList.remove("is-located"), 1800);
     }

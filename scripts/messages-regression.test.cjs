@@ -312,3 +312,20 @@ test('quota-category retry remains visible only when an actual Pi event reports 
  const p=create();p.ingest(ev(1,'auto_retry_start','r',JSON.stringify({attempt:1,max_attempts:10,delay_ms:2000,category:'quota'})));assert.equal(p.project([task]).find(r=>r.kind==='reply').activity.category,'quota');
  p.ingest(ev(2,'task_failed','r',JSON.stringify({summary:'quota'})));assert.equal(p.project([{...task,status:'failed'}]).find(r=>r.kind==='reply').activity,null);
 });
+
+test('speech rows rewrite marker text and body only when an input changed',()=>{
+ let writes=0;
+ class El{constructor(tag){this.tagName=tag;this.children=[];this._text='';this.classList={toggle(){}};}set textContent(v){writes++;this._text=String(v);this.children=[];}get textContent(){return this._text+this.children.map(c=>c.textContent).join('');}
+  append(...xs){for(const x of xs)this.appendChild(x);}appendChild(x){if(x.parentElement)x.remove();this.children.push(x);x.parentElement=this;return x;}replaceChildren(...xs){this.children=[];this._text='';this.append(...xs);}
+  insertBefore(x,before){if(x.parentElement)x.remove();const i=this.children.indexOf(before);this.children.splice(i<0?this.children.length:i,0,x);x.parentElement=this;return x;}remove(){if(this.parentElement)this.parentElement.children=this.parentElement.children.filter(c=>c!==this);this.parentElement=null;}}
+ const c={window:{},document:{createElement:tag=>new El(tag)}};vm.createContext(c);vm.runInContext(fs.readFileSync(require('node:path').join(__dirname,'../web/messages.js'),'utf8'),c);
+ const render=c.window.BotsTeamMessageProjection.renderSpeech,container=new El('div');
+ const blocks=[{id:'a',text:'First',plain:true,time:'2026-01-01T08:09:10Z',continuation:true},{id:'b',text:'Second',plain:true,failure:null}];
+ render(container,blocks,{english:true});const row=container.children[0];
+ assert.equal(row._time.textContent,new Date(Date.parse(blocks[0].time)).toLocaleTimeString('en-GB',{hour12:false}),'cached Intl format matches toLocaleTimeString');
+ assert.equal(row._marker.hidden,false);assert.equal(container.children[1]._marker.hidden,true);assert.equal(row._body.textContent,'First');
+ writes=0;render(container,blocks.map(b=>({...b})),{english:true});assert.equal(writes,0,'an identical render writes no text');
+ render(container,[{...blocks[0],text:'First!'},blocks[1]],{english:true});assert.equal(row._body.textContent,'First!');assert.equal(writes,1,'only the changed body is written');
+ writes=0;render(container,[{...blocks[0],text:'First!'},{...blocks[1],failure:undefined}],{english:false});assert.equal(row._time.textContent,new Date(Date.parse(blocks[0].time)).toLocaleTimeString('zh-CN',{hour12:false}));
+ assert.equal(row._time.dateTime,blocks[0].time);assert.equal(row._time.title,blocks[0].time);
+});

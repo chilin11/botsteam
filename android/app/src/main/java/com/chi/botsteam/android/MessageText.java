@@ -54,7 +54,7 @@ final class MessageText {
                 StringBuilder code = new StringBuilder(); i++;
                 while (i < lines.length && !lines[i].trim().startsWith(fence)) { if (code.length() > 0) code.append('\n'); code.append(lines[i]); i++; }
                 i++; // closing fence (or end of streamed text)
-                out.addView(code(ui, code.toString(), language, size), blockParams(ui));
+                out.addView(code(ui, code.toString(), language), blockParams(ui));
                 continue;
             }
             if (trimmed.startsWith("|") && i + 1 < lines.length && TABLE_SEPARATOR.matcher(lines[i + 1]).matches()) {
@@ -137,7 +137,7 @@ final class MessageText {
         view.setLinkTextColor(ui.accent);
         return view;
     }
-    private static View code(NativeUi ui, String code, String language, float size) {
+    private static View code(NativeUi ui, String code, String language) {
         LinearLayout card = ui.column(0); card.setBackground(ui.dark ? ui.outline(ui.surface, ui.borderSubtle, 12) : ui.shape(ui.cardSubtle, 12));
         LinearLayout head = ui.row(); head.setPadding(ui.dp(12), ui.dp(4), ui.dp(4), 0);
         TextView label = ui.single(language, 11, ui.dim); head.addView(label, new LinearLayout.LayoutParams(0, -2, 1));
@@ -151,7 +151,7 @@ final class MessageText {
         });
         head.addView(copy); card.addView(head);
         HorizontalScrollView scroll = overflowHint(ui, new HorizontalScrollView(ui.context)); scroll.setFillViewport(true);
-        TextView text = ui.mono(code, Math.max(11.5f, size - 2.5f), ui.ink); text.setTextIsSelectable(true);
+        TextView text = ui.mono(code, ui.reading.code(14), ui.ink); text.setTextIsSelectable(true);
         text.setPadding(ui.dp(12), ui.dp(2), ui.dp(12), ui.dp(12));
         scroll.addView(text); card.addView(scroll, new LinearLayout.LayoutParams(-1, -2));
         return card;

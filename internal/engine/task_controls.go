@@ -156,6 +156,10 @@ func (e *Engine) RetryTask(ctx context.Context, id string, req RetryRequest) (*c
 	if err != nil {
 		return nil, err
 	}
+	leader, err := e.continuationLeaderLocked(ctx, source)
+	if err != nil {
+		return nil, err
+	}
 	description, err := e.continuationBrief(ctx, source, req.Instructions)
 	if err != nil {
 		return nil, err
@@ -167,17 +171,96 @@ func (e *Engine) RetryTask(ctx context.Context, id string, req RetryRequest) (*c
 		mode = core.ModeLeader
 	}
 	title := strings.TrimPrefix(source.Title, "Continue: ")
-	next := &core.Task{ID: core.NewID("task"), ProjectID: source.ProjectID, AssignedEmployeeID: member, Title: "Continue: " + store.BoundText(title, 400), Description: description, Mode: mode, Channel: source.Channel, ConversationID: source.ConversationID, Status: core.TaskPending}
+	next := &core.Task{ID: core.NewID("task"), ProjectID: source.ProjectID, AssignedEmployeeID: member, Title: "Continue: " + store.BoundText(title, 400), Description: description, Mode: mode, Channel: source.Channel, ConversationID: source.ConversationID, ReadOnly: source.ReadOnly, Status: core.TaskPending}
+	parentCtx := context.Background()
+	if leader != nil {
+		// The Leader is still waiting for members: run the continuation as its
+		// sibling now. waitChildren includes it before resuming, and the replaced
+		// source is no longer a takeover candidate, so nobody does the work twice.
+		next.ParentID, next.Kind, next.DependencyTaskIDs, next.InputHandoff = source.ParentID, source.Kind, source.DependencyTaskIDs, source.InputHandoff
+		parentCtx = leader.ctx
+	}
 	if e.chatCompactingLocked(next) {
 		return nil, ErrContextBusy
+	}
+	if emp.IsACPEmployee() || interactiveMac(ctx) {
+		project, err := e.store.GetProject(ctx, next.ProjectID)
+		if err != nil {
+			return nil, err
+		}
+		if leader == nil {
+			parentCtx = acpRootContext(ctx, next, project)
+		} else if interactiveMac(ctx) {
+			// A user-created continuation is a new brief, not the original
+			// coordinator assignment. Don't mint a fallback grant from its parent.
+			parentCtx = acpChildContext(parentCtx, next, emp.IsACPEmployee())
+		}
+		if emp.IsACPEmployee() {
+			if err := e.acpRunAllowed(parentCtx, next, emp, remoteProject(project)); err != nil {
+				return nil, err
+			}
+		}
 	}
 	if err = e.store.RetryTask(ctx, id, req.Revision, next); err != nil {
 		return nil, fmt.Errorf("continue task: %w", err)
 	}
-	j := e.newJobLocked(context.Background(), next)
+	j := e.newJobLocked(parentCtx, next)
 	j.admitted = emp
 	go e.run(j)
 	return next, nil
+}
+
+var errLeaderFinishingScope = errors.New("the coordinator is already finishing this member's remaining work in the current turn; continue after the turn ends if anything is still missing")
+
+// continuationLeaderLocked returns the live Leader job a member continuation
+// should join. Joining requires the Leader to be parked waiting for members
+// (not yet resuming); otherwise a queued root continuation would only start
+// after the Leader turn. Once the Leader is running again it already owns a
+// failed member's scope as a takeover, so a second copy is refused.
+func (e *Engine) continuationLeaderLocked(ctx context.Context, source *core.Task) (*job, error) {
+	if source.ParentID == "" {
+		return nil, nil
+	}
+	parent, err := e.store.GetTask(ctx, source.ParentID)
+	if err != nil {
+		return nil, err
+	}
+	leader := e.jobs[source.ParentID]
+	if parent == nil || parent.ParentID != "" || parent.Mode != core.ModeLeader || store.Terminal(parent.Status) || leader == nil || leader.ctx.Err() != nil {
+		return nil, nil
+	}
+	if leader.phase == "waiting_children" && !leader.childrenSettled {
+		return leader, nil
+	}
+	children, err := e.store.ListSubtasks(ctx, parent.ID)
+	if err != nil {
+		return nil, err
+	}
+	control, err := e.store.TaskControl(ctx, parent.ID)
+	if err != nil {
+		return nil, err
+	}
+	for _, candidate := range leaderTakeoverCandidates(children, control) {
+		if candidate.ID == source.ID {
+			return nil, errLeaderFinishingScope
+		}
+	}
+	return nil, nil
+}
+
+// Terminal persistence can precede final job removal. Takeover must wait for
+// Pi teardown, event draining and all file leases to settle.
+func (e *Engine) childrenSettledLocked(ctx context.Context, parentID string) (bool, error) {
+	children, err := e.store.ListSubtasks(ctx, parentID)
+	if err != nil {
+		return false, err
+	}
+	for _, child := range children {
+		if !store.Terminal(child.Status) || e.jobs[child.ID] != nil {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 const continuationMarker = "\n\nExplicit user continuation of "
@@ -242,19 +325,34 @@ func (e *Engine) continuationDeliveries(ctx context.Context, source *core.Task) 
 
 var errDependencyInterrupted = errors.New("upstream interrupted by user")
 
+// setPhase records a real phase transition; repeating the current phase (e.g.
+// waitDirectTurn waking again while still queued) writes no event row.
 func (e *Engine) setPhase(j *job, phase string) {
 	e.mu.Lock()
+	changed := j.phase != phase
 	j.phase = phase
+	if phase == "waiting_children" {
+		j.childrenSettled = false
+	}
 	runID := j.runID
 	e.mu.Unlock()
-	if j.ctx.Err() == nil {
+	if changed && j.ctx.Err() == nil {
 		raw, _ := json.Marshal(map[string]string{"phase": phase})
 		_ = e.emit(j.ctx, j.taskID, runID, "task_phase", string(raw))
 	}
 }
+
+// resetPhase returns a re-admitted job to the implicit "queued" phase without an
+// event, so a stale parked/running phase does not outlive its attempt.
+func (e *Engine) resetPhase(j *job) {
+	e.mu.Lock()
+	j.phase = ""
+	e.mu.Unlock()
+}
 func (e *Engine) TaskView(t *core.Task) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	t.SteerAfterTurn = false
 	if j := e.jobs[t.ID]; j != nil {
 		t.RunID = j.runID
 		t.Phase = j.phase

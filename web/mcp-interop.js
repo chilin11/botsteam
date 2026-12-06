@@ -12,6 +12,7 @@
   const templated = value => singleLine(value) && !dynamic(value.replace(WORKSPACE, ""));
   const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/, HEADER_KEY = /^[A-Za-z0-9-]+$/, QUERY_KEY = /^[A-Za-z0-9_.\-\[\]]{1,128}$/;
   const known = new Set(["type", "transport", "command", "args", "cwd", "env", "environment", "url", "serverUrl", "headers", "enabled", "disabled", "description", "timeout", "startup_timeout_sec", "tool_timeout_sec", "alwaysAllow", "autoApprove", "envFile", "env_file", "name", "trust", "gallery", "version"]);
+  known.add("allowed_tools"); known.add("exposure");
 
   // Private fields: dynamic values are never imported; the key stays with an
   // empty value for the user to fill. Returns null for an invalid shape.
@@ -100,6 +101,13 @@
       if (existing.length + servers.length >= limit) return skip(`Scope limit: ${limit} servers / 最多${limit}个服务`);
       const timeout = seconds(input);
       if (timeout) server.timeout = timeout;
+      if (input.allowed_tools !== undefined) {
+        const names = input.allowed_tools;
+        if (!Array.isArray(names) || names.length > 128 || names.some(n => typeof n !== "string" || !/^[A-Za-z0-9_.-]{1,128}$/.test(n)) || new Set(names).size !== names.length) return skip("Invalid tool allowlist / 工具白名单无效");
+        if (names.length) server.allowed_tools = names.slice();
+      }
+      if (input.exposure === "deferred") server.exposure = "deferred";
+      else if (input.exposure !== undefined && input.exposure !== "direct") return skip("Unsupported tool exposure / 不支持该工具可见性");
       if (id !== original) note("Name normalized; inspect the preview / 名称已规范化，请检查预览");
       if (emptied.length) note(`Variables are never imported: fill private field(s) ${emptied.join(", ")} after saving / 变量不会导入：保存后请填写私密字段 ${emptied.join(", ")}`);
       if (input.alwaysAllow !== undefined || input.autoApprove !== undefined) note("alwaysAllow/autoApprove ignored: BotsTeam permissions still apply to every call / 忽略自动批准，每次调用仍受本应用权限控制");
@@ -118,6 +126,8 @@
     const blank = fields => Object.fromEntries(Object.keys(fields || {}).map(key => [key, ""]));
     const entries = Object.fromEntries(servers.map(server => {
       const timeout = server.timeout ? { timeout: server.timeout } : {};
+      if (server.allowed_tools?.length) timeout.allowed_tools = server.allowed_tools.slice();
+      if (server.exposure === "deferred") timeout.exposure = "deferred";
       if (server.type === "stdio") return [server.id, { command: server.command, args: server.args || [], ...(server.cwd ? { cwd: server.cwd } : {}), ...(Object.keys(server.env || {}).length ? { env: blank(server.env) } : {}), ...timeout }];
       const query = Object.keys(server.query || {});
       const url = query.length ? `${server.url}?${query.map(key => `${encodeURIComponent(key)}=`).join("&")}` : server.url;

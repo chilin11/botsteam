@@ -64,3 +64,32 @@ test('unconfirmed cleanup has no running indicator and keeps archive/delete guar
   assert.equal(f.calls.length,0);
   const running=f.c.row(item,true,true);assert.match(running.className,/is-running/);assert.doesNotMatch(running.className,/is-cleanup/);
 });
+
+test('active list and out-of-window lookup never await archives; failed/stale archives cannot change navigation',async()=>{
+  const f=fixture(), archives=[], loaded=[],failed=[]; f.c.o.onLoaded=p=>loaded.push(p); f.c.o.onLoadFailure=p=>failed.push(p);
+  const ok=value=>({ok:true,json:async()=>value}); const tick=()=>new Promise(resolve=>setImmediate(resolve));
+  f.c.archived=[{id:'old-archive',project_id:'A',archived:true}];
+  f.setHandler(async u=>u.includes('archived=1')?new Promise(resolve=>archives.push(resolve)):u.includes('/wanted?')?ok({id:'wanted',project_id:'A'}):ok([{id:'b',project_id:'A'}]));
+  await f.c.load('wanted'); assert.equal(f.c.selected,'wanted'); assert.deepEqual(loaded,['A']);
+  f.c.select('b'); archives.shift()({ok:false,status:500,json:async()=>({error:'bad archive'})});await tick();
+  assert.equal(f.c.selected,'b');assert.equal(f.c.archived[0].id,'old-archive');assert.equal(f.c.archiveError,true);assert.deepEqual(failed,[]);
+  const retry=f.c.loadArchive('A');archives.shift()(ok([{id:'restorable',project_id:'A',archived:true}]));await retry;assert.equal(f.c.archived[0].id,'restorable');assert.equal(f.c.archiveError,false);
+  const stale=f.c.loadArchive('A');f.setProject({id:'B'});f.c.reset();f.setProject({id:'A'});f.c.reset();archives.shift()(ok([{id:'stale',project_id:'A'}]));await stale;assert.equal(f.c.archived.length,0);
+});
+
+test('foreground reorder follows real server activity, not history navigation or stale reads',async()=>{
+  const f=fixture(); let paints=0;
+  f.c.o.rerender=()=>paints++;
+  const ordered=f.c.list.slice().reverse();
+  f.setHandler(async()=>({ok:true,json:async()=>ordered}));
+  await f.c.refreshOrder(); await f.c.refreshOrder();
+  assert.deepEqual(f.c.list.map(c=>c.id),['b','a']); assert.equal(paints,1);
+  assert.equal(f.c.selected,'a'); assert.deepEqual(f.selections,[]);
+  f.c.openHistory({id:'a',project_id:'A'});
+  assert.deepEqual(f.c.list.map(c=>c.id),['b','a']);
+  f.c.openHistory({id:'outside',project_id:'A'}); await f.c.refreshOrder();
+  assert.deepEqual(Array.from(f.c.list,c=>c.id),['b','a','outside']); assert.equal(f.c.selected,'outside');
+  let release; f.setHandler(()=>new Promise(resolve=>{release=resolve;}));
+  const stale=f.c.refreshOrder(); f.setProject({id:'C'}); f.c.reset();
+  release({ok:true,json:async()=>ordered}); await stale; assert.equal(f.c.list.length,0);
+});

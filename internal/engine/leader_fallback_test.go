@@ -31,7 +31,7 @@ func TestLeaderTakeoverCandidatesRespectStopsAndCapabilityEscalation(t *testing.
 	if len(got) != 3 || got[0].ID != "quota" || got[1].ID != "downstream" || got[2].ID != "review" {
 		t.Fatalf("wrong takeover scopes: %+v", got)
 	}
-	packet, _ := leaderTakeoverPacket(rows, nil)
+	packet, _ := leaderTakeoverPacket(rows, nil, nil, nil)
 	if len(packet) != 3 || packet[2].Kind != core.TaskKindReview || !strings.Contains(leaderPolicy, "kind=review stays read-only") {
 		t.Fatal("review takeover lost its read-only/self-check contract", packet)
 	}
@@ -47,7 +47,7 @@ func TestLeaderTakeoverPacketIsBoundedAndKeepsEveryTaskReference(t *testing.T) {
 	for i := 0; i < 32; i++ {
 		rows = append(rows, core.Task{ID: fmt.Sprintf("task_%02d", i), AssignedEmployeeID: "worker", Status: core.TaskFailed, Title: "Original scope", Description: strings.Repeat("\x01", 12000)})
 	}
-	packet, omitted := leaderTakeoverPacket(rows, nil)
+	packet, omitted := leaderTakeoverPacket(rows, nil, nil, nil)
 	raw, err := json.Marshal(packet)
 	if err != nil || len(raw) > 16*1024 || len(omitted) == 0 {
 		t.Fatal("takeover budget not enforced", len(raw), err)
@@ -89,7 +89,7 @@ func TestLeaderFallbackBriefsAndRedispatchGuard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resumed, err := e.resumePrompt(ctx, parent)
+	resumed, _, err := e.resumePromptSince(ctx, parent, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -219,7 +219,7 @@ func TestLeaderTakeoverCarriesUserDecisions(t *testing.T) {
 	if err = s.FinalizeTask(ctx, child.ID, "", core.TaskFailed, core.RunFailed, "Execution failed: quota", "quota", outputHandoff(child.ID, child.AssignedEmployeeID, "Execution failed: quota")); err != nil {
 		t.Fatal(err)
 	}
-	resumed, err := e.resumePrompt(ctx, parent)
+	resumed, _, err := e.resumePromptSince(ctx, parent, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

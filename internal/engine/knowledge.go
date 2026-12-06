@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"botsteam/internal/core"
+	"botsteam/internal/store"
 )
 
 const knowledgeBudget = 6144
@@ -39,7 +40,7 @@ type recalledMemory struct {
 	ReadRequired      bool                    `json:"read_required,omitempty"`
 }
 
-// budgetMemories omits ownership IDs equal to the current run (project, Bot, task):
+// Recalled memories omit ownership IDs equal to the current run (project, Bot, task):
 // scope still states the ownership, and the saved bytes leave room for content.
 func memoryForRecall(m core.MemoryEntry, run *core.Task, projectNames map[string]string) (recalledMemory, bool) {
 	trust := "confirmed; see source and evidence"
@@ -95,6 +96,7 @@ func packMemories(mems []core.MemoryEntry, budget int, run *core.Task, opts memo
 		b, _ := json.Marshal(row)
 		if len(b)+2 > budget && opts.allowDeferred {
 			row = recalledMemory{ID: row.ID, Revision: row.Revision, Scope: row.Scope, Title: row.Title, Trust: row.Trust,
+				ProjectID: row.ProjectID, LearnedIn: row.LearnedIn,
 				Verification: row.Verification, Retrieval: row.Retrieval, Representation: "deferred", ReadRequired: true}
 			b, _ = json.Marshal(row)
 		}
@@ -115,8 +117,13 @@ func packMemories(mems []core.MemoryEntry, budget int, run *core.Task, opts memo
 	return out, refs
 }
 
-func budgetMemories(mems []core.MemoryEntry, budget int, run *core.Task) ([]recalledMemory, []core.InputReference) {
-	return packMemories(mems, budget, run, memoryPacking{})
+// Resolve display metadata only for an already-authorized foreign source. A user-defined
+// name must not consume an entire result page; the project ID stays unabridged.
+func (e *Engine) memoryProjectName(ctx context.Context, projectID string) string {
+	if p, _ := e.store.GetProject(ctx, projectID); p != nil && !core.IsDirectorylessProject(p) {
+		return store.BoundText(p.Name, 256)
+	}
+	return ""
 }
 
 func (e *Engine) recallMemory(ctx context.Context, t *core.Task, args json.RawMessage) (any, error) {
@@ -163,10 +170,7 @@ func (e *Engine) recallMemory(ctx context.Context, t *core.Task, args json.RawMe
 			continue
 		}
 		if _, seen := names[m.ProjectID]; !seen {
-			names[m.ProjectID] = ""
-			if p, _ := e.store.GetProject(ctx, m.ProjectID); p != nil && !core.IsDirectorylessProject(p) {
-				names[m.ProjectID] = p.Name
-			}
+			names[m.ProjectID] = e.memoryProjectName(ctx, m.ProjectID)
 		}
 	}
 	current, envErr := e.taskMemoryEnvironment(ctx, t)

@@ -46,3 +46,41 @@ func TestDisabledRoleToolsAreRejectedBeforeApprovalOrExecution(t *testing.T) {
 		t.Fatal("disabled tools produced permission requests")
 	}
 }
+
+func TestWebSearchRespectsNetworkApprovalInLocalAndSSHProjects(t *testing.T) {
+	srv, db, request := setupTestServer(t)
+	defer db.Close()
+	var broker *permissions.Broker
+	var pending []permissions.Request
+	broker = permissions.New(time.Second, func(p permissions.Request) {
+		if p.Status == "pending" {
+			pending = append(pending, p)
+			if err := broker.Resolve(p.ID, false); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	srv.ConfigureServices(api.Services{Permissions: broker, DataDir: t.TempDir()})
+	for _, tc := range []struct {
+		root, args, message string
+		status, requests    int
+	}{
+		{t.TempDir(), `{"query":"Go documentation","limit":9}`, "limit of 1", 400, 0},
+		{t.TempDir(), `{"query":"Go documentation"}`, "permission denied", 403, 1},
+		{permissions.RemoteRootKey("fixture-host", "root"), `{"query":"Go documentation"}`, "permission denied", 403, 1},
+	} {
+		pending = nil
+		token, cleanup := broker.Register(t.Context(), permissions.Run{RunID: "web-search", TaskID: "search-task", ProjectID: "proj_botsteam", EmployeeID: "bot_frontend", Root: tc.root, ToolCapabilities: []string{}})
+		r := request("POST", "/api/runtime/tool", strings.NewReader(`{"name":"web_search","args":`+tc.args+`}`))
+		r.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		srv.ServeHTTP(w, r)
+		cleanup()
+		if w.Code != tc.status || !strings.Contains(w.Body.String(), tc.message) || len(pending) != tc.requests {
+			t.Fatalf("status=%d body=%s approvals=%v", w.Code, w.Body.String(), pending)
+		}
+		if len(pending) > 0 && (pending[0].Capability != "network" || pending[0].Resource != "https://html.duckduckgo.com/html/") {
+			t.Fatalf("unexpected approval: %+v", pending[0])
+		}
+	}
+}

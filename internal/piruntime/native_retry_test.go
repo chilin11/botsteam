@@ -37,6 +37,8 @@ func TestBundledPiNativeTransientRetry(t *testing.T) {
 		{"missing resource is not retried", "missing", 2, 0, false},
 		{"authentication is not retried", "auth", 2, 0, false},
 		{"insufficient quota is not retried", "quota", 2, 0, false},
+		{"long credential pool cooldown fails immediately", "pool-long", 2, 0, false},
+		{"short credential pool cooldown can recover", "pool-short", 3, 1, true},
 		{"cancel during backoff", "cancel", 2, 1, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -96,6 +98,16 @@ func TestBundledPiNativeTransientRetry(t *testing.T) {
 					fmt.Fprint(w, `{"type":"error","error":{"type":"rate_limit_error","message":"account temporarily rate limited"}}`)
 					return
 				}
+				if n == 2 && (tc.mode == "pool-long" || tc.mode == "pool-short") {
+					reset := "32m55s"
+					if tc.mode == "pool-short" {
+						reset = "1s"
+					}
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(429)
+					fmt.Fprintf(w, `{"type":"error","error":{"type":"rate_limit_error","message":"All credentials for model claude-fixture are cooling down (last error: rate_limit_error: This request would exceed your account's rate limit. Please try again later.) (reset after %s)"}}`, reset)
+					return
+				}
 				if n > 2 && bytes.Contains(raw, []byte("incomplete-generation")) {
 					t.Error("incomplete failed response was reused on retry")
 				}
@@ -125,7 +137,7 @@ func TestBundledPiNativeTransientRetry(t *testing.T) {
 					send(map[string]any{"type": "content_block_delta", "index": 0, "delta": map[string]string{"type": "input_json_delta", "partial_json": `{"command":"fixture-side-effect"}`}})
 					send(map[string]any{"type": "content_block_stop", "index": 0})
 					stop = "tool_use"
-				case tc.mode != "cooldown" && (tc.mode != "recover" || n < 5):
+				case tc.mode != "cooldown" && tc.mode != "pool-short" && (tc.mode != "recover" || n < 5):
 					send(map[string]any{"type": "content_block_start", "index": 0, "content_block": map[string]string{"type": "text", "text": ""}})
 					send(map[string]any{"type": "content_block_delta", "index": 0, "delta": map[string]string{"type": "text_delta", "text": "incomplete-generation"}})
 					send(map[string]any{"type": "content_block_stop", "index": 0})
@@ -222,6 +234,12 @@ func TestBundledPiNativeTransientRetry(t *testing.T) {
 			}
 			if tc.mode == "exhausted" && !strings.Contains(finalErr.Error(), "rate limit (HTTP 429)") {
 				t.Fatalf("lost rate limit cause: %v", finalErr)
+			}
+			if tc.mode == "pool-long" && !strings.Contains(finalErr.Error(), "cooling down beyond the retry window") {
+				t.Fatalf("lost credential pool cooldown cause: %v", finalErr)
+			}
+			if tc.mode == "quota" && !strings.Contains(finalErr.Error(), "quota or billing limit") {
+				t.Fatalf("lost quota cause: %v", finalErr)
 			}
 			if tc.mode == "cooldown" {
 				if retries < 1 || retries > 10 {

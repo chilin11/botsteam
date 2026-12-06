@@ -3,7 +3,7 @@
 (function () {
   "use strict";
   const terminal = status => ["completed", "failed", "cancelled", "interrupted"].includes(status);
-  const node = (tag, cls, text) => { const el = document.createElement(tag); el.className = cls || ""; if (text !== undefined) el.textContent = text; return el; };
+  const { node } = window.BotsTeamDom;
 
   // Project only real, completed direct dependencies from the current task snapshot.
   function briefSources(task, lookup, name) {
@@ -43,14 +43,15 @@
     const conclusion = section("conclusion", text ? T("结论", "Conclusion") : T("交付", "Delivery"));
     conclusion.appendChild(node("p", "member-handoff-headline", text || T("没有已保存的成员结论。", "No member conclusion was saved.")));
     if (!handoff) return;
-    const files = [...new Set((handoff.changed_files || []).map(path => ctx.localPath(path, rootPath)).filter(Boolean))];
+    const normalize = window.BotsTeamTurnChanges?.receiptPath || ctx.localPath;
+    const files = [...new Set((handoff.changed_files || []).map(path => normalize(path, rootPath)).filter(Boolean))];
     if (files.length) {
       const card = section("files", `${T("改动文件", "Changed files")} · ${files.length}`), list = node("ul", "member-handoff-files");
       for (const path of files) {
-        const item = node("li", "member-handoff-file"), view = node("button", "text-btn member-handoff-diff", T("看改动", "View diff"));
-        view.type = "button"; view.setAttribute("aria-label", `${T("看改动", "View diff")} · ${path}`);
+        const label = T("查看差异", "View diff"), item = node("li", "member-handoff-file"), view = node("button", "turn-changes-row member-handoff-diff");
+        view.type = "button"; view.setAttribute("aria-label", `${label} · ${path}`); view.title = path;
         view.addEventListener("click", () => ctx.openDiff(path));
-        item.append(node("span", "member-handoff-path", path), view); list.appendChild(item);
+        view.append(node("span", "member-handoff-path", path), node("span", "turn-changes-action", label)); item.appendChild(view); list.appendChild(item);
       }
       card.appendChild(list);
     }
@@ -96,7 +97,7 @@
     root.appendChild(handoffBox);
     ctx.delivery?.show(handoffBox, task, true, {render: (box, handoff, rootPath) => renderHandoff(box, handoff, rootPath, ctx)});
     const folds = node("div", "member-folds");
-    if (ctx.brief) folds.appendChild(fold("brief", T("任务说明", "Task brief"), ctx.brief, ctx).box);
+    if (ctx.brief) folds.appendChild(fold("brief", T("任务说明", "Task brief") + (task.read_only ? T(" · 只读", " · Read-only") : ""), ctx.brief, ctx).box);
     const todos = Array.isArray(ctx.todos) ? ctx.todos.filter(todo => todo && todo.content) : [];
     if (todos.length) {
       folds.appendChild(fold("todos", T("工作清单", "Checklist"), checklist(todos, ctx.english), ctx).box);

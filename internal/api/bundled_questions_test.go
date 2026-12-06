@@ -200,10 +200,15 @@ func TestBundledPiQuestionWaitsAndContinuesSameRun(t *testing.T) {
 			// A Run waiting on a question is still live work: the sidebar marks its project.
 			status, raw = do("GET", "/api/status", login, nil)
 			var live struct {
-				Projects []string `json:"live_project_ids"`
+				Projects []string                            `json:"live_project_ids"`
+				Activity map[string][]engine.ProjectActivity `json:"live_project_activity"`
 			}
 			if status != 200 || json.Unmarshal(raw, &live) != nil || len(live.Projects) != 1 || live.Projects[0] != project.ID {
 				t.Fatal("live project ids", status, string(raw))
+			}
+			rows := live.Activity[project.ID]
+			if len(rows) != 1 || rows[0].State != "waiting_input" || rows[0].EmployeeID != emp.ID || rows[0].Name != emp.Name {
+				t.Fatal("waiting Bot mislabeled or lost its identity", string(raw))
 			}
 			if status, raw := do("GET", "/api/questions?project_id=another-project", login, nil); status != 200 || strings.TrimSpace(string(raw)) != "[]" {
 				t.Fatal("question crossed project scope", status, string(raw))

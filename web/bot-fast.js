@@ -112,6 +112,7 @@
         }
         if (!buttons.size) this.buttons.delete(id);
       }
+      this.o.onRefresh?.();
     }
 
     save(employee, value) {

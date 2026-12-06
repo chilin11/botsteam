@@ -48,6 +48,9 @@ final class MemberTranscript {
             ChatState.Message row = row(source, ":part:" + segment.order, segment.order, segment.time, finalRow ? delivery : text);
             row.calls = segment.calls;
             if (finalRow) row.conclusion = conclusion(headline, finalSpeech);
+            // Like desktop: the shared chat shows only each speech's main-chat
+            // sentence, live too, so a report never streams into it in full.
+            else if (segment.calls == null && longSpeech(text)) row.conclusion = conclusion("", text);
             out.add(row);
         }
         boolean hasParts = out.size() > first;
@@ -83,6 +86,10 @@ final class MemberTranscript {
         if (!marker.isEmpty()) return sentence.isEmpty() ? marker : marker + " " + sentence;
         // No prose (e.g. a code-only answer): quote a bounded excerpt rather than inventing success.
         return sentence.isEmpty() ? bounded(speech.trim()) : sentence;
+    }
+    static boolean longSpeech(String text) {
+        String first = firstSentence(text);
+        return !first.isEmpty() && text.replaceAll("[\\s*`#>|]", "").length() > first.replaceAll("\\s", "").length() + 8;
     }
     private static String firstSentence(String text) {
         String fence = "";

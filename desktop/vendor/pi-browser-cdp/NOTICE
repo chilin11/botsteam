@@ -12,6 +12,8 @@ This module is NOT MIT-licensed.
 BotsTeam modifications (2026-11-05): browser-cdp.ts wakes the compositor for
 screenshots of hidden Windows WebContentsView pages using native capturePage,
 while retaining the bounded CDP image and without showing/focusing the window.
+BotsTeam modifications (2026-12-04): scope CDP focus emulation to operations
+that need input or compositor frames, rather than the debugger lifetime.
 browser-cdp.cjs is its mechanical TypeScript 5.9.3 ES2022/CommonJS transpilation
 with an attribution header. Additional navigation/security/snapshot and
 image-size policies remain in browser-host.cjs.

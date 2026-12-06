@@ -53,6 +53,29 @@ func TestCacheWindowLearnsFromObservedGaps(t *testing.T) {
 	}
 }
 
+func TestCacheWindowDistinguishesUnknownReadFromZero(t *testing.T) {
+	now := time.Now().UTC()
+	for _, tc := range []struct {
+		name, tokens string
+		samples      int
+		window       time.Duration
+	}{
+		{"missing read", `{"input":5000}`, 0, cacheWindowDefault},
+		{"null read", `{"cacheWrite":5000,"cacheRead":null}`, 0, cacheWindowDefault},
+		{"explicit zero", `{"input":5000,"cacheRead":0}`, 1, 0},
+		{"explicit zero after write", `{"cacheWrite":5000,"cacheRead":0}`, 1, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newCacheWindows("")
+			c.expect("run", "key", now.Add(-time.Minute))
+			c.observe("run", `{"call":1,"tokens":`+tc.tokens+`}`, now)
+			if n, w := len(c.samples["key"]), c.window("key", now); n != tc.samples || w != tc.window {
+				t.Fatalf("samples=%d window=%s, want %d and %s", n, w, tc.samples, tc.window)
+			}
+		})
+	}
+}
+
 // A member called again in a later Coordinator turn continues its session in
 // this conversation only while the provider cache is expected to be warm.
 func TestMemberSessionContinuesAcrossTurnsOnlyWhileCacheWarm(t *testing.T) {

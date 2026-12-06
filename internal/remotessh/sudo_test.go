@@ -199,3 +199,21 @@ IFS= read -r start
 		t.Fatal("unknown run admitted a command")
 	}
 }
+
+func TestManagedSudoLongOutputFiltersPromptsAndCredentialsAtBothEnds(t *testing.T) {
+	r, h, root := toolRunFixture(t)
+	fakeSudo(t, h, "password")
+	const secret = "fixture-password"
+	s := secret + strings.Repeat("x", 3*shellOutputLimit) + secret
+	if err := os.WriteFile(filepath.Join(root, "fixture"), []byte(s), 0600); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	out, err := r.Sudo(t.Context(), "long-output", "cat fixture >&2; exit 7", 10, func(context.Context, bool) (string, error) { calls++; return secret, nil })
+	if err != nil || calls != 1 || out.PasswordPrompt != 1 || !out.Authenticated || out.ExitCode != 7 || out.Cleanup != "confirmed" || !out.Truncated || out.OmittedBytes == 0 {
+		t.Fatalf("sudo state: %v calls=%d exit=%d cleanup=%s omitted=%d", err, calls, out.ExitCode, out.Cleanup, out.OmittedBytes)
+	}
+	if strings.Contains(out.Output, secret) || strings.Contains(out.Output, "BOTSTEAM_") || !strings.HasPrefix(out.Output, "[redacted]") || !strings.HasSuffix(out.Output, "[redacted]") || len(out.Output) > shellOutputLimit {
+		t.Fatal("long sudo output lost privacy or command boundaries")
+	}
+}

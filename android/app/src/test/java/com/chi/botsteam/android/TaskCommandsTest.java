@@ -16,6 +16,15 @@ public class TaskCommandsTest {
         return new TaskCommands.TaskScope(project, conversation, "", mode, loop);
     }
 
+    @Test public void activeAcpQueuesOnlyToSameTargetAndWaitingTeamCanSteer() {
+        assertEquals(TaskCommands.Followup.QUEUE, TaskCommands.followup(true, false, true, true, true));
+        assertEquals(TaskCommands.Followup.KEEP_DRAFT, TaskCommands.followup(true, false, true, false, true));
+        assertEquals(TaskCommands.Followup.KEEP_DRAFT, TaskCommands.followup(true, false, false, false, false));
+        assertEquals(TaskCommands.Followup.QUEUE, TaskCommands.followup(true, false, false, false, true));
+        assertEquals(TaskCommands.Followup.STEER, TaskCommands.followup(false, false, true, true, true));
+        assertEquals(TaskCommands.Followup.HANDOVER, TaskCommands.followup(true, true, false, true, false));
+    }
+
     @Test public void multiTaskStandaloneDirectIssuesExactlyOneScopedPost() throws Exception {
         List<TaskCommands.TaskScope> history = Arrays.asList(
                 root("p", "", "direct", false), root("p", "", "direct", false),

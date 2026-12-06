@@ -4,13 +4,51 @@
   "use strict";
   const LONG_HISTORY = 60, RECENT_RECORDS = 24;
   const terminal = status => ["completed", "failed", "cancelled", "interrupted"].includes(status);
-  const node = (tag, cls, text) => { const el = document.createElement(tag); el.className = cls; if (text !== undefined) el.textContent = text; return el; };
+  const { node } = window.BotsTeamDom;
   const runKey = (taskID, runID) => JSON.stringify([taskID, runID]);
   const entryKey = (taskID, runID, entry, index) => JSON.stringify([taskID, runID, entry.kind, ["tool", "question", "diagnostic"].includes(entry.kind) ? entry.id : index]);
   function reconcileChildren(parent, desired) {
     for (let i = 0; i < desired.length; i++) if (parent.children[i] !== desired[i]) parent.insertBefore(desired[i], parent.children[i] || null);
     const keep = new Set(desired);
     for (const child of Array.from(parent.children)) if (!keep.has(child)) child.remove();
+  }
+
+  // Fold adjacent observed calls, never infer that an arbitrary command is read-only.
+  // Each history bucket reconciles independently so a new call cannot enter an old prefix.
+  function reconcileExploration(parent, rows, {english, status, phase}) {
+    const family = row => {
+      const c = row._call;
+      if (!c || c.error || c.unconfirmed || c.handedOff || (!c.ended && (status !== 'running' || ['waiting_approval','waiting_input'].includes(phase)))) return '';
+      return c.name === 'read' ? 'read' : ['grep', 'find'].includes(c.name) ? 'search' : c.name === 'ls' ? 'list' : '';
+    };
+    const desired = [];
+    for (let i = 0; i < rows.length;) {
+      const first = rows[i++];
+      if (!family(first)) { desired.push(first); continue; }
+      const members = [first];
+      while (i < rows.length && family(rows[i]) && rows[i]._call.explorationEpoch === first._call.explorationEpoch) members.push(rows[i++]);
+      if (members.length === 1) { desired.push(first); continue; }
+      let box = first._explorationBox;
+      if (!box) {
+        box = node('details', 'activity-exploration');
+        box.append(node('summary', 'member-history-summary'), node('div', 'activity-exploration-body'));
+        first._explorationBox = box;
+        box.open = members.some(row => row._open);
+      }
+      const counts = {search:0, read:0, list:0};
+      for (const row of members) counts[family(row)]++;
+      const parts = [];
+      for (const [kind, zh, one, many] of [['search','搜索','search','searches'],['read','读取','read','reads'],['list','列目录','listing','listings']]) {
+        const n = counts[kind];
+        if (n) parts.push(english ? `${n} ${n === 1 ? one : many}` : `${zh} ${n} 次`);
+      }
+      if (members.some(row => !row._call.ended)) parts.push(english ? 'Running' : '进行中');
+      const label = parts.join(' · ');
+      if (box.children[0].textContent !== label) box.children[0].textContent = label;
+      reconcileChildren(box.children[1], members);
+      desired.push(box);
+    }
+    reconcileChildren(parent, desired);
   }
 
   // Optional planWork.batch = {id, number, title} is supplied by the owner of
@@ -30,7 +68,8 @@
 
   function snapshot(projection, tasks, options) {
     const runs = [];
-    for (const task of tasks) for (const [id, run] of projection?.tasks?.get(task.id)?.runs || []) {
+    // The explicitly inspected older turn stays fully open; it is what the reader asked for.
+    for (const task of tasks) if (task.id !== options.focus) for (const [id, run] of projection?.tasks?.get(task.id)?.runs || []) {
       const records = run.entries.map((entry, index) => ({entry, key:entryKey(task.id, id, entry, index)})).filter(({entry}) => entry.kind !== "diagnostic" || options.showDiagnostics);
       if (records.length) runs.push({task, id, run, records});
     }
@@ -56,15 +95,15 @@
     if (trace._memberHistory) return trace._memberHistory;
     const plans = snapshot(projection, tasks, options);
     trace._memberHistory = {
-      reconcile(container, desired, {taskID, runID, english, rows}) {
-        const plan = plans.get(runKey(taskID, runID));
-        if (!plan) { reconcileChildren(container, desired); return; }
+      reconcile(container, desired, context) {
+        const {taskID, runID, english, rows} = context, plan = plans.get(runKey(taskID, runID));
+        if (!plan) { reconcileExploration(container, desired, context); return; }
         const keys = new Map(Array.from(rows, ([key, row]) => [row, key]));
         // The projection appends records. Keep a contiguous original prefix only;
         // never collect matching rows across a newly inserted event or reorder it.
         let count = 0;
         while (count < desired.length && plan.keys.has(keys.get(desired[count]))) count++;
-        if (!count) { reconcileChildren(container, desired); return; }
+        if (!count) { reconcileExploration(container, desired, context); return; }
         if (!plan.box) {
           plan.box = node("details", "member-history-group");
           plan.summary = node("summary", "member-history-summary");
@@ -75,11 +114,37 @@
         const label = english ? `Earlier execution · ${count} records · ${runLabel}` : `较早执行 · ${count} 条记录 · ${runLabel}`;
         if (plan.summary.textContent !== label) plan.summary.textContent = label;
         plan.summary.title = label;
-        reconcileChildren(plan.body, desired.slice(0, count));
-        reconcileChildren(container, [plan.box, ...desired.slice(count)]);
+        reconcileExploration(plan.body, desired.slice(0, count), context);
+        reconcileExploration(container, [plan.box, ...desired.slice(count)], context);
       }
     };
     return trace._memberHistory;
   }
-  window.BotsTeamMemberHistory = Object.freeze({identity, forTrace});
+  // A main chat belongs to one Bot. Clicking its newest started turn follows new
+  // turns; clicking an older turn pins that turn. Queued roots never take over.
+  // The pin is decided once per explicit inspection (pin === undefined).
+  function mainFocus(roots, task, pin) {
+    const started = roots.filter(item => item.id === task.id || item.status !== "pending"), latest = (started.length ? started : roots).at(-1) || task;
+    if (pin === undefined || pin && !roots.some(item => item.id === pin)) pin = latest.id === task.id ? "" : task.id;
+    return {pin, task: pin ? roots.find(item => item.id === pin) : latest};
+  }
+  // A task the user explicitly continued is represented by its newest continuation.
+  function continuations(task, lookup) {
+    const seen = new Set([task.id]);
+    for (let hops = 0; hops < 8 && task.control?.replacement_task_id; hops++) {
+      const next = lookup?.(task.control.replacement_task_id);
+      if (!next || seen.has(next.id) || next.project_id !== task.project_id) break;
+      seen.add(next.id); task = next;
+    }
+    return task;
+  }
+  function reveal(scroll, trace, taskID) {
+    const turn = Array.from(trace?.querySelectorAll?.(".member-chat-turn") || []).find(el => el.dataset.taskId === taskID);
+    if (!scroll?.active || !turn) return;
+    scroll.release();
+    const offset = turn.getBoundingClientRect().top - scroll.el.getBoundingClientRect().top;
+    scroll.write(scroll.el.scrollTop + offset - 8);
+    scroll.anchor = {node: turn, offset: turn.getBoundingClientRect().top - scroll.el.getBoundingClientRect().top};
+  }
+  window.BotsTeamMemberHistory = Object.freeze({identity, forTrace, mainFocus, continuations, reveal, reconcileExploration});
 })();

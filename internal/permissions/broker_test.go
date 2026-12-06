@@ -44,6 +44,9 @@ func TestPermissions_Lifecycle(t *testing.T) {
 	if len(list) != 1 || list[0].Status != "pending" {
 		t.Fatalf("expected 1 pending request, got %+v", list)
 	}
+	if pending := broker.PendingRuns(); len(pending) != 1 || !pending[run.RunID] {
+		t.Fatalf("pending runs = %v", pending)
+	}
 
 	if err := broker.Resolve(list[0].ID, true); err != nil {
 		t.Fatalf("resolve failed: %v", err)
@@ -51,6 +54,9 @@ func TestPermissions_Lifecycle(t *testing.T) {
 
 	if err := <-askDone; err != nil {
 		t.Fatalf("expected ask to succeed on allow: %v", err)
+	}
+	if pending := broker.PendingRuns(); len(pending) != 0 {
+		t.Fatalf("a settled request is still pending: %v", pending)
 	}
 
 	// 2. Resolve deny

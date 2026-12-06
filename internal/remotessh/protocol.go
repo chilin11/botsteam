@@ -109,7 +109,6 @@ type peer struct {
 	writer       io.Writer
 	closeWire    func()
 	handler      func(context.Context, frame) (json.RawMessage, error)
-	event        func(frame) error
 	mu           sync.Mutex
 	pending      map[string]chan frame
 	nextOutgoing uint64
@@ -122,9 +121,9 @@ type peer struct {
 	once         sync.Once
 }
 
-func newPeer(ctx context.Context, r io.Reader, w io.Writer, epoch uint64, closeWire func(), handler func(context.Context, frame) (json.RawMessage, error), event func(frame) error) *peer {
+func newPeer(ctx context.Context, r io.Reader, w io.Writer, epoch uint64, closeWire func(), handler func(context.Context, frame) (json.RawMessage, error)) *peer {
 	ctx, cancel := context.WithCancel(ctx)
-	p := &peer{ctx: ctx, cancel: cancel, epoch: epoch, reader: r, writer: w, closeWire: closeWire, handler: handler, event: event, pending: map[string]chan frame{}, lastReceived: time.Now(), writes: make(chan writeRequest, 64), workers: make(chan struct{}, 16), done: make(chan struct{})}
+	p := &peer{ctx: ctx, cancel: cancel, epoch: epoch, reader: r, writer: w, closeWire: closeWire, handler: handler, pending: map[string]chan frame{}, lastReceived: time.Now(), writes: make(chan writeRequest, 64), workers: make(chan struct{}, 16), done: make(chan struct{})}
 	go p.writeLoop()
 	go p.readLoop()
 	return p
@@ -273,8 +272,12 @@ func (p *peer) call(ctx context.Context, run, kind string, body any, out any) er
 		return nil
 	}
 }
+
+// This exact wire reply is sent before the request handler is entered.
+const callbackBusyBeforeStart = "remote callback busy; request not executed"
+
 func remoteError(s string) error {
-	for _, e := range []error{ErrConflict, ErrVersionRequired, ErrEscape, ErrCleanupUnknown, ErrUnsupported, ErrNotStarted, ErrOffline, ErrNotFound, ErrPermission} {
+	for _, e := range []error{ErrConflict, ErrVersionRequired, ErrEscape, ErrCleanupUnknown, ErrUnsupported, ErrNotStarted, ErrOffline, ErrNotFound, ErrPermission, ErrExists} {
 		if s == e.Error() {
 			return e
 		}
@@ -310,17 +313,6 @@ func (p *peer) readLoop() {
 			}
 			continue
 		}
-		if f.Kind == "rpc_event" || f.Kind == "cleanup_receipt" {
-			if p.event == nil {
-				p.fail(errors.New("unexpected remote event"))
-				return
-			}
-			if e = p.event(f); e != nil {
-				p.fail(e)
-				return
-			}
-			continue
-		}
 		seq, err := strconv.ParseUint(f.ID, 10, 64)
 		if err != nil || seq == 0 || strconv.FormatUint(seq, 10) != f.ID {
 			p.fail(errors.New("invalid ordered remote request ID"))
@@ -350,7 +342,7 @@ func (p *peer) readLoop() {
 				_ = p.send(ctx, response)
 			}(f)
 		default:
-			response := frame{ID: f.ID, Run: f.Run, Kind: f.Kind, Reply: true, Error: "remote callback busy; request not executed"}
+			response := frame{ID: f.ID, Run: f.Run, Kind: f.Kind, Reply: true, Error: callbackBusyBeforeStart}
 			p.queueResponse(response)
 		}
 	}

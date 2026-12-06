@@ -126,6 +126,17 @@ func freezeTaskWorkspaceTx(ctx context.Context, tx *sql.Tx, t *core.Task) error 
 		return err
 	}
 	if w.IsRemote() {
+		if len(t.Attachments) != 0 {
+			// Use the model frozen in this transaction. Rejection rolls back
+			// the task, new conversation and attachment bindings together.
+			var provider string
+			if err := tx.QueryRowContext(ctx, `SELECT COALESCE(json_extract(m.selection_json,'$.provider_id'),e.provider_id) FROM employees e LEFT JOIN task_model_snapshots m ON m.task_id=? WHERE e.id=?`, t.ID, t.AssignedEmployeeID).Scan(&provider); err != nil {
+				return err
+			}
+			if core.IsACPProvider(provider) {
+				return core.ErrSSHACPAttachments
+			}
+		}
 		var n int
 		if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM remote_executions WHERE authority_id=? AND state='unknown'`, w.AuthorityID).Scan(&n); err != nil {
 			return err

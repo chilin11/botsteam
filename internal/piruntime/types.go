@@ -35,18 +35,33 @@ type Config struct {
 	// TransportFactory bypasses ALL local paths/config snapshots/process setup.
 	// The factory owns remote isolation, credentials, launch and cleanup proof.
 	TransportFactory TransportFactory
+	// Host-created, Run-scoped SSH MCP socket; never accepted from JSON.
+	ACPRemoteSocket      string `json:"-"`
+	ACPCoordinatorSocket string `json:"-"` // private host socket, never exported to Pi or its extensions
+	ACPDeliverySocket    string `json:"-"` // private member-delivery MCP socket
+	// ACPFileDiff receives a completed native edit's reported before/after text.
+	// It returns the approved project-relative path, or empty if not retained.
+	ACPFileDiff func(path, before, after string, existed bool) string `json:"-"`
+	// ACPResumeOnly opens only this chat's existing native session (manual
+	// compaction): no new session, session file or resume pointer is created.
+	ACPResumeOnly bool `json:"-"`
+	// ACPAsk routes one native Antigravity question to the user and blocks
+	// until it is answered or retired. Answers are data, never permission
+	// grants. Nil keeps agy asking in chat.
+	ACPAsk func(ctx context.Context, callID string, q ACPQuestion) (ACPAnswer, error) `json:"-"`
 
-	PiPath         string
-	WorkDir        string
-	AgentDir       string
-	SystemPrompt   string // immutable per-client snapshot; no task/project/run metadata
-	ExtensionPath  string
-	ProviderID     string
-	ModelID        string
-	ThinkingLevel  string
-	AutoCompaction *bool           // optional per-run override in the private settings snapshot
-	MCPSnapshot    json.RawMessage // Go-owned explicit project configuration; private per-run file
-	TransientRetry bool            // bounded native Pi retries in this run's private settings only
+	PiPath          string
+	WorkDir         string
+	AgentDir        string
+	SystemPrompt    string // immutable per-client snapshot; no task/project/run metadata
+	ExtensionPath   string
+	ProviderID      string
+	ModelID         string
+	ThinkingLevel   string
+	AutoCompaction  *bool           // optional per-run override in the private settings snapshot
+	MCPSnapshot     json.RawMessage // Go-owned explicit project configuration; private per-run file
+	TransientRetry  bool            // bounded native Pi retries in this run's private settings only
+	RotateWorkBuddy bool            // New execution only; an idle compaction must not advance the account cursor.
 	// Codemode loads Pi's built-in codemode extension (--no-extensions skips it)
 	// and tells control.ts to activate it; nested calls keep per-call hooks.
 	Codemode bool
@@ -60,8 +75,9 @@ type Config struct {
 	SessionFile     string
 	Env             map[string]string
 	ApprovalHandler func(context.Context, UIRequest) (bool, error)
-	CommandTimeout  time.Duration // defaults to 30 seconds, including writes
-	ApprovalTimeout time.Duration // defaults to 30 seconds
+	CommandTimeout  time.Duration      // defaults to 30 seconds, including writes
+	ApprovalTimeout time.Duration      // defaults to 30 seconds
+	OnStartupPhase  func(phase string) // optional protocol-driven startup phase callback
 }
 
 // ModelInfo identifies both halves of a provider/model pair.
@@ -82,6 +98,7 @@ type State struct {
 	ThinkingLevel         string    `json:"thinkingLevel"`
 	IsScoped              bool      `json:"isScoped"`
 	SessionID             string    `json:"sessionId,omitempty"`
+	ACPResumed            bool      `json:"acpResumed,omitempty"`
 	AutoCompactionEnabled bool      `json:"autoCompactionEnabled,omitempty"`
 }
 
@@ -92,6 +109,8 @@ type EffectiveSettings struct {
 	ThinkingLevel string   `json:"thinking_level"`
 	Supported     []string `json:"supported_thinking_levels"`
 	Clamped       bool     `json:"clamped"`
+	SessionID     string   `json:"-"`
+	ACPResumed    bool     `json:"-"`
 }
 
 type EventRecord struct {
@@ -153,4 +172,23 @@ type CompactResult struct {
 	FirstKeptEntryID     string `json:"firstKeptEntryId"`
 	TokensBefore         int    `json:"tokensBefore"`
 	EstimatedTokensAfter int    `json:"estimatedTokensAfter"`
+}
+
+// ACPQuestion is one single-choice question asked by agy's native runtime.
+type ACPQuestion struct {
+	Question string
+	Options  []ACPQuestionOption
+}
+
+type ACPQuestionOption struct {
+	Label       string
+	Description string
+}
+
+// ACPAnswer holds exactly one of a chosen option index, a custom text answer
+// or a cancellation. Choice is -1 unless an option was chosen.
+type ACPAnswer struct {
+	Choice    int
+	Text      string
+	Cancelled bool
 }

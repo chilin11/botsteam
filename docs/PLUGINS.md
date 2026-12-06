@@ -16,6 +16,30 @@
 
 MCP 工具、资源（list/read）、全局服务、按需搜索（deferred + tool_search）与 OAuth 登录见 [MCP 兼容设计](design/mcp-compat.md)。提示词、插件商店、自动下载/更新不在范围内。不提供“兼容全部 MCP 服务/所有客户端”的保证。
 
+## 默认代码查询（Pi，本地与 Remote SSH）
+
+有目录、允许文件工具的 Pi Bot 默认拥有 `code_query`，不需要设置 MCP 预设、保存服务或给现有项目做迁移。只有实际查询才启动相应后端，普通聊天不启动索引。Antigravity 使用其原生工具链；无目录、目录缺失及文件组关闭的任务不提供此能力。
+
+| 后端 | 查询操作 | 适用场景 |
+| --- | --- | --- |
+| [gopls](https://github.com/golang/tools/blob/1f9922d1dcc5836d5c5bcb552c8fed230f885372/gopls/doc/features/mcp.md) | `go_search`、`go_symbol_references`、`go_package_api` | 区分 Go 的同名方法和真实调用方；只看已保存的代码 |
+| [Serena](https://github.com/oraios/serena/tree/5e4f5cd173c7ff3eed37ee3f1de6c266b937c5dc) | `find_symbol`、`find_referencing_symbols`、`get_symbols_overview` | 已支持语言的符号、大纲、引用；不开网页面板或 REPL |
+| [ast-grep](https://github.com/ast-grep/ast-grep-mcp/tree/51d5a23f025c73c02032a98748dc06942548c5e1) | `find_code`、`find_code_by_rule` | 按语法结构查模式，不等同于语义引用；普通文字继续用 `grep` |
+
+参数只含操作名及查询字段，路径相对于项目根。**本地在本机运行；Remote SSH 通过当前 Run 绑定的 helper 在远端运行，绝不把远端目录当本地路径。** 第一次使用需要可用工具或能准备依赖的网络、可写用户缓存和足够磁盘；离线且未准备、语言不受支持或 helper 过旧时会报错，不能据此判定“无匹配”。旧 helper 须更新后重新连接。
+
+已知要查同一工程的多个 Go 问题时，用 `go_batch`，例如 `{"operation":"go_batch","args":{"queries":[{"operation":"go_search","args":{"query":"Handler"}},{"operation":"go_symbol_references","args":{"file":"handler.go","symbol":"Handler"}}]}}`。一批 2–4 项，仅限表中的三个 Go 操作；每项仍校验工作区范围，按请求顺序返回 `results`，共用 32 KiB 文本预算，截断按项标记。只在**这一批**共用语言服务，下一次请求重新读取已保存的工程；不要把依赖前一项结果的探索或写入夹进一批。单项、Serena、ast-grep 的用法不变。
+
+缺少对应工具时，批准后的查询会在**项目所在主机**准备固定版本到 `~/.botsteam/code-tools`，不需要 sudo 或编辑预设。只安装所用后端，后续复用；本次 macOS arm64 三种后端完整缓存约 627 MiB，下载和编译期间还需要临时空间，各平台大小不同。Python 符号分析带固定 `ty`，不需要 Node；其他语言仍取决于对应 LSP 和项目工具链。已有第三方配置不参与内置查询。
+
+沿用 `mcp_execute` 审批，拒绝则不启动查询。语言服务以执行端当前用户运行，可加载项目依赖、写缓存或索引；这是固定查询操作，不是 OS 沙箱。没有开放通用远端 MCP 配置或把主机模型凭据发送到远端。用户另行配置的 MCP 服务仍保持原启用状态、白名单和审批策略。
+
+## 内置网页搜索（不需要装插件）
+
+所有本地或 SSH 项目的 Pi Bot 默认都有 `web_search`，不依赖角色「浏览器」工具组。查询由 BotsTeam 主机发出，沿用当前项目 `network` 审批，不经过 SSH，不发送工作区文件或登录状态。只使用公开查询词；返回最多 8 条标题、链接和短摘要，视为外部资料。Antigravity 仍用 agy 自带搜索。
+
+在 BotsTeam 主机打开 **设置 → 服务商 → 网页搜索服务**。默认 DuckDuckGo HTML 免密钥；遇到验证码、限流或格式变化明确报错，不自动重试或切换。可改用 Brave Search，使用自己的 API key，可能消耗服务商额度；密钥仅保存在主机私密配置，不返回给网页、不传给模型或 SSH 主机。切回 DuckDuckGo 会清除保存的 Brave 密钥。新设置从下一次搜索生效。
+
 ## 导入已有服务
 
 设置 → MCP → **导入配置**：

@@ -19,6 +19,12 @@ type lineChanges struct {
 }
 
 func observedLineChanges(before, after string) *lineChanges {
+	return observeFileLines(before, after, nil)
+}
+
+// A private receipt may collect only changed lines. The model-facing result
+// remains numeric; both views use exactly the same edit script and EOF rules.
+func observeFileLines(before, after string, patch *turnPatch) *lineChanges {
 	lines := func(s string) []string {
 		if s == "" {
 			return nil
@@ -36,22 +42,37 @@ func observedLineChanges(before, after string) *lineChanges {
 	}
 	if before == "" {
 		out.Added = len(next)
+		if patch != nil {
+			patch.collectAll("+", next)
+		}
 		return out
 	}
 	if after == "" {
 		out.Removed = len(old)
+		if patch != nil {
+			patch.collectAll("-", old)
+		}
 		return out
 	}
 	ops, ok := myers(old, next)
 	if !ok {
+		if patch != nil {
+			patch.omit("limit")
+		}
 		return nil
 	} // bounded computation: unknown, never a fabricated zero
 	for _, op := range ops {
 		if op.kind == '+' {
 			out.Added++
+			if patch != nil {
+				patch.collect("+", op.b+1, next[op.b])
+			}
 		}
 		if op.kind == '-' {
 			out.Removed++
+			if patch != nil {
+				patch.collect("-", op.a+1, old[op.a])
+			}
 		}
 	}
 	return out
@@ -194,7 +215,9 @@ func (s *Server) serveRuntimeFile(ctx context.Context, w http.ResponseWriter, r 
 	}
 	success = true
 	result := map[string]any{"ok": true, "path": args.Path}
-	if changes := observedLineChanges(string(before), after); changes != nil {
+	// Capture while the file lease is held, only after successful publication.
+	// Receipt storage is best-effort; its failure must never replay a real write.
+	if changes := s.observeWrite(run, req.Name, filepath.ToSlash(name), string(before), after, existed, true); changes != nil {
 		result["changes"] = changes
 	}
 	writeJSON(w, 200, result)

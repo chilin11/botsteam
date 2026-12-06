@@ -19,23 +19,23 @@ func pipePeers(t *testing.T, handler func(context.Context, frame) (json.RawMessa
 	ctx, cancel := context.WithCancel(context.Background())
 	toHelperR, toHelperW := io.Pipe()
 	toClientR, toClientW := io.Pipe()
-	server := newPeer(ctx, toHelperR, toClientW, 1, func() { toHelperR.Close(); toClientW.Close() }, handler, func(frame) error { return nil })
+	server := newPeer(ctx, toHelperR, toClientW, 1, func() { toHelperR.Close(); toClientW.Close() }, handler)
 	client := newPeer(ctx, toClientR, toHelperW, 1, func() { toClientR.Close(); toHelperW.Close() }, func(context.Context, frame) (json.RawMessage, error) {
 		return nil, errors.New("client handles no requests")
-	}, func(frame) error { return nil })
+	})
 	t.Cleanup(func() { cancel(); server.fail(context.Canceled); client.fail(context.Canceled) })
 	return client
 }
 
 func TestReadChunkOverHelperFramesReturnsExactBinary(t *testing.T) {
-	root, _ := filepath.EvalSymlinks(t.TempDir())
+	root := evalSymlinks(t, t.TempDir())
 	data := bytes.Repeat([]byte{0, 0xfe, 0x7f, 0x80, 0x0a}, MaxChunkBytes/3) // ~2.5 chunks, worst-case base64 frames
 	if err := os.WriteFile(filepath.Join(root, "app.apk"), data, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	private := filepath.Join(t.TempDir(), "private")
 	os.Mkdir(private, 0o700)
-	helper := &helperServer{private: private, ready: true, workspaces: map[string]*FileWorkspace{}, runs: map[string]*helperRun{}}
+	helper := &helperServer{private: private, ready: true, workspaces: map[string]*FileWorkspace{}}
 	t.Cleanup(func() {
 		for _, w := range helper.workspaces {
 			w.Close()

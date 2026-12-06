@@ -116,8 +116,10 @@ func TestBundledPiParallelMembersWithFileOwnership(t *testing.T) {
 			case 3:
 				call("fe-edit", "edit", map[string]any{"path": "shared.txt", "edits": []any{map[string]any{"oldText": "frontend", "newText": "frontend\nchecked\n"}}})
 			case 4:
-				call("fe-shell", "bash", map[string]any{"command": "printf 'stdout-preview\\n'; printf 'stderr-preview\\n' >&2; exit 3"})
+				call("fe-check", "bash", map[string]any{"command": "test -s shared.txt"})
 			case 5:
+				call("fe-shell", "bash", map[string]any{"command": "printf 'stdout-preview\\n'; printf 'stderr-preview\\n' >&2; exit 3"})
+			case 6:
 				wroteOnce.Do(func() { close(frontendWrote) })
 				wait(backendTried) // stay live while the teammate attempts the same file
 				final("Wrote shared.txt")
@@ -259,6 +261,35 @@ func TestBundledPiParallelMembersWithFileOwnership(t *testing.T) {
 			}
 			if activity.CallID == "fe-shell" {
 				observedShell = activity.ToolName == "bash" && activity.IsError && activity.ExitCode != nil && *activity.ExitCode == 3 && strings.Contains(activity.Summary, "stdout-preview") && strings.Contains(activity.Summary, "stderr-preview")
+				// The Leader AND teammate read the persisted receipt, not the model's final reply.
+				for _, caller := range []string{task.ID, children[0].ID, children[1].ID} {
+					args, _ := json.Marshal(map[string]string{"task_id": child.ID})
+					v, err := eng.RuntimeTool(ctx, caller, "task_result", args)
+					if err != nil {
+						t.Fatal(err)
+					}
+					raw, _ := json.Marshal(v.(map[string]any)["command_evidence"])
+					var receipt struct {
+						Commands []struct {
+							RunID      string   `json:"run_id"`
+							Exit       *int     `json:"exit_code"`
+							Seconds    *float64 `json:"wall_time_seconds"`
+							Transport  string
+							Command    string
+							WriteOrder string `json:"observed_write_order"`
+						}
+					}
+					if json.Unmarshal(raw, &receipt) != nil || len(receipt.Commands) != 2 {
+						t.Fatalf("missing command: %s", raw)
+					}
+					check, c := receipt.Commands[0], receipt.Commands[1]
+					if check.Command != "test -s shared.txt" || check.Exit == nil || *check.Exit != 0 || check.Seconds == nil || check.WriteOrder != "write_completed_after_command" {
+						t.Fatalf("missing real workspace check: %s", raw)
+					}
+					if c.RunID != event.RunID || c.Exit == nil || *c.Exit != 3 || c.Seconds == nil || c.Transport != "local" || c.WriteOrder != "write_completed_after_command" || strings.Contains(string(raw), "stdout-preview") {
+						t.Fatalf("bad command receipt: %s", raw)
+					}
+				}
 			}
 			if activity.ToolName != "write" && activity.ToolName != "edit" {
 				continue

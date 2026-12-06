@@ -1,5 +1,50 @@
 # BotsTeam 审查与验证记录
 
+## 2026-12-02：编码效率（Shell 头尾日志、命令回执、Go 批量查询、逐轮差异）
+
+参考 DSH `deepseek-ai/deepseek-harness@841f76d3`，在现有执行路径内实现，不增加提示注入、常驻 LSP 或第二套执行框架。
+
+- **SSH 长命令输出**：`remotessh/shell_output.go` 同时保留开头和结尾，总预算 128 KiB，返回 `omitted_bytes`。截断点保持 UTF-8 完整，截断处两侧仍做脱敏。旧版远端 helper 照旧只返回前缀加 `truncated:true`，不伪造结尾。
+- **命令回执**：
+  - `task_result.command_evidence` 从持久工具事件中投影最近的 bash/powershell 执行，含 Run、传输方式（local/ssh）、退出码、耗时，以及与之后写入的先后关系。
+  - 命令只原样显示字面检查命令（如 `go test ./...`、`npm run lint`），其余一律省略参数。回执永远标为 `recheck_required`，退出码 0 不等于测试通过。
+  - 交接说明只指向回执，不把回执改写成结论。
+- **Go 批量查询**：
+  - `code_query` 新增 `go_batch`，一次接受 2–4 个只读 Go 查询（search / references / package_api），在单个短命 gopls 进程内完成，结果与逐条查询一致。
+  - 实测中位数：本机 246 → 78 ms，回环 SSH 309 → 103 ms。
+  - 不做跨请求常驻：实测常驻 gopls 在写入后约 0.5 s 内会返回旧结果。
+- **逐轮差异**：
+  - 本地和 SSH（Pi 或 ACP 的 `ssh_*`）的 write/edit 发布成功后，由同一个 `observeWrite` 记录改动行。只保存改动行，保存在私有、7 天过期、最多 512 条的回执库里。
+  - SSH 只在被替换的版本正是读到的版本时记录，排除读与写之间的并发修改。
+  - 「本轮改动」中的文件以只读面板逐次显示。没有回执时明确提示不可用，不拿当前文件或 Git 状态顶替。
+  - 疑似敏感内容和超限内容只标注原因，不保留内容。Shell、外部编辑和本机 ACP 原生写入不在记录范围内，也不提供回滚按钮。
+- **ACP 修复（核对 ACP 路径时发现）**：
+  - 桥接层原先把 `session/update` 的 `content` 一律按对象解析，而 `tool_call_update` 中它是数组，因此带输出或 diff 的工具完成回执全部被丢弃。工具在回合结束时被标为结果未确认，ACP 的编辑也就不计入改动文件。
+  - 现在先只解析外层，再按更新类型分别解析 `content`。
+  - AGY 1.5.18 本机命令仍能拿到退出码：保留 agy 报告的结果，等核对到本机步骤记录后再结束。
+  - 本机 ACP 端到端测试在修复前复现为 `unconfirmed`，修复后通过。
+- **验证**：
+  - ACP-over-SSH 派工的 `ssh_edit` 同样留下改动行回执，被拒的那次不留回执。ACP 本机命令回执为 `transport:local`，不编造退出码。
+  - 真实捆绑 Pi + 回环 SSH 端到端：远端 edit 留下改动行回执，远端构建命令回执为 `transport:ssh`、`exit_code:0`，且不含输出和 token。
+  - 隔离 Chromium（临时 profile）跑通逐轮差异面板。
+  - 真实 gopls 批量查询验收。
+  - 全树 `go test -race ./...`、`npm run check` 和前端回归通过。
+  - 未构建或替换 App，未连接真实远端主机。
+
+## 2026-11-27：Antigravity（agy）ACP 本机执行与跨端发起
+
+- **原因**：用户经 CPA 转发 Antigravity OAuth 后被封号。现通过 ACP 运行 Google 官方、未修改的 `agy`（≥1.5.1），BotsTeam 不碰 token，不调用 Google 内部接口，也不显示额度。论坛回复只点名 T3，未认可 BotsTeam。详见[设计与边界](design/antigravity-acp.md)。
+- **当时范围**：Mac App、已登录手机和局域网/HTTPS 网页可发起本机直聊和交互式派工。后续已加入 SSH 和交互式团队自动审查；当前准入以 [ACP 设计与边界](design/antigravity-acp.md) 为准。
+- **运行限制**：同一时间最多运行一个 ACP 任务。出现 `403 TOS_VIOLATION` 时立即停用、不重试，封禁标记持久保存，申诉恢复后由用户手动解除。账号与本机 Antigravity IDE/CLI 共用钥匙串登录。
+- **取代旧结论**：下方「不增加 ACP」的记录不适用于此例外。其余编码仍只走 Pi 引擎，不引入第二套代理框架。
+- **委派验证**：通过配对手机 HTTPS 和局域网登录接口提交，真实调度器 + 模拟 agy 均完成直聊、Leader 派工和继承交付的续改。未登录、缺 CSRF、仅远程 Bearer、直接伪造派工及远程管理入口均被拒。单次审批不会升级到持久授权。
+- **原单聊版本的验证**：
+  - 全树 `go test -count=1 -race ./...` 和 `go vet ./...` 通过，`scripts/checks.cjs` 通过。
+  - fake agent 跑通 engine、store、api、broker 端到端。
+  - 真实 agy 1.5.18 在临时 HOME 下通过未登录路径冒烟测试。
+  - 隔离后端在浏览器里核对过安装、未登录状态和服务商卡片。
+- **未验证**：真实登录后的完整对话（未向 Google 发送任何 prompt）。未构建或替换 App，未提交。
+
 ## 2026-11-05：预览、SSH 断线重连、免密登录与稳定本地签名
 
 - **预览**：远端图片/PDF 等二进制（≤8 MiB）可预览；工具行与文件列表有显式“打开预览 / 打开 localhost:PORT”；Markdown 编辑器有“预览”模式；工作台“预览服务”可启动/停止每项目一个开发服务（本地与 SSH），远端监听端口可列出。

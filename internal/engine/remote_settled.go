@@ -47,7 +47,7 @@ func remoteSettledOutcome(t *core.Task, employeeID, finalText, loopFailure strin
 		h.Headline = replyHeadline(finalText)
 	}
 	if status != core.TaskCompleted {
-		h.UnresolvedIssues = store.BoundText("Test evidence is model-reported only; engine did not run or verify tests. "+reason, 2048)
+		h.UnresolvedIssues = store.BoundText("Run did not deliver verified acceptance; inspect command receipts and recheck the workspace. "+reason, 2048)
 	}
 	raw, err := json.Marshal(remoteSettled{Status: status, RunStatus: core.RunSettled, Summary: summary, Reason: reason, Handoff: h, Reply: finalText})
 	if err != nil {
