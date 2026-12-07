@@ -25,11 +25,14 @@ func TestSearchOverHelperFramesStaysInRoot(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if err := os.WriteFile(filepath.Join(root, "src", ".npmrc"), []byte("TODO remote-credential-sentinel"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	outside := t.TempDir()
 	if err := os.WriteFile(filepath.Join(outside, "sample.go"), []byte("// TODO outside\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	for link, target := range map[string]string{"outside": outside, "alias": "src", "shortcut.go": "src/main.go"} {
+	for link, target := range map[string]string{"outside": outside, "alias": "src", "shortcut.go": "src/main.go", ".netrc": "src/.npmrc"} {
 		if err := os.Symlink(target, filepath.Join(root, link)); err != nil {
 			t.Fatal(err)
 		}
@@ -59,7 +62,20 @@ func TestSearchOverHelperFramesStaysInRoot(t *testing.T) {
 			t.Fatalf("find(%q) = %+v, %v", start, found, err)
 		}
 	}
-	for _, start := range []string{"alias", "alias/main.go", "shortcut.go", "outside", "archive.db", "archive.db/example.go", "../"} {
+	var entries []FileEntry
+	if err := workspace.call(ctx, listCredentialSafe, "src", "", "", &entries); err != nil || len(entries) != 1 || entries[0].Name != "main.go" {
+		t.Fatalf("credential-safe list = %+v, %v", entries, err)
+	}
+	if got, err := workspace.Find(ctx, search.FindRequest{Pattern: "**/.npmrc"}); err != nil || len(got.Paths) != 0 {
+		t.Fatalf("precise credential glob = %+v, %v", got, err)
+	}
+	if err := workspace.CheckCredentialPath(ctx, "src/.npmrc", false); err != nil {
+		t.Fatal(err)
+	}
+	if workspace.CheckCredentialPath(ctx, ".netrc", false) == nil {
+		t.Fatal("credential metadata check accepted a symlink")
+	}
+	for _, start := range []string{"alias", "alias/main.go", "shortcut.go", "outside", "archive.db", "archive.db/example.go", "src/.npmrc", "../"} {
 		if got, err := workspace.Grep(ctx, search.GrepRequest{Pattern: "TODO", Path: start}); err == nil || len(got.Matches) != 0 {
 			t.Errorf("grep(%q) must refuse start, got %+v, %v", start, got, err)
 		}
@@ -71,8 +87,8 @@ func TestSearchOverHelperFramesStaysInRoot(t *testing.T) {
 
 func TestSearchOnAnOlderHelperAsksForReinstall(t *testing.T) {
 	client := pipePeers(t, func(_ context.Context, f frame) (json.RawMessage, error) {
-		if f.Kind == "grep" || f.Kind == "find" {
-			t.Error("client requested search without no-follow support")
+		if f.Kind == "grep" || f.Kind == "find" || f.Kind == grepNoFollow || f.Kind == findNoFollow || f.Kind == "list" {
+			t.Error("client requested an old frame without credential exclusion")
 			return json.RawMessage(`{}`), nil
 		}
 		return nil, errors.New("helper request kind forbidden")
@@ -83,6 +99,13 @@ func TestSearchOnAnOlderHelperAsksForReinstall(t *testing.T) {
 	}
 	if _, err := workspace.Find(context.Background(), search.FindRequest{Pattern: "*.go"}); !errors.Is(err, ErrHelperOutdated) {
 		t.Fatalf("expected ErrHelperOutdated, got %v", err)
+	}
+	workspace.run = &ToolRun{}
+	if _, err := workspace.List(context.Background(), "."); !errors.Is(err, ErrHelperOutdated) {
+		t.Fatalf("old helper list: %v", err)
+	}
+	if err := workspace.CheckCredentialPath(context.Background(), ".npmrc", false); !errors.Is(err, ErrHelperOutdated) {
+		t.Fatalf("old helper credential check: %v", err)
 	}
 }
 

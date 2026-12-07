@@ -59,12 +59,12 @@ func TestBundledPiSteerReachesCurrentRun(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(agent, "models.json"), models, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(agent, "settings.json"), []byte(`{"cacheWarming":"off","enableInstallTelemetry":false}`), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(agent, "settings.json"), []byte(`{"cacheWarming":"off"}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	client, err := piruntime.NewClient(piruntime.Config{PiPath: pi, WorkDir: dir, AgentDir: agent, ProviderID: "p", ModelID: "m", ThinkingLevel: "off", Env: map[string]string{"PI_OFFLINE": "1", "PI_TELEMETRY": "0"}})
+	client, err := piruntime.NewClient(piruntime.Config{PiPath: pi, WorkDir: dir, AgentDir: agent, ProviderID: "p", ModelID: "m", ThinkingLevel: "off", Env: map[string]string{"PI_OFFLINE": "1"}})
 	if err != nil {
 		t.Fatal(err)
 	}

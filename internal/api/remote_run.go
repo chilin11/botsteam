@@ -99,13 +99,10 @@ func (s *Server) PrepareRemoteRun(ctx context.Context, task *core.Task, project 
 		cwdDir = "ssh-acp-cwd"
 	}
 	cwd := filepath.Join(s.services.DataDir, cwdDir, project.ID)
-	if err = os.MkdirAll(cwd, 0700); err != nil {
-		_, _ = tools.Stop(context.Background())
-		tools.Forget()
-		return engine.RunSetup{}, err
+	if err = os.MkdirAll(filepath.Dir(cwd), 0700); err == nil {
+		err = remotessh.EnsurePrivateDirectory(cwd)
 	}
-	st, err := os.Lstat(cwd)
-	if err != nil || !st.IsDir() || st.Mode()&os.ModeSymlink != 0 || st.Mode().Perm()&0077 != 0 {
+	if err != nil {
 		_, _ = tools.Stop(context.Background())
 		tools.Forget()
 		return engine.RunSetup{}, errors.New("private local SSH agent CWD required")
@@ -258,6 +255,9 @@ func (s *Server) remotePreviewRequest(ctx context.Context, run permissions.Run, 
 	clean, err := remoteRelative(args.Path, false)
 	if err != nil {
 		return nil, err
+	}
+	if permissions.ClassifyPath(clean) != permissions.PathNormal {
+		return nil, errors.New("credential files require explicit read")
 	}
 	project, err := s.store.GetProject(ctx, run.ProjectID)
 	if err != nil || !remoteProject(project) {

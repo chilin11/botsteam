@@ -21,7 +21,11 @@ async function activeTools(platform, capabilities, sshTools) {
       BOTSTEAM_TOOL_CAPABILITIES: JSON.stringify(capabilities),
       ...(sshTools ? { BOTSTEAM_SSH_TOOLS: JSON.stringify(sshTools) } : {}),
     } },
-    require: name => { assert.equal(name, '@earendil-works/pi-coding-agent'); return { createWriteTool: definition, createEditTool: definition }; },
+    require: name => {
+      if (name === './control-mcp.ts' || name === './control-command.ts') return require(path.join(__dirname, '../resources/extensions', name));
+      assert.equal(name, '@earendil-works/pi-coding-agent');
+      return { createWriteTool: definition, createEditTool: definition };
+    },
     Set, Map, AbortSignal, Buffer, TextEncoder,
   };
   vm.runInNewContext(compiled, context, { filename: 'control.cjs' });

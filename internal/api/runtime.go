@@ -155,6 +155,8 @@ func (s *Server) serveRuntime(w http.ResponseWriter, r *http.Request, run permis
 		}
 	}
 	switch r.URL.Path {
+	case "/api/runtime/command-job":
+		s.ServeRuntimeCommandJob(ctx, w, r, run)
 	case "/api/runtime/ssh-tool":
 		s.serveSSHTool(ctx, w, r, run)
 	case "/api/runtime/file":
@@ -222,7 +224,10 @@ func (s *Server) serveRuntime(w http.ResponseWriter, r *http.Request, run permis
 			Tool   string          `json:"tool"`
 			Input  json.RawMessage `json:"input"`
 		}
-		if decode(r, &req) != nil || req.CallID == "" {
+		if !decodeToolEnvelope(w, r, &req) {
+			return
+		}
+		if req.CallID == "" {
 			writeError(w, 400, "invalid authorization request")
 			return
 		}
@@ -230,12 +235,33 @@ func (s *Server) serveRuntime(w http.ResponseWriter, r *http.Request, run permis
 			writeError(w, 403, "tool category is disabled for this role")
 			return
 		}
+		if !normalizeToolRequest(w, req.Tool, &req.Input) {
+			return
+		}
+		if req.Tool == "read" || req.Tool == "write" || req.Tool == "edit" {
+			if err := exactNativeFilePath(req.Input); err != nil {
+				writeError(w, 403, err.Error())
+				return
+			}
+		}
 		cap, resource, reason, err := s.builtinPermission(run, req.Tool, req.Input)
 		if err != nil {
 			writeError(w, 403, err.Error())
 			return
 		}
 		if cap == "file_read" {
+			// Native Pi can try alternate spellings for a missing path. Authorize
+			// only an exact, already-checked regular target, never a fallback.
+			if st, statErr := os.Lstat(resource); statErr != nil || !st.Mode().IsRegular() {
+				writeError(w, 403, "an exact regular project file is required")
+				return
+			}
+			if filePermissionClass(run.Root, resource) == permissions.PathApprovalOnce {
+				if err = s.services.Permissions.AskFileOnce(ctx, run, req.CallID, "read", resource); err != nil {
+					writeError(w, 403, err.Error())
+					return
+				}
+			}
 			writeJSON(w, 200, map[string]bool{"allow": true})
 			return
 		}
@@ -247,24 +273,50 @@ func (s *Server) serveRuntime(w http.ResponseWriter, r *http.Request, run permis
 				return
 			}
 		}
-		if err = s.services.Permissions.Ask(ctx, run, cap, resource, reason); err != nil {
+		if cap == "file_write" && filePermissionClass(run.Root, resource) == permissions.PathApprovalOnce {
+			err = s.services.Permissions.AskFileOnce(ctx, run, req.CallID, req.Tool, resource)
+		} else {
+			err = s.services.Permissions.Ask(ctx, run, cap, resource, reason)
+		}
+		if err != nil {
 			s.services.Permissions.Abort(run, req.CallID)
 			writeError(w, 403, err.Error())
 			return
 		}
 		writeJSON(w, 200, map[string]bool{"allow": true})
+	case "/api/runtime/validate-tool-arguments":
+		// The Pi wrapper can submit the original model arguments here before
+		// constructing an edit snapshot or dropping SSH read-only fields.
+		var req struct {
+			Name string          `json:"name"`
+			Args json.RawMessage `json:"args"`
+		}
+		if !decodeToolEnvelope(w, r, &req) || !normalizeToolRequest(w, req.Name, &req.Args) {
+			return
+		}
+		if req.Name == "" || !run.AllowsTool(req.Name) {
+			writeError(w, 403, "tool category is disabled for this role")
+			return
+		}
+		writeJSON(w, 200, map[string]json.RawMessage{"args": req.Args})
 	case "/api/runtime/tool":
 		var req struct {
 			Name   string          `json:"name"`
 			CallID string          `json:"call_id"`
 			Args   json.RawMessage `json:"args"`
 		}
-		if decode(r, &req) != nil || len(req.Args) > 128*1024 {
+		if !decodeToolEnvelope(w, r, &req) {
+			return
+		}
+		if len(req.Args) > 128*1024 {
 			writeError(w, 400, "invalid tool request")
 			return
 		}
 		if !run.AllowsTool(req.Name) {
 			writeError(w, 403, "tool category is disabled for this role")
+			return
+		}
+		if !normalizeToolRequest(w, req.Name, &req.Args) {
 			return
 		}
 		if run.WorkspaceMissing != "" && workspaceRuntimeTool(req.Name, req.Args) {
@@ -312,7 +364,7 @@ func (s *Server) serveRuntime(w http.ResponseWriter, r *http.Request, run permis
 			var args struct {
 				Path string `json:"path"`
 			}
-			if json.Unmarshal(req.Args, &args) != nil || s.allowedFile(run.Root, args.Path) != nil {
+			if json.Unmarshal(req.Args, &args) != nil || s.allowedFile(run.Root, args.Path) != nil || permissions.ClassifyPath(args.Path) != permissions.PathNormal {
 				writeError(w, 403, "allowed relative project file required")
 				return
 			}
@@ -524,12 +576,23 @@ func (s *Server) handleSSEEvents(w http.ResponseWriter, r *http.Request) {
 	heartbeat := time.NewTicker(15 * time.Second)
 	defer heartbeat.Stop()
 	writeEvent := func(ev core.Event) bool {
-		raw, err := json.Marshal(ev)
+		raw, err := json.Marshal(projectReplayEvent(ev))
 		if err != nil {
 			return false
 		}
 		_, err = fmt.Fprintf(w, "id: %d\ndata: %s\n\n", ev.ID, raw)
 		return err == nil
+	}
+	binding, _ := strconv.ParseInt(r.URL.Query().Get("binding_revision"), 10, 64)
+	writeBinding := func() bool {
+		written, err := s.WriteProjectPathChange(w, r.Context(), projectID, &binding)
+		if written {
+			flusher.Flush()
+		}
+		return err == nil
+	}
+	if !writeBinding() {
+		return
 	}
 	const pageSize = 200
 	// Only the selected history is replayed, even if live project notices are
@@ -561,6 +624,9 @@ func (s *Server) handleSSEEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	flusher.Flush()
 	for {
+		if !writeBinding() {
+			return
+		}
 		var events []core.Event
 		if projectUpdates {
 			events, err = s.store.ListConversationUpdates(r.Context(), projectID, conversationID, after, pageSize)

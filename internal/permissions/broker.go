@@ -31,6 +31,7 @@ func ValidCapability(s string) bool { return capabilities[s] }
 
 // Run identity is supplied by Go, never by the model or a plugin.
 type Run struct {
+	BindingRevision  int64               `json:"-"`
 	RunID            string              `json:"run_id"`
 	TaskID           string              `json:"task_id"`
 	ProjectID        string              `json:"project_id"`
@@ -44,17 +45,21 @@ type Run struct {
 	WorkspaceMissing string              `json:"-"` // deleted/moved project folder: every workspace tool is refused
 }
 type Request struct {
-	ID         string    `json:"id"`
-	RunID      string    `json:"run_id"`
-	TaskID     string    `json:"task_id"`
-	ProjectID  string    `json:"project_id"`
-	EmployeeID string    `json:"employee_id"`
-	Capability string    `json:"capability"`
-	Resource   string    `json:"resource"`
-	Reason     string    `json:"reason"`
-	Status     string    `json:"status"`
-	CreatedAt  time.Time `json:"created_at"`
-	ExpiresAt  time.Time `json:"expires_at"`
+	ID              string    `json:"id"`
+	RunID           string    `json:"run_id"`
+	TaskID          string    `json:"task_id"`
+	ProjectID       string    `json:"project_id"`
+	EmployeeID      string    `json:"employee_id"`
+	Capability      string    `json:"capability"`
+	AllowedScopes   [1]string `json:"allowed_scopes,omitzero"`
+	CallID          string    `json:"tool_call_id,omitempty"`
+	Operation       string    `json:"operation,omitempty"`
+	BindingRevision int64     `json:"binding_revision"`
+	Resource        string    `json:"resource"`
+	Reason          string    `json:"reason"`
+	Status          string    `json:"status"`
+	CreatedAt       time.Time `json:"created_at"`
+	ExpiresAt       time.Time `json:"expires_at"`
 }
 type entry struct {
 	request  Request
@@ -84,6 +89,7 @@ var ErrClaimed = errors.New("file is being changed by a teammate")
 type Broker struct {
 	mu            sync.Mutex
 	runs          map[string]Run
+	oneShots      map[onceKey]*onceApproval
 	desktopGrants map[string]map[string]bool // run ID → explicitly approved desktop capability
 	requests      map[string]*entry
 	gates         map[string]chan struct{}
@@ -93,6 +99,7 @@ type Broker struct {
 	audit         func(Request)
 	policies      map[string]Policy
 	policyPath    string
+	policyStore   ProjectPolicyStore
 	defaultMode   string
 	defaultPath   string
 }
@@ -101,7 +108,7 @@ func New(ttl time.Duration, audit func(Request)) *Broker {
 	if ttl <= 0 {
 		ttl = 2 * time.Minute
 	}
-	return &Broker{runs: map[string]Run{}, requests: map[string]*entry{}, gates: map[string]chan struct{}{}, leases: map[string]lease{}, claims: map[fileKey]*claim{}, ttl: ttl, audit: audit}
+	return &Broker{runs: map[string]Run{}, requests: map[string]*entry{}, gates: map[string]chan struct{}{}, leases: map[string]lease{}, claims: map[fileKey]*claim{}, ttl: ttl, audit: audit, oneShots: make(map[onceKey]*onceApproval)}
 }
 func randomID() string {
 	var b [24]byte
@@ -123,6 +130,14 @@ func (b *Broker) Register(ctx context.Context, run Run) (string, func()) {
 	token := randomID()
 	run.Context = ctx
 	b.mu.Lock()
+	if b.policyStore != nil && run.ProjectID != "" {
+		p, err := b.policyRecordLocked(run.ProjectID)
+		if err != nil {
+			run.BindingRevision = -1
+		} else {
+			run.BindingRevision = p.BindingRevision
+		}
+	}
 	b.runs[token] = run
 	b.mu.Unlock()
 	var once sync.Once
@@ -131,6 +146,11 @@ func (b *Broker) Register(ctx context.Context, run Run) (string, func()) {
 			b.mu.Lock()
 			delete(b.runs, token)
 			delete(b.desktopGrants, run.RunID)
+			for key := range b.oneShots {
+				if key.runID == run.RunID {
+					delete(b.oneShots, key)
+				}
+			}
 			var changed []Request
 			for _, e := range b.requests {
 				if e.request.RunID == run.RunID && e.request.Status == "pending" {
@@ -163,7 +183,7 @@ func (b *Broker) Lookup(token string) (Run, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	run, ok := b.runs[token]
-	if !ok || (run.Context != nil && run.Context.Err() != nil) {
+	if !ok || (run.Context != nil && run.Context.Err() != nil) || !b.bindingCurrentLocked(run) {
 		return Run{}, ErrInactive
 	}
 	run.ToolCapabilities = slices.Clone(run.ToolCapabilities)
@@ -171,7 +191,7 @@ func (b *Broker) Lookup(token string) (Run, error) {
 }
 func (b *Broker) activeLocked(run Run) bool {
 	for _, r := range b.runs {
-		if r.RunID == run.RunID && (r.Context == nil || r.Context.Err() == nil) {
+		if r.RunID == run.RunID && r.ProjectID == run.ProjectID && r.Root == run.Root && (r.Context == nil || r.Context.Err() == nil) && b.bindingCurrentLocked(r) {
 			return true
 		}
 	}
@@ -350,6 +370,10 @@ func (b *Broker) Release(run Run, callID string) {
 	}
 }
 func (b *Broker) Ask(ctx context.Context, run Run, capability, resource, reason string) error {
+	return b.ask(ctx, run, capability, resource, reason, "", "")
+}
+
+func (b *Broker) ask(ctx context.Context, run Run, capability, resource, reason, callID, operation string) error {
 	if !ValidCapability(capability) {
 		return fmt.Errorf("unknown capability %q", capability)
 	}
@@ -360,7 +384,7 @@ func (b *Broker) Ask(ctx context.Context, run Run, capability, resource, reason 
 		return errors.New("permission description too long")
 	}
 	now := time.Now().UTC()
-	e := &entry{request: Request{ID: randomID(), RunID: run.RunID, TaskID: run.TaskID, ProjectID: run.ProjectID, EmployeeID: run.EmployeeID, Capability: capability, Resource: resource, Reason: reason, Status: "pending", CreatedAt: now, ExpiresAt: now.Add(b.ttl)}, decision: make(chan bool, 1)}
+	e := &entry{request: Request{ID: randomID(), RunID: run.RunID, TaskID: run.TaskID, ProjectID: run.ProjectID, EmployeeID: run.EmployeeID, Capability: capability, Resource: RedactAuditText(resource), Reason: RedactAuditText(reason), CallID: callID, Operation: operation, Status: "pending", CreatedAt: now, ExpiresAt: now.Add(b.ttl)}, decision: make(chan bool, 1)}
 	b.mu.Lock()
 	if !b.activeLocked(run) {
 		b.mu.Unlock()
@@ -370,7 +394,11 @@ func (b *Broker) Ask(ctx context.Context, run Run, capability, resource, reason 
 		b.mu.Unlock()
 		return ctx.Err()
 	}
-	if b.grantedLocked(run, capability) || b.desktopGrants[run.RunID][capability] {
+	e.request.BindingRevision = b.liveBindingLocked(run.RunID)
+	if callID != "" {
+		e.request.AllowedScopes = [1]string{"once"}
+	}
+	if callID == "" && (b.grantedLocked(run, capability) || b.desktopGrants[run.RunID][capability]) {
 		e.request.Status = "allowed_policy"
 		if b.desktopGrants[run.RunID][capability] {
 			e.request.Status = "allowed_run"
@@ -473,7 +501,7 @@ func (b *Broker) record(r Request) {
 
 // SafeText bounds diagnostic text rather than recording complete file contents.
 func SafeText(s string, n int) string {
-	s = strings.ReplaceAll(s, "\x00", "")
+	s = strings.ReplaceAll(RedactAuditText(s), "\x00", "")
 	r := []rune(s)
 	if len(r) > n {
 		return string(r[:n]) + "…"

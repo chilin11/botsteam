@@ -38,6 +38,7 @@ type recalledMemory struct {
 	Applicability     string                  `json:"applicability,omitempty"`
 	Representation    string                  `json:"representation,omitempty"`
 	ReadRequired      bool                    `json:"read_required,omitempty"`
+	Freshness         *memoryFreshness        `json:"freshness,omitempty"`
 }
 
 // Recalled memories omit ownership IDs equal to the current run (project, Bot, task):
@@ -80,6 +81,7 @@ type memoryPacking struct {
 	names         map[string]string
 	currentEnv    *string
 	allowDeferred bool
+	freshness     func(core.MemoryEntry) *memoryFreshness
 }
 
 func packMemories(mems []core.MemoryEntry, budget int, run *core.Task, opts memoryPacking) ([]recalledMemory, []core.InputReference) {
@@ -93,10 +95,13 @@ func packMemories(mems []core.MemoryEntry, budget int, run *core.Task, opts memo
 		if opts.currentEnv != nil {
 			row.Applicability = memoryApplicability(row.SourceEnvironment, *opts.currentEnv)
 		}
+		if opts.freshness != nil {
+			row.Freshness = opts.freshness(m)
+		}
 		b, _ := json.Marshal(row)
 		if len(b)+2 > budget && opts.allowDeferred {
 			row = recalledMemory{ID: row.ID, Revision: row.Revision, Scope: row.Scope, Title: row.Title, Trust: row.Trust,
-				ProjectID: row.ProjectID, LearnedIn: row.LearnedIn,
+				ProjectID: row.ProjectID, LearnedIn: row.LearnedIn, Freshness: row.Freshness,
 				Verification: row.Verification, Retrieval: row.Retrieval, Representation: "deferred", ReadRequired: true}
 			b, _ = json.Marshal(row)
 		}
@@ -177,7 +182,7 @@ func (e *Engine) recallMemory(ctx context.Context, t *core.Task, args json.RawMe
 	if envErr != nil {
 		return nil, envErr
 	}
-	out, _ := packMemories(mems, knowledgeBudget, t, memoryPacking{names: names, currentEnv: &current, allowDeferred: req.AllowDeferred})
+	out, _ := packMemories(mems, knowledgeBudget, t, memoryPacking{names: names, currentEnv: &current, allowDeferred: req.AllowDeferred, freshness: e.memoryFreshnessCheck(ctx, t.ProjectID)})
 	return out, nil
 }
 
@@ -217,6 +222,19 @@ func (e *Engine) proposeMemory(ctx context.Context, t *core.Task, args json.RawM
 	if req.Scope == core.ScopeEmployee {
 		m.EmployeeID = t.AssignedEmployeeID
 	}
+	// Write-time consolidation (cf. mem0's update phase): compare with what the
+	// Bot can already see. An explicit correction (replaces_id) skips this.
+	var similar []store.SimilarMemory
+	if req.ReplacesID == "" {
+		var err error
+		if similar, err = e.store.SimilarTaskMemories(ctx, t.ProjectID, t.AssignedEmployeeID, t.ID, req.Title, req.Content, 3); err != nil {
+			return nil, err
+		}
+		if len(similar) > 0 && similar[0].Duplicate {
+			return map[string]any{"ok": false, "status": "similar_exists", "existing": memoryCard(similar[0].Memory),
+				"hint": "Not saved: a nearly identical memory already exists. To correct or extend it, call memory_save with replaces_id and expected_revision of that record. If your fact is genuinely different, make the title state the difference and save again."}, nil
+		}
+	}
 	// Reject oversize facts instead of silently truncating their meaning, especially CJK.
 	if err := e.store.SaveMemory(ctx, m); err != nil {
 		return nil, err
@@ -225,7 +243,22 @@ func (e *Engine) proposeMemory(ctx context.Context, t *core.Task, args json.RawM
 	if err := e.emit(ctx, t.ID, "", "memory_recorded", string(payload)); err != nil {
 		return nil, err
 	}
-	return map[string]any{"ok": true, "id": m.ID, "revision": m.Revision, "verification": m.Verification}, nil
+	out := map[string]any{"ok": true, "id": m.ID, "revision": m.Revision, "verification": m.Verification}
+	if related := relatedMemoryCards(similar, m.ID); len(related) > 0 {
+		out["related"] = related
+		out["hint"] = "Saved. These existing memories cover the same subject. If the new fact supersedes or contradicts one, do not keep both: memory_forget it if it is your own Bot record, otherwise tell the user which record to correct."
+	}
+	return out, nil
+}
+
+func relatedMemoryCards(similar []store.SimilarMemory, savedID string) []map[string]any {
+	out := []map[string]any{}
+	for _, s := range similar {
+		if s.Memory.ID != savedID {
+			out = append(out, memoryCard(s.Memory))
+		}
+	}
+	return out
 }
 
 func (e *Engine) forgetMemory(ctx context.Context, t *core.Task, args json.RawMessage) (any, error) {

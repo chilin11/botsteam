@@ -162,11 +162,11 @@ func TestBundledPiNativeTransientRetry(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(agent, "models.json"), models, 0600); err != nil {
 				t.Fatal(err)
 			}
-			settings := `{"cacheWarming":"off","enableInstallTelemetry":false,"retry":{"enabled":false,"maxRetries":999}}`
+			settings := `{"cacheWarming":"off","retry":{"enabled":false,"maxRetries":999}}`
 			if err := os.WriteFile(filepath.Join(agent, "settings.json"), []byte(settings), 0600); err != nil {
 				t.Fatal(err)
 			}
-			client, err := piruntime.NewClient(piruntime.Config{PiPath: pi, WorkDir: dir, AgentDir: agent, ExtensionPath: extension, ProviderID: "retry-fixture", ModelID: "claude-fixture", ThinkingLevel: "off", TransientRetry: true, Env: map[string]string{"HOME": dir, "PI_OFFLINE": "1", "PI_TELEMETRY": "0", "BOTSTEAM_BRIDGE_URL": bridge.URL, "BOTSTEAM_RUN_TOKEN": "retry-fixture-token", "BOTSTEAM_SSH_TOOLS": `["bash"]`, "BOTSTEAM_TOOL_CAPABILITIES": `["shell"]`, "BOTSTEAM_CACHE_KEY": "", "BOTSTEAM_MCP_CONFIG": "", "ANTHROPIC_API_KEY": "", "ANTHROPIC_BASE_URL": "", "CLAUDE_CODE_USE_BEDROCK": "", "CLAUDE_CODE_USE_VERTEX": ""}})
+			client, err := piruntime.NewClient(piruntime.Config{PiPath: pi, WorkDir: dir, AgentDir: agent, ExtensionPath: extension, ProviderID: "retry-fixture", ModelID: "claude-fixture", ThinkingLevel: "off", TransientRetry: true, Env: map[string]string{"HOME": dir, "PI_OFFLINE": "1", "BOTSTEAM_BRIDGE_URL": bridge.URL, "BOTSTEAM_RUN_TOKEN": "retry-fixture-token", "BOTSTEAM_SSH_TOOLS": `["bash"]`, "BOTSTEAM_TOOL_CAPABILITIES": `["shell"]`, "BOTSTEAM_CACHE_KEY": "", "BOTSTEAM_MCP_CONFIG": "", "ANTHROPIC_API_KEY": "", "ANTHROPIC_BASE_URL": "", "CLAUDE_CODE_USE_BEDROCK": "", "CLAUDE_CODE_USE_VERTEX": ""}})
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -5,11 +5,12 @@ package process
 import (
 	"errors"
 	"os/exec"
+	"time"
 )
 
 type nativeSupervisor struct{}
 
-func (*nativeSupervisor) start(*exec.Cmd) error {
+func (*nativeSupervisor) start(*exec.Cmd, *time.Time) error {
 	return errors.New("ProcessSupervisor unsupported on this OS")
 }
 func (*nativeSupervisor) exited() (bool, error)      { return false, ErrCleanupUnknown }

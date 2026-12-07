@@ -123,6 +123,11 @@
   labels.ask_user=["询问用户","Ask user"]; labels.web_search=["网页搜索","Web search"]; labels.web_fetch=["读取网页","Read web page"]; labels.headless_browser=["无界面浏览器","Headless browser"];
   // Pi codemode: one script; its nested tool calls appear as their own rows.
   labels.codemode=["脚本批量调用","Scripted tool batch"];
+  // The built-in Browser drives this chat's right-panel Chromium page.
+  labels.Browser=["操作浏览器","Browser"]; labels.BrowserPreview=["浏览器打开文件","Browser preview"];
+  const browserTools=["Browser","BrowserPreview"];
+  // Origin + path only: query strings and fragments may carry tokens.
+  const pageAddress=value=>{try{const u=new URL(value);return /^https?:$/.test(u.protocol)?u.origin+u.pathname:u.protocol;}catch{return "";}};
   function describe(call, english = false, status = "running") {
     const text = (zh, en) => english ? en : zh, args = call.args || {}, file = ["read","write","edit"].includes(call.name), isShell=shell(call.name), changed=["write","edit"].includes(call.name);
     const first=(...values)=>values.find(value=>typeof value==="string"&&value.trim())||"";
@@ -132,6 +137,7 @@
     const isPath=file||["ls","preview_file","BrowserPreview"].includes(call.name)||search&&!query&&!!path;
     let detail=clip(redact(first(path,command,args.title,query,args.plugin_id,args.tool,args.task_id,[args.action,args.keys||args.app].filter(value=>typeof value==="string").join(" · "))),1024);
     if(search)detail=[query,path,args.glob!==query?clip(redact(args.glob),256):""].filter(Boolean).join(" · ");
+    if(call.name==="Browser"&&typeof args.url==="string")detail=[detail,clip(redact(pageAddress(args.url)),512)].filter(Boolean).join(" · ");
     if (call.name === "read" && args.offset !== undefined && /^(0|[1-9]\d*)$/.test(String(args.offset))) detail += text(` · 从第 ${args.offset} 行`, ` · from line ${args.offset}`);
     if (call.name === "read" && args.limit !== undefined && /^(0|[1-9]\d*)$/.test(String(args.limit))) detail += text(` · 最多 ${args.limit} 行`, ` · up to ${args.limit} lines`);
     let outcome = call.ended ? (call.error ? text("失败","Failed") : text("已完成","Completed")) : ["running","pending"].includes(status) ? text("进行中","Running") : text("已停止 · 结果未确认","Stopped · outcome unconfirmed");
@@ -173,20 +179,26 @@
     ? [...new Set((call.changedPaths?.length ? call.changedPaths : [view.path]).map(raw=>window.BotsTeamTurnChanges.receiptPath(raw,options.root)).filter(Boolean))] : [];
   // Shortcuts only offer a click; nothing navigates automatically.
   function toolActions(call,view,options,files){
-    const kit=window.BotsTeamPreviewKit;
-    if(!call.ended||view.error||call.unconfirmed||call.handedOff)return null;
-    const en=options.english, buttons=[];
+    const kit=window.BotsTeamPreviewKit, en=options.english, buttons=[];
     const make=(label,title,onClick,data)=>{const b=node("button","activity-action",label);b.type="button";b.title=title;Object.assign(b.dataset,data);b.addEventListener("click",event=>{event.stopPropagation();onClick();});buttons.push(b);};
+    // Reveal only: the page is already this chat's Browser page, so it is shown
+    // as-is (also while the Bot is still driving it) and never re-navigated.
+    const reveal=browserTools.includes(call.name)&&!!options.revealBrowser&&!call.unconfirmed&&!call.handedOff;
+    if(reveal)make(en?"View in Browser panel":"在右侧浏览器查看",en?"Show this chat's Browser page in the right panel":"在右侧栏显示本对话的浏览器页面",()=>options.revealBrowser(),{browserReveal:"1"});
+    if(!call.ended||view.error||call.unconfirmed||call.handedOff)return wrapActions(buttons);
     for (const path of files) make(path, (en?"Open file · ":"打开文件 · ")+path, ()=>options.openWrittenFile(path), {artifactPath:path});
     const path=view.path&&window.BotsTeamMessages?.localPath(view.path,options.root);
     const kind=path?kit?.previewKind(path):"";
-    if(kit&&path&&options.open&&(["preview_file","BrowserPreview"].includes(call.name)||view.changed&&kind)){
+    if(kit&&path&&options.open&&(call.name==="preview_file"||call.name==="BrowserPreview"&&!reveal||view.changed&&kind)){
       const label=kind==="markdown"?(en?"Preview Markdown":"预览 Markdown"):(en?"Open preview":"打开预览");
       make(label,path,()=>options.open(path),{previewPath:path});
     }
     if(kit&&view.isShell&&options.openUrl&&call.summary){
       for(const url of kit.localUrls(redact(call.summary)))make((en?"Open ":"打开 ")+kit.portLabel(url),url,()=>options.openUrl(url),{previewUrl:url});
     }
+    return wrapActions(buttons);
+  }
+  function wrapActions(buttons){
     if(!buttons.length)return null;
     const row=node("div","activity-actions");row.append(...buttons);return row;
   }
@@ -196,6 +208,7 @@
     container._call=call;container._options=options;
     container.classList.add("activity-tool");
     const next=node("div",container.className),view=describe(call, options.english, options.status), open=!!container._open, expandable=!!(view.detail||view.output||view.isShell);
+    window.BotsTeamCommandJobs?.adjust(view,call,options.english); // a background job receipt is never shown as success
     const header=node(expandable?"button":"div","activity-heading"), mark=node("span","activity-mark",call.handedOff?"↳":view.active?"◌":call.unconfirmed?"–":call.ended?(view.error?"✕":"✓"):"–");
     mark.title=view.outcome;mark.setAttribute("aria-label",view.outcome);
     const title=node("strong","",view.title);title.title=view.title;header.append(mark,title);
@@ -220,6 +233,7 @@
     container.classList.toggle("is-error",view.error); container.classList.toggle("is-active",view.active); container.classList.toggle("is-open",open);
     const files=changedFilePaths(call,view,options), actions=toolActions(call,view,options,files);
     if(actions)next.appendChild(actions);
+    window.BotsTeamCommandJobs?.decorate(next,call,options,()=>{if(container._call===call)renderTool(container,call,container._options);},()=>container.isConnected!==false);
     if(!open){
       if(container._liveUnsub){container._liveUnsub();container._liveUnsub=null;}
       commitRow(container,next);return;
@@ -297,25 +311,94 @@
   }
   // Reasoning stays collapsed, with a short preview below the status heading.
   // Animate while the model is thinking; open it to read the full text.
+  // Live tail: while streaming, the visible text only advances in whole 24-character
+  // chunks (or to a line end) and the projection coalesces renders to one per 100 ms.
+  // Settling renders the complete text once (Markdown), so nothing is lost.
+  const THINKING_CHUNK=24, THINKING_THROTTLE_MS=100;
+  function thinkingVisible(text,shown=0){
+    if(!(shown>=0)||shown>text.length)shown=0;
+    let next=shown+Math.floor((text.length-shown)/THINKING_CHUNK)*THINKING_CHUNK;
+    const lineEnd=text.lastIndexOf("\n")+1;if(lineEnd>next)next=lineEnd;
+    return next;
+  }
+  // Settled: the last line (first 120 chars). Streaming: the newest line's tail once it
+  // has a full chunk; until then the previous complete line stays.
+  function thinkingPreview(text,streaming){
+    const clean=line=>line.replace(/[*_`#>]+/g,"").trim();
+    if(!streaming)return(text.split("\n").map(clean).filter(Boolean).at(-1)||"").slice(0,120);
+    const lines=text.split("\n"),partial=clean(lines.pop()||""),line=partial.length>=THINKING_CHUNK?partial:(lines.map(clean).filter(Boolean).at(-1)||"");
+    return line.length>120?`…${line.slice(-119)}`:line;
+  }
+  // Length of the leading completed blocks (ending at a blank line outside a code fence).
+  function completedBlocks(text){
+    let at=text.lastIndexOf("\n\n");
+    while(at>=0){if(((text.slice(0,at).match(/^ {0,3}(?:```|~~~)/gm)||[]).length%2)===0)return at+2;at=at>0?text.lastIndexOf("\n\n",at-1):-1;}
+    return 0;
+  }
+  function renderMarkdown(target,text,options){if(window.BotsTeamMessages?.render)window.BotsTeamMessages.render(target,text,{english:options.english,root:options.root||""});else target.textContent=text;}
+  // In-place streaming update: collapsed swaps only the preview text; expanded appends
+  // completed blocks and keeps the unfinished tail as plain text (no re-render of earlier blocks).
+  function updateLiveThinking(live,text){
+    if(!live.open){const preview=thinkingPreview(text,true);if(live.preview.textContent!==preview)live.preview.textContent=preview;live.preview.hidden=!preview;return;}
+    if(!text.startsWith(live.renderedText)){live.blocks.replaceChildren();live.renderedText="";}
+    const rest=text.slice(live.renderedText.length),cut=completedBlocks(rest);
+    if(cut>0){const block=node("div","activity-thinking-block");renderMarkdown(block,rest.slice(0,cut),live.options);live.blocks.appendChild(block);live.renderedText+=rest.slice(0,cut);}
+    const tail=text.slice(live.renderedText.length);if(live.tail.textContent!==tail)live.tail.textContent=tail;
+  }
+  function scheduleThinking(row,entry,options){
+    row._thinkingNext={entry,options};
+    if(!options.streaming||!row._thinkingAt){flushThinking(row);return;}
+    if(row._thinkingTimer)return;
+    const wait=row._thinkingAt+THINKING_THROTTLE_MS-Date.now();
+    if(wait<=0){flushThinking(row);return;}
+    row._thinkingTimer=setTimeout(()=>{row._thinkingTimer=null;flushThinking(row);},wait);
+  }
+  function flushThinking(row){
+    clearTimeout(row._thinkingTimer);row._thinkingTimer=null;
+    const pending=row._thinkingNext;if(!pending)return;
+    // A hidden window pauses live refreshes and catches up once visible again.
+    if(pending.options.streaming&&typeof document!=="undefined"&&document.hidden&&document.addEventListener){
+      if(!row._thinkingWaiting){row._thinkingWaiting=true;const resume=()=>{if(document.hidden)return;document.removeEventListener("visibilitychange",resume);row._thinkingWaiting=false;flushThinking(row);};document.addEventListener("visibilitychange",resume);}
+      return;
+    }
+    row._thinkingNext=null;row._thinkingAt=Date.now();
+    renderThinking(row,pending.entry,pending.options);
+  }
   function renderThinking(container, entry, options = {}) {
     container._entry=entry;container._options=options;
-    const next=node("div",container.className),english=options.english, open=!!container._open, active=!!options.streaming, text=redact(entry.text);
-    const lines=text.split("\n").map(line=>line.replace(/[*_`#>]+/g,"").trim()).filter(Boolean), preview=(lines.at(-1)||"").slice(0,120);
+    const english=options.english, open=!!container._open, active=!!options.streaming, full=redact(entry.text);
+    let text=full;
+    // Chunked reveal is for the collapsed tail preview; an opened body shows every received character.
+    if(active&&!open){container._shown=thinkingVisible(full,container._shown||0);text=full.slice(0,container._shown);}else container._shown=0;
+    const live=container._live;
+    if(active&&live&&live.open===open&&live.english===english&&Array.prototype.includes.call(container.children,live.header)){live.options=options;updateLiveThinking(live,text);return;}
+    container._live=null;
+    const next=node("div",container.className), preview=thinkingPreview(text,active);
     const header=node("button","activity-heading activity-thinking-heading");header.type="button";header.setAttribute("aria-expanded",String(open));
     header.title=english?(open?"Hide thinking":"Show thinking"):(open?"收起思考":"展开思考");
     const mark=node("span","activity-mark",active?"◌":"✻"),label=node("strong","",active?(english?"Thinking":"思考中"):(english?"Thought":"已思考"));
     header.append(mark,label);
-    if(preview&&!open)header.append(node("span","activity-thinking-preview",preview));
+    const previewNode=node("span","activity-thinking-preview",preview);
+    if(!open&&(preview||active)){previewNode.hidden=!preview;header.append(previewNode);}
     header.append(node("span","activity-chevron",open?"▾":"▸"));
     header.addEventListener("click",()=>{container._open=!container._open;renderThinking(container,container._entry,container._options);});
     next.appendChild(header);
     container.classList.toggle("is-active",active);container.classList.toggle("is-open",open);
+    if(active){
+      // Live structure is owned directly so later updates touch only the tail.
+      const state={open,english,options,header,preview:previewNode,renderedText:""};
+      if(open){const body=node("div","activity-thinking-body message-markdown");state.blocks=node("div","activity-thinking-blocks");state.tail=node("div","activity-thinking-tail");body.append(state.blocks,state.tail);next.appendChild(body);}
+      if(container._liveUnsub&&!open){container._liveUnsub();container._liveUnsub=null;}
+      container.replaceChildren(...next.children);container._live=state;
+      if(open)updateLiveThinking(state,text);
+      return;
+    }
     if(!open){
       if(container._liveUnsub){container._liveUnsub();container._liveUnsub=null;}
       commitRow(container,next);return;
     }
     const body=node("div","activity-thinking-body message-markdown");
-    if(window.BotsTeamMessages?.render)window.BotsTeamMessages.render(body,text,{english,root:options.root||""});else body.textContent=text;
+    renderMarkdown(body,text,options);
     next.appendChild(body);commitRow(container,next);
   }
   // Live state shown after the newest Run's entries so a quiet model never looks stuck.
@@ -414,7 +497,7 @@
         let row=rows.get(key);
         if(!row){row=node("div",entry.kind==="text"?"activity-assistant":entry.kind==="thinking"?"activity-row activity-thinking":entry.kind==="question"?"activity-row activity-question":"activity-row");rows.set(key,row);}
         const rowVersion=`${entry.version}:${entry.kind==="tool"&&!entry.ended?status:""}:${options.english}`;
-        if(entry.kind==="thinking"){const streaming=!!options.live&&status==="running"&&!run.status&&options.phase!=="waiting_children"&&run.lastStream==="thinking"&&entry===run.entries.filter(item=>item.kind==="thinking").at(-1);const version=`${entry.version}:${streaming}:${options.english}`;if(row._version!==version){renderThinking(row,entry,{...options,streaming});row._version=version;}}
+        if(entry.kind==="thinking"){const streaming=!!options.live&&status==="running"&&!run.status&&options.phase!=="waiting_children"&&run.lastStream==="thinking"&&entry===run.entries.filter(item=>item.kind==="thinking").at(-1);const version=`${entry.version}:${streaming}:${options.english}`;if(row._version!==version){scheduleThinking(row,entry,{...options,streaming});row._version=version;}}
         else if(entry.kind==="text"){
           const text=redact(entry.text),version=`${entry.version}:${options.english}:${options.version}:${options.continued}`;
           if(row._version!==version){
@@ -468,5 +551,5 @@
       for(const [id,view]of views)if(!tasks.some(task=>task.id===id)){view.el.remove();views.delete(id);}
     }
   }
-  window.BotsTeamActivity=Object.freeze({Projection,merge,describe,renderTool,renderThinking,redact,handoff,diagnosticLines});
+  window.BotsTeamActivity=Object.freeze({Projection,merge,describe,renderTool,renderThinking,redact,handoff,diagnosticLines,thinkingVisible,thinkingPreview,completedBlocks,scheduleThinking,THINKING_CHUNK,THINKING_THROTTLE_MS});
 })();

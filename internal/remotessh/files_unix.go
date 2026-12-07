@@ -10,6 +10,9 @@ import (
 	"golang.org/x/sys/unix"
 	"io"
 	"os"
+	"path"
+
+	"botsteam/internal/permissions"
 	"strconv"
 	"strings"
 )
@@ -149,7 +152,26 @@ func (n *nativeRoot) openRead(p string, allowDir bool) (*os.File, error) {
 	}
 	return f, nil
 }
-func (n *nativeRoot) list(p string) ([]FileEntry, error) {
+
+// Check the final component without opening content, as well as all pinned
+// no-follow parents. Only a genuine missing path is a valid creation target.
+func (n *nativeRoot) checkCredentialPath(p string, mayCreate bool) error {
+	fd, name, err := n.parent(p)
+	if err == nil {
+		defer unix.Close(fd)
+		var st unix.Stat_t
+		err = unix.Fstatat(fd, name, &st, unix.AT_SYMLINK_NOFOLLOW)
+		if err == nil && st.Mode&unix.S_IFMT != unix.S_IFREG {
+			return ErrEscape
+		}
+	}
+	if mayCreate && errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
+func (n *nativeRoot) list(p string, credentialSafe bool) ([]FileEntry, error) {
 	if p == "" {
 		p = "."
 	}
@@ -179,6 +201,9 @@ func (n *nativeRoot) list(p string) ([]FileEntry, error) {
 	}
 	out := []FileEntry{}
 	for _, entry := range entries {
+		if credentialSafe && permissions.ClassifyPath(path.Join(p, entry.Name())) != permissions.PathNormal {
+			continue
+		}
 		// Stat relative to the pinned directory handle, never by a path string.
 		var st unix.Stat_t
 		if e := unix.Fstatat(int(f.Fd()), entry.Name(), &st, unix.AT_SYMLINK_NOFOLLOW); e != nil {

@@ -189,7 +189,7 @@ func piAuthEnv(dir string, extra map[string]string) []string {
 			env[k] = v
 		}
 	}
-	env["PI_CODING_AGENT_DIR"], env["PI_TELEMETRY"], env["NO_COLOR"], env["TERM"] = dir, "0", "1", "dumb"
+	env["PI_CODING_AGENT_DIR"], env["NO_COLOR"], env["TERM"] = dir, "1", "dumb"
 	for k, v := range extra {
 		env[k] = v
 	}

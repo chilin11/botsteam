@@ -65,7 +65,7 @@ func newConversationTx(ctx context.Context, tx *sql.Tx, projectID, title, source
 func bindConversationTx(ctx context.Context, tx *sql.Tx, t *core.Task) error {
 	now := time.Now().UTC()
 	if t.ConversationID == "" {
-		err := tx.QueryRowContext(ctx, `SELECT c.id FROM conversations c WHERE c.project_id=? AND c.archived=0 AND NOT EXISTS (SELECT 1 FROM loop_jobs j WHERE j.conversation_id=c.id) ORDER BY `+conversationOrder+` LIMIT 1`, t.ProjectID).Scan(&t.ConversationID)
+		err := tx.QueryRowContext(ctx, `SELECT c.id FROM conversations c WHERE c.project_id=? AND c.archived=0 AND NOT EXISTS (SELECT 1 FROM conversation_forks f WHERE f.conversation_id=c.id) AND NOT EXISTS (SELECT 1 FROM loop_jobs j WHERE j.conversation_id=c.id) ORDER BY `+conversationOrder+` LIMIT 1`, t.ProjectID).Scan(&t.ConversationID)
 		if errors.Is(err, sql.ErrNoRows) {
 			t.ConversationID, err = newConversationTx(ctx, tx, t.ProjectID, "", core.TitleSourceDefault, now)
 		}
@@ -126,7 +126,7 @@ func (s *Store) syncDerived() error {
 	rows.Close()
 	for _, o := range orphans {
 		var id string
-		err = tx.QueryRowContext(ctx, `SELECT c.id FROM conversations c WHERE c.project_id=? AND c.archived=0 AND NOT EXISTS (SELECT 1 FROM loop_jobs j WHERE j.conversation_id=c.id) ORDER BY c.updated_at DESC,c.id DESC LIMIT 1`, o.project).Scan(&id)
+		err = tx.QueryRowContext(ctx, `SELECT c.id FROM conversations c WHERE c.project_id=? AND c.archived=0 AND NOT EXISTS (SELECT 1 FROM conversation_forks f WHERE f.conversation_id=c.id) AND NOT EXISTS (SELECT 1 FROM loop_jobs j WHERE j.conversation_id=c.id) ORDER BY c.updated_at DESC,c.id DESC LIMIT 1`, o.project).Scan(&id)
 		if errors.Is(err, sql.ErrNoRows) {
 			var title string
 			_ = tx.QueryRowContext(ctx, `SELECT title FROM tasks WHERE project_id=? AND channel='project' AND parent_id='' AND conversation_id='' ORDER BY created_at,id LIMIT 1`, o.project).Scan(&title)
@@ -217,9 +217,10 @@ func (s *Store) RecentConversations(ctx context.Context) ([]RecentConversation, 
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	rows, err := s.db.QueryContext(ctx, `WITH recent(project_id,conversation_id,employee_id,title,channel,activity) AS (
-		SELECT c.project_id,c.id,'',c.title,'project',max(`+taskActivity+`)
+		SELECT c.project_id,c.id,coalesce(f.employee_id,''),c.title,'project',max(`+taskActivity+`)
 		FROM conversations c JOIN tasks t ON t.conversation_id=c.id AND t.project_id=c.project_id
-		WHERE c.archived=0 AND t.channel='project' AND c.project_id NOT GLOB 'direct_*'
+		LEFT JOIN conversation_forks f ON f.conversation_id=c.id
+		WHERE c.archived=0 AND t.channel='project' AND (c.project_id NOT GLOB 'direct_*' OR f.conversation_id IS NOT NULL)
 		AND NOT EXISTS (SELECT 1 FROM loop_jobs j WHERE j.conversation_id=c.id)
 		GROUP BY c.id HAVING max(t.parent_id='')=1
 		UNION ALL

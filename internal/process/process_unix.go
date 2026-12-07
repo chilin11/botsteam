@@ -14,12 +14,13 @@ type nativeSupervisor struct {
 	boot, creation string
 }
 
-func (n *nativeSupervisor) start(cmd *exec.Cmd) error {
+func (n *nativeSupervisor) start(cmd *exec.Cmd, startedAt *time.Time) error {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.WaitDelay = time.Second
 	if err := cmd.Start(); err != nil {
 		return err
 	}
+	*startedAt = time.Now()
 	n.pid = cmd.Process.Pid
 	n.boot, n.creation = processIdentity(n.pid)
 	return nil

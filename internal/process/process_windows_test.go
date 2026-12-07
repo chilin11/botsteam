@@ -125,10 +125,14 @@ func TestWindowsJobDrainsProcessTree(t *testing.T) {
 func TestWindowsJobKillOnClose(t *testing.T) {
 	cmd, marker := windowsJobCommand(t, "close")
 	native := nativeSupervisor{}
-	if err := native.start(cmd); err != nil {
+	var startedAt time.Time
+	if err := native.start(cmd, &startedAt); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(native.close)
+	if startedAt.IsZero() {
+		t.Fatal("Job launch timestamp was not recorded")
+	}
 	handle := windowsChildHandle(t, marker)
 	native.close() // simulates losing the owner's Job handle, not a PID kill
 	_ = cmd.Wait()

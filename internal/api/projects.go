@@ -26,6 +26,17 @@ func canonicalProjectRoot(path string) (string, error) {
 	return root, nil
 }
 
+// Compare filesystem identities when canonical spellings differ (e.g. drive
+// casing on Windows), without conflating distinct case-sensitive directories.
+func sameProjectDirectory(a, b string) bool {
+	if a == b {
+		return true
+	}
+	left, leftErr := os.Stat(a)
+	right, rightErr := os.Stat(b)
+	return leftErr == nil && rightErr == nil && os.SameFile(left, right)
+}
+
 func (s *Server) handleUpsertProject(w http.ResponseWriter, r *http.Request) {
 	var p core.Project
 	if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
@@ -70,16 +81,18 @@ func (s *Server) handleUpsertProject(w http.ResponseWriter, r *http.Request) {
 			path, _ = filepath.Abs(s.workspaceRoot)
 		}
 		canonical, resolveErr := canonicalProjectRoot(path)
-		if p.ID == "" && resolveErr == nil && canonical == root {
+		same := resolveErr == nil && sameProjectDirectory(canonical, root)
+		if p.ID == "" && same {
 			existing.RootPath = canonical
 			writeJSON(w, http.StatusOK, existing)
 			return
 		}
-		if p.ID == existing.ID && (resolveErr != nil || canonical != root) {
+		if p.ID == existing.ID && !same {
 			writeError(w, http.StatusBadRequest, "open a different folder as a new project; existing project history stays with its folder")
 			return
 		}
 	}
+	automatic := p.ID == "" && strings.TrimSpace(p.Name) == "" && p.Mode == "" && p.LeaderEmployeeID == "" && p.DefaultEmployeeID == "" && (p.SettingsJSON == "" || p.SettingsJSON == "{}")
 	p.RootPath = root
 	p.Name = strings.TrimSpace(p.Name)
 	if p.Name == "" {
@@ -97,7 +110,11 @@ func (s *Server) handleUpsertProject(w http.ResponseWriter, r *http.Request) {
 	if p.DefaultEmployeeID == "" {
 		p.DefaultEmployeeID = "bot_backend_senior"
 	}
-	if err := s.store.UpsertProject(r.Context(), &p); err != nil {
+	save := s.store.UpsertProject
+	if automatic {
+		save = s.store.CreateProjectRelinkPlaceholder
+	}
+	if err := save(r.Context(), &p); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}

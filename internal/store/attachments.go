@@ -132,7 +132,7 @@ func validateAttachmentScope(ctx context.Context, db attachmentQuerier, scope co
 	if err := db.QueryRowContext(ctx, `SELECT id,root_path,mode,default_employee_id FROM projects WHERE id=?`, scope.ProjectID).Scan(&p.ID, &p.RootPath, &p.Mode, &p.DefaultEmployeeID); err != nil {
 		return ErrAttachmentNotFound
 	}
-	if core.IsDirectorylessProject(&p) && (scope.Channel != core.ChannelDirect || scope.EmployeeID != p.DefaultEmployeeID) {
+	if core.IsDirectorylessProject(&p) && (scope.EmployeeID != p.DefaultEmployeeID || scope.Channel != core.ChannelDirect && !directorylessForkScope(ctx, db, scope.ProjectID, scope.ConversationID, scope.EmployeeID)) {
 		return ErrAttachmentNotFound
 	}
 	if scope.Channel == core.ChannelDirect {

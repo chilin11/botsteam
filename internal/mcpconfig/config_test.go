@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"botsteam/internal/safefile"
 )
 
 func TestPrivateProjectConfigurationCASAndSecrets(t *testing.T) {
@@ -48,7 +50,7 @@ func TestPrivateProjectConfigurationCASAndSecrets(t *testing.T) {
 		t.Fatal("test accepted stale config")
 	}
 	st, _ := os.Stat(path)
-	if st.Mode().Perm() != 0600 {
+	if !safefile.PrivateRegular(path, st) {
 		t.Fatal("nonprivate configuration")
 	}
 	masked, _ = m.Get("A")

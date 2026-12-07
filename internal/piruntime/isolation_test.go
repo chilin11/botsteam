@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -44,12 +45,12 @@ func TestPrivateRunSnapshots(t *testing.T) {
 	}
 	for _, c := range []*Client{a, b} {
 		st, err := os.Stat(c.cfg.AgentDir)
-		if err != nil || st.Mode().Perm() != 0700 {
+		if err != nil || !st.IsDir() || (runtime.GOOS != "windows" && st.Mode().Perm() != 0700) {
 			t.Fatalf("private directory permissions: %v %v", st, err)
 		}
 		for _, name := range []string{"models.json", "settings.json", "auth.json", "control.ts"} {
 			st, err := os.Stat(filepath.Join(c.cfg.AgentDir, name))
-			if err != nil || st.Mode().Perm() != 0600 {
+			if err != nil || !st.Mode().IsRegular() || (runtime.GOOS != "windows" && st.Mode().Perm() != 0600) {
 				t.Fatalf("private file %s: %v %v", name, st, err)
 			}
 		}
@@ -92,6 +93,40 @@ func TestPrivateRunSnapshots(t *testing.T) {
 	}
 	if _, err := os.Stat(aDir); !os.IsNotExist(err) {
 		t.Fatal("private snapshot retained after close")
+	}
+}
+
+func TestControlExtensionModulesAreSnapshottedWithoutUnlistedSiblings(t *testing.T) {
+	source, target := t.TempDir(), t.TempDir()
+	entry := filepath.Join(source, "control.ts")
+	module := filepath.Join(source, "control-mcp.ts")
+	for path, value := range map[string]string{entry: `import "./control-mcp.ts"; export default function() {}`, module: `export const revision = 1;`, filepath.Join(source, "untrusted.ts"): `throw new Error("must not load");`} {
+		if err := os.WriteFile(path, []byte(value), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, err := snapshotExtension(entry, target); err != nil || got != filepath.Join(target, "control.ts") {
+		t.Fatalf("bundle snapshot: %q %v", got, err)
+	}
+	if err := os.WriteFile(module, []byte(`export const revision = 2;`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(filepath.Join(target, "control-mcp.ts")); err != nil || !strings.Contains(string(got), "revision = 1") {
+		t.Fatal("module not frozen", err)
+	}
+	if _, err := os.Stat(filepath.Join(target, "untrusted.ts")); !os.IsNotExist(err) {
+		t.Fatal("unlisted sibling copied", err)
+	}
+	if err := os.Remove(module); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := snapshotExtension(entry, t.TempDir()); err == nil {
+		t.Fatal("accepted a missing imported module")
+	}
+	if err := os.Symlink(filepath.Join(source, "untrusted.ts"), module); err == nil {
+		if _, err = snapshotExtension(entry, t.TempDir()); err == nil {
+			t.Fatal("accepted a symlink module")
+		}
 	}
 }
 
@@ -179,7 +214,7 @@ func TestPrivateCompactionOverridePreservesSourceAndUnknownSettings(t *testing.T
 		t.Fatal("source configuration changed")
 	}
 	info, err := os.Stat(filepath.Join(client.cfg.AgentDir, "settings.json"))
-	if err != nil || info.Mode().Perm() != 0600 {
+	if err != nil || !info.Mode().IsRegular() || (runtime.GOOS != "windows" && info.Mode().Perm() != 0600) {
 		t.Fatal("snapshot is not private")
 	}
 }

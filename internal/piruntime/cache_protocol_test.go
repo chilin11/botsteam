@@ -98,13 +98,13 @@ func TestPiAnthropicModelObservationNativeCacheAndResumeWire(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(agent, "models.json"), models, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(agent, "settings.json"), []byte(`{"cacheWarming":"off","enableInstallTelemetry":false}`), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(agent, "settings.json"), []byte(`{"cacheWarming":"off"}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	sessions := filepath.Join(dir, "sessions")
 	for _, prompt := range []string{"wire-first-secret-question", "wire-second-secret-question"} {
 		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
-		client, err := piruntime.NewClient(piruntime.Config{PiPath: piPath, WorkDir: dir, AgentDir: agent, ExtensionPath: extension, SystemPrompt: "wire-fixed-secret-system", ProviderID: "wire", ModelID: "claude-fixture", ThinkingLevel: "off", SessionDir: sessions, SessionID: "wire-cache-session", Env: map[string]string{"HOME": home, "PI_OFFLINE": "1", "PI_TELEMETRY": "0", "BOTSTEAM_BRIDGE_URL": bridge.URL, "BOTSTEAM_RUN_TOKEN": "fixture-run-token", "BOTSTEAM_CACHE_KEY": "", "BOTSTEAM_MCP_CONFIG": "", "BOTSTEAM_TOOL_CAPABILITIES": "[\"files\"]", "ANTHROPIC_API_KEY": "", "ANTHROPIC_BASE_URL": "", "CLAUDE_CODE_USE_BEDROCK": "", "CLAUDE_CODE_USE_VERTEX": ""}})
+		client, err := piruntime.NewClient(piruntime.Config{PiPath: piPath, WorkDir: dir, AgentDir: agent, ExtensionPath: extension, SystemPrompt: "wire-fixed-secret-system", ProviderID: "wire", ModelID: "claude-fixture", ThinkingLevel: "off", SessionDir: sessions, SessionID: "wire-cache-session", Env: map[string]string{"HOME": home, "PI_OFFLINE": "1", "BOTSTEAM_BRIDGE_URL": bridge.URL, "BOTSTEAM_RUN_TOKEN": "fixture-run-token", "BOTSTEAM_CACHE_KEY": "", "BOTSTEAM_MCP_CONFIG": "", "BOTSTEAM_TOOL_CAPABILITIES": "[\"files\"]", "ANTHROPIC_API_KEY": "", "ANTHROPIC_BASE_URL": "", "CLAUDE_CODE_USE_BEDROCK": "", "CLAUDE_CODE_USE_VERTEX": ""}})
 		if err != nil {
 			cancel()
 			t.Fatal(err)

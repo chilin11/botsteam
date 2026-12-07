@@ -51,7 +51,8 @@ func rebaseDirectorylessSession(file, root string) error {
 	if err = dst.Sync(); err != nil {
 		return err
 	}
-	if err = dst.Close(); err != nil {
+	// Windows cannot replace a destination still held open for reading.
+	if err = errors.Join(dst.Close(), src.Close()); err != nil {
 		return err
 	}
 	return os.Rename(dst.Name(), file)

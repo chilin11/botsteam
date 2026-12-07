@@ -2,6 +2,7 @@ package api
 
 import (
 	"botsteam/internal/core"
+	"botsteam/internal/permissions"
 	"botsteam/internal/store"
 	"crypto/sha256"
 	"encoding/hex"
@@ -19,27 +20,8 @@ const maxFileBytes = 512 * 1024
 
 var errFileNotText = errors.New("file is not UTF-8 text or exceeds 512 KiB")
 
-// appDataParents are the per-user application data containers in which a
-// "BotsTeam" directory is the App's own data (macOS, Linux and Windows).
-var appDataParents = map[string]bool{"application support": true, ".config": true, "share": true, "roaming": true, "local": true}
+func blockedPath(name string) bool { return permissions.ClassifyPath(name) == permissions.PathDenied }
 
-func blockedPath(name string) bool {
-	parent := ""
-	for _, part := range strings.Split(filepath.ToSlash(name), "/") {
-		p := strings.ToLower(part)
-		if p == ".git" || p == ".botsteam" || p == ".pi" || p == ".ssh" || p == ".aws" || p == ".gnupg" || strings.HasPrefix(p, ".env") || p == "auth.json" || p == "models.json" || p == "models-store.json" || p == "credentials" || p == "credentials.json" || p == "botsteam" && appDataParents[parent] {
-			return true
-		}
-		parent = p
-	}
-	lower := strings.ToLower(name)
-	for _, ext := range []string{".db", ".db-wal", ".db-shm", ".pem", ".key", ".p12", ".pfx"} {
-		if strings.HasSuffix(lower, ext) {
-			return true
-		}
-	}
-	return false
-}
 func (s *Server) projectRoot(r *http.Request, id string) (string, error) {
 	if id == "" {
 		return "", errors.New("project_id required")

@@ -4,11 +4,12 @@ package process
 
 import (
 	"fmt"
-	"golang.org/x/sys/windows"
 	"os/exec"
 	"syscall"
 	"time"
 	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
 type nativeSupervisor struct {
@@ -16,7 +17,7 @@ type nativeSupervisor struct {
 	boot, creation string
 }
 
-func (n *nativeSupervisor) start(cmd *exec.Cmd) error {
+func (n *nativeSupervisor) start(cmd *exec.Cmd, startedAt *time.Time) error {
 	job, err := windows.CreateJobObject(nil, nil)
 	if err != nil {
 		return err
@@ -62,6 +63,8 @@ func (n *nativeSupervisor) start(cmd *exec.Cmd) error {
 	}
 	n.boot = fmt.Sprint(boot.ID)
 	resume := windows.NewLazySystemDLL("ntdll.dll").NewProc("NtResumeProcess")
+	// Record the boundary before the child can execute (or even exit).
+	*startedAt = time.Now()
 	status, _, _ = resume.Call(uintptr(n.process))
 	if status != 0 {
 		return fail(fmt.Errorf("resume Job process: NTSTATUS %x", status))

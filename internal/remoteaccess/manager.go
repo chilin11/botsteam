@@ -20,6 +20,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"botsteam/internal/safefile"
 )
 
 var (
@@ -97,14 +99,17 @@ func New(path string) (*Manager, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() > 4096 {
-		return nil, errors.New("remote access config must be a private regular file (0600)")
+	if !safefile.PrivateRegular(path, info) || info.Size() > 4096 {
+		return nil, errors.New("remote access config must be a private regular file")
 	}
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
+	if opened, err := f.Stat(); err != nil || !os.SameFile(info, opened) {
+		return nil, errors.New("remote access config changed while opening")
+	}
 	d := json.NewDecoder(io.LimitReader(f, 4097))
 	d.DisallowUnknownFields()
 	if err = d.Decode(&m.config); err != nil {
@@ -132,17 +137,15 @@ func (m *Manager) persist(c Config) error {
 	return writePrivate(m.path, raw)
 }
 
-// writePrivate atomically replaces path with a 0600 file and syncs the directory.
+// writePrivate replaces path with a private file and syncs the directory where supported.
 func writePrivate(path string, raw []byte) error {
-	f, err := os.CreateTemp(filepath.Dir(path), ".remote-access-*")
+	f, err := safefile.CreatePrivateTemp(filepath.Dir(path), ".remote-access-")
 	if err != nil {
 		return err
 	}
 	name := f.Name()
 	defer os.Remove(name)
-	if err = f.Chmod(0600); err == nil {
-		_, err = f.Write(append(raw, '\n'))
-	}
+	_, err = f.Write(append(raw, '\n'))
 	if err == nil {
 		err = f.Sync()
 	}

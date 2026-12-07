@@ -8,7 +8,16 @@ cd "$ROOT_DIR"
 echo "=== 1. Compile the existing Go backend ==="
 mkdir -p build
 GO_BIN="${GO:-$(command -v go 2>/dev/null || echo /opt/homebrew/bin/go)}"
-"$GO_BIN" build -ldflags="-s -w" -o build/BotsTeam-backend .
+# Shown in Settings and on the phone: package.json version + build time and commit
+# ("+" marks a build from uncommitted changes), so same-version builds are distinguishable.
+APP_VERSION="$(node -p 'require("./package.json").version')"
+APP_BUILD="$(date '+%Y.%m.%d-%H%M')"
+if COMMIT="$(git rev-parse --short HEAD 2>/dev/null)"; then
+    git diff --quiet HEAD 2>/dev/null || COMMIT="$COMMIT+"
+    APP_BUILD="$APP_BUILD · $COMMIT"
+fi
+echo "Version $APP_VERSION ($APP_BUILD)"
+"$GO_BIN" build -ldflags="-s -w -X 'main.appVersion=$APP_VERSION' -X 'main.appBuild=$APP_BUILD'" -o build/BotsTeam-backend .
 # Same native executable (and hence TCC identity) for status, consent, capture and input.
 xcrun --sdk macosx clang -O2 -fobjc-arc -Wall -Wextra -Werror -mmacosx-version-min=12.0 \
     internal/computeruse/native/helper.m -framework AppKit -framework ApplicationServices \

@@ -56,10 +56,9 @@ func TestPiClient_ModelAndThinkingReadback(t *testing.T) {
 
 	// Disable auto telemetry/cache warming in settings.json
 	settingsContent := map[string]any{
-		"cacheWarming":           "off",
-		"enableInstallTelemetry": false,
-		"defaultProvider":        "test-provider",
-		"defaultModel":           "test-plain",
+		"cacheWarming":    "off",
+		"defaultProvider": "test-provider",
+		"defaultModel":    "test-plain",
 	}
 	sb, _ := json.Marshal(settingsContent)
 	_ = os.WriteFile(filepath.Join(agentDir, "settings.json"), sb, 0644)

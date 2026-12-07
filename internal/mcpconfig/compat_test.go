@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -23,7 +24,7 @@ func nativeEntry(t *testing.T, raw json.RawMessage, id string) map[string]any {
 func TestLegacyFileLoadsAndGlobalIsAdditive(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "mcp.json")
 	legacy := `{"A":{"revision":3,"servers":[{"id":"docs","type":"stdio","enabled":true,"command":"/bin/echo"}]}}`
-	if err := os.WriteFile(path, []byte(legacy), 0600); err != nil {
+	if err := writePrivate(path, json.RawMessage(legacy)); err != nil {
 		t.Fatal(err)
 	}
 	m, err := New(path)
@@ -188,7 +189,7 @@ func TestOAuthStoreKeysSignedInAndSignOut(t *testing.T) {
 	}
 	st, _ := os.Stat(m.OAuthStorePath())
 	dir, _ := os.Stat(m.OAuthDir())
-	if st.Mode().Perm() != 0600 || dir.Mode().Perm() != 0700 {
+	if !st.Mode().IsRegular() || !dir.IsDir() || (runtime.GOOS != "windows" && (st.Mode().Perm() != 0600 || dir.Mode().Perm() != 0700)) {
 		t.Fatalf("store modes %v %v", st.Mode(), dir.Mode())
 	}
 	store := map[string]any{
@@ -217,7 +218,7 @@ func TestOAuthStoreKeysSignedInAndSignOut(t *testing.T) {
 	if strings.Contains(string(raw), "mcp__docs|") || !strings.Contains(string(raw), "mcp__other|") {
 		t.Fatalf("wrong keys removed: %s", raw)
 	}
-	if st, _ := os.Stat(m.OAuthStorePath()); st.Mode().Perm() != 0600 {
+	if st, _ := os.Stat(m.OAuthStorePath()); !st.Mode().IsRegular() || (runtime.GOOS != "windows" && st.Mode().Perm() != 0600) {
 		t.Fatal("store mode changed")
 	}
 	if _, err := os.Stat(m.OAuthStorePath() + ".lock"); !os.IsNotExist(err) {

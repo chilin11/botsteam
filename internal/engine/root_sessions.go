@@ -9,8 +9,8 @@ import (
 	"botsteam/internal/piruntime"
 )
 
-// Root chat history belongs to a Bot within its conversation (project chat) or
-// project (standalone Direct chat). Provider, model and reasoning are per-Run
+// Root chat history belongs to a Bot within its conversation (project chat and
+// Fork branches) or project (legacy standalone Direct chat). Provider, model and reasoning are per-Run
 // settings: switching them continues the same Pi history instead of opening a
 // separate model-scoped one. Member work items keep their exact configuration.
 func conversationSessionKey(conversationID, employeeID string) string {
@@ -26,10 +26,20 @@ func directSessionKey(p *core.Project, projectID, employeeID string) string {
 }
 
 func rootSessionKey(t *core.Task, p *core.Project, employeeID string) string {
-	if t.Channel == core.ChannelDirect {
+	if t.Channel == core.ChannelDirect && t.ConversationID == "" {
 		return directSessionKey(p, t.ProjectID, employeeID)
 	}
 	return conversationSessionKey(t.ConversationID, employeeID)
+}
+
+// Forks use the existing conversation-scoped scheduler/history path, never the
+// project+Bot slot used by the legacy Direct main chat.
+func forkThreadKey(conversationID, employeeID string, ssh bool) string {
+	key := conversationSessionKey(conversationID, employeeID)
+	if ssh {
+		return "ssh-" + key
+	}
+	return key
 }
 
 // Earlier releases named root histories per Provider/model. They are read-only

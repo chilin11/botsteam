@@ -5,6 +5,11 @@
   const { node } = window.BotsTeamDom;
   const copy=value=>JSON.parse(JSON.stringify(value));
   const empty=()=>({revision:0,servers:[],signed_in:[]});
+  const runSelection=data=>{
+    const ids=value=>Array.isArray(value)?value.filter(id=>typeof id==="string"&&id).slice(0,256):[];
+    const skipped=(Array.isArray(data?.skipped)?data.skipped:[]).filter(item=>item&&typeof item.id==="string"&&item.id).slice(0,256).map(item=>({id:item.id,reason:typeof item.reason==="string"?item.reason:""}));
+    return {selected:ids(data?.selected_ids),skipped,limit:32};
+  };
   const oauthCapable=server=>server.type==="http"&&!Object.keys(server.headers||{}).some(key=>key.toLowerCase()==="authorization");
   class MCP {
     constructor(options){this.options=options;this.sequence=0;this.projectID="";this.config={...empty(),global_enabled:{}};this.global=empty();this.scope="project";this.loaded=false;this.busy=false;this.dirty=false;this.selected="";}
@@ -19,6 +24,15 @@
       const norm=value=>({revision:value?.revision||0,servers:value?.servers||[],signed_in:value?.signed_in||[]});
       if(scope==="global"){this.global=norm(data);return;}
       this.config={...norm(data),global_enabled:data?.global_enabled||{}};if(data?.global)this.global=norm(data.global);
+      this.selection=runSelection(data);
+    }
+    // Go selects at most 32 servers per Run (project first, then global; ID order). Skipped ones are never started.
+    skippedNotice(selection=this.selection){
+      if(!selection?.skipped.length)return null;
+      const box=node("div","mcp-run-limit");box.setAttribute("role","note");
+      box.append(node("strong","",this.text(`已超出单次任务 ${selection.limit} 个服务的上限，以下 ${selection.skipped.length} 个服务不会在任务中启动：`,`Over the ${selection.limit}-server limit per task. These ${selection.skipped.length} servers are skipped in tasks:`)),node("code","",selection.skipped.map(item=>item.id).join(", ")));
+      box.append(node("p","field-hint",this.text("按“项目服务优先、再全局服务，组内按标识排序”选取。停用不需要的服务即可让被跳过的服务生效。","Selection is project servers first, then global servers, each in ID order. Disable servers you don't need so skipped ones can run.")));
+      return box;
     }
     async load(){
       const id=this.current();
@@ -69,6 +83,7 @@
       if(!this.global.servers.length)this.lists.global.append(node("p","settings-empty",this.text("暂无全局服务。","No global servers.")));
       for(const server of this.global.servers)this.lists.global.append(this.card(server,"global"));
       if(!this.projectID)return;
+      const limit=this.skippedNotice();if(limit)this.lists.project.prepend(limit);
       if(!this.global.servers.length)this.lists.inherited.append(node("p","field-hint",this.text("全局服务会显示在这里，可按项目开关。","Global servers appear here with a per-project switch.")));
       for(const server of this.global.servers){
         const label=node("label","model-reasoning-toggle"),box=node("input"),override=this.config.global_enabled?.[server.id],shadowed=this.config.servers.some(item=>item.id===server.id),on=override??server.enabled;
@@ -193,8 +208,11 @@
       if(!confirm(this.text("测试将启动此程序或连接此 HTTP 服务，仅发现工具，不调用模型或执行工具。以你的系统账号运行，并非沙箱。继续？","This test starts the program or connects to HTTP and discovers tools only: no model request or tool execution. Runs as your OS account, not a sandbox. Continue?")))return;
       const serverID=this.selected;
       await this.action(this.text("正在进行原生 MCP 握手与工具发现…","Native MCP handshake and tool discovery…"),this.target(),data=>{
-        const server=data.servers?.find(item=>item.id===serverID),ready=server?.state==="connected";
+        const server=data.servers?.find(item=>item.id===serverID),ready=server?.state==="connected",skipped=runSelection(data.run_selection).skipped.some(item=>item.id===serverID);
+        const note=skipped?this.text(" 注意：此服务当前超出单次任务 32 个服务的上限，实际任务中会被跳过。"," Note: this server is over the 32-server task limit and is skipped in actual tasks."):"";
+        if(data.run_selection){this.selection=runSelection(data.run_selection);this.renderList();}
         this.feedback(ready?this.text(`已发现 ${server.tools.length} 个可调用工具：${server.tools.join(", ")}。未执行工具。`,`Discovered ${server.tools.length} callable tools: ${server.tools.join(", ")}. No tool executed.`):`${this.text("未连接","Not connected")}: ${server?.reason||this.text("未发现可调用工具；检查程序、地址和认证。","No callable tools discovered; check command, URL and authentication.")}`);
+        if(note&&this.message)this.message.textContent+=note;
       });
     }
     async signIn(signingIn){

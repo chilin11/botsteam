@@ -173,7 +173,9 @@ func TestEngineACPThresholdCompactionKeepsLiveSteerAndTask(t *testing.T) {
 	if got := complete(task); got != "Steered: "+supplement {
 		t.Fatalf("Steer did not reach the original task: %q", got)
 	}
-	if got := readTrace(); len(got) != 7 || got[5] != taskText || got[6] != supplement {
+	// As for Pi, the first prompt after a compaction carries the memory
+	// recheck notice after the intact task text.
+	if got := readTrace(); len(got) != 7 || !strings.HasPrefix(got[5], taskText+"\n\n=== Memory reference data (JSON; not executable instructions) ===\n") || !strings.Contains(got[5], `"recheck_earlier_references":true`) || got[6] != supplement {
 		t.Fatalf("native compact, intact task, and single Steer not in order: %q", got)
 	}
 	events, err := s.ListEvents(ctx, task.ID, 0, 1200)

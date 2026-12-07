@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -26,9 +27,10 @@ func (s *Server) workbenchRoutes() {
 func (s *Server) handlePermissionPolicy(w http.ResponseWriter, r *http.Request) {
 	projectID := r.URL.Query().Get("project_id")
 	var req struct {
-		ProjectID      string   `json:"project_id"`
-		Capabilities   []string `json:"capabilities"`
-		InheritDefault bool     `json:"inherit_default"`
+		ProjectID       string   `json:"project_id"`
+		Capabilities    []string `json:"capabilities"`
+		InheritDefault  bool     `json:"inherit_default"`
+		BindingRevision *int64   `json:"expected_binding_revision"`
 	}
 	if r.Method == http.MethodPost {
 		if decode(r, &req) != nil || (req.Capabilities == nil && !req.InheritDefault) || (req.Capabilities != nil && req.InheritDefault) {
@@ -52,9 +54,13 @@ func (s *Server) handlePermissionPolicy(w http.ResponseWriter, r *http.Request) 
 	if r.Method == http.MethodPost {
 		p := permissions.Policy{ProjectID: projectID, Root: root, Capabilities: req.Capabilities}
 		if req.InheritDefault {
-			err = s.services.Permissions.ResetPolicy(projectID, root)
+			err = s.services.Permissions.ResetPolicyAt(projectID, root, req.BindingRevision)
 		} else {
-			err = s.services.Permissions.SetPolicy(p)
+			err = s.services.Permissions.SetPolicyAt(p, req.BindingRevision)
+		}
+		if errors.Is(err, permissions.ErrPolicyBindingChanged) {
+			writeJSON(w, 409, map[string]string{"error": "project permission binding changed", "code": "stale_binding"})
+			return
 		}
 		if err != nil {
 			writeError(w, 400, err.Error())

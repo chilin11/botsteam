@@ -1,0 +1,27 @@
+/* Compaction bars, Fork, folder relocation, background command jobs and MCP run limit. */
+.compaction-bars { display: grid; gap: 4px; margin: 6px 0; }
+.compaction-bars[hidden] { display: none; }
+.compaction-bar { border-left: 2px solid var(--border-medium); padding-left: 8px; font-size: 12px; color: var(--text-muted); }
+.compaction-bar.is-error { border-left-color: var(--accent-rose); color: var(--accent-rose); }
+.compaction-heading { display: flex; align-items: center; gap: 6px; width: 100%; padding: 2px 0; background: none; border: 0; color: inherit; font: inherit; text-align: left; }
+button.compaction-heading { cursor: pointer; }
+button.compaction-heading:hover { color: var(--text-main); }
+.compaction-heading strong { font-weight: 500; min-width: 0; overflow-wrap: anywhere; }
+.compaction-body { margin: 4px 0 6px 19px; }
+.compaction-summary { max-height: min(320px, 40vh); overflow: auto; padding: 8px 10px; border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); background: var(--bg-card-subtle, var(--bg-card)); color: var(--text-secondary, var(--text-main)); }
+.compaction-notes, .compaction-note { margin: 6px 0 0; }
+.compaction-actions { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+.compaction-copy-status { color: var(--text-dim, var(--text-muted)); }
+.fork-reply-error { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; font-size: 12px; color: var(--accent-rose); }
+.fork-reply-error[hidden] { display: none; }
+.workspace-notice-actions { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-left: 6px; vertical-align: middle; }
+.workspace-notice-action { white-space: nowrap; }
+.workspace-relink-path { min-width: 220px; height: 26px; font-size: 12px; }
+#workspace-notice[aria-busy="true"] { cursor: progress; }
+.command-job { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 4px 0 0 19px; font-size: 12px; color: var(--text-muted); }
+.command-job[data-state="running"] .command-job-status::before { content: "● "; color: var(--accent-amber); }
+.command-job[data-state="failed"], .command-job-error { color: var(--accent-rose); }
+.command-job-output { flex-basis: 100%; }
+.mcp-run-limit { margin: 6px 0; padding: 8px 10px; border: 1px solid var(--accent-amber); border-radius: var(--radius-sm); font-size: 12px; }
+.mcp-run-limit code { display: block; margin-top: 4px; overflow-wrap: anywhere; }
+@media (prefers-reduced-motion: reduce) { .compaction-bar, .command-job { transition: none; animation: none; } }

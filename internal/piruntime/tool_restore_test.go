@@ -75,12 +75,12 @@ func TestPiResumedSessionActivatesCurrentExtensionTools(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(agent, "models.json"), models, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(agent, "settings.json"), []byte(`{"cacheWarming":"off","enableInstallTelemetry":false,"retry":{"enabled":false}}`), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(agent, "settings.json"), []byte(`{"cacheWarming":"off","retry":{"enabled":false}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	for _, caps := range []string{`["files"]`, "null", `["files"]`} {
 		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
-		client, err := piruntime.NewClient(piruntime.Config{PiPath: piPath, WorkDir: dir, AgentDir: agent, ExtensionPath: extension, SystemPrompt: "Tool restore fixture.", ProviderID: "fixture", ModelID: "chat-fixture", ThinkingLevel: "off", SessionDir: sessions, SessionID: "tool-restore-session", Env: map[string]string{"HOME": home, "PI_OFFLINE": "1", "PI_TELEMETRY": "0", "BOTSTEAM_BRIDGE_URL": bridge.URL, "BOTSTEAM_RUN_TOKEN": "fixture-run-token", "BOTSTEAM_TOOLSET": "member", "BOTSTEAM_TOOL_CAPABILITIES": caps, "BOTSTEAM_MCP_CONFIG": "", "BOTSTEAM_SSH_TOOLS": "", "BOTSTEAM_CACHE_KEY": "", "OPENAI_API_KEY": "", "OPENAI_BASE_URL": ""}})
+		client, err := piruntime.NewClient(piruntime.Config{PiPath: piPath, WorkDir: dir, AgentDir: agent, ExtensionPath: extension, SystemPrompt: "Tool restore fixture.", ProviderID: "fixture", ModelID: "chat-fixture", ThinkingLevel: "off", SessionDir: sessions, SessionID: "tool-restore-session", Env: map[string]string{"HOME": home, "PI_OFFLINE": "1", "BOTSTEAM_BRIDGE_URL": bridge.URL, "BOTSTEAM_RUN_TOKEN": "fixture-run-token", "BOTSTEAM_TOOLSET": "member", "BOTSTEAM_TOOL_CAPABILITIES": caps, "BOTSTEAM_MCP_CONFIG": "", "BOTSTEAM_SSH_TOOLS": "", "BOTSTEAM_CACHE_KEY": "", "OPENAI_API_KEY": "", "OPENAI_BASE_URL": ""}})
 		if err != nil {
 			cancel()
 			t.Fatal(err)

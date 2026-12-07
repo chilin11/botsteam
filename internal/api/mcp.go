@@ -75,25 +75,26 @@ type mcpGlobalView struct {
 // clients and adds the inherited global servers and per-project overrides.
 type mcpProjectView struct {
 	mcpconfig.Config
+	mcpconfig.RunSelection
 	SignedIn []string      `json:"signed_in"`
 	Global   mcpGlobalView `json:"global"`
 }
 
 func (s *Server) mcpView(scope, project string) (any, error) {
 	m := s.services.MCP
-	global, err := m.GetGlobal()
+	if scope == "global" {
+		global, err := m.GetGlobal()
+		if err != nil {
+			return nil, err
+		}
+		return mcpGlobalView{Config: global, SignedIn: m.SignedIn(global.Servers)}, nil
+	}
+	config, global, selection, err := m.ProjectStatus(project)
 	if err != nil {
 		return nil, err
 	}
 	globalView := mcpGlobalView{Config: global, SignedIn: m.SignedIn(global.Servers)}
-	if scope == "global" {
-		return globalView, nil
-	}
-	config, err := m.Get(project)
-	if err != nil {
-		return nil, err
-	}
-	return mcpProjectView{Config: config, SignedIn: m.SignedIn(config.Servers), Global: globalView}, nil
+	return mcpProjectView{Config: config, RunSelection: selection, SignedIn: m.SignedIn(config.Servers), Global: globalView}, nil
 }
 func mcpStatus(err error) int {
 	if errors.Is(err, mcpconfig.ErrConflict) {

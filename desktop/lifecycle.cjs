@@ -36,31 +36,110 @@ function stopOwnedBackend(child, { graceMs = 25000, forceMs = 5000, requestStop 
   });
 }
 function gracefulQuit({ app, getBackend, prepare, canQuit = async () => true, onOutcome = () => {}, graceMs, forceMs, requestStop }) {
-  let started = false, ready = false, pending;
+  let started = false, ready = false, pending, skipConfirm = false, relaunchAfterStop = false, relaunched = false;
+  const begin = () => {
+    started = true;
+    pending = (async () => {
+      let allowed = false;
+      // A crashed renderer cannot answer (and may never answer) the unsaved-edits probe.
+      if (skipConfirm) allowed = true;
+      else try { allowed = await canQuit(); } catch { /* Unknown UI state must not discard edits. */ }
+      if (!allowed) { started = false; return { status: 'cancelled', cleanupTimedOut: false }; }
+      try { await prepare(); } catch { /* UI teardown cannot bypass backend cleanup. */ }
+      const outcome = await stopOwnedBackend(getBackend(), { graceMs, forceMs, requestStop });
+      try { onOutcome(outcome); } catch { /* Still complete the bounded shutdown. */ }
+      ready = true;
+      // Successful/forced exit has been observed, not merely requested.
+      // A failure to observe exit is explicitly reported with a nonzero status.
+      if (outcome.status === 'exit-unconfirmed') app.exit(1);
+      else {
+        // Relaunch only after our backend exit was observed, so the new instance
+        // never races a surviving backend for the port or database.
+        if (relaunchAfterStop && !relaunched) {
+          relaunched = true;
+          try { app.relaunch(); } catch { /* Quitting still completes. */ }
+        }
+        app.quit();
+      }
+      return outcome;
+    })();
+  };
   return {
     get started() { return started; },
     get ready() { return ready; },
     get pending() { return pending; },
+    get relaunched() { return relaunched; },
     beforeQuit(event) {
       if (ready) return;
       event.preventDefault();
       if (started) return;
-      started = true;
-      pending = (async () => {
-        let allowed = false;
-        try { allowed = await canQuit(); } catch { /* Unknown UI state must not discard edits. */ }
-        if (!allowed) { started = false; return { status: 'cancelled', cleanupTimedOut: false }; }
-        try { await prepare(); } catch { /* UI teardown cannot bypass backend cleanup. */ }
-        const outcome = await stopOwnedBackend(getBackend(), { graceMs, forceMs, requestStop });
-        try { onOutcome(outcome); } catch { /* Still complete the bounded shutdown. */ }
-        ready = true;
-        // Successful/forced exit has been observed, not merely requested.
-        // A failure to observe exit is explicitly reported with a nonzero status.
-        if (outcome.status === 'exit-unconfirmed') app.exit(1);
-        else app.quit();
-        return outcome;
-      })();
+      begin();
+    },
+    // Ordered quit after a renderer crash loop: same teardown and backend stop as a
+    // user quit, without the renderer confirmation; optionally relaunch once afterwards.
+    // Returns false when a quit is already in flight (it is never replaced).
+    quitAfterCrash({ relaunch = false } = {}) {
+      if (ready || started) return false;
+      skipConfirm = true;
+      relaunchAfterStop = relaunch;
+      begin();
+      return true;
     },
   };
 }
-module.exports = { stopOwnedBackend, gracefulQuit };
+// Presence of this userData file means: start with hardware acceleration disabled.
+const GPU_FALLBACK_MARKER = 'gpu-fallback.json';
+function gpuFallbackActive({ fs, file }) {
+  try { return fs.statSync(file).isFile(); } catch { return false; }
+}
+// Main-window renderer crash-loop breaker. `threshold` consecutive render-process-gone
+// events without a did-finish-load in between trip it: the first trip (GPU enabled)
+// writes the fallback marker and relaunches; a trip while already in fallback, or a
+// marker write failure, shows the loop dialog instead. A finished load followed by
+// `stableMs` without a crash clears the marker for the next launch.
+function renderCrashBreaker({ threshold = 5, stableMs = 10 * 60 * 1000, fallbackActive = false, writeMarker, clearMarker, reload, relaunch, showLoopDialog,
+  setTimer = setTimeout, clearTimer = clearTimeout }) {
+  let crashes = 0, tripped = false, armed = true, markerPresent = fallbackActive, stableTimer = null;
+  const cancelStable = () => { if (stableTimer !== null) { clearTimer(stableTimer); stableTimer = null; } };
+  const dialog = cause => {
+    try { showLoopDialog({ cause, crashes }); } catch { /* The window stays; the user can still quit. */ }
+    return { action: 'dialog', cause, crashes };
+  };
+  return {
+    get crashes() { return crashes; },
+    get tripped() { return tripped; },
+    get markerPresent() { return markerPresent; },
+    get stableTimerActive() { return stableTimer !== null; },
+    disarm() { armed = false; cancelStable(); },
+    finishedLoad() {
+      if (!armed || tripped) return;
+      crashes = 0;
+      cancelStable();
+      if (!markerPresent) return;
+      stableTimer = setTimer(() => {
+        stableTimer = null;
+        if (!armed || tripped) return;
+        try { clearMarker(); markerPresent = false; } catch { /* Retried after the next stable load. */ }
+      }, stableMs);
+      stableTimer?.unref?.();
+    },
+    crashed(details = {}) {
+      if (!armed || tripped) return { action: 'ignored', crashes };
+      cancelStable();
+      crashes++;
+      if (crashes < threshold) {
+        try { reload(crashes, details); } catch { /* The next crash or load decides. */ }
+        return { action: 'reload', crashes };
+      }
+      tripped = true;
+      if (fallbackActive) return dialog('fallback-crashed');
+      let wrote = false;
+      try { wrote = writeMarker({ crashes, reason: details.reason || 'unknown' }) !== false; } catch { /* Report below. */ }
+      if (!wrote) return dialog('marker-failed');
+      markerPresent = true;
+      try { relaunch(); } catch { return dialog('relaunch-failed'); }
+      return { action: 'relaunch', crashes };
+    },
+  };
+}
+module.exports = { stopOwnedBackend, gracefulQuit, GPU_FALLBACK_MARKER, gpuFallbackActive, renderCrashBreaker };

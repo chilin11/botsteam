@@ -208,7 +208,19 @@ func (s *Store) migrate() error {
 	if err := s.migrateSkillScopes(); err != nil {
 		return err
 	}
-	return s.migrateLoopJobs()
+	if err := s.migrateProjectPermissions(); err != nil {
+		return err
+	}
+	if err := s.migrateLoopJobs(); err != nil {
+		return err
+	}
+	ctx := context.Background()
+	for _, migrate := range []func(context.Context) error{s.MigrateProjectRelink, s.MigrateCommandJobs} {
+		if err := migrate(ctx); err != nil {
+			return err
+		}
+	}
+	return s.MigrateFork()
 }
 
 func (s *Store) seedDefaults() error {

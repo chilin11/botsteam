@@ -53,6 +53,26 @@ test('tool rows offer explicit preview and port buttons only for finished, succe
   assert.equal(opened.length, 1); assert.equal(urls.length, 1);
 });
 
+test('Browser tool rows reveal the chat Browser page without re-navigating it', () => {
+  const w = load(), A = w.BotsTeamActivity, opened = [];
+  let reveals = 0;
+  const base = { english: false, status: 'running', open: p => opened.push(p) };
+  const render = (call, options) => { const row = new Element(); A.renderTool(row, call, options); return { row, buttons: find(row, 'activity-action') }; };
+  const withReveal = { ...base, revealBrowser: () => { reveals++; } };
+  let { row, buttons } = render({ name: 'Browser', args: { action: 'navigate', url: 'https://example.com/a?token=abc#x' } }, withReveal);
+  assert.equal(buttons.length, 1, 'offered while the Bot is still driving the page');
+  assert.equal(buttons[0].textContent, '在右侧浏览器查看');
+  assert.match(row.textContent, /操作浏览器/); assert.match(row.textContent, /https:\/\/example\.com\/a/); assert.doesNotMatch(row.textContent, /token=abc/);
+  buttons[0].listeners.click({ stopPropagation() {} }); assert.equal(reveals, 1);
+  ({ buttons } = render({ name: 'BrowserPreview', args: { path: 'site/index.html' }, ended: true, error: false }, { ...withReveal, status: 'completed' }));
+  assert.deepEqual(buttons.map(b => b.dataset.browserReveal || b.dataset.previewPath), ['1'], 'reveal replaces the reloading preview');
+  ({ buttons } = render({ name: 'BrowserPreview', args: { path: 'site/index.html' }, ended: true, error: false }, { ...base, status: 'completed' }));
+  assert.equal(buttons[0].dataset.previewPath, 'site/index.html', 'without a native panel the file preview stays');
+  assert.equal(render({ name: 'Browser', args: { action: 'click' }, ended: true, error: false, handedOff: true }, withReveal).buttons.length, 0);
+  assert.equal(render({ name: 'Browser', args: { action: 'click' }, ended: true, error: false }, base).buttons.length, 0);
+  assert.equal(opened.length, 0); assert.equal(reveals, 1);
+});
+
 test('index wires preview assets and the editor preview toggle', () => {
   const html = fs.readFileSync(path.join(__dirname, '../web/index.html'), 'utf8');
   assert.ok(html.indexOf('preview-kit.js') < html.indexOf('activity.js'));

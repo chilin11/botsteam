@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"botsteam/internal/safefile"
 )
 
 func TestRemoteAccessPersistenceAndRevocation(t *testing.T) {
@@ -19,7 +21,7 @@ func TestRemoteAccessPersistenceAndRevocation(t *testing.T) {
 	if initial.Enabled || !validToken(initial.Token) {
 		t.Fatal("must start disabled with a random Token")
 	}
-	if info, _ := os.Stat(path); info.Mode().Perm() != 0600 {
+	if info, _ := os.Stat(path); !safefile.PrivateRegular(path, info) {
 		t.Fatal("config not private")
 	}
 	on := true

@@ -123,7 +123,7 @@ func NewEngine(s *store.Store, opts Options) *Engine {
 		e.pruneSessions(ctx)
 	}
 	if e.initErr == nil {
-		e.initErr = s.RebaseLoopSchedules(ctx, time.Now().UTC())
+		e.initErr = errors.Join(s.RecoverCommandJobs(ctx), s.RebaseLoopSchedules(ctx, time.Now().UTC()))
 	}
 	go e.loopScheduler()
 	return e
@@ -212,7 +212,7 @@ func (e *Engine) submit(ctx context.Context, req SubmitTaskRequest, insideFence 
 	if channel != core.ChannelProject && channel != core.ChannelDirect {
 		return nil, errors.New("invalid conversation channel")
 	}
-	if core.IsDirectorylessProject(p) && (channel != core.ChannelDirect || req.Mode == core.ModeLeader || req.AssignedEmployeeID != p.DefaultEmployeeID || req.ConversationID != "") {
+	if core.IsDirectorylessProject(p) && !e.admitDirectoryless(ctx, p, channel, req.Mode, req.AssignedEmployeeID, req.ConversationID) {
 		return nil, errors.New("directoryless chat requires its selected Bot in the direct channel and direct mode")
 	}
 	mode := req.Mode
@@ -653,7 +653,7 @@ func (e *Engine) Close(ctx context.Context) error {
 					err = errors.Join(err, c.err)
 				}
 			}
-			err = errors.Join(err, e.store.Close())
+			err = errors.Join(err, e.CommandJobs().Close(context.Background()), e.store.Close())
 			e.mu.Lock()
 			e.closeErr = err
 			close(e.closeDone)

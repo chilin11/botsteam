@@ -101,7 +101,7 @@ func TestBundledPiReadImageUsesReleaseAssetsAndCatalogInput(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(agent, "models.json"), []byte(models), 0600); err != nil {
 		t.Fatal(err)
 	}
-	client, err := piruntime.NewClient(piruntime.Config{PiPath: pi, AgentDir: agent, WorkDir: dir, ProviderID: "fixture", ModelID: "gpt-6.1-sol", ThinkingLevel: "off", Env: map[string]string{"HOME": dir, "PI_OFFLINE": "1", "PI_TELEMETRY": "0"}})
+	client, err := piruntime.NewClient(piruntime.Config{PiPath: pi, AgentDir: agent, WorkDir: dir, ProviderID: "fixture", ModelID: "gpt-6.1-sol", ThinkingLevel: "off", Env: map[string]string{"HOME": dir, "PI_OFFLINE": "1"}})
 	if err != nil {
 		t.Fatal(err)
 	}

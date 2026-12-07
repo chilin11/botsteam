@@ -55,6 +55,25 @@ func TestRoleEmptyIsNotLegacyAndIndependentPermissionsRemain(t *testing.T) {
 	}
 }
 
+func TestCommandJobToolsRequireShellCapability(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		run        Run
+		wait, stop bool
+	}{
+		{"files only", Run{ToolCapabilities: []string{"files"}}, false, false},
+		{"shell", Run{ToolCapabilities: []string{"shell"}}, true, true},
+		{"read-only shell", Run{ToolCapabilities: []string{"shell"}, ReadOnly: true}, true, false},
+		{"read-only without shell", Run{ToolCapabilities: []string{"files"}, ReadOnly: true}, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.run.AllowsTool("task_wait") != tc.wait || tc.run.AllowsTool("task_stop") != tc.stop {
+				t.Fatal("wrong command job capabilities")
+			}
+		})
+	}
+}
+
 func TestReadOnlyRunBlocksMutationsAndAllowsReadTools(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

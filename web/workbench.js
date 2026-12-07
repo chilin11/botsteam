@@ -319,7 +319,7 @@
     messageOptions(english=this.options.language()==="en") {
       const projectID=this.options.project()?.id;
       const project=this.options.project(), scope=JSON.stringify(this.options.browserContext?.()||{}), current=()=>projectID===this.options.project()?.id&&scope===JSON.stringify(this.options.browserContext?.()||{});
-      return {english,root:window.BotsTeamWorkspace.root(project),artifactMode:artifactMode(project),sshAuthority:window.BotsTeamWorkspace.isRemote(project)?project.workspace.authority_id:"",files:this.filesLoaded?this.files:null,version:`${projectID}:${scope}:${this.filesVersion||0}`,open:path=>{if(current())this.openArtifact(path);},openWrittenFile:window.BotsTeamWorkspace.has(project)?path=>{if(current())this.options.openFile(path);}:null,download:window.BotsTeamWorkspace.has(project)&&this.options.download?(path,source)=>{if(current())return this.options.download(path,source);}:null,openUrl:url=>{if(current())this.navigate(url);}};
+      return {english,root:window.BotsTeamWorkspace.root(project),artifactMode:artifactMode(project),sshAuthority:window.BotsTeamWorkspace.isRemote(project)?project.workspace.authority_id:"",files:this.filesLoaded?this.files:null,version:`${projectID}:${scope}:${this.filesVersion||0}`,open:path=>{if(current())this.openArtifact(path);},openWrittenFile:window.BotsTeamWorkspace.has(project)?path=>{if(current())this.options.openFile(path);}:null,download:window.BotsTeamWorkspace.has(project)&&this.options.download?(path,source)=>{if(current())return this.options.download(path,source);}:null,openUrl:url=>{if(current())this.navigate(url);},revealBrowser:this.nativeBrowser?()=>{if(current())this.revealBrowser();}:null};
     }
     init() {
       if (window.BotsTeamNativeBrowser?.supported()) {
@@ -385,7 +385,7 @@
       const services = this.el("btn-preview-services"); if (services) { services.title = this.text("预览服务与端口", "Preview service & ports"); services.setAttribute("aria-label", services.title); }
       this.services?.render();
     }
-    open() { if (this.options.layout) this.options.layout.setOpen(true); else { this.el("files-drawer").classList.add("open"); this.el("btn-context-files").setAttribute("aria-expanded", "true"); } }
+    open() { if (this.options.layout) this.options.layout.setOpen(true); else { this.el("files-drawer").classList.add("open"); this.el("btn-context-files").setAttribute("aria-expanded", "true"); } } revealBrowser() { if (this.nativeBrowser) { this.open(); this.select("preview"); this.nativeBrowser.schedule?.(); } } // shows this chat's page; never navigates
     select(tab, persist = true) {
       if (!["preview", "files", "member"].includes(tab)) tab = "preview";
       this.tab = tab; this.options.syncMemberStream?.();

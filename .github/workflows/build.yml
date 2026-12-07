@@ -55,26 +55,8 @@ jobs:
         env:
           BOTSTEAM_SIDEBAR_SCROLL_TEST: '1'
         run: |
-          node --check web/app.js
-          node --check web/settings.js
-          node --check web/appearance.js
-          node --check web/projects.js
-          node --check web/provider-presets.js
-          node --check web/workbench.js
-          node --check web/permissions.js
-          node --check web/messages.js
-          node --check web/choices.js
-          node --check web/composer.js
-          node --check web/activity.js
-          node --check web/mcp.js
-          node --check web/layout.js
-          node --check web/delivery.js
-          node --check web/turn-changes.js
-          node --check web/conversations.js
-          node --check web/browser.js
-          node --check web/turn-usage.js
-          node --check web/remote.js
-          node --test scripts/*.test.cjs
+          for f in web/*.js desktop/*.cjs scripts/*.cjs; do node --check "$f"; done
+          node --test scripts/*.test.cjs desktop/*.test.cjs
 
       - name: Run Go Unit & Concurrency Race Tests
         run: |
@@ -96,7 +78,9 @@ jobs:
           go-version-file: go.mod
           cache: true
       - name: Build Native Client Backend
-        run: go build ./...
+        run: |
+          go build ./...
+          go test -run=^$ ./...
       - name: Verify Native Trust, ACL and Workspace Reads
         run: go test -count=1 -v ./internal/remotessh ./internal/safefile
 
@@ -248,10 +232,10 @@ jobs:
           if ($errors.Count -gt 0) { throw ($errors | Out-String) }
 
       - name: Native desktop shell and owned-pipe lifecycle regressions
-        run: node --test scripts/windows-runtime.test.cjs
+        run: node --test scripts/windows-runtime.test.cjs desktop/lifecycle.test.cjs desktop/browser-host-mute.test.cjs
 
       - name: Native SQLite, official tools, plugin process, lifecycle, ACL and SSH tests (CGO enabled)
-        run: go test -count=1 -v ./internal/store ./internal/plugins ./internal/officialplugins/... ./internal/pluginkit ./internal/process ./internal/safefile ./internal/remotessh
+        run: go test -count=1 -v ./internal/store ./internal/plugins ./internal/officialplugins/... ./internal/pluginkit ./internal/process ./internal/safefile ./internal/remotessh ./internal/mcpconfig ./internal/remoteaccess
 
       - name: Validate Electron Chromium browser host on Windows
         run: npm run desktop:test

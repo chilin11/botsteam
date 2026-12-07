@@ -1,6 +1,7 @@
 package remotessh
 
 import (
+	"botsteam/internal/permissions"
 	"botsteam/internal/search"
 	"context"
 	"crypto/sha256"
@@ -81,9 +82,20 @@ func overlaps(a, b string) bool {
 	r, e = filepath.Rel(b, a)
 	return e == nil && (r == "." || r != ".." && !strings.HasPrefix(r, ".."+string(filepath.Separator)))
 }
+
+// CheckPrivateDirectory verifies existing private storage without creating it.
+// Windows checks owner/DACL and reparse points rather than POSIX mode bits.
+func CheckPrivateDirectory(path string) error { return checkPrivate(path, true) }
+
 func (w *FileWorkspace) Ref() WorkspaceRef { return w.ref }
 func (w *FileWorkspace) Close() error      { w.mu.Lock(); defer w.mu.Unlock(); return w.native.close() }
 func (w *FileWorkspace) List(ctx context.Context, p string) ([]FileEntry, error) {
+	return w.list(ctx, p, false)
+}
+func (w *FileWorkspace) list(ctx context.Context, p string, credentialSafe bool) ([]FileEntry, error) {
+	if credentialSafe && permissions.ClassifyPath(p) != permissions.PathNormal {
+		return nil, ErrEscape
+	}
 	if e := ctx.Err(); e != nil {
 		return nil, e
 	}
@@ -92,13 +104,25 @@ func (w *FileWorkspace) List(ctx context.Context, p string) ([]FileEntry, error)
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	entries, e := w.native.list(p)
+	entries, e := w.native.list(p, credentialSafe)
 	if e != nil {
 		return nil, e
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Name < entries[j].Name })
 	return entries, nil
 }
+func (w *FileWorkspace) CheckCredentialPath(ctx context.Context, p string, mayCreate bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if relative(p, false) != nil || permissions.ClassifyPath(p) != permissions.PathApprovalOnce {
+		return ErrEscape
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.native.checkCredentialPath(p, mayCreate)
+}
+
 func (w *FileWorkspace) read(p string) (FileSnapshot, error) {
 	f, e := w.native.read(p)
 	if e != nil {

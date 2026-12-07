@@ -59,14 +59,28 @@ final class ActivitySummary {
         }
     }
 
+    /** Same labels as web/activity.js (Pi and ACP Bots share tool names). */
+    private static final java.util.Map<String, String[]> LABELS = new java.util.HashMap<>();
+    static {
+        String[][] rows = {
+            {"code_query", "代码查询", "Code query"}, {"web_search", "网页搜索", "Web search"}, {"web_fetch", "读取网页", "Read web page"},
+            {"headless_browser", "无界面浏览器", "Headless browser"}, {"Browser", "操作浏览器", "Browser"}, {"BrowserPreview", "浏览器打开文件", "Browser preview"},
+            {"preview_file", "请求页面预览", "Request preview"}, {"read", "读取", "Read"}, {"write", "写入", "Write"}, {"edit", "修改", "Edit"},
+            {"bash", "命令", "Bash"}, {"powershell", "命令", "PowerShell"}, {"find", "查找", "Find"}, {"grep", "搜索", "Grep"}, {"ls", "目录", "Ls"},
+            {"delegate_task", "委派子任务", "Delegate task"}, {"delegate_tasks", "安排团队分工", "Plan team tasks"}, {"team_list", "查看团队成员", "List team members"},
+            {"task_result", "查看子任务结果", "Check task result"}, {"task_history", "查找任务记录", "Search task history"},
+            {"memory_search", "检索记忆", "Search memory"}, {"memory_save", "保存记忆", "Save memory"}, {"memory_forget", "移除记忆", "Forget memory"},
+            {"skill_list", "查找技能", "Find skills"}, {"skill_read", "读取技能", "Read skill"}, {"skill_save", "保存技能", "Save skill"},
+            {"plugin_list", "查看可用插件", "List plugins"}, {"plugin_call", "执行插件工具", "Run plugin tool"}, {"todo_write", "更新清单", "Update checklist"},
+            {"computer_screenshot", "截取屏幕", "Take screenshot"}, {"computer_action", "操作桌面", "Desktop action"}, {"ask_user", "询问用户", "Ask user"},
+            {"context_compact", "压缩上下文", "Compact context"}, {"codemode", "脚本批量调用", "Scripted tool batch"},
+        };
+        for (String[] row : rows) LABELS.put(row[0], new String[]{row[1], row[2]});
+    }
     static String title(String name, boolean zh) {
-        switch (name) {
-            case "code_query": return zh ? "代码查询" : "Code query";
-            case "web_search": return zh ? "网页搜索" : "Web search";
-            case "web_fetch": return zh ? "读取网页" : "Read web page";
-            case "headless_browser": return zh ? "无界面浏览器" : "Headless browser";
-            default: return name.isEmpty() ? (zh ? "工具" : "Tool") : name;
-        }
+        String[] label = LABELS.get(name);
+        if (label != null) return zh ? label[0] : label[1];
+        return name.isEmpty() ? (zh ? "工具" : "Tool") : name;
     }
 
     int total() { return commands + reads + edits + searches + others; }

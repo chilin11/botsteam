@@ -74,6 +74,18 @@ final class ChatState {
         }
         tasks.clear(); tasks.putAll(replacement); loaded = true;
     }
+    /**
+     * The conversation's default send target, as the desktop app picks it (web/app.js
+     * conversationTarget): the newest root round's Bot when that round was a direct
+     * (single-Bot) turn, otherwise "team". Null before any root round is known, so a
+     * caller never guesses Team for a thread whose history has not loaded.
+     */
+    String latestRootTarget() {
+        List<ConversationTarget.Round> rounds = new ArrayList<>();
+        for (JSONObject task : tasks.values()) rounds.add(new ConversationTarget.Round(string(task, "parent_id"), string(task, "channel"),
+                string(task, "conversation_id"), string(task, "created_at"), string(task, "mode"), string(task, "assigned_employee_id")));
+        return ConversationTarget.latest(rounds, conversation);
+    }
     boolean belongs(JSONObject task, String conversation, String bot, boolean direct) {
         if (task == null) return false;
         return direct ? string(task, "channel").equals("direct") && string(task, "assigned_employee_id").equals(bot)

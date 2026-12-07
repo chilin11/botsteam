@@ -83,7 +83,8 @@ func (e *Engine) streamEvents(client *piruntime.Client, taskID, runID string, em
 				pending.Reset()
 			}
 		}
-		defer flush()
+		receipts := e.newRunCompactionReceipts(taskID, runID, emp)
+		defer func() { flush(); streamErr = errors.Join(streamErr, receipts.settle()) }()
 		for {
 			select {
 			case <-ticker.C:
@@ -96,6 +97,18 @@ func (e *Engine) streamEvents(client *piruntime.Client, taskID, runID string, em
 					flush()
 					emit("loop_round", string(rec.Data))
 					roundAck <- streamErr
+					continue
+				}
+				if _, isCompaction := compactionEvent(rec.Type); isCompaction {
+					flush()
+					completed, err := receipts.observe(rec.Type, rec.Raw)
+					streamErr = errors.Join(streamErr, err)
+					if completed {
+						select {
+						case statsRequests <- struct{}{}:
+						default:
+						}
+					}
 					continue
 				}
 				e.observeMemoryReceipt(taskID, runID, rec.Type, rec.Raw)
@@ -167,7 +180,13 @@ func (e *Engine) streamEvents(client *piruntime.Client, taskID, runID string, em
 								messageIndex++
 								messageOpen = true
 							}
-							emit("assistant_"+rec.Type, fmt.Sprintf(`{"index":%d}`, messageIndex))
+							if rec.Type == "message_end" {
+								ctx, cancel := e.cleanupContext()
+								streamErr = errors.Join(streamErr, e.emitForkableAssistantEnd(ctx, client, taskID, runID, messageIndex, rec.Raw))
+								cancel()
+							} else {
+								emit("assistant_message_start", fmt.Sprintf(`{"index":%d}`, messageIndex))
+							}
 							if rec.Type == "message_end" {
 								messageOpen = false
 							}
@@ -182,15 +201,12 @@ func (e *Engine) streamEvents(client *piruntime.Client, taskID, runID string, em
 							e.prefixStagger.observeRun(runID)
 						}
 						payload := toolEventPayload(rec.Raw)
-						observed.record(rec.Type, []byte(payload)) // same executor status used for handoff and replay
+						if rec.Type == "tool_execution_end" {
+							payload = e.projectCommandEnd(taskID, runID, rec.Raw, payload)
+						}
+						observed.record(rec.Type, []byte(payload))
 						emit(rec.Type, payload)
 						if rec.Type == "tool_execution_end" {
-							var endMeta struct {
-								ToolCallID string `json:"toolCallId"`
-							}
-							if json.Unmarshal(rec.Raw, &endMeta) == nil && endMeta.ToolCallID != "" {
-								e.commandHub.Finish(taskID, endMeta.ToolCallID)
-							}
 							select {
 							case statsRequests <- struct{}{}:
 							default:
@@ -263,59 +279,36 @@ func thresholdCompactionBoundary(plan sessionPlan, taskID string, nativeACP bool
 
 // Threshold compaction is pre-prompt only; no refresher or Steer may start it.
 func (e *Engine) compactBeforePrompt(ctx context.Context, client *piruntime.Client, taskID, runID string, emp *core.Employee, acpSessionID string, marker sessionMarker, onStart func()) (bool, error) {
-	if emp == nil || !emp.AutoCompact || emp.IsACPEmployee() && acpSessionID == "" {
-		return false, nil
+	return e.projectCompactionBeforePrompt(ctx, client, taskID, runID, emp, acpSessionID, marker, onStart)
+}
+
+func (e *Engine) projectCommandEnd(taskID, runID string, raw []byte, payload string) string {
+	var meta struct{ ToolCallID, ToolName string }
+	if json.Unmarshal(raw, &meta) != nil || meta.ToolCallID == "" {
+		return payload
 	}
-	stats, err := client.GetSessionStats(ctx)
-	if err != nil || stats == nil || stats.ContextUsage == nil || stats.ContextUsage.Percent == nil || *stats.ContextUsage.Percent < compactThreshold(emp) || acpSessionID != "" && stats.SessionID != acpSessionID {
-		return false, nil
+	background := false
+	var err error
+	if meta.ToolName == "bash" {
+		ctx, cancel := e.cleanupContext()
+		background, err = e.CommandToolBackgroundReceipt(ctx, taskID, runID, meta.ToolCallID)
+		cancel()
 	}
-	if acpSessionID != "" && marker.ACPCompactedSession == acpSessionID && marker.ACPCompactedTotal > 0 && stats.Tokens.Total <= marker.ACPCompactedTotal {
-		// Manual /compact already compacted this native session and no new model
-		// generation has updated gen_metadata yet; do not re-compact stale usage.
-		return false, nil
+	if !background {
+		e.FinishCommandToolOutput(taskID, meta.ToolCallID)
 	}
-	preUsed := 0
-	if stats.ContextUsage.Tokens != nil {
-		preUsed = *stats.ContextUsage.Tokens
+	if !background && err == nil {
+		return payload
 	}
-	if onStart != nil {
-		onStart()
+	var fields map[string]any
+	if json.Unmarshal([]byte(payload), &fields) != nil || fields == nil {
+		return payload
 	}
-	notes := "Auto-compact context due to threshold limit"
-	if emp.IsACPEmployee() {
-		notes = "" // agy accepts exactly /compact, never retention notes.
+	if background {
+		fields["background"] = true
 	}
-	result, err := client.Compact(ctx, notes)
-	if err != nil || result == nil {
-		if ctx.Err() == nil && !errors.Is(err, piruntime.ErrNothingToCompact) {
-			_ = e.emit(ctx, taskID, runID, "session_warning", `{"code":"auto_compaction_failed"}`)
-		}
-		if emp.IsACPEmployee() && errors.Is(err, context.DeadlineExceeded) {
-			// The client timed out without a terminal reply. The native command
-			// may still be running; teardown cancels it rather than overlapping it.
-			return false, fmt.Errorf("Antigravity auto-compaction did not settle before the task was sent: %w", err)
-		}
-		return false, nil
-	}
-	if raw, err := json.Marshal(result); err == nil {
-		_ = e.emit(ctx, taskID, runID, "context_compacted", string(raw))
-	}
-	if emp.IsACPEmployee() {
-		// Clear the pre-compact high-occupancy ring immediately if agy's
-		// gen_metadata has not yet recorded a lower post-compact generation.
-		cleared := &piruntime.SessionStats{SessionID: acpSessionID, ContextUsage: &piruntime.ContextUsage{ContextWindow: stats.ContextUsage.ContextWindow}}
-		if cur, err := client.GetSessionStats(ctx); err == nil && cur != nil && cur.ContextUsage != nil {
-			if cur.ContextUsage.ContextWindow > 0 {
-				cleared.ContextUsage.ContextWindow = cur.ContextUsage.ContextWindow
-			}
-			if cur.ContextUsage.Tokens != nil && *cur.ContextUsage.Tokens < preUsed {
-				cleared.ContextUsage = cur.ContextUsage
-			}
-		}
-		if raw, err := json.Marshal(cleared); err == nil {
-			_ = e.emit(ctx, taskID, "", "context_usage", string(raw))
-		}
-	}
-	return true, nil
+	fields["outcomeUnconfirmed"] = true
+	delete(fields, "exitCode")
+	encoded, _ := json.Marshal(fields)
+	return string(encoded)
 }

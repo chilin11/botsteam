@@ -80,6 +80,7 @@ func TestContextPiHelper(t *testing.T) {
 		}
 		trace(req)
 		data := any(map[string]any{})
+		var afterResponse map[string]any
 		switch req["type"] {
 		case "set_model":
 			model = map[string]any{"id": req["modelId"], "provider": req["provider"]}
@@ -112,8 +113,26 @@ func TestContextPiHelper(t *testing.T) {
 					time.Sleep(5 * time.Millisecond)
 				}
 			}
+			mode := os.Getenv("BOTSTEAM_CONTEXT_COMPACT_FRAMES")
+			if mode == "failed" || mode == "aborted" {
+				send(map[string]any{"type": "compaction_end", "reason": "manual", "aborted": mode == "aborted", "errorMessage": "private-native-error-marker"})
+				send(map[string]any{"id": req["id"], "type": "response", "command": "compact", "success": false, "error": "private-native-error-marker"})
+				continue
+			}
 			appendEntry("compaction")
-			data = map[string]any{"summary": "retained history summary", "firstKeptEntryId": "entry-1", "tokensBefore": 8000, "estimatedTokensAfter": 800}
+			result := map[string]any{"summary": "retained history summary", "firstKeptEntryId": "entry-1", "tokensBefore": 8000, "estimatedTokensAfter": 800}
+			if mode == "dual-before" || mode == "dual-after" {
+				result["summary"] = "API_KEY=private-summary-value\nCookie: first=private-cookie-first; second=private-cookie-second\n-----BEGIN PRIVATE KEY-----\nprivate-key-head\nprivate-key-tail\n-----END PRIVATE KEY-----\n" + strings.Repeat("历史", 2000)
+				result["details"] = map[string]any{"ignored": "private-native-details"}
+				send(map[string]any{"type": "compaction_start", "reason": "manual"})
+				event := map[string]any{"type": "compaction_end", "reason": "manual", "result": result}
+				if mode == "dual-before" {
+					send(event)
+				} else {
+					afterResponse = event
+				}
+			}
+			data = result
 		case "get_session_stats":
 			raw, _ := os.ReadFile(file)
 			contextTokens := fullTokens
@@ -123,6 +142,9 @@ func TestContextPiHelper(t *testing.T) {
 			data = map[string]any{"sessionId": id, "tokens": map[string]int{"input": 900000, "output": 100, "cacheRead": 200, "cacheWrite": 0, "total": 900300}, "contextUsage": map[string]any{"tokens": contextTokens, "contextWindow": 100000, "percent": float64(contextTokens) / 1000}}
 		}
 		send(map[string]any{"id": req["id"], "type": "response", "command": req["type"], "success": true, "data": data})
+		if afterResponse != nil {
+			send(afterResponse)
+		}
 		if req["type"] == "prompt" && toolTurn {
 			abort := make(chan struct{})
 			turnMu.Lock()
@@ -143,6 +165,12 @@ func TestContextPiHelper(t *testing.T) {
 				send(map[string]any{"type": "agent_settled"})
 			}()
 		} else if req["type"] == "prompt" {
+			if os.Getenv("BOTSTEAM_CONTEXT_NATIVE_COMPACT") == "1" {
+				send(map[string]any{"type": "message_update", "assistantMessageEvent": map[string]string{"type": "text_delta", "delta": "before compact"}})
+				send(map[string]any{"type": "compaction_start", "reason": "overflow"})
+				send(map[string]any{"type": "auto_compaction_end", "reason": "overflow", "result": map[string]any{"summary": "retained boundary", "details": map[string]string{"private": "HIDDEN_DETAIL"}}})
+				send(map[string]any{"type": "compaction_start", "reason": "threshold"})
+			}
 			send(map[string]any{"type": "agent_end", "messages": []any{map[string]any{"role": "assistant", "stopReason": "stop", "content": []any{map[string]any{"type": "text", "text": "fixture done"}}}}})
 			send(map[string]any{"type": "agent_settled"})
 		}
@@ -292,7 +320,7 @@ func TestContextIdleCompactionPreservesSessionAndAccounting(t *testing.T) {
 			}
 			events, _ := s.ListEvents(ctx, task.ID, 0, 100)
 			last := events[len(events)-2:]
-			if last[0].Type != "context_compacted" || last[1].Type != "context_usage" || last[0].RunID != "" || last[1].RunID != "" {
+			if last[0].Type != "compaction_summary" || last[1].Type != "context_usage" || last[0].RunID != "" || last[1].RunID != "" {
 				t.Fatalf("idle events: %+v", last)
 			}
 			all := contextTrace(t, trace)
@@ -592,6 +620,32 @@ func TestContextCompactionUsesCurrentRoleAndTools(t *testing.T) {
 // never compact while a turn is in flight, because Pi's compact aborts the model
 // request that follows a tool result and fails the Run as "aborted". The next
 // resumed turn compacts at the boundary, before its prompt and usage baseline.
+func TestProductionRunPumpProjectsCompactionAndAbortsOpenReceipt(t *testing.T) {
+	t.Setenv("BOTSTEAM_CONTEXT_NATIVE_COMPACT", "1")
+	e, s, _ := contextFixture(t, nil)
+	task := contextTurn(t, e, s, SubmitTaskRequest{ProjectID: "proj_botsteam", AssignedEmployeeID: "bot_frontend", Mode: core.ModeDirect, Title: "Compaction pump"})
+	events, err := s.ListEvents(t.Context(), task.ID, 0, 200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	textIndex := -1
+	var states []string
+	for i, ev := range events {
+		if ev.Type == "text_delta" && strings.Contains(ev.Payload, "before compact") {
+			textIndex = i
+		}
+		if ev.Type == "compaction_summary" {
+			if textIndex < 0 || textIndex >= i || strings.Contains(ev.Payload, "HIDDEN_DETAIL") {
+				t.Fatalf("unsafe compaction order or payload: %d %s", i, ev.Payload)
+			}
+			states = append(states, decodeCompaction(t, ev).State)
+		}
+	}
+	if len(states) != 2 || states[0] != "completed" || states[1] != "aborted" {
+		t.Fatalf("missing native pump receipts: %v", states)
+	}
+}
+
 func TestThresholdCompactionRunsBetweenTurnsNotMidTurn(t *testing.T) {
 	t.Setenv("BOTSTEAM_CONTEXT_TOKENS", "90000")
 	t.Setenv("BOTSTEAM_CONTEXT_TOOL_TURN", "1")
@@ -638,7 +692,7 @@ func TestThresholdCompactionRunsBetweenTurnsNotMidTurn(t *testing.T) {
 	events, _ := s.ListEvents(ctx, second.ID, 0, 200)
 	compacted, session := -1, -1
 	for i, ev := range events {
-		if ev.Type == "context_compacted" && ev.RunID == run.ID {
+		if ev.Type == "compaction_summary" && ev.RunID == run.ID {
 			compacted = i
 		}
 		if ev.Type == "session_context" {

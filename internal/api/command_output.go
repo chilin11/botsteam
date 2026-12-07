@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"botsteam/internal/core"
+	"botsteam/internal/engine"
+	"botsteam/internal/permissions"
 )
 
 func isTerminalTaskStatus(st core.TaskStatus) bool {
@@ -35,6 +37,10 @@ func (s *Server) handleCommandOutput(w http.ResponseWriter, r *http.Request) {
 	hub := s.engine.CommandOutput()
 	if hub == nil {
 		writeError(w, http.StatusNotFound, "command output unavailable")
+		return
+	}
+	if err := s.engine.RestoreCommandOutput(r.Context(), taskID, toolCallID); err != nil {
+		writeError(w, http.StatusServiceUnavailable, "command output unavailable")
 		return
 	}
 	wantsStream := r.URL.Query().Get("stream") == "1" || strings.Contains(r.Header.Get("Accept"), "text/event-stream")
@@ -129,10 +135,17 @@ func (s *Server) handleEventsWindow(w http.ResponseWriter, r *http.Request) {
 	}
 	radius, _ := strconv.Atoi(r.URL.Query().Get("radius"))
 	convID := strings.TrimSpace(r.URL.Query().Get("conversation_id"))
-	win, err := s.store.ListConversationEventsWindow(r.Context(), projectID, convID, aroundID, radius)
+	win, err := s.store.ListConversationEventsWindow(r.Context(), projectID, convID, aroundID, radius, projectReplayEvent)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, win)
+}
+
+func projectReplayEvent(ev core.Event) core.Event {
+	if ev.Type == "tool_execution_start" || ev.Type == "tool_execution_end" || strings.HasPrefix(ev.Type, "permission_") {
+		ev.Payload = permissions.RedactAuditText(ev.Payload)
+	}
+	return engine.ProjectCompactionEvent(ev)
 }

@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"botsteam/internal/safefile"
 )
 
 // Paired devices: each phone or browser redeems a short pairing window once
@@ -140,14 +142,17 @@ func loadDevices(path string) ([]Device, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() > maxDevicesFile {
-		return nil, errors.New("remote devices file must be a private regular file (0600)")
+	if !safefile.PrivateRegular(path, info) || info.Size() > maxDevicesFile {
+		return nil, errors.New("remote devices file must be a private regular file")
 	}
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
+	if opened, err := f.Stat(); err != nil || !os.SameFile(info, opened) {
+		return nil, errors.New("remote devices file changed while opening")
+	}
 	var file devicesFile
 	d := json.NewDecoder(io.LimitReader(f, maxDevicesFile+1))
 	d.DisallowUnknownFields()

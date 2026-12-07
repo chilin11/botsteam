@@ -172,7 +172,7 @@
   class Messages {
     constructor() { this.clear(); }
     clear() { this.states = new Map(); }
-    state(id) { if (!this.states.has(id)) this.states.set(id, {lastID:0, runs:new Map(), plans:new Map(), imageIDs:new Set(), steers:new Map(), steerEvents:new Set(), changedFiles:new Set()}); return this.states.get(id); }
+    state(id) { if (!this.states.has(id)) this.states.set(id, {lastID:0, runs:new Map(), plans:new Map(), imageIDs:new Set(), steers:new Map(), steerEvents:new Set(), changedFiles:new Set(), compactions:new Map()}); return this.states.get(id); }
     ingest(event) {
       const state = this.state(event.task_id);
       const data=parse(event.payload);
@@ -196,6 +196,14 @@
       }
       if (event.id && event.id <= state.lastID) return false;
       state.lastID = event.id || state.lastID;
+      // A compaction is shown at a message boundary: before the reply of the Run it
+      // preceded, otherwise after the task's words (never inside streaming text).
+      if (event.type === "compaction_summary") {
+        const summary = window.BotsTeamCompactionSummary?.parse(data), run = event.run_id ? state.runs.get(event.run_id) : null;
+        if (!summary) return false;
+        state.compactions.set(summary.id, {key:`${event.task_id}:${summary.id}`, eventID:event.id||0, time:event.created_at, data:summary, replyID:event.run_id ? `reply:${event.task_id}:${event.run_id}` : "", position:event.run_id && !run?.text ? "before" : "after"});
+        return true;
+      }
       const image = event.type === "image_generated" ? generatedImage(data, event) : null;
       if (event.type === "image_generated" && (!image || state.imageIDs.has(image.id))) return true;
       if (event.type === "team_plan") {
@@ -229,6 +237,7 @@
       if(event.type==="model_fallback"||event.type==="model_fallback_skipped"){const f=safeFallback(data,event.type==="model_fallback_skipped");if(f)run.fallback={...f,at:event.created_at};}
       if(event.type==="loop_round" && Number.isSafeInteger(data.round) && Number.isSafeInteger(data.max_rounds) && data.round>=1 && (data.max_rounds===0 || data.round<=data.max_rounds))run.loopRound={round:data.round,max:data.max_rounds};
       messageBoundary(run,event,data);
+      if(event.type==="assistant_message_end"&&event.id&&run.text)run.forkEventID=event.id; // durable Fork anchor of the last spoken message
       if(!run.messageOpen&&(interrupted(event.type)||event.type.startsWith("permission_")||event.type==="task_phase"&&data.phase==="waiting_children"))run.speechBreak=true;
       if(run.openPlans?.length&&(event.type==="task_phase"&&data.phase==="waiting_children"||event.type==="question_pending")){for(const plan of run.openPlans)plan.yieldAt=run.text.length;run.openPlans=[];}
       if (event.type === "text_delta") {
@@ -317,7 +326,8 @@
           if(run.finalText==null&&latest&&["failed","cancelled","interrupted"].includes(task.status)&&task.result_summary&&text===task.result_summary)for(const block of blocks)if(block.text===text)block.engine=true;
           const anchorAt=splitAt(anchor),planAt=Number.isInteger(anchorAt)&&blocks.some(block=>block.start+block.text.length>anchorAt)?anchorAt:undefined;
           const pendingImages=latest&&!run.terminal&&!terminal(status)?[...(run.pendingImages?.values()||[])]:[];
-          const entry={...run,images:[...(run.images?.values() || [])],pendingImages,kind:"reply",task,latest,status,text,speech:blocks,activity,plans,planAt,runID:run.runID || (latest?task.run_id:"") || ""};
+          const compactions=[...state.compactions.values()].filter(item=>item.replyID===run.id||run===last&&!real.some(other=>other.id===item.replyID)).sort((a,b)=>a.eventID-b.eventID);
+          const entry={...run,images:[...(run.images?.values() || [])],pendingImages,kind:"reply",task,latest,status,text,speech:blocks,activity,plans,planAt,compactions,runID:run.runID || (latest?task.run_id:"") || ""};
           // First actual speech fixes a member's place; completion cannot move it
           // and an unspoken dependency never reserves a visible slot.
           if (task.parent_id) {
@@ -327,13 +337,15 @@
           const cuts=!task.parent_id?[...state.steers.values()].filter(s=>s.time&&s.runKey===run.id).sort((a,b)=>a.eventID-b.eventID):[];
           if(!cuts.length) entries.push(entry);
           else {
-            let from=0, previous=null;
+            // "Before" compaction bars belong to the first shown part, the rest to the last.
+            let from=0, previous=null, before=entry.compactions.filter(item=>item.position==="before");
+            const after=entry.compactions.filter(item=>item.position!=="before");
             for(const cut of [...cuts,null]) {
               const to=cut?cut.textAt:Infinity, part=speechRange(blocks,from,to), lastPart=!cut;
               const partPlans=plans.filter(plan=>(!previous||plan.eventID>previous.eventID)&&(!cut||plan.eventID<cut.eventID));
               const anchor=partPlans.find(plan=>Number.isInteger(plan.textAt)&&state.runs.get(plan.ownerKey)===run),partAt=splitAt(anchor);
               const partPlanAt=Number.isInteger(partAt)&&part.some(block=>block.start+block.text.length>partAt)?partAt:undefined;
-              if(part.length || lastPart || partPlans.length) entries.push({...entry,id:previous?`${run.id}:after:${previous.id}`:entry.id,time:previous?.time||entry.time,eventID:previous?(previous.eventID||0)+0.5:entry.eventID,text:part.map(b=>b.text).join(""),speech:part,latest:lastPart&&entry.latest,activity:lastPart?entry.activity:null,plans:partPlans,planAt:partPlanAt,images:lastPart?entry.images:[],pendingImages:lastPart?entry.pendingImages:[],thinking:previous?"":entry.thinking});
+              if(part.length || lastPart || partPlans.length) {const own=[...before,...(lastPart?after:[])];before=[];entries.push({...entry,id:previous?`${run.id}:after:${previous.id}`:entry.id,time:previous?.time||entry.time,eventID:previous?(previous.eventID||0)+0.5:entry.eventID,text:part.map(b=>b.text).join(""),speech:part,latest:lastPart&&entry.latest,activity:lastPart?entry.activity:null,plans:partPlans,planAt:partPlanAt,images:lastPart?entry.images:[],pendingImages:lastPart?entry.pendingImages:[],compactions:own,forkEventID:lastPart?entry.forkEventID:0,thinking:previous?"":entry.thinking});}
               if(cut){from=cut.textAt;previous=cut;}
             }
           }
@@ -367,6 +379,8 @@
       ref.card.insertBefore(ref.imageGallery, ref.actions || null);
     }
     const gallery = ref.imageGallery; gallery.hidden = !images.length && !pending.length;
+    // The viewer group is this message's finished images only (no placeholders, no other messages).
+    ref.imageItems = images;
     gallery.setAttribute("aria-label", english ? "Generated images" : "生成的图片");
     const desired = images.map((image, index) => {
       let card = ref.imageNodes.get(image.id);
@@ -378,16 +392,19 @@
         const caption = node("figcaption", "imagegen-caption"), model = node("strong", "", image.model_id);
         const dimensions = image.width && image.height ? ` · ${image.width} × ${image.height}` : "";
         caption.append(model, node("small", "", `${image.provider_id}${dimensions}`));
-        const actions = node("div", "imagegen-image-actions"), original = node("a"), download = node("a"), retry = node("button", "text-btn");
-        original.href = image.url; original.target = "_blank"; original.rel = "noopener noreferrer";
-        original.addEventListener("click", event => { if (window.BotsTeamImageGeneration?.openImage) { event.preventDefault(); window.BotsTeamImageGeneration.openImage(image, card._english); } });
+        const actions = node("div", "imagegen-image-actions"), original = node("button", "imagegen-view"), download = node("a"), retry = node("button", "text-btn");
+        original.type = "button";
+        // Open the shared viewer with the live group; focus returns to this button.
+        const view = () => { const group = ref.imageItems || [image], current = group.find(item => item.id === image.id) || image; window.BotsTeamImageGeneration?.openImage?.(current, card._english, group, original); };
+        original.addEventListener("click", view);
+        img.addEventListener("click", () => { if (preview.dataset.state === "ready") view(); });
         download.href = `${image.url}?download=1`; download.download = image.file_name;
         retry.type = "button"; retry.hidden = true;
         card._localize = en => {
           card._english = en; img.alt = en ? "Generated image" : "生成的图片";
-          original.textContent = en ? "Open original ↗" : "打开原图 ↗"; download.textContent = en ? "Download" : "下载";
+          original.textContent = en ? "View larger" : "查看大图"; download.textContent = en ? "Download" : "下载";
           retry.textContent = en ? "Retry preview" : "重试预览";
-          status.textContent = preview.dataset.state === "error" ? (en ? "Preview unavailable. Retry or open the original." : "预览加载失败，可重试或打开原图。") : (en ? "Loading image…" : "正在加载图片…");
+          status.textContent = preview.dataset.state === "error" ? (en ? "Preview unavailable. Retry or view the larger image." : "预览加载失败，可重试或查看大图。") : (en ? "Loading image…" : "正在加载图片…");
         };
         img.addEventListener("load", () => { preview.dataset.state = "ready"; status.hidden = true; retry.hidden = true; });
         img.addEventListener("error", () => { preview.dataset.state = "error"; status.hidden = false; retry.hidden = false; card._localize(card._english); });
@@ -420,6 +437,8 @@
     constructor(){this.scope="";this.turns=new Map();this.calls=new Map();this.footer=null;}
     update(ref,entry,english=false,speechOnly=false){
       renderImages(ref, entry, english);
+      window.BotsTeamCompactionSummary?.render(ref, entry, english);
+      window.BotsTeamForkReply?.decorate(ref, entry, english);
       if(!ref.presence){
         ref.presence=node("div","chat-response-state");ref.presence.setAttribute("role","status");
         const dots=node("span","response-dots");dots.setAttribute("aria-hidden","true");for(let i=0;i<3;i++)dots.appendChild(node("i",""));

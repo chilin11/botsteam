@@ -44,7 +44,9 @@
     open(slot, project, conversation, catchUp = false) {
       const primary = slot === "main", key = conversation; // reset() also resets all project projections
       const filter = conversation ? `&conversation_id=${encodeURIComponent(conversation)}${primary ? "&project_updates=1" : ""}` : "";
-      const source = new EventSource(`/api/events?project_id=${encodeURIComponent(project)}${filter}&after_id=${this.cursors.get(key) || 0}`);
+      // The known binding revision lets the server send a missed project_path_changed once.
+      const binding = primary ? window.BotsTeamWorkspaceMissing?.knownRevision?.(project) || 0 : 0;
+      const source = new EventSource(`/api/events?project_id=${encodeURIComponent(project)}${filter}&after_id=${this.cursors.get(key) || 0}${binding ? `&binding_revision=${binding}` : ""}`);
       const stream = this[slot] = {source, project, conversation};
       const current = () => this[slot] === stream && this.o.project() === project;
       const advance = id => { if (Number.isSafeInteger(id) && id > (this.cursors.get(key) || 0)) this.cursors.set(key,id); };
@@ -62,6 +64,14 @@
         if (!current() || this.updateTimer) return;
         // This notification carries no event ID and must never advance a history cursor.
         this.updateTimer = setTimeout(() => { this.updateTimer = null; if (this.o.project() === project) this.o.update(); }, 100);
+      });
+      // A committed project rebind: named, project-scoped, never a history cursor.
+      if (primary) source.addEventListener("project_path_changed", e => {
+        if (!current()) return;
+        try {
+          const data = JSON.parse(e.data);
+          if (data?.project_id === project || data?.absorbed_project_id === project) window.dispatchEvent(new CustomEvent("botsteam-project-path-changed", {detail:data}));
+        } catch { /* malformed notification is ignored */ }
       });
       source.onmessage = e => {
         if (!current()) return;

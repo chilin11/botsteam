@@ -250,7 +250,7 @@
     notice.setAttribute("role", error ? "alert" : "status"); return noticeVersion;
   }
 
-  const workspaceMissing = window.BotsTeamWorkspaceMissing?.create({ project: () => currentProject, directoryless: () => isDirectoryless(), english: () => currentLang === "en", notice: showNotice, refresh: missing => { composerControls?.refresh(); if (!missing) permissionsManager?.load(); } });
+  const workspaceMissing = window.BotsTeamWorkspaceMissing?.create({ project: () => currentProject, directoryless: () => isDirectoryless(), english: () => currentLang === "en", notice: showNotice, refresh: missing => { composerControls?.refresh(); if (!missing) permissionsManager?.load(); }, api: apiFetch, busy: () => lastLoadedTasks.some(task => ["pending", "running"].includes(task.status)), recheck: () => loadFiles(), reload: async id => { await loadProjects(); const pid = id || currentProject?.id; if (switchProject(pid, pid === currentProject?.id ? currentView : {type:"project", id:pid})) { workspaceMissing?.sync(); loadFiles(); permissionsManager?.load(); } } });
   function isDirectoryless(project = currentProject) { return !!project?.id?.startsWith("direct_") && !window.BotsTeamWorkspace.root(project); }
 
   function historyMutationBusy() {
@@ -795,12 +795,14 @@
     return true;
   }
 
+  // Version + build stamp of the running backend (settings sidebar); hidden for an unstamped dev build of an old host.
+  function renderAppVersion(data) { const el = document.getElementById("settings-app-version"), version = typeof data?.app_version === "string" ? data.app_version.trim() : "", build = typeof data?.app_build === "string" ? data.app_build.trim() : ""; if (!el) return; el.hidden = !version; el.textContent = version ? `${t("appVersion")} ${version}${build ? ` · ${build}` : ""}` : ""; el.title = el.textContent; }
   async function pollStatus() {
     try {
       const res = await apiFetch("/api/status");
       const data = await res.json();
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      statusReachable = true;
+      statusReachable = true; renderAppVersion(data);
       sshMCP.setReady(data.acp_ssh_mcp === true);
       if (currentProject && (!streams.main || streams.main.source.readyState === 2)) startSSE(false);
       statusActiveRuns = data.live_runs ?? data.active_runs ?? 0;
@@ -1390,7 +1392,7 @@
   function markdownOptions() {
     const projectID=currentProject?.id,scope=draftKey(),remote=window.BotsTeamWorkspace.isRemote(currentProject),available=remote||window.BotsTeamWorkspace.has(currentProject);
     const current=()=>projectID===currentProject?.id&&scope===draftKey();
-    return {root:window.BotsTeamWorkspace.root(currentProject)||"",artifactMode:window.BotsTeamMessages?.artifactMode?.(currentProject),sshAuthority:remote?currentProject.workspace.authority_id:"",files:workbench?.filesLoaded?workbench.files:null,english:currentLang==="en",version:`${projectID}:${scope}:${fileRenderVersion}`,open:path=>{if(current())workbench?.openArtifact(path);},openWrittenFile:available?path=>{if(current())openFile(path);}:null,download:available?(path,source)=>{if(current())return downloadRemote(path,false,false,source);}:null,openUrl:url=>{if(current())workbench?.navigate(url);}};
+    return {root:window.BotsTeamWorkspace.root(currentProject)||"",artifactMode:window.BotsTeamMessages?.artifactMode?.(currentProject),sshAuthority:remote?currentProject.workspace.authority_id:"",files:workbench?.filesLoaded?workbench.files:null,english:currentLang==="en",version:`${projectID}:${scope}:${fileRenderVersion}`,open:path=>{if(current())workbench?.openArtifact(path);},openWrittenFile:available?path=>{if(current())openFile(path);}:null,download:available?(path,source)=>{if(current())return downloadRemote(path,false,false,source);}:null,openUrl:url=>{if(current())workbench?.navigate(url);},revealBrowser:workbench?.nativeBrowser?()=>{if(current())workbench.revealBrowser();}:null};
   }
   function renderSpeechInto(target,blocks) {
     if(window.BotsTeamMessageProjection?.renderSpeech)window.BotsTeamMessageProjection.renderSpeech(target,blocks,markdownOptions());
@@ -2016,15 +2018,10 @@
         const stats = JSON.parse(ev.payload);
         updateContextUI(ev.task_id, stats);
       } catch (e) {}
-    } else if (ev.type === "context_compacted") {
-      try {
-        const data = JSON.parse(ev.payload);
-        mainContextUI()?.compacted(ev.task_id, data);
-        if (taskRefs && taskRefs.ctxFeed) {
-          const hasCounts = data.tokensBefore > 0 && data.estimatedTokensAfter > 0;
-          taskRefs.ctxFeed.textContent = hasCounts ? `[${t("compacted")}: ${formatTokens(data.tokensBefore)} → ~${formatTokens(data.estimatedTokensAfter)}]` : `[${t("compacted")}]`;
-        }
-      } catch (e) {}
+    } else if (ev.type === "compaction_summary" || ev.type === "context_compacted") { // the timeline bar shows details; only a completed compaction resets the ring
+      let legacy = null; if (ev.type === "context_compacted") try { legacy = JSON.parse(ev.payload); } catch { /* not a receipt */ }
+      const data = legacy ? null : window.BotsTeamCompactionSummary?.parse(ev.payload);
+      if (legacy || data?.state === "completed") mainContextUI()?.compacted(ev.task_id, legacy || {estimatedTokensAfter:data.after});
     }
 
     const employee = employees.find(member => member.id === taskRefs?.empId);
@@ -2036,7 +2033,7 @@
     let mutatesFiles=false;
     if(ev.type==="tool_execution_end"){try{mutatesFiles=["write","edit","bash"].includes(JSON.parse(ev.payload).toolName);}catch{}}
     if(terminal||mutatesFiles)scheduleWorkspaceRefresh();
-    if(steerEvent || ["auto_retry_start","auto_retry_end","image_generated","run_starting","startup_phase","run_ready","text_delta","thinking_delta","assistant_message_start","assistant_message_end","team_plan","todo_update","tool_execution_start","tool_execution_end","task_phase","loop_round","remote_execution","remote_cleanup_confirmed","remote_cleanup_external"].includes(ev.type)||ev.type.startsWith("permission_")||ev.type.startsWith("question_")||terminal)scheduleTimelineRender();
+    if(steerEvent || ["auto_retry_start","auto_retry_end","image_generated","run_starting","startup_phase","run_ready","text_delta","thinking_delta","assistant_message_start","assistant_message_end","team_plan","todo_update","tool_execution_start","tool_execution_end","task_phase","loop_round","remote_execution","remote_cleanup_confirmed","remote_cleanup_external","compaction_summary"].includes(ev.type)||ev.type.startsWith("permission_")||ev.type.startsWith("question_")||terminal)scheduleTimelineRender();
     return replay && changesTasks; // One catch-up at the boundary, not one per historical event.
   }
 

@@ -19,7 +19,7 @@ import (
 )
 
 const MaxMemoryChars = 2000
-const memoryColumns = `id,employee_id,project_id,scope,kind,title,content,verification,revision,created_at,updated_at,task_id,source,source_task_id,evidence,replaces_id,content_key,conversation_id,access_count,last_accessed_at,aliases_json,source_environment`
+const memoryColumns = `id,employee_id,project_id,scope,kind,title,content,verification,revision,created_at,updated_at,task_id,source,source_task_id,evidence,replaces_id,content_key,conversation_id,access_count,last_accessed_at,aliases_json,source_environment,helpful_count`
 
 // SearchText is the derived, case-normalized text used only as a SQL candidate
 // prefilter. It is recomputed on open, so writes by older binaries cannot stale it.
@@ -36,7 +36,7 @@ func scanMemory(row scanner) (*core.MemoryEntry, error) {
 	var accessCount sql.NullInt64
 	var lastAccess sql.NullTime
 	var aliases string
-	err := row.Scan(&m.ID, &m.EmployeeID, &m.ProjectID, &m.Scope, &m.Kind, &m.Title, &m.Content, &m.Verification, &m.Revision, &m.CreatedAt, &m.UpdatedAt, &m.TaskID, &m.Source, &m.SourceTaskID, &m.Evidence, &m.ReplacesID, &m.ContentKey, &convID, &accessCount, &lastAccess, &aliases, &m.SourceEnvironment)
+	err := row.Scan(&m.ID, &m.EmployeeID, &m.ProjectID, &m.Scope, &m.Kind, &m.Title, &m.Content, &m.Verification, &m.Revision, &m.CreatedAt, &m.UpdatedAt, &m.TaskID, &m.Source, &m.SourceTaskID, &m.Evidence, &m.ReplacesID, &m.ContentKey, &convID, &accessCount, &lastAccess, &aliases, &m.SourceEnvironment, &m.HelpfulCount)
 	if err != nil {
 		return nil, err
 	}
@@ -319,7 +319,7 @@ func saveMemoryTx(ctx context.Context, tx *sql.Tx, m *core.MemoryEntry, reviewin
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO memories (`+memoryColumns+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET kind=excluded.kind,title=excluded.title,content=excluded.content,verification=excluded.verification,revision=excluded.revision,updated_at=excluded.updated_at,source=excluded.source,source_task_id=excluded.source_task_id,evidence=excluded.evidence,replaces_id=excluded.replaces_id,content_key=excluded.content_key,conversation_id=excluded.conversation_id,access_count=excluded.access_count,last_accessed_at=excluded.last_accessed_at,aliases_json=excluded.aliases_json,source_environment=excluded.source_environment`, m.ID, m.EmployeeID, m.ProjectID, m.Scope, m.Kind, m.Title, m.Content, m.Verification, m.Revision, m.CreatedAt, m.UpdatedAt, m.TaskID, m.Source, m.SourceTaskID, m.Evidence, m.ReplacesID, m.ContentKey, m.ConversationID, m.AccessCount, m.LastAccessedAt, string(aliasesJSON), m.SourceEnvironment)
+	_, err = tx.ExecContext(ctx, `INSERT INTO memories (`+memoryColumns+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET kind=excluded.kind,title=excluded.title,content=excluded.content,verification=excluded.verification,revision=excluded.revision,updated_at=excluded.updated_at,source=excluded.source,source_task_id=excluded.source_task_id,evidence=excluded.evidence,replaces_id=excluded.replaces_id,content_key=excluded.content_key,conversation_id=excluded.conversation_id,access_count=excluded.access_count,last_accessed_at=excluded.last_accessed_at,aliases_json=excluded.aliases_json,source_environment=excluded.source_environment,helpful_count=excluded.helpful_count`, m.ID, m.EmployeeID, m.ProjectID, m.Scope, m.Kind, m.Title, m.Content, m.Verification, m.Revision, m.CreatedAt, m.UpdatedAt, m.TaskID, m.Source, m.SourceTaskID, m.Evidence, m.ReplacesID, m.ContentKey, m.ConversationID, m.AccessCount, m.LastAccessedAt, string(aliasesJSON), m.SourceEnvironment, m.HelpfulCount)
 	if err == nil {
 		_, err = tx.ExecContext(ctx, `UPDATE memories SET search_text=? WHERE id=?`, SearchText(m.Title, m.Content, m.Aliases...), m.ID)
 	}
@@ -666,7 +666,7 @@ func (s *Store) searchMemoriesInContext(ctx context.Context, where, query, curre
 		terms := []string{"search_text=''"}
 		for token := range tokens {
 			terms = append(terms, "instr(search_text,?)>0")
-			args = append(args, token)
+			args = append(args, memoryStem(token)) // a stem prefix also admits inflected forms
 		}
 		prefilter = " AND (" + strings.Join(terms, " OR ") + ")"
 	}
@@ -713,6 +713,11 @@ func (s *Store) searchMemoriesInContext(ctx context.Context, where, query, curre
 		}
 		if a.sameConv != b.sameConv {
 			return a.sameConv
+		}
+		// The user's "useful" feedback breaks ties only; it never makes an
+		// irrelevant memory pass the relevance gate or outrank a better match.
+		if a.m.HelpfulCount != b.m.HelpfulCount {
+			return a.m.HelpfulCount > b.m.HelpfulCount
 		}
 		if !a.m.UpdatedAt.Equal(b.m.UpdatedAt) {
 			return a.m.UpdatedAt.After(b.m.UpdatedAt)

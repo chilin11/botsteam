@@ -10,9 +10,13 @@ import (
 	"strings"
 )
 
-const OpenAI = "openai-images"
-const Gemini = "google-generative-ai"
-const MaxImageBytes = 20 << 20
+const (
+	OpenAI               = "openai-images"
+	Gemini               = "google-generative-ai"
+	OpenRouterChatImages = "openrouter-chat-images"
+	OpenRouterImages     = "openrouter-images"
+	MaxImageBytes        = 20 << 20
+)
 
 // Config contains references only. Provider credentials remain in models.json.
 type Config struct {
@@ -25,7 +29,9 @@ type Config struct {
 
 func (c Config) Enabled() bool { return c.ProviderID != "" && c.ModelID != "" }
 func (c Config) Validate() error {
-	if c.Protocol != OpenAI && c.Protocol != Gemini {
+	switch c.Protocol {
+	case OpenAI, Gemini, OpenRouterChatImages, OpenRouterImages:
+	default:
 		return errors.New("unsupported image protocol")
 	}
 	if c.Revision < 0 {

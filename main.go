@@ -34,14 +34,15 @@ import (
 	"botsteam/internal/remotessh"
 
 	"botsteam/internal/remoteaccess"
+	"botsteam/internal/sshmcp"
 	"botsteam/internal/store"
 )
 
 //go:embed web/*
 var embeddedWebFS embed.FS
 
-//go:embed resources/extensions/control.ts
-var controlExtension []byte
+//go:embed resources/extensions/control.ts resources/extensions/control-mcp.ts resources/extensions/control-command.ts
+var controlExtension embed.FS
 
 func main() {
 	if err := run(); err != nil {
@@ -107,11 +108,8 @@ func run() error {
 			return fmt.Errorf("provider import: %w", err)
 		}
 	}
-	extensionPath := filepath.Join(dataDir, "control.ts")
-	if err = os.WriteFile(extensionPath, controlExtension, 0600); err != nil {
-		return err
-	}
-	if err = os.Chmod(extensionPath, 0600); err != nil {
+	extensionPath, err := installControlExtension(dataDir)
+	if err != nil {
 		return err
 	}
 	dbPath, err := filepath.Abs(*dbFlag)
@@ -163,7 +161,7 @@ func run() error {
 			log.Printf("approval audit persistence failed: %v", err)
 		}
 	})
-	if err = broker.LoadPolicies(filepath.Join(dataDir, "permissions.json")); err != nil {
+	if err = broker.LoadPolicies(filepath.Join(dataDir, "permissions.json"), db); err != nil {
 		return fmt.Errorf("permission policies: %w", err)
 	}
 	bundledPlugins := ""
@@ -217,7 +215,7 @@ func run() error {
 	// Every Antigravity run uses an isolated Google account; the IDE's shared
 	// Keychain sign-in is never used (Settings → Providers → Antigravity).
 	antigravity.RequireIsolatedAccounts()
-	eng := engine.NewEngine(db, engine.Options{PiPath: piPath, AgentDir: agentDir, MaxConcurrentRuns: *concurrency, MemorySemantic: memorySemantic, SessionDir: filepath.Join(dataDir, "sessions"), ACPTransport: antigravity.Factory, ACPBrowserMode: antigravity.BrowserMode, ACPRotateAccount: func(sessionDir, sessionID string, tried []string) (string, string, string, error) {
+	eng := engine.NewEngine(db, engine.Options{PiPath: piPath, AgentDir: agentDir, MaxConcurrentRuns: *concurrency, MemorySemantic: memorySemantic, SessionDir: filepath.Join(dataDir, "sessions"), ACPTransport: antigravity.Factory, ACPBrowserMode: func() string { return acpBrowserMode(browser.Available(), antigravity.BrowserMode) }, ACPRotateAccount: func(sessionDir, sessionID string, tried []string) (string, string, string, error) {
 		r, err := antigravity.RotateAfterLimit(sessionDir, sessionID, tried)
 		return r.FromID, r.From, r.To, err
 	}, SSHMCPAvailable: antigravity.SSHMCPAvailable, RemoteWorkspace: func(ctx context.Context, w *core.WorkspaceRef) (remotessh.WorkspaceIO, error) {
@@ -276,6 +274,9 @@ func run() error {
 			env := map[string]string{"BOTSTEAM_BRIDGE_URL": baseURL + "/api/runtime", "BOTSTEAM_RUN_TOKEN": token, "BOTSTEAM_CODE_QUERY": "0"}
 			if !directoryless && missing == "" && filepath.IsAbs(project.RootPath) {
 				env["BOTSTEAM_CODE_QUERY"] = "1"
+				if engine.LocalBashCommandJobsAvailable() {
+					env["BOTSTEAM_MANAGED_BASH"] = "1"
+				}
 			}
 			return engine.RunSetup{ExtensionPath: extensionPath, Env: env, MCPSnapshot: snapshot, Cleanup: cleanup}, nil
 		},
@@ -293,7 +294,7 @@ func run() error {
 		return err
 	}
 	srv := api.NewServer(db, eng, webFS, workspace)
-	srv.ConfigureServices(api.Services{Permissions: broker, Plugins: pluginManager, DataDir: dataDir, MCP: mcpManager, PiPath: piPath, ExtensionPath: extensionPath, Computer: computeruse.New(), Browser: browser, Remote: remote, RemoteAccess: remoteAccess, ListenAddr: addr, Antigravity: antigravity})
+	srv.ConfigureServices(api.Services{Permissions: broker, Plugins: pluginManager, DataDir: dataDir, MCP: mcpManager, PiPath: piPath, ExtensionPath: extensionPath, Computer: computeruse.New(), Browser: browser, Remote: remote, RemoteAccess: remoteAccess, ListenAddr: addr, Antigravity: antigravity, AppBaseURL: baseURL, AppVersion: appVersion, AppBuild: appBuild})
 	apiServer.Store(srv)
 	// Quarantined SSH Runs reconnect and read their cleanup receipts in the background.
 	reconcileCtx, stopReconcile := context.WithCancel(context.Background())
@@ -408,6 +409,24 @@ func getEnvOrDefault(key, fallback string) string {
 	}
 	return fallback
 }
+
+// appVersion/appBuild are set at link time by the build scripts
+// (-X main.appVersion=<package.json version> -X main.appBuild=<date·commit>).
+// A plain `go build` reports "dev".
+var (
+	appVersion = "dev"
+	appBuild   = ""
+)
+
+// acpBrowserMode: with the desktop Browser host online, local agy Runs drive
+// the chat's Browser panel page; otherwise they use the isolated headless one.
+func acpBrowserMode(panel bool, headless func() string) string {
+	if panel && sshmcp.SupportsLocalSocket() {
+		return "panel"
+	}
+	return headless()
+}
+
 func openBrowser(url string) {
 	var cmd *exec.Cmd
 	switch runtime.GOOS {

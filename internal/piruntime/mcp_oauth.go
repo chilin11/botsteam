@@ -45,7 +45,7 @@ func MCPSignIn(ctx context.Context, piPath, agentDir, name string, entry map[str
 	for k, v := range extraEnv {
 		env[k] = v
 	}
-	env["PI_CODING_AGENT_DIR"], env["PI_TELEMETRY"], env["NO_COLOR"] = agentDir, "0", "1"
+	env["PI_CODING_AGENT_DIR"], env["NO_COLOR"] = agentDir, "1"
 	for k, v := range env {
 		cmd.Env = append(cmd.Env, k+"="+v)
 	}

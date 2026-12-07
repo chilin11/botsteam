@@ -45,7 +45,7 @@ func TestBundledPiReadsPerModelCapabilitiesAndAppPreferences(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "models.json"), []byte(raw), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte(`{"cacheWarming":"off","enableInstallTelemetry":false}`), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte(`{"cacheWarming":"off"}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	client, err := piruntime.NewClient(piruntime.Config{PiPath: pi, AgentDir: dir, WorkDir: work})
@@ -85,7 +85,7 @@ func TestBundledPiUsesPublishedAutomaticCapacityAndPreservesOverrides(t *testing
 	if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
 		t.Fatal(err)
 	}
-	_ = os.WriteFile(filepath.Join(dir, "settings.json"), []byte(`{"cacheWarming":"off","enableInstallTelemetry":false}`), 0600)
+	_ = os.WriteFile(filepath.Join(dir, "settings.json"), []byte(`{"cacheWarming":"off"}`), 0600)
 	models, err := piruntime.ListModels(dir)
 	if err != nil || len(models) != 2 {
 		t.Fatal(models, err)

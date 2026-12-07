@@ -70,7 +70,22 @@ func endpoint(p Provider, c Config, edit bool) (string, error) {
 		return "", errors.New("invalid image endpoint")
 	}
 	base := strings.TrimRight(u.Path, "/")
-	if c.Protocol == Gemini {
+	switch c.Protocol {
+	case OpenRouterChatImages, OpenRouterImages:
+		// A model's configured protocol selects a single billed route. Never
+		// infer it from the model ID or retry a failed request on the other route.
+		for _, suffix := range []string{"/chat/completions", "/images", "/responses", "/models"} {
+			if strings.HasSuffix(base, suffix) {
+				base = strings.TrimSuffix(base, suffix)
+				break
+			}
+		}
+		if c.Protocol == OpenRouterChatImages {
+			u.Path = base + "/chat/completions"
+		} else {
+			u.Path = base + "/images"
+		}
+	case Gemini:
 		if i := strings.Index(base, "/models/"); i >= 0 {
 			base = base[:i]
 		}
@@ -83,7 +98,7 @@ func endpoint(p Provider, c Config, edit bool) (string, error) {
 			return "", errors.New("Gemini image model must be a model ID, not a URL or path")
 		}
 		u.Path = base + "/models/" + model + ":generateContent"
-	} else {
+	case OpenAI:
 		for _, suffix := range []string{"/images/generations", "/images/edits", "/chat/completions", "/responses", "/models"} {
 			base = strings.TrimSuffix(base, suffix)
 		}
@@ -115,7 +130,9 @@ func Generate(ctx context.Context, p Provider, c Config, prompt string, referenc
 	}
 	var body bytes.Buffer
 	contentType := "application/json"
-	if c.Protocol == Gemini {
+	if c.Protocol == OpenRouterChatImages || c.Protocol == OpenRouterImages {
+		err = json.NewEncoder(&body).Encode(openRouterRequest(c, prompt, references))
+	} else if c.Protocol == Gemini {
 		parts := []any{map[string]any{"text": prompt}}
 		for _, ref := range references {
 			parts = append(parts, map[string]any{"inlineData": map[string]string{"mimeType": ref.MIME, "data": base64.StdEncoding.EncodeToString(ref.Data)}})
@@ -191,7 +208,9 @@ func Generate(ctx context.Context, p Provider, c Config, prompt string, referenc
 		return Image{}, errors.New("image response is incomplete or exceeds 32 MiB; request not retried")
 	}
 	var encoded string
-	if c.Protocol == Gemini {
+	if c.Protocol == OpenRouterChatImages {
+		encoded = openRouterChatResponse(b)
+	} else if c.Protocol == Gemini {
 		var response struct {
 			Candidates []struct {
 				Content struct {
@@ -219,13 +238,17 @@ func Generate(ctx context.Context, p Provider, c Config, prompt string, referenc
 		}
 	} else {
 		var response struct {
-			Data []struct {
+			Error json.RawMessage `json:"error"`
+			Data  []struct {
 				Base64 string `json:"b64_json"`
 				URL    string `json:"url"`
 			} `json:"data"`
 		}
-		if json.Unmarshal(b, &response) == nil && len(response.Data) > 0 {
+		if json.Unmarshal(b, &response) == nil && len(response.Data) > 0 && (c.Protocol != OpenRouterImages || !hasOpenRouterError(response.Error)) {
 			encoded = response.Data[0].Base64
+			if c.Protocol == OpenRouterImages && strings.HasPrefix(encoded, "data:") {
+				encoded = inlineImageBase64(encoded)
+			}
 			if encoded == "" && response.Data[0].URL != "" {
 				return Image{}, errors.New("image provider returned a URL only; use an image model/API that returns b64_json (arbitrary URLs are not fetched)")
 			}

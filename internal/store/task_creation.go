@@ -192,7 +192,7 @@ func insertPendingTask(ctx context.Context, tx *sql.Tx, t *core.Task, scheduled 
 	if err := tx.QueryRowContext(ctx, `SELECT root_path,mode,default_employee_id FROM projects WHERE id=?`, t.ProjectID).Scan(&project.RootPath, &project.Mode, &project.DefaultEmployeeID); err != nil {
 		return err
 	}
-	if core.IsDirectorylessProject(&project) && (t.Channel != core.ChannelDirect || t.Mode != core.ModeDirect || t.AssignedEmployeeID != project.DefaultEmployeeID || t.ParentID != "" || t.ConversationID != "") {
+	if core.IsDirectorylessProject(&project) && !directorylessTaskTx(ctx, tx, t, &project) {
 		return errors.New("directoryless chat requires its selected Bot in the direct channel and direct mode")
 	}
 	var n int
@@ -218,6 +218,9 @@ func insertPendingTask(ctx context.Context, tx *sql.Tx, t *core.Task, scheduled 
 	} else if t.Channel == core.ChannelDirect {
 		t.ConversationID = ""
 	} else if err := bindConversationTx(ctx, tx, t); err != nil {
+		return err
+	}
+	if err := ValidateForkTaskTx(ctx, tx, t); err != nil {
 		return err
 	}
 	seen := map[string]bool{}

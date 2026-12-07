@@ -243,7 +243,7 @@ func (e *Engine) SweepIdleCompactions(ctx context.Context, now time.Time) int {
 				continue
 			}
 			compactCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-			_, err := e.CompactTask(compactCtx, t.ID, "")
+			_, err := e.compactIdleTask(compactCtx, t.ID, "", "idle")
 			cancel()
 			if err == nil {
 				compacted++

@@ -66,7 +66,24 @@ try {
     # No write to resources/pi-engine/pi (the tracked macOS executable).
 
     Write-Host '=== 2. Build the real CGO/SQLite backend and remote helper resources ==='
-    Invoke-Checked 'go' @('build', '-trimpath', '-buildvcs=false', '-o', 'build/BotsTeam-backend.exe', '.')
+    # Same version stamp as scripts/build-app.sh (shown in Settings and on the phone).
+    $appVersion = (Get-Content -Raw package.json | ConvertFrom-Json).version
+    $appBuild = Get-Date -Format 'yyyy.MM.dd-HHmm'
+    # Optional stamp: a missing git or a non-git source tree must not stop the build.
+    if (Get-Command 'git' -CommandType Application -ErrorAction SilentlyContinue) {
+        try {
+            $output = @(& git rev-parse --short HEAD 2>$null)
+            $commit = if ($output.Count -gt 0) { ([string]$output[0]).Trim() } else { '' }
+            if ($LASTEXITCODE -eq 0 -and $commit) {
+                & git diff --quiet HEAD 2>$null
+                if ($LASTEXITCODE -ne 0) { $commit = "$commit+" }
+                # [char]0x00B7 (middle dot) keeps this script pure ASCII for any code page.
+                $appBuild = "$appBuild $([char]0x00B7) $commit"
+            }
+        } catch { Write-Host 'Version stamp: git commit unavailable; building without it.' }
+    }
+    $global:LASTEXITCODE = 0
+    Invoke-Checked 'go' @('build', '-trimpath', '-buildvcs=false', '-ldflags', "-X 'main.appVersion=$appVersion' -X 'main.appBuild=$appBuild'", '-o', 'build/BotsTeam-backend.exe', '.')
     if (Test-Path -LiteralPath 'build/remote') { Remove-Item -LiteralPath 'build/remote' -Recurse -Force }
     Invoke-Checked 'go' @('run', './cmd/remote-assets', '-out', 'build/remote')
     Invoke-Checked 'go' @('run', './cmd/plugin-assets', '-out', 'build/plugins')

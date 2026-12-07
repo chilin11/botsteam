@@ -1,12 +1,14 @@
 package piruntime
 
 import (
+	"botsteam/internal/mcpconfig"
 	"context"
 	"encoding/json"
 	"errors"
 	"net/url"
 	"os"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 )
@@ -21,6 +23,8 @@ type MCPProbeServer struct {
 }
 type MCPProbeResult struct {
 	Servers []MCPProbeServer `json:"servers"`
+	mcpconfig.RunSelection
+	ProjectRunSelection *mcpconfig.RunSelection `json:"run_selection,omitempty"`
 }
 
 // ProbeMCP starts the actual standalone Pi with the same trusted extension and no
@@ -33,7 +37,7 @@ func ProbeMCP(ctx context.Context, piPath, extension string, snapshot json.RawMe
 		return nil, errors.New("create MCP probe workspace failed")
 	}
 	defer os.RemoveAll(root)
-	client, err := NewClient(Config{PiPath: piPath, WorkDir: root, ExtensionPath: extension, MCPSnapshot: snapshot, Env: map[string]string{"BOTSTEAM_MCP_PROBE": "1", "PI_TELEMETRY": "0"}})
+	client, err := NewClient(Config{PiPath: piPath, WorkDir: root, ExtensionPath: extension, MCPSnapshot: snapshot, Env: map[string]string{"BOTSTEAM_MCP_PROBE": "1"}})
 	if err != nil {
 		return nil, errors.New("prepare native MCP probe failed")
 	}
@@ -62,7 +66,8 @@ func ProbeMCP(ctx context.Context, piPath, extension string, snapshot json.RawMe
 			if err := client.Close(); err != nil {
 				return nil, errors.New("native MCP probe cleanup failed")
 			}
-			urls := snapshotURLs(snapshot)
+			urls, selection, projectSelection := snapshotProbeMetadata(snapshot)
+			result.RunSelection, result.ProjectRunSelection = selection, projectSelection
 			for i := range result.Servers {
 				s := &result.Servers[i]
 				if s.State != "connected" {
@@ -76,19 +81,29 @@ func ProbeMCP(ctx context.Context, piPath, extension string, snapshot json.RawMe
 		}
 	}
 }
-func snapshotURLs(snapshot json.RawMessage) map[string]string {
+func snapshotProbeMetadata(snapshot json.RawMessage) (map[string]string, mcpconfig.RunSelection, *mcpconfig.RunSelection) {
 	var parsed struct {
 		Servers map[string]struct {
 			URL string `json:"url"`
 		} `json:"mcpServers"`
+		Selection    *mcpconfig.RunSelection `json:"botsteamSelection"`
+		RunSelection *mcpconfig.RunSelection `json:"botsteamRunSelection"`
 	}
 	out := map[string]string{}
+	selection := mcpconfig.RunSelection{SelectedIDs: []string{}, Skipped: []mcpconfig.SkippedServer{}}
 	if json.Unmarshal(snapshot, &parsed) == nil {
 		for id, s := range parsed.Servers {
 			out[id] = s.URL
+			selection.SelectedIDs = append(selection.SelectedIDs, id)
+		}
+		// The immutable Go-owned snapshot is authoritative, not Pi's report.
+		if parsed.Selection != nil {
+			selection = *parsed.Selection
+		} else {
+			sort.Strings(selection.SelectedIDs)
 		}
 	}
-	return out
+	return out, selection, parsed.RunSelection
 }
 
 var httpStatus = regexp.MustCompile(`\b(?:HTTP|status)[ :]*([1-5][0-9]{2})\b`)
@@ -113,10 +128,12 @@ func ProbeHint(reason, rawURL string, needsSignIn bool) string {
 	switch {
 	case needsSignIn:
 		return "Sign-in required: click Sign in for this server in Settings → MCP (tasks never open a browser)."
-	case strings.HasSuffix(path, "/sse") || strings.Contains(lower, "text/event-stream") && (status == "404" || status == "405"):
-		hint = "Legacy SSE endpoints are not supported; use the server's Streamable HTTP endpoint (often /mcp instead of /sse)."
 	case status == "401" || status == "403":
 		hint = "HTTP " + status + ": the server rejected the credentials. Add an Authorization header (or other private header/query key), or remove it and use Sign in for OAuth servers."
+	case strings.HasPrefix(lower, "legacy sse"):
+		return reason
+	case strings.HasSuffix(path, "/sse") && (status == "400" || status == "404" || status == "405"):
+		hint = "Check that this URL serves a Legacy SSE stream or use the server's Streamable HTTP endpoint."
 	case status == "404" || status == "405":
 		hint = "HTTP " + status + ": no MCP endpoint at this URL; check the path (Streamable HTTP is often /mcp)."
 	case strings.HasPrefix(lower, "command not found"):

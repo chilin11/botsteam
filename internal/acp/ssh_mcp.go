@@ -229,6 +229,13 @@ func memberServer(socket string) (stdioMCPServer, error) {
 	return socketServer(socket, sshmcp.MemberServerName, coordinatorRelayCommand)
 }
 
+func browserServer(socket string) (stdioMCPServer, error) {
+	if !privateDir(filepath.Dir(socket)) {
+		return stdioMCPServer{}, errors.New("private Browser socket directory required")
+	}
+	return socketServer(socket, sshmcp.BrowserServerName, coordinatorRelayCommand)
+}
+
 func socketServer(socket, name, relay string) (stdioMCPServer, error) {
 	st, err := os.Lstat(socket)
 	if err != nil || !filepath.IsAbs(socket) || st.Mode()&os.ModeSocket == 0 || st.Mode().Perm() != 0600 {

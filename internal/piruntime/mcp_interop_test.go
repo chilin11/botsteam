@@ -133,7 +133,7 @@ func TestMCPInteropEverything(t *testing.T) {
 		port := freePort(t)
 		startEverything(t, npx, "sse", port)
 		s := probeOne(t, pi, extension, "legacy", map[string]any{"type": "http", "url": fmt.Sprintf("http://127.0.0.1:%d/sse", port), "timeout": 5})
-		if s.State != "unavailable" || !strings.Contains(s.Reason, "Legacy SSE") {
+		if s.State != "connected" || len(s.Tools) < 10 {
 			t.Fatalf("sse: %+v", s)
 		}
 	})

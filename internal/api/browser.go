@@ -196,55 +196,72 @@ func (s *Server) serveBrowser(ctx context.Context, w http.ResponseWriter, r *htt
 		writeError(w, 400, "invalid Browser input; scope and project identity are server-owned")
 		return
 	}
-	input.Normalize()
-	if err := input.Validate(); err != nil {
-		writeError(w, 400, err.Error())
+	result, err := s.executeBrowser(ctx, run, input, r.Host)
+	if err != nil {
+		writeError(w, browserStatus(err), err.Error())
 		return
 	}
-	if input.Action == "navigate" && appBrowserURL(input.URL, r.Host) {
-		writeError(w, 403, "Browser cannot navigate to the BotsTeam app origin")
-		return
+	writeJSON(w, 200, result)
+}
+
+// browserFailure keeps the HTTP status a Pi Browser call receives; the ACP
+// Browser endpoint returns only the message.
+type browserFailure struct {
+	status int
+	msg    string
+}
+
+func (f *browserFailure) Error() string { return f.msg }
+func browserFail(status int, msg string) error {
+	return &browserFailure{status: status, msg: msg}
+}
+func browserStatus(err error) int {
+	var f *browserFailure
+	if errors.As(err, &f) {
+		return f.status
+	}
+	return 502
+}
+
+// executeBrowser runs one validated action on the Run's chat-scoped page (the
+// page shown in the Browser panel). appHost is the BotsTeam origin the guest
+// must never be pointed at. Shared by Pi's HTTP route and the ACP endpoint.
+func (s *Server) executeBrowser(ctx context.Context, run permissions.Run, input browserhost.Input, appHost string) (json.RawMessage, error) {
+	input.Normalize()
+	if err := input.Validate(); err != nil {
+		return nil, browserFail(400, err.Error())
+	}
+	if input.Action == "navigate" && appBrowserURL(input.URL, appHost) {
+		return nil, browserFail(403, "Browser cannot navigate to the BotsTeam app origin")
 	}
 	p, err := s.store.GetProject(ctx, run.ProjectID)
 	if err != nil || p == nil {
-		writeError(w, 403, "run project is unavailable")
-		return
+		return nil, browserFail(403, "run project is unavailable")
 	}
 	if core.IsDirectorylessProject(p) || (strings.TrimSpace(p.RootPath) == "" && !remoteProject(p)) || strings.TrimSpace(run.Root) == "" {
-		writeError(w, 400, store.ErrDirectoryRequired.Error()+" before using Browser")
-		return
+		return nil, browserFail(400, store.ErrDirectoryRequired.Error()+" before using Browser")
 	}
-	task, err := s.store.GetTask(ctx, run.TaskID)
-	if err != nil || task == nil || task.ProjectID != run.ProjectID || task.AssignedEmployeeID != run.EmployeeID {
-		writeError(w, 403, "run identity does not match its real task")
-		return
-	}
-	scope, err := s.browserScope(ctx, p, task, "", run.EmployeeID)
+	scope, err := s.runBrowserScope(ctx, p, run)
 	if err != nil {
-		writeError(w, 403, err.Error())
-		return
+		return nil, browserFail(403, err.Error())
 	}
 	if !s.services.Browser.Available() {
-		writeError(w, 503, browserhost.ErrUnavailable.Error())
-		return
+		return nil, browserFail(503, browserhost.ErrUnavailable.Error())
 	}
 	// Approval audit contains only the action; never text/expression/URL/HTML/images.
 	if err = s.services.Permissions.Ask(ctx, run, input.Capability(), "Browser "+input.Action, "Operates this chat's isolated background browser. Page data may be sent to this Bot's model; control can change remote pages. Not an OS sandbox."); err != nil {
-		writeError(w, 403, err.Error())
-		return
+		return nil, browserFail(403, err.Error())
 	}
 	// In a remote SSH project localhost is the SSH host: reach the same remote
 	// loopback port through a forward (only after approval) instead of this Mac.
 	if input.Action == "navigate" && remoteProject(p) {
 		rewritten, _, _, ok, err := s.forwardRemoteURL(p, scope, input.URL)
 		if ok && err != nil {
-			writeError(w, 503, "remote port forward unavailable: "+err.Error())
-			return
+			return nil, browserFail(503, "remote port forward unavailable: "+err.Error())
 		}
 		if ok {
-			if appBrowserURL(rewritten, r.Host) {
-				writeError(w, 403, "Browser cannot navigate to the BotsTeam app origin")
-				return
+			if appBrowserURL(rewritten, appHost) {
+				return nil, browserFail(403, "Browser cannot navigate to the BotsTeam app origin")
 			}
 			input.URL = rewritten
 		}
@@ -258,12 +275,20 @@ func (s *Server) serveBrowser(ctx context.Context, w http.ResponseWriter, r *htt
 		case errors.Is(err, browserhost.ErrUnavailable), errors.Is(err, browserhost.ErrBusy):
 			status = 503
 		}
-		writeError(w, status, err.Error())
-		return
+		return nil, browserFail(status, err.Error())
 	}
 	// Only safe operational metadata goes to SQLite/SSE. Host page results go
-	// straight to Pi, not a durable event. The engine also redacts Browser results.
+	// straight to the model, not a durable event. The engine also redacts Browser results.
 	audit, _ := json.Marshal(map[string]any{"action": input.Action, "status": "completed"})
 	_, _ = s.store.RecordEvent(ctx, run.TaskID, run.RunID, "browser_action", string(audit))
-	writeJSON(w, 200, result)
+	return result, nil
+}
+
+// runBrowserScope binds a Run to its real task's chat page (never model input).
+func (s *Server) runBrowserScope(ctx context.Context, p *core.Project, run permissions.Run) (string, error) {
+	task, err := s.store.GetTask(ctx, run.TaskID)
+	if err != nil || task == nil || task.ProjectID != run.ProjectID || task.AssignedEmployeeID != run.EmployeeID {
+		return "", errors.New("run identity does not match its real task")
+	}
+	return s.browserScope(ctx, p, task, "", run.EmployeeID)
 }

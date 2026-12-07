@@ -44,8 +44,11 @@ func MemberHost(ctx context.Context, call func(context.Context, string, json.Raw
 	return startHost(ctx, coordinatorCatalog{member: true}, call)
 }
 
+// SupportsLocalSocket reports whether the private Unix-socket transport is supported.
+func SupportsLocalSocket() bool { return runtime.GOOS != "windows" }
+
 func startHost(ctx context.Context, catalog toolCatalog, call toolCall) (socketPath string, close func(), err error) {
-	if runtime.GOOS == "windows" {
+	if !SupportsLocalSocket() {
 		return "", nil, errors.New("SSH MCP Unix sockets are unsupported on Windows")
 	}
 	if ctx == nil || call == nil {

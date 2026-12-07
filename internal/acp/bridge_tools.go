@@ -2,8 +2,11 @@ package acp
 
 import (
 	"encoding/json"
+	"net/url"
 	"path/filepath"
 	"strings"
+
+	"botsteam/internal/sshmcp"
 )
 
 // ACP tool calls become Pi-shaped tool_execution_start/end events: the same
@@ -58,6 +61,11 @@ func toolName(t acpToolCall) string {
 		if strings.HasPrefix(name, "botsteam-headless-chrome_") {
 			return "headless_browser"
 		}
+		// The Browser panel endpoint keeps Pi's tool names, so the activity row,
+		// its result privacy and the "view in panel" action match a Pi Bot's.
+		if tool, ok := strings.CutPrefix(name, sshmcp.BrowserServerName+"_"); ok && sshmcp.BrowserTool(tool) {
+			return tool
+		}
 		switch strings.TrimPrefix(name, "botsteam-ssh_ssh_") {
 		case "list":
 			return "ls"
@@ -101,7 +109,27 @@ func inputString(raw json.RawMessage, keys ...string) string {
 	return ""
 }
 
+// browserToolArgs keeps only display-safe Browser arguments: the action, a
+// project path, and a page address without query or fragment (they may carry
+// tokens). Typed text, expressions and CDP params are never recorded.
+func (b *bridge) browserToolArgs(raw json.RawMessage) map[string]string {
+	args := map[string]string{}
+	if action := inputString(raw, "action"); action != "" {
+		args["action"] = bound(action, 32)
+	}
+	if u, err := url.Parse(inputString(raw, "url")); err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" {
+		args["url"] = bound(u.Scheme+"://"+u.Host+u.EscapedPath(), 512)
+	}
+	if path := inputString(raw, "path"); path != "" {
+		args["path"] = bound(b.relative(path), 1024)
+	}
+	return args
+}
+
 func (b *bridge) toolArgs(t acpToolCall) map[string]string {
+	if name := toolName(t); sshmcp.BrowserTool(name) {
+		return b.browserToolArgs(t.RawInput)
+	}
 	args := map[string]string{}
 	if len(t.Locations) > 0 && t.Locations[0].Path != "" {
 		args["path"] = b.relative(t.Locations[0].Path)

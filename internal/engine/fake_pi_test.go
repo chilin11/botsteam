@@ -3,6 +3,7 @@ package engine
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -12,6 +13,9 @@ import (
 // the helper speaks Pi's RPC protocol without Node, credentials or network.
 func fakePiScript(t *testing.T, dir, env, helperTest string) string {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture uses a POSIX shell to launch the test binary")
+	}
 	binary, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)

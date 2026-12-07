@@ -41,7 +41,11 @@ func (s *Server) serveSearchTool(ctx context.Context, w http.ResponseWriter, run
 		writeError(w, 400, "invalid search arguments")
 		return
 	}
-	if start, err := search.Clean(args.Path); err != nil || start != "." && blockedPath(start) {
+	if !allowSearchStart(w, args.Path) {
+		return
+	}
+	start, _ := search.Clean(args.Path)
+	if s.allowedFile(run.Root, start) != nil {
 		writeError(w, 403, "protected or non-local path")
 		return
 	}
@@ -63,12 +67,21 @@ func (s *Server) searchHide(root string) search.Hide {
 	if s.services.DataDir != "" {
 		if abs, err := filepath.Abs(s.services.DataDir); err == nil {
 			if rel, err := filepath.Rel(root, abs); err == nil && filepath.IsLocal(rel) {
-				data = filepath.ToSlash(rel)
+				data = rel
 			}
 		}
 	}
 	return func(rel string, _ bool) bool {
-		return blockedPath(rel) || data != "" && (rel == data || strings.HasPrefix(rel, data+"/"))
+		if permissions.ClassifyPath(rel) != permissions.PathNormal {
+			return true
+		}
+		if data != "" {
+			// Use the same platform containment rule as allowedFile, including
+			// Windows case-insensitive matching and component boundaries.
+			within, err := filepath.Rel(data, filepath.FromSlash(rel))
+			return err == nil && filepath.IsLocal(within)
+		}
+		return false
 	}
 }
 
@@ -80,8 +93,7 @@ func (s *Server) serveSSHSearch(ctx context.Context, w http.ResponseWriter, io r
 		writeError(w, 400, "invalid search arguments")
 		return
 	}
-	if start, err := search.Clean(args.Path); err != nil || start != "." && blockedPath(start) {
-		writeError(w, 403, "protected or non-local path")
+	if !allowSearchStart(w, args.Path) {
 		return
 	}
 	searcher, ok := io.(remotessh.Searcher)
@@ -100,7 +112,7 @@ func (s *Server) serveSSHSearch(ctx context.Context, w http.ResponseWriter, io r
 		}
 		kept := out.Matches[:0]
 		for _, m := range out.Matches {
-			if !blockedPath(m.Path) {
+			if visibleToolPath(m.Path) {
 				kept = append(kept, m)
 			}
 		}
@@ -114,7 +126,7 @@ func (s *Server) serveSSHSearch(ctx context.Context, w http.ResponseWriter, io r
 		}
 		kept := out.Paths[:0]
 		for _, p := range out.Paths {
-			if !blockedPath(p) {
+			if visibleToolPath(p) {
 				kept = append(kept, p)
 			}
 		}
@@ -123,6 +135,24 @@ func (s *Server) serveSSHSearch(ctx context.Context, w http.ResponseWriter, io r
 	default:
 		writeError(w, 400, "unknown search tool")
 	}
+}
+
+func allowSearchStart(w http.ResponseWriter, raw string) bool {
+	start, err := search.Clean(raw)
+	if err != nil || permissions.ClassifyPath(start) == permissions.PathDenied {
+		writeError(w, 403, "protected or non-local path")
+		return false
+	}
+	if permissions.ClassifyPath(start) == permissions.PathApprovalOnce {
+		writeError(w, 403, "credential files are excluded from search; use explicit read")
+		return false
+	}
+	return true
+}
+
+func visibleToolPath(name string) bool {
+	clean, err := search.Clean(name)
+	return err == nil && clean == name && clean != "." && permissions.ClassifyPath(clean) == permissions.PathNormal
 }
 
 func remoteSearchError(w http.ResponseWriter, err error) {

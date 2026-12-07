@@ -39,6 +39,7 @@ type Config struct {
 	ACPRemoteSocket      string `json:"-"`
 	ACPCoordinatorSocket string `json:"-"` // private host socket, never exported to Pi or its extensions
 	ACPDeliverySocket    string `json:"-"` // private member-delivery MCP socket
+	ACPBrowserSocket     string `json:"-"` // private Browser-panel MCP socket (local ACP only)
 	// ACPFileDiff receives a completed native edit's reported before/after text.
 	// It returns the approved project-relative path, or empty if not retained.
 	ACPFileDiff func(path, before, after string, existed bool) string `json:"-"`

@@ -122,7 +122,8 @@ func acpRunSystem(emp *core.Employee, remote bool) string {
 	if remote {
 		policy = "You are working in BotsTeam on the user's SSH project. " + acpBrief + " " + sshMCPPolicy(emp)
 	}
-	return acpSystemPrompt(policy+" "+acpProgressPolicy, emp)
+	// The same memory/history/skills policy text as a Pi Bot (systemPrompt).
+	return acpSystemPrompt(policy+" "+acpProgressPolicy+"\n\n"+strings.TrimSpace(knowledgePolicy), emp)
 }
 
 func sshMCPPolicy(emp *core.Employee) string {
@@ -201,4 +202,4 @@ func acpSkillsBrief(s skillContext, plan sessionPlan, coordinator bool) string {
 // Without this, agy (seen mostly on Researcher runs) scrapes pages with ad-hoc
 // python urllib / curl scripts instead of its URL reader or the isolated
 // headless browser. Raw HTTP stays allowed when HTTP behaviour is the subject.
-const acpWebPolicy = `Web access: search with Antigravity's web search and read pages with its URL-reading tool. When a page needs JavaScript rendering or interaction, or URL reading returns a blocked or incomplete page, use the isolated MCP tools supplied by the ACP session (botsteam-headless-chrome) when present. In the browser, extract only what you need (for example with evaluate_script) and take a full page snapshot only when you must find elements to interact with; full snapshots of many pages bloat the context and slow every later step. Do not write curl, wget or Python urllib/requests scripts to fetch or scrape web pages. Use shell HTTP only when raw HTTP behaviour is itself the subject (status codes, headers, API responses, or reproducing this project's own HTTP client). If a tool is unavailable or denied, report the specific blocker instead of bypassing it.`
+const acpWebPolicy = `Web access: search with Antigravity's web search and read pages with its URL-reading tool. When a page needs JavaScript rendering or interaction, or URL reading returns a blocked or incomplete page, use the browser MCP tools supplied by the ACP session when present: botsteam-browser (this chat's page in the user's Browser panel), otherwise the isolated botsteam-headless-chrome. In the browser, extract only what you need (for example with an evaluate/evaluate_script call) and take a full page snapshot only when you must find elements to interact with; full snapshots of many pages bloat the context and slow every later step. Do not write curl, wget or Python urllib/requests scripts to fetch or scrape web pages. Use shell HTTP only when raw HTTP behaviour is itself the subject (status codes, headers, API responses, or reproducing this project's own HTTP client). If a tool is unavailable or denied, report the specific blocker instead of bypassing it.`

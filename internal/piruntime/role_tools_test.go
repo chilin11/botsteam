@@ -74,7 +74,7 @@ func TestBundledPiRoleCapabilitiesFilterNativeAndExtensionSchemas(t *testing.T) 
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
-			client, err := piruntime.NewClient(piruntime.Config{PiPath: pi, WorkDir: dir, AgentDir: agent, SystemPrompt: "fixed local fixture", ExtensionPath: extension, ProviderID: "p", ModelID: "m", ThinkingLevel: "off", Env: map[string]string{"PI_OFFLINE": "1", "PI_TELEMETRY": "0", "BOTSTEAM_BRIDGE_URL": "http://127.0.0.1:1/api/runtime", "BOTSTEAM_RUN_TOKEN": "fixture", "BOTSTEAM_TOOLSET": toolset, "BOTSTEAM_TOOL_CAPABILITIES": tc.caps, "BOTSTEAM_CODE_QUERY": "1"}})
+			client, err := piruntime.NewClient(piruntime.Config{PiPath: pi, WorkDir: dir, AgentDir: agent, SystemPrompt: "fixed local fixture", ExtensionPath: extension, ProviderID: "p", ModelID: "m", ThinkingLevel: "off", Env: map[string]string{"PI_OFFLINE": "1", "BOTSTEAM_BRIDGE_URL": "http://127.0.0.1:1/api/runtime", "BOTSTEAM_RUN_TOKEN": "fixture", "BOTSTEAM_TOOLSET": toolset, "BOTSTEAM_TOOL_CAPABILITIES": tc.caps, "BOTSTEAM_CODE_QUERY": "1"}})
 			if err != nil {
 				t.Fatal(err)
 			}

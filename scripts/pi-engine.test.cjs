@@ -7,16 +7,20 @@ const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { verify } = require('./pi-engine.cjs');
-const project = path.resolve(__dirname, '..');
 const darwin = require('../resources/pi-engine/darwin.json');
 const windows = require('../resources/pi-engine/windows.json');
 
 test('one Pi release is pinned for macOS and Windows', () => {
-  assert.equal(windows.version, darwin.version);
-  assert.equal(windows.sourceCommit, darwin.sourceCommit);
-  assert.equal(windows.checksums.sha256, darwin.checksums.sha256);
+  for (const key of ['repository', 'version', 'tag', 'sourceCommit', 'sourceURL']) assert.equal(windows[key], darwin[key]);
+  assert.deepEqual(windows.checksums, darwin.checksums);
   assert.equal(darwin.tag, `v${darwin.version}`);
-  assert.equal(darwin.asset.url, `${darwin.repository}/releases/download/${darwin.tag}/${darwin.asset.name}`);
+  const releaseURL = `${darwin.repository}/releases/download/${darwin.tag}`;
+  assert.equal(darwin.checksums.url, `${releaseURL}/SHA256SUMS`);
+  for (const asset of [darwin.asset, ...Object.values(windows.assets)]) {
+    assert.equal(asset.url, `${releaseURL}/${asset.name}`);
+    assert.match(asset.sha256, /^[0-9a-f]{64}$/);
+    assert.ok(Number.isSafeInteger(asset.bytes) && asset.bytes > 0);
+  }
 });
 
 test('the tracked macOS engine is the complete pinned release tree', () => {

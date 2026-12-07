@@ -76,7 +76,14 @@ func (w *remoteWorkspace) call(ctx context.Context, kind, p, expected, content s
 }
 func (w *remoteWorkspace) List(ctx context.Context, p string) ([]FileEntry, error) {
 	var out []FileEntry
-	e := w.call(ctx, "list", p, "", "", &out)
+	kind := "list"
+	if w.run != nil {
+		kind = listCredentialSafe
+	}
+	e := w.call(ctx, kind, p, "", "", &out)
+	if kind == listCredentialSafe && e != nil && e.Error() == "helper request kind forbidden" {
+		e = ErrHelperOutdated
+	}
 	return out, e
 }
 func (w *remoteWorkspace) Read(ctx context.Context, p string) (FileSnapshot, error) {
@@ -126,16 +133,35 @@ func (w *remoteWorkspace) WriteChunk(ctx context.Context, c UploadChunk) error {
 // Distinct frame kinds fail closed on helpers that only understand the old
 // symlink-following search. Never retry those requests using the old kinds.
 const grepNoFollow, findNoFollow = "grep_nofollow", "find_nofollow"
+const grepCredentialSafe, findCredentialSafe, listCredentialSafe = "grep_credentials_v1", "find_credentials_v1", "list_credentials_v1"
+
+// CredentialPathChecker checks only metadata in the pinned remote workspace.
+// The new frame is necessary: older helpers cannot attest to this check.
+type CredentialPathChecker interface {
+	CheckCredentialPath(context.Context, string, bool) error
+}
+
+func (w *remoteWorkspace) CheckCredentialPath(ctx context.Context, p string, mayCreate bool) error {
+	mode := "existing"
+	if mayCreate {
+		mode = "create"
+	}
+	err := w.call(ctx, "credential_check_v1", p, mode, "", nil)
+	if err != nil && err.Error() == "helper request kind forbidden" {
+		return ErrHelperOutdated
+	}
+	return err
+}
 
 // Grep and Find run on the helper inside the frozen tool Run (when bound) so a
 // stopped Run cannot keep reading; older helpers reject the request kind.
 func (w *remoteWorkspace) Grep(ctx context.Context, req search.GrepRequest) (search.GrepResult, error) {
 	var out search.GrepResult
-	return out, w.search(ctx, grepNoFollow, req, &out)
+	return out, w.search(ctx, grepCredentialSafe, req, &out)
 }
 func (w *remoteWorkspace) Find(ctx context.Context, req search.FindRequest) (search.FindResult, error) {
 	var out search.FindResult
-	return out, w.search(ctx, findNoFollow, search.GrepRequest{Pattern: req.Pattern, Path: req.Path, Limit: req.Limit}, &out)
+	return out, w.search(ctx, findCredentialSafe, search.GrepRequest{Pattern: req.Pattern, Path: req.Path, Limit: req.Limit}, &out)
 }
 func (w *remoteWorkspace) search(ctx context.Context, kind string, req search.GrepRequest, out any) error {
 	handle := ""

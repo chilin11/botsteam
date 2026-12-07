@@ -304,19 +304,14 @@
       this.showNotice("", ""); this.syncFields();
     }
   }
-  // Electron denies arbitrary new windows; view originals in an accessible dialog.
-  ImageGeneration.openImage = (image, english) => {
-    if (!/^\/api\/tasks\/[A-Za-z0-9_-]{1,128}\/images\/image_[a-f0-9]{32}$/.test(image?.url || "")) return;
-    document.querySelector(".imagegen-original-dialog")?.close();
-    const opener = document.activeElement, dialog = node("dialog", "imagegen-original-dialog");
-    const heading = node("header"), title = node("h3", "", image.model_id), close = node("button", "grok-btn", english ? "Close" : "关闭");
-    const original = node("img"); original.alt = english ? "Generated image, original" : "生成的图片原图"; original.src = image.url;
-    dialog.setAttribute("aria-label", english ? "Original generated image" : "生成图片原图"); close.type = "button"; close.autofocus = true;
-    close.addEventListener("click", () => dialog.close());
-    dialog.addEventListener("click", event => { if (event.target === dialog) dialog.close(); });
-    dialog.addEventListener("keydown", event => event.stopPropagation());
-    dialog.addEventListener("close", () => { dialog.remove(); if (opener?.isConnected) opener.focus(); }, {once:true});
-    heading.append(title, close); dialog.append(heading, original); document.body.appendChild(dialog); dialog.showModal();
+  // Electron denies arbitrary new windows; generated images open in the shared viewer.
+  // `group` is the same message's finished images (pending placeholders excluded).
+  const generatedURL = url => /^\/api\/tasks\/[A-Za-z0-9_-]{1,128}\/images\/image_[a-f0-9]{32}$/.test(url || "");
+  ImageGeneration.openImage = (image, english, group, opener = document.activeElement) => {
+    if (!generatedURL(image?.url)) return null;
+    const images = (Array.isArray(group) && group.includes(image) ? group : [image]).filter(item => generatedURL(item?.url));
+    return window.BotsTeamImageLightbox?.open({english, opener, index:images.indexOf(image),
+      items:images.map(item => ({src:item.url, name:item.file_name || item.id, title:item.model_id, downloadURL:`${item.url}?download=1`, downloadName:item.file_name}))}) || null;
   };
   window.BotsTeamImageGeneration = ImageGeneration;
 })();

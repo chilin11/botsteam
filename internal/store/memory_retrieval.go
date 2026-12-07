@@ -64,6 +64,57 @@ func memoryQueryTokens(query string) map[string]bool {
 	}
 	return tokens
 }
+
+// memoryQueryConcepts groups query tokens by the word or Han run they came
+// from: the bigrams of one Chinese word (浏览器 -> 浏览, 览器) are one piece of
+// evidence, not two independent matches.
+func memoryQueryConcepts(query string, tokens map[string]bool) [][]string {
+	concepts, seen := [][]string{}, map[string]bool{}
+	for _, word := range strings.FieldsFunc(strings.ToLower(memoryQuestionWords.Replace(query)), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' }) {
+		runes := []rune(word)
+		for i := 0; i < len(runes); {
+			start, han := i, unicode.Is(unicode.Han, runes[i])
+			for i < len(runes) && unicode.Is(unicode.Han, runes[i]) == han {
+				i++
+			}
+			concept := []string{}
+			for token := range queryTokens(string(runes[start:i])) {
+				if _, ok := tokens[token]; ok && !seen[token] {
+					seen[token] = true
+					concept = append(concept, token)
+				}
+			}
+			if len(concept) > 0 {
+				concepts = append(concepts, concept)
+			}
+		}
+	}
+	for token := range tokens { // e.g. c++ / c#, added outside word runs
+		if !seen[token] {
+			concepts = append(concepts, []string{token})
+		}
+	}
+	return concepts
+}
+
+// conceptEvidence reports how many concepts have a matched token and the
+// largest number of matched tokens inside one concept.
+func conceptEvidence(concepts [][]string, matched map[string]bool) (hit, strongest int) {
+	for _, concept := range concepts {
+		n := 0
+		for _, token := range concept {
+			if matched[token] {
+				n++
+			}
+		}
+		if n > 0 {
+			hit++
+		}
+		strongest = max(strongest, n)
+	}
+	return hit, strongest
+}
+
 func memoryTokenMatch(text, token string, han bool) bool {
 	if han {
 		return strings.Contains(text, token)
@@ -78,12 +129,28 @@ func memoryTokenMatch(text, token string, han bool) bool {
 		}
 		return false
 	}
+	stem := memoryStem(token)
 	for _, part := range strings.FieldsFunc(text, func(r rune) bool { return unicode.Is(unicode.Han, r) || !unicode.IsLetter(r) && !unicode.IsDigit(r) }) {
-		if part == token {
+		if part == token || stem != token && memoryStem(part) == stem {
 			return true
 		}
 	}
 	return strings.Contains(token, "_") && strings.Contains(text, token)
+}
+
+// memoryStem folds common English inflections (persisted/persists ->
+// persist) for ordinary lowercase words only. Identifiers with digits, "_",
+// or short words are never changed, so technical names keep exact matching.
+func memoryStem(word string) string {
+	if len(word) < 5 || strings.IndexFunc(word, func(r rune) bool { return r < 'a' || r > 'z' }) >= 0 {
+		return word
+	}
+	for _, suffix := range []string{"ing", "ed", "es", "s"} {
+		if strings.HasSuffix(word, suffix) && len(word)-len(suffix) >= 4 && !strings.HasSuffix(word, "ss") {
+			return word[:len(word)-len(suffix)]
+		}
+	}
+	return word
 }
 
 // ExplainMemoryMatch gates on meaningful coverage before any project/session
@@ -122,6 +189,19 @@ func ExplainMemoryMatch(m core.MemoryEntry, query string) (*core.MemoryMatch, in
 	// local evidence, not half of the entire task; short queries stay strict.
 	if len(matches) == 0 || len(tokens) > 1 && (len(matches) < 2 || len(tokens) <= 8 && len(matches)*2 < len(tokens) || len(tokens) > 8 && anchorHits < 2 && len(matches) < 3) {
 		return nil, 0
+	}
+	// A query naming several things needs evidence for more than one of them:
+	// "浏览器 登录 保存" must not match on 浏览器 alone. Long task text may rely on
+	// one strongly matched clause (three or more tokens of the same run).
+	if concepts := memoryQueryConcepts(query, tokens); len(concepts) >= 2 {
+		matched := make(map[string]bool, len(matches))
+		for _, token := range matches {
+			matched[token] = true
+		}
+		hit, strongest := conceptEvidence(concepts, matched)
+		if len(tokens) <= 8 && hit < 2 || len(tokens) > 8 && hit < 2 && strongest < 3 {
+			return nil, 0
+		}
 	}
 	phrase := strings.ToLower(strings.TrimSpace(query))
 	if len(phrase) >= 3 {

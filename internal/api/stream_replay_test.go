@@ -80,6 +80,79 @@ func (w *replayRecorder) Flush() {
 	w.onFlush()
 }
 
+func TestReplayRedactsLegacyToolAuditSecrets(t *testing.T) {
+	srv, db, request := setupTestServer(t)
+	defer db.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	task := &core.Task{ID: "replay-audit-task", ProjectID: "proj_botsteam", AssignedEmployeeID: "bot_frontend", Title: "Audit replay", Mode: core.ModeDirect}
+	if err := db.CreateTask(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	legacy := `{"args":{"command":"Cookie: first=FIRST_COOKIE_SENTINEL; second=SECOND_COOKIE_SENTINEL"},"summary":"-----BEGIN PRIVATE KEY-----\\nPRIVATE_TAIL_SENTINEL\\n-----END PRIVATE KEY-----","error":{"credential":{"value":"ERROR_FIELD_SENTINEL"},"message":"safe failure"}}`
+	ev, err := db.RecordEvent(ctx, task.ID, "run", "tool_execution_end", legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writer := &replayRecorder{ResponseRecorder: httptest.NewRecorder()}
+	writer.onFlush = func() {
+		if strings.Contains(writer.Body.String(), "event: stream_ready") {
+			cancel()
+		}
+	}
+	srv.ServeHTTP(writer, request(http.MethodGet, "/api/events?project_id=proj_botsteam", nil).WithContext(ctx))
+	body := writer.Body.String()
+	if writer.Code != 200 || !strings.Contains(body, fmt.Sprintf("id: %d", ev.ID)) || !strings.Contains(body, "safe failure") || !strings.Contains(body, "[redacted]") || strings.Contains(body, "_SENTINEL") {
+		t.Fatal("SSE audit replay was missing or unsafe")
+	}
+}
+
+func TestProductionReplaySharesAuditAndCompactionProjection(t *testing.T) {
+	srv, db, request := setupTestServer(t)
+	defer db.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	task := &core.Task{ID: "event-projection", ProjectID: "proj_botsteam", AssignedEmployeeID: "bot_frontend", Mode: core.ModeDirect, Title: "Projection"}
+	if err := db.CreateTask(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	audit := `{"summary":"Set-Cookie: one=FIRST_SENTINEL; two=SECOND_SENTINEL","error":{"private_key":"KEY_SENTINEL"}}`
+	anchor, err := db.RecordEvent(ctx, task.ID, "run", "tool_execution_end", audit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.RecordEvent(ctx, task.ID, "run", "permission_pending", `{"reason":"Cookie: fixture=APPROVAL_SENTINEL"}`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.RecordEvent(ctx, task.ID, "run", "context_compacted", `{"tokensBefore":1599,"summary":"safe retained text\nprivate_key=SUMMARY_SENTINEL","details":{"raw":"DETAIL_SENTINEL"}}`); err != nil {
+		t.Fatal(err)
+	}
+	assertProjection := func(body string) {
+		t.Helper()
+		if strings.Contains(body, "_SENTINEL") || strings.Contains(body, "context_compacted") || !strings.Contains(body, "compaction_summary") || !strings.Contains(body, "safe retained text") || !strings.Contains(body, "[redacted]") {
+			t.Fatalf("unsafe or unprojected replay: %s", body)
+		}
+	}
+	w := httptest.NewRecorder()
+	srv.ServeHTTP(w, request("GET", fmt.Sprintf("/api/events/window?project_id=%s&around_id=%d", task.ProjectID, anchor.ID), nil))
+	if w.Code != 200 {
+		t.Fatalf("event window status: %d", w.Code)
+	}
+	assertProjection(w.Body.String())
+	writer := &replayRecorder{ResponseRecorder: httptest.NewRecorder()}
+	writer.onFlush = func() {
+		if strings.Contains(writer.Body.String(), "event: stream_ready") {
+			cancel()
+		}
+	}
+	srv.ServeHTTP(writer, request("GET", "/api/events?project_id="+task.ProjectID, nil).WithContext(ctx))
+	assertProjection(writer.Body.String())
+	rows, err := db.ListEvents(context.Background(), task.ID, 0, 10)
+	if err != nil || len(rows) != 3 || rows[0].Payload != audit || rows[2].Type != "context_compacted" {
+		t.Fatal("read-only projection modified stored history", err)
+	}
+}
+
 func TestReplayBoundaryPrecedesNewEventsEvenInSamePage(t *testing.T) {
 	for _, history := range []int{0, 205} {
 		t.Run(fmt.Sprint(history), func(t *testing.T) {

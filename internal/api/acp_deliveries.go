@@ -14,13 +14,13 @@ import (
 
 // prepareACPTeamTools binds the coordinator catalog for an admitted ACP
 // coordinator, and the fixed member catalog (upstream deliveries, memory,
-// skills, history) for every other ACP Run, so agy has the same BotsTeam
-// knowledge tools as a Pi Bot.
+// skills, history) for every other ACP Run, Loop runs included, so agy has
+// the same BotsTeam knowledge tools as a Pi Bot.
 func (s *Server) prepareACPTeamTools(ctx context.Context, task *core.Task, project *core.Project, emp *core.Employee, runID string, ready func() bool) (engine.RunSetup, error) {
 	if isACPCoordinator(task, project, emp, runID) {
 		return s.prepareCoordinator(ctx, task, project, emp, runID, ready)
 	}
-	if task == nil || task.Loop != nil || project == nil || project.ID != task.ProjectID || !emp.IsACPEmployee() || emp.ID != task.AssignedEmployeeID || runID == "" {
+	if task == nil || project == nil || project.ID != task.ProjectID || !emp.IsACPEmployee() || emp.ID != task.AssignedEmployeeID || runID == "" {
 		return engine.RunSetup{}, nil
 	}
 	if s == nil || s.engine == nil {

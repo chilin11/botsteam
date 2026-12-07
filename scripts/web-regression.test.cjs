@@ -1977,3 +1977,24 @@ test('explicit next turn creates exactly one correctly scoped root; mode selecti
     f.filterAndRenderTimeline([{...root,id:'next-active'}]);assert.equal(pick.value,'steer');
   }
 });
+
+test('memory UI marks core facts, shows freshness warnings and records useful feedback', async () => {
+  const f = knowledgeFixture('zh');
+  f.setMemories([{ id: 'core-1', project_id: 'project', scope: 'project', kind: 'core', verification: 'validated', revision: 2, source: 'user', title: '源码位置', content: '源码在 BotsTeamAPP 下', helpful_count: 1, freshness: { missing_paths: ['BotsTeamAPP'], note: 'x' } }]);
+  await f.manager.refresh();
+  const card = f.manager.items.children[0];
+  assert.match(card.textContent, /核心事实 · /);
+  assert.match(card.textContent, /可能过时: 引用的项目路径已不存在: BotsTeamAPP/);
+  const helpful = descendants(card).find(node => node.tagName === 'button' && /^有用/.test(node.textContent));
+  assert.equal(helpful.textContent, '有用 · 1');
+  f.setResponse(async url => ({ ok: true, json: async () => url.endsWith('/helpful') ? { id: 'core-1', helpful_count: 2 } : [] }));
+  await helpful.listeners.click();
+  const post = f.requests.find(request => request.url === '/api/memories/core-1/helpful');
+  assert.equal(post.options.method, 'POST'); assert.equal(post.options.body.project_id, 'project');
+  assert.equal(helpful.textContent, '有用 · 2');
+  // The checkbox only sets kind=core, and only for project-scope facts.
+  f.manager.core.checked = true; f.manager.core.listeners.change();
+  assert.equal(f.manager.kind.value, 'core');
+  f.manager.kind.value = 'rule'; f.manager.kind.listeners.input();
+  assert.equal(f.manager.core.checked, false);
+});

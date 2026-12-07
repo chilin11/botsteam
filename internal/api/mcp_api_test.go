@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -124,5 +125,20 @@ func TestMCPAPIGlobalScopeOverridesAndActions(t *testing.T) {
 	}
 	if code, _, _ = call("GET", "/api/mcp", nil); code != 404 {
 		t.Fatalf("project scope without id %d", code)
+	}
+	// An imported file can exceed the save limit. The project status remains
+	// readable without building/dialling a Run and exposes the actual selection.
+	var imported mcpconfig.Config
+	for i := 32; i >= 0; i-- {
+		imported.Servers = append(imported.Servers, mcpconfig.Server{ID: fmt.Sprintf("p%02d", i), Type: "stdio", Command: "tool", Enabled: true})
+	}
+	raw, _ = json.Marshal(map[string]mcpconfig.Config{project.ID: imported})
+	if err := os.WriteFile(filepath.Join(dir, "private", "mcp.json"), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	code, out, body = call("GET", "/api/mcp?project_id="+project.ID, nil)
+	selected, ok := out["selected_ids"].([]any)
+	if code != 200 || !ok || len(selected) != 32 || selected[0] != "p00" || selected[31] != "p31" || !strings.Contains(body, `"skipped":[{"id":"p32","reason":"run_server_limit"}]`) {
+		t.Fatalf("project run limit status %d %s", code, body)
 	}
 }

@@ -92,7 +92,9 @@ func (m *Manager) open(ctx context.Context, cfg piruntime.Config, rewrite func(s
 	}
 	m.root().noteSessionAccount(sessionKey(cfg.SessionDir, cfg.SessionID), m.accountID)
 	ssh := cfg.ACPRemoteSocket != ""
-	wantBrowser := !ssh && acpBrowserAllowed(cfg.Env)
+	// The Browser panel endpoint replaces the headless browser: no Chrome/npm
+	// preparation and no second browser process for this Run.
+	wantBrowser := !ssh && cfg.ACPBrowserSocket == "" && acpBrowserAllowed(cfg.Env)
 	var browserNode, browserEntry string
 	var browserErr error
 	var headlessDone chan struct{}
@@ -258,6 +260,13 @@ func (b *bridge) openSession(ctx context.Context) error {
 			return err
 		}
 		servers = append(servers, server)
+	} else if b.cfg.ACPBrowserSocket != "" {
+		server, err := browserServer(b.cfg.ACPBrowserSocket)
+		if err != nil {
+			return err
+		}
+		servers = append(servers, server)
+		appendPrompt = strings.TrimSpace(appendPrompt + "\n\n" + panelBrowserHint)
 	} else if b.browser != nil {
 		// Browser setup is selected by this transport, not by a user setting.
 		appendPrompt = strings.TrimSpace(appendPrompt + "\n\n" + headlessHint)

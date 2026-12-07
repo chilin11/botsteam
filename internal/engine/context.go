@@ -9,10 +9,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"botsteam/internal/core"
 	"botsteam/internal/piruntime"
+	"botsteam/internal/remotessh"
 	"botsteam/internal/store"
 )
 
@@ -76,7 +76,11 @@ func (e *Engine) GetTaskSessionStats(ctx context.Context, taskID string) (*pirun
 	return &stats, nil
 }
 
-func (e *Engine) CompactTask(ctx context.Context, taskID, instructions string) (res *piruntime.CompactResult, result error) {
+func (e *Engine) CompactTask(ctx context.Context, taskID, instructions string) (*piruntime.CompactResult, error) {
+	return e.compactIdleTask(ctx, taskID, instructions, "manual")
+}
+
+func (e *Engine) compactIdleTask(ctx context.Context, taskID, instructions, trigger string) (res *piruntime.CompactResult, result error) {
 	e.mu.Lock()
 	t, p, emp, plan, workDir, err := e.idleContextLocked(ctx, taskID)
 	if err != nil {
@@ -188,11 +192,9 @@ func (e *Engine) CompactTask(ctx context.Context, taskID, instructions string) (
 	config := piruntime.Config{PiPath: e.opts.PiPath, WorkDir: root, AgentDir: e.opts.AgentDir, SystemPrompt: system, ExtensionPath: setup.ExtensionPath, Env: env, MCPSnapshot: setup.MCPSnapshot, ProviderID: emp.ProviderID, ModelID: emp.ModelID, ThinkingLevel: emp.ThinkingLevel, AutoCompaction: &autoCompact, SessionDir: plan.dir, SessionID: plan.id, SessionFile: plan.file}
 	// Same tool loadout as normal runs (codemode included when enabled).
 	config.Codemode = true
-	config.CommandTimeout = 5 * time.Minute // summaries may take longer than an ordinary control RPC
-	if core.IsDirectorylessProject(p) {
-		if err = rebaseDirectorylessSession(plan.file, root); err != nil {
-			return nil, err
-		}
+	config.CommandTimeout = compactionRPCTimeout // summaries may take longer than an ordinary control RPC
+	if err = verifyRunSession(emp, &config); err != nil {
+		return nil, err
 	}
 	if acpChat {
 		// agy's own /compact on this chat's existing native session; never a new one.
@@ -223,19 +225,25 @@ func (e *Engine) CompactTask(ctx context.Context, taskID, instructions string) (
 	} else if state.SessionID != plan.id {
 		return nil, fmt.Errorf("%w: Pi resumed a different session", ErrContextUnavailable)
 	}
-	res, err = client.Compact(compactCtx, instructions)
+	var before *int
+	if acpChat && (state.SessionID == "" || plan.marker.ACPCompactedSession != state.SessionID) {
+		if stats, err := client.GetSessionStats(compactCtx); err == nil && stats != nil && stats.SessionID == state.SessionID && stats.ContextUsage != nil {
+			before = stats.ContextUsage.Tokens
+		}
+	}
+	a := newCompactionAttempt(taskID, "", trigger, emp)
+	res, err, persistErr := e.runCompactionRPC(compactCtx, client, a, instructions, instructions, before)
 	if errors.Is(err, piruntime.ErrNothingToCompact) {
-		return nil, fmt.Errorf("%w: %w", ErrContextUnavailable, err)
+		err = fmt.Errorf("%w: %w", ErrContextUnavailable, err)
 	}
-	if err != nil {
-		return nil, err
+	if err != nil || persistErr != nil {
+		return nil, errors.Join(err, persistErr)
 	}
-	// The request may have been cancelled after Pi committed. Persist receipts on
-	// an engine cleanup context, without changing the completed turn's accounting.
+	// Native completion is already durable. Update the meter and memory marker
+	// on a cleanup context, without changing the completed turn's accounting.
 	audit, stop := e.cleanupContext()
 	defer stop()
-	payload, _ := json.Marshal(res)
-	result = e.emit(audit, taskID, "", "context_compacted", string(payload))
+	var payload []byte
 	var statsErr error
 	if acpChat {
 		// agy's local gen_metadata only records updated context occupancy on the
@@ -385,7 +393,9 @@ func (e *Engine) idleContextLocked(ctx context.Context, id string) (*core.Task, 
 			return fail(fmt.Errorf("%w: %v; restore the folder to compact this chat", ErrContextUnavailable, missing))
 		}
 		root, rootErr := filepath.EvalSymlinks(p.RootPath)
-		if rootErr != nil || filepath.Clean(identity.Cwd) != filepath.Clean(root) {
+		// For Pi, verifyRunSession rebinds the verified private header before
+		// launch. ACP does not use that path and keeps its strict CWD match.
+		if rootErr != nil || !filepath.IsAbs(identity.Cwd) || emp.IsACPEmployee() && filepath.Clean(identity.Cwd) != filepath.Clean(root) {
 			return fail(fmt.Errorf("%w: session workspace changed", ErrContextUnavailable))
 		}
 	}
@@ -393,7 +403,7 @@ func (e *Engine) idleContextLocked(ctx context.Context, id string) (*core.Task, 
 }
 
 // privateSSHAgentCwd accepts only the host-created private local CWD of this
-// SSH project (<data>/ssh-agent-cwd/<project>, 0700, not a link). It is never
+// SSH project (<data>/ssh-agent-cwd/<project>, private mode or DACL, not a link). It is never
 // the remote root, and compaction never reaches the SSH host.
 func privateSSHAgentCwd(cwd, projectID string) bool {
 	if cwd == "" || !filepath.IsAbs(cwd) {
@@ -403,6 +413,5 @@ func privateSSHAgentCwd(cwd, projectID string) bool {
 	if filepath.Base(clean) != projectID || filepath.Base(filepath.Dir(clean)) != "ssh-agent-cwd" {
 		return false
 	}
-	st, err := os.Lstat(clean)
-	return err == nil && st.IsDir() && st.Mode()&os.ModeSymlink == 0 && st.Mode().Perm()&0077 == 0
+	return remotessh.CheckPrivateDirectory(clean) == nil
 }

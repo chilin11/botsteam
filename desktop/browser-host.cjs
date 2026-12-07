@@ -1,6 +1,8 @@
 'use strict';
-const { BrowserWindow, WebContentsView, session, nativeImage } = require('electron');
+const { app, BrowserWindow, WebContentsView, session, nativeImage } = require('electron');
 const { randomBytes } = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
 const { BrowserCdp, isAllowedCdpMethod } = require('./vendor/pi-browser-cdp/browser-cdp.cjs');
 const SCOPE = /^[a-f0-9]{32}$/;
 const MAX_IMAGE_BASE64 = Math.floor(1.4 * 1024 * 1024);
@@ -43,6 +45,40 @@ function guestURLAllowed(value, baseURL) {
     return true;
   } catch { return false; }
 }
+// Per-tab (Go browserScope) mute preference. Only `muted: true` entries are kept,
+// bounded and oldest-first; `audible` is live state and never persisted.
+const AUDIO_FILE = 'browser-audio.json', MAX_MUTED_SCOPES = 512;
+class AudioPreferences {
+  constructor(file, fsImpl = fs) {
+    this.file = file; this.fs = fsImpl; this.muted = new Map();
+    if (!file) return;
+    try {
+      const data = JSON.parse(fsImpl.readFileSync(file, 'utf8'));
+      if (data?.v === 1 && data.muted && typeof data.muted === 'object' && !Array.isArray(data.muted)) {
+        const entries = Object.entries(data.muted).filter(([scope, at]) => SCOPE.test(scope) && Number.isFinite(at)).sort((a, b) => a[1] - b[1]);
+        for (const [scope, at] of entries.slice(-MAX_MUTED_SCOPES)) this.muted.set(scope, at);
+      }
+    } catch { /* Missing or invalid file: nothing is muted. */ }
+  }
+  isMuted(scope) { return this.muted.has(scope); }
+  // Atomic replace; on any failure memory is unchanged and the error propagates.
+  set(scope, muted) {
+    const next = new Map(this.muted);
+    next.delete(scope);
+    if (muted) next.set(scope, Date.now());
+    while (next.size > MAX_MUTED_SCOPES) next.delete(next.keys().next().value);
+    if (this.file) {
+      const tmp = `${this.file}.${process.pid}.tmp`;
+      this.fs.mkdirSync(path.dirname(this.file), { recursive: true, mode: 0o700 });
+      this.fs.writeFileSync(tmp, JSON.stringify({ v: 1, muted: Object.fromEntries(next) }), { mode: 0o600 });
+      try { this.fs.renameSync(tmp, this.file); } catch (error) { try { this.fs.rmSync(tmp, { force: true }); } catch { /* best effort */ } throw error; }
+    }
+    this.muted = next;
+  }
+}
+function defaultAudioFile() {
+  try { return path.join(app.getPath('userData'), AUDIO_FILE); } catch { return null; }
+}
 function trustedAppSender(event, win, baseURL) {
   if (!win || win.isDestroyed() || event.sender !== win.webContents) return false;
   const frame = event.senderFrame;
@@ -68,7 +104,7 @@ function boundRuntimeResult(result) {
   return out;
 }
 class BrowserHost {
-  constructor({ window, baseURL, isolated = false, onState = () => {} }) {
+  constructor({ window, baseURL, isolated = false, onState = () => {}, audioFile = defaultAudioFile() }) {
     this.window = window;
     this.baseURL = baseURL;
     this.onState = onState;
@@ -76,6 +112,13 @@ class BrowserHost {
     this.visibleScope = null;
     this.activeScope = null;
     this.tail = Promise.resolve();
+    // Mute commits are serialized separately so they never wait behind a navigation.
+    this.muteTail = Promise.resolve();
+    this.audioPrefs = new AudioPreferences(audioFile);
+    // Per-launch identity plus per-scope monotonic revision, kept across LRU rebuilds,
+    // lets the UI drop late pushes (scope + host_epoch + revision).
+    this.hostEpoch = randomBytes(8).toString('hex');
+    this.audio = new Map();
     this.closed = false;
     this.partition = isolated ? `work-browser-${randomBytes(16).toString('hex')}` : 'persist:work-browser';
     this.session = session.fromPartition(this.partition);
@@ -106,10 +149,31 @@ class BrowserHost {
     return { scope: page.scope, url: wc.getURL() || 'about:blank', title: wc.getTitle(),
       can_go_back: wc.navigationHistory.canGoBack(), can_go_forward: wc.navigationHistory.canGoForward() };
   }
+  audioRecord(scope) {
+    let record = this.audio.get(scope);
+    if (!record) { record = { revision: 0, mutedRevision: 0 }; this.audio.set(scope, record); }
+    return record;
+  }
+  audioState(scope) {
+    const page = this.pages.get(scope), record = this.audioRecord(scope);
+    return { muted: this.audioPrefs.isMuted(scope), audible: !!page?.audible && !page.view.webContents.isDestroyed(),
+      revision: record.revision, host_epoch: this.hostEpoch };
+  }
+  // Panel/UI state. The audio fields are enumerable, so Electron IPC structured clone
+  // carries them to the app UI, while JSON (the Go state endpoint, which rejects
+  // unknown fields) sees only the base state through the non-enumerable toJSON.
+  publicState(page, base = this.state(page)) {
+    const full = { ...base, ...this.audioState(base.scope) };
+    Object.defineProperty(full, 'toJSON', { value: () => base, enumerable: false });
+    return full;
+  }
+  emitState(state) {
+    try { Promise.resolve(this.onState(state)).catch(() => {}); } catch { /* A state sink never blocks the host. */ }
+  }
   changed(page) {
     if (this.closed || page.view.webContents.isDestroyed()) return;
-    const state = this.state(page);
-    Promise.resolve(this.onState(state)).catch(() => {});
+    this.audioRecord(page.scope).revision++;
+    this.emitState(this.publicState(page));
   }
   invalidate(page) { page.snapshotId = null; page.epoch += 1; }
   page(scope) {
@@ -131,6 +195,14 @@ class BrowserHost {
     this.backing.contentView.addChildView(view);
     view.setBounds(page.rect);
     const wc = view.webContents;
+    // Restore the tab's mute before its first load, so nothing can play unmuted.
+    // Chromium keeps it across navigations and renderer restarts of this view.
+    wc.setAudioMuted(this.audioPrefs.isMuted(scope));
+    page.audible = false;
+    wc.on('audio-state-changed', event => {
+      if (page.destroyed || this.pages.get(scope) !== page) return; // late event from an evicted view
+      page.audible = !!event?.audible; this.changed(page);
+    });
     wc.setWindowOpenHandler(() => ({ action: 'deny' }));
     wc.on('will-attach-webview', event => event.preventDefault());
     const guard = (event, url) => {
@@ -164,11 +236,24 @@ class BrowserHost {
   }
   destroyPage(page) {
     if (!page) return;
+    // An evicted/cancelled audible page can no longer play: publish that, or the UI
+    // keeps its "playing" marker until some unrelated state arrives.
+    const wasAudible = !!page.audible && !this.closed;
+    let base = null;
+    if (wasAudible) {
+      page.audible = false;
+      try { base = page.view.webContents.isDestroyed() ? this.blankState(page.scope) : this.state(page); } catch { base = this.blankState(page.scope); }
+    }
+    page.destroyed = true;
     if (page.parent && !page.parent.isDestroyed()) page.parent.contentView.removeChildView(page.view);
     page.cdp.detach(page.view.webContents);
     if (!page.view.webContents.isDestroyed()) page.view.webContents.close({ waitForBeforeUnload: false });
-    this.pages.delete(page.scope);
+    if (this.pages.get(page.scope) === page) this.pages.delete(page.scope);
     if (this.visibleScope === page.scope) this.visibleScope = null;
+    if (wasAudible) {
+      this.audioRecord(page.scope).revision++;
+      this.emitState(this.publicState(page, base));
+    }
   }
   hide(page) {
     if (page.parent === this.window && !this.window.isDestroyed()) this.window.contentView.removeChildView(page.view);
@@ -343,18 +428,56 @@ class BrowserHost {
     const result = { ok: true, action, ...this.state(page), ...extra };
     return action === 'evaluate' || action === 'cdp' && String(input.method).startsWith('Runtime.') ? boundRuntimeResult(result) : result;
   }
+  blankState(scope) { return { scope, url: 'about:blank', title: '', can_go_back: false, can_go_forward: false }; }
+  // Set (not toggle) one tab's mute with compare-and-set on the revision the UI saw.
+  // Persist and apply together; any failure restores the previous value and rejects.
+  setMuted(input) {
+    const run = async () => {
+      if (this.closed) throw new Error('Browser host closed');
+      const scope = validScope(input.scope);
+      if (typeof input.muted !== 'boolean') throw new Error('muted must be boolean');
+      if (!Number.isSafeInteger(input.expected_revision) || input.expected_revision < 0) throw new Error('expected_revision must be a non-negative integer');
+      const record = this.audioRecord(scope);
+      if (input.expected_revision < record.mutedRevision || input.expected_revision > record.revision) throw new Error('Browser tab state changed; refresh and retry');
+      const page = this.pages.get(scope), previous = this.audioPrefs.isMuted(scope);
+      const wc = page && !page.view.webContents.isDestroyed() ? page.view.webContents : null;
+      if (previous !== input.muted) {
+        if (wc) wc.setAudioMuted(input.muted);
+        try { this.audioPrefs.set(scope, input.muted); }
+        catch (error) {
+          if (wc) try { wc.setAudioMuted(previous); } catch { /* reported below */ }
+          throw new Error(`Could not save the tab mute setting: ${error.message}`);
+        }
+        if (wc) this.changed(page); else record.revision++;
+        record.mutedRevision = record.revision;
+      }
+      return { ...(wc ? this.state(page) : this.blankState(scope)), ...this.audioState(scope) };
+    };
+    const next = this.muteTail.then(run);
+    this.muteTail = next.catch(() => {});
+    return next;
+  }
   panel(input) {
     if (!input || typeof input !== 'object') return Promise.reject(new Error('Invalid panel message'));
+    const withAudio = result => ({ ...result, ...this.audioState(result.scope) });
     if (input.op === 'present') {
       // Presentation must not wait for a twenty-second model navigation. It
       // changes only native attachment, never the command's scoped target.
       try {
         if (this.closed) throw new Error('Browser host closed');
-        return Promise.resolve(this.present(input));
+        return Promise.resolve(withAudio(this.present(input)));
       } catch (error) { return Promise.reject(error); }
     }
+    if (input.op === 'set_muted') return this.setMuted(input);
     if (!['navigate', 'back', 'forward', 'reload', 'state'].includes(input.op)) return Promise.reject(new Error('Panel operation denied'));
-    return this.command({ ...input, action: input.op });
+    // Reading a hidden tab's state never creates (or evicts for) a page.
+    if (input.op === 'state') {
+      try {
+        if (this.closed) throw new Error('Browser host closed');
+        if (!this.pages.has(validScope(input.scope))) return Promise.resolve(withAudio(this.blankState(input.scope)));
+      } catch (error) { return Promise.reject(error); }
+    }
+    return this.command({ ...input, action: input.op }).then(withAudio);
   }
   close() {
     this.closed = true;
@@ -362,4 +485,4 @@ class BrowserHost {
     if (!this.backing.isDestroyed()) this.backing.destroy();
   }
 }
-module.exports = { BrowserHost, guestURLAllowed, guestSubresourceAllowed, guestFrameAllowed, trustedAppSender, validScope };
+module.exports = { BrowserHost, AudioPreferences, guestURLAllowed, guestSubresourceAllowed, guestFrameAllowed, trustedAppSender, validScope };

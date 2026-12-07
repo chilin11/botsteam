@@ -80,6 +80,7 @@
     settingsSkills: ["技能与记忆", "Skills & memory"],
     workflowsNav: ["工作流", "Workflows"],
     settingsAppearance: ["外观", "Appearance"],
+    appVersion: ["版本", "Version"],
     providersDescription: ["连接模型服务，再为团队分配可用模型。", "Connect a model service, then assign models to your team."],
     providersSaved: ["已保存", "Saved"],
     providerPreset: ["服务预设", "Service preset"],

@@ -8,21 +8,129 @@ import (
 	"botsteam/internal/core"
 )
 
+// runCompactionReceipts is scoped to one reliable Run pump. Pi serializes its
+// automatic compactions. Its documented wire format has no compaction ID, so a
+// start/end pair occupies a Run-local slot; runtimes with an explicit ID can
+// also correlate retransmissions. A retained-entry ID is not a compaction ID.
+type runCompactionReceipts struct {
+	engine        *Engine
+	taskID, runID string
+	emp           *core.Employee
+	current       *compactionAttempt
+	currentKey    string
+	keyed         map[string]*compactionAttempt
+}
+
+func (e *Engine) newRunCompactionReceipts(taskID, runID string, emp *core.Employee) *runCompactionReceipts {
+	return &runCompactionReceipts{engine: e, taskID: taskID, runID: runID, emp: emp}
+}
+
+// observe is called after flushing text/thinking. Only a newly persisted
+// completion requests a real usage refresh; estimates never replace the ring.
+func (r *runCompactionReceipts) observe(kind string, raw []byte) (completed bool, err error) {
+	start, handled := compactionEvent(kind)
+	if !handled {
+		return false, nil
+	}
+	var frame compactionFrame
+	if json.Unmarshal(raw, &frame) != nil || frame.Reason == "manual" {
+		return false, nil // the explicit RPC owns manual (including threshold/idle) receipts
+	}
+	trigger := frame.Reason
+	if trigger != "overflow" {
+		trigger = "threshold"
+	}
+	key := frame.CompactionID
+	if key == "" {
+		key = frame.LegacyID
+	}
+	if len(key) > 128 {
+		key = ""
+	}
+	if existing := r.keyed[key]; existing != nil {
+		if start {
+			return false, nil
+		}
+		return r.finish(existing, frame.terminalReceipt())
+	}
+	if start {
+		if r.current != nil && !r.current.terminal {
+			if r.currentKey == key || r.currentKey == "" || key == "" {
+				if r.currentKey == "" && key != "" {
+					r.remember(key, r.current)
+					r.currentKey = key
+				}
+				return false, nil
+			}
+			if err := r.settle(); err != nil {
+				return false, err
+			}
+		}
+		a := newCompactionAttempt(r.taskID, r.runID, trigger, r.emp)
+		ctx, cancel := r.engine.cleanupContext()
+		defer cancel()
+		if err := a.start(ctx, r.engine); err != nil {
+			return false, err
+		}
+		r.current, r.currentKey = a, key
+		r.remember(key, a)
+		return false, nil
+	}
+	a := r.current
+	if a == nil || key != "" && r.currentKey != "" && r.currentKey != key || key != "" && a.terminal {
+		// End-only legacy frames are valid. If neither a start nor an ID
+		// exists, identical bodies cannot establish that two attempts are one.
+		a = newCompactionAttempt(r.taskID, r.runID, trigger, r.emp)
+	} else if key != "" {
+		r.currentKey = key
+	}
+	r.remember(key, a)
+	return r.finish(a, frame.terminalReceipt())
+}
+
+func (r *runCompactionReceipts) remember(key string, a *compactionAttempt) {
+	if key == "" {
+		return
+	}
+	if r.keyed == nil {
+		r.keyed = make(map[string]*compactionAttempt)
+	}
+	r.keyed[key] = a
+}
+
+func (r *runCompactionReceipts) finish(a *compactionAttempt, end compactionTerminal) (bool, error) {
+	ctx, cancel := r.engine.cleanupContext()
+	defer cancel()
+	persisted, err := a.finish(ctx, r.engine, end, "")
+	if persisted && end.state == "completed" {
+		r.engine.markMemoryRefresh(r.taskID, r.runID)
+		r.engine.cacheWindows.forget(r.runID)
+		return true, nil
+	}
+	return false, err
+}
+
+func (r *runCompactionReceipts) settle() error {
+	if r.current == nil || r.current.terminal {
+		return nil
+	}
+	_, err := r.finish(r.current, compactionTerminal{state: "aborted", errorCode: "terminal_receipt_missing"})
+	return err
+}
+
 // A successful Pi tool-result receipt, not an HTTP search or model adoption.
 func (e *Engine) observeMemoryReceipt(taskID, runID, kind string, raw json.RawMessage) {
-	if kind == "auto_compaction_end" {
-		var receipt struct {
-			Result       json.RawMessage `json:"result"`
-			Aborted      bool            `json:"aborted"`
-			ErrorMessage string          `json:"errorMessage"`
-		}
-		if json.Unmarshal(raw, &receipt) == nil && !receipt.Aborted && receipt.ErrorMessage == "" && len(receipt.Result) > 0 && string(receipt.Result) != "null" {
+	if start, handled := compactionEvent(kind); handled {
+		// Transitional fallback until the shared Run pump routes compaction
+		// frames to its runCompactionReceipts instance before this hook.
+		var frame compactionFrame
+		if !start && json.Unmarshal(raw, &frame) == nil && frame.Reason != "manual" && frame.terminalReceipt().state == "completed" {
 			e.markMemoryRefresh(taskID, runID)
 		}
 		return
 	}
-	if kind != "tool_execution_end" {
-		return
+	if kind != "tool_execution_end" || e.acpRun(taskID, runID) {
+		return // ACP receipts come from the Go-side tool result (observeACPMemoryResult)
 	}
 	var receipt struct {
 		ToolName string `json:"toolName"`
@@ -38,18 +146,49 @@ func (e *Engine) observeMemoryReceipt(taskID, runID, kind string, raw json.RawMe
 	if json.Unmarshal(raw, &receipt) != nil || receipt.ToolName != "memory_search" || receipt.IsError || receipt.Result.IsError {
 		return
 	}
+	texts := []string{}
+	for _, c := range receipt.Result.Content {
+		if c.Type == "text" {
+			texts = append(texts, c.Text)
+		}
+	}
+	e.pinMemoryReceipt(taskID, runID, texts)
+}
+
+// observeACPMemoryResult records an ACP Run's successful memory_search from
+// the exact result Go returned to its BotsTeam MCP tool, not from agy's echo
+// (which may be reformatted or truncated). Pi Runs use their tool receipts.
+func (e *Engine) observeACPMemoryResult(ctx context.Context, taskID string, result any) {
+	runID, _ := ctx.Value(runtimeRunKey{}).(string)
+	if runID == "" || !e.acpRun(taskID, runID) {
+		return
+	}
+	if text, err := json.Marshal(result); err == nil {
+		e.pinMemoryReceipt(taskID, runID, []string{string(text)})
+	}
+}
+
+func (e *Engine) acpRun(taskID, runID string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	j := e.jobs[taskID]
+	return j != nil && j.runID == runID && core.IsACPProvider(j.runProvider)
+}
+
+// pinMemoryReceipt pins the memory rows a successful memory_search delivered.
+func (e *Engine) pinMemoryReceipt(taskID, runID string, texts []string) {
 	type item struct {
 		core.InputReference
 		Representation string `json:"representation"`
 		Done           bool   `json:"done"`
 	}
 	refs := []item{}
-	for _, c := range receipt.Result.Content {
-		if c.Type != "text" || len(c.Text) > knowledgeBudget {
+	for _, text := range texts {
+		if len(text) > knowledgeBudget {
 			continue
 		}
 		var rows []item
-		if json.Unmarshal([]byte(c.Text), &rows) != nil {
+		if json.Unmarshal([]byte(text), &rows) != nil {
 			continue
 		}
 		for _, row := range rows {

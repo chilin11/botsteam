@@ -1,0 +1,12 @@
+/* Per-tab mute control for the native Chromium browser (web/browser.js). */
+.browser-mute-toggle[hidden] { display: none; }
+.browser-mute-toggle[data-state="muted"] { color: var(--accent-primary); background: var(--bg-active); }
+.browser-mute-toggle[aria-busy="true"] { opacity: .6; cursor: progress; }
+.browser-mute-status { max-width: 220px; font-size: 11px; color: var(--accent-rose); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.browser-mute-status[hidden] { display: none; }
+/* Small speaker on the Browser workbench tab while a background page plays sound. */
+#workbench-tab-preview.is-audible::after {
+  content: ""; display: inline-block; width: 11px; height: 11px; margin-left: 4px; vertical-align: -1px; background: currentColor;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 9h4l5-4v14l-5-4H4z'/%3E%3Cpath d='M16 9a4 4 0 0 1 0 6'/%3E%3Cpath d='M18.5 6.5a8 8 0 0 1 0 11'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 9h4l5-4v14l-5-4H4z'/%3E%3Cpath d='M16 9a4 4 0 0 1 0 6'/%3E%3Cpath d='M18.5 6.5a8 8 0 0 1 0 11'/%3E%3C/svg%3E") center / contain no-repeat;
+}

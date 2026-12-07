@@ -44,7 +44,8 @@ test('files API drives the state: 409 workspace_missing marks it, success after 
   assert.strictEqual(project.root_missing, true, 'a transient error must not hide the missing state');
   assert.strictEqual(ui.files(true, 200, []), false);
   assert.strictEqual(project.root_missing, false);
-  assert.strictEqual(notices.at(-1), '');
+  assert.strictEqual(notices.at(-2), '', 'the missing-folder banner is cleared');
+  assert.strictEqual(notices.at(-1), 'Working folder is back');
   assert.deepStrictEqual(refreshes, [true, false]);
 });
 

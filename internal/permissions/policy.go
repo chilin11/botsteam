@@ -1,6 +1,7 @@
 package permissions
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -18,32 +19,68 @@ type Policy struct {
 	Capabilities []string `json:"capabilities"`
 }
 
-func (b *Broker) LoadPolicies(path string) error {
+// LoadPolicies attaches the authoritative project SQLite store when supplied.
+// The legacy standalone overload remains for callers without an app store.
+// SQLite mode never reads the old JSON after the import marker is committed.
+func (b *Broker) LoadPolicies(path string, stores ...ProjectPolicyStore) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	policies := map[string]Policy{}
-	f, err := os.Open(path)
-	if err == nil {
-		defer f.Close()
-		raw, e := io.ReadAll(io.LimitReader(f, 128*1024+1))
-		if e != nil || len(raw) > 128*1024 || json.Unmarshal(raw, &policies) != nil {
-			return errors.New("invalid permission policy file")
-		}
-		for id, p := range policies {
-			if id != p.ProjectID || !validPolicyRoot(p.Root) || validatePolicy(p.Capabilities) != nil {
-				return errors.New("invalid permission policy")
-			}
-		}
-	} else if !os.IsNotExist(err) {
-		return err
+	if len(stores) > 1 || (len(stores) == 1 && stores[0] == nil) || (b.policyStore != nil && len(stores) == 0) {
+		return errors.New("invalid project permission store")
 	}
 	mode, err := loadDefaultMode(path + ".default")
 	if err != nil {
 		return err
 	}
+	if len(stores) == 1 {
+		if err = stores[0].ImportProjectPolicies(context.Background(), func() ([]Policy, error) {
+			legacy, err := readLegacyPolicies(path)
+			if err != nil {
+				return nil, err
+			}
+			rows := make([]Policy, 0, len(legacy))
+			for _, p := range legacy {
+				rows = append(rows, p)
+			}
+			return rows, nil
+		}); err != nil {
+			return err
+		}
+		b.policyStore, b.policies, b.policyPath = stores[0], nil, ""
+	} else {
+		policies, err := readLegacyPolicies(path)
+		if err != nil {
+			return err
+		}
+		b.policies, b.policyPath = policies, path
+	}
 	b.defaultMode, b.defaultPath = mode, path+".default"
-	b.policies, b.policyPath = policies, path
 	return nil
+}
+
+func readLegacyPolicies(path string) (map[string]Policy, error) {
+	policies := map[string]Policy{}
+	f, err := os.Open(path)
+	if os.IsNotExist(err) {
+		return policies, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, 128*1024+1))
+	if err != nil || len(raw) > 128*1024 || json.Unmarshal(raw, &policies) != nil || policies == nil {
+		return nil, errors.New("invalid permission policy file")
+	}
+	for id, p := range policies {
+		if id == "" || id != p.ProjectID || !validPolicyRoot(p.Root) || validatePolicy(p.Capabilities) != nil {
+			return nil, errors.New("invalid permission policy")
+		}
+		p.Root = policyRoot(p.Root)
+		p.Capabilities = append([]string{}, p.Capabilities...)
+		policies[id] = p
+	}
+	return policies, nil
 }
 func validatePolicy(caps []string) error {
 	if len(caps) > len(capabilities) {
@@ -74,20 +111,30 @@ func (b *Broker) grantedLocked(run Run, capability string) bool {
 	}
 	return false
 }
-func (b *Broker) savePolicyLocked(p Policy) error {
+func (b *Broker) savePolicyLocked(p Policy, expected *int64) error {
 	if p.ProjectID == "" || !validPolicyRoot(p.Root) {
 		return errors.New("project and absolute root required")
 	}
 	if err := validatePolicy(p.Capabilities); err != nil {
 		return err
 	}
+	p.Root = policyRoot(p.Root)
+	p.Capabilities = append([]string{}, p.Capabilities...)
+	sort.Strings(p.Capabilities)
+	if b.policyStore != nil {
+		old, err := b.policyRecordLocked(p.ProjectID)
+		if err != nil {
+			return err
+		}
+		if expected == nil && old.BindingRevision != 0 || expected != nil && *expected != old.BindingRevision {
+			return ErrPolicyBindingChanged
+		}
+		return b.policyStore.PutProjectPolicy(context.Background(), ProjectPolicyRecord{Policy: p, Explicit: true, BindingRevision: old.BindingRevision})
+	}
 	next := make(map[string]Policy, len(b.policies)+1)
 	for id, v := range b.policies {
 		next[id] = v
 	}
-	p.Root = policyRoot(p.Root)
-	p.Capabilities = append([]string{}, p.Capabilities...)
-	sort.Strings(p.Capabilities)
 	next[p.ProjectID] = p
 	return b.persistPoliciesLocked(next)
 }
@@ -126,15 +173,19 @@ func (b *Broker) persistPoliciesLocked(next map[string]Policy) error {
 	b.policies = next
 	return nil
 }
-func (b *Broker) SetPolicy(p Policy) error {
+func (b *Broker) SetPolicy(p Policy) error { return b.SetPolicyAt(p, nil) }
+
+// SetPolicyAt rejects a stale permission update even if the project later
+// returns to the same path. A nil binding is only accepted before first rebind.
+func (b *Broker) SetPolicyAt(p Policy, expected *int64) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if err := b.savePolicyLocked(p); err != nil {
+	if err := b.savePolicyLocked(p, expected); err != nil {
 		return err
 	}
 	// Applying a grant also releases matching currently pending requests.
 	for _, e := range b.requests {
-		if e.request.Status != "pending" || !time.Now().Before(e.request.ExpiresAt) {
+		if e.request.Status != "pending" || e.request.AllowedScopes[0] != "" || !time.Now().Before(e.request.ExpiresAt) {
 			continue
 		}
 		for _, run := range b.runs {
@@ -166,6 +217,9 @@ func (b *Broker) ResolveScope(id string, allow bool, scope string) error {
 	if e.request.Status != "pending" {
 		return errors.New("approval already resolved")
 	}
+	if e.request.AllowedScopes[0] != "" && scope != "" && scope != "once" {
+		return errors.New("this operation can only be approved once")
+	}
 	var live *Run
 	for _, run := range b.runs {
 		if run.RunID == e.request.RunID && b.activeLocked(run) {
@@ -174,7 +228,7 @@ func (b *Broker) ResolveScope(id string, allow bool, scope string) error {
 			break
 		}
 	}
-	if live == nil || !time.Now().Before(e.request.ExpiresAt) {
+	if live == nil || live.BindingRevision != e.request.BindingRevision || !time.Now().Before(e.request.ExpiresAt) {
 		return ErrInactive
 	}
 	if scope == "run" {
@@ -196,7 +250,7 @@ func (b *Broker) ResolveScope(id string, allow bool, scope string) error {
 		if !b.grantedLocked(*live, e.request.Capability) {
 			p.Capabilities = append(p.Capabilities, e.request.Capability)
 		}
-		if err := b.savePolicyLocked(p); err != nil {
+		if err := b.savePolicyLocked(p, &live.BindingRevision); err != nil {
 			return err
 		}
 	}

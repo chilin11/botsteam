@@ -1,10 +1,48 @@
 package engine
 
 import (
+	"context"
 	"encoding/json"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"botsteam/internal/store"
 )
+
+func TestToolAuditSecretsAreProjectedBeforeSQLite(t *testing.T) {
+	ctx := context.Background()
+	db, err := store.Open(filepath.Join(t.TempDir(), "audit.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	pem := `-----BEGIN PRIVATE KEY-----\n` + strings.Repeat("header-padding", 150) + `\nPRIVATE_TAIL_SENTINEL\n-----END PRIVATE KEY-----`
+	resultJSON := `{"error":{"credentials":{"nested":["ERROR_CREDENTIAL_SENTINEL"]},"privateKey":["KEY_VALUE_SENTINEL"],"message":"readable failure"}}`
+	events := []map[string]any{
+		{"type": "tool_execution_start", "toolName": "bash", "toolCallId": "cookie-call", "args": map[string]string{"command": "Cookie: first=FIRST_COOKIE_SENTINEL; second=SECOND_COOKIE_SENTINEL\nnext line"}},
+		{"type": "tool_execution_end", "toolName": "bash", "toolCallId": "key-call", "args": map[string]string{"path": "example/" + pem}, "result": map[string]any{"isError": true, "content": []any{map[string]string{"type": "text", "text": "Set-Cookie: foo=RESPONSE_COOKIE_SENTINEL; Path=/\n-----BEGIN OPENSSH PRIVATE KEY-----\n"}, map[string]string{"type": "text", "text": "PEM_BODY_SENTINEL\n-----END OPENSSH PRIVATE KEY-----\nvisible tail"}}}},
+		{"type": "tool_execution_end", "toolName": "bash", "toolCallId": "structured-call", "result": map[string]any{"isError": true, "content": []any{map[string]string{"type": "text", "text": resultJSON}}}},
+	}
+	for _, event := range events {
+		raw, _ := json.Marshal(event)
+		if _, err = db.RecordEvent(ctx, "audit-task", "audit-run", event["type"].(string), toolEventPayload(raw)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	persisted, err := db.ListEvents(ctx, "audit-task", 0, 10)
+	if err != nil || len(persisted) != len(events) {
+		t.Fatal("event persistence", len(persisted), err)
+	}
+	for _, row := range persisted {
+		if strings.Contains(row.Payload, "_SENTINEL") || !strings.Contains(row.Payload, "[redacted]") {
+			t.Fatalf("unsafe or missing redaction: event %d", row.ID)
+		}
+	}
+	if !strings.Contains(persisted[2].Payload, "readable failure") {
+		t.Fatal("non-sensitive diagnostic lost")
+	}
+}
 
 func TestToolEventObservedChangesWhitelist(t *testing.T) {
 	for _, tc := range []struct {

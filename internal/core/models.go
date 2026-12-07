@@ -311,6 +311,7 @@ type MemoryEntry struct {
 	Revision          int                `json:"revision"`
 	AccessCount       int                `json:"access_count,omitempty"`
 	LastAccessedAt    *time.Time         `json:"last_accessed_at,omitempty"`
+	HelpfulCount      int                `json:"helpful_count,omitempty"` // user "useful" feedback; a ranking tie-break only
 	CreatedAt         time.Time          `json:"created_at"`
 	UpdatedAt         time.Time          `json:"updated_at"`
 }

@@ -193,7 +193,9 @@ test('Windows packaging refuses a foreign backend before starting packager', asy
 test('native build and CI retain real CGO tests and smoke before artifact upload', async () => {
   const ps = await fs.readFile(path.join(project, 'scripts/build-windows.ps1'), 'utf8');
   assert.match(ps, /CGO_ENABLED = '1'/);
-  assert.match(ps, /'build', '-trimpath', '-buildvcs=false', '-o', 'build\/BotsTeam-backend\.exe'/);
+  // Same version stamp as build-app.sh (Settings/phone); the stamp is link-time only.
+  assert.match(ps, /'build', '-trimpath', '-buildvcs=false', '-ldflags', "-X 'main\.appVersion=\$appVersion' -X 'main\.appBuild=\$appBuild'", '-o', 'build\/BotsTeam-backend\.exe'/);
+  assert.doesNotMatch(ps, /[^\x00-\x7f]/, 'build-windows.ps1 stays pure ASCII (no code-page dependent bytes)');
   assert.match(ps, /Expand-Archive -LiteralPath/);
   assert.match(ps, /CreateFromDirectory/);
   assert.doesNotMatch(ps, /Invoke-Checked 'npm\.cmd' @\('ci'/);

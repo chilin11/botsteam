@@ -3,6 +3,7 @@ package mcpconfig
 import (
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -13,6 +14,36 @@ import (
 // MaxRunServers bounds one Run's merged global+project allowlist; control.ts
 // enforces the same limit.
 const MaxRunServers = 32
+
+const RunServerLimit = "run_server_limit"
+
+type SkippedServer struct {
+	ID     string `json:"id"`
+	Reason string `json:"reason"`
+}
+
+type RunSelection struct {
+	SelectedIDs []string        `json:"selected_ids"`
+	Skipped     []SkippedServer `json:"skipped"`
+}
+
+// ProjectStatus reads the two scopes and effective selection from one revision
+// of the private file. Computing status never builds entries or opens tokens.
+func (m *Manager) ProjectStatus(project string) (Config, Config, RunSelection, error) {
+	if err := validProject(project); err != nil {
+		return Config{}, Config{}, RunSelection{}, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	all, err := m.read()
+	if err != nil {
+		return Config{}, Config{}, RunSelection{}, err
+	}
+	c, g := all[project], all[GlobalKey]
+	_, selection := selectForRun(c, g)
+	g.GlobalEnabled = nil
+	return redact(c), redact(g), selection, nil
+}
 
 // Snapshot is immutable JSON for native Pi; nothing from ~/.pi or project
 // .pi/mcp.json is imported. A Run gets enabled project servers plus global
@@ -33,8 +64,17 @@ func (m *Manager) Snapshot(project, root, testID string, revision int) (json.Raw
 		if revision != c.Revision {
 			return nil, nil, ErrConflict
 		}
-		return m.single(c.Servers, testID, root)
+		_, runSelection := selectForRun(c, all[GlobalKey])
+		return m.single(c.Servers, testID, root, &runSelection)
 	}
+	selected, selection := selectForRun(c, all[GlobalKey])
+	if len(selection.Skipped) != 0 {
+		slog.Warn("MCP servers skipped in Run snapshot", "project_id", project, "selected_ids", selection.SelectedIDs, "skipped", selection.Skipped)
+	}
+	return m.build(selected, selection, nil, root)
+}
+
+func selectForRun(c, global Config) ([]Server, RunSelection) {
 	own := map[string]bool{}
 	selected := []Server{}
 	for _, s := range c.Servers {
@@ -43,7 +83,9 @@ func (m *Manager) Snapshot(project, root, testID string, revision int) (json.Raw
 			selected = append(selected, s)
 		}
 	}
-	for _, g := range all[GlobalKey].Servers {
+	sort.Slice(selected, func(i, j int) bool { return selected[i].ID < selected[j].ID })
+	projectCount := len(selected)
+	for _, g := range global.Servers {
 		on := g.Enabled
 		if v, ok := c.GlobalEnabled[g.ID]; ok {
 			on = v
@@ -52,7 +94,17 @@ func (m *Manager) Snapshot(project, root, testID string, revision int) (json.Raw
 			selected = append(selected, g)
 		}
 	}
-	return m.build(selected, root)
+	inherited := selected[projectCount:]
+	sort.Slice(inherited, func(i, j int) bool { return inherited[i].ID < inherited[j].ID })
+	selection := RunSelection{SelectedIDs: []string{}, Skipped: []SkippedServer{}}
+	for i, s := range selected {
+		if i < MaxRunServers {
+			selection.SelectedIDs = append(selection.SelectedIDs, s.ID)
+		} else {
+			selection.Skipped = append(selection.Skipped, SkippedServer{ID: s.ID, Reason: RunServerLimit})
+		}
+	}
+	return selected[:len(selection.SelectedIDs)], selection
 }
 
 // SnapshotGlobal returns a probe snapshot of one global server. root may be
@@ -68,23 +120,19 @@ func (m *Manager) SnapshotGlobal(root, testID string, revision int) (json.RawMes
 	if revision != c.Revision {
 		return nil, nil, ErrConflict
 	}
-	return m.single(c.Servers, testID, root)
+	return m.single(c.Servers, testID, root, nil)
 }
-func (m *Manager) single(servers []Server, id, root string) (json.RawMessage, []string, error) {
+func (m *Manager) single(servers []Server, id, root string, runSelection *RunSelection) (json.RawMessage, []string, error) {
 	for _, s := range servers {
 		if s.ID == id {
-			return m.build([]Server{s}, root)
+			return m.build([]Server{s}, RunSelection{SelectedIDs: []string{s.ID}, Skipped: []SkippedServer{}}, runSelection, root)
 		}
 	}
 	return nil, nil, errors.New("save the MCP server before testing")
 }
-func (m *Manager) build(servers []Server, root string) (json.RawMessage, []string, error) {
-	if len(servers) > MaxRunServers {
-		return nil, nil, errors.New("too many enabled MCP servers for one task (max 32)")
-	}
+func (m *Manager) build(servers []Server, selection RunSelection, runSelection *RunSelection, root string) (json.RawMessage, []string, error) {
 	entries := map[string]any{}
 	filters := map[string][]string{}
-	ids := []string{}
 	oauth := false
 	for _, s := range servers {
 		entry, err := native(s, root)
@@ -95,14 +143,17 @@ func (m *Manager) build(servers []Server, root string) (json.RawMessage, []strin
 		if len(s.AllowedTools) > 0 {
 			filters[s.ID] = s.AllowedTools
 		}
-		ids = append(ids, s.ID)
 		oauth = oauth || usesOAuth(s)
 	}
-	sort.Strings(ids)
-	if len(ids) == 0 {
-		return nil, ids, nil
+	if len(selection.SelectedIDs) == 0 {
+		return nil, selection.SelectedIDs, nil
 	}
-	payload := map[string]any{"mcpServers": entries, "autoEnableCodemode": false}
+	payload := map[string]any{"mcpServers": entries, "autoEnableCodemode": false, "botsteamSelection": selection}
+	if runSelection != nil {
+		// A confirmed single-server test is independent of the Run cap. Report
+		// the project's Run selection separately, from the same config read.
+		payload["botsteamRunSelection"] = runSelection
+	}
 	if len(filters) > 0 {
 		payload["botsteamAllowedTools"] = filters
 	}
@@ -111,6 +162,10 @@ func (m *Manager) build(servers []Server, root string) (json.RawMessage, []strin
 		payload["botsteamOAuthStore"] = m.OAuthStorePath()
 	}
 	raw, err := json.Marshal(payload)
+	// Preserve the existing caller-facing allowlist ordering; Selection records
+	// the priority order used for truncation and is exposed in the DTO.
+	ids := append([]string(nil), selection.SelectedIDs...)
+	sort.Strings(ids)
 	return raw, ids, err
 }
 

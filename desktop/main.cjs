@@ -7,7 +7,7 @@ const { randomBytes } = require('node:crypto');
 const { BrowserHost, trustedAppSender } = require('./browser-host.cjs');
 const { HostBridge } = require('./bridge.cjs');
 const { exportLegacyUI, pendingUIState, importUIState, safeWindowBounds, legacyWindowBounds } = require('./legacy-ui.cjs');
-const { gracefulQuit } = require('./lifecycle.cjs');
+const { gracefulQuit, GPU_FALLBACK_MARKER, gpuFallbackActive, renderCrashBreaker } = require('./lifecycle.cjs');
 const { userShellEnv } = require('./shell-path.cjs');
 const { desktopAddresses, copyRemoteAccessToken, copyRemoteConnection } = require('./remote-access.cjs');
 const { SSHVault } = require('./ssh-vault.cjs');
@@ -49,6 +49,12 @@ const desktopHome = path.join(dataHome, 'Desktop');
 fs.mkdirSync(desktopHome, { recursive: true, mode: 0o700 });
 app.setPath('userData', desktopHome);
 app.setPath('sessionData', desktopHome);
+// Must run synchronously before app ready: a previous launch tripped the renderer
+// crash-loop breaker, so this launch runs without GPU acceleration.
+const gpuMarkerPath = path.join(desktopHome, GPU_FALLBACK_MARKER);
+const crashLogDir = path.join(desktopHome, 'logs');
+const gpuFallback = gpuFallbackActive({ fs, file: gpuMarkerPath });
+if (gpuFallback) app.disableHardwareAcceleration();
 const { address, baseURL } = desktopAddresses(process.env.BOTSTEAM_ADDR);
 // Ignore caller-supplied tokens: this launch owns its backend capability.
 delete process.env.BOTSTEAM_BROWSER_HOST_TOKEN;
@@ -173,6 +179,12 @@ async function createWindow() {
   win.webContents.on('will-navigate', guard);
   win.webContents.on('will-redirect', guard);
   win.webContents.on('will-attach-webview', event => event.preventDefault());
+  win.webContents.on('did-finish-load', () => crashBreaker.finishedLoad());
+  win.webContents.on('render-process-gone', (_event, details) => {
+    if (quitting || shutdown.started) return;
+    logRendererCrash(details);
+    crashBreaker.crashed(details);
+  });
   attachTextMenu({ Menu, window: win, language: () => prefs.language });
   const uiSession = win.webContents.session;
   installUIPermissions(win, baseURL);
@@ -261,7 +273,8 @@ async function createWindow() {
       throw new Error('Could not restore the saved interface state. The migration source was kept; no database was replaced.');
     }
   }
-  await win.loadURL(baseURL);
+  // A renderer crash during the initial load is recovered by the crash breaker.
+  await win.loadURL(baseURL).catch(error => { if (!crashBreaker.crashes && !crashBreaker.tripped) throw error; });
   // Renderer signals after initial navigation/history and two painted frames.
   // A failed renderer must still be visible rather than leaving a hidden app.
   let readyTimer;
@@ -297,6 +310,7 @@ const shutdown = gracefulQuit({
   requestStop: process.platform === 'win32' ? child => child.stdin.end() : undefined,
   prepare: () => {
     quitting = true;
+    crashBreaker.disarm();
     savePreferences();
     if (win && !win.isDestroyed()) win.hide();
     credentialBridge?.stop();
@@ -310,6 +324,41 @@ const shutdown = gracefulQuit({
         : 'BotsTeam could not confirm owned backend exit after SIGTERM/SIGKILL; exiting with failure.');
     }
   },
+});
+function logRendererCrash(details) {
+  try {
+    fs.mkdirSync(crashLogDir, { recursive: true, mode: 0o700 });
+    fs.appendFileSync(path.join(crashLogDir, 'renderer-crash.log'), `${new Date().toISOString()} main renderer gone reason=${details?.reason} exitCode=${details?.exitCode} gpuFallback=${gpuFallback}\n`, { mode: 0o600 });
+  } catch { /* Logging cannot block recovery. */ }
+}
+async function showCrashLoopDialog({ cause }) {
+  const en = prefs.language === 'en';
+  const detail = cause === 'fallback-crashed'
+    ? (en ? 'The interface kept crashing even with hardware acceleration disabled. Open the logs directory to report the problem, or quit.' : '已关闭硬件加速后界面仍反复崩溃。可打开日志目录反馈问题，或退出应用。')
+    : (en ? 'The interface kept crashing and the GPU fallback could not be saved, so BotsTeam will not restart automatically. Open the logs directory to report the problem, or quit.' : '界面反复崩溃，且无法保存 GPU 降级标记，因此不会自动重启。可打开日志目录反馈问题，或退出应用。');
+  for (;;) {
+    const { response } = await dialog.showMessageBox({ type: 'error', noLink: true, defaultId: 1, cancelId: 1,
+      buttons: en ? ['Open Logs Directory', 'Quit'] : ['打开日志目录', '退出'],
+      message: en ? 'BotsTeam interface keeps crashing' : 'BotsTeam 界面反复崩溃', detail });
+    if (response !== 0) break;
+    try { fs.mkdirSync(crashLogDir, { recursive: true, mode: 0o700 }); await shell.openPath(crashLogDir); } catch { /* Offer the choice again. */ }
+  }
+  // Ordered quit: stops the owned backend first; never a hard exit.
+  shutdown.quitAfterCrash();
+}
+const crashBreaker = renderCrashBreaker({
+  fallbackActive: gpuFallback,
+  writeMarker: info => {
+    fs.writeFileSync(gpuMarkerPath, JSON.stringify({ version: 1, createdAt: new Date().toISOString(), ...info }), { mode: 0o600 });
+    return true;
+  },
+  clearMarker: () => fs.rmSync(gpuMarkerPath, { force: true }),
+  // Brief, growing pause so a crashing renderer is not respawned in a hot loop.
+  reload: count => setTimeout(() => {
+    if (!quitting && win && !win.isDestroyed()) win.loadURL(baseURL).catch(() => { /* render-process-gone/did-finish-load decide. */ });
+  }, Math.min(2000, 250 * count)),
+  relaunch: () => { shutdown.quitAfterCrash({ relaunch: true }); },
+  showLoopDialog: info => { showCrashLoopDialog(info).catch(() => shutdown.quitAfterCrash()); },
 });
 app.on('before-quit', event => shutdown.beforeQuit(event));
 app.on('window-all-closed', () => app.quit());

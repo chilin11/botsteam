@@ -1,14 +1,14 @@
 'use strict';
-// Pure MCP bridge helpers from resources/extensions/control.ts (between the
+// Pure MCP bridge helpers from resources/extensions/control-mcp.ts (between the
 // mcp-pure markers), evaluated without Pi: secret scrubbing, bounded errors,
 // probe reasons, child environment and Windows command resolution.
 const { test } = require('node:test'), assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path');
 const { stripTypeScriptTypes } = require('node:module');
 const emit = process.emitWarning; process.emitWarning = (w, ...rest) => { if (!String(w).includes('stripTypeScriptTypes')) emit.call(process, w, ...rest); };
-const source = fs.readFileSync(path.join(__dirname, '../resources/extensions/control.ts'), 'utf8');
+const source = fs.readFileSync(path.join(__dirname, '../resources/extensions/control-mcp.ts'), 'utf8');
 const start = source.indexOf('// mcp-pure-begin'), end = source.indexOf('// mcp-pure-end');
 assert.ok(start > 0 && end > start, 'pure MCP helper markers missing');
-const h = new Function(`${stripTypeScriptTypes(source.slice(start, end))}; return { MCP_RESOURCE_TOOLS, mcpSecrets, mcpRedact, mcpErrorText, mcpChildEnv, mcpWindowsCommand, mcpProbeReport };`)();
+const h = new Function(`${stripTypeScriptTypes(source.slice(start, end))}; return { MCP_RESOURCE_TOOLS, mcpSecrets, mcpRedact, mcpErrorText, mcpChildEnv, mcpWindowsCommand, mcpProbeReport, mcpHttpBridge };`)();
 
 test('secrets cover env, headers (and bearer token words) and URL query values', () => {
   const secrets = h.mcpSecrets([{ config: { env: { A: 'env-secret-1', SHORT: '1' }, headers: { Authorization: 'Bearer tok_abcdefgh123' } } }, { config: { url: 'https://x.test/mcp?apiKey=q%20secret%2Bvalue' } }]);
@@ -70,4 +70,82 @@ test('Windows: PATHEXT resolution, .cmd via cmd.exe with cross-spawn quoting, .e
   assert.equal(h.mcpWindowsCommand('run.bat', [], 'C:\\proj', env, exists).args[3], '"C:\\proj\\run.bat"');
   assert.deepEqual(JSON.parse(JSON.stringify(h.mcpWindowsCommand('missing', ['x'], 'C:\\proj', env, exists))), { file: 'missing', args: ['x'], verbatim: false });
   assert.equal(h.mcpWindowsCommand('C:\\node\\npx', [], 'C:\\elsewhere', env, exists).args[3], '"C:\\node\\npx.cmd"');
+});
+
+test('legacy write with a lost reply is not replayed; the next explicit call reconnects', async () => {
+  let stream, connections = 0, writes = 0, allowed = true, receipt;
+  const encoder = new TextEncoder(), journal = [], initPath = 'https://mcp.test/sse';
+  const emit = (event, data) => stream.enqueue(encoder.encode(`event: ${event}\r\ndata: ${data}\r\n\r\n`));
+  const fakeFetch = async (url, opts) => {
+    assert.equal(url.origin, 'https://mcp.test');
+    assert.equal(opts.redirect, 'manual');
+    assert.equal(opts.headers.get('x-test-mcp'), null);
+    assert.equal(opts.headers.get('authorization'), 'Bearer test-only');
+    if (opts.method === 'GET') {
+      connections++;
+      const body = new ReadableStream({ start(controller) { stream = controller; emit('endpoint', '/messages'); } });
+      return new Response(body, { headers: { 'content-type': 'text/event-stream' } });
+    }
+    const msg = JSON.parse(opts.body);
+    journal.push(msg.method);
+    if (url.pathname === '/sse') return new Response(null, { status: 405 });
+    if (msg.method === 'tools/call' && ++writes === 1) {
+      stream.close(); // server has committed the write, but sent no SSE reply
+    } else {
+      const result = msg.method === 'initialize' ? { protocolVersion: '2024-11-05' } : { content: [] };
+      emit('message', JSON.stringify({ jsonrpc: '2.0', id: 'unrelated', result: {} }));
+      emit('message', JSON.stringify({ jsonrpc: '2.0', id: msg.id, result }));
+    }
+    return new Response(null, { status: 202 });
+  };
+  const adapter = h.mcpHttpBridge(fakeFetch, 'x-test-mcp', new Map([['fixture', { url: initPath, timeout: 2 }]]),
+    () => String(connections), (name, tool) => {
+      assert.equal(name, 'fixture'); assert.equal(tool, 'change');
+      if (!allowed) throw new Error('not on frozen tool list');
+    }, () => receipt, () => {}, () => false);
+  const post = (connection, method, id, session) => adapter(initPath, {
+    method: 'POST', signal: connection.signal,
+    headers: { 'x-test-mcp': 'fixture', Authorization: 'Bearer test-only', ...(session ? { 'mcp-session-id': session } : {}) },
+    body: JSON.stringify({ jsonrpc: '2.0', method, id, params: method === 'tools/call' ? { name: 'change' } : {} }),
+  });
+  const first = new AbortController(), session1 = (await post(first, 'initialize', 0)).headers.get('mcp-session-id');
+  assert.ok(session1);
+  receipt = { sent: false };
+  await assert.rejects(post(first, 'tools/call', 1, session1), /stream disconnected/);
+  assert.equal(receipt.sent, true);
+  assert.equal(writes, 1);
+  assert.equal(connections, 1);
+  receipt = { sent: false };
+  // This is Pi's session-expired branch: only an already-dead transport gets a
+  // 404. It may then open a fresh client before sending this new explicit call.
+  assert.equal((await post(first, 'tools/call', 2, session1)).status, 404);
+  assert.equal(receipt.sent, false);
+  const second = new AbortController(), session2 = (await post(second, 'initialize', 0)).headers.get('mcp-session-id');
+  assert.notEqual(session1, session2);
+  allowed = false;
+  await assert.rejects(post(second, 'tools/call', 2, session2), /frozen tool list/);
+  assert.equal(writes, 1);
+  allowed = true;
+  const answer = await post(second, 'tools/call', 2, session2);
+  assert.equal((await answer.json()).id, 2);
+  assert.equal(writes, 2);
+  assert.deepEqual(journal, ['initialize', 'initialize', 'tools/call', 'initialize', 'initialize', 'tools/call']);
+  stream.close();
+});
+
+test('native tool HTTP 404 is never passed to Pi as replayable after dispatch', async () => {
+  let posts = 0;
+  const receipt = { sent: false }, url = 'https://mcp.test/streamable';
+  const adapter = h.mcpHttpBridge(async () => { posts++; return new Response(null, { status: 404 }); },
+    'x-test-mcp', new Map([['fixture', { url }]]), () => 'unused', () => {}, () => receipt, () => {}, () => false);
+  const request = { method: 'POST', signal: new AbortController().signal,
+    headers: { 'x-test-mcp': 'fixture', 'mcp-session-id': 'native-session' },
+    body: JSON.stringify({ jsonrpc: '2.0', method: 'tools/call', id: 1, params: { name: 'change' } }) };
+  await assert.rejects(adapter(url, request), /reconnect on next use/);
+  assert.equal(receipt.sent, true);
+  assert.equal(posts, 1);
+  receipt.sent = false;
+  assert.equal((await adapter(url, request)).status, 404); // locally known stale, zero send
+  assert.equal(receipt.sent, false);
+  assert.equal(posts, 1);
 });

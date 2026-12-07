@@ -58,7 +58,11 @@ func (e *Engine) RuntimeTool(ctx context.Context, taskID, name string, args json
 	case "loop_stop":
 		return e.loopStopTool(ctx, t, args)
 	case "memory_search":
-		return e.recallMemory(ctx, t, args)
+		result, err := e.recallMemory(ctx, t, args)
+		if err == nil {
+			e.observeACPMemoryResult(ctx, t.ID, result)
+		}
+		return result, err
 	case "memory_save":
 		if t.ReadOnly {
 			return nil, errors.New("memory_save is disabled for read-only tasks")

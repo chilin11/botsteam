@@ -107,7 +107,8 @@
 
 ## 6. 浏览器与调研角色
 
-- **仅 Antigravity ACP 模型自动使用无界面浏览器，无开关。** 按服务商 `antigravity-acp` 路由，不按模型名、角色或普通 Gemini 服务商判断。首次符合 ACP 准入的模型运行会自动准备固定版本的 [Google Chrome DevTools MCP](https://github.com/ChromeDevTools/chrome-devtools-mcp)；设置、登录和模型检查不安装、不注入。宿主 Mac 需在 `/Applications` 安装 Chrome，并提供兼容的 Node.js/npm。安装从 npm 官方 registry 进行，禁用 lifecycle scripts；项目无法指定包、命令或参数。
+- **优先复用右侧栏浏览器（`botsteam-browser`）。** 本地项目的 ACP Run 在桌面浏览器宿主在线、应用地址已知、角色允许 Browser 时，`session/new` / `session/resume` 改为追加 BotsTeam 自己的 `botsteam-browser` MCP（私有 Unix socket，工具名与 Pi 相同：`Browser`、`BrowserPreview`）。它驱动本对话在右侧栏显示的同一个 Chromium 页面（`persist:work-browser`，保留登录），不再准备或启动无界面 Chrome。每次调用都走与 Pi 相同的校验和授权：角色工具组、`browser_control` / `browser_observe` 项目授权或用户审批、真实任务范围、禁止访问应用源；该 Run 只在权限中心登记，不向 agy 导出任何令牌。活动行沿用 Pi 的 Browser 名称与结果隐私，只记录操作和去掉查询串的地址。`/browser` 改写为使用本对话浏览器；团队目录显示 `browser_runtime=panel`。宿主不在线（如无桌面端）、远程 SSH 项目或绑定失败时，回退到下文的无界面浏览器。
+- **回退：Antigravity ACP 模型使用无界面浏览器，无开关。** 按服务商 `antigravity-acp` 路由，不按模型名、角色或普通 Gemini 服务商判断。首次符合 ACP 准入的模型运行会自动准备固定版本的 [Google Chrome DevTools MCP](https://github.com/ChromeDevTools/chrome-devtools-mcp)；设置、登录和模型检查不安装、不注入。宿主 Mac 需在 `/Applications` 安装 Chrome，并提供兼容的 Node.js/npm。安装从 npm 官方 registry 进行，禁用 lifecycle scripts；项目无法指定包、命令或参数。
 - ACP `session/new` / `session/resume` 只追加这一项官方 stdio MCP。实际调用浏览工具时才以 `--headless --isolated` 启动临时 Chrome，不连接日常 Chrome、不需要 `DevToolsActivePort` 或远程调试、不保留网站登录。关闭遥测、CrUX 与 `file:` 导航；不更改 AGY 的会话或许可模式。
 - 可直接描述要打开、点击、核对的内容。ACP 用户消息开头的 `/browser` 会改写为无界面交互请求，不交给 AGY 原生子代理。没有浏览器依赖或准备失败时，ACP 文本工作仍可继续；浏览任务应报告缺失原因，不回退到日常 Chrome。团队目录的 `browser_runtime=headless` 表示可准备，不是已连接证明。
 - [AGY 原生 `/browser`](https://antigravity.google/docs/commands/browser) 是另一条连接日常 Chrome 的路径，BotsTeam 不用它作为 ACP 浏览器的后备。原生命令发现检查不启动浏览器、不发模型请求。静态资料调研仍可用 AGY 搜索、URL 阅读或源码，不必启动 Chrome。

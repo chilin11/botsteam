@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"botsteam/internal/safefile"
 )
 
 func pairingManager(t *testing.T) (*Manager, string) {
@@ -59,8 +61,9 @@ func TestPairingIssuesRevocableDeviceSessions(t *testing.T) {
 	if status := m.PairingStatus(); status.Active || status.Device == nil || status.Device.ID != device.ID {
 		t.Fatal("redeemed device not reported to the desktop")
 	}
-	raw, _ := os.ReadFile(filepath.Join(filepath.Dir(path), "remote-devices.json"))
-	if info, _ := os.Stat(filepath.Join(filepath.Dir(path), "remote-devices.json")); info.Mode().Perm() != 0600 || strings.Contains(string(raw), token) {
+	devicesPath := filepath.Join(filepath.Dir(path), "remote-devices.json")
+	raw, _ := os.ReadFile(devicesPath)
+	if info, _ := os.Stat(devicesPath); !safefile.PrivateRegular(devicesPath, info) || strings.Contains(string(raw), token) {
 		t.Fatal("devices file must be private and store only a Token hash")
 	}
 

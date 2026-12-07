@@ -156,6 +156,7 @@ test('member history only initializes once, never folds an initially short live 
   const thought = find(trace, 'activity-thinking'); assert.equal(thought.children[0].getAttribute('aria-expanded'), 'false');
   thought.children[0].emit('click'); const body = find(thought, 'activity-thinking-body');
   f.emit('thinking_delta', '\nAppended reasoning'); await f.workbench.renderMember(f.current.id);
+  await new Promise(resolve => setTimeout(resolve, 120)); // live thinking renders are coalesced to one per 100 ms
   assert.equal(find(thought, 'activity-thinking-body'), body, 'an opened Thought keeps its body node during streaming');
   assert.match(body.textContent, /Reasoning paragraph.*Appended reasoning/s);
 });

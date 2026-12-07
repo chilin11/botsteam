@@ -5,6 +5,9 @@
     zh: { project: "当前项目（含角色经验）", global: "通用事实（所有 Bot 可见）", personal: "跨项目岗位经验", all: "所有状态", recorded: "Bot 已记录（未独立验证）", candidate: "旧候选（不召回）", validated: "用户或独立确认（见依据）", rejected: "已拒绝", stale: "已归档", search: "搜索标题/内容/别名", refresh: "检索 / 刷新", hint: "Bot 按需自主记录与检索，无需你确认或管理。已记录不代表独立验证；任务完成和模型自报的测试也不是验证。下方管理为可选功能。通用事实跨项目共享，请勿包含项目隐私或密钥。召回送达仅统计工具返回，不代表采用或成功。", add: "用户管理（可选）：新增 / 修正已确认事实", title: "标题", content: "事实内容（最多 2000 字符）", evidence: "确认依据（可选，不要包含密钥）", aliases: "别名（可选，每行一项，最多 8 项）", aliasLabel: "检索别名", match: "关键词命中", kind: "类型，例如 lesson / rule", save: "保存用户确认的事实", reset: "取消修正", archive: "归档停用", correct: "用户修正（可选）", revisions: "查看修订", empty: "此范围暂无匹配记忆。", loading: "加载中…", failure: "操作失败：", prev: "上一页", next: "下一页", source: "来源", role: "角色", saved: "已保存。Bot 按需检索已记录或已确认事实，无需审核。", replacing: "正在修正", history: "修订", conv: "来源对话", access: "召回送达" },
     en: { project: "Current project (all roles)", global: "Generic facts (all bots)", personal: "Cross-project role facts", all: "All statuses", recorded: "Bot-recorded (not independently verified)", candidate: "Legacy candidate (not recalled)", validated: "User or independently confirmed (see evidence)", rejected: "Rejected", stale: "Archived", search: "Search title / content / aliases", refresh: "Search / Refresh", hint: "Bots autonomously record and retrieve relevant facts on demand; you never need to approve or manage memory. Recorded does not mean independently verified, and task completion or model-reported tests are not verification. Management below is optional. Generic facts are shared across projects: exclude private facts and credentials. Recall deliveries count tool results, not adoption or success.", add: "Optional user management: add / correct a confirmed fact", title: "Title", content: "Fact (up to 2000 characters)", evidence: "Confirmation evidence (optional, no secrets)", aliases: "Aliases (optional, one per line, up to 8)", aliasLabel: "Search aliases", match: "Keyword match", kind: "Kind, e.g. lesson / rule", save: "Save user-confirmed fact", reset: "Cancel correction", archive: "Archive", correct: "Optional user correction", revisions: "View revision", empty: "No matching memories in this scope.", loading: "Loading…", failure: "Operation failed: ", prev: "Previous", next: "Next", source: "Source", role: "Role", saved: "Saved. Bots retrieve recorded or confirmed facts on demand; no review is needed.", replacing: "Correcting", history: "Revision", conv: "Thread", access: "Recall deliveries" }
   };
+  // Core facts, freshness and "useful" feedback (shared memory contract for Pi and ACP Bots).
+  Object.assign(labels.zh, { coreToggle: "核心事实：每次对话固定提供给本项目所有 Bot（只放源码位置、构建命令等关键约定）", coreBadge: "核心事实", helpful: "有用", helpfulCount: "有用反馈", outdated: "可能过时", missing: "引用的项目路径已不存在", unverified: "Bot 记录已超过 {n} 天未更新、未经确认" });
+  Object.assign(labels.en, { coreToggle: "Core fact: always provided to every Bot of this project (only key conventions such as source location or build commands)", coreBadge: "Core fact", helpful: "Useful", helpfulCount: "Marked useful", outdated: "Possibly outdated", missing: "Referenced project paths no longer exist", unverified: "Unconfirmed Bot record not updated for {n} days" });
   const el = (tag, className, text) => { const node = document.createElement(tag); if (className) node.className = className; if (text !== undefined) node.textContent = text; return node; };
   window.BotsTeamKnowledge = class {
     constructor(api, project, employees, language, employeeName) {
@@ -54,6 +57,13 @@
       this.kind = el("input", "grok-input"); this.kind.placeholder = this.text("kind"); this.kind.maxLength = 64; this.kind.value = "lesson";
       this.aliases = el("textarea", "grok-input"); this.aliases.placeholder = this.text("aliases"); this.aliases.rows = 2; this.aliases.maxLength = 512;
       for (const input of [this.title, this.content, this.evidence, this.aliases, this.kind]) { input.setAttribute("aria-label", input.placeholder); form.appendChild(input); }
+      // Only user-confirmed project facts can be core; the checkbox just sets kind=core.
+      const coreLabel = el("label", "knowledge-meta knowledge-core-toggle"); this.core = el("input"); this.core.type = "checkbox";
+      coreLabel.append(this.core, el("span", "", " " + this.text("coreToggle"))); form.appendChild(coreLabel);
+      this.core.addEventListener("change", () => { this.kind.value = this.core.checked ? "core" : (this.kind.value === "core" ? "lesson" : this.kind.value); });
+      this.kind.addEventListener("input", () => { this.core.checked = this.kind.value.trim() === "core"; });
+      this.syncCore = () => { const project = this.replacement ? this.replacement.scope === "project" : this.bucket.value === "project"; coreLabel.hidden = !project; if (!project && this.core.checked) { this.core.checked = false; if (this.kind.value === "core") this.kind.value = "lesson"; } };
+      this.bucket.addEventListener("change", () => this.syncCore()); this.syncCore();
       this.replaceLabel = el("span", "knowledge-meta"); form.appendChild(this.replaceLabel);
       this.save = el("button", "grok-btn grok-btn-primary", this.text("save")); this.save.type = "submit";
       form.append(this.save, this.button("reset", () => this.clearForm()));
@@ -67,7 +77,7 @@
       if (this.bucket.value === "global") return { project_id: "", scope: "global" };
       return { project_id: "", scope: "employee", employee_id: this.bucket.value };
     }
-    clearForm() { this.replacement = null; for (const node of [this.title, this.content, this.evidence, this.aliases]) node.value = ""; this.kind.value = "lesson"; this.replaceLabel.textContent = ""; }
+    clearForm() { this.replacement = null; for (const node of [this.title, this.content, this.evidence, this.aliases]) node.value = ""; this.kind.value = "lesson"; if (this.core) this.core.checked = false; this.syncCore?.(); this.replaceLabel.textContent = ""; }
     async refresh() {
       if (!this.project()) return;
       if (this.rootProject !== this.project().id || this.builtLanguage !== this.language()) { this.build(); this.builtLanguage = this.language(); }
@@ -98,7 +108,7 @@
       const generation = ++this.generation;
       this.feedback.textContent = this.text("loading");
       try {
-        const memory = await this.json(`/api/memories/${encodeURIComponent(id)}`);
+        const memory = await this.json(`/api/memories/${encodeURIComponent(id)}?project_id=${encodeURIComponent(projectID)}`);
         if (generation !== this.generation || projectID !== this.project()?.id) return;
         this.items.replaceChildren(this.card(memory, generation));
         this.feedback.textContent = this.language() === "en" ? `Provided reference r${revision}; current r${memory.revision}. Archiving stops future recall, not existing history or in-flight work.` : `当时提供 r${revision}；当前 r${memory.revision}。归档只停止后续召回，不撤回已有历史或正在执行的步骤。`;
@@ -106,7 +116,14 @@
     }
     card(memory, generation) {
       const card = el("article", `knowledge-card memory-${memory.verification}`);
-      card.appendChild(el("strong", "", `${this.text(memory.verification)} · ${memory.title}`));
+      card.appendChild(el("strong", "", `${memory.kind === "core" && memory.scope === "project" ? this.text("coreBadge") + " · " : ""}${this.text(memory.verification)} · ${memory.title}`));
+      const freshness = memory.freshness;
+      if (freshness) {
+        const reasons = [];
+        if (freshness.missing_paths?.length) reasons.push(`${this.text("missing")}: ${freshness.missing_paths.join(" · ")}`);
+        if (freshness.unverified_days) reasons.push(this.text("unverified").replace("{n}", String(freshness.unverified_days)));
+        card.appendChild(el("p", "knowledge-meta knowledge-stale", `⚠ ${this.text("outdated")}: ${reasons.join("；")}`));
+      }
       const role = this.employees().find(e => e.id === memory.employee_id);
       const convMeta = memory.conversation_id ? ` · ${this.text("conv")}: ${memory.conversation_id}` : "";
       const accessMeta = (memory.access_count || 0) > 0 ? ` · ${this.text("access")}: ${memory.access_count}` : "";
@@ -130,10 +147,22 @@
           if (generation === this.generation) await this.load();
         } catch (error) { if (generation === this.generation) { this.feedback.textContent = this.text("failure") + error.message; actions.querySelectorAll("button").forEach(b => { b.disabled = false; }); } }
       };
+      if (["recorded", "validated"].includes(memory.verification)) {
+        const helpful = this.button("helpful", async () => {
+          helpful.disabled = true;
+          try {
+            const updated = await this.json(`/api/memories/${encodeURIComponent(memory.id)}/helpful`, { method: "POST", body: { project_id: this.project()?.id || "" } });
+            if (generation === this.generation) helpful.textContent = `${this.text("helpful")} · ${updated.helpful_count || 0}`;
+          } catch (error) { if (generation === this.generation) { this.feedback.textContent = this.text("failure") + error.message; helpful.disabled = false; } }
+        });
+        if (memory.helpful_count) helpful.textContent = `${this.text("helpful")} · ${memory.helpful_count}`;
+        helpful.title = this.text("helpfulCount");
+        actions.append(helpful);
+      }
       if (["recorded", "validated", "candidate"].includes(memory.verification)) actions.append(this.button("archive", () => review("stale")));
       if (["recorded", "validated"].includes(memory.verification)) {
         actions.append(this.button("correct", () => {
-          this.replacement = memory; this.title.value = memory.title; this.content.value = memory.content; this.kind.value = memory.kind; this.evidence.value = ""; this.aliases.value = (memory.aliases || []).join("\n");
+          this.replacement = memory; this.title.value = memory.title; this.content.value = memory.content; this.kind.value = memory.kind; this.core.checked = memory.kind === "core"; this.syncCore(); this.evidence.value = ""; this.aliases.value = (memory.aliases || []).join("\n");
           this.replaceLabel.textContent = `${this.text("replacing")}: ${memory.id} (r${memory.revision})`; this.editor.open = true; this.content.focus();
         }));
       }

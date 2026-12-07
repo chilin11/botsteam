@@ -7,7 +7,7 @@ import (
 	"slices"
 	"strings"
 
-	"botsteam/internal/pluginkit"
+	"botsteam/internal/permissions"
 )
 
 // searchRoot is a per-search handle, not an os.Root.FS: even a link whose
@@ -33,7 +33,7 @@ func (r *searchRoot) open(name string) (*os.File, error) {
 	// Apply the same workbench policy to an explicit start as to the walk,
 	// including a start below a directory with a protected suffix.
 	for p := name; p != "."; p = path.Dir(p) {
-		if pluginkit.Protected(p) {
+		if permissions.ClassifyPath(p) != permissions.PathNormal {
 			return nil, ErrEscape
 		}
 	}
@@ -63,7 +63,7 @@ func (r *searchRoot) ReadDir(name string) ([]fs.DirEntry, error) {
 	}
 	entries := make([]fs.DirEntry, 0, len(infos))
 	for _, info := range infos {
-		if !pluginkit.Protected(path.Join(name, info.Name())) {
+		if permissions.ClassifyPath(path.Join(name, info.Name())) == permissions.PathNormal {
 			entries = append(entries, fs.FileInfoToDirEntry(info))
 		}
 	}

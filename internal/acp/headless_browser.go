@@ -23,6 +23,9 @@ const (
 	headlessBin     = "out/Default/gen/src/bin/chrome-devtools-mcp.js"
 	chromePath      = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 	headlessHint    = "For browser interaction use the botsteam-headless-chrome MCP tools in this session. Do not use the native /browser subagent, attach to the user's Chrome, or substitute shell, HTTP fetch or static search for requested browser observations. Use a real page ID and element UID from tool results for clicks. If the MCP tools are missing or denied, report that blocker; do not bypass it. The profile is temporary and does not retain sign-ins across runs."
+	// The user watches this page live in BotsTeam's Browser panel; it is the same
+	// chat-scoped page a Pi Bot drives, with BotsTeam's grants and approvals.
+	panelBrowserHint = "For browser interaction use the botsteam-browser MCP tools (Browser, BrowserPreview) in this session: they drive this chat's page, which the user sees live in BotsTeam's Browser panel. Do not use the native /browser subagent, attach to the user's Chrome, or substitute shell, HTTP fetch or static search for requested browser observations. Use snapshot uid and snapshot_id from the latest snapshot for click/fill; prefer evaluate to extract specific data over repeated full snapshots. Browser grants are the user's: if a call is denied or the panel host is offline, report that blocker; do not bypass or retry it unchanged."
 )
 
 // MCP stdio transport from the ACP session/new and session/resume schemas.
@@ -117,6 +120,15 @@ func (m *Manager) prepareHeadless(ctx context.Context) (node, entry string, err 
 // In ACP only, /browser is a shortcut for this session's MCP tools, not for
 // AGY's built-in browser subagent. Preserve other input verbatim.
 func acpBrowserRequest(message string) string {
+	return browserShortcut(message, "Use the isolated headless browser for this request:")
+}
+
+// acpPanelBrowserRequest is the /browser shortcut when the Run has the Browser panel endpoint.
+func acpPanelBrowserRequest(message string) string {
+	return browserShortcut(message, "Use this chat's Browser (botsteam-browser MCP tools, shown in the Browser panel) for this request:")
+}
+
+func browserShortcut(message, lead string) string {
 	rest, ok := strings.CutPrefix(strings.TrimLeftFunc(message, unicode.IsSpace), "/browser")
 	if !ok {
 		return message
@@ -124,7 +136,7 @@ func acpBrowserRequest(message string) string {
 	if r, _ := utf8.DecodeRuneInString(rest); rest != "" && !unicode.IsSpace(r) {
 		return message
 	}
-	return strings.TrimSpace("Use the isolated headless browser for this request:\n" + strings.TrimSpace(rest))
+	return strings.TrimSpace(lead + "\n" + strings.TrimSpace(rest))
 }
 
 // The MCP server is AGY's stdio child, so Chrome inherits the account

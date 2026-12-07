@@ -24,7 +24,9 @@ const listen = server => new Promise(resolve => server.listen(0, '127.0.0.1', ()
 let host, bridge, win, attacker, api, fixture;
 app.whenReady().then(async () => {
   const token = randomBytes(32).toString('hex');
-  let apiRequests = 0, authenticated = 0, queued = [], replies = [], states = [], nativeCalls = 0;
+  let apiRequests = 0, authenticated = 0, queued = [], replies = [], states = [], nativeCalls = 0, rejectedStates = 0;
+  // Mirrors Go's browserhost.State decoded with DisallowUnknownFields.
+  const GO_STATE_FIELDS = ['can_go_back', 'can_go_forward', 'scope', 'title', 'url'];
   api = http.createServer(async (req, res) => {
     if (req.url.startsWith('/api/browser-host/')) {
       if (req.headers.authorization !== `Bearer ${token}`) { res.writeHead(401); res.end(); return; }
@@ -38,7 +40,9 @@ app.whenReady().then(async () => {
         let raw = ''; for await (const chunk of req) raw += chunk;
         assert(!raw.includes(token));
         const body = JSON.parse(raw);
-        if (req.url.endsWith('/result')) replies.push(body); else states.push(body);
+        if (req.url.endsWith('/result')) replies.push(body);
+        else if (Object.keys(body).some(key => !GO_STATE_FIELDS.includes(key))) { rejectedStates++; res.writeHead(400); res.end(); return; }
+        else states.push(body);
         res.writeHead(204); res.end();
       }
       return;
@@ -50,6 +54,12 @@ app.whenReady().then(async () => {
   const baseURL = await listen(api);
   fixture = http.createServer((req, res) => {
     if (req.url === '/fail') { req.socket.destroy(); return; }
+    // Near-silent tone (about -66 dBFS): above Chromium's audible threshold, inaudible in practice.
+    if (req.url.startsWith('/audio')) {
+      res.setHeader('Content-Type', 'text/html');
+      res.end('<!doctype html><title>Audio</title><script>const ctx=new AudioContext(),o=ctx.createOscillator(),g=ctx.createGain();g.gain.value=0.0005;o.connect(g).connect(ctx.destination);o.start();</script>');
+      return;
+    }
     if (req.url === '/redirect-api') { res.writeHead(302, { Location: baseURL + '/api/private' }); res.end(); return; }
     res.setHeader('Content-Type', 'text/html');
     setTimeout(() => res.end(`<!doctype html><title>Fixture ${req.url}</title>
@@ -404,10 +414,98 @@ app.whenReady().then(async () => {
   for (let i = 1; i <= 9; i++) await cmd(i.toString(16).padStart(32, '0'), 'state');
   assert.equal(host.pages.size, 8); assert(host.pages.has(A));
   assert.equal(host.visibleScope, A); assert.equal(BrowserWindow.getFocusedWindow(), beforeFocus);
+
+  // Real Electron audio: per-tab mute over the app IPC, audio-state-changed pushes,
+  // mute applied before the first load, LRU eviction clearing audible, restart restore,
+  // and the same pushed object reaching both the UI (structured clone) and Go (JSON).
+  const C = 'c'.repeat(32), D = 'd'.repeat(32);
+  // The transport bridge above was stopped (its state timer stays latched); host.onState
+  // reads the module-level bridge, so a fresh one carries real pushes to the Go fixture.
+  bridge = new HostBridge({ baseURL, token, host });
+  const firstNavigationMuted = new Map();
+  const onCreated = (_event, contents) => contents.once('did-start-navigation', () => firstNavigationMuted.set(contents.id, contents.isAudioMuted()));
+  app.on('web-contents-created', onCreated);
+  const panel = value => win.webContents.executeJavaScript(`window.webkit.messageHandlers.browserPanel.postMessage(${JSON.stringify(value)})`);
+  const uiStates = scope => win.webContents.executeJavaScript(`window.states.filter(s => s.scope === ${JSON.stringify(scope)}).map(s => ({ ...s, hasToJSON: 'toJSON' in s }))`);
+  const waitFor = async (check, label, ms = 10000) => {
+    for (const end = Date.now() + ms; Date.now() < end; await sleep(50)) { const value = await check(); if (value) return value; }
+    throw new Error(`Timed out waiting for ${label}`);
+  };
+  const hiddenC = await panel({ op: 'state', scope: C });
+  assert.equal(host.pages.has(C), false, 'reading a hidden tab state creates no page');
+  assert.equal(hiddenC.muted, false); assert.equal(hiddenC.audible, false); assert.equal(hiddenC.host_epoch, host.hostEpoch);
+  const mutedC = await panel({ op: 'set_muted', scope: C, muted: true, expected_revision: hiddenC.revision });
+  assert.equal(mutedC.muted, true); assert(mutedC.revision > hiddenC.revision);
+  await assert.rejects(panel({ op: 'set_muted', scope: C, muted: false, expected_revision: mutedC.revision + 1 }), /changed; refresh/);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(process.env.BOTSTEAM_DATA_HOME, 'browser-audio.json'), 'utf8')).muted[C] > 0, true);
+  const navigated = await panel({ op: 'navigate', scope: C, url: fixtureURL + '/audio' });
+  const wcC = host.pages.get(C).view.webContents;
+  assert.equal(navigated.muted, true);
+  assert.equal(firstNavigationMuted.get(wcC.id), true, 'muted before the first navigation of a new view');
+  assert.equal(wcC.isAudioMuted(), true);
+  const audible = await waitFor(async () => (await uiStates(C)).find(s => s.audible === true), 'a real audio-state-changed push');
+  assert.equal(audible.muted, true); assert.equal(audible.host_epoch, host.hostEpoch); assert.equal(audible.hasToJSON, false);
+  assert.equal(wcC.isCurrentlyAudible(), true);
+  await panel({ op: 'navigate', scope: C, url: fixtureURL + '/audio?again' });
+  assert.equal(wcC.isAudioMuted(), true, 'navigation never unmutes');
+  await panel({ op: 'navigate', scope: D, url: fixtureURL + '/d' });
+  assert.equal(host.pages.get(D).view.webContents.isAudioMuted(), false, 'muting C does not mute D');
+  assert.equal(firstNavigationMuted.get(host.pages.get(D).view.webContents.id), false);
+  await waitFor(async () => (await uiStates(C)).at(-1)?.audible === true, 'C audible after reload');
+  const lastAudible = (await uiStates(C)).at(-1);
+  for (let n = 0x100; host.pages.has(C) && n < 0x120; n++) host.page(n.toString(16).padStart(32, '0'));
+  assert.equal(host.pages.has(C), false, 'background audible C is evicted');
+  const evicted = await waitFor(async () => (await uiStates(C)).find(s => s.revision > lastAudible.revision && s.audible === false), 'non-audible push after eviction');
+  assert.equal(evicted.muted, true); assert.equal(evicted.host_epoch, host.hostEpoch);
+  bridge.state({ ...evicted, toJSON: undefined }); // guard: a plain spread copy would be rejected by Go
+  await sleep(250);
+  assert.equal(rejectedStates, 1, 'Go-compatible decoder rejects UI-only fields');
+  host.changed(host.pages.get(D));
+  await waitFor(() => states.some(s => s.scope === C) && states.some(s => s.scope === D), 'Go state posts for C and D');
+  for (const s of states.filter(s => s.scope === C || s.scope === D)) assert.deepEqual(Object.keys(s).sort(), GO_STATE_FIELDS);
+  assert.equal(rejectedStates, 1, 'every real host push was accepted by the Go-style decoder');
+  // Restart: a new host reads the saved preference and mutes before its first load.
+  const restarted = new BrowserHost({ window: win, baseURL, isolated: true, onState: () => {} });
+  assert.notEqual(restarted.hostEpoch, host.hostEpoch);
+  const restoredC = restarted.page(C); await restoredC.ready;
+  assert.equal(restoredC.view.webContents.isAudioMuted(), true); assert.equal(firstNavigationMuted.get(restoredC.view.webContents.id), true);
+  restarted.close();
+  app.off('web-contents-created', onCreated);
+
+  // Real Electron: the unified image lightbox hides the native Chromium view through
+  // web/browser.js's overlay list, Esc closes it, focus returns and the view comes back.
+  await win.webContents.insertCSS(fs.readFileSync(path.join(__dirname, '../web/image-lightbox.css'), 'utf8'));
+  for (const file of ['browser.js', 'image-lightbox.js']) await win.webContents.executeJavaScript(fs.readFileSync(path.join(__dirname, '../web', file), 'utf8'));
+  await win.webContents.executeJavaScript(`(async () => {
+    window.requestAnimationFrame = fn => setTimeout(fn, 16); // this hidden test window paints no frames
+    const slot = document.createElement('div'); slot.style.cssText = 'position:fixed;left:100px;top:80px;width:400px;height:300px';
+    const opener = document.createElement('button'); opener.id = 'lightbox-opener'; opener.textContent = 'thumbnail';
+    document.body.append(slot, opener);
+    const browser = new window.BotsTeamNativeBrowser({ api: async () => ({ ok: true, json: async () => ({ available: true, scope: ${JSON.stringify(A)} }) }),
+      context: () => ({ project_id: 'p' }), slot: () => slot, visible: () => true, onState() {}, text: (zh, en) => en });
+    browser.init(); await browser.sync(); browser.present(); opener.focus(); window.lightboxBrowser = browser;
+  })()`);
+  const slotBounds = { x: 100, y: 80, width: 400, height: 300 };
+  await waitFor(() => host.visibleScope === A && host.pages.get(A).parent === win, 'native view presented in the app window');
+  assert.deepEqual(host.pages.get(A).view.getBounds(), slotBounds);
+  const opened = await win.webContents.executeJavaScript(`(() => {
+    window.BotsTeamImageLightbox.open({ items: [{ src: '/api/attachments/att_x?project_id=p', name: 'x.png', downloadURL: '/api/attachments/att_x?project_id=p&download=1' }], opener: document.getElementById('lightbox-opener'), english: true });
+    const dialog = document.querySelector('dialog.image-lightbox[open]');
+    return { open: !!dialog, rects: dialog ? dialog.getClientRects().length : 0, focusInside: !!document.activeElement?.closest('dialog.image-lightbox') };
+  })()`);
+  assert.deepEqual(opened, { open: true, rects: 1, focusInside: true });
+  await waitFor(() => host.visibleScope === null && host.pages.get(A).parent === host.backing, 'open lightbox detaches the native view');
+  assert(!win.contentView.children.includes(host.pages.get(A).view), 'the native view no longer paints over the app window');
+  win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' }); win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
+  await waitFor(async () => (await win.webContents.executeJavaScript(`!document.querySelector('dialog.image-lightbox') && document.activeElement?.id === 'lightbox-opener'`)), 'Esc closes the lightbox and returns focus to the thumbnail', 3000);
+  await waitFor(() => host.visibleScope === A && host.pages.get(A).parent === win, 'closing restores the native view');
+  assert.deepEqual(host.pages.get(A).view.getBounds(), slotBounds);
+  // Detach this test page's controller so pagehide at quit sends nothing to a closed host.
+  await win.webContents.executeJavaScript(`(async () => { const b = window.lightboxBrowser; b.mutations.disconnect(); await b.send({ op: 'present', scope: b.scope, visible: false }); b.scope = ''; return true; })()`);
   console.log(JSON.stringify({ ok: true, electron: process.versions.electron, chromium: process.versions.chrome,
     tests: ['navigation/load-error', 'real AX snapshot/UID click/fill', 'stale snapshots', 'bounded JPEG', 'evaluate/console limits',
       'background A/B and focus', 'detach retains page', 'App API/redirect network denial', 'guest sandbox', 'cross-origin IPC denial', 'native Token copy with browser permissions denied (fake clipboard)', 'web links: left panel/cancel/explicit default browser + native Menu/IPC (fake OS launcher)',
-      'safe state events', 'CDP allowlist', 'Bearer poll/result/state + dedup', '8-page LRU', 'WK UTF16 migration / Electron SQLite readOnly'] }, null, 2));
+      'safe state events', 'CDP allowlist', 'Bearer poll/result/state + dedup', '8-page LRU', 'tab mute IPC/real audio-state-changed/pre-load mute/LRU audible clear/restart/IPC clone vs Go JSON', 'image lightbox hides native view, Esc restores focus and view', 'WK UTF16 migration / Electron SQLite readOnly'] }, null, 2));
 }).then(() => finish(0)).catch(error => { console.error(error.stack); finish(1); });
 async function finish(code) {
   bridge?.stop(); host?.close();

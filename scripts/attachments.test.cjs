@@ -57,7 +57,15 @@ test('history image renders safe URLs and literal names, with preview and downlo
   const card=container.children[0].children[0], thumbnail=card.children[0], link=card.children[1];
   assert.equal(thumbnail.children[0].src,'/api/attachments/att_safe?project_id=A');assert.equal(link.href,'/api/attachments/att_safe?project_id=A&download=1');
   assert.match(link.textContent, /^<img onerror=bad\(\)>/);assert.equal(link.children.length,0);
-  thumbnail.onclick();assert.equal(f.context.document.body.children[0].open,true);
+  const opened=[];f.context.window.BotsTeamImageLightbox={open:options=>opened.push(options)};
+  thumbnail.onclick();assert.equal(opened.length,1);assert.equal(opened[0].opener,thumbnail);assert.equal(opened[0].english,true);
+  assert.deepEqual(JSON.parse(JSON.stringify(opened[0].items)),[{src:'/api/attachments/att_safe?project_id=A',name:'<img onerror=bad()>.png',downloadURL:'/api/attachments/att_safe?project_id=A&download=1',downloadName:'<img onerror=bad()>.png'}]);
+});
+test('a message opens one viewer group of its own images only, starting at the clicked one',()=>{
+  const f=fixture(), container=new Element('div'), opened=[];f.context.window.BotsTeamImageLightbox={open:options=>opened.push(options)};
+  f.context.window.BotsTeamAttachments.renderMessage(container,{project_id:'A',attachments:[meta('att_1','image'),meta('att_text','text'),meta('att_2','image')]},false);
+  const list=container.children[0];list.children[2].children[0].onclick();
+  assert.deepEqual(opened[0].items.map(item=>item.src),['/api/attachments/att_1?project_id=A','/api/attachments/att_2?project_id=A']);assert.equal(opened[0].index,1);assert.equal(opened[0].english,false);
 });
 test('unchanged drafts preserve DOM and running status refreshes its hint',async()=>{
   const f=fixture(async()=>ok(meta()));await f.attachments.add([file()]);

@@ -137,7 +137,7 @@ func (e *Engine) teamDirectory(ctx context.Context, t *core.Task) (any, error) {
 	if remoteProject(p) {
 		instruction += " antigravity_ssh_mcp members use only the listed SSH tool groups. Files includes versioned writes with project approval; shell requires remote shell approval. Do not assign browser or local desktop work to them."
 	} else {
-		instruction += " For Antigravity, browser_runtime=headless means ACP prepares isolated browser MCP tools automatically; describe the interaction, not how to attach to Chrome. Static source research need not require interactive browser control."
+		instruction += " For Antigravity, browser_runtime=panel means the member drives this chat's Browser panel page with the user's Browser grants; browser_runtime=headless means ACP prepares isolated browser MCP tools automatically. Describe the interaction, not how to attach to Chrome. Static source research need not require interactive browser control."
 	}
 	out := map[string]any{"members": members, "leader_id": leader, "self_id": t.AssignedEmployeeID, "can_delegate": t.Mode == core.ModeLeader && t.AssignedEmployeeID == leader, "instruction": instruction}
 	if id := e.reviewGateID(ctx, routes); id != "" {

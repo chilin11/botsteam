@@ -90,34 +90,8 @@ type Client struct {
 	finalErr    error
 }
 
-// ResolvePiPath only resolves executables; it never reads provider configuration.
-func ResolvePiPath() string {
-	if p := os.Getenv("BOTSTEAM_PI_PATH"); p != "" {
-		if _, err := os.Stat(p); err == nil {
-			return p
-		}
-	}
-	if p, err := os.Executable(); err == nil {
-		d := filepath.Dir(p)
-		for _, p := range []string{filepath.Join(d, "resources/pi-engine/pi"), filepath.Join(d, "../Resources/pi-engine/pi"), filepath.Join(d, "pi")} {
-			if _, err := os.Stat(p); err == nil {
-				return p
-			}
-		}
-	}
-	for _, p := range []string{"./resources/pi-engine/pi", "/opt/homebrew/bin/pi"} {
-		if _, err := os.Stat(p); err == nil {
-			return p
-		}
-	}
-	if p, err := exec.LookPath("pi"); err == nil {
-		return p
-	}
-	return "pi"
-}
-
 func NewClient(cfg Config) (*Client, error) {
-	if (cfg.ACPCoordinatorSocket != "" || cfg.ACPDeliverySocket != "" || cfg.ACPResumeOnly) && (cfg.TransportFactory == nil || !core.IsACPProvider(cfg.ProviderID)) {
+	if (cfg.ACPCoordinatorSocket != "" || cfg.ACPDeliverySocket != "" || cfg.ACPBrowserSocket != "" || cfg.ACPResumeOnly) && (cfg.TransportFactory == nil || !core.IsACPProvider(cfg.ProviderID)) {
 		return nil, errors.New("team MCP binding and resume-only sessions require the ACP transport")
 	}
 	if cfg.TransportFactory == nil && cfg.PiPath == "" {

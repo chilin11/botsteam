@@ -40,6 +40,11 @@ type Services struct {
 	ListenAddr string
 	// Antigravity runs Google's official agy over ACP for single-Bot chats; nil disables it.
 	Antigravity *acp.Manager
+	// AppBaseURL is the loopback backend origin the desktop Browser guest uses
+	// (BrowserPreview's /preview/ host). Empty keeps ACP Runs on agy's headless browser.
+	AppBaseURL string
+	// AppVersion / AppBuild identify the running build (shown in Settings and on the phone).
+	AppVersion, AppBuild string
 }
 
 func (s *Server) ConfigureServices(services Services) {
@@ -178,7 +183,7 @@ func (s *Server) serveSecure(w http.ResponseWriter, r *http.Request) {
 	}
 	// Local workbench requests may originate interactive ACP tasks on this Mac.
 	r = r.WithContext(engine.InteractiveMacRequest(r.Context()))
-	s.mux.ServeHTTP(w, r)
+	s.serveWorkbench(w, r)
 }
 func decode(r *http.Request, v any) error {
 	d := json.NewDecoder(r.Body)

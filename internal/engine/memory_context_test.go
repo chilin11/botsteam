@@ -32,8 +32,9 @@ func TestMemoryBoundaryDeliveryInvalidationAndPrivacy(t *testing.T) {
 	if err := s.SaveMemory(ctx, unknown); err != nil {
 		t.Fatal(err)
 	}
+	// Two full references, then two summary cards (exposure, not delivery).
 	packet, err := e.prepareMemoryBoundary(ctx, j, task, p, true)
-	if err != nil || len(packet.References) != 2 {
+	if err != nil || len(packet.References) != 4 || len(packet.inputReferences()) != 2 || packet.References[2].Representation != memoryCardRepresentation || !packet.References[3].ReadRequired {
 		t.Fatalf("startup: %+v %v", packet, err)
 	}
 	if len(packet.appendTo("")) > memoryStartupBudget {
@@ -49,7 +50,7 @@ func TestMemoryBoundaryDeliveryInvalidationAndPrivacy(t *testing.T) {
 		}
 	}
 	cp = e.acceptMemoryBoundary(j, packet)
-	if !cp.Initialized || len(cp.Pins) != 2 {
+	if !cp.Initialized || len(cp.Pins) != 4 {
 		t.Fatalf("accepted cursor: %+v", cp)
 	}
 	stable, err := e.prepareMemoryBoundary(ctx, j, task, p, false)
@@ -73,7 +74,7 @@ func TestMemoryBoundaryDeliveryInvalidationAndPrivacy(t *testing.T) {
 	}
 	hidden, err := e.prepareMemoryBoundary(ctx, j, &successor, p, false)
 	b, _ := json.Marshal(hidden)
-	if err != nil || len(hidden.Invalidated) != 2 || strings.Contains(string(b), "lesson") || len(hidden.References) != 0 {
+	if err != nil || len(hidden.Invalidated) != 4 || strings.Contains(string(b), "lesson") || len(hidden.References) != 0 {
 		t.Fatalf("private body crossed Bot: %s %v", b, err)
 	}
 	e.markMemoryRefresh(task.ID, j.runID)

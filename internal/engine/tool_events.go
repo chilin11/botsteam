@@ -1,29 +1,28 @@
 package engine
 
 import (
+	"botsteam/internal/permissions"
 	"botsteam/internal/store"
 	"encoding/json"
-	"regexp"
+	"net/url"
 	"strings"
 	"unicode/utf8"
 )
 
-var activitySecrets = []*regexp.Regexp{
-	regexp.MustCompile(`(?i)(\b(?:Bearer|Basic)\s+)[\w.+/=-]+`),
-	regexp.MustCompile(`(?i)((?:api[_-]?key|access[_-]?token|password|secret|authorization)["']?\s*[=:]\s*)(?:"[^"]*"|'[^']*'|[^\s;&]+)`),
-	regexp.MustCompile(`(?i)((?:--api-key|--token|--password|--secret)\s+)(?:"[^"]*"|'[^']*'|[^\s;&]+)`),
-	regexp.MustCompile(`(?i)\bsk-[a-z\d_-]{12,}`),
-}
+func activityRedact(value string) string { return permissions.RedactAuditText(value) }
 
-func activityRedact(value string) string {
-	for i, pattern := range activitySecrets {
-		replacement := "${1}[redacted]"
-		if i == len(activitySecrets)-1 {
-			replacement = "[redacted]"
-		}
-		value = pattern.ReplaceAllString(value, replacement)
+// browserActivityURL keeps a Browser page address as origin + path: query
+// strings and fragments may carry tokens and never reach SQLite or SSE.
+func browserActivityURL(raw json.RawMessage) string {
+	var value string
+	if json.Unmarshal(raw, &value) != nil {
+		return ""
 	}
-	return value
+	u, err := url.Parse(value)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" { // userinfo is dropped below
+		return ""
+	}
+	return activityText(u.Scheme+"://"+u.Host+u.EscapedPath(), 512)
 }
 
 func activityText(value string, limit int) string {
@@ -76,7 +75,7 @@ func toolEventPayload(raw []byte) string {
 	_ = json.Unmarshal(event.Result.RawStructured, &structured)
 	event.IsError = event.IsError || event.Result.IsError
 	args := map[string]string{}
-	out := map[string]any{"type": store.BoundText(event.Type, 128), "toolName": store.BoundText(event.ToolName, 256), "toolCallId": store.BoundText(event.ToolCallID, 256), "args": args, "isError": event.IsError}
+	out := map[string]any{"type": activityText(event.Type, 128), "toolName": activityText(event.ToolName, 256), "toolCallId": activityText(event.ToolCallID, 256), "args": args, "isError": event.IsError}
 	if event.Type == "tool_execution_end" && event.OutcomeUnconfirmed {
 		out["outcomeUnconfirmed"] = true
 	}
@@ -118,6 +117,11 @@ func toolEventPayload(raw []byte) string {
 			}
 		}
 	}
+	if event.ToolName == "Browser" {
+		if address := browserActivityURL(event.Args["url"]); address != "" {
+			args["url"] = address
+		}
+	}
 	keys := []string{"offset", "limit"}
 	if event.ToolName == "task_result" {
 		keys = append(keys, "reply_offset", "reply_limit")
@@ -136,11 +140,13 @@ func toolEventPayload(raw []byte) string {
 	privateResult := event.ToolName == "Browser" || event.ToolName == "BrowserPreview" || event.ToolName == "codemode" || event.ToolName == "task_result"
 	summary := ""
 	if !fileTool && !privateResult {
+		var text strings.Builder
 		for _, content := range event.Result.Content {
 			if content.Type == "text" {
-				summary = activityText(summary+content.Text, 2048)
+				text.WriteString(content.Text)
 			}
 		}
+		summary = activityText(text.String(), 2048)
 	}
 	out["summary"] = summary
 	ended := event.Type == "tool_execution_end"

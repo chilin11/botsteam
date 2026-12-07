@@ -19,7 +19,7 @@ func TestBundledPiStartupConfirmsNativeCapabilitiesAndCompaction(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "models.json"), []byte(models), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte(`{"cacheWarming":"off","enableInstallTelemetry":false}`), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte(`{"cacheWarming":"off"}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	for _, requested := range []string{"high", "medium"} {

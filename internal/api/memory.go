@@ -68,12 +68,9 @@ func (s *Server) handleListMemories(w http.ResponseWriter, r *http.Request) {
 		memoryError(w, err)
 		return
 	}
-	type managedMemory struct {
-		core.MemoryEntry
-		SourceProjectName string `json:"source_project_name,omitempty"`
-	}
 	rows := make([]managedMemory, 0, len(mems))
 	names := map[string]string{}
+	fresh := s.memoryFreshness(r, f.ProjectID)
 	for _, m := range mems {
 		name, seen := names[m.ProjectID]
 		if !seen && m.ProjectID != "" {
@@ -86,9 +83,43 @@ func (s *Server) handleListMemories(w http.ResponseWriter, r *http.Request) {
 			}
 			names[m.ProjectID] = name
 		}
-		rows = append(rows, managedMemory{m, name})
+		rows = append(rows, managedMemory{MemoryEntry: m, SourceProjectName: name, Freshness: fresh(m)})
 	}
 	writeJSON(w, 200, rows)
+}
+
+type managedMemory struct {
+	core.MemoryEntry
+	SourceProjectName string `json:"source_project_name,omitempty"`
+	// Freshness is the same staleness signal Bots receive at recall (e.g. a
+	// named project path no longer exists), shown so the user can fix it.
+	Freshness any `json:"freshness,omitempty"`
+}
+
+// memoryFreshness checks memories against one project's current files.
+func (s *Server) memoryFreshness(r *http.Request, projectID string) func(core.MemoryEntry) any {
+	if s.engine == nil || projectID == "" {
+		return func(core.MemoryEntry) any { return nil }
+	}
+	return s.engine.MemoryFreshnessCheck(r.Context(), projectID)
+}
+
+// POST /api/memories/{id}/helpful {"project_id"}: the user's "useful"
+// feedback. It is a ranking tie-break only, never trust or verification.
+func (s *Server) handleMemoryHelpful(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ProjectID string `json:"project_id"`
+	}
+	if err := decode(r, &req); err != nil {
+		writeError(w, 400, "invalid memory feedback")
+		return
+	}
+	m, err := s.store.MarkMemoryHelpful(r.Context(), r.PathValue("id"), req.ProjectID)
+	if err != nil {
+		memoryError(w, err)
+		return
+	}
+	writeJSON(w, 200, managedMemory{MemoryEntry: *m, Freshness: s.memoryFreshness(r, req.ProjectID)(*m)})
 }
 
 func (s *Server) handleCreateMemory(w http.ResponseWriter, r *http.Request) {
@@ -168,5 +199,5 @@ func (s *Server) handleGetMemory(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 404, "memory not found")
 		return
 	}
-	writeJSON(w, 200, m)
+	writeJSON(w, 200, managedMemory{MemoryEntry: *m, Freshness: s.memoryFreshness(r, r.URL.Query().Get("project_id"))(*m)})
 }

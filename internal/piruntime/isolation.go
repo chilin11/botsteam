@@ -1,8 +1,10 @@
 package piruntime
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 )
@@ -132,22 +134,68 @@ func snapshotCacheWarming(dir string) error {
 	return nil
 }
 
-// The extension file is a trusted application resource, not a watched project
-// module. Copy it before Start so later source changes affect later runs only.
+// ControlExtensionModules is the complete, trusted local import set of the
+// embedded Pi bridge. Never walk an extension or agent directory to discover
+// code: other files there may be workspace-controlled or user-installed.
+func ControlExtensionModules() []string { return []string{"control-mcp.ts", "control-command.ts"} }
+
+// Snapshot the selected entry and the explicit sibling modules it imports.
+// Standalone custom/test entries do not gain unrelated siblings. Reject
+// symlinks, replacement races, and a partial or oversized module bundle.
 func snapshotExtension(source, target string) (string, error) {
-	info, err := os.Lstat(source)
-	if err != nil || !info.Mode().IsRegular() || info.Size() > maxConfigBytes {
-		return "", errors.New("read selected Pi extension snapshot failed")
-	}
-	raw, err := readBounded(source, maxConfigBytes)
+	root, err := os.OpenRoot(filepath.Dir(source))
 	if err != nil {
-		return "", errors.New("read selected Pi extension snapshot failed")
+		return "", errors.New("open trusted Pi extension directory failed")
 	}
-	path := filepath.Join(target, "control.ts")
-	if err = os.WriteFile(path, raw, 0600); err != nil {
-		return "", errors.New("write private Pi extension snapshot failed")
+	defer root.Close()
+	read := func(name string) ([]byte, error) {
+		failure := errors.New("read selected Pi extension snapshot failed")
+		before, err := root.Lstat(name)
+		if err != nil || !before.Mode().IsRegular() || before.Size() > maxConfigBytes {
+			return nil, failure
+		}
+		f, err := root.Open(name)
+		if err != nil {
+			return nil, failure
+		}
+		defer f.Close()
+		st, err := f.Stat()
+		if err != nil || !os.SameFile(before, st) {
+			return nil, failure
+		}
+		raw, err := io.ReadAll(io.LimitReader(f, maxConfigBytes+1))
+		after, statErr := f.Stat()
+		if err != nil || statErr != nil || len(raw) > maxConfigBytes || after.Size() != int64(len(raw)) || !after.ModTime().Equal(before.ModTime()) {
+			return nil, failure
+		}
+		return raw, nil
 	}
-	return path, nil
+	entry, err := read(filepath.Base(source))
+	if err != nil {
+		return "", err
+	}
+	bundle := map[string][]byte{"control.ts": entry}
+	total := len(entry)
+	for _, name := range ControlExtensionModules() {
+		if !bytes.Contains(entry, []byte(`"./`+name+`"`)) && !bytes.Contains(entry, []byte(`'./`+name+`'`)) {
+			continue
+		}
+		module, err := read(name)
+		if err != nil {
+			return "", err
+		}
+		total += len(module)
+		if total > maxConfigBytes {
+			return "", errors.New("Pi extension bundle exceeds size limit")
+		}
+		bundle[name] = module
+	}
+	for name, raw := range bundle {
+		if err := os.WriteFile(filepath.Join(target, name), raw, 0600); err != nil {
+			return "", errors.New("write private Pi extension snapshot failed")
+		}
+	}
+	return filepath.Join(target, "control.ts"), nil
 }
 
 // Pi runs its legacy project migration before applying --no-approve. Refuse that

@@ -8,9 +8,9 @@
 //   node scripts/pi-engine.cjs verify                 # build/test gate; never executes Pi
 //   node scripts/pi-engine.cjs install [--archive F]  # download (or use F), verify, replace, record inventory
 //
-// To upgrade: edit version/tag/sourceCommit/checksums/asset in darwin.json from the
-// official release, run install, then update windows.json
-// (scripts/pi-engine.test.cjs keeps both pins on one version). SSH hosts never get a
+// To upgrade: pin one official release in darwin.json and windows.json, then
+// run install for the macOS inventory (scripts/pi-engine.test.cjs checks both pins).
+// SSH hosts never get a
 // remote Pi download; the remote runtime is unrelated to these pins.
 const fs = require('node:fs');
 const path = require('node:path');
@@ -21,7 +21,7 @@ const { execFileSync } = require('node:child_process');
 const ENGINE = path.resolve(__dirname, '../resources/pi-engine');
 const MANIFEST = path.join(ENGINE, 'darwin.json');
 // The tree is tracked in git: GitHub rejects any file above 100 MiB, so fail at
-// install/verify rather than at push (the v1.6.0 executable is ~98.7 MiB).
+// install/verify rather than at push.
 const MAX_FILES = 2000, MAX_FILE = 100 << 20, MAX_TOTAL = 512 << 20;
 
 const sha256 = file => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
@@ -84,8 +84,9 @@ async function install(argv) {
   const manifest = load(), asset = manifest.asset;
   const scratch = fs.mkdtempSync(path.join(process.env.PI_SCRATCH_DIR || os.tmpdir(), 'pi-engine-'));
   try {
-    const at = argv.indexOf('--archive'), archive = at >= 0 ? path.resolve(argv[at + 1]) : path.join(scratch, asset.name);
-    if (at < 0) await download(asset, archive);
+    if (argv.length && (argv.length !== 2 || argv[0] !== '--archive' || !argv[1])) throw new Error('usage: pi-engine.cjs install [--archive FILE]');
+    const localArchive = argv[1], archive = localArchive ? path.resolve(localArchive) : path.join(scratch, asset.name);
+    if (!localArchive) await download(asset, archive);
     const size = fs.statSync(archive).size, digest = sha256(archive);
     if (size !== asset.bytes || digest !== asset.sha256) throw new Error(`Archive mismatch: ${size} bytes ${digest}, expected ${asset.bytes} ${asset.sha256}`);
     // Inspect the listing before extracting: one root folder, no absolute/parent paths.

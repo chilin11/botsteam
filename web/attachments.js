@@ -5,15 +5,11 @@
   const node = (tag, cls, text) => { const el = document.createElement(tag); if (cls) el.className = cls; if (text) el.textContent = text; return el; };
   const size = n => n < 1024 ? `${n} B` : n < 1048576 ? `${Math.ceil(n / 1024)} KB` : `${(n / 1048576).toFixed(1)} MB`;
   const url = (item, project, download = false) => `/api/attachments/${encodeURIComponent(item.id)}?${new URLSearchParams({project_id:project, ...(download ? {download:"1"} : {})})}`;
-  function preview(item, project, english) {
-    const dialog = node("dialog", "attachment-preview"), header = node("header"), title = node("strong", "", item.name);
-    const close = node("button", "icon-btn", "×"), image = node("img"), download = node("a", "text-btn", english ? "Download original" : "下载原文件");
-    close.type = "button"; close.setAttribute("aria-label", english ? "Close" : "关闭"); close.onclick = () => dialog.close();
-    image.src = url(item, project); image.alt = item.name; download.href = url(item, project, true); download.download = item.name;
-    header.append(title, close); dialog.append(header, image, download); document.body.append(dialog);
-    dialog.addEventListener("close", () => dialog.remove());
-    dialog.addEventListener("keydown", event => { if (event.key === "Escape" && !event.isComposing) { event.preventDefault(); event.stopPropagation(); dialog.close(); } });
-    dialog.showModal(); close.focus();
+  // One message (or one draft group) is one viewer group; the clicked thumbnail gets focus back.
+  const viewerItem = (item, project) => ({src:url(item, project), name:item.name || "attachment", downloadURL:url(item, project, true), downloadName:item.name || "attachment"});
+  function preview(group, item, project, english, opener) {
+    const images = group.filter(entry => entry?.kind === "image" && typeof entry.id === "string" && entry.id);
+    window.BotsTeamImageLightbox?.open({items:images.map(entry => viewerItem(entry, project)), index:Math.max(0, images.indexOf(item)), opener, english});
   }
   function renderMessage(container, task, english) {
     const signature = JSON.stringify([task.project_id, task.attachments || [], english]);
@@ -29,7 +25,7 @@
         const button = node("button", "attachment-thumbnail"), image = node("img"); button.type = "button";
         image.src = url(item, task.project_id); image.alt = item.name; image.loading = "lazy";
         button.setAttribute("aria-label", `${english ? "Preview" : "预览"} ${item.name}`);
-        button.onclick = () => preview(item, task.project_id, english); button.append(image); card.append(button);
+        button.onclick = () => preview(task.attachments, item, task.project_id, english, button); button.append(image); card.append(button);
       }
       if (item.workspace_path) { const saved = node("small", "attachment-path", item.workspace_path); saved.title = (english ? "Saved in the project at " : "已保存到工程：") + item.workspace_path; card.append(link, saved); } else card.append(link);
       list.append(card);
@@ -150,7 +146,7 @@
         if (item.meta?.kind === "image") {
           const button = node("button", "attachment-thumbnail"), image = node("img"); button.type = "button"; image.src = url(item.meta, item.scope.project_id); image.alt = item.name;
           button.setAttribute("aria-label", `${this.text("预览", "Preview")} ${item.name}`);
-          button.onclick = () => preview(item.meta, item.scope.project_id, this.o.language() === "en"); button.append(image); card.append(button);
+          button.onclick = () => preview(group.filter(entry => entry.meta && entry.scope.project_id === item.scope.project_id).map(entry => entry.meta), item.meta, item.scope.project_id, this.o.language() === "en", button); button.append(image); card.append(button);
         }
         const remove = node("button", "icon-btn", "×"); remove.type = "button"; remove.title = this.text("移除附件", "Remove attachment"); remove.setAttribute("aria-label", `${remove.title} ${item.name}`);
         remove.disabled = disabled || ["uploading", "removing"].includes(item.status); remove.onclick = () => this.remove(item);

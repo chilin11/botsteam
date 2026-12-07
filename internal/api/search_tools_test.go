@@ -2,6 +2,7 @@ package api
 
 import (
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -28,7 +29,7 @@ func TestSearchHideWithholdsDataDir(t *testing.T) {
 	root := t.TempDir()
 	s := &Server{services: Services{DataDir: filepath.Join(root, "var", "app")}}
 	hide := s.searchHide(root)
-	for rel, want := range map[string]bool{"var/app": true, "var/app/log.txt": true, "var/apple": false, "src/main.go": false, ".ssh/id": true} {
+	for rel, want := range map[string]bool{"var/app": true, "var/app/log.txt": true, "VAR/APP/log.txt": runtime.GOOS == "windows", "var/apple": false, "src/main.go": false, ".ssh/id": true} {
 		if got := hide(rel, false); got != want {
 			t.Errorf("hide(%q) = %v, want %v", rel, got, want)
 		}

@@ -50,13 +50,13 @@ func TestPiSessionResumesAcrossProcesses(t *testing.T) {
 	os.MkdirAll(agent, 0o700)
 	models, _ := json.Marshal(map[string]any{"providers": map[string]any{"p": map[string]any{"api": "openai-completions", "baseUrl": model.URL + "/v1", "apiKey": "test", "models": []any{map[string]any{"id": "m", "input": []string{"text"}, "contextWindow": 32768, "maxTokens": 4096}}}}})
 	os.WriteFile(filepath.Join(agent, "models.json"), models, 0o600)
-	os.WriteFile(filepath.Join(agent, "settings.json"), []byte(`{"cacheWarming":"off","enableInstallTelemetry":false}`), 0o600)
+	os.WriteFile(filepath.Join(agent, "settings.json"), []byte(`{"cacheWarming":"off"}`), 0o600)
 	sessions := filepath.Join(dir, "sessions", "task-1")
 	run := func(prompt string) {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		c, err := piruntime.NewClient(piruntime.Config{PiPath: piPath, WorkDir: dir, AgentDir: agent, SystemPrompt: "fixed system", ProviderID: "p", ModelID: "m", ThinkingLevel: "off", SessionDir: sessions, SessionID: "bt-task-1", Env: map[string]string{"PI_OFFLINE": "1", "PI_TELEMETRY": "0"}})
+		c, err := piruntime.NewClient(piruntime.Config{PiPath: piPath, WorkDir: dir, AgentDir: agent, SystemPrompt: "fixed system", ProviderID: "p", ModelID: "m", ThinkingLevel: "off", SessionDir: sessions, SessionID: "bt-task-1", Env: map[string]string{"PI_OFFLINE": "1"}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -129,12 +129,12 @@ func TestExtensionStableCacheKeyOnResponsesAPI(t *testing.T) {
 	os.MkdirAll(agent, 0o700)
 	models, _ := json.Marshal(map[string]any{"providers": map[string]any{"cpa": map[string]any{"api": "openai-responses", "baseUrl": model.URL + "/v1", "apiKey": "test", "models": []any{map[string]any{"id": "gpt", "input": []string{"text"}, "contextWindow": 32768, "maxTokens": 4096}}}}})
 	os.WriteFile(filepath.Join(agent, "models.json"), models, 0o600)
-	os.WriteFile(filepath.Join(agent, "settings.json"), []byte(`{"cacheWarming":"off","enableInstallTelemetry":false}`), 0o600)
+	os.WriteFile(filepath.Join(agent, "settings.json"), []byte(`{"cacheWarming":"off"}`), 0o600)
 	run := func(cacheKey string) string {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		env := map[string]string{"PI_OFFLINE": "1", "PI_TELEMETRY": "0", "BOTSTEAM_BRIDGE_URL": "http://127.0.0.1:9/api/runtime", "BOTSTEAM_RUN_TOKEN": "unused"}
+		env := map[string]string{"PI_OFFLINE": "1", "BOTSTEAM_BRIDGE_URL": "http://127.0.0.1:9/api/runtime", "BOTSTEAM_RUN_TOKEN": "unused"}
 		if cacheKey != "" {
 			env["BOTSTEAM_CACHE_KEY"] = cacheKey
 		}

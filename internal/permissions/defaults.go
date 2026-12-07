@@ -1,6 +1,7 @@
 package permissions
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -93,40 +94,68 @@ func (b *Broker) SetDefaultMode(mode string) error {
 
 func (b *Broker) effectivePolicyLocked(projectID, root string) Policy {
 	root = policyRoot(root)
-	if p, exists := b.policies[projectID]; exists {
-		if p.Root == root {
-			return p
-		}
-		// A moved/rebound workspace never inherits an old grant or a broader default.
-		return Policy{projectID, root, []string{}}
-	}
+	p, _ := b.policyStateLocked(projectID, root)
+	return p.Policy
+}
+
+func (b *Broker) policyStateLocked(projectID, root string) (PolicyState, error) {
+	root = policyRoot(root)
 	p := Policy{projectID, root, []string{}}
-	if projectID != "" && validPolicyRoot(root) {
-		p.Capabilities = modeCapabilities[b.defaultMode]
+	row, err := b.policyRecordLocked(projectID)
+	out := PolicyState{Policy: p, BindingRevision: row.BindingRevision}
+	if err != nil {
+		return out, err
+	} // missing DB is not permission to inherit trusted
+	if row.Root != root && (row.Explicit || row.BindingRevision > 0) {
+		return out, nil
 	}
-	return p
+	if row.Explicit {
+		out.Policy = row.Policy
+		return out, nil
+	}
+	out.InheritsDefault = true
+	if projectID != "" && validPolicyRoot(root) {
+		out.Capabilities = modeCapabilities[b.defaultMode]
+	}
+	return out, nil
 }
 
 type PolicyState struct {
 	Policy
-	InheritsDefault bool `json:"inherits_default"`
+	InheritsDefault bool  `json:"inherits_default"`
+	BindingRevision int64 `json:"binding_revision"`
 }
 
 func (b *Broker) PolicyState(projectID, root string) PolicyState {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	p := b.effectivePolicyLocked(projectID, root)
+	p, _ := b.policyStateLocked(projectID, root)
 	p.Capabilities = append([]string{}, p.Capabilities...)
-	_, exists := b.policies[projectID]
-	return PolicyState{Policy: p, InheritsDefault: !exists}
+	return p
 }
 
 // ResetPolicy removes an explicit project override only after its removal is durable.
 func (b *Broker) ResetPolicy(projectID, root string) error {
+	return b.ResetPolicyAt(projectID, root, nil)
+}
+
+func (b *Broker) ResetPolicyAt(projectID, root string, expected *int64) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if projectID == "" || !validPolicyRoot(policyRoot(root)) {
 		return errors.New("project and absolute root required")
+	}
+	if b.policyStore != nil {
+		old, err := b.policyRecordLocked(projectID)
+		if err != nil {
+			return err
+		}
+		if expected == nil && old.BindingRevision != 0 || expected != nil && *expected != old.BindingRevision {
+			return ErrPolicyBindingChanged
+		}
+		return b.policyStore.PutProjectPolicy(context.Background(), ProjectPolicyRecord{
+			Policy: Policy{ProjectID: projectID, Root: policyRoot(root), Capabilities: []string{}}, BindingRevision: old.BindingRevision,
+		})
 	}
 	next := make(map[string]Policy, len(b.policies))
 	for id, policy := range b.policies {

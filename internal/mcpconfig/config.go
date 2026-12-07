@@ -13,6 +13,8 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+
+	"botsteam/internal/safefile"
 )
 
 const MaxBytes = 128 * 1024
@@ -73,7 +75,7 @@ func (m *Manager) read() (map[string]Config, error) {
 	if os.IsNotExist(err) {
 		return out, nil
 	}
-	if err != nil || !st.Mode().IsRegular() || st.Mode().Perm()&0077 != 0 || st.Size() > MaxBytes {
+	if err != nil || !safefile.PrivateRegular(m.path, st) || st.Size() > MaxBytes {
 		return nil, errors.New("MCP configuration must be a private regular file <=128 KiB")
 	}
 	f, err := os.Open(m.path)
@@ -81,12 +83,17 @@ func (m *Manager) read() (map[string]Config, error) {
 		return nil, errors.New("read MCP configuration failed")
 	}
 	defer f.Close()
+	if opened, err := f.Stat(); err != nil || !os.SameFile(st, opened) {
+		return nil, errors.New("MCP configuration changed while opening")
+	}
 	raw, err := io.ReadAll(io.LimitReader(f, MaxBytes+1))
 	if err != nil || len(raw) > MaxBytes || json.Unmarshal(raw, &out) != nil || out == nil {
 		return nil, errors.New("invalid MCP configuration")
 	}
 	for _, c := range out {
-		if err := validate(c.Servers); err != nil {
+		// Old/imported files may exceed today's save limit. Keep validating
+		// every entry; only the private file size and Run limit bound their use.
+		if err := validateEntries(c.Servers); err != nil {
 			return nil, err
 		}
 	}
@@ -217,15 +224,12 @@ func writePrivate(path string, value any) error {
 	if err != nil || len(raw) > MaxBytes {
 		return errors.New("MCP configuration exceeds 128 KiB")
 	}
-	f, err := os.CreateTemp(filepath.Dir(path), ".mcp-*")
+	f, err := safefile.CreatePrivateTemp(filepath.Dir(path), ".mcp-")
 	if err != nil {
 		return errors.New("create private MCP file failed")
 	}
 	defer os.Remove(f.Name())
 	defer f.Close()
-	if f.Chmod(0600) != nil {
-		return errors.New("secure MCP file failed")
-	}
 	if _, err = f.Write(raw); err != nil {
 		return errors.New("write MCP file failed")
 	}
@@ -249,6 +253,10 @@ func validate(servers []Server) error {
 	if len(servers) > 16 {
 		return errors.New("at most 16 MCP servers per scope")
 	}
+	return validateEntries(servers)
+}
+
+func validateEntries(servers []Server) error {
 	seen := map[string]bool{}
 	for _, s := range servers {
 		if !namePattern.MatchString(s.ID) || strings.Contains(s.ID, "__") || seen[s.ID] {

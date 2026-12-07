@@ -33,6 +33,11 @@ func (e *Engine) ACPMemberRunActive(taskID, runID string) bool {
 	return e.acpRunActive(taskID, runID, func(s acpScope) bool { return !s.leader })
 }
 
+// ACPRunActive reports whether runID is the live ACP Run (Leader or member) of taskID.
+func (e *Engine) ACPRunActive(taskID, runID string) bool {
+	return e.acpRunActive(taskID, runID, func(acpScope) bool { return true })
+}
+
 func (e *Engine) acpRunActive(taskID, runID string, scope func(acpScope) bool) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()

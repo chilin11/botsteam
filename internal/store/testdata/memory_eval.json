@@ -1,0 +1,34 @@
+{
+  "memories": [
+    {"key": "browser_partition", "title": "右侧栏浏览器的登录会话保存在 persist:work-browser", "content": "Electron guest 页面使用 persist:work-browser 分区，重启后网站登录仍保存。不要改分区名。", "aliases": ["browser login persist"]},
+    {"key": "ua_rule", "title": "Browser guest user agent must stay real Chromium", "content": "Do not override the guest webContents user agent with a hand-written Chrome string; client hints would mismatch and sites may flag it."},
+    {"key": "playwright_shot", "title": "远端 Playwright 截图如何在工作台浏览器里目视", "content": "Vite fs.allow 只允许 apps/web，把 PNG 放到 node_modules/.glass-shot 再用 Browser 打开。"},
+    {"key": "gradle_tests", "title": "Android unit tests on the lumaphotos host", "content": "cd apps/android && gradle --offline -q testDebugUnitTest; results in app/build/test-results."},
+    {"key": "go_tests", "title": "Go 测试只跑改动包", "content": "用 go test ./internal/<pkg>/ -run <Name> 跑相关包，不跑全量；bundled Pi 测试依赖 resources/pi-engine/pi。"},
+    {"key": "checks_budget", "title": "checks.cjs large-file ratchet", "content": "node scripts/checks.cjs enforces line budgets; web/workbench.js must stay within its baseline, split instead of growing."},
+    {"key": "acp_memory", "title": "agy ACP runs share Pi's memory contract", "content": "ACP Runs get the same Memory reference data packet, recheck after compaction and memory_search receipts as Pi Bots."},
+    {"key": "release_build", "title": "桌面端发布构建是手动的", "content": "发布 BotsTeam 桌面端需要手动执行构建脚本，CI 不自动打包；签名证书在钥匙串。"},
+    {"key": "ssh_forward", "title": "SSH 项目里 localhost 指远端主机", "content": "Browser 打开 localhost 时通过远端端口转发访问 SSH 主机上的服务，不是本机。"},
+    {"key": "clipboard_perm", "title": "Electron clipboard permission prompt fix", "content": "Grant clipboard-sanitized-write in the session permission handler so the prompt disappears."},
+    {"key": "i18n_rule", "title": "新增界面文案必须走 i18n", "content": "web 下新增的中英文文案都放进 i18n 字典或组件 labels，切换语言时不能残留中文。"},
+    {"key": "loop_order", "title": "Loop scheduler runs the earliest due plan first", "content": "When several Loops are due at once, run the earliest due first so none starves."}
+  ],
+  "queries": [
+    {"query": "浏览器 登录 保存", "expect": ["browser_partition"]},
+    {"query": "persisted browser login after restart", "expect": ["browser_partition"]},
+    {"query": "user agent Chrome string", "expect": ["ua_rule"]},
+    {"query": "Playwright 截图 目视", "expect": ["playwright_shot"]},
+    {"query": "怎么跑 Android 单测 gradle", "expect": ["gradle_tests"]},
+    {"query": "只跑相关的 go test", "expect": ["go_tests"]},
+    {"query": "workbench.js 行数超出 checks", "expect": ["checks_budget"]},
+    {"query": "agy 记忆 memory contract", "expect": ["acp_memory"]},
+    {"query": "桌面端 发布 构建", "expect": ["release_build"]},
+    {"query": "SSH localhost 端口转发", "expect": ["ssh_forward"]},
+    {"query": "clipboard permission prompt", "expect": ["clipboard_perm"]},
+    {"query": "中英文 文案 i18n", "expect": ["i18n_rule"]},
+    {"query": "Loop 同时到期 饿死", "expect": ["loop_order"]},
+    {"query": "数据库 迁移 回滚", "expect": []},
+    {"query": "浏览器 主题 颜色", "expect": []},
+    {"query": "Kubernetes deployment rollback", "expect": []}
+  ]
+}

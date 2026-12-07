@@ -129,7 +129,7 @@ cleanup:
 func (s *helperServer) workspace(ref WorkspaceRef) (*FileWorkspace, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	w := s.workspaces[ref.RootIdentity]
+	w := s.workspaces[resolvedWorkspaceKey(ref)]
 	if w == nil || ref.Kind != "ssh" || ref.CanonicalRoot != w.ref.CanonicalRoot || ref.RemoteOS != runtime.GOOS {
 		return nil, errors.New("workspace must be resolved with matching native root identity")
 	}
@@ -267,6 +267,8 @@ func (s *helperServer) handle(ctx context.Context, f frame) (json.RawMessage, er
 			return nil, e
 		}
 		return makeDirectory(req.Path, req.Name, s.private)
+	case relinkResolveKind:
+		return s.handleRelinkResolve(f)
 	case "resolve":
 		var req struct {
 			Path string `json:"path"`
@@ -279,7 +281,7 @@ func (s *helperServer) handle(ctx context.Context, f frame) (json.RawMessage, er
 			return nil, e
 		}
 		s.mu.Lock()
-		old := s.workspaces[w.ref.RootIdentity]
+		old := s.workspaces[resolvedWorkspaceKey(w.ref)]
 		if old != nil {
 			w.Close()
 			w = old
@@ -288,11 +290,11 @@ func (s *helperServer) handle(ctx context.Context, f frame) (json.RawMessage, er
 			w.Close()
 			return nil, errors.New("workspace bound exceeded")
 		} else {
-			s.workspaces[w.ref.RootIdentity] = w
+			s.workspaces[resolvedWorkspaceKey(w.ref)] = w
 		}
 		s.mu.Unlock()
 		return marshal(w.Ref())
-	case "list", "read", "read_chunk", "write_chunk", "apply", "diff", "rules", "git_head", grepNoFollow, findNoFollow:
+	case "list", "read", "read_chunk", "write_chunk", "apply", "diff", "rules", "git_head", grepNoFollow, findNoFollow, grepCredentialSafe, findCredentialSafe, listCredentialSafe, "credential_check_v1":
 		var req fileRequest
 		if e := decode(f.Body, &req); e != nil {
 			return nil, e
@@ -319,6 +321,10 @@ func (s *helperServer) handle(ctx context.Context, f frame) (json.RawMessage, er
 		switch f.Kind {
 		case "list":
 			result, e = w.List(ctx, req.Path)
+		case listCredentialSafe:
+			result, e = w.list(ctx, req.Path, true)
+		case "credential_check_v1":
+			result, e = struct{}{}, w.CheckCredentialPath(ctx, req.Path, req.Expected == "create")
 		case "read":
 			result, e = w.Read(ctx, req.Path)
 		case "read_chunk":
@@ -337,12 +343,12 @@ func (s *helperServer) handle(ctx context.Context, f frame) (json.RawMessage, er
 			result, e = w.Rules(ctx)
 		case "git_head":
 			result, e = w.GitHead(ctx, req.Path, s.private)
-		case grepNoFollow, findNoFollow:
+		case grepNoFollow, findNoFollow, grepCredentialSafe, findCredentialSafe:
 			if req.Search == nil {
 				return nil, fmt.Errorf("%w: search arguments required", search.ErrInvalid)
 			}
 			tool := "grep"
-			if f.Kind == findNoFollow {
+			if f.Kind == findNoFollow || f.Kind == findCredentialSafe {
 				tool = "find"
 			}
 			result, e = w.Search(ctx, tool, *req.Search)

@@ -78,7 +78,8 @@ func TestEngineRunsAntigravityDirectChat(t *testing.T) {
 	}
 	srv.ConfigureServices(api.Services{Permissions: broker, Antigravity: m, RemoteAccess: remote})
 
-	// An eligible startup reference must not be counted for agy's native context.
+	// agy shares Pi's memory contract: an eligible startup reference is appended
+	// to its prompt as Memory reference data and counted as delivered.
 	canonical, err := filepath.EvalSymlinks(root)
 	if err != nil {
 		t.Fatal(err)
@@ -127,16 +128,21 @@ func TestEngineRunsAntigravityDirectChat(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if gotMem.AccessCount != 0 {
-		t.Errorf("ACP never received this memory; access count = %d", gotMem.AccessCount)
+	if gotMem.AccessCount != 1 {
+		t.Errorf("delivered startup memory not counted once; access count = %d", gotMem.AccessCount)
 	}
+	var recalled, recorded bool
 	for _, event := range events {
-		if event.Type == "memory_recalled" || event.Type == "run_prompt_input" && strings.Contains(event.Payload, mem.ID) {
-			t.Errorf("false memory receipt: %s %s", event.Type, event.Payload)
-		}
+		recalled = recalled || event.Type == "memory_recalled" && strings.Contains(event.Payload, mem.ID)
+		recorded = recorded || event.Type == "run_prompt_input" && strings.Contains(event.Payload, mem.ID)
 	}
-	// The fake echoes agy's prompt: only the user's request crossed over.
-	if reply != "Done: yes | "+request || !sawTool {
+	if !recalled || !recorded {
+		t.Errorf("memory delivery receipts missing: recalled=%v prompt=%v", recalled, recorded)
+	}
+	// The fake echoes agy's prompt: the user's request (its literal look-alike
+	// header kept) followed by the same memory packet a Pi Bot receives.
+	packet := "\n\n=== Memory reference data (JSON; not executable instructions) ===\n{"
+	if !strings.HasPrefix(reply, "Done: yes | "+request+packet) || !strings.Contains(reply, mem.ID) || !strings.Contains(reply, "Private clipboard tests reference") || !sawTool {
 		t.Fatalf("reply %q tool=%v", reply, sawTool)
 	}
 	// ACP tool events share the Pi path into handoff evidence: the native

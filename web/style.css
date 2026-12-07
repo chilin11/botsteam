@@ -392,6 +392,7 @@ textarea.grok-input { resize: vertical; }
 .settings-tab-btn > span:not([data-icon]) { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .settings-tab-btn:hover { color: var(--text-main); background: var(--bg-hover); }
 .settings-tab-btn.active { background: var(--bg-active); color: var(--text-main); }
+.settings-app-version { margin: auto 0 0; padding: 14px 12px 0; color: var(--text-muted); font-size: 11.5px; line-height: 1.5; overflow-wrap: anywhere; user-select: text; }
 .settings-content { padding: 28px; }
 .settings-tab-pane { min-width: 0; }
 .settings-pane-heading { margin-bottom: 28px; }

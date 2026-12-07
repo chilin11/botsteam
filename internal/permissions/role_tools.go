@@ -15,7 +15,7 @@ func (r Run) AllowsTool(name string) bool {
 	switch name {
 	case "read", "write", "edit", "grep", "find", "ls", "code_query":
 		group = "files"
-	case "bash", "powershell":
+	case "bash", "powershell", "task_wait", "task_stop":
 		group = "shell"
 	case "Browser", "BrowserPreview", "preview_file":
 		group = "browser"
@@ -32,7 +32,7 @@ func readOnlyBlockedTool(name string) bool {
 		return true
 	}
 	switch name {
-	case "write", "edit", "bash", "powershell", "computer_action", "plugin_call", "plugin_list", "memory_save", "memory_forget", "skill_save", "tool_search", "list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource":
+	case "write", "edit", "bash", "powershell", "task_stop", "computer_action", "plugin_call", "plugin_list", "memory_save", "memory_forget", "skill_save", "tool_search", "list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource":
 		return true
 	}
 	return false

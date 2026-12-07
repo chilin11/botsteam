@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"path"
 	"strings"
 	"unicode/utf8"
 
@@ -51,16 +52,36 @@ func sshRelative(root, p string, allowRoot bool) (string, error) {
 // matching stays in Pi; Go owns permissions, per-file leases and remote CAS.
 func (s *Server) serveSSHFile(ctx context.Context, w http.ResponseWriter, r *http.Request, run permissions.Run) {
 	var req struct {
-		Name   string `json:"name"`
-		CallID string `json:"call_id"`
-		Args   struct {
-			Path     string  `json:"path"`
-			Content  *string `json:"content"`
-			Expected string  `json:"expected_version"`
-		} `json:"args"`
+		Name    string          `json:"name"`
+		CallID  string          `json:"call_id"`
+		Purpose string          `json:"purpose"`
+		Raw     json.RawMessage `json:"args"`
 	}
-	if decode(r, &req) != nil || req.CallID == "" || (req.Name != "read" && req.Name != "write" && req.Name != "edit") || !run.AllowsTool(req.Name) {
+	if !decodeToolEnvelope(w, r, &req) {
+		return
+	}
+	if req.CallID == "" || (req.Name != "read" && req.Name != "write" && req.Name != "edit") || !run.AllowsTool(req.Name) || (req.Purpose != "" && (req.Name != "read" || req.Purpose != "read")) {
 		writeError(w, 403, "valid enabled SSH file tool required")
+		return
+	}
+	if !normalizeToolRequest(w, req.Name, &req.Raw) {
+		return
+	}
+	var args struct {
+		Path     string  `json:"path"`
+		Content  *string `json:"content"`
+		Expected string  `json:"expected_version"`
+	}
+	if json.Unmarshal(req.Raw, &args) != nil {
+		writeError(w, 400, "invalid file arguments")
+		return
+	}
+	if req.Name != "read" && (args.Content == nil || len(*args.Content) > remotessh.MaxTextBytes || !utf8.ValidString(*args.Content) || strings.ContainsRune(*args.Content, 0)) {
+		writeError(w, 400, "valid bounded UTF-8 content required")
+		return
+	}
+	if req.Name == "edit" && args.Expected == "" {
+		remoteError(w, remotessh.ErrVersionRequired)
 		return
 	}
 	p, io, err := s.sshRuntimeTarget(ctx, run)
@@ -69,7 +90,7 @@ func (s *Server) serveSSHFile(ctx context.Context, w http.ResponseWriter, r *htt
 		return
 	}
 	defer io.Close()
-	clean, err := sshRelative(p.Workspace.CanonicalRoot, req.Args.Path, false)
+	clean, err := sshRelative(p.Workspace.CanonicalRoot, args.Path, false)
 	if err != nil {
 		remoteError(w, err)
 		return
@@ -78,11 +99,48 @@ func (s *Server) serveSSHFile(ctx context.Context, w http.ResponseWriter, r *htt
 		writeError(w, 403, "runtime instruction files are immutable")
 		return
 	}
+	resource := remoteResource(p.Workspace.CanonicalRoot, clean)
+	class := permissions.ClassifyPath(clean)
+	operation := req.Name
+	if class == permissions.PathApprovalOnce {
+		if err = checkRemoteCredential(ctx, io, clean, req.Name == "write"); err != nil {
+			remoteError(w, err)
+			return
+		}
+		if req.Name == "read" {
+			operation = credentialSnapshotOperation(run, req.Purpose)
+		}
+	}
+	success := false
+	if req.Name != "read" {
+		if err = s.services.Permissions.BeginSSHFile(ctx, run, req.CallID, p.Workspace.AuthorityID, resource); err != nil {
+			writeError(w, 403, err.Error())
+			return
+		}
+		defer func() {
+			if success {
+				s.services.Permissions.Release(run, req.CallID)
+			} else {
+				s.services.Permissions.ReleaseFailed(run, req.CallID)
+			}
+		}()
+	}
+	if err = s.authorizeFileOperation(ctx, run, req.CallID, operation, resource, args.Expected, "Write remote file with version check. Project permissions apply; not an OS sandbox.", "file_write", class); err != nil {
+		writeError(w, 403, err.Error())
+		return
+	}
+	// No file content crosses SSH for a credential path before this approval.
 	before, err := io.Read(ctx, clean)
 	if req.Name == "read" {
 		if err != nil {
 			remoteError(w, err)
 			return
+		}
+		if class == permissions.PathApprovalOnce && operation == "edit" {
+			if err = s.services.Permissions.BindCredentialEditSnapshot(run, req.CallID, resource, before.Version); err != nil {
+				writeError(w, 403, err.Error())
+				return
+			}
 		}
 		writeJSON(w, 200, before)
 		return
@@ -94,53 +152,41 @@ func (s *Server) serveSSHFile(ctx context.Context, w http.ResponseWriter, r *htt
 		}
 		before.Version = "missing"
 	}
-	if req.Args.Content == nil || len(*req.Args.Content) > remotessh.MaxTextBytes || !utf8.ValidString(*req.Args.Content) || strings.ContainsRune(*req.Args.Content, 0) {
-		writeError(w, 400, "valid bounded UTF-8 content required")
-		return
-	}
-	expected := req.Args.Expected
-	if req.Name == "edit" && expected == "" {
-		remoteError(w, remotessh.ErrVersionRequired)
-		return
-	}
+	expected := args.Expected
 	if expected == "" {
 		expected = before.Version
 	}
-	resource := remoteResource(p.Workspace.CanonicalRoot, clean)
-	if err = s.services.Permissions.BeginSSHFile(ctx, run, req.CallID, p.Workspace.AuthorityID, resource); err != nil {
-		writeError(w, 403, err.Error())
-		return
-	}
-	success := false
-	defer func() {
-		if success {
-			s.services.Permissions.Release(run, req.CallID)
-		} else {
-			s.services.Permissions.ReleaseFailed(run, req.CallID)
-		}
-	}()
-	if err = s.services.Permissions.Ask(ctx, run, "file_write", resource, "Write remote file with version check. Project permissions apply; not an OS sandbox."); err != nil {
-		writeError(w, 403, err.Error())
-		return
-	}
-	if _, err = io.Apply(ctx, clean, expected, *req.Args.Content); err != nil {
+	if _, err = io.Apply(ctx, clean, expected, *args.Content); err != nil {
 		remoteError(w, err)
 		return
 	}
 	success = true
-	// The remote CAS proves the replaced version, so `before` is exact only when
-	// it is that same version (rules out a change between our read and Apply).
-	changes := s.observeWrite(run, req.Name, clean, before.Content, *req.Args.Content, before.Version != "missing", before.Version == expected)
-	writeJSON(w, 200, map[string]any{"ok": true, "path": req.Args.Path, "changes": changes})
+	changes := s.observeWrite(run, req.Name, clean, before.Content, *args.Content, before.Version != "missing", before.Version == expected)
+	writeJSON(w, 200, map[string]any{"ok": true, "path": args.Path, "changes": changes})
 }
+
+func checkRemoteCredential(ctx context.Context, io remotessh.WorkspaceIO, clean string, mayCreate bool) error {
+	checker, ok := io.(remotessh.CredentialPathChecker)
+	if !ok {
+		return remotessh.ErrHelperOutdated
+	}
+	return checker.CheckCredentialPath(ctx, clean, mayCreate)
+}
+
 func (s *Server) serveSSHTool(ctx context.Context, w http.ResponseWriter, r *http.Request, run permissions.Run) {
 	var req struct {
 		Name   string          `json:"name"`
 		CallID string          `json:"call_id"`
 		Args   json.RawMessage `json:"args"`
 	}
-	if decode(r, &req) != nil || req.CallID == "" || len(req.CallID) > 128 || !run.AllowsTool(req.Name) {
+	if !decodeToolEnvelope(w, r, &req) {
+		return
+	}
+	if req.CallID == "" || len(req.CallID) > 128 || !run.AllowsTool(req.Name) {
 		writeError(w, 403, "valid enabled SSH tool required")
+		return
+	}
+	if !normalizeToolRequest(w, req.Name, &req.Args) {
 		return
 	}
 	p, io, err := s.sshRuntimeTarget(ctx, run)
@@ -164,6 +210,16 @@ func (s *Server) serveSSHTool(ctx context.Context, w http.ResponseWriter, r *htt
 			return
 		}
 		if req.Name == "read" {
+			if permissions.ClassifyPath(clean) == permissions.PathApprovalOnce {
+				if err = checkRemoteCredential(ctx, io, clean, false); err != nil {
+					remoteError(w, err)
+					return
+				}
+				if err = s.services.Permissions.AskFileOnce(ctx, run, req.CallID, "read", remoteResource(p.Workspace.CanonicalRoot, clean)); err != nil {
+					writeError(w, 403, err.Error())
+					return
+				}
+			}
 			if sshImageFile(clean) {
 				// Images travel as raw verified bytes; the extension decodes and
 				// resizes them locally before they can reach a model request.
@@ -187,12 +243,21 @@ func (s *Server) serveSSHTool(ctx context.Context, w http.ResponseWriter, r *htt
 			}
 			writeJSON(w, 200, out)
 		} else {
+			if !allowSearchStart(w, clean) {
+				return
+			}
 			out, err := io.List(ctx, clean)
 			if err != nil {
 				remoteError(w, err)
 				return
 			}
-			writeJSON(w, 200, out)
+			kept := out[:0]
+			for _, entry := range out {
+				if path.Base(entry.Name) == entry.Name && visibleToolPath(path.Join(clean, entry.Name)) {
+					kept = append(kept, entry)
+				}
+			}
+			writeJSON(w, 200, kept)
 		}
 	case "grep", "find":
 		s.serveSSHSearch(ctx, w, io, req.Name, req.Args)

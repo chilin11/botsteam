@@ -49,9 +49,13 @@ var credentialLine = regexp.MustCompile(`(?i)(-----BEGIN [^-\n]*PRIVATE KEY|\b(?
 var opaqueToken = regexp.MustCompile(`[A-Za-z0-9+/=_-]{40,}`)
 var privatePath = regexp.MustCompile(`(?i)(?:^|[/\\. _-])(?:secrets?|credentials?|passwords?|tokens?|id_rsa|id_ed25519|\.npmrc|\.netrc)(?:[/\\. _-]|$)`)
 
+func auditSecret(text string) bool {
+	return strings.Contains(permissions.RedactAuditText(text), "[redacted]")
+}
+
 func newTurnPatch(tool string, run permissions.Run, name, before, after string, existed bool) turnPatch {
 	p := turnPatch{TaskID: run.TaskID, EmployeeID: run.EmployeeID, Tool: tool, Created: !existed, At: time.Now().UTC()}
-	if blockedPath(name) || privatePath.MatchString(name) || credentialLine.MatchString(before) || credentialLine.MatchString(after) {
+	if permissions.ClassifyPath(name) != permissions.PathNormal || privatePath.MatchString(name) || credentialLine.MatchString(before) || credentialLine.MatchString(after) || auditSecret(before) || auditSecret(after) {
 		p.omit("private")
 	}
 	return p
@@ -163,8 +167,22 @@ func (s *Server) PrepareLocalACPRun(ctx context.Context, task *core.Task, projec
 		}
 		setup.MCPSnapshot = snapshot
 	}
-	if err != nil || blockedPath(root) {
+	// Classify the directory components, not the drive letter or UNC volume.
+	rootComponents := strings.Trim(filepath.ToSlash(strings.TrimPrefix(root, filepath.VolumeName(root))), "/")
+	if err != nil || rootComponents != "" && blockedPath(rootComponents) {
 		return setup, nil // optional receipt; do not change ACP admission
+	}
+	// Optional: agy drives the Browser panel's page; on any failure it keeps
+	// its isolated headless browser, so ACP admission never depends on it.
+	if socket, closeBrowser, browserErr := s.prepareACPBrowser(ctx, task, project, emp, runID, root); browserErr == nil && socket != "" {
+		previous := setup.Cleanup
+		setup.ACPBrowserSocket = socket
+		setup.Cleanup = func() {
+			closeBrowser()
+			if previous != nil {
+				previous()
+			}
+		}
 	}
 	run := permissions.Run{TaskID: task.ID, EmployeeID: emp.ID, ProjectID: project.ID, RunID: runID, Root: root}
 	declaredRoot := filepath.Clean(project.RootPath)
@@ -173,7 +191,7 @@ func (s *Server) PrepareLocalACPRun(ctx context.Context, task *core.Task, projec
 		// a path outside the actual root, a symlink alias, or protected data.
 		name := raw
 		if filepath.IsAbs(name) {
-			if filepath.Clean(name) != name {
+			if filepath.ToSlash(filepath.Clean(name)) != filepath.ToSlash(name) {
 				return ""
 			}
 			rel, _ := filepath.Rel(root, name)

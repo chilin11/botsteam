@@ -98,7 +98,7 @@ func (e *Engine) execute(j *job) (result error) {
 			// No local path, stat or symlink resolution: the frozen target lives
 			// only on the verified SSH authority, never as a local fallback.
 		} else if core.IsDirectorylessProject(p) {
-			if t.Channel != core.ChannelDirect || t.Mode != core.ModeDirect || t.AssignedEmployeeID != p.DefaultEmployeeID || t.ParentID != "" {
+			if t.ParentID != "" || !e.admitDirectoryless(j.ctx, p, t.Channel, t.Mode, t.AssignedEmployeeID, t.ConversationID) {
 				cause = store.PreRunWorkspacePrepare
 				return errors.New("invalid directoryless direct task")
 			}
@@ -195,8 +195,10 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 		namespace = "ssh-"
 	}
 	var err error
-	plan, err = e.prepareMainHandover(j.ctx, t, p, emp, plan, namespace)
-	if err != nil {
+	if plan, err = e.prepareMainHandover(j.ctx, t, p, emp, plan, namespace); err != nil {
+		return err
+	}
+	if err = e.validateForkPlan(j.ctx, t, emp, plan); err != nil {
 		return err
 	}
 	if emp.IsACPEmployee() && plan.dir == "" && plan.id == "" {
@@ -272,14 +274,9 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 	if plan.kind == sessionDelegated { // a resume prompt carries no workspace status or skills catalog
 		nextMarker.WorkspaceMissing, nextMarker.SkillsSHA = plan.marker.WorkspaceMissing, plan.marker.SkillsSHA
 	}
-	if nativeACP {
-		nextMarker.Memory = nil
-		e.mu.Lock()
-		j.memory = nil // a preceding Pi attempt may have used the same job
-		e.mu.Unlock()
-	} else {
-		e.beginMemoryContext(j, plan)
-	}
+	// Pi and ACP share one memory contract: the same startup recall, reference
+	// pins, invalidation and recheck notices at each Go-controlled prompt.
+	e.beginMemoryContext(j, plan)
 	run := &core.Run{ID: runID, TaskID: t.ID, EmployeeID: emp.ID, ModelID: emp.ModelID, ThinkingLevel: emp.ThinkingLevel, Status: core.RunStarting, InputPrompt: runInput(t, prompt, refs, plan)}
 	e.mu.Lock()
 	if j.ctx.Err() != nil {
@@ -375,7 +372,7 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 		persist, cancelPersist := e.cleanupContext()
 		defer cancelPersist()
 		cleanup = persist
-		if prompted && !remoteUnknown && !nativeACP {
+		if prompted && !remoteUnknown {
 			e.persistMemoryAttempt(cleanup, j, plan, &nextMarker, promptAccepted)
 		}
 		// Only a clean yielded Run can safely retry a steer that Pi never
@@ -468,6 +465,7 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 			diagnosis = &core.PiFailure{Source: failure.Source, Code: failure.Code, Kind: failure.Kind, Detail: failure.Detail, Status: failure.Status, ResetSeconds: failure.ResetSeconds}
 		}
 		persistErr := e.store.FinalizeTaskWithReply(cleanup, t.ID, runID, status, rs, summary, reason, h, finalText, diagnosis)
+		persistErr = errors.Join(persistErr, e.finishCommandOrigin(cleanup, runID, j.ctx.Err() != nil || status == core.TaskCancelled, prompted && usageSettled && cleanupErr == nil && !remoteUnknown && rs == core.RunSettled && persistErr == nil))
 		// The full final reply and bounded handoff commit with the terminal event.
 		stopBeforeSnap()
 		captureTurnSnapshot(p, t, root, "after")
@@ -509,21 +507,17 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 	if core.LoopToolsAvailable(t, p) {
 		env["BOTSTEAM_LOOP_TOOLS"] = "1" // main Bot may schedule Loops (rechecked in Go)
 	}
-	sessionFile := ""
 	if core.IsDirectorylessProject(p) || missing.root != "" {
-		sessionFile = plan.file // Pi's --session-id lookup is scoped to CWD
 		missing.remember(plan.file)
-		if err = rebaseDirectorylessSession(sessionFile, root); err != nil {
-			return err
-		}
 	}
-	config := piruntime.Config{PiPath: e.opts.PiPath, WorkDir: root, AgentDir: e.opts.AgentDir, SystemPrompt: prompt.system, ExtensionPath: setup.ExtensionPath, Env: env, MCPSnapshot: setup.MCPSnapshot, ProviderID: emp.ProviderID, ModelID: emp.ModelID, ThinkingLevel: thinking, AutoCompaction: &emp.AutoCompact, SessionDir: plan.dir, SessionID: plan.id, SessionFile: sessionFile}
+	config := piruntime.Config{PiPath: e.opts.PiPath, WorkDir: root, AgentDir: e.opts.AgentDir, SystemPrompt: prompt.system, ExtensionPath: setup.ExtensionPath, Env: env, MCPSnapshot: setup.MCPSnapshot, ProviderID: emp.ProviderID, ModelID: emp.ModelID, ThinkingLevel: thinking, AutoCompaction: &emp.AutoCompact, SessionDir: plan.dir, SessionID: plan.id, SessionFile: plan.file}
 	config.OnStartupPhase = func(phase string) {
 		raw, _ := json.Marshal(map[string]string{"phase": phase})
 		_ = e.emit(j.ctx, t.ID, runID, "startup_phase", string(raw))
 	}
 	if nativeACP && !remote {
 		config.ACPFileDiff, config.ACPAsk = setup.ACPFileDiff, e.acpAsker(t.ID, runID)
+		config.ACPBrowserSocket = setup.ACPBrowserSocket
 	}
 	if coordinatingACP {
 		if setup.ACPCoordinatorSocket == "" {
@@ -540,7 +534,9 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 	config.Codemode = true
 	if setup.WorkDir != "" {
 		config.WorkDir = setup.WorkDir
-		config.SessionFile = plan.file
+	}
+	if err = verifyRunSession(emp, &config); err != nil {
+		return err
 	}
 	e.applyACP(&config, emp, remote)
 	if remote {
@@ -582,6 +578,11 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 	}
 	if effective == nil {
 		return errors.New("model configuration returned no confirmed settings")
+	}
+	if nativeACP && !acpContextContinued(t, plan, effective) {
+		// agy opened a new native context: nothing listed in the old memory
+		// cursor reached it, so recall starts over as for a fresh session.
+		e.resetMemoryContext(j)
 	}
 	if nativeACP && t.ParentID == "" {
 		nextMarker.ACPSessionID = effective.SessionID
@@ -680,18 +681,16 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 			turnPrompt = "Continue the same goal and acceptance criteria. Use the previous round's actual findings; correct remaining failures, check again where possible, and finish with exactly one LOOP_STATUS: COMPLETE, LOOP_STATUS: CONTINUE, or LOOP_STATUS: BLOCKED line. Do not repeat already completed work unnecessarily."
 		}
 		var packet memoryBoundary
-		if !nativeACP {
-			packet, err = e.prepareMemoryBoundary(j.ctx, j, t, p, round == 1 && plan.kind != sessionDelegated)
-			if err != nil {
-				return err
-			}
-			checkpointMarker := plan.marker
-			if promptAccepted {
-				checkpointMarker = nextMarker
-			}
-			packet = e.stageMemoryPrompt(j.ctx, j, plan, checkpointMarker, packet)
-			turnPrompt = packet.appendTo(turnPrompt)
+		packet, err = e.prepareMemoryBoundary(j.ctx, j, t, p, round == 1 && plan.kind != sessionDelegated)
+		if err != nil {
+			return err
 		}
+		checkpointMarker := plan.marker
+		if promptAccepted {
+			checkpointMarker = nextMarker
+		}
+		packet = e.stageMemoryPrompt(j.ctx, j, plan, checkpointMarker, packet)
+		turnPrompt = packet.appendTo(turnPrompt)
 		if round == 1 {
 			prompt.full = turnPrompt
 			run.InputPrompt = runInput(t, prompt, append(append([]core.InputReference(nil), refs...), packet.inputReferences()...), plan)
@@ -721,11 +720,9 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 			return fmt.Errorf("unexpected prompt disposition %q", disposition)
 		}
 		promptAccepted = true
-		if !nativeACP {
-			memoryCheckpoint := e.acceptMemoryBoundary(j, packet)
-			nextMarker.Memory = &memoryCheckpoint
-			e.recordMemoryDelivery(t.ID, runID, packet.inputReferences())
-		}
+		memoryCheckpoint := e.acceptMemoryBoundary(j, packet)
+		nextMarker.Memory = &memoryCheckpoint
+		e.recordMemoryDelivery(t.ID, runID, packet.inputReferences())
 		if round == 1 {
 			if markerErr := plan.writeMarker(nextMarker); markerErr != nil {
 				if err := e.emit(j.ctx, t.ID, runID, "session_warning", `{"code":"session_checkpoint_unavailable"}`); err != nil {

@@ -1,5 +1,7 @@
 // Botsteam's only Pi extension. Go owns identity, approvals and scheduling.
 // No SDK/Node service dependency; Pi's standalone extension loader executes it.
+import { attachMCP, MCP_RESOURCE_TOOLS } from "./control-mcp.ts";
+import { attachCommandJobs, commandBridgeTimeout, argumentBridge } from "./control-command.ts";
 const object = (properties = {}, required: string[] = []) => ({ type: "object", properties, required, additionalProperties: false });
 const text = { type: "string" };
 const goOps = ["go_search","go_symbol_references","go_package_api"];
@@ -180,7 +182,7 @@ export default async function (pi: any) {
   const enabled = (group: string) => configured === null || configured.includes(group);
   const toolGroup = (name: string) => {
     if (["read", "edit", "write", "grep", "find", "ls", "code_query"].includes(name)) return "files";
-    if (["bash", "powershell"].includes(name)) return "shell";
+    if (["bash", "powershell", "task_wait", "task_stop"].includes(name)) return "shell";
     if (["Browser", "BrowserPreview", "preview_file"].includes(name)) return "browser";
     if (["computer_screenshot", "computer_action"].includes(name)) return "computer";
     if (leaderOnly.has(name)) return "planning";
@@ -190,9 +192,11 @@ export default async function (pi: any) {
   // A resumed Pi session restores the loadout recorded in its transcript, so
   // tools added since (new features, re-enabled capabilities) would stay
   // inactive; re-activate every current tool, then apply the role filter.
+  // Select Pi's native tool, not a shell launcher. Pi itself handles the v1.8
+  // getShellConfig() command transport for Windows Bash; PowerShell is separate.
   const shellTool = process.platform === "win32" ? "powershell" : "bash";
   const otherShell = shellTool === "bash" ? "powershell" : "bash";
-  const readOnlyBlocked = new Set(["write", "edit", "bash", "powershell", "computer_action", "plugin_call", "plugin_list", "memory_save", "memory_forget", "skill_save", "tool_search", ...MCP_RESOURCE_TOOLS]);
+  const readOnlyBlocked = new Set(["write", "edit", "bash", "powershell", "task_stop", "computer_action", "plugin_call", "plugin_list", "memory_save", "memory_forget", "skill_save", "tool_search", ...MCP_RESOURCE_TOOLS]);
   const ownTools = new Set<string>(readOnly ? ["read"] : ["read", shellTool, "edit", "write"]);
   // Pi's built-in codemode (registered inactive) batches/chains tool calls in a
   // QuickJS sandbox; every nested call still passes the tool_call/tool_result
@@ -210,15 +214,17 @@ export default async function (pi: any) {
   installQuestionBarrier(pi);
   // Remove only our private identity from extension diagnostics; never print it.
   async function call(path: string, data: unknown, signal?: AbortSignal) {
-	const duration = path === "tool" && (data as any)?.name === "code_query" ? 1_800_000 : path === "tool" && (data as any)?.name === "GenerateImages" ? 750_000 : path === "ssh-tool" && (data as any)?.name === "bash" ? (Math.max(120, (data as any)?.args?.timeout || 120) + 160) * 1000 : 150_000;
+	const duration = path === "command-job" ? commandBridgeTimeout(data) : path === "tool" && (data as any)?.name === "code_query" ? 1_800_000 : path === "tool" && (data as any)?.name === "GenerateImages" ? 750_000 : path === "ssh-tool" && (data as any)?.name === "bash" ? (Math.max(120, (data as any)?.args?.timeout || 120) + 160) * 1000 : 150_000;
 	const timeout = AbortSignal.timeout(duration);
 	// Bundled Pi runs on Bun, whose fetch aborts after 300s by default; long SSH
 	// commands would fail early and fence the Run. Our signal is the only bound.
     const response = await fetch(`${url}/${path}`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` }, body: JSON.stringify(data), signal: signal ? AbortSignal.any([signal, timeout]) : timeout, timeout: false } as any);
     const result = await response.json();
-    if (!response.ok) throw Object.assign(new Error(result.error || `Botsteam request denied (${response.status})`), { status: response.status });
+    if (!response.ok) throw Object.assign(new Error(result.code ? `${result.error} (${result.code})` : result.error || `Botsteam request denied (${response.status})`), { status: response.status, code: result.code });
     return result;
   }
+  const managed = !sshTools && !readOnly && enabled("shell") && process.platform !== "win32" && process.env.BOTSTEAM_MANAGED_BASH === "1"
+    ? attachCommandJobs(pi, call, ownTools) : new Set<string>();
 	if (sshTools) {
 		const definitions: Record<string, any> = {
 			read: { description: "Read UTF-8 text on the SSH host through root-confined no-follow handles (512 KiB max). PNG/JPEG/GIF/WebP files (20 MiB max) return the image itself to image-capable models, resized like local read; save screenshots inside the project to view them. Paths are relative to the remote project. Use offset/limit for bounded line windows.", parameters: object({ path: text, offset: {type:"integer",minimum:1}, limit: {type:"integer",minimum:1,maximum:2000} }, ["path"]) },
@@ -227,9 +233,12 @@ export default async function (pi: any) {
 			grep: tools.grep, find: tools.find,
 			bash: { description: "Run a command on the SSH host in this project. Uses the remote account and toolchain, never local App keys. For root operations set sudo:true and put ONLY the root command in command (do not prefix sudo). Go asks for separate sudo approval and obtains passwords securely; NEVER ask for or embed passwords in chat/commands. Ordinary Shell permission alone does not authorize sudo:true. Noninteractive Bash, not a sandbox; no automatic retry or detachment. Long output retains head and tail within 128 KiB (omitted_bytes); older helpers keep a prefix only. Read images as files, not shell base64.", parameters: object({command:text, timeout:{type:"integer",minimum:1,maximum:21600}, sudo:{type:"boolean",description:"Default false. True runs the entire command as root through the managed sudo flow; requires separate approval."}},["command"]) },
 		};
-		for (const [name, definition] of Object.entries(definitions)) if (sshTools.includes(name) && (!readOnly || !readOnlyBlocked.has(name))) pi.registerTool({name,label:name,...definition,
+		for (const [name, definition] of Object.entries(definitions)) if (sshTools.includes(name) && (!readOnly || !readOnlyBlocked.has(name))) {
+      const bridge = name === "read" ? argumentBridge(name, definition.parameters, call) : undefined;
+      pi.registerTool({name,label:name,...definition,...bridge?.schema,
 			async execute(callID: string,args: any,signal?: AbortSignal,_onUpdate?: unknown,ctx?: any) {
-				const data = await call("ssh-tool",{name,call_id:callID,args: name === "read" ? {path:args.path} : args},signal);
+        if (bridge) args = await bridge.validate(args, signal);
+				const data = await call("ssh-tool",{name,call_id:callID,args},signal);
 				if (name === "read" && typeof data.image_base64 === "string") {
 					const { resizeImage } = await import("@earendil-works/pi-coding-agent");
 					return await sshImageRead(data, ctx?.model, resizeImage);
@@ -246,6 +255,7 @@ export default async function (pi: any) {
 				return {content:[{type:"text",text:JSON.stringify(data)}],details:undefined};
 			}
 		});
+    }
 	}
   // Keep the pinned native schemas; Go performs writes and observes real changes.
   // Native edit details contain full diff/patch; native write has no details.
@@ -255,8 +265,10 @@ export default async function (pi: any) {
     if (!enabled("files") || readOnly) continue;
     const definition = factory(process.cwd());
     ownTools.add(name);
-    pi.registerTool({ name, label: definition.label, description: definition.description, parameters: definition.parameters,
+    const bridge = argumentBridge(name, definition.parameters, call);
+    pi.registerTool({ name, label: definition.label, description: definition.description, ...bridge.schema,
       async execute(callID: string, args: any, signal?: AbortSignal) {
+        args = await bridge.validate(args, signal);
         let version: string | undefined, changes: any;
         const operations = {
           // Go alone creates directories and opens files after confinement checks.
@@ -288,7 +300,7 @@ export default async function (pi: any) {
     // codemode itself has no effect; each nested call is authorized on its own.
     if (event.toolName === "codemode") return codemode ? undefined : { block: true, reason: "codemode is disabled" };
 	if (sshTools) return sshTools.includes(event.toolName) ? undefined : {block:true,reason:"Tool unavailable for SSH; local execution is forbidden"};
-    if (event.toolName in fileTools || event.toolName in tools || event.toolName === "plugin_list") return;
+    if (managed.has(event.toolName) || event.toolName in fileTools || event.toolName in tools || event.toolName === "plugin_list") return;
     try {
       await call("authorize", { call_id: event.toolCallId, tool: event.toolName, input: event.input }, ctx.signal);
     } catch (error) {
@@ -296,7 +308,7 @@ export default async function (pi: any) {
     }
   });
   pi.on("tool_result", async (event: any) => {
-    if (event.toolName in fileTools || event.toolName in tools || event.toolName === "plugin_list" || event.toolName === "codemode") return;
+    if (managed.has(event.toolName) || event.toolName in fileTools || event.toolName in tools || event.toolName === "plugin_list" || event.toolName === "codemode") return;
 	if (sshTools) return;
     // Failed release must fail closed: Go retains the lease until run teardown.
     // A failed write/edit drops the file claim it created; successful ones keep it.
@@ -430,282 +442,6 @@ function attachModelObservation(pi: any, send: (body: any, signal: AbortSignal) 
     if (event?.message?.role === "assistant") await finish(event.message);
   });
   pi.on("agent_end", () => finish());
-}
-
-// BotsTeam MCP bridge: native Pi owns protocol, discovery and calls; this adds a
-// Run-pinned stdio transport, a private OAuth store, allowlist and bounded,
-// secret-scrubbed errors. Helpers between the markers are pure (no imports) and
-// unit-tested by scripts/mcp-control.test.cjs.
-// mcp-pure-begin
-const MCP_RESOURCE_TOOLS = ["list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource"];
-// Configured secret values (env, headers incl. bearer token words, URL query).
-function mcpSecrets(entries: any[]): string[] {
-  const out = new Set<string>();
-  const add = (value: any) => {
-    if (typeof value !== "string") return;
-    const text = value.trim();
-    for (const part of [text, ...text.split(/\s+/).filter(word => word.length >= 8)]) if (part.length >= 4) { out.add(part); out.add(encodeURIComponent(part)); }
-  };
-  for (const { config } of entries) {
-    Object.values(config?.env || {}).forEach(add); Object.values(config?.headers || {}).forEach(add);
-    try { if (config?.url) new URL(config.url).searchParams.forEach(add); } catch {}
-  }
-  return [...out].sort((a, b) => b.length - a.length);
-}
-function mcpRedact(value: any, secrets: string[], limit = 4096): string {
-  let text = String(value ?? "").slice(0, limit + 8192);
-  for (const secret of secrets) text = text.split(secret).join("[redacted]");
-  text = text.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, "").trim();
-  return text.length > limit ? `${text.slice(0, limit - 1)}…` : text;
-}
-// Server error text reaches the model, bounded and scrubbed; sign-in is user-only.
-function mcpErrorText(value: any, secrets: string[]): string {
-  const text = mcpRedact(value, secrets).replace(/\s*Run \/mcp to sign in\.?/g, "");
-  if (/requires sign-in|needs sign-in/i.test(text)) return `${text} The user must click Sign in under BotsTeam Settings → MCP; tasks never open a browser.`;
-  return text ? `MCP error (no successful operation is confirmed): ${text}` : "MCP tool failed or was cancelled; no successful operation is confirmed.";
-}
-// Minimal child environment; Windows tools need their system variables.
-function mcpChildEnv(platform: string, parent: Record<string, any>, extra: Record<string, string>) {
-  const keys = platform === "win32" ? ["PATH", "PATHEXT", "SystemRoot", "SystemDrive", "windir", "ComSpec", "TEMP", "TMP", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA", "ProgramData", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "CommonProgramFiles", "CommonProgramFiles(x86)", "USERNAME", "USERDOMAIN", "COMPUTERNAME", "OS", "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS", "LANG"] : ["PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "SHELL"];
-  const same = (a: string, b: string) => platform === "win32" ? a.toUpperCase() === b.toUpperCase() : a === b;
-  const env: Record<string, string> = {};
-  for (const key of keys) { const actual = Object.keys(parent).find(name => same(name, key)); if (actual && typeof parent[actual] === "string") env[actual] = parent[actual]; }
-  for (const [key, value] of Object.entries(extra || {})) { for (const name of Object.keys(env)) if (same(name, key)) delete env[name]; env[key] = value; }
-  return env;
-}
-// Windows: CreateProcess cannot run npx.cmd/uvx.cmd/.bat. Resolve via cwd+PATH+PATHEXT;
-// .cmd/.bat run through cmd.exe with cross-spawn's quoting (no other shell use).
-function mcpWindowsCommand(command: string, args: string[], cwd: string, env: Record<string, string>, exists: (file: string) => boolean) {
-  const get = (name: string) => { const key = Object.keys(env).find(k => k.toUpperCase() === name); return key ? env[key] : undefined; };
-  const exts = (get("PATHEXT") || ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean).map(ext => ext.toLowerCase());
-  const join = (dir: string, name: string) => !dir ? name : /^([A-Za-z]:)?[\\/]/.test(name) || /^[A-Za-z]:/.test(name) ? name : /[\\/]$/.test(dir) ? dir + name : `${dir}\\${name}`;
-  const pathLike = /[\\/]/.test(command) || /^[A-Za-z]:/.test(command);
-  const dirs = pathLike ? [cwd] : [cwd, ...(get("PATH") || "").split(";").map(dir => dir.replace(/^"|"$/g, "")).filter(Boolean)];
-  const own = (/\.[^.\\/]+$/.exec(command)?.[0] || "").toLowerCase();
-  let resolved = "";
-  search: for (const dir of dirs) for (const suffix of [...(own ? [""] : []), ...exts]) { const file = join(dir, command + suffix); if (exists(file)) { resolved = file; break search; } }
-  if (!resolved) return { file: command, args, verbatim: false };
-  const ext = (/\.[^.\\/]+$/.exec(resolved)?.[0] || "").toLowerCase();
-  if (ext !== ".cmd" && ext !== ".bat") return { file: resolved, args, verbatim: false };
-  const meta = /([()\][%!^"`<>&|;, *?])/g, shim = /node_modules[\\/]\.bin[\\/][^\\/]+\.cmd$/i.test(resolved);
-  const quote = (arg: string) => { const value = `"${String(arg).replace(/(\\*)"/g, '$1$1\\"').replace(/(\\*)$/, "$1$1")}"`.replace(meta, "^$1"); return shim ? value.replace(meta, "^$1") : value; };
-  return { file: get("COMSPEC") || "cmd.exe", args: ["/d", "/s", "/c", `"${[resolved.replace(meta, "^$1"), ...args.map(quote)].join(" ")}"`], verbatim: true };
-}
-// Probe result per server from registered tools, Pi's startup notices and transport diagnostics.
-function mcpProbeReport(names: string[], declared: Map<string, string[]>, notices: string[], diag: Map<string, string>, secrets: string[]) {
-  const lines = notices.join("\n").split("\n").map(line => line.trim()), timedOut = lines.some(line => /still connecting/i.test(line));
-  return names.map(id => {
-    const tools = declared.get(id) || [];
-    if (tools.length) return { id, state: "connected", tools };
-    const line = lines.find(text => text.startsWith(`${id}: `))?.slice(id.length + 2) || "";
-    if (/^needs sign-in/i.test(line)) return { id, state: "unavailable", tools, needs_sign_in: true, reason: "Sign-in required" };
-    const reason = diag.get(id) || line.replace(/^failed:\s*/i, "") || (timedOut ? "No response before the connection test timed out" : "");
-    return reason ? { id, state: "unavailable", tools, reason: mcpRedact(reason, secrets, 600) } : { id, state: "connected", tools };
-  });
-}
-// mcp-pure-end
-
-// Native mcp-auth.json layout in a BotsTeam-private file (never ~/.pi), with
-// proper-lockfile compatible "<file>.lock" directories shared with `pi mcp login`.
-function mcpTokenStore(path: string | undefined, fs: any, crypto: any, dirname: (p: string) => string) {
-  let memory = "{}";
-  const pause = (ms: number) => { try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); } catch { const end = Date.now() + ms; while (Date.now() < end) {} } };
-  const real = () => { try { return fs.realpathSync(path); } catch { return path as string; } };
-  const acquire = (lock: string, stale: number, wait: number) => {
-    for (const deadline = Date.now() + wait; ;) {
-      try { fs.mkdirSync(lock, { mode: 0o700 }); return; } catch (error: any) { if (error?.code !== "EEXIST") throw new Error("MCP token store lock failed"); }
-      try { if (Date.now() - fs.statSync(lock).mtimeMs > stale) { fs.rmdirSync(lock); continue; } } catch { continue; }
-      if (Date.now() > deadline) throw new Error("MCP token store is busy");
-      pause(25);
-    }
-  };
-  const withLock = (fn: (current: string) => { result: any; next?: string }) => {
-    if (!path) { const { result, next } = fn(memory); if (next !== undefined) memory = next; return result; }
-    const lock = `${real()}.lock`;
-    acquire(lock, 10000, 3000);
-    try {
-      let current = "{}"; try { current = fs.readFileSync(path, "utf8"); } catch {}
-      const { result, next } = fn(current);
-      if (next !== undefined) { const tmp = `${path}.${process.pid}.tmp`; fs.writeFileSync(tmp, next, { mode: 0o600 }); fs.renameSync(tmp, path); }
-      return result;
-    } finally { try { fs.rmdirSync(lock); } catch {} }
-  };
-  const parse = (text: string) => { try { const value = JSON.parse(text || "{}"); return value && typeof value === "object" && !Array.isArray(value) ? value : {}; } catch { return {}; } };
-  const serialize = (states: any) => `${JSON.stringify(states, null, 2)}\n`;
-  const keys = (name: string, url: string) => { const legacy = String(new URL(url)); return { key: `mcp__${name.replace(/-/g, "_")}|${legacy}`, legacy }; };
-  return {
-    forServer(name: string, url: string) {
-      const { key, legacy } = keys(name, url);
-      return {
-        load: () => withLock(current => { const states = parse(current); if (states[key] || !states[legacy]) return { result: states[key] }; states[key] = states[legacy]; delete states[legacy]; return { result: states[key], next: serialize(states) }; }),
-        save: (state: any) => withLock(current => { const states = parse(current); states[key] = state; return { result: undefined, next: serialize(states) }; }),
-        async withRefreshLock(fn: () => Promise<any>) {
-          if (!path) return fn();
-          const lock = `${dirname(real())}/mcp-auth-refresh-${crypto.createHash("sha256").update(key).digest("hex").slice(0, 16)}.lock`;
-          for (const deadline = Date.now() + 25000; ;) {
-            try { fs.mkdirSync(lock, { mode: 0o700 }); break; } catch (error: any) { if (error?.code !== "EEXIST") throw new Error("MCP token refresh lock failed"); }
-            try { if (Date.now() - fs.statSync(lock).mtimeMs > 20000) { fs.rmdirSync(lock); continue; } } catch { continue; }
-            if (Date.now() > deadline) throw new Error("MCP token refresh is busy");
-            await new Promise(resolve => setTimeout(resolve, 100));
-          }
-          const alive = setInterval(() => { try { const now = new Date(); fs.utimesSync(lock, now, now); } catch {} }, 5000);
-          try { return await fn(); } finally { clearInterval(alive); try { fs.rmdirSync(lock); } catch {} }
-        },
-      };
-    },
-    tokens(name: string, url: string) { const { key, legacy } = keys(name, url); const states = withLock(current => ({ result: parse(current) })); return (states[key] ?? states[legacy])?.tokens; },
-    remove() { return false; }, // sign-out is a Settings action (Go), never a Run's
-  };
-}
-
-// Child stays in Pi's pinned process group so Go can clean descendants before lease release.
-async function attachMCP(pi: any, path: string, probe: boolean) {
-  const fs = await import("node:fs");
-  const crypto = await import("node:crypto");
-  const { dirname } = await import("node:path");
-  const { spawn } = await import("node:child_process");
-  const { createMcpExtension, createToolSearchExtension } = await import("@earendil-works/pi-coding-agent");
-  const raw = JSON.parse(fs.readFileSync(path, "utf8"));
-  const entries = Object.entries(raw.mcpServers || {}).map(([name, config]: any) => ({name, config: probe ? {...config, exposure:"direct"} : config, source:"BotsTeam settings", scope:"global"}));
-  if (entries.length > 32) throw new Error("MCP snapshot exceeds server limit");
-  const allowed = new Set(entries.map(entry => entry.name)), secrets = mcpSecrets(entries);
-  const filters = new Map<string, string[]>(Object.entries(raw.botsteamAllowedTools || {}));
-  const declared = new Map<string, string[]>(), diag = new Map<string, string>(), notices: string[] = [];
-  const initialHooks: any[] = [], registered = new Map<string, string>(), resourceDefs = new Map<string, Map<number, any>>();
-  const credentials = mcpTokenStore(typeof raw.botsteamOAuthStore === "string" ? raw.botsteamOAuthStore : undefined, fs, crypto, dirname);
-  let frozen = false;
-  class RunStdio {
-    child: any; closed = false; buffer = Buffer.alloc(0); stderr = "";
-    listeners: any = {message:new Set(), error:new Set(), close:new Set()};
-    constructor(public name: string, public config: any) {}
-    onMessage(fn: any) { this.listeners.message.add(fn); return () => this.listeners.message.delete(fn); }
-    onError(fn: any) { this.listeners.error.add(fn); return () => this.listeners.error.delete(fn); }
-    onClose(fn: any) { this.listeners.close.add(fn); return () => this.listeners.close.delete(fn); }
-    emit(kind: string, value?: any) { for (const fn of this.listeners[kind]) fn(value); }
-    async start() {
-      if(this.child || this.closed) throw new Error("MCP transport is not startable");
-      const env = mcpChildEnv(process.platform, process.env, this.config.env || {}), args = (this.config.args || []).map(String);
-      const target = process.platform === "win32" ? mcpWindowsCommand(this.config.command, args, this.config.cwd || process.cwd(), env, (file: string) => { try { return fs.statSync(file).isFile(); } catch { return false; } }) : {file:this.config.command, args, verbatim:false};
-      const child = spawn(target.file,target.args,{cwd:this.config.cwd,env,detached:false,windowsHide:true,windowsVerbatimArguments:target.verbatim,stdio:["pipe","pipe","pipe"]});
-      this.child=child;
-      // stderr stays in memory only: a bounded, scrubbed tail explains failed connection tests.
-      child.stderr.on("data", (chunk: any) => { this.stderr = (this.stderr + chunk.toString("utf8")).slice(-4000); });
-      child.stdin.on("error", () => {});
-      child.stdout.on("data", (chunk: any) => {
-        this.buffer=Buffer.concat([this.buffer,chunk]);
-        if(this.buffer.length>8*1024*1024){this.emit("error",new Error("MCP message exceeds limit"));void this.close();return;}
-        let newline;
-        while((newline=this.buffer.indexOf(10))>=0){
-          const line=this.buffer.subarray(0,newline).toString("utf8").trim();this.buffer=this.buffer.subarray(newline+1);
-          if(!line)continue;
-          try{const message=JSON.parse(line);if(message?.jsonrpc!=="2.0")throw new Error();this.emit("message",message);}
-          catch{diag.set(this.name,"Server wrote non-JSON-RPC text to stdout (stdio servers must log to stderr)");this.emit("error",new Error("Invalid MCP message"));void this.close();return;}
-        }
-      });
-      child.once("close",(code: any,signal: any)=>{
-        if(this.closed)return;this.closed=true;
-        const tail=mcpRedact(this.stderr,secrets,400);
-        if(!diag.has(this.name))diag.set(this.name,`Process exited (${signal||`code ${code}`}) before finishing MCP setup${tail?`: ${tail}`:""}`);
-        this.emit("close");
-      });
-      await new Promise<void>((resolve,reject)=>{child.once("spawn",resolve);child.once("error",(error: any)=>{
-        const name=String(this.config.command).split(/[\\/]/).pop();
-        const text=error?.code==="ENOENT"?`Command not found: ${name}`:error?.code==="EACCES"?`Permission denied running ${name}`:`Could not start ${name} (${error?.code||"spawn error"})`;
-        diag.set(this.name,mcpRedact(text,secrets,600));this.emit("error",new Error(text));reject(new Error(text));});});
-    }
-    async send(message: any) {
-      if(this.closed||!this.child?.stdin.writable)throw new Error("MCP transport closed");
-      await new Promise<void>((resolve,reject)=>this.child.stdin.write(JSON.stringify(message)+"\n",(err: any)=>err?reject(new Error("MCP send failed")):resolve()));
-    }
-    async close() {
-      if(this.closed)return;this.closed=true;this.child?.stdin.end();this.child?.kill("SIGTERM");this.emit("close");
-      // Go's supervisor sends the final group SIGKILL after its 150ms grace.
-    }
-  }
-  const safeContext = (ctx: any) => new Proxy(ctx,{get(target,key){
-    if(key==="ui")return new Proxy(target.ui,{get(ui,method){if(method==="notify")return (message: any)=>{if(probe&&notices.length<64)notices.push(String(message).slice(0,8192));};const value=ui[method];return typeof value==="function"?value.bind(ui):value;}});
-    const value=target[key];return typeof value==="function"?value.bind(target):value;
-  }});
-  const guard = (definition: any, execute: (...args: any[]) => Promise<any>, extra: any = {}) => ({...definition,...extra,description:String(definition.description||"").slice(0,2048),
-    async execute(...args: any[]){
-      try{const result=await execute(...args);if(!result?.isError)return result;
-        return {isError:true,content:[{type:"text",text:mcpErrorText((result.content||[]).filter((part: any)=>part?.type==="text").map((part: any)=>part.text).join("\n"),secrets)}],details:undefined};}
-      catch(error: any){return {isError:true,content:[{type:"text",text:mcpErrorText(error?.message,secrets)}],details:undefined};}
-    }});
-  const allow = (name: string, exposure: string) => {
-    const previous = registered.get(name);
-    if (frozen && exposure === "direct" && previous !== "direct") return false; // a started Run never gains declared tools
-    if (previous === undefined && registered.size >= 128) return false;
-    registered.set(name, exposure); return true;
-  };
-  // Pi registers resource tools per extension instance; BotsTeam runs one per
-  // transport kind, so expose one merged tool that only reaches allowlisted servers.
-  const registerResource = (index: number, owners: Set<string>, definition: any) => {
-    if ([...owners].every(id => filters.has(id))) return;
-    const defs = resourceDefs.get(definition.name) || new Map<number, any>();
-    defs.set(index, {definition, owners}); resourceDefs.set(definition.name, defs);
-    const order = ["direct", "deferred", "codemode", "hidden"], exposure = [...defs.values()].map(d => d.definition.exposure || "direct").sort((a, b) => order.indexOf(a) - order.indexOf(b))[0];
-    if (!allow(definition.name, exposure)) return;
-    pi.registerTool(guard(definition, async (callID: string, params: any, ...rest: any[]) => {
-      const server = typeof params?.server === "string" ? params.server.trim() : "", live = [...(resourceDefs.get(definition.name)?.values() || [])];
-      if (server && !allowed.has(server)) throw new Error(`MCP server "${server}" is not enabled for this task`);
-      if (filters.has(server) || (!server && filters.size)) throw new Error("Select an unrestricted MCP server for resource access");
-      const owner = live.find(d => d.owners.has(server));
-      if (server || live.length < 2) return (owner || live[0]).definition.execute(callID, params, ...rest);
-      const key = definition.name === "list_mcp_resources" ? "resources" : "resourceTemplates", merged: any = {[key]: []};
-      for (const result of await Promise.all(live.map(d => d.definition.execute(callID, params, ...rest)))) {
-        const payload = result?.structuredContent || {}; merged[key].push(...(payload[key] || []));
-        if (payload.errors) merged.errors = [...(merged.errors || []), ...payload.errors];
-      }
-      const text = JSON.stringify(merged);
-      return {content:[{type:"text",text:text.length>20000?`${text.slice(0,20000)}… [truncated; pass server to page]`:text}],details:{server:"",tool:definition.name},structuredContent:merged};
-    }, {exposure}));
-  };
-  const adapter = (index: number, owners: Set<string>) => new Proxy(pi,{get(target,key){
-    if(key==="getMcpServers")return ()=>[];
-    if(key==="registerCommand"||key==="registerToolRenderer")return ()=>{};
-    if(key==="setActiveTools")return (names: string[])=>{if(!frozen)target.setActiveTools(names);};
-    if(key==="on")return (event: string,handler: any)=>{
-      if(event==="mcp_servers_change"||event==="turn_start")return;
-      if(event==="before_agent_start"){
-        initialHooks.push(handler);
-        if(!probe)target.on(event,(e: any,ctx: any)=>handler(e,safeContext(ctx)));
-      }else target.on(event,(e: any,ctx: any)=>handler(e,safeContext(ctx)));
-    };
-    if(key==="registerTool")return (definition: any)=>{
-      const name=String(definition?.name||"");
-      if(JSON.stringify(definition?.parameters||{}).length>65536)return;
-      if(MCP_RESOURCE_TOOLS.includes(name))return registerResource(index,owners,definition);
-      const match=/^mcp__([a-z][a-z0-9_]{0,63})__(.+)$/.exec(name);
-      if(match && filters.has(match[1]) && !filters.get(match[1])!.includes(match[2]))return;
-      if(!match||!allowed.has(match[1])||!owners.has(match[1])||!allow(name,definition.exposure||"direct"))return;
-      if(definition.exposure!=="hidden"){const names=declared.get(match[1])||[];if(!names.includes(match[2]))names.push(match[2]);declared.set(match[1],names);}
-      target.registerTool(guard(definition,(...args: any[])=>definition.execute(...args),{namespace:{name:`mcp__${match[1]}`}}));
-    };
-    const value=target[key];return typeof value==="function"?value.bind(target):value;
-  }});
-  // deferred servers are reached through native tool_search (each search is authorized by Go).
-  if(!probe&&entries.some(entry=>entry.config.exposure==="deferred"))createToolSearchExtension()(pi);
-  ["stdio","http"].forEach((type,index)=>{
-    const servers=entries.filter(entry=>entry.config.type===type);if(!servers.length)return;
-    createMcpExtension({loadConfig:()=>({servers,errors:[],autoEnableCodemode:false}),startupWaitMs:20000,credentials,
-      updateConfig:()=>{throw new Error("Manage MCP in BotsTeam Settings");},openUrl:()=>{throw new Error("Sign in from BotsTeam Settings → MCP");},
-      ...(type==="stdio"?{createTransport:(entry: any)=>new RunStdio(entry.name,entry.config)}:{})
-    })(adapter(index,new Set(servers.map(entry=>entry.name))));
-  });
-  if(probe)pi.on("session_start",async (_event: any,ctx: any)=>{
-    const event={systemPromptOptions:{sections:{}}};
-    for(const handler of initialHooks)await handler(event,safeContext(ctx));
-    await new Promise(resolve=>setTimeout(resolve,150)); // let Pi report failed/sign-in states
-    frozen=true;
-    const servers=mcpProbeReport(entries.map(entry=>entry.name),declared,notices,diag,secrets);
-    for(const server of servers){
-      const missing=filters.get(server.id)?.filter(name=>!server.tools.includes(name));
-      if(server.state==="connected" && missing?.length){server.state="unavailable";server.reason=`Configured tools not advertised: ${missing.join(", ")}`.slice(0,600);}
-    }
-    ctx.ui.notify(JSON.stringify({type:"botsteam_mcp_probe",data:{servers}}));
-  });
-  else pi.on("before_agent_start",()=>{frozen=true;});
 }
 
 // A decision is a serial barrier, not consent for actions planned before it.

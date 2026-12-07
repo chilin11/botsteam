@@ -282,5 +282,5 @@ func (s *Server) serveRemote(w http.ResponseWriter, r *http.Request) {
 	if !identity.Bearer {
 		r = r.WithContext(engine.InteractiveMacRequest(r.Context()))
 	}
-	s.mux.ServeHTTP(w, r)
+	s.serveWorkbench(w, r)
 }

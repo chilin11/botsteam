@@ -31,6 +31,7 @@ type Server struct {
 	security      *securityState
 	services      Services
 	projectMu     sync.Mutex
+	publications  ProjectPublicationGate
 	employeeMu    sync.Mutex // serialize partial profile updates across both upsert routes
 	mcpProbeMu    sync.Mutex
 	imageMu       sync.Mutex
@@ -66,6 +67,9 @@ func NewServer(s *store.Store, eng *engine.Engine, webFS fs.FS, workspaceRoot ..
 	srv.mux.HandleFunc("POST /api/computer-use/permissions", srv.computerPermissions)
 	srv.imageGenerationRoutes()
 	srv.webSearchRoutes()
+	srv.RegisterCommandJobRoutes()
+	srv.forkRoutes()
+	srv.RegisterProjectRelinkRoutes(srv.productionRelinkDeps())
 	return srv
 }
 
@@ -86,6 +90,8 @@ func (s *Server) routes() {
 		}
 		ids, activity := s.engine.LiveProjectActivity(pending)
 		writeJSON(w, http.StatusOK, map[string]any{
+			"app_version":           s.services.AppVersion,
+			"app_build":             s.services.AppBuild,
 			"active_runs":           s.engine.ActiveCount(),
 			"live_runs":             runs,
 			"live_jobs":             jobs,
@@ -157,6 +163,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/memories/{id}", s.handleGetMemory)
 	s.mux.HandleFunc("POST /api/memories", s.handleCreateMemory)
 	s.mux.HandleFunc("POST /api/memories/{id}/review", s.handleReviewMemory)
+	s.mux.HandleFunc("POST /api/memories/{id}/helpful", s.handleMemoryHelpful)
 	s.mux.HandleFunc("GET /api/memories/{id}/revisions/{revision}", s.handleMemoryRevision)
 	s.mux.HandleFunc("GET /api/events", s.handleSSEEvents)
 
@@ -181,12 +188,10 @@ func (s *Server) handleListProjects(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	visible := make([]core.Project, 0, len(projects))
-	for _, p := range projects {
-		if !core.IsDirectorylessProject(&p) {
-			p.RootMissing = core.LocalRootUnavailable(&p) != nil
-			visible = append(visible, p)
-		}
+	visible, err := s.listProjectBindings(r.Context(), projects)
+	if err != nil {
+		writeError(w, 500, "project bindings unavailable")
+		return
 	}
 	writeJSON(w, http.StatusOK, visible)
 }

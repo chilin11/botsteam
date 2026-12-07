@@ -239,6 +239,8 @@ public final class MainActivity extends Activity {
             restoreChat = state.getBoolean("chat"); restoreProject = state.getString("project", "");
             restoreConversation = state.getString("conversation", ""); restoreBot = state.getString("bot", "");
             restoreTeam = state.getBoolean("team", true);
+            JSONObject chosen = ChatState.json(state.getString("explicit_targets", "{}"));
+            for (java.util.Iterator<String> keys = chosen.keys(); keys.hasNext(); ) { String key = keys.next(); explicitTargets.put(key, chosen.optString(key)); }
         }
         boolean shared = isConnectionShare(getIntent()), pairing = isPairingLink(getIntent());
         connectionScreen(null, !shared && !pairing && (state == null || state.getBoolean("connected")));
@@ -737,10 +739,17 @@ public final class MainActivity extends Activity {
     private void loadStatus() {
         ApiClient client = api; if (client == null) return;
         call(() -> client.getObject("/api/status"), status -> {
+            computerVersion = computerVersion(status);
             setACPSSHReady(status);
             updateDrawerActivity(status);
             refreshDrawer();
         }, ignored -> { setACPSSHReady(null); updateDrawerActivity(null); refreshDrawer(); });
+    }
+    /** The connected computer's build (desktop Settings shows the same stamp); empty for older hosts. */
+    private String computerVersion = "";
+    static String computerVersion(JSONObject status) {
+        String version = s(status, "app_version").trim(), build = s(status, "app_build").trim();
+        return version.isEmpty() ? "" : version + (build.isEmpty() ? "" : " · " + build);
     }
     private JSONObject find(JSONArray values, String id) {
         if (values == null || id == null || id.isEmpty()) return null;
@@ -1466,7 +1475,7 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onSaveInstanceState(Bundle out) {
         saveDraft(); out.putBoolean("connected", api != null); out.putBoolean("chat", inChat);
-        out.putBoolean("team", team);
+        out.putBoolean("team", team); out.putString("explicit_targets", new JSONObject(explicitTargets).toString());
         out.putString("project", project == null ? "" : s(project, "id")); out.putString("conversation", conversation == null ? "" : s(conversation, "id")); out.putString("bot", botId); super.onSaveInstanceState(out);
     }
     @Override protected void onDestroy() {
@@ -1518,6 +1527,7 @@ public final class MainActivity extends Activity {
         drafts.setLastView(api.origin(), object("project", s(project, "id"), "conversation", direct ? "" : s(conversation, "id"), "bot", botId, "team", team));
         if (drawerOpen) closeDrawerNow();
         syncTotals(); showShell();
+        followConversationTarget(); // a cached thread already knows its rounds
         // Opening a row joins recent reads rather than invalidating them. Only the transcript is view-scoped.
         long now = android.os.SystemClock.elapsedRealtime();
         boolean cached = chat.loaded && !chat.tasksFailed && now - chat.lastRead < HOT_MS;
@@ -1692,12 +1702,12 @@ public final class MainActivity extends Activity {
         } else {
             String leader = s(project, "leader_employee_id");
             if (targetAvailable(find(bots, leader), true)) content.addView(ui.sheetRow(avatar(leader, 30), t("团队", "Team"), getString(R.string.team_coordinated_by, name(leader)), team, () -> {
-                holder[0].dismiss(); team = true; botId = leader.isEmpty() ? botId : leader; rememberTarget(); updateComposer();
+                holder[0].dismiss(); team = true; botId = leader.isEmpty() ? botId : leader; chooseExplicitTarget("team"); rememberTarget(); updateComposer();
             }));
             for (int i = 0; i < bots.length(); i++) {
                 JSONObject bot = bots.optJSONObject(i); if (!targetAvailable(bot)) continue; String id = s(bot, "id");
                 content.addView(ui.sheetRow(avatar(id, 30), name(id), s(bot, "model_id"), !team && botId.equals(id), () -> {
-                    holder[0].dismiss(); team = false; botId = id; rememberTarget(); updateComposer();
+                    holder[0].dismiss(); team = false; botId = id; chooseExplicitTarget(id); rememberTarget(); updateComposer();
                 }));
             }
         }
@@ -1706,6 +1716,30 @@ public final class MainActivity extends Activity {
     }
     private void rememberTarget() {
         if (api != null && inChat && !direct) drafts.setLastView(api.origin(), object("project", s(project, "id"), "conversation", s(conversation, "id"), "bot", botId, "team", team));
+    }
+    /** Targets the user picked on this phone, per conversation (bounded): they win over the history default. */
+    private final LinkedHashMap<String, String> explicitTargets = new LinkedHashMap<>();
+    private void chooseExplicitTarget(String target) {
+        String cid = s(conversation, "id");
+        if (direct || cid.isEmpty()) return;
+        explicitTargets.remove(cid); explicitTargets.put(cid, target);
+        if (explicitTargets.size() > 200) explicitTargets.remove(explicitTargets.keySet().iterator().next());
+    }
+    /**
+     * Follow the desktop's target for this conversation once its rounds are known: an explicit
+     * phone choice, else the newest root round (a single-Bot round keeps that Bot, otherwise Team).
+     * Before that the default stays as entered; nothing is guessed for an unloaded thread.
+     */
+    private void followConversationTarget() {
+        if (!inChat || direct || sending || chat == null || !chat.loaded) return;
+        String cid = s(conversation, "id");
+        if (cid.isEmpty() || !cid.equals(chat.conversation)) return;
+        String target = explicitTargets.containsKey(cid) ? explicitTargets.get(cid) : chat.latestRootTarget();
+        if (target == null) return;
+        boolean wantTeam = "team".equals(target);
+        String leader = s(project, "leader_employee_id"), wantBot = wantTeam ? (leader.isEmpty() ? botId : leader) : target;
+        if (wantTeam == team && wantBot.equals(botId)) return;
+        team = wantTeam; botId = wantBot; rememberTarget(); updateComposer();
     }
     private void chatMenu() {
         LinearLayout content = ui.column(0); content.setPadding(0, ui.dp(4), 0, ui.dp(8)); Dialog[] holder = new Dialog[1];
@@ -1960,7 +1994,7 @@ public final class MainActivity extends Activity {
         callOn(transcriptWorker, () -> chat == selected ? client.getArray("/api/tasks?" + chatQuery(selected)) : null, values -> {
             if (chat != selected || scopeEpoch != epoch || values == null) return;
             selected.tasks(values); selected.tasksFailed = false; selected.lastRead = android.os.SystemClock.elapsedRealtime();
-            if (inChat) { syncTotals(); renderMessages(false); renderInbox(); updateStreamStatus(); refreshDetail(); refreshTasks(); }
+            if (inChat) { followConversationTarget(); syncTotals(); renderMessages(false); renderInbox(); updateStreamStatus(); refreshDetail(); refreshTasks(); }
             finishTaskRead(selected);
         }, error -> {
             if (chat != selected || scopeEpoch != epoch) return;
@@ -3220,6 +3254,7 @@ public final class MainActivity extends Activity {
         JSONObject args = tool.optJSONObject("args"); String name = s(tool, "toolName");
         String target = s(args, "command"); if (target.isEmpty()) target = s(args, "path"); if (target.isEmpty()) target = s(args, "pattern");
         if (target.isEmpty()) target = s(args, "query"); if (target.isEmpty()) target = s(args, "title");
+        if (target.isEmpty()) target = s(args, "url"); if (target.isEmpty()) target = s(args, "action"); // Browser rows: page address (origin+path), else the action
         if (target.isEmpty() && (name.equals("read") || name.equals("write") || name.equals("edit"))) target = t("未知文件", "Unknown file");
         LinearLayout box = ui.column(0); box.setBackground(detailCard());
         LinearLayout.LayoutParams boxParams = new LinearLayout.LayoutParams(-1, -2); boxParams.bottomMargin = ui.dp(8); box.setLayoutParams(boxParams);
@@ -3245,7 +3280,7 @@ public final class MainActivity extends Activity {
         box.addView(head);
         if (open) {
             LinearLayout more = ui.column(0); more.setPadding(ui.dp(33), 0, ui.dp(10), ui.dp(10));
-            if (args != null) for (String field : new String[]{"command", "path", "pattern", "glob", "query", "title", "assigned_employee_id", "offset", "limit"}) {
+            if (args != null) for (String field : new String[]{"command", "path", "pattern", "glob", "query", "title", "action", "url", "assigned_employee_id", "offset", "limit"}) {
                 String valueText = s(args, field); if (valueText.isEmpty()) continue;
                 TextView k = ui.single(fieldLabel(field), 11, ui.dim); k.setPadding(0, ui.dp(4), 0, ui.dp(2)); more.addView(k);
                 TextView v = ui.mono(field.equals("assigned_employee_id") ? name(valueText) : valueText, 12, ui.ink); v.setTextIsSelectable(true); more.addView(v);
@@ -4027,6 +4062,10 @@ public final class MainActivity extends Activity {
         note.setPadding(ui.dp(12), ui.dp(8), ui.dp(12), 0); body.addView(note);
         TextView version = ui.single("BotsTeam " + BuildConfig.VERSION_NAME + " · Android " + Build.VERSION.RELEASE, 12.5f, ui.dim); version.setGravity(Gravity.CENTER);
         version.setPadding(0, ui.dp(18), 0, 0); body.addView(version, new LinearLayout.LayoutParams(-1, -2));
+        if (!computerVersion.isEmpty()) {
+            TextView computer = ui.text(t("电脑 BotsTeam ", "Computer BotsTeam ") + computerVersion, 12.5f, ui.dim); computer.setGravity(Gravity.CENTER);
+            computer.setPadding(0, ui.dp(4), 0, 0); body.addView(computer, new LinearLayout.LayoutParams(-1, -2));
+        }
     }
     private ScrollView settingsScroll;
     private LinearLayout settingsBody(LinearLayout frame) {

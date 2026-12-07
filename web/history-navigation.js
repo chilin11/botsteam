@@ -68,6 +68,8 @@
     return true;
   };
   window.BotsTeamHistoryNavigation.init = options => {
+    window.BotsTeamForkReply?.attach(options); // Fork opens its branch with the same navigation primitives.
+    window.BotsTeamCommandJobs?.attach(options); // authenticated workbench API for job state/stop
     const search = new window.BotsTeamHistorySearch({...options, onOpen:window.BotsTeamHistoryNavigation(options)});
     search.init(document.getElementById("btn-history-search"));
     // The sidebar box filters projects/team as you type; one row (or Enter) carries

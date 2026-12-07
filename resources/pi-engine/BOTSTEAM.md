@@ -1,7 +1,7 @@
 # Pi Engine Directory
 
-**Pinned Pi version: v1.6.0** (official `earendil-works/pi` release, source commit `faac585884ae2c013a6b1400f3e9e77f10b34bac`).
-The single source of truth is the `version` field in [`darwin.json`](darwin.json). [`windows.json`](windows.json) and `internal/remotessh/manifest.go` must carry the same version. `scripts/pi-engine.test.cjs` enforces this.
+**Pinned Pi version: v1.8.0** (official `earendil-works/pi` release, source commit `867444aa64f64a5dd69efe74a620530fa5fd37ea`).
+[`darwin.json`](darwin.json) and [`windows.json`](windows.json) must pin the same official release; `scripts/pi-engine.test.cjs` enforces this. SSH projects run the local Pi engine, not a separate remote Pi release.
 
 Pi is the only coding engine. The app must not substitute a PATH/npm wrapper or require the user to install Node or Pi.
 
@@ -19,11 +19,27 @@ node scripts/pi-engine.cjs verify                  # never executes Pi; build/CI
 node scripts/pi-engine.cjs install [--archive F]   # download (or use F), verify, replace tree, record inventory
 ```
 
-`verify` rejects missing, modified, unlisted or linked files, a non-arm64 Mach-O, a missing executable bit, a `package.json` version that differs from the pin, and any file over **100 MiB**. The tree is tracked in git, and GitHub refuses larger files. The v1.6.0 executable is about 98.7 MiB. If a future release crosses the limit, the engine must move out of git (for example, downloaded at build time like Windows) before upgrading.
+`verify` rejects missing, modified, unlisted or linked files, a non-arm64 Mach-O, a missing executable bit, a `package.json` version that differs from the pin, and any file over **100 MiB**. The tree is tracked in git, and GitHub refuses larger files. The v1.8.0 executable is 103,640,930 bytes (about 98.8 MiB). If a future release crosses the limit, the engine must move out of git (for example, downloaded at build time like Windows) before upgrading.
 
 `scripts/build-app.sh` runs `verify` and copies the whole directory into `BotsTeam.app/Contents/Resources/pi-engine/`. It then explicitly signs and verifies the **bundled copy** of `pi` and of every `native/**/*.node`, and asserts that the bundled `pi --version` equals the pinned version before signing the outer app. The tracked source files are not modified. Signing changes the bundled bytes, so their hashes will not equal the inventory. This is not notarization or proof of macOS TCC permissions.
 
 Do not execute the unsigned repository `pi` right before git operations. Read its version from `package.json` or from the signed app copy instead.
+
+## BotsTeam integration decisions (v1.6.0 → v1.8.0)
+
+- v1.7.0 removed installation/update reporting and the `enableInstallTelemetry` and `PI_TELEMETRY` controls. The Pi runtime no longer injects those controls; this change does not alter independent analytics or update-check settings.
+- BotsTeam's `GenerateImages` calls the configured provider directly. Its distinct image protocols `openrouter-chat-images` → `POST <base>/chat/completions` and `openrouter-images` → `POST <base>/images` match Pi v1.8.0. Neither changes the chat model, retries on the other route, nor follows image URLs. Existing `openai-images` and `google-generative-ai` settings are unchanged. Pi itself migrates v1.7.0 image-model-store entries; hand-written Pi `models.json` image entries using the former chat API name must be renamed manually as upstream documents. BotsTeam does not rewrite those files.
+- On Windows, Pi's native Bash launcher uses the exported `SHELL_COMMAND_ENV_VAR` (`PI_BASH_COMMAND`) when `getShellConfig()` returns `commandTransport: "env"`. Legacy WSL launchers use stdin; other shells may keep argv. BotsTeam does not call `getShellConfig()` or append a Bash command to its args. It selects Pi's native `powershell` tool on Windows; stdio MCP children use the configured executable/argument array, separately.
+
+### MCP interface and recovery boundaries
+
+The v1.8.0 coding-agent public entry point exports `createMcpExtension(options?: McpExtensionOptions): ExtensionFactory` and the `McpExtensionOptions` and `McpTransportFactory` types. Options are `loadConfig`, `createTransport`, `credentials`, `logPath`, `openUrl`, `updateConfig`, and `startupWaitMs` (default 10 s for direct tools). `McpTransportFactory(entry, cwd, authProvider)` synchronously returns a new `McpTransport` for each connection attempt. BotsTeam keeps its explicit Run snapshot, private credentials, own stdio factory, and tool filter. Native commands/config mutation are not exposed by the Run adapter.
+
+- `McpServerConnection` lazily reconnects on the next use after a disconnect. Opening HTTP connections retries transient failures with 250 ms and 1 s delays; transient HTTP reads may retry once. A server-confirmed expired session (POST 404 **with** session ID) permits one fresh-session replay. Other ambiguous tool failures are not automatically replayed. `/mcp reconnect` and OAuth re-connect exist in the full Pi extension; BotsTeam owns its own sign-in flow instead of exposing the native menu.
+- The Streamable HTTP transport resumes dropped SSE streams with event IDs via `Last-Event-ID` (bounded exponential retry; defaults 1 s, 30 s cap, five retries). That is **not** fallback to the legacy standalone SSE transport: Pi explicitly rejects legacy SSE configuration and the stock transport factory selects only stdio or Streamable HTTP.
+- Pi also negotiates the stateless MCP `2026-07-28` revision via `server/discover` when `initialize` is rejected, with a one-time fresh stdio restart in the applicable non-timeout case. That is protocol negotiation, not transport fallback. For stateless tool changes, Pi reopens `subscriptions/listen`; BotsTeam still does not grant newly discovered direct tools after the Run starts.
+
+Sources: v1.8.0 `packages/coding-agent/src/index.ts`, `extensions/mcp/{index,runtime}.ts` under the same `src`, and `packages/mcp/src/{config.ts,transports/streamable-http.ts}`. These are source-level capabilities, not a guarantee of app diagnostics, background health checks, transport fallback, or recovery on every server.
 
 ## BotsTeam integration decisions (v1.5.2 → v1.6.0)
 
@@ -58,17 +74,16 @@ The release/source comparison found no RPC command or extension-event name chang
 
 ### Upgrading
 
-1. Take the new tag, source commit, `SHA256SUMS` hash and darwin-arm64 asset size and SHA-256 from the official release. Write them into `darwin.json`.
-2. Run `node scripts/pi-engine.cjs install` to download, check size and hash, replace the tree and rewrite the inventory.
-3. Update `windows.json` (x64/arm64 asset hashes and sizes) and `internal/remotessh/manifest.go` (linux/darwin/windows asset hashes and sizes) to the same version.
-4. Diff the RPC commands, extension events and provider wire format against the previous version. `resources/extensions/control.ts` hooks depend on them. Then run the Node, Go and Chromium suites with `BOTSTEAM_PI_PATH="$PWD/resources/pi-engine/pi"`.
+1. Pin the tag, source commit, `SHA256SUMS` hash and the official archive sizes and hashes in `darwin.json` and `windows.json`.
+2. Run `node scripts/pi-engine.cjs install` to download, check size and hash, replace the macOS tree and rewrite its inventory.
+3. Diff the RPC commands, extension events and provider wire format against the previous version. Run the focused manifest and Go checks, using an isolated copy of the complete Pi tree for runtime smoke tests.
 
 ## Windows x64: downloaded at build time
 
-`windows.json` pins the official Pi **v1.6.0 full Windows archive**: its byte count and SHA-256, source commit, checksum-list provenance and required companion assets. ARM64 metadata is recorded for audit only; native BotsTeam ARM64 packaging is not enabled.
+`windows.json` pins the official Pi **v1.8.0 full Windows archive**: its byte count and SHA-256, source commit, checksum-list provenance and required companion assets. ARM64 metadata is recorded for audit only; native BotsTeam ARM64 packaging is not enabled.
 
 On native Windows x64, `scripts/build-windows.ps1` calls `scripts/fetch-pi-windows.cjs download`. This downloads only the pinned `pi-windows-x64.zip` into a unique scratch/OS-temp directory. It rejects a mismatched size or SHA-256 before PowerShell `Expand-Archive` extracts the **whole archive**. It then validates the Pi and native helper PE x64 headers, version, WASM, themes, assets, export templates, docs and examples, and records a complete file hash inventory in `botsteam-provenance.json`.
 
 The verified directory is moved to `build/pi-engine-windows-x64` and packaged as `build/electron/BotsTeam-win32-x64/resources/pi-engine`. The packager revalidates the inventory before and after copying. **Do not copy only `pi.exe`, extract Windows files here, use a PATH/npm Pi shim, or mix architectures.**
 
-The portable ZIP includes provenance and companion assets, plus the existing LGPL source/module and models.dev notices. It is not an installer, not a signed release and not a claim of Windows runtime validation; v1.6.0 has not yet been validated on native Windows. See [Windows support/build boundaries](../../docs/design/windows-support.md) for prerequisites, commands and the native test gate.
+The portable ZIP includes provenance and companion assets, plus the existing LGPL source/module and models.dev notices. It is not an installer, not a signed release and not a claim of Windows runtime validation; v1.8.0 has not yet been validated on native Windows. See [Windows support/build boundaries](../../docs/design/windows-support.md) for prerequisites, commands and the native test gate.

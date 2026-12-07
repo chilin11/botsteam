@@ -39,6 +39,7 @@ type commandOutputStream struct {
 	buf        []byte
 	truncated  bool
 	done       bool
+	supervised bool
 	totalBytes int
 	updatedAt  time.Time
 	subs       map[chan CommandOutputUpdate]struct{}
@@ -51,6 +52,9 @@ type CommandOutputHub struct {
 	mu      sync.Mutex
 	streams map[string]*commandOutputStream
 	maxBuf  int
+
+	jobsOnce sync.Once
+	jobs     *CommandJobs
 }
 
 func newCommandOutputHub() *CommandOutputHub {
@@ -115,6 +119,9 @@ func (h *CommandOutputHub) Publish(taskID, toolCallID, chunk string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	s := h.streamLocked(taskID, toolCallID)
+	if s.done || s.supervised {
+		return
+	}
 	s.updatedAt = time.Now()
 	s.totalBytes += len(chunk)
 	h.appendLocked(s, chunk)
@@ -133,7 +140,7 @@ func (h *CommandOutputHub) PublishSnapshot(taskID, toolCallID, full string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	s := h.streamLocked(taskID, toolCallID)
-	if s.done {
+	if s.done || s.supervised {
 		return
 	}
 	s.updatedAt = time.Now()
@@ -152,7 +159,8 @@ func (h *CommandOutputHub) PublishSnapshot(taskID, toolCallID, full string) {
 	h.broadcastLocked(s, CommandOutputUpdate{Reset: true, Output: string(s.buf)})
 }
 
-// Finish marks a command stream complete and closes subscriber channels.
+// Finish closes a legacy stream. Managed streams ignore Pi tool_end (and any
+// task-level cleanup); their process supervisor alone can close them.
 func (h *CommandOutputHub) Finish(taskID, toolCallID string) {
 	if h == nil || taskID == "" || toolCallID == "" {
 		return
@@ -160,9 +168,13 @@ func (h *CommandOutputHub) Finish(taskID, toolCallID string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	s := h.streams[commandHubKey(taskID, toolCallID)]
-	if s == nil || s.done {
+	if s == nil || s.done || s.supervised {
 		return
 	}
+	finishCommandStream(s)
+}
+
+func finishCommandStream(s *commandOutputStream) {
 	s.done = true
 	s.updatedAt = time.Now()
 	for ch := range s.subs {
@@ -200,13 +212,8 @@ func (h *CommandOutputHub) Subscribe(taskID, toolCallID string) (CommandOutputSn
 	key := commandHubKey(taskID, toolCallID)
 	s := h.streams[key]
 	if s == nil {
-		s = &commandOutputStream{
-			taskID:     taskID,
-			toolCallID: toolCallID,
-			updatedAt:  time.Now(),
-			subs:       map[chan CommandOutputUpdate]struct{}{},
-		}
-		h.streams[key] = s
+		s = h.streamLocked(taskID, toolCallID)
+		s.updatedAt = time.Now()
 	}
 	snap := CommandOutputSnapshot{
 		TaskID:     s.taskID,
@@ -243,7 +250,7 @@ func (h *CommandOutputHub) evictLocked(now time.Time) {
 		var oldestKey string
 		var oldestTime time.Time
 		for k, s := range h.streams {
-			if len(s.subs) > 0 {
+			if len(s.subs) > 0 || (s.supervised && !s.done) {
 				continue
 			}
 			if oldestKey == "" || s.updatedAt.Before(oldestTime) {

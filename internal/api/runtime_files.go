@@ -78,22 +78,60 @@ func observeFileLines(before, after string, patch *turnPatch) *lineChanges {
 	return out
 }
 
+func filePermissionClass(root, resource string) permissions.PathPolicy {
+	name, err := filepath.Rel(root, resource)
+	if err != nil || !filepath.IsLocal(name) {
+		return permissions.PathDenied
+	}
+	return permissions.ClassifyPath(name)
+}
+
+// The pinned Pi bridge uses /file read only for its internal edit snapshot;
+// native read uses /authorize and SSH explicit read uses /ssh-tool. Callers
+// that actually want a read can explicitly say purpose:read.
+func credentialSnapshotOperation(run permissions.Run, purpose string) string {
+	if purpose == "read" || !run.AllowsTool("edit") {
+		return "read"
+	}
+	return "edit"
+}
+
+func (s *Server) authorizeFileOperation(ctx context.Context, run permissions.Run, callID, operation, resource, version, reason, capability string, class permissions.PathPolicy) error {
+	if class != permissions.PathApprovalOnce {
+		if operation == "read" {
+			return nil
+		}
+		return s.services.Permissions.Ask(ctx, run, capability, resource, reason)
+	}
+	if operation == "edit" && version != "" {
+		return s.services.Permissions.AuthorizeCredentialEdit(ctx, run, callID, resource, version)
+	}
+	return s.services.Permissions.AskFileOnce(ctx, run, callID, operation, resource)
+}
+
 // Native Pi still owns edit matching/normalization. Its injected file operations
 // use this root-confined executor; an edit must apply the exact snapshot it read.
 // The internal read response is ephemeral, like the existing file-read API, and
 // never enters an activity result. Only successful numeric changes do.
 func (s *Server) serveRuntimeFile(ctx context.Context, w http.ResponseWriter, r *http.Request, run permissions.Run) {
 	var req struct {
-		Name   string          `json:"name"`
-		CallID string          `json:"call_id"`
-		Args   json.RawMessage `json:"args"`
+		Name    string          `json:"name"`
+		CallID  string          `json:"call_id"`
+		Purpose string          `json:"purpose"`
+		Args    json.RawMessage `json:"args"`
 	}
-	if decode(r, &req) != nil || (req.Name != "read" && req.Name != "write" && req.Name != "edit") || req.CallID == "" {
+	if !decodeToolEnvelope(w, r, &req) {
+		return
+	}
+	if (req.Name != "read" && req.Name != "write" && req.Name != "edit") || req.CallID == "" || (req.Purpose != "" && (req.Name != "read" || req.Purpose != "read")) {
 		writeError(w, 400, "valid file tool request required")
 		return
 	}
 	if !run.AllowsTool(req.Name) {
 		writeError(w, 403, "tool category is disabled for this role")
+		return
+	}
+	if !normalizeToolRequest(w, req.Name, &req.Args) {
 		return
 	}
 	cap, resource, reason, err := s.builtinPermission(run, req.Name, req.Args)
@@ -132,11 +170,23 @@ func (s *Server) serveRuntimeFile(ctx context.Context, w http.ResponseWriter, r 
 			s.services.Permissions.ReleaseFailed(run, req.CallID)
 		}
 	}()
-	if req.Name != "read" {
-		if err = s.services.Permissions.Ask(ctx, run, cap, resource, reason); err != nil {
-			writeError(w, 403, err.Error())
+	class := permissions.ClassifyPath(name)
+	operation := req.Name
+	if class == permissions.PathApprovalOnce && req.Name == "read" {
+		operation = credentialSnapshotOperation(run, req.Purpose)
+		if st, statErr := os.Lstat(resource); statErr != nil || !st.Mode().IsRegular() {
+			writeError(w, 403, "an exact regular project file is required")
 			return
 		}
+	}
+	if err = s.authorizeFileOperation(ctx, run, req.CallID, operation, resource, args.ExpectedVersion, reason, cap, class); err != nil {
+		writeError(w, 403, err.Error())
+		return
+	}
+	// Revalidate after any approval delay before opening content.
+	if ctx.Err() != nil || s.allowedFile(run.Root, name) != nil {
+		writeError(w, 403, "project file changed or operation cancelled")
+		return
 	}
 	if req.Name != "read" {
 		unlock := lockLocalFile(run.Root, name)
@@ -155,7 +205,14 @@ func (s *Server) serveRuntimeFile(ctx context.Context, w http.ResponseWriter, r 
 		return
 	}
 	if req.Name == "read" {
-		writeJSON(w, 200, map[string]string{"content": string(before), "version": fileVersion(before)})
+		version := fileVersion(before)
+		if class == permissions.PathApprovalOnce && operation == "edit" {
+			if err = s.services.Permissions.BindCredentialEditSnapshot(run, req.CallID, resource, version); err != nil {
+				writeError(w, 403, err.Error())
+				return
+			}
+		}
+		writeJSON(w, 200, map[string]string{"content": string(before), "version": version})
 		return
 	}
 	if req.Name == "edit" && fileVersion(before) != args.ExpectedVersion {

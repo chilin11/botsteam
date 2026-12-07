@@ -38,7 +38,7 @@ func encodedEventBytes(ev core.Event) int {
 // ListConversationEventsWindow returns a strictly contiguous window centered on
 // aroundID within the conversation scope, enforcing both row and JSON byte
 // budgets (MaxWindowBytes) with zero internal holes and exact gap counts.
-func (s *Store) ListConversationEventsWindow(ctx context.Context, projectID, conversationID string, aroundID int64, radius int) (*EventWindow, error) {
+func (s *Store) ListConversationEventsWindow(ctx context.Context, projectID, conversationID string, aroundID int64, radius int, projectors ...func(core.Event) core.Event) (*EventWindow, error) {
 	if projectID == "" {
 		return nil, errors.New("project_id required")
 	}
@@ -103,6 +103,13 @@ func (s *Store) ListConversationEventsWindow(ctx context.Context, projectID, con
 	afterRows.Close()
 
 	combined := append(before, after...)
+	// Redact and project historical payloads before computing the wire budget
+	// or truncating an anchor; a suffix may be part of a credential value.
+	for i := range combined {
+		for _, project := range projectors {
+			combined[i] = project(combined[i])
+		}
+	}
 	win := &EventWindow{
 		Events:   []core.Event{},
 		AroundID: aroundID,

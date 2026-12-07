@@ -31,6 +31,9 @@ func TestRuntimeSearchToolsAreRootConfined(t *testing.T) {
 	write("src/util_test.go", "package main\n")
 	write(".env", "TODO=secret\n")
 	write(".git/config", "TODO in git\n")
+	write("src/.npmrc", "TODO credential sentinel\n")
+	write("src/id_ed25519", "TODO credential sentinel\n")
+	write("src/id_ed25519.pub", "public key\n")
 	p, _ := db.GetProject(ctx, "proj_botsteam")
 	p.RootPath = root
 	db.UpsertProject(ctx, p)
@@ -75,6 +78,16 @@ func TestRuntimeSearchToolsAreRootConfined(t *testing.T) {
 	w = call("ls", `{}`)
 	if w.Code != 200 || !strings.Contains(w.Body.String(), `"src"`) || strings.Contains(w.Body.String(), ".env") || strings.Contains(w.Body.String(), ".git") {
 		t.Fatalf("ls = %d %s", w.Code, w.Body.String())
+	}
+
+	if w = call("ls", `{"path":"src"}`); w.Code != 200 || !strings.Contains(w.Body.String(), "id_ed25519.pub") || strings.Contains(w.Body.String(), `"id_ed25519"`) || strings.Contains(w.Body.String(), ".npmrc") {
+		t.Fatalf("unsafe subdirectory list: %d %s", w.Code, w.Body.String())
+	}
+	if w = call("find", `{"pattern":"**/.npmrc"}`); w.Code != 200 || strings.Contains(w.Body.String(), ".npmrc") {
+		t.Fatalf("precise glob exposed a credential name: %d %s", w.Code, w.Body.String())
+	}
+	if w = call("grep", `{"path":"src/.npmrc","pattern":"TODO"}`); w.Code != 403 || !strings.Contains(w.Body.String(), "explicit read") {
+		t.Fatalf("explicit grep should defer to read: %d %s", w.Code, w.Body.String())
 	}
 
 	for _, bad := range []struct{ name, args string }{{"grep", `{"pattern":"x","path":"../"}`}, {"grep", `{"pattern":"x","path":".git"}`}, {"find", `{"pattern":"x","path":"/etc"}`}, {"grep", `{"pattern":"("}`}} {

@@ -276,7 +276,7 @@ test('member transcript keeps speech/tool order, collapses tool details and keep
   assert.equal(container.children[0],first);assert.equal(first.children[1],row);
   assert.equal(container.textContent.split('node --check').length,3,'an opened row retains its command header and expanded details after live updates');
   assert.match(container.textContent,/Still streaming\.Waiting for the model…$/,'the newest live Run shows that the model is still working');
-  add(7,'thinking_delta','r2','**Planning fix**\nCompare the two callers');projection.renderTask(container,'worker',{english:true,status:'running'});
+  add(7,'thinking_delta','r2','**Planning fix**\nCompare the two callers before editing');projection.renderTask(container,'worker',{english:true,status:'running'});
   assert.match(container.textContent,/Thinking.*Compare the two callers/s);assert.doesNotMatch(container.textContent,/Waiting for the model|Planning fix/,'a live thinking row replaces the generic indicator and stays collapsed');
 });
 

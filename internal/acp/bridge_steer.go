@@ -25,7 +25,9 @@ type steerPrompt struct {
 // text sent to agy. The prompt rewrite hook applies to the turn prompt only,
 // never to a user's steer.
 func (b *bridge) agyText(message string) string {
-	if b.cfg.ACPRemoteSocket == "" {
+	if b.cfg.ACPRemoteSocket == "" && b.cfg.ACPBrowserSocket != "" {
+		return acpPanelBrowserRequest(message)
+	} else if b.cfg.ACPRemoteSocket == "" {
 		return acpBrowserRequest(message)
 	} else if b.cfg.ACPCoordinatorSocket != "" {
 		return "SSH team task: use only botsteam-ssh for the remote workspace and botsteam-coordinator for coordination. Never substitute local files, commands, or browser.\n" + message

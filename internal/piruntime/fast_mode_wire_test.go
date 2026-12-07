@@ -109,7 +109,7 @@ func TestPiFastModeResponsesWire(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(agent, "models.json"), models, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(agent, "settings.json"), []byte(`{"cacheWarming":"off","enableInstallTelemetry":false}`), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(agent, "settings.json"), []byte(`{"cacheWarming":"off"}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -126,7 +126,6 @@ func TestPiFastModeResponsesWire(t *testing.T) {
 		env := map[string]string{
 			"HOME":                       home,
 			"PI_OFFLINE":                 "1",
-			"PI_TELEMETRY":               "0",
 			"BOTSTEAM_BRIDGE_URL":        bridge.URL,
 			"BOTSTEAM_RUN_TOKEN":         "fixture-run-token",
 			"BOTSTEAM_CACHE_KEY":         "",

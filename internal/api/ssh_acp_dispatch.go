@@ -51,7 +51,11 @@ func (s *Server) acpSSHTool(ctx context.Context, run permissions.Run, name strin
 	if err != nil {
 		return nil, err
 	}
-	body, err := json.Marshal(map[string]any{"name": native, "args": args, "call_id": id})
+	payload := map[string]any{"name": native, "args": args, "call_id": id}
+	if name == "ssh_read" {
+		payload["purpose"] = "read"
+	}
+	body, err := json.Marshal(payload)
 	if err != nil {
 		return nil, err
 	}

@@ -100,7 +100,7 @@ func TestComputerUsePiWire(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(agent, "models.json"), []byte(models), 0600); err != nil {
 				t.Fatal(err)
 			}
-			c, err := piruntime.NewClient(piruntime.Config{PiPath: pi, ExtensionPath: extension, AgentDir: agent, WorkDir: dir, ProviderID: "fixture", ModelID: "m", ThinkingLevel: "off", Env: map[string]string{"HOME": dir, "PI_OFFLINE": "1", "PI_TELEMETRY": "0", "BOTSTEAM_BRIDGE_URL": bridge.URL, "BOTSTEAM_RUN_TOKEN": "fixture", "BOTSTEAM_TOOL_CAPABILITIES": `["computer"]`}})
+			c, err := piruntime.NewClient(piruntime.Config{PiPath: pi, ExtensionPath: extension, AgentDir: agent, WorkDir: dir, ProviderID: "fixture", ModelID: "m", ThinkingLevel: "off", Env: map[string]string{"HOME": dir, "PI_OFFLINE": "1", "BOTSTEAM_BRIDGE_URL": bridge.URL, "BOTSTEAM_RUN_TOKEN": "fixture", "BOTSTEAM_TOOL_CAPABILITIES": `["computer"]`}})
 			if err != nil {
 				t.Fatal(err)
 			}
