@@ -111,7 +111,7 @@ func TestSnapshotExpandsHomeWorkspaceAndRelativeCwd(t *testing.T) {
 	e := nativeEntry(t, raw, "tool")
 	args, _ := json.Marshal(e["args"])
 	want, _ := json.Marshal([]string{filepath.Join(home, "data"), "--root=/proj", "/proj/x", "a~/b"})
-	if e["command"] != filepath.Join(home, "bin/tool") || string(args) != string(want) || e["cwd"] != "/proj/sub/dir" || e["timeout"] != float64(120) || e["exposure"] != "deferred" {
+	if e["command"] != filepath.Join(home, "bin/tool") || string(args) != string(want) || e["cwd"] != filepath.Join("/proj", "sub/dir") || e["timeout"] != float64(120) || e["exposure"] != "deferred" {
 		t.Fatalf("expanded entry %s", raw)
 	}
 	if env, _ := e["env"].(map[string]any); env["ROOT"] != "/proj" {

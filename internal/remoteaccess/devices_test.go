@@ -176,18 +176,14 @@ func TestPairingDeviceLimitAndCorruptFile(t *testing.T) {
 		t.Fatal("device limit not enforced")
 	}
 	devices := filepath.Join(filepath.Dir(path), "remote-devices.json")
-	if err := os.Chmod(devices, 0644); err != nil {
-		t.Fatal(err)
-	}
+	setTestFileVisibility(t, devices, true)
 	if _, err := New(path); err == nil {
 		t.Fatal("shared-readable devices file accepted")
 	}
 	if err := os.WriteFile(devices, []byte(`{"devices":[{"id":"x","name":"n","token_hash":"y","created_at":1,"last_seen_at":1}]}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(devices, 0600); err != nil {
-		t.Fatal(err)
-	}
+	setTestFileVisibility(t, devices, false)
 	if _, err := New(path); err == nil {
 		t.Fatal("malformed device record accepted")
 	}
