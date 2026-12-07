@@ -19,6 +19,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"botsteam/internal/gitref"
 )
 
 const (
@@ -73,10 +75,11 @@ func runGit(ctx context.Context, dir string, args ...string) ([]byte, error) {
 		"PATH=" + os.Getenv("PATH"),
 		"HOME=" + os.TempDir(),
 		"GIT_CONFIG_NOSYSTEM=1",
-		"GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_CONFIG_GLOBAL=" + os.DevNull,
 		"GIT_TERMINAL_PROMPT=0",
 		"LC_ALL=C",
 	}
+	cmd.Env = gitref.HostGitEnvironment(cmd.Env)
 	var out, errBuf bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &errBuf
@@ -288,7 +291,11 @@ func (m *Manager) RunApprovedSetup(ctx context.Context, projectID, repoRoot, sco
 	}
 	tctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	cmd := exec.Command("sh", "-c", spec.Setup)
+	sh, err := setupShell()
+	if err != nil {
+		return "", err
+	}
+	cmd := exec.Command(sh, "-c", spec.Setup)
 	cmd.Dir = wtPath
 	var buf bytes.Buffer
 	cmd.Stdout = &buf

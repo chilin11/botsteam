@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"os"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -21,9 +20,6 @@ import (
 // is online, the app origin is known and the role allows Browser; otherwise
 // agy keeps its headless browser. Calls are fenced to the live engine Run.
 func TestLocalACPRunDrivesBrowserPanelOnlyWhenAvailable(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("requires a Unix socket")
-	}
 	srv, db, _ := setupTestServer(t)
 	defer db.Close()
 	ctx := context.Background()
@@ -69,7 +65,7 @@ func TestLocalACPRunDrivesBrowserPanelOnlyWhenAvailable(t *testing.T) {
 	enc := json.NewEncoder(&req)
 	enc.Encode(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
 	enc.Encode(map[string]any{"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": map[string]any{"name": "Browser", "arguments": map[string]any{"action": "navigate", "url": "https://example.org"}}})
-	if err := sshmcp.Relay(socket, &req, &resp); err != nil {
+	if err := sshmcp.RelayEndpoint(socket, sshmcp.BrowserServerName, &req, &resp); err != nil {
 		t.Fatal(err)
 	}
 	out := resp.String()

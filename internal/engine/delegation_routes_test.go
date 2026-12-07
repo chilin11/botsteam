@@ -166,7 +166,7 @@ func TestInteractiveSSHMCPRoutes(t *testing.T) {
 	for _, m := range rows {
 		if m.ID == primary.ID {
 			found = true
-			if m.ToolRuntime != "antigravity_ssh_mcp" || m.BrowserRuntime != "" || len(m.Tools) != 1 || m.Tools[0] != "files" {
+			if m.ToolRuntime != "antigravity_ssh_mcp" || m.BrowserRuntime != "none" || len(m.Tools) != 1 || m.Tools[0] != "files" {
 				t.Fatalf("SSH ACP tool groups advertised incorrectly: %+v", m)
 			}
 		}

@@ -14,23 +14,29 @@ type acpScope struct {
 	leader       bool
 }
 
-// InteractiveMacRequest marks an authenticated workbench request on a Mac host.
+// InteractiveWorkbenchRequest marks an authenticated workbench request on a supported host.
 // A paired phone or remote browser may submit it; execution still stays here.
 // Neither JSON request fields nor runtime tokens can grant it.
-func InteractiveMacRequest(ctx context.Context) context.Context {
-	if runtime.GOOS != "darwin" {
+func InteractiveWorkbenchRequest(ctx context.Context) context.Context {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "windows" {
 		return ctx
 	}
 	return context.WithValue(ctx, interactiveMacKey{}, true)
 }
-func interactiveMac(ctx context.Context) bool { return ctx.Value(interactiveMacKey{}) == true }
+
+// InteractiveMacRequest is kept for existing callers of the old name.
+func InteractiveMacRequest(ctx context.Context) context.Context {
+	return InteractiveWorkbenchRequest(ctx)
+}
+
+func interactiveWorkbench(ctx context.Context) bool { return ctx.Value(interactiveMacKey{}) == true }
 func scopeOf(ctx context.Context) acpScope {
 	s, _ := ctx.Value(acpScopeKey{}).(acpScope)
 	return s
 }
 func acpRootContext(request context.Context, t *core.Task, p *core.Project) context.Context {
 	base := context.Background() // request cancellation is not task cancellation
-	if !interactiveMac(request) || p == nil || t.ParentID != "" || t.Kind != "" || t.Loop != nil {
+	if !interactiveWorkbench(request) || p == nil || t.ParentID != "" || t.Kind != "" || t.Loop != nil {
 		return base
 	}
 	// Scope follows the user's live workbench turn, not the coordinator's

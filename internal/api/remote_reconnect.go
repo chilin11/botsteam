@@ -375,7 +375,7 @@ func (s *Server) appClientKey(ctx context.Context, p remotessh.Profile, hostKey,
 	if errors.Is(loadErr, remotessh.ErrClientKeyLocked) {
 		saved, err := svc.opts.Credentials.Get(ctx, scope)
 		if err != nil {
-			return remotessh.ClientKey{}, nil, fmt.Errorf("existing SSH key was preserved; unlock or allow BotsTeam Safe Storage in the system keychain, then retry: %w", err)
+			return remotessh.ClientKey{}, nil, fmt.Errorf("existing SSH key was preserved; allow BotsTeam to access the system credential store, then retry: %w", err)
 		}
 		key, err := remotessh.LoadClientKey(path, []byte(saved))
 		return key, []byte(saved), err
@@ -387,7 +387,7 @@ func (s *Server) appClientKey(ctx context.Context, p remotessh.Profile, hostKey,
 	passphrase := hex.EncodeToString(raw[:])
 	clear(raw[:])
 	if svc.opts.Credentials.Put(ctx, scope, passphrase) != "saved" {
-		return remotessh.ClientKey{}, nil, fmt.Errorf("no SSH key was created; unlock or allow BotsTeam Safe Storage in the system keychain, then retry: %w", credentialhost.ErrUnavailable)
+		return remotessh.ClientKey{}, nil, fmt.Errorf("no SSH key was created; allow BotsTeam to access the system credential store, then retry: %w", credentialhost.ErrUnavailable)
 	}
 	key, err = remotessh.CreateClientKey(dir, name, []byte(passphrase))
 	return key, []byte(passphrase), err

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"botsteam/internal/piruntime"
+	"botsteam/internal/safefile"
 )
 
 // Factory returns a piruntime.TransportFactory that executes a Run with the
@@ -94,8 +95,8 @@ func (m *Manager) open(ctx context.Context, cfg piruntime.Config, rewrite func(s
 	ssh := cfg.ACPRemoteSocket != ""
 	// The Browser panel endpoint replaces the headless browser: no Chrome/npm
 	// preparation and no second browser process for this Run.
-	wantBrowser := !ssh && cfg.ACPBrowserSocket == "" && acpBrowserAllowed(cfg.Env)
-	var browserNode, browserEntry string
+	wantBrowser := !ssh && !cfg.ACPBrowserDisabled && !cfg.ACPResumeOnly && cfg.ACPBrowserSocket == "" && acpBrowserAllowed(cfg.Env)
+	var browserRuntime headlessRuntime
 	var browserErr error
 	var headlessDone chan struct{}
 	var cancelHeadless context.CancelFunc
@@ -105,7 +106,7 @@ func (m *Manager) open(ctx context.Context, cfg piruntime.Config, rewrite func(s
 		headlessDone = make(chan struct{})
 		go func() {
 			defer close(headlessDone)
-			browserNode, browserEntry, browserErr = m.root().prepareHeadless(headlessCtx)
+			browserRuntime, browserErr = m.root().prepareHeadless(headlessCtx, cfg.WorkDir)
 		}()
 	}
 	waitHeadless := func() {
@@ -136,14 +137,15 @@ func (m *Manager) open(ctx context.Context, cfg piruntime.Config, rewrite func(s
 		return nil, errors.Join(errors.New("ACP coordination requires systemPrompt.append support"), b.stopErr)
 	}
 	if ssh {
-		if !verifiedSSHAgentVersion(b.proc.version) || !b.proc.appendPrompt {
+		if !verifiedSSHAgentHost(m.host(), b.proc.version) || !b.proc.appendPrompt {
 			b.shutdown()
 			return nil, errors.Join(errors.New("SSH ACP policy version mismatch"), b.stopErr)
 		}
 	} else if wantBrowser {
 		b.browserErr = browserErr
 		if browserErr == nil && b.proc.appendPrompt {
-			server := headlessMCP(browserNode, browserEntry, b.proc.tmp)
+			browserRuntime.seatbelt = m.managed() && m.host() == "darwin"
+			server := browserRuntime.server(b.proc.tmp)
 			b.browser = &server
 		} else if browserErr == nil {
 			b.browserErr = errors.New("update Antigravity to receive ACP browser instructions")
@@ -223,7 +225,7 @@ func (b *bridge) sessionFiles() (string, error) {
 		}
 		file = filepath.Join(b.cfg.SessionDir, time.Now().UTC().Format("2006-01-02T15-04-05-000Z")+"_"+b.cfg.SessionID+".jsonl")
 	}
-	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+	if err := piruntime.EnsureSessionDirectory(filepath.Dir(file)); err != nil {
 		return "", err
 	}
 	if _, err := os.Lstat(file); errors.Is(err, os.ErrNotExist) {
@@ -231,7 +233,7 @@ func (b *bridge) sessionFiles() (string, error) {
 			return "", ErrNoSessionToCompact
 		}
 		header, _ := json.Marshal(map[string]any{"type": "session", "version": 3, "id": b.cfg.SessionID, "timestamp": time.Now().UTC().Format(time.RFC3339Nano), "cwd": b.cfg.WorkDir})
-		if err = os.WriteFile(file, append(header, '\n'), 0o600); err != nil {
+		if err = safefile.CreatePrivateFile(file, append(header, '\n')); err != nil {
 			return "", err
 		}
 	}
@@ -271,8 +273,8 @@ func (b *bridge) openSession(ctx context.Context) error {
 		// Browser setup is selected by this transport, not by a user setting.
 		appendPrompt = strings.TrimSpace(appendPrompt + "\n\n" + headlessHint)
 		servers = append(servers, *b.browser)
-	} else if b.browserErr != nil {
-		appendPrompt += "\n\nThe isolated ACP browser is unavailable for this run: " + bound(b.browserErr.Error(), 256) + ". For browser requests, report this blocker; do not use the native /browser subagent, attach to personal Chrome, or substitute shell for browser evidence. Other tasks can proceed."
+	} else {
+		appendPrompt += unavailableBrowserHint(b.browserErr)
 	}
 	if b.cfg.ACPRemoteSocket == "" {
 		servers = append(servers, projectMCPServers(b.cfg.MCPSnapshot)...) // the project's own MCP, handed to agy as-is

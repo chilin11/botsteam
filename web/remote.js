@@ -582,13 +582,13 @@
       const record = this.profile?.id === status.profile_id ? this.profile : await this.findProfile(status);
       if (generation !== this.seq || !record || record.config?.auth_method !== "password") return;
       const box = node("section", "ssh-section");
-      box.append(node("h3", "", this.text("免密登录（推荐）", "Passwordless login (recommended)")), node("p", "ssh-note", this.text("在远端 ~/.ssh/authorized_keys 添加一行本 App 专用公钥（ed25519）。之后断线重连、任务自动重连都不再需要密码，保存的 SSH 密码会被删除。私钥只保存在本机 App 数据目录，并用系统钥匙串里的随机口令加密。撤销：删除远端以 botsteam- 结尾的那一行。", "Adds one App-only public key (ed25519) to ~/.ssh/authorized_keys on the host. Reconnects and automatic task reconnects then need no password, and the saved SSH password is deleted. The private key stays in this App's data folder, encrypted with a random passphrase kept in the system keychain. To revoke, delete the line ending in botsteam-… on the host.")));
+      box.append(node("h3", "", this.text("免密登录（推荐）", "Passwordless login (recommended)")), node("p", "ssh-note", this.text("在远端 ~/.ssh/authorized_keys 添加一行本 App 专用公钥（ed25519）。之后断线重连、任务自动重连都不再需要密码，保存的 SSH 密码会被删除。私钥只保存在本机 App 数据目录，并用保存在系统安全存储（macOS 钥匙串或 Windows 系统凭据保护）中的随机口令加密；安全存储不可用时不会创建私钥。撤销：删除远端以 botsteam- 结尾的那一行。", "Adds one App-only public key (ed25519) to ~/.ssh/authorized_keys on the host. Reconnects and automatic task reconnects then need no password, and the saved SSH password is deleted. The private key stays in this App's data folder, encrypted with a random passphrase kept in the system's secure storage (Keychain on macOS, the system credential protection on Windows); no key is created if secure storage is unavailable. To revoke, delete the line ending in botsteam-… on the host.")));
       box.appendChild(this.button(this.text("设置免密登录", "Set up passwordless login"), async () => {
         const result = await this.api(`/api/ssh/connections/${encodeURIComponent(status.id)}/setup-key`, { method: "POST", body: { profile_id: record.id, profile_revision: record.revision } });
         if (generation !== this.seq) return;
         if (result?.profile) this.profile = result.profile;
         const done = [node("p", "ssh-note", this.text(`免密登录已启用并验证（${result?.authorized_keys === "present" ? "远端已有此公钥" : "已写入远端公钥"}）。密钥指纹：${result?.key_fingerprint || ""}`, `Passwordless login is enabled and verified (${result?.authorized_keys === "present" ? "key already on host" : "key added on host"}). Key fingerprint: ${result?.key_fingerprint || ""}`))];
-        if (result && !result.key_encrypted) done.push(node("p", "ssh-error", this.text("系统钥匙串不可用：私钥以未加密方式保存（仅本机账号可读，权限 0600）。", "System keychain unavailable: the private key is stored unencrypted (owner-only, mode 0600).")));
+        if (result && !result.key_encrypted) done.push(node("p", "ssh-error", this.text("沿用了此前已存在的未加密兼容私钥（仅本机账号可读）。新创建的私钥始终加密。", "Reused an existing unencrypted compatible key (readable only by your account on this computer). Newly created keys are always encrypted.")));
         slot.replaceChildren(...done);
         this.options.notice?.(this.text("已设置 SSH 免密登录。", "SSH passwordless login set up."));
       }, true));

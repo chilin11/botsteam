@@ -28,7 +28,10 @@ func (b *bridge) agyText(message string) string {
 	if b.cfg.ACPRemoteSocket == "" && b.cfg.ACPBrowserSocket != "" {
 		return acpPanelBrowserRequest(message)
 	} else if b.cfg.ACPRemoteSocket == "" {
-		return acpBrowserRequest(message)
+		if b.browser != nil && !b.cfg.ACPBrowserDisabled && !b.cfg.ACPResumeOnly && acpBrowserAllowed(b.cfg.Env) {
+			return acpBrowserRequest(message)
+		}
+		return browserShortcut(message, "Browser tools are unavailable in this Run. Report that blocker without using the native browser, a personal profile, or shell:")
 	} else if b.cfg.ACPCoordinatorSocket != "" {
 		return "SSH team task: use only botsteam-ssh for the remote workspace and botsteam-coordinator for coordination. Never substitute local files, commands, or browser.\n" + message
 	}

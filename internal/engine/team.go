@@ -83,15 +83,19 @@ func (e *Engine) routedTeamMembers(ctx context.Context, routes delegationRoutes)
 		tools := []string{}
 		runtime, browser := "", ""
 		if actual.IsACPEmployee() && routes.remote {
-			runtime, tools = "antigravity_ssh_mcp", sshMCPGroups(actual)
+			runtime, tools, browser = "antigravity_ssh_mcp", sshMCPGroups(actual), "none"
 		} else if actual.IsACPEmployee() {
 			runtime = "antigravity"
 			tools = []string{"files", "shell"} // native agy tools, not BotsTeam grants
-			if !acpBrowserKnown && e.opts.ACPBrowserMode != nil {
-				acpBrowser, acpBrowserKnown = e.opts.ACPBrowserMode(), true
-			}
-			if browser = acpBrowser; browser != "" {
-				tools = append(tools, "browser")
+			browser = "none"
+			if routes.browserWorkspace && core.AllowsToolCapability(actual.ToolCapabilities, "browser") {
+				if !acpBrowserKnown && e.opts.ACPBrowserMode != nil {
+					acpBrowser, acpBrowserKnown = e.opts.ACPBrowserMode(), true
+				}
+				if acpBrowser == "panel" || acpBrowser == "headless" {
+					browser = acpBrowser
+					tools = append(tools, "browser")
+				}
 			}
 		} else {
 			for _, group := range []string{"files", "shell", "browser", "computer", "review", "planning"} {

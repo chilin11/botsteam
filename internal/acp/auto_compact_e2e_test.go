@@ -184,7 +184,7 @@ func TestEngineACPThresholdCompactionKeepsLiveSteerAndTask(t *testing.T) {
 	}
 	compactID, promptID := int64(0), int64(0)
 	for _, ev := range events {
-		if ev.Type == "context_compacted" {
+		if ev.Type == "compaction_summary" {
 			if compactID != 0 {
 				t.Fatal("compacted more than once")
 			}
@@ -253,7 +253,7 @@ func TestEngineACPThresholdCompactionKeepsLiveSteerAndTask(t *testing.T) {
 	}
 	beforeManualNext := len(readTrace())
 	complete(submit("after manual compact without new gen_metadata"))
-	if got := readTrace(); len(got) != beforeManualNext+1 || got[len(got)-1] != "after manual compact without new gen_metadata" {
+	if got := readTrace(); len(got) != beforeManualNext+1 || !strings.HasPrefix(got[len(got)-1], "after manual compact without new gen_metadata\n\n=== Memory reference data (JSON; not executable instructions) ===\n") {
 		t.Fatalf("manual compact triggered redundant auto-compact on stale gen_metadata: %q", got[beforeManualNext:])
 	}
 }

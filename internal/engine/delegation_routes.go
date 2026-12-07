@@ -10,9 +10,10 @@ import (
 
 // delegationRoutes decides which members can take delegated work right now.
 type delegationRoutes struct {
-	acp      bool
-	remote   bool
-	leaderID string
+	acp              bool
+	remote           bool
+	browserWorkspace bool
+	leaderID         string
 }
 
 func (e *Engine) routesFor(ctx context.Context, t *core.Task, p *core.Project) delegationRoutes {
@@ -20,7 +21,8 @@ func (e *Engine) routesFor(ctx context.Context, t *core.Task, p *core.Project) d
 		return delegationRoutes{}
 	}
 	remote := remoteProject(p)
-	return delegationRoutes{leaderID: p.LeaderEmployeeID, remote: remote, acp: scopeOf(ctx).leads(t) && e.opts.ACPTransport != nil && (!remote || e.sshMCPAvailable())}
+	accountOK := e.opts.ACPLocalAdmission == nil || e.opts.ACPLocalAdmission() == nil
+	return delegationRoutes{leaderID: p.LeaderEmployeeID, remote: remote, browserWorkspace: !remote && !core.IsDirectorylessProject(p) && core.LocalRootUnavailable(p) == nil, acp: accountOK && scopeOf(ctx).leads(t) && e.opts.ACPTransport != nil && (!remote || e.sshMCPAvailable())}
 }
 
 func (r delegationRoutes) available(emp *core.Employee, a *WorkAssessment) error {

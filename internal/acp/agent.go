@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"botsteam/internal/process"
+	"botsteam/internal/safefile"
 )
 
 // ClientVersion is reported in ACP initialize; BotsTeam always identifies as itself.
@@ -91,8 +92,7 @@ func (m *Manager) agyArgs(global []string, mode ...string) []string {
 
 // privateDir: an owner-only real directory (no group/other bits, not a link).
 func privateDir(path string) bool {
-	st, err := os.Lstat(path)
-	return err == nil && st.IsDir() && st.Mode().Perm()&0o077 == 0
+	return safefile.CheckPrivateDir(path) == nil
 }
 
 func (m *Manager) environment(base []string, tmp string) []string {
@@ -125,13 +125,10 @@ type startOptions struct {
 }
 
 func (m *Manager) startMode(ctx context.Context, cwd string, handler Handler, opts startOptions) (*agentProc, error) {
-	if err := os.MkdirAll(m.profileDir(), 0o700); err != nil {
+	if err := m.preparePrivateRuntime(); err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(m.tempRoot(), 0o700); err != nil {
-		return nil, err
-	}
-	tmp, err := os.MkdirTemp(m.tempRoot(), "run-")
+	tmp, err := safefile.CreatePrivateDir(m.tempRoot(), "run-")
 	if err != nil {
 		return nil, err
 	}

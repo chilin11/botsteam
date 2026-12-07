@@ -10,8 +10,8 @@ import (
 )
 
 func TestEnsureSessionCWDRebuildsHeaderOnly(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.Chmod(dir, 0700); err != nil {
+	dir := filepath.Join(t.TempDir(), "session")
+	if err := EnsureSessionDirectory(dir); err != nil {
 		t.Fatal(err)
 	}
 	cwd := t.TempDir()

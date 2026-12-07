@@ -181,8 +181,8 @@ func (s *Server) serveSecure(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// Local workbench requests may originate interactive ACP tasks on this Mac.
-	r = r.WithContext(engine.InteractiveMacRequest(r.Context()))
+	// Local authenticated workbench requests may originate interactive ACP tasks.
+	r = r.WithContext(engine.InteractiveWorkbenchRequest(r.Context()))
 	s.serveWorkbench(w, r)
 }
 func decode(r *http.Request, v any) error {

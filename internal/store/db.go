@@ -308,16 +308,7 @@ func (s *Store) seedDefaults() error {
 			CreatedAt:    now,
 			UpdatedAt:    now,
 		},
-		{
-			ID:           "mem_global_env",
-			Scope:        core.ScopeGlobal,
-			Kind:         "env_profile",
-			Title:        "用户软硬件环境与最佳实践",
-			Content:      "用户环境：macOS Apple Silicon (arm64), zsh, Homebrew。此事实不规定其他项目的技术架构。",
-			Verification: core.VerificationValidated,
-			CreatedAt:    now,
-			UpdatedAt:    now,
-		},
+
 		{
 			ID:           "mem_role_backend",
 			EmployeeID:   "bot_backend_senior",
@@ -363,6 +354,9 @@ func (s *Store) seedDefaults() error {
 		if err != nil {
 			return err
 		}
+	}
+	if err := s.retireMacHostSeed(); err != nil {
+		return err
 	}
 	return s.snapshotLegacyMemories()
 }

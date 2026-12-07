@@ -40,10 +40,14 @@
       const id = this.o.project()?.id; if (!id) return;
       try { localStorage.setItem(storeKey(id), JSON.stringify({ command, port })); } catch {}
     }
+    // The backend reports which shell runs the command: local Windows uses PowerShell
+    // ($env:PORT); SSH targets and other hosts use a POSIX shell ($PORT).
+    powershell() { return this.status?.shell === "powershell"; }
+    portVariable() { return this.powershell() ? "$env:PORT" : "$PORT"; }
     suggestion() {
       const files = this.o.files?.();
       if (files?.has("package.json")) return { command: "npm run dev", port: 5173 };
-      return { command: "python3 -m http.server $PORT --bind 127.0.0.1", port: 8000 };
+      return { command: this.powershell() ? "python -m http.server $env:PORT --bind 127.0.0.1" : "python3 -m http.server $PORT --bind 127.0.0.1", port: 8000 };
     }
     stopPolling() { if (this.timer) { clearTimeout(this.timer); this.timer = null; } }
     poll() { this.stopPolling(); if (this.open && this.status?.running) this.timer = setTimeout(() => this.refresh(), 2000); }
@@ -109,7 +113,7 @@
       this.root.replaceChildren();
       if (!project?.id) { this.root.appendChild(node("p", "preview-services-note", t("请先选择项目。", "Select a project first."))); return; }
       const title = node("div", "preview-services-title");
-      title.append(node("strong", "", t("预览服务", "Preview service")), node("span", "preview-services-scope", remote ? t("在 SSH 主机上运行 · 随连接保持", "Runs on the SSH host · lives with the connection") : t("在本机运行 · 随 App 保持", "Runs on this Mac · lives with the app")));
+      title.append(node("strong", "", t("预览服务", "Preview service")), node("span", "preview-services-scope", remote ? t("在 SSH 主机上运行 · 随连接保持", "Runs on the SSH host · lives with the connection") : t("在本机运行 · 随 App 保持", "Runs on this computer · lives with the app")));
       const form = node("form", "preview-services-form");
       this.commandInput = node("input", "preview-services-command"); this.commandInput.type = "text"; this.commandInput.spellcheck = false; this.commandInput.autocomplete = "off";
       this.commandInput.placeholder = hint.command; this.commandInput.setAttribute("aria-label", t("启动命令", "Start command"));
@@ -159,9 +163,11 @@
         refresh.addEventListener("click", () => this.loadPorts()); ports.appendChild(refresh);
         this.root.appendChild(ports);
       }
+      const variable = this.portVariable(), shell = this.powershell() ? t("使用 PowerShell 执行，", "Runs in PowerShell; ") : "";
       this.root.appendChild(node("p", "preview-services-note", remote
-        ? t("命令以 SSH 账号在工程目录执行，可用 $PORT。断开连接或点停止即结束；不是任务 Run，模型不能启动它。", "Runs as the SSH account in the project folder; $PORT is set. Ends on disconnect or Stop. Not a task Run; models cannot start it.")
-        : t("命令以你的账号在项目目录执行，可用 $PORT。退出 App 或点停止即结束；不是任务 Run，模型不能启动它。", "Runs as your account in the project folder; $PORT is set. Ends when the app quits or on Stop. Not a task Run; models cannot start it.")));
+        ? t(`命令以 SSH 账号在工程目录执行，${shell}可用 ${variable}。断开连接或点停止即结束；不是任务 Run，模型不能启动它。`, `Runs as the SSH account in the project folder. ${shell}${variable} is set. Ends on disconnect or Stop. Not a task Run; models cannot start it.`)
+        : t(`命令以你的账号在项目目录执行，${shell}可用 ${variable}。退出 App 或点停止即结束；不是任务 Run，模型不能启动它。`, `Runs as your account in the project folder. ${shell}${variable} is set. Ends when the app quits or on Stop. Not a task Run; models cannot start it.`)));
+      if (this.powershell() && /\$PORT\b/.test(this.commandInput.value)) this.root.appendChild(node("p", "preview-services-error", t("PowerShell 中请用 $env:PORT，$PORT 在这里是空值。", "In PowerShell use $env:PORT; $PORT is empty here.")));
       // Re-rendering replaces the inputs; keep keyboard focus where it was.
       if (previous?.focus?.classList?.contains("preview-services-command")) this.commandInput.focus();
       else if (previous?.focus?.classList?.contains("preview-services-port")) this.portInput.focus();

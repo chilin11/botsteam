@@ -26,6 +26,8 @@
     conversation_model_override: false,
     attachments_local: true,
     attachments_remote: false,
+    // The runtime has its own /browser command. This is NOT evidence that the right
+    // panel or a headless browser is available to a given run (see GET /api/antigravity).
     native_browser: true,
     project_mcp: true,
     file_locks: false

@@ -18,9 +18,6 @@ import (
 
 func boundCoordinatorSocket(t *testing.T) string {
 	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("Unix sockets required")
-	}
 	p, stop, err := sshmcp.CoordinatorHost(t.Context(), func(context.Context, string, json.RawMessage) (any, error) { return nil, errors.New("unexpected call") })
 	if err != nil {
 		t.Fatal(err)
@@ -46,13 +43,24 @@ func TestCoordinatorMCPNewResumeCoexistsAndRebinds(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if server.Name != sshmcp.CoordinatorServerName || len(server.Env) != 0 || !slices.Equal(server.Args, []string{"coordinator-mcp-stdio", socket}) {
+			args := []string{coordinatorRelayCommand, socket}
+			if runtime.GOOS == "windows" {
+				args = append(args, sshmcp.CoordinatorServerName)
+			}
+			if server.Name != sshmcp.CoordinatorServerName || len(server.Env) != 0 || !slices.Equal(server.Args, args) {
 				t.Fatal(server)
 			}
 			want = append(want, server)
 		}
 		if i == 1 {
-			b.cfg.ACPRemoteSocket = boundCoordinatorSocket(t)
+			path, closeWorkspace, e := sshmcp.Host(t.Context(), sshmcp.Allow{}, func(context.Context, string, json.RawMessage) (any, error) {
+				return nil, errors.New("unexpected SSH call")
+			})
+			if e != nil {
+				t.Fatal(e)
+			}
+			t.Cleanup(closeWorkspace)
+			b.cfg.ACPRemoteSocket = path
 			workspace, err := sshServer(b.cfg.ACPRemoteSocket)
 			if err != nil {
 				t.Fatal(err)

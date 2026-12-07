@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -47,7 +48,11 @@ func TestPanelBrowserReplacesHeadlessServer(t *testing.T) {
 		t.Fatalf("invalid ACP request: %s", raw)
 	}
 	server := req.Servers[0]
-	if server.Name != sshmcp.BrowserServerName || len(server.Args) != 2 || server.Args[0] != coordinatorRelayCommand || server.Args[1] != socket {
+	want := []string{coordinatorRelayCommand, socket}
+	if m.localDefaultOnly() {
+		want = append(want, sshmcp.BrowserServerName)
+	}
+	if server.Name != sshmcp.BrowserServerName || !slices.Equal(server.Args, want) {
 		t.Fatalf("panel Browser server not declared: %+v", server)
 	}
 	if meta := string(req.Meta); !strings.Contains(meta, "botsteam-browser") || strings.Contains(meta, "botsteam-headless-chrome MCP tools") {

@@ -12,6 +12,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"botsteam/internal/safefile"
 )
 
 const maxConfigBytes = 4 * 1024 * 1024
@@ -299,27 +301,8 @@ func discoverModels(client *http.Client, base, key string) ([]ModelSpec, error) 
 }
 
 func atomicPrivateWrite(path string, data []byte) error {
-	f, err := os.CreateTemp(filepath.Dir(path), ".pi-import-*")
-	if err != nil {
-		return errors.New("create private provider import file failed")
-	}
-	tmp := f.Name()
-	defer os.Remove(tmp)
-	defer f.Close()
-	if err := f.Chmod(0600); err != nil {
-		return errors.New("secure provider import file failed")
-	}
-	if _, err := f.Write(data); err != nil {
-		return errors.New("write provider import failed")
-	}
-	if err := f.Sync(); err != nil {
-		return errors.New("sync provider import failed")
-	}
-	if err := f.Close(); err != nil {
-		return errors.New("close provider import failed")
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		return errors.New("replace provider import file failed")
+	if safefile.WritePrivate(path, data) != nil {
+		return errors.New("save private provider configuration failed")
 	}
 	return nil
 }

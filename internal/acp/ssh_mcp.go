@@ -39,9 +39,13 @@ func verifiedSSHAgentVersion(version string) bool {
 	return slices.Contains(verifiedSSHAgentVersions, version)
 }
 
+func verifiedSSHAgentHost(host, version string) bool {
+	return host == "darwin" && verifiedSSHAgentVersion(version)
+}
+
 func (m *Manager) SSHMCPAvailable() bool {
 	_, v, err := m.Executable()
-	return runtime.GOOS == "darwin" && err == nil && verifiedSSHAgentVersion(v)
+	return err == nil && verifiedSSHAgentHost(runtime.GOOS, v)
 }
 
 func sshTool(name string) bool {
@@ -156,7 +160,7 @@ func (m *Manager) clearSSHGate() error {
 
 func (m *Manager) sshCommandMode(cwd, tmp string, coordinator bool, delivery ...bool) (*exec.Cmd, error) {
 	binary, v, err := m.Executable()
-	if err != nil || runtime.GOOS != "darwin" || !verifiedSSHAgentVersion(v) {
+	if err != nil || !verifiedSSHAgentHost(runtime.GOOS, v) {
 		return nil, fmt.Errorf("SSH ACP requires a verified macOS agy version (%s)", strings.Join(verifiedSSHAgentVersions, " or "))
 	}
 	helper, err := os.Executable()
@@ -237,15 +241,22 @@ func browserServer(socket string) (stdioMCPServer, error) {
 }
 
 func socketServer(socket, name, relay string) (stdioMCPServer, error) {
-	st, err := os.Lstat(socket)
-	if err != nil || !filepath.IsAbs(socket) || st.Mode()&os.ModeSocket == 0 || st.Mode().Perm() != 0600 {
-		return stdioMCPServer{}, errors.New("private Run MCP socket unavailable")
+	kind := name
+	if name == sshServerName {
+		kind = "botsteam-ssh-workspace"
+	}
+	if err := sshmcp.ValidateEndpoint(socket, kind); err != nil {
+		return stdioMCPServer{}, err
 	}
 	helper, err := os.Executable()
 	if err != nil {
 		return stdioMCPServer{}, err
 	}
-	return stdioMCPServer{Name: name, Command: helper, Args: []string{relay, socket}, Env: []mcpEnv{}}, nil
+	args := []string{relay, socket}
+	if runtime.GOOS == "windows" {
+		args = append(args, kind)
+	}
+	return stdioMCPServer{Name: name, Command: helper, Args: args, Env: []mcpEnv{}}, nil
 }
 
 func sshPermissionTitleMode(title string, coordinator bool, delivery ...bool) bool {

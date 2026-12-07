@@ -852,7 +852,7 @@
     const capabilities=new Map(pending.filter(req=>req.task_id).map(req=>[req.task_id,capabilityLabel(req.capability)]));
     if([...capabilities].join("\n")!==[...pendingCapabilities].join("\n")){pendingCapabilities=capabilities;scheduleTimelineRender();}
     banner.classList.toggle("active",pending.length>0);
-    // Remote projects execute as the SSH account on that host, not this Mac's account.
+    // Remote projects execute as the SSH account on that host, not this computer's account.
     const tip=banner.querySelector(".approval-tip");
     if(tip)tip.textContent=window.BotsTeamWorkspace?.isRemote(currentProject)?(currentLang==="en"?"Runs as your SSH account on the remote host, not inside a sandbox.":"操作以远端主机上的 SSH 账号执行，不在沙箱中。"):t("approvalTip");
     for(const req of pending){
@@ -2159,7 +2159,7 @@
       const id = downloadStatus.start(data.name || filePath), link = document.createElement("a"); link.href = `/api/files/download?${query}${id ? `&bt_download_id=${id}` : ""}`; link.download = data.name || ""; link.rel = "noopener"; link.hidden = true;
       document.body.appendChild(link); link.click(); link.remove(); return {status:"started"};
     } catch (error) {
-      const raw = error.message || String(error), offline = remote && /remote connection offline|SSH not connected|credential storage unavailable/i.test(raw), vault = remote && /Safe Storage|keychain|credential storage unavailable/i.test(raw), message = vault ? (english ? "Saved SSH credentials are unavailable. Check BotsTeam Safe Storage access in Keychain, then reconnect SSH." : "无法读取已保存的 SSH 凭据。请检查钥匙串中的 BotsTeam Safe Storage 访问权限，再重新连接 SSH。") : offline ? (english ? "SSH is not connected. Reconnect SSH, then try downloading again." : "SSH 未连接，请重新连接后再下载。") : raw;
+      const raw = error.message || String(error), offline = remote && /remote connection offline|SSH not connected|credential storage unavailable/i.test(raw), vault = remote && /Safe Storage|keychain|credential storage unavailable/i.test(raw), message = vault ? (english ? "Saved SSH credentials are unavailable. Check that the system secure storage allows BotsTeam (BotsTeam Safe Storage in Keychain on macOS), then reconnect SSH." : "无法读取已保存的 SSH 凭据。请确认系统安全存储允许 BotsTeam 访问（macOS 上为钥匙串中的 BotsTeam Safe Storage），再重新连接 SSH。") : offline ? (english ? "SSH is not connected. Reconnect SSH, then try downloading again." : "SSH 未连接，请重新连接后再下载。") : raw;
       if (projectID === currentProject?.id && scope === draftKey()) { showNotice((english ? "Download unavailable: " : "无法下载：") + message, true); if (offline) sshRecover()?.sendError("remote connection offline", document.getElementById("workspace-notice-text")); } return {error:message};
     } finally { if (noticeVersion === checkNotice) showNotice(""); downloadBusy = false; }
   }

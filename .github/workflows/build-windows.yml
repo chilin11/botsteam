@@ -1,0 +1,107 @@
+name: BotsTeam Windows Build
+
+# Manual Windows-only build workflow (same verified Windows pipeline as build.yml).
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-windows:
+    name: Native Windows x64 — CGO tests, portable build & smoke
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      CGO_ENABLED: '1'
+      GOOS: windows
+      GOARCH: amd64
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Setup Node.js x64
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          architecture: x64
+
+      - name: Setup native MinGW x64 GCC
+        id: mingw
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          # Official Windows runners already include MSYS2; avoid a second
+          # GitHub release download before installing the explicit GCC package.
+          release: false
+          install: mingw-w64-x86_64-gcc
+
+      - name: Select explicit CGO compiler
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          # Resolve the action's /mingw64 prefix, not an unrelated PATH compiler.
+          test -x /mingw64/bin/gcc.exe
+          /mingw64/bin/gcc.exe -dumpmachine
+          printf 'CC=%s\n' "$(cygpath -m /mingw64/bin/gcc.exe)" >> "$(cygpath -u "$GITHUB_ENV")"
+          printf '%s\n' "$(cygpath -m /mingw64/bin)" >> "$(cygpath -u "$GITHUB_PATH")"
+
+      - name: Cache verified Electron downloads
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/electron
+            ~/.cache/electron
+            ~/AppData/Local/electron/Cache
+          key: electron-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
+
+      - name: Install locked Electron build dependencies
+        run: npm ci
+
+      - name: Prepare locked Electron binary (download retries only)
+        run: node scripts/ensure-electron.cjs
+
+      - name: Offline packaging fixtures and PowerShell syntax
+        run: |
+          npm run desktop:test:packaging
+          if ($LASTEXITCODE -ne 0) { throw 'Packaging fixtures failed' }
+          $tokens = $null; $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile("$PWD/scripts/build-windows.ps1", [ref]$tokens, [ref]$errors) | Out-Null
+          if ($errors.Count -gt 0) { throw ($errors | Out-String) }
+
+      - name: Native desktop shell, lifecycle and Windows UI regressions
+        run: node --test scripts/windows-runtime.test.cjs desktop/lifecycle.test.cjs desktop/browser-host-mute.test.cjs scripts/antigravity-headless.test.cjs scripts/cross-platform-copy.test.cjs
+
+      - name: Native SQLite, official tools, plugin process, lifecycle, ACL, SSH and MCP tests (CGO enabled)
+        run: |
+          go test -count=1 -v ./internal/store ./internal/plugins ./internal/officialplugins/... ./internal/pluginkit ./internal/process ./internal/safefile ./internal/remotessh ./internal/mcpconfig ./internal/remoteaccess ./internal/sshmcp
+          go test -count=1 -v -run 'TestWindowsLocalAccountConsentAndIsolationGuard|TestWindowsHeadlessResolutionAndSandbox|TestHeadlessRuntimeRejectsDependenciesInResolvedWorkspace|TestACPSessionFilesCreatesPrivateHistoryBeforeMarker' ./internal/acp
+
+      - name: Validate Electron Chromium browser host on Windows
+        run: npm run desktop:test
+
+      - name: Build native Windows x64 portable package
+        run: npm run desktop:build:windows
+
+      - name: Packed backend SQLite and bundled Pi smoke (no paid calls)
+        run: |
+          # Do not let the build toolchain mask missing runtime DLLs in the ZIP.
+          $env:PATH = ($env:PATH -split ';' | Where-Object { $_ -notmatch 'msys64|mingw' }) -join ';'
+          node scripts/windows-smoke.cjs build/electron/BotsTeam-win32-x64
+
+      - name: Upload verified Windows portable ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: BotsTeam-Windows-x64
+          path: build/BotsTeam-Windows-x64.zip
+          if-no-files-found: error
+          retention-days: 30

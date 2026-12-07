@@ -1,6 +1,7 @@
 package api
 
 import (
+	"botsteam/internal/gitref"
 	"botsteam/internal/safefile"
 	"bytes"
 	"context"
@@ -84,8 +85,9 @@ func git(ctx context.Context, dir string, limit int64, args ...string) ([]byte, 
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-c", "core.fsmonitor=false", "--no-pager"}, args...)...)
 	cmd.Dir = dir
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.TempDir(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.TempDir(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull,
 		"GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0", "LC_ALL=C"}
+	cmd.Env = gitref.HostGitEnvironment(cmd.Env)
 	cmd.WaitDelay = 500 * time.Millisecond
 	var out bytes.Buffer
 	lw := &limitedWriter{w: &out, n: limit}

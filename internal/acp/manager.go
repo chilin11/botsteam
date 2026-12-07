@@ -19,6 +19,7 @@ import (
 
 	"botsteam/internal/core"
 	"botsteam/internal/piruntime"
+	"botsteam/internal/safefile"
 )
 
 // ProviderID is the reserved provider of Bots executed by Antigravity ACP.
@@ -63,21 +64,22 @@ type suspension struct {
 
 // Status is the JSON shown in Settings.
 type Status struct {
-	NativeBrowser      *bool       `json:"native_browser,omitempty"` // was /browser announced, not a Chrome check
-	HeadlessError      string      `json:"headless_browser_error,omitempty"`
-	Supported          bool        `json:"supported"`
-	Installed          bool        `json:"installed"`
-	Version            string      `json:"version,omitempty"`
-	Install            *TaskState  `json:"install,omitempty"`
-	Login              *TaskState  `json:"login,omitempty"`
-	SignedIn           *bool       `json:"signed_in,omitempty"`
-	Account            string      `json:"account,omitempty"`
-	Models             []Model     `json:"models"`
-	CheckedAt          *time.Time  `json:"checked_at,omitempty"`
-	CheckError         string      `json:"check_error,omitempty"`
-	Suspended          *suspension `json:"suspended,omitempty"`
-	Running            bool        `json:"running"`
-	AccountMaintenance bool        `json:"account_maintenance,omitempty"` // exclusive lease; unlike a Run, blocks account selection
+	Capabilities       Capabilities `json:"capabilities"`
+	NativeBrowser      *bool        `json:"native_browser,omitempty"` // was /browser announced, not a Chrome check
+	HeadlessError      string       `json:"headless_browser_error,omitempty"`
+	Supported          bool         `json:"supported"`
+	Installed          bool         `json:"installed"`
+	Version            string       `json:"version,omitempty"`
+	Install            *TaskState   `json:"install,omitempty"`
+	Login              *TaskState   `json:"login,omitempty"`
+	SignedIn           *bool        `json:"signed_in,omitempty"`
+	Account            string       `json:"account,omitempty"`
+	Models             []Model      `json:"models"`
+	CheckedAt          *time.Time   `json:"checked_at,omitempty"`
+	CheckError         string       `json:"check_error,omitempty"`
+	Suspended          *suspension  `json:"suspended,omitempty"`
+	Running            bool         `json:"running"`
+	AccountMaintenance bool         `json:"account_maintenance,omitempty"` // exclusive lease; unlike a Run, blocks account selection
 	// NeedsAccount: only isolated accounts may run and none is selected.
 	NeedsAccount bool `json:"needs_account,omitempty"`
 }
@@ -94,6 +96,7 @@ type TaskState struct {
 // Manager owns the managed runtime under <data>/antigravity.
 type Manager struct {
 	dir                string
+	hostOS             string   // empty means runtime.GOOS; tests exercise policy on other hosts
 	owner              *Manager // non-nil on a handle bound to a specific account
 	accountID, mounted string
 	pool               accountPool // used only by the root
@@ -118,7 +121,11 @@ type Manager struct {
 }
 
 func NewManager(dataDir string) *Manager {
-	return &Manager{dir: filepath.Join(dataDir, "antigravity"),
+	dir, err := filepath.Abs(filepath.Join(dataDir, "antigravity"))
+	if err != nil {
+		dir = filepath.Join(dataDir, "antigravity")
+	}
+	return &Manager{dir: dir,
 		manifestURL: manifestBase, downloadPrefix: downloadBase, executableName: executableName(), httpTimeout: 10 * time.Minute}
 }
 
@@ -139,6 +146,9 @@ func (m *Manager) Executable() (string, string, error) {
 		return "", "", ErrNotInstalled
 	}
 	path := filepath.Join(m.dir, "versions", rec.Version, filepath.Base(rec.Path))
+	if !filepath.IsAbs(path) || m.host() == "windows" && filepath.Base(path) != m.executableName {
+		return "", "", ErrNotInstalled
+	}
 	st, err := os.Lstat(path)
 	if err != nil || !st.Mode().IsRegular() || st.Size() != rec.Bytes {
 		return "", "", errors.New("the managed Antigravity runtime changed on disk; reinstall it in Settings → Providers → Antigravity")
@@ -244,7 +254,13 @@ func (m *Manager) ClearSuspension() error {
 
 func (m *Manager) readProbe() probeCache {
 	var c probeCache
-	if raw, err := os.ReadFile(filepath.Join(m.dir, "probe.json")); err == nil {
+	path := filepath.Join(m.dir, "probe.json")
+	if m.localDefaultOnly() {
+		if st, err := os.Lstat(path); err != nil || !safefile.PrivateRegular(path, st) {
+			return c
+		}
+	}
+	if raw, err := os.ReadFile(path); err == nil {
 		_ = json.Unmarshal(raw, &c)
 	}
 	return c
@@ -278,7 +294,7 @@ func (m *Manager) HasNativeBrowser() bool {
 		return e == nil && h.HasNativeBrowser()
 	}
 	_, version, err := m.Executable()
-	if err != nil || m.suspension() != nil {
+	if err != nil || m.suspension() != nil || m.sharedDisabled() {
 		return false
 	}
 	p := m.readProbe()
@@ -305,7 +321,7 @@ func (m *Manager) AccountReady() bool {
 		return false
 	}
 	h := r.handleLocked(l.Active)
-	if r.pool.isolatedOnly && !h.managed() {
+	if r.pool.isolatedOnly && !h.managed() || r.localDefaultOnly() && !r.consentLocked() {
 		r.pool.mu.Unlock()
 		return false
 	}
@@ -318,21 +334,19 @@ func (m *Manager) Status() Status {
 	if m.owner == nil {
 		h, e := m.activeHandle("", false)
 		if e != nil {
-			return Status{Supported: platformTarget() != "", CheckError: e.Error(), Models: []Model{}}
+			return Status{Capabilities: m.capabilities(false), Supported: platformTarget() != "", CheckError: e.Error(), Models: []Model{}}
 		}
 		return h.Status()
 	}
-	s := Status{Supported: platformTarget() != "", Models: []Model{}}
+	s := Status{Capabilities: m.capabilities(false), Supported: platformTarget() != "", Models: []Model{}}
 	if _, version, err := m.Executable(); err == nil {
 		s.Installed, s.Version = true, version
-		if _, err := m.root().headlessAvailability(); err != nil {
-			s.HeadlessError = err.Error()
-		}
+		s.HeadlessError = s.Capabilities.HeadlessReason
 	}
 	probe := m.readProbe()
 	if m.sharedDisabled() {
 		// Never report the IDE's shared Keychain sign-in as a usable account.
-		probe, s.NeedsAccount = probeCache{}, true
+		probe, s.NeedsAccount = probeCache{}, !m.localDefaultOnly()
 	}
 	if s.Installed {
 		s.SignedIn, s.Account, s.CheckError = probe.SignedIn, probe.Account, probe.Error
@@ -372,24 +386,7 @@ func (m *Manager) Status() Status {
 }
 
 func writeFileAtomic(path string, data []byte) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".tmp-*")
-	if err != nil {
-		return err
-	}
-	name := tmp.Name()
-	if _, err = tmp.Write(data); err == nil {
-		err = tmp.Chmod(0o600)
-	}
-	if closeErr := tmp.Close(); err == nil {
-		err = closeErr
-	}
-	if err == nil {
-		err = os.Rename(name, path)
-	}
-	if err != nil {
-		_ = os.Remove(name)
-	}
-	return err
+	return safefile.WritePrivate(path, data)
 }
 
 func bound(s string, n int) string {

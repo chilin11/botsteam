@@ -69,7 +69,7 @@ func (m *Manager) sharedDisabled() bool {
 	r := m.root()
 	r.pool.mu.Lock()
 	defer r.pool.mu.Unlock()
-	return r.pool.isolatedOnly
+	return r.pool.isolatedOnly || r.localDefaultOnly() && !r.consentLocked()
 }
 
 func (m *Manager) root() *Manager {
@@ -79,6 +79,9 @@ func (m *Manager) root() *Manager {
 	return m
 }
 func (m *Manager) listLocked() (accountList, error) {
+	if m.localDefaultOnly() {
+		return accountList{Active: localAccount, Items: []Account{{localAccount, "Local"}}}, nil
+	}
 	var list accountList
 	b, err := os.ReadFile(filepath.Join(m.dir, "accounts.json"))
 	if errors.Is(err, os.ErrNotExist) {
@@ -145,7 +148,10 @@ func (m *Manager) AccountSummaries() ([]AccountSummary, string, error) {
 		}
 		h := r.handleLocked(a.ID)
 		s := AccountSummary{Account: a, Isolated: h.managed()}
-		p := h.readProbe()
+		var p probeCache
+		if !r.localDefaultOnly() || r.consentLocked() {
+			p = h.readProbe()
+		}
 		if !p.CheckedAt.IsZero() {
 			at := p.CheckedAt
 			s.SignedIn, s.CheckedAt = p.SignedIn, &at
@@ -161,6 +167,9 @@ func (m *Manager) CreateAccount(name string) (Account, error) {
 	r := m.root()
 	r.pool.mu.Lock()
 	defer r.pool.mu.Unlock()
+	if r.localDefaultOnly() {
+		return Account{}, errNoIsolatedAccounts
+	}
 	name = strings.TrimSpace(name)
 	if runtime.GOOS != "darwin" && r.pool.openVault == nil {
 		return Account{}, errors.New("isolated Antigravity accounts require macOS")
@@ -200,6 +209,9 @@ func (m *Manager) CreateAccount(name string) (Account, error) {
 }
 func (m *Manager) SelectAccount(id string) error {
 	r := m.root()
+	if r.localDefaultOnly() {
+		return errNoIsolatedAccounts
+	}
 	r.pool.mu.Lock()
 	defer r.pool.mu.Unlock()
 	l, e := r.listLocked()
@@ -288,6 +300,9 @@ func (m *Manager) protect(cmd *exec.Cmd) error {
 // agy reports it. A sign-in that cannot start leaves no empty account behind.
 func (m *Manager) NewAccountAndLogin() error {
 	r := m.root()
+	if r.localDefaultOnly() {
+		return errNoIsolatedAccounts
+	}
 	r.pool.mu.Lock()
 	storageErr, busy := r.pool.storageErr, r.pool.users != 0
 	r.pool.mu.Unlock()
@@ -325,6 +340,9 @@ func (m *Manager) NewAccountAndLogin() error {
 // Antigravity session, sign-in or check is running.
 func (m *Manager) DeleteAccount(id string) error {
 	r := m.root()
+	if r.localDefaultOnly() {
+		return errNoIsolatedAccounts
+	}
 	r.pool.mu.Lock()
 	defer r.pool.mu.Unlock()
 	if id == localAccount || !accountIDPattern.MatchString(id) {

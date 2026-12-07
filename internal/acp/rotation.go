@@ -27,6 +27,9 @@ func (m *Manager) AutoRotate() bool {
 }
 
 func (r *Manager) autoRotateLocked() bool {
+	if r.localDefaultOnly() {
+		return false
+	}
 	var c rotationConfig
 	b, err := os.ReadFile(filepath.Join(r.dir, "rotation.json"))
 	return err == nil && json.Unmarshal(b, &c) == nil && c.Enabled
@@ -34,6 +37,9 @@ func (r *Manager) autoRotateLocked() bool {
 
 func (m *Manager) SetAutoRotate(enabled bool) error {
 	r := m.root()
+	if r.localDefaultOnly() {
+		return errNoIsolatedAccounts
+	}
 	r.pool.mu.Lock()
 	defer r.pool.mu.Unlock()
 	if err := os.MkdirAll(r.dir, 0o700); err != nil {

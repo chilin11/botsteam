@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"os/exec"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -29,6 +28,7 @@ type PreviewServiceRequest struct {
 // PreviewServiceStatus reports what was actually observed. Running=false with
 // Command set means the process exited (ExitCode) or was stopped.
 type PreviewServiceStatus struct {
+	Shell           string    `json:"shell"`
 	Running         bool      `json:"running"`
 	Command         string    `json:"command,omitempty"`
 	Port            int       `json:"port,omitempty"`
@@ -85,16 +85,16 @@ type PreviewProcess struct {
 	stopped bool
 }
 
-// StartPreviewProcess runs command with /bin/bash -c in root using env.
+// StartPreviewProcess runs a user-approved command in the host's preview shell.
 func StartPreviewProcess(root, command string, port int, env []string) (*PreviewProcess, error) {
-	if runtime.GOOS == "windows" {
-		return nil, ErrUnsupported
-	}
 	if err := ValidatePreviewService(command, port); err != nil {
 		return nil, err
 	}
 	p := &PreviewProcess{command: strings.TrimSpace(command), port: port, started: time.Now().UTC()}
-	cmd := exec.Command("/bin/bash", "-c", p.command)
+	cmd, err := previewCommand(p.command)
+	if err != nil {
+		return nil, err
+	}
 	cmd.Dir = root
 	cmd.Env = env
 	cmd.Stdout = &p.out
@@ -236,6 +236,9 @@ func (w *remoteWorkspace) PreviewService(ctx context.Context, op string, req Pre
 	req.Workspace = w.ref
 	var out PreviewServiceStatus
 	e := w.c.peer.call(ctx, "", "service_"+op, req, &out)
+	if e == nil {
+		out.Shell = PreviewShell(w.ref.RemoteOS)
+	}
 	if e != nil && e.Error() == "helper request kind forbidden" {
 		return out, ErrHelperOutdated
 	}

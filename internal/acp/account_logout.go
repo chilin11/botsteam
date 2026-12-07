@@ -16,8 +16,8 @@ func (m *Manager) sidecarPath(file string) string {
 // Log out only inside a named account vault. Never erase files or revoke the
 // default Mac login; use the capability provided by the official runtime.
 func (m *Manager) Logout(ctx context.Context) error {
-	if !m.managed() {
-		return errors.New("sign out of the shared Mac account in the official Antigravity client")
+	if !m.managed() || m.localDefaultOnly() {
+		return errors.New("sign out of the shared account in the official Antigravity client")
 	}
 	h, release, err := m.leaseAccountForRuntime(ctx, true)
 	if err != nil {

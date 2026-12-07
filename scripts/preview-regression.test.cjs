@@ -80,3 +80,32 @@ test('index wires preview assets and the editor preview toggle', () => {
   for (const id of ['btn-preview-services', 'preview-services', 'btn-editor-mode-preview', 'markdown-preview']) assert.match(html, new RegExp(`id="${id}"`));
   assert.match(html, /preview\.css/);
 });
+
+// The preview service command runs in the shell the backend reports: PowerShell
+// on local Windows ($env:PORT), POSIX elsewhere and on SSH targets ($PORT).
+test('preview service templates follow the backend shell, not the client platform', async () => {
+  const c = { window: {}, document: { createElement: tag => new Element(tag), activeElement: null }, localStorage: { saved: null, getItem() { return this.saved; }, setItem() {} }, setTimeout: () => 0, clearTimeout() {} };
+  vm.createContext(c);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../web/preview-services.js'), 'utf8'), c);
+  const render = async (service, remote = false) => {
+    const root = new Element(); root.hidden = false;
+    const panel = new c.window.BotsTeamPreviewServices({ project: () => ({ id: 'p' }), isRemote: () => remote, text: (_zh, en) => en, files: () => new Set(),
+      api: async () => ({ ok: true, json: async () => ({ service }) }), navigate() {} });
+    panel.mount(root, null); await panel.refresh();
+    return { panel, root, notes: find(root, 'preview-services-note').map(n => n.textContent), errors: find(root, 'preview-services-error').map(n => n.textContent) };
+  };
+  const windows = await render({ shell: 'powershell' });
+  assert.equal(windows.panel.commandInput.placeholder, 'python -m http.server $env:PORT --bind 127.0.0.1');
+  assert.ok(windows.notes.some(n => n.includes('Runs in PowerShell; $env:PORT is set.')), windows.notes.join('\n'));
+  assert.ok(!windows.notes.some(n => /\$PORT\b/.test(n)));
+  assert.ok(!find(windows.root, 'preview-services-scope').some(n => /Mac/.test(n.textContent)));
+  const posix = await render({ shell: 'posix' }, true);
+  assert.equal(posix.panel.commandInput.placeholder, 'python3 -m http.server $PORT --bind 127.0.0.1');
+  assert.ok(posix.notes.some(n => n.includes('$PORT is set')) && !posix.notes.some(n => n.includes('$env:PORT')));
+  // Older backends without `shell` keep the POSIX template.
+  assert.equal((await render({})).panel.commandInput.placeholder, 'python3 -m http.server $PORT --bind 127.0.0.1');
+  // A POSIX-style command on PowerShell is flagged before it starts with an empty port.
+  c.localStorage.saved = JSON.stringify({ command: 'python -m http.server $PORT', port: 8000 });
+  const stale = await render({ shell: 'powershell' });
+  assert.ok(stale.errors.some(n => n.includes('use $env:PORT')), stale.errors.join('\n'));
+});

@@ -45,7 +45,11 @@ func previewServiceError(w http.ResponseWriter, err error, remote bool) {
 func localPreviewEnv(port int) []string {
 	env := make([]string, 0, len(os.Environ())+1)
 	for _, kv := range os.Environ() {
-		if strings.HasPrefix(kv, "BOTSTEAM_") || strings.HasPrefix(kv, "PORT=") {
+		key, _, _ := strings.Cut(kv, "=")
+		if runtime.GOOS == "windows" {
+			key = strings.ToUpper(key)
+		}
+		if strings.HasPrefix(key, "BOTSTEAM_") || key == "PORT" {
 			continue
 		}
 		env = append(env, kv)
@@ -68,6 +72,7 @@ func (s *Server) previewService(ctx context.Context, r *http.Request, projectID,
 			return remotessh.PreviewServiceStatus{}, true, remotessh.ErrHelperOutdated
 		}
 		st, err := controller.PreviewService(ctx, op, remotessh.PreviewServiceRequest{Command: command, Port: port})
+		st.Shell = remotessh.PreviewShell(p.Workspace.OS)
 		return st, true, err
 	}
 	root, err := s.projectRoot(r, projectID)
@@ -75,17 +80,18 @@ func (s *Server) previewService(ctx context.Context, r *http.Request, projectID,
 		return remotessh.PreviewServiceStatus{}, false, err
 	}
 	key := "local:" + projectID
+	shell := remotessh.PreviewShell(runtime.GOOS)
 	switch op {
 	case "status":
-		return localPreviews.Status(key), false, nil
+		st := localPreviews.Status(key)
+		st.Shell = shell
+		return st, false, nil
 	case "stop":
 		stop, done := context.WithTimeout(ctx, 5*time.Second)
 		defer done()
 		st, err := localPreviews.Stop(stop, key)
+		st.Shell = shell
 		return st, false, err
-	}
-	if runtime.GOOS == "windows" {
-		return remotessh.PreviewServiceStatus{}, false, remotessh.ErrUnsupported
 	}
 	if err := remotessh.ValidatePreviewService(command, port); err != nil {
 		return remotessh.PreviewServiceStatus{}, false, err
@@ -97,6 +103,7 @@ func (s *Server) previewService(ctx context.Context, r *http.Request, projectID,
 	st, err := localPreviews.Start(key, func() (*remotessh.PreviewProcess, error) {
 		return remotessh.StartPreviewProcess(canonical, command, port, localPreviewEnv(port))
 	})
+	st.Shell = shell
 	return st, false, err
 }
 

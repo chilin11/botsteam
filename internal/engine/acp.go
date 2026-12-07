@@ -36,9 +36,9 @@ func acpPlanPayload(raw json.RawMessage) (string, bool) {
 	return string(payload), true
 }
 
-// ACPSSHMCPAvailable reports the current host capability for an interactive Mac request.
+// ACPSSHMCPAvailable reports the current host capability for an authenticated workbench request.
 func (e *Engine) ACPSSHMCPAvailable(ctx context.Context) bool {
-	return interactiveMac(ctx) && e.sshMCPAvailable()
+	return interactiveWorkbench(ctx) && e.sshMCPAvailable()
 }
 
 func (e *Engine) sshMCPAvailable() bool {
@@ -81,6 +81,9 @@ func (e *Engine) acpRunAllowed(ctx context.Context, t *core.Task, emp *core.Empl
 	case t.Mode != core.ModeDirect || (t.ParentID != "" && emp.IsCoordinator()):
 		return core.ErrACPSolo
 	}
+	if e.opts.ACPLocalAdmission != nil {
+		return e.opts.ACPLocalAdmission()
+	}
 	return nil
 }
 
@@ -88,8 +91,11 @@ func (e *Engine) acpRunAllowed(ctx context.Context, t *core.Task, emp *core.Empl
 // accepts a direct interactive chat, including a supported SSH MCP project.
 func (e *Engine) submitEmployee(ctx context.Context, id string, mode core.ExecutionMode, loop, remote bool) (*core.Employee, error) {
 	emp, err := e.dispatchEmployee(ctx, id)
-	if err == nil && emp.IsACPEmployee() && (!interactiveMac(ctx) || loop || (mode == core.ModeLeader && (!emp.IsCoordinator() || !core.AllowsToolCapability(emp.ToolCapabilities, "planning"))) || (remote && (!e.ACPSSHMCPAvailable(ctx) || !remoteACPProfile(emp)))) {
+	if err == nil && emp.IsACPEmployee() && (!interactiveWorkbench(ctx) || loop || (mode == core.ModeLeader && (!emp.IsCoordinator() || !core.AllowsToolCapability(emp.ToolCapabilities, "planning"))) || (remote && (!e.ACPSSHMCPAvailable(ctx) || !remoteACPProfile(emp)))) {
 		return nil, core.ErrACPSolo
+	}
+	if err == nil && emp.IsACPEmployee() && e.opts.ACPLocalAdmission != nil {
+		err = e.opts.ACPLocalAdmission()
 	}
 	return emp, err
 }

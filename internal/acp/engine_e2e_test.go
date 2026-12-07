@@ -208,7 +208,7 @@ func TestEngineRunsAntigravityDirectChat(t *testing.T) {
 		events, _ := s.ListEvents(ctx, first, 0, 500)
 		compacted, clearedUsage := false, false
 		for _, e := range events {
-			compacted = compacted || e.Type == "context_compacted"
+			compacted = compacted || e.Type == "compaction_summary"
 			if e.Type == "context_usage" && e.RunID == "" {
 				var stats piruntime.SessionStats
 				if json.Unmarshal([]byte(e.Payload), &stats) == nil && stats.ContextUsage != nil && stats.ContextUsage.Tokens == nil {

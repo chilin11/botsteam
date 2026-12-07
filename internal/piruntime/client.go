@@ -207,7 +207,7 @@ func (c *Client) Start(ctx context.Context) error {
 		if !validSessionID(c.cfg.SessionID) {
 			return errors.New("invalid Pi session id")
 		}
-		if err := os.MkdirAll(c.cfg.SessionDir, 0o700); err != nil {
+		if err := EnsureSessionDirectory(c.cfg.SessionDir); err != nil {
 			return fmt.Errorf("session dir: %w", err)
 		}
 		session = []string{"--session-dir", c.cfg.SessionDir, "--session-id", c.cfg.SessionID}

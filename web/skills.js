@@ -11,7 +11,7 @@
   };
   const builtinDescriptions = {
     builtin_imagegen: ["使用默认图像生成配置创建图片，并在对话中查看与下载。实际生成可能产生服务商费用。", "Create images using the default image generation configuration, then view and download them in the conversation. Actual generation may incur provider charges."],
-    builtin_computer_use: ["截屏观察并操作 macOS 应用：点击、拖拽、滚动、输入、按键和打开应用。", "Observe and operate macOS apps with screenshots: click, drag, scroll, type, press keys and open apps."],
+    builtin_computer_use: ["仅限 macOS。截屏观察并操作 macOS 应用：点击、拖拽、滚动、输入、按键和打开应用。在其他系统上启用它不会提供桌面工具。", "macOS only. Observe and operate macOS apps with screenshots: click, drag, scroll, type, press keys and open apps. Enabling it on other systems provides no desktop tools."],
     builtin_browser_use: ["会话隔离的后台 Chromium：导航、无障碍快照、点击与填写、网页截图、JavaScript 与控制台。", "Session-isolated background Chromium: navigate, accessibility snapshots, click and fill, page screenshots, JavaScript and console."]
   };
 

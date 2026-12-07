@@ -343,7 +343,7 @@
       const searchWrap = el("div", "diff-search-wrap");
       const searchInput = el("input", "diff-search-input");
       searchInput.type = "search";
-      searchInput.placeholder = t("Diff 内搜索 (⌘F)", "Search diff (⌘F)");
+      const find = (window.BotsTeamLocalize?.shortcut || (s => s))("⌘F"); searchInput.placeholder = t(`Diff 内搜索 (${find})`, `Search diff (${find})`);
       const searchCount = el("span", "diff-search-count", "");
       searchWrap.append(searchInput, searchCount);
       bar.appendChild(searchWrap);

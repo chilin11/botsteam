@@ -211,8 +211,8 @@
     <form class="grok-modal-dialog project-folder-dialog" id="project-folder-form" role="dialog" aria-modal="true" aria-labelledby="project-folder-title" aria-describedby="project-folder-description" tabindex="-1" novalidate>
       <header class="grok-modal-header"><h2 class="grok-modal-title" id="project-folder-title" data-i18n="openLocalFolder">打开本地文件夹</h2><button type="button" class="grok-modal-close" id="btn-close-project-folder" aria-label="关闭 / Close"><span data-icon="close"></span></button></header>
       <div class="grok-modal-body">
-        <p class="grok-tip-text" id="project-folder-description" data-i18n="folderBrowserHint">浏览器不能读取本地文件夹的绝对路径。请填写本机路径，或使用桌面 App 的系统文件夹选择器。文件不会上传或复制。</p>
-        <div class="grok-form-group"><label for="project-folder-path" data-i18n="localFolderPath">本地文件夹路径</label><input id="project-folder-path" class="grok-input folder-path-input" type="text" placeholder="/Users/you/Projects/my-app" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="project-folder-error"><p class="field-hint" data-i18n="folderNameHint">使用文件夹名称作为项目名；已添加的文件夹会直接打开。</p></div>
+        <p class="grok-tip-text" id="project-folder-description" data-i18n="folderBrowserHint">浏览器不能读取本地文件夹的绝对路径。请填写运行 BotsTeam 的电脑上的路径，或使用桌面 App 的系统文件夹选择器。文件不会上传或复制。</p>
+        <div class="grok-form-group"><label for="project-folder-path" data-i18n="localFolderPath">本地文件夹路径</label><input id="project-folder-path" class="grok-input folder-path-input" type="text" placeholder="/home/you/my-app · C:\Users\you\my-app" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="project-folder-error"><p class="field-hint" data-i18n="folderNameHint">使用文件夹名称作为项目名；已添加的文件夹会直接打开。</p></div>
         <p class="project-folder-error" id="project-folder-error" role="alert"></p>
       </div>
       <footer class="grok-modal-footer"><button type="button" class="grok-btn grok-btn-subtle" id="btn-cancel-project-folder" data-i18n="cancel">取消</button><button type="submit" class="grok-btn grok-btn-primary" id="btn-open-project-folder" data-i18n="openProject">打开项目</button></footer>

@@ -518,6 +518,7 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 	if nativeACP && !remote {
 		config.ACPFileDiff, config.ACPAsk = setup.ACPFileDiff, e.acpAsker(t.ID, runID)
 		config.ACPBrowserSocket = setup.ACPBrowserSocket
+		config.ACPBrowserDisabled = setup.ACPBrowserDisabled || core.IsDirectorylessProject(p) || missing.root != ""
 	}
 	if coordinatingACP {
 		if setup.ACPCoordinatorSocket == "" {

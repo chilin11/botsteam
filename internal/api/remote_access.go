@@ -280,7 +280,7 @@ func (s *Server) serveRemote(w http.ResponseWriter, r *http.Request) {
 	// user-submitted work after TLS/LAN and CSRF checks, not a raw API bearer.
 	// Runtime and Antigravity management routes remain local-only above.
 	if !identity.Bearer {
-		r = r.WithContext(engine.InteractiveMacRequest(r.Context()))
+		r = r.WithContext(engine.InteractiveWorkbenchRequest(r.Context()))
 	}
 	s.serveWorkbench(w, r)
 }

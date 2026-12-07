@@ -326,6 +326,11 @@ func fakeManager(t *testing.T, allow bool) (*Manager, piruntime.Config, *authLog
 	t.Helper()
 	dir := t.TempDir()
 	m := NewManager(dir)
+	if m.localDefaultOnly() {
+		if err := m.SetLocalAccountConsent(true); err != nil {
+			t.Fatal(err)
+		}
+	}
 	log := filepath.Join(dir, "fake")
 	m.testCommand = func(args ...string) *exec.Cmd {
 		cmd := exec.Command(os.Args[0], "-test.run=^TestFakeAgent$")

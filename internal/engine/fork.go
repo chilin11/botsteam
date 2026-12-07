@@ -14,6 +14,7 @@ import (
 
 	"botsteam/internal/core"
 	"botsteam/internal/piruntime"
+	"botsteam/internal/safefile"
 	"botsteam/internal/store"
 )
 
@@ -113,7 +114,7 @@ func (e *Engine) ForkConversation(ctx context.Context, taskID string, eventID in
 }
 
 func prepareForkFiles(dir, sessionID, conversationID string, seed []byte) (string, error) {
-	if err := os.Mkdir(dir, 0700); err != nil {
+	if err := safefile.CreatePrivateNamedDir(dir); err != nil {
 		return "", err
 	}
 	success := false

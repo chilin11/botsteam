@@ -96,12 +96,12 @@ func runGitInput(ctx context.Context, dir string, extraEnv []string, stdin io.Re
 		"PATH=" + os.Getenv("PATH"),
 		"HOME=" + os.TempDir(),
 		"GIT_CONFIG_NOSYSTEM=1",
-		"GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_CONFIG_GLOBAL=" + os.DevNull,
 		"GIT_TERMINAL_PROMPT=0",
 		"GIT_OPTIONAL_LOCKS=0",
 		"LC_ALL=C",
 	}
-	cmd.Env = append(env, extraEnv...)
+	cmd.Env = append(HostGitEnvironment(env), extraEnv...)
 	out := &boundedBuf{left: limit}
 	var stderr bytes.Buffer
 	cmd.Stdout = out

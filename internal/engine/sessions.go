@@ -327,7 +327,7 @@ func (p sessionPlan) writeMarker(m sessionMarker) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(p.dir, 0o700); err != nil {
+	if err := piruntime.EnsureSessionDirectory(p.dir); err != nil {
 		return err
 	}
 	file, err := os.CreateTemp(p.dir, ".turn-*") // private 0600, replace atomically

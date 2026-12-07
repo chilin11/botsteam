@@ -1,4 +1,4 @@
-// Local project folders: native macOS sheet, explicit path fallback in browsers.
+// Local project folders: the desktop app's native folder picker, explicit path fallback in browsers.
 (function () {
   "use strict";
   class Projects {

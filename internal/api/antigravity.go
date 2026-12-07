@@ -22,6 +22,7 @@ import (
 
 func (s *Server) registerAntigravityRoutes() {
 	s.mux.HandleFunc("GET /api/antigravity", s.handleAntigravityStatus)
+	s.mux.HandleFunc("POST /api/antigravity/consent", s.handleAntigravityConsent)
 	s.mux.HandleFunc("POST /api/antigravity/accounts", s.handleAntigravityCreateAccount)
 	s.mux.HandleFunc("POST /api/antigravity/accounts/select", s.handleAntigravitySelectAccount)
 	s.mux.HandleFunc("POST /api/antigravity/accounts/new", s.handleAntigravityNewAccount)
@@ -52,13 +53,13 @@ func (s *Server) acpSSHReady(ctx context.Context) bool {
 
 func (s *Server) handleAntigravityStatus(w http.ResponseWriter, r *http.Request) {
 	if m := s.antigravity(w); m != nil {
-		writeAntigravityStatus(w, m)
+		s.writeAntigravityStatus(w, m)
 	}
 }
 
 // Resolve the same account for both its label and its status. Never label a
 // probe, suspension, or login URL from another account as the active account.
-func writeAntigravityStatus(w http.ResponseWriter, m *acp.Manager) {
+func (s *Server) writeAntigravityStatus(w http.ResponseWriter, m *acp.Manager) {
 	accounts, active, err := m.AccountSummaries()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -74,7 +75,7 @@ func writeAntigravityStatus(w http.ResponseWriter, m *acp.Manager) {
 		Accounts      []acp.AccountSummary `json:"accounts"`
 		ActiveAccount string               `json:"active_account"`
 		AutoRotate    bool                 `json:"auto_rotate"`
-	}{scoped.Status(), accounts, active, m.AutoRotate()})
+	}{scoped.StatusForWorkbench(s.services.Browser.Available() && appBrowserHost(s.services.AppBaseURL) != ""), accounts, active, m.AutoRotate()})
 }
 
 var acpAccountID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
@@ -179,7 +180,7 @@ func (s *Server) antigravityAction(w http.ResponseWriter, r *http.Request, accou
 		writeError(w, http.StatusConflict, err.Error())
 		return
 	}
-	writeAntigravityStatus(w, m)
+	s.writeAntigravityStatus(w, m)
 }
 
 func (s *Server) handleAntigravityInstall(w http.ResponseWriter, r *http.Request) {

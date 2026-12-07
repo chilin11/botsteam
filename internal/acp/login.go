@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"botsteam/internal/process"
+	"botsteam/internal/safefile"
 )
 
 var googleAuthURL = regexp.MustCompile(`https://accounts\.google\.com/[^\s"'<>]+`)
@@ -35,10 +36,10 @@ func (m *Manager) startLoginLeased(release func()) error {
 	if err != nil {
 		return err
 	}
-	if err = os.MkdirAll(m.tempRoot(), 0o700); err != nil {
+	if err = m.preparePrivateRuntime(); err != nil {
 		return err
 	}
-	tmp, err := os.MkdirTemp(m.tempRoot(), "login-")
+	tmp, err := safefile.CreatePrivateDir(m.tempRoot(), "login-")
 	if err != nil {
 		return err
 	}

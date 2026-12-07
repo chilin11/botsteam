@@ -49,7 +49,7 @@ func TestFileTargetIsHostOnlyAndConfinedToProjectFiles(t *testing.T) {
 		}
 	}
 	for _, name := range []string{"scripts/run.sh", "bin/tool"} {
-		if w := f.request(ctx, "POST", endpoint, browserHostToken, body(name, "open")); w.Code != 403 || !strings.Contains(w.Body.String(), "Finder") {
+		if w := f.request(ctx, "POST", endpoint, browserHostToken, body(name, "open")); w.Code != 403 || !strings.Contains(w.Body.String(), "file manager") {
 			t.Fatalf("open %s must be refused: %d %s", name, w.Code, w.Body.String())
 		}
 		if w := f.request(ctx, "POST", endpoint, browserHostToken, body(name, "reveal")); w.Code != 200 {

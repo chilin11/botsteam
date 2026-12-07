@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+
+	"botsteam/internal/safefile"
 	"time"
 	"unicode/utf8"
 )
@@ -28,13 +30,43 @@ func liveInput(r io.Reader) bool {
 // Relay connects stdin/stdout to exactly one local Host, without retrying.
 // Both directions must stay live while a mutation is waiting for approval.
 func Relay(socketPath string, input io.Reader, output io.Writer) error {
-	if runtime.GOOS == "windows" || !filepath.IsAbs(socketPath) || input == nil || output == nil {
-		return errors.New("SSH MCP relay requires a local Unix socket and stdio")
+	return RelayEndpoint(socketPath, "", input, output)
+}
+
+// ValidateEndpoint rejects the wrong endpoint type before launching a relay.
+func ValidateEndpoint(path, kind string) error {
+	if runtime.GOOS == "windows" {
+		_, err := readEndpoint(path, kind)
+		return err
 	}
-	conn, err := net.DialTimeout("unix", socketPath, 3*time.Second)
+	st, err := os.Lstat(path)
+	if err != nil || !filepath.IsAbs(path) || st.Mode()&os.ModeSocket == 0 || st.Mode().Perm() != 0600 || safefile.CheckPrivateDir(filepath.Dir(path)) != nil {
+		return errEndpoint
+	}
+	return nil
+}
+
+func RelayEndpoint(path, kind string, input io.Reader, output io.Writer) error {
+	if input == nil || output == nil {
+		return errors.New("MCP relay requires stdio")
+	}
+	if err := ValidateEndpoint(path, kind); err != nil {
+		return err
+	}
+	var conn net.Conn
+	var err error
+	if runtime.GOOS == "windows" {
+		conn, err = dialPrivateTCP(path, kind)
+	} else {
+		conn, err = net.DialTimeout("unix", path, 3*time.Second)
+	}
 	if err != nil {
 		return err
 	}
+	return relayConnected(conn, input, output)
+}
+
+func relayConnected(conn net.Conn, input io.Reader, output io.Writer) error {
 	live := liveInput(input)
 	// A finite batch may contain many requests. Limit outstanding replies to
 	// the host queue size. A live pipe must keep reading even when full, so

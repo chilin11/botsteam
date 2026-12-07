@@ -82,7 +82,7 @@ func (s *Server) handleFileTarget(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Action == "open" && launchable(name, st.Mode()) {
-		writeError(w, 403, "executable or script files can only be shown in Finder")
+		writeError(w, 403, "executable or script files can only be shown in the file manager")
 		return
 	}
 	writeJSON(w, 200, map[string]any{"path": filepath.Join(rootPath, local), "remote": false, "bytes": st.Size()})
@@ -90,7 +90,7 @@ func (s *Server) handleFileTarget(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) remoteFileTarget(w http.ResponseWriter, r *http.Request, p *core.Project, name, action string) {
 	if action == "open" && launchable(name, 0) {
-		writeError(w, 403, "executable or script files can only be shown in Finder")
+		writeError(w, 403, "executable or script files can only be shown in the file manager")
 		return
 	}
 	if s.services.DataDir == "" {

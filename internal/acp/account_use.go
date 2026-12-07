@@ -116,6 +116,9 @@ func (m *Manager) bindAccount(exclusive bool) (*Manager, func(), error) {
 		return nil, nil, errAccountChanged
 	}
 	h := r.handleLocked(l.Active)
+	if r.localDefaultOnly() && !r.consentLocked() {
+		return nil, nil, ErrLocalAccountConsent
+	}
 	if r.pool.isolatedOnly && !h.managed() {
 		return nil, nil, ErrNoAccount
 	}

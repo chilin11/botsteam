@@ -108,7 +108,7 @@
     openProject: ["打开项目", "Open project"],
     localFolderPath: ["本地文件夹路径", "Local folder path"],
     cancel: ["取消", "Cancel"],
-    folderBrowserHint: ["浏览器不能读取本地文件夹的绝对路径。请填写本机路径，或使用桌面 App 的系统文件夹选择器。文件不会上传或复制。", "Browsers cannot provide an absolute local folder path. Enter a path on this computer, or use the desktop app's system folder picker. Files are not uploaded or copied."],
+    folderBrowserHint: ["浏览器不能读取本地文件夹的绝对路径。请填写运行 BotsTeam 的电脑上的路径，或使用桌面 App 的系统文件夹选择器。文件不会上传或复制。", "Browsers cannot provide an absolute local folder path. Enter a path on the computer running BotsTeam, or use the desktop app's system folder picker. Files are not uploaded or copied."],
     folderNameHint: ["使用文件夹名称作为项目名；已添加的文件夹会直接打开。", "The folder name becomes the project name. Existing folders open without duplicates."],
     chooseFolderTitle: ["从本地项目开始", "Start with a local project"],
     chooseFolderDescription: ["打开一个本地文件夹，或在系统选择器中新建文件夹。团队将在这里读取文件和完成任务。", "Open a local folder, or create one in the system picker. Your team will read files and work in that folder."],

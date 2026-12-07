@@ -1,6 +1,6 @@
 // App-level commands shared by keyboard shortcuts and the desktop menu.
 // Defaults follow PI-Desktop: ⌘N new chat, ⌘O open folder, ⌘, settings, ⌘K search,
-// ⌘B sidebar, ⌘J workbench, ⌘. stop. Commands only press existing visible
+// ⌘B sidebar, ⌘J workbench, ⌘. stop (Ctrl instead of ⌘ on non-Apple keyboards; labels via BotsTeamLocalize.shortcut). Commands only press existing visible
 // controls, so every guard (busy state, unsaved edits, confirmations) still applies.
 (function () {
   "use strict";
@@ -17,7 +17,7 @@
     "toggle-workbench": () => press(byId("btn-context-files")),
     "stop": () => press(byId("btn-stop-current")) || press(document.querySelector("#btn-send-stop.btn-stop")),
   };
-  // Lowercase key (or code for punctuation) → command; all require ⌘ (macOS) / Ctrl.
+  // Lowercase key (or code for punctuation) → command; all require ⌘ (Apple keyboards) / Ctrl (others).
   const KEYS = {n:"new-conversation", o:"open-project", ",":"settings", k:"search", b:"toggle-sidebar", j:"toggle-workbench", ".":"stop"};
   // Another modal surface owns the keyboard; only stop still reaches the chat beneath it.
   const modalOpen = () => !!document.querySelector("dialog[open], .grok-modal-overlay.active");

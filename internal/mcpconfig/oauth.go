@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"botsteam/internal/safefile"
 )
 
 // OAuth tokens for remote MCP servers live in a BotsTeam-private store, never
@@ -22,22 +24,27 @@ func (m *Manager) OAuthDir() string { return filepath.Join(filepath.Dir(m.path),
 // OAuthStorePath is the private token file shared by sign-in and Runs.
 func (m *Manager) OAuthStorePath() string { return filepath.Join(m.OAuthDir(), "mcp-auth.json") }
 
-// EnsureOAuthStore creates the private directory and an empty 0600 store, so
-// lock paths resolve identically in Go, the Pi CLI and control.ts.
+// EnsureOAuthStore creates the private directory and an empty private store,
+// so lock paths resolve identically in Go, the Pi CLI and control.ts.
 func (m *Manager) EnsureOAuthStore() error {
-	if err := os.MkdirAll(m.OAuthDir(), 0700); err != nil || os.Chmod(m.OAuthDir(), 0700) != nil {
+	dir := m.OAuthDir()
+	if os.MkdirAll(filepath.Dir(dir), 0700) != nil || safefile.EnsurePrivateDir(dir) != nil {
 		return errors.New("create private MCP sign-in directory failed")
 	}
-	f, err := os.OpenFile(m.OAuthStorePath(), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if err == nil {
-		_, err = f.WriteString("{}")
-		if cerr := f.Close(); err == nil {
-			err = cerr
+	path := m.OAuthStorePath()
+	st, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		err = safefile.CreatePrivateFile(path, []byte("{}"))
+		if err == nil {
+			return nil
 		}
-	} else if os.IsExist(err) {
-		err = nil
+		if errors.Is(err, os.ErrExist) {
+			// Another caller created the file after our first lookup. Recheck
+			// permissions and type instead of trusting any existing entry.
+			st, err = os.Lstat(path)
+		}
 	}
-	if err != nil {
+	if err != nil || !safefile.PrivateRegular(path, st) {
 		return errors.New("create private MCP token store failed")
 	}
 	return nil
@@ -123,13 +130,7 @@ func (m *Manager) SignOut(id, rawURL string) (bool, error) {
 		delete(states, key)
 	}
 	raw, _ := json.MarshalIndent(states, "", "  ")
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".mcp-auth-*")
-	if err != nil {
-		return false, errors.New("update private MCP token store failed")
-	}
-	defer os.Remove(tmp.Name())
-	if tmp.Chmod(0600) != nil || func() error { _, e := tmp.Write(append(raw, '\n')); return e }() != nil || tmp.Sync() != nil || tmp.Close() != nil || os.Rename(tmp.Name(), path) != nil {
-		_ = tmp.Close()
+	if safefile.WritePrivate(path, append(raw, '\n')) != nil {
 		return false, errors.New("update private MCP token store failed")
 	}
 	return true, nil
@@ -137,7 +138,7 @@ func (m *Manager) SignOut(id, rawURL string) (bool, error) {
 func (m *Manager) readTokens() map[string]json.RawMessage {
 	out := map[string]json.RawMessage{}
 	st, err := os.Lstat(m.OAuthStorePath())
-	if err != nil || !st.Mode().IsRegular() || st.Size() > 4*1024*1024 {
+	if err != nil || !safefile.PrivateRegular(m.OAuthStorePath(), st) || st.Size() > 4*1024*1024 {
 		return out
 	}
 	f, err := os.Open(m.OAuthStorePath())

@@ -6,6 +6,7 @@ package sshmcp
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"io"
@@ -44,18 +45,19 @@ func MemberHost(ctx context.Context, call func(context.Context, string, json.Raw
 	return startHost(ctx, coordinatorCatalog{member: true}, call)
 }
 
-// SupportsLocalSocket reports whether the private Unix-socket transport is supported.
-func SupportsLocalSocket() bool { return runtime.GOOS != "windows" }
-
 func startHost(ctx context.Context, catalog toolCatalog, call toolCall) (socketPath string, close func(), err error) {
-	if !SupportsLocalSocket() {
-		return "", nil, errors.New("SSH MCP Unix sockets are unsupported on Windows")
-	}
 	if ctx == nil || call == nil {
 		return "", nil, errors.New("missing SSH MCP context or callback")
 	}
 	if err := ctx.Err(); err != nil {
 		return "", nil, err
+	}
+	if runtime.GOOS == "windows" {
+		listener, path, dir, err := listenPrivateTCP(catalog.serverName())
+		if err != nil {
+			return "", nil, err
+		}
+		return runEndpoint(ctx, listener, path, dir, catalog, call)
 	}
 	// macOS TMPDIR can exceed sockaddr_un.sun_path by itself. MkdirTemp's
 	// exclusive, mode-0700 directory protects the socket even before chmod.
@@ -74,6 +76,10 @@ func startHost(ctx context.Context, catalog toolCatalog, call toolCall) (socketP
 		os.Remove(dir)
 		return "", nil, err
 	}
+	return runEndpoint(ctx, listener, socketPath, dir, catalog, call)
+}
+
+func runEndpoint(ctx context.Context, listener net.Listener, socketPath, dir string, catalog toolCatalog, call toolCall) (string, func(), error) {
 	life, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go runHost(life, cancel, listener, dir, catalog, call, done)
@@ -82,7 +88,7 @@ func startHost(ctx context.Context, catalog toolCatalog, call toolCall) (socketP
 
 func runHost(ctx context.Context, cancel context.CancelFunc, l net.Listener, dir string, catalog toolCatalog, call toolCall, done chan struct{}) {
 	defer close(done)
-	defer os.Remove(dir)
+	defer os.RemoveAll(dir)
 	stop := make(chan struct{})
 	go func() { <-ctx.Done(); l.Close(); close(stop) }()
 	var clients sync.WaitGroup
@@ -99,7 +105,20 @@ func runHost(ctx context.Context, cancel context.CancelFunc, l net.Listener, dir
 			continue
 		}
 		clients.Add(1)
-		go func() { defer clients.Done(); defer func() { <-slots }(); serve(ctx, conn, catalog, call) }()
+		go func() {
+			defer clients.Done()
+			defer func() { <-slots }()
+			if peer, ok := conn.(*tls.Conn); ok {
+				auth, cancel := context.WithTimeout(ctx, 3*time.Second)
+				err := peer.HandshakeContext(auth)
+				cancel()
+				if err != nil {
+					conn.Close()
+					return
+				}
+			}
+			serve(ctx, conn, catalog, call)
+		}()
 	}
 	cancel()
 	<-stop

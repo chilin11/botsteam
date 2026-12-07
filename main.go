@@ -34,7 +34,6 @@ import (
 	"botsteam/internal/remotessh"
 
 	"botsteam/internal/remoteaccess"
-	"botsteam/internal/sshmcp"
 	"botsteam/internal/store"
 )
 
@@ -212,10 +211,12 @@ func run() error {
 		}
 	}
 	antigravity := acp.NewManager(dataDir) // official agy over ACP for single-Bot chats
-	// Every Antigravity run uses an isolated Google account; the IDE's shared
-	// Keychain sign-in is never used (Settings → Providers → Antigravity).
-	antigravity.RequireIsolatedAccounts()
-	eng := engine.NewEngine(db, engine.Options{PiPath: piPath, AgentDir: agentDir, MaxConcurrentRuns: *concurrency, MemorySemantic: memorySemantic, SessionDir: filepath.Join(dataDir, "sessions"), ACPTransport: antigravity.Factory, ACPBrowserMode: func() string { return acpBrowserMode(browser.Available(), antigravity.BrowserMode) }, ACPRotateAccount: func(sessionDir, sessionID string, tried []string) (string, string, string, error) {
+	// Windows allows only the explicitly consented default account. On
+	// macOS, require independent Keychain/vault identities as before.
+	if runtime.GOOS != "windows" {
+		antigravity.RequireIsolatedAccounts()
+	}
+	eng := engine.NewEngine(db, engine.Options{PiPath: piPath, AgentDir: agentDir, MaxConcurrentRuns: *concurrency, MemorySemantic: memorySemantic, SessionDir: filepath.Join(dataDir, "sessions"), ACPTransport: antigravity.Factory, ACPLocalAdmission: antigravity.LocalAdmission, ACPBrowserMode: func() string { return antigravity.BrowserPreference(browser.Available()) }, ACPRotateAccount: func(sessionDir, sessionID string, tried []string) (string, string, string, error) {
 		r, err := antigravity.RotateAfterLimit(sessionDir, sessionID, tried)
 		return r.FromID, r.From, r.To, err
 	}, SSHMCPAvailable: antigravity.SSHMCPAvailable, RemoteWorkspace: func(ctx context.Context, w *core.WorkspaceRef) (remotessh.WorkspaceIO, error) {
@@ -417,15 +418,6 @@ var (
 	appVersion = "dev"
 	appBuild   = ""
 )
-
-// acpBrowserMode: with the desktop Browser host online, local agy Runs drive
-// the chat's Browser panel page; otherwise they use the isolated headless one.
-func acpBrowserMode(panel bool, headless func() string) string {
-	if panel && sshmcp.SupportsLocalSocket() {
-		return "panel"
-	}
-	return headless()
-}
 
 func openBrowser(url string) {
 	var cmd *exec.Cmd

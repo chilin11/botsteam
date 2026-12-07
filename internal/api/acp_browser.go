@@ -23,7 +23,7 @@ import (
 // origin or the role's browser tools are unavailable; agy then keeps its
 // isolated headless browser.
 func (s *Server) prepareACPBrowser(ctx context.Context, task *core.Task, project *core.Project, emp *core.Employee, runID, root string) (string, func(), error) {
-	if !sshmcp.SupportsLocalSocket() || s == nil || s.engine == nil || s.services.Permissions == nil || !s.services.Browser.Available() || task == nil || project == nil || emp == nil || runID == "" || root == "" {
+	if s == nil || s.engine == nil || s.services.Permissions == nil || !s.services.Browser.Available() || task == nil || project == nil || emp == nil || runID == "" || root == "" {
 		return "", nil, nil
 	}
 	appHost := appBrowserHost(s.services.AppBaseURL)
@@ -67,7 +67,7 @@ func (s *Server) prepareACPBrowser(ctx context.Context, task *core.Task, project
 // /preview/ from and must otherwise never navigate to.
 func appBrowserHost(base string) string {
 	u, err := url.Parse(base)
-	if err != nil || u.Scheme != "http" || u.Host == "" || u.Path != "" && u.Path != "/" {
+	if err != nil || u.Scheme != "http" || !localHost(u.Host) || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Path != "" && u.Path != "/" {
 		return ""
 	}
 	return u.Host

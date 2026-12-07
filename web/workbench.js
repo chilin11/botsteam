@@ -32,7 +32,7 @@
     const v = value.trim();
     return /^https?:\/\/[^\s<>'\"]+$/i.test(v);
   }
-  // In a remote SSH project localhost means the SSH host, not this Mac.
+  // In a remote SSH project localhost means the SSH host, not this computer.
   function isLoopbackUrl(value) {
     try {
       const url = new URL(value);
@@ -497,7 +497,7 @@
     }
     fileActionError(error) {
       const message = String(error?.message || error || "").replace(/^Error invoking remote method '[^']+': (?:Error: )?/, "");
-      if (/can only be shown in Finder/.test(message)) return this.text("可执行文件或脚本只能在 Finder 中显示，不能直接打开。", "Executables and scripts can only be shown in Finder, not opened.");
+      if (/can only be shown in /.test(message)) { const os = document.documentElement?.dataset?.desktopPlatform, manager = os === "darwin" ? "Finder" : os === "win32" ? this.text("资源管理器", "File Explorer") : this.text("文件管理器", "the file manager"); return this.text(`可执行文件或脚本只能在${manager}中显示，不能直接打开。`, `Executables and scripts can only be shown in ${manager}, not opened.`); }
       if (/changed during the copy/.test(message)) return this.text("远端文件在下载过程中发生了变化，请重试。", "The remote file changed while downloading. Try again.");
       if (/exceeds the 2 GiB/.test(message)) return this.text("文件超过 2 GiB，无法下载到本机。", "The file exceeds the 2 GiB local copy limit.");
       if (/project file not found|File not found/.test(message)) return this.text("项目中找不到这个文件。", "File not found in this project.");

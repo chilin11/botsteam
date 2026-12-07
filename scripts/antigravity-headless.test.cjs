@@ -177,3 +177,93 @@ test('automatic account switching is an explicit, confirmed, default-off choice'
   answer = true; check.checked = true; await check.change();
   assert.equal(JSON.stringify(posts), JSON.stringify([['/api/antigravity/rotation', { enabled: true }]]));
 });
+
+// Windows first release: the frozen GET /api/antigravity `capabilities` contract.
+const windowsCaps = (extra = {}) => ({ host_os: 'windows', local_acp: true, account_mode: 'local_default', local_account_consent: false,
+  ssh_acp: false, ssh_reason: 'not verified on Windows', browser_preferred: 'panel', headless_state: 'unavailable', headless_reason: 'Chrome or Edge not found', ...extra });
+const texts = box => box.flatten().map(n => n.textContent || '').filter(Boolean);
+const errors = box => box.flatten().filter(n => n.className === 'subscription-login-error').map(n => n.textContent);
+
+test('Windows shows only the consented local default account and hides isolated-account management', async () => {
+  const posts = [];
+  const f = accountPanel((url, opts) => { if (opts) posts.push([url, JSON.parse(JSON.stringify(opts.body)), opts.headers]); return f.info; },
+    { accounts: [{ id: 'local', name: 'Local' }], capabilities: windowsCaps() });
+  const all = texts(f.box).join('\n');
+  assert.ok(f.byText("This computer's default Google account"), 'the only local row is not filtered away');
+  assert.match(all, /may share the same Google identity as the official Antigravity IDE or CLI/);
+  for (const label of ['+ Add Google account', 'Switch', 'Delete', 'Sign out of this account', 'Sign in with Google', 'Check sign-in and models']) assert.ok(!f.byText(label), label);
+  assert.doesNotMatch(all, /encrypted separately|never use the IDE sign-in|Move to the next account|Automatic account switching/);
+  assert.doesNotMatch(all, /\bMac\b|macOS|One Antigravity run at a time/);
+  assert.match(all, /as your Windows user/);
+  assert.match(all, /Antigravity is not available for SSH projects: not verified on Windows/);
+  assert.ok(f.byText('Needs your consent to use the local account'));
+  // Panel preferred: the missing fallback is explained, never a red main failure.
+  assert.deepEqual(errors(f.box), []);
+  assert.ok(texts(f.box).some(t => t.startsWith('Local Antigravity runs use the right-side Browser panel')));
+  assert.ok(texts(f.box).some(t => t.includes('Chrome or Edge not found') && t.includes('does not matter while the panel is online')));
+  const consent = f.box.flatten().find(n => n.tag === 'input' && n.type === 'checkbox');
+  assert.equal(consent.checked, false);
+  consent.checked = true; await consent.change();
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0][0], '/api/antigravity/consent');
+  assert.deepEqual(posts[0][1], { consented: true });
+  assert.equal(posts[0][2]['X-BotsTeam-ACP-Account'], undefined);
+});
+
+test('Windows consent enables agy sign-in for the default account and can be withdrawn', async () => {
+  const posts = [];
+  const f = accountPanel((url, opts) => { if (opts) posts.push([url, JSON.parse(JSON.stringify(opts.body))]); return f.info; },
+    { signed_in: true, account: 'me@example.com', accounts: [{ id: 'local', name: 'Local', email: 'me@example.com' }], capabilities: windowsCaps({ local_account_consent: true }) });
+  assert.ok(f.byText('me@example.com'));
+  assert.ok(f.byText('Sign in again to this account') && f.byText('Check sign-in and models'));
+  for (const label of ['+ Add Google account', 'Switch', 'Delete', 'Sign out of this account']) assert.ok(!f.byText(label), label);
+  const consent = f.box.flatten().find(n => n.tag === 'input' && n.type === 'checkbox');
+  assert.equal(consent.checked, true);
+  consent.checked = false; await consent.change();
+  assert.deepEqual(posts, [['/api/antigravity/consent', { consented: false }]]);
+});
+
+test('declining the Windows consent confirmation sends nothing', async () => {
+  const posts = [];
+  const ctx = { window: {}, document: { createElement: tag => new Node(tag) }, confirm: () => false, setTimeout() {}, clearTimeout() {} };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../web/provider-antigravity.js'), 'utf8'), ctx);
+  const box = new Node(), info = { installed: true, supported: true, accounts: [{ id: 'local' }], capabilities: windowsCaps() };
+  const c = { ...ctx.window.BotsTeamProviderAntigravity.methods, antigravityInfo: info, antigravityPanel: {}, el: () => box, text: (_zh, en) => en,
+    json: async (url, opts) => { if (opts) posts.push(url); return info; }, load() { return this.loadAntigravity(); } };
+  c.renderAntigravity();
+  const consent = box.flatten().find(n => n.tag === 'input' && n.type === 'checkbox');
+  consent.checked = true; await consent.change();
+  assert.equal(consent.checked, false); assert.deepEqual(posts, []);
+});
+
+test('panel offline and fallback dependencies missing: no browser, text tasks still work, no red failure', () => {
+  const f = accountPanel(() => ({}), { signed_in: true, accounts: [{ id: 'local' }],
+    capabilities: windowsCaps({ local_account_consent: true, browser_preferred: 'none', headless_reason: 'Node.js not found' }) });
+  assert.ok(f.byText('No browser is available to Antigravity runs right now. Text tasks are not affected.'));
+  assert.ok(f.byText('Headless browser: Node.js not found'));
+  assert.deepEqual(errors(f.box), []);
+  assert.ok(f.byText('Check sign-in and models'), 'ordinary sign-in and chat stay available');
+  // When headless is the chosen path, its failure is real and shown as one.
+  const h = accountPanel(() => ({}), { accounts: [{ id: 'local' }], capabilities: windowsCaps({ local_account_consent: true, browser_preferred: 'headless', headless_reason: 'Node.js not found' }) });
+  assert.deepEqual(errors(h.box), ['Node.js not found']);
+});
+
+test('unavailable account mode never falls back to the IDE sign-in', () => {
+  const f = accountPanel(() => ({}), { accounts: [{ id: 'local' }], capabilities: windowsCaps({ account_mode: 'unavailable', local_acp: false }) });
+  for (const label of ['Sign in with Google', 'Check sign-in and models', '+ Add Google account']) assert.ok(!f.byText(label), label);
+  assert.ok(f.byText('No account mode on this system'));
+  assert.ok(errors(f.box).some(t => /will not fall back to the IDE sign-in/.test(t)));
+  assert.ok(f.byText('Local Antigravity runs are not available on this computer yet.'));
+  assert.ok(f.byText('Update') && f.byText('Remove runtime'));
+  assert.ok(!f.box.flatten().some(n => n.tag === 'input'), 'no consent toggle when consent cannot help');
+});
+
+test('macOS keeps isolated accounts with capabilities present', () => {
+  const f = accountPanel(() => ({}), { signed_in: true, active_account: 'work', accounts: [{ id: 'work', name: 'G1', email: 'a@example.com', signed_in: true }],
+    capabilities: { host_os: 'darwin', local_acp: true, account_mode: 'isolated', ssh_acp: true, browser_preferred: 'panel', headless_state: 'ready' } });
+  const all = texts(f.box).join('\n');
+  assert.ok(f.byText('+ Add Google account') && f.byText('Delete') && f.byText('Sign out of this account'));
+  assert.match(all, /encrypted separately/); assert.match(all, /as your macOS user/); assert.match(all, /SSH chats and interactive assignments/);
+  assert.doesNotMatch(all, /this Mac|One Antigravity run at a time/);
+  assert.ok(!f.box.flatten().some(n => n.className?.includes('antigravity-consent')));
+});

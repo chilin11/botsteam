@@ -4,7 +4,7 @@ const nodePath = require('node:path');
 
 // Project-file OS actions. The renderer names only a project and a relative
 // path; the backend (via the host-only token) resolves and confines it and, for
-// SSH projects, first copies the file into this Mac's private cache.
+// SSH projects, first copies the file into this computer's private cache.
 const ACTIONS = new Set(['reveal', 'open']);
 const MENU_ACTIONS = ['preview', 'reveal', 'open', 'copy-full', 'copy-relative'];
 
@@ -66,4 +66,4 @@ async function fileAction({ bridge, shell, value, timeout }) {
   return { ok: true, remote: !!data.remote, bytes: Number(data.bytes) || 0, name: nodePath.basename(local) };
 }
 
-module.exports = { fileTarget, fileMenuTemplate, fileLinkMenu, fileAction };
+module.exports = { fileTarget, fileMenuTemplate, fileLinkMenu, fileAction, managerName };

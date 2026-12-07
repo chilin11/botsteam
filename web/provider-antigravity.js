@@ -14,6 +14,13 @@
   const NAME = "Antigravity";
   const accountActions = new Set(["login", "login/code", "login/cancel", "logout", "refresh", "clear-suspension"]);
   const external = url => (window.BotsTeamProviderSubscriptions?.openExternal || (u => window.open(u, "_blank", "noopener")))(url);
+  const OS_NAMES = { darwin: "macOS", windows: "Windows", linux: "Linux" };
+  // Host snapshot from GET /api/antigravity (not a promise for every Run). Older
+  // backends omit it: they are the original isolated-account macOS build.
+  const capabilities = info => {
+    const caps = info?.capabilities && typeof info.capabilities === "object" ? info.capabilities : null;
+    return { ...(caps || {}), known: !!caps, account_mode: caps?.account_mode || "isolated" };
+  };
 
   const methods = {
     async loadAntigravity() {
@@ -131,8 +138,8 @@
         const remove = node("button", "grok-btn grok-btn-danger", this.text("删除", "Delete"));
         remove.type = "button"; remove.disabled = selectionLocked || !!info.running;
         remove.addEventListener("click", () => act("accounts/delete", { id: account.id }, this.text(
-          `删除 ${account.email || account.name}？会清除它在这台 Mac 上的登录和 Antigravity 会话，不影响 Google 账号本身。`,
-          `Delete ${account.email || account.name}? This removes its sign-in and Antigravity sessions on this Mac; the Google account itself is unaffected.`)));
+          `删除 ${account.email || account.name}？会清除它在这台电脑上的登录和 Antigravity 会话，不影响 Google 账号本身。`,
+          `Delete ${account.email || account.name}? This removes its sign-in and Antigravity sessions on this computer; the Google account itself is unaffected.`)));
         tools.appendChild(remove);
         row.appendChild(tools);
         list.appendChild(row);
@@ -154,6 +161,68 @@
       else pool.appendChild(node("p", "field-hint", this.text("还没有账号。点「+ 添加 Google 账号」，用 Google 登录即可添加。", "No accounts yet. Use + Add Google account to sign in with Google.")));
       return pool;
     },
+    // Hosts without isolated accounts (Windows first release): agy's own default
+    // sign-in on this computer, used only after explicit consent. No pool, no
+    // add/switch/delete/rotation; the backend rejects those as well.
+    antigravityLocalAccount(info, panel, caps, act) {
+      const box = node("section", "antigravity-pool antigravity-local"), head = node("div", "antigravity-pool-head");
+      const consent = !!caps.local_account_consent;
+      head.append(node("strong", "", this.text("本机默认 Google 账号", "This computer's default Google account")),
+        node("span", "field-hint", this.text(
+          "这里使用 agy 在这台电脑上的默认登录，可能与官方 Antigravity IDE 或 CLI 共用同一个 Google 身份。它不是独立加密的账号：同一系统用户下的其他程序也能使用这份登录。不支持添加、切换、删除账号或自动换号。",
+          "This uses agy's default sign-in on this computer, which may share the same Google identity as the official Antigravity IDE or CLI. It is not a separately encrypted account: other programs running as the same OS user can use this sign-in. Adding, switching, deleting accounts and automatic switching are unavailable.")));
+      box.appendChild(head);
+      const local = (info.accounts || []).find(account => account.id === "local") || {};
+      const row = node("div", "antigravity-pool-row is-active"), main = node("div", "antigravity-pool-main");
+      main.appendChild(node("span", "antigravity-pool-name", consent && (info.account || local.email) ? (info.account || local.email) : this.text("本机默认账号", "Default account")));
+      if (!consent) main.appendChild(node("span", "field-hint", this.text("未同意前，BotsTeam 不会检查这份登录、启动 Antigravity Run，也不沿用以前的检查结果。", "Until you agree, BotsTeam does not check this sign-in, start Antigravity runs or reuse earlier check results.")));
+      else if (!info.signed_in) main.appendChild(node("span", "field-hint", info.login?.state === "running" ? this.text("正在等待 Google 登录…", "Waiting for Google sign-in…") : this.text("未登录", "Not signed in")));
+      row.appendChild(main); box.appendChild(row);
+      const label = node("label", "antigravity-pool-auto antigravity-consent"), check = node("input", "");
+      check.type = "checkbox"; check.checked = consent;
+      check.disabled = !!(panel.busy || this.busy || info.running || info.login?.state === "running");
+      check.addEventListener("change", () => {
+        const on = check.checked;
+        if (on && !confirm(this.text(
+          "允许 BotsTeam 使用这台电脑上 agy 的默认 Google 登录？它可能与官方 Antigravity IDE 或 CLI 是同一个身份，BotsTeam 不能为它单独加密或隔离。之后可随时在这里撤销。",
+          "Allow BotsTeam to use agy's default Google sign-in on this computer? It may be the same identity as the official Antigravity IDE or CLI, and BotsTeam cannot encrypt or isolate it separately. You can withdraw this here at any time."))) { check.checked = false; return; }
+        act("consent", { consented: on });
+      });
+      label.append(check, node("span", "", this.text("我同意 BotsTeam 使用本机默认 Google 账号", "I agree to let BotsTeam use this computer's default Google account")));
+      box.appendChild(label);
+      return box;
+    },
+    // The right-side panel is preferred; headless is only a fallback. A missing
+    // fallback is not a main failure while the panel is available.
+    antigravityBrowser(info, caps) {
+      const out = [], hint = text => out.push(node("p", "field-hint", text));
+      if (!caps.known) {
+        hint(this.text(
+          "仅 Antigravity ACP 模型自动使用无界面浏览器，无需开关。首次运行会准备官方工具；Chrome 仅在需要浏览时启动，不使用日常档案或保留登录。需要本机 Chrome 和 Node.js/npm。",
+          "Headless browsing is automatic only for Antigravity ACP models. The first run prepares the official tool; Chrome starts when needed, without your regular profile or saved sign-ins. Requires local Chrome and Node.js/npm."));
+        if (info.headless_browser_error) out.push(node("p", "subscription-login-error", info.headless_browser_error));
+        return out;
+      }
+      const reason = caps.headless_reason || info.headless_browser_error || "", state = caps.headless_state;
+      const visible = this.text("右侧浏览器面板：你能看到页面和每一步操作。", "Right-side Browser panel: you can see the page and every step.");
+      const hidden = this.text("无界面临时浏览器：页面不可见，使用临时档案，不使用你的日常浏览器档案或已保存的登录。需要 Chrome 或 Edge 与 Node.js，首次准备官方工具时还需要 npm。", "Headless temporary browser: the page is not visible; it uses a temporary profile, never your regular browser profile or saved sign-ins. Needs Chrome or Edge and Node.js; npm only for the first preparation of the official tool.");
+      const note = this.text("这是本机当前状态，每个 Run 启动时会重新判断；SSH 项目、无浏览器权限的角色或没有工作目录时不提供浏览器。", "This is the computer's current state; each run decides again when it starts. SSH projects, roles without Browser and runs without a working folder get no browser.");
+      if (caps.browser_preferred === "panel") {
+        hint(this.text("本地 Antigravity Run 需要浏览器时优先使用右侧面板，无需 Chrome、Node.js 或 npm；面板启动前离线时才改用无界面临时浏览器。", "Local Antigravity runs use the right-side Browser panel when they need a browser; no Chrome, Node.js or npm is needed. The headless browser is used only if the panel is offline when a run starts."));
+        hint(visible + " " + hidden);
+        if (state === "unavailable") hint(this.text("备用无界面浏览器暂不可用", "The headless fallback is unavailable") + (reason ? this.text("：", ": ") + reason : "") + this.text("。右侧面板在线时不影响使用。", ". This does not matter while the panel is online."));
+      } else if (caps.browser_preferred === "headless") {
+        hint(this.text("右侧面板当前不可用，本地 Antigravity Run 需要浏览器时改用无界面临时浏览器。", "The right-side panel is unavailable now, so local Antigravity runs use the headless browser when they need one."));
+        hint(hidden);
+        if (state === "preparable") hint(this.text("首次需要浏览器时会准备官方工具。", "The official tool is prepared the first time a browser is needed."));
+        if (state === "unavailable") out.push(node("p", "subscription-login-error", reason || this.text("无界面浏览器不可用。", "The headless browser is unavailable.")));
+      } else {
+        hint(this.text("当前没有可供 Antigravity Run 使用的浏览器。普通文字任务不受影响。", "No browser is available to Antigravity runs right now. Text tasks are not affected."));
+        if (reason) hint(this.text("无界面浏览器：", "Headless browser: ") + reason);
+      }
+      hint(note);
+      return out;
+    },
     renderAntigravity() {
       const box = this.el("provider-subscription"), panel = this.antigravityPanel, info = this.antigravityInfo;
       if (!box || !panel) return;
@@ -166,10 +235,14 @@
       const active = info?.active_account || "local";
       const current = () => this.antigravityPanel === panel && this.antigravityInfo === info;
       const act = (path, body, confirmText) => current() && this.antigravityAction(path, panel, active, body, confirmText);
+      const caps = capabilities(info), isolated = caps.account_mode === "isolated", localMode = caps.account_mode === "local_default";
+      const noAccount = caps.account_mode === "unavailable", waitingConsent = localMode && !caps.local_account_consent;
       const head = node("header", "subscription-head");
       let status = this.text("未安装", "Not installed"), on = false;
       if (info?.suspended) status = this.text("已停用（账号被 Google 限制）", "Stopped (account restricted by Google)");
-      else if (info?.installed && info.needs_account) status = this.text("请添加 Google 账号", "Add a Google account");
+      else if (info?.installed && noAccount) status = this.text("此系统暂无可用账号方式", "No account mode on this system");
+      else if (info?.installed && waitingConsent) status = this.text("需要你同意使用本机账号", "Needs your consent to use the local account");
+      else if (info?.installed && isolated && info.needs_account) status = this.text("请添加 Google 账号", "Add a Google account");
       else if (info?.installed && info.signed_in) { status = this.text("已登录", "Signed in") + (info.account ? " · " + info.account : ""); on = true; }
       else if (info?.installed) status = this.text("已安装 · 未登录", "Installed · not signed in");
       head.append(node("h4", "", NAME), node("span", "subscription-status" + (on ? " is-on" : ""), status));
@@ -178,7 +251,12 @@
       box.appendChild(node("p", "field-hint", this.text(
         "BotsTeam 通过 ACP 运行 Google 官方 agy。请在 Google 页面授权；如果 agy 要求一次性授权码，只在下方登录框提交，不要发到聊天。BotsTeam 不读取账号令牌，也不查询额度。",
         "BotsTeam runs Google's official agy over ACP. Authorize on Google's page. If agy asks for a one-time code, submit it only in the sign-in form below, never in chat. BotsTeam does not read account tokens or check quotas.")));
-      if (info?.installed && Array.isArray(info.accounts)) box.appendChild(this.antigravityPool(info, panel, active, act));
+      if (info?.installed && isolated && Array.isArray(info.accounts)) box.appendChild(this.antigravityPool(info, panel, active, act));
+      else if (info?.installed && localMode) box.appendChild(this.antigravityLocalAccount(info, panel, caps, act));
+      else if (info?.installed && noAccount) box.appendChild(node("p", "subscription-login-error", this.text(
+        "这台电脑上没有可用的 Antigravity 账号方式：BotsTeam 不会改用 IDE 的登录，也不能在此系统上创建独立账号。",
+        "No Antigravity account mode is available on this computer: BotsTeam will not fall back to the IDE sign-in and cannot create separate accounts on this system.")));
+      if (info?.installed && caps.known && caps.local_acp === false) box.appendChild(node("p", "field-hint", this.text("这台电脑暂不支持运行本地 Antigravity Run。", "Local Antigravity runs are not available on this computer yet.")));
       const actions = node("div", "subscription-actions");
       const button = (label, kind, onClick, disabled) => {
         const b = node("button", "grok-btn " + kind, label); b.type = "button"; b.disabled = !!(disabled || panel.busy || this.busy);
@@ -194,15 +272,18 @@
         info.needs_account ? "grok-btn-primary" : "grok-btn-subtle", () => act("accounts/new", {}), signing || !!info.running || !!info.suspended);
       if (!info?.supported) box.appendChild(node("p", "field-hint", this.text("这个系统没有 Antigravity CLI 发行版。", "Antigravity CLI has no release for this system.")));
       else if (!info?.installed) button(installing ? this.text("正在安装…", "Installing…") : this.text("安装 Antigravity（约 90 MB）", "Install Antigravity (~90 MB)"), "grok-btn-primary", () => act("install"), installing || info.running);
-      else if (info.needs_account) {
+      else if (noAccount || waitingConsent) {
+        runtimeButton(installing ? this.text("正在更新…", "Updating…") : this.text("更新", "Update"), "grok-btn-subtle", () => act("install"), installing || info.running);
+        runtimeButton(this.text("删除运行时", "Remove runtime"), "grok-btn-danger", () => act("uninstall", {}, this.text("删除已下载的 Antigravity 运行时？登录和对话记录会保留。", "Remove the downloaded Antigravity runtime? Sign-in and conversations are kept.")), info.running);
+      } else if (isolated && info.needs_account) {
         addAccount();
         runtimeButton(installing ? this.text("正在更新…", "Updating…") : this.text("更新", "Update"), "grok-btn-subtle", () => act("install"), installing || info.running);
         runtimeButton(this.text("删除运行时", "Remove runtime"), "grok-btn-danger", () => act("uninstall", {}, this.text("删除已下载的 Antigravity 运行时？登录和对话记录会保留。", "Remove the downloaded Antigravity runtime? Sign-in and conversations are kept.")), info.running);
       } else {
         button(signing ? this.text("等待浏览器登录…", "Waiting for browser sign-in…") : info.signed_in ? this.text("重新登录当前账号", "Sign in again to this account") : this.text("用 Google 登录", "Sign in with Google"), info.signed_in ? "grok-btn-subtle" : "grok-btn-primary", () => act("login"), signing || !!info.running || !!info.suspended);
         button(panel.busy === "refresh" ? this.text("正在检查…", "Checking…") : this.text("检查登录与模型", "Check sign-in and models"), "grok-btn-subtle", () => act("refresh"), signing || info.running);
-        if (active !== "local" && info.signed_in) button(this.text("退出当前独立账号", "Sign out of this account"), "grok-btn-subtle", () => act("logout", {}, this.text("只退出当前独立账号，保留其会话。继续？", "Sign out of this named account only and keep its conversations?")), signing || info.running);
-        addAccount();
+        if (isolated && active !== "local" && info.signed_in) button(this.text("退出当前独立账号", "Sign out of this account"), "grok-btn-subtle", () => act("logout", {}, this.text("只退出当前独立账号，保留其会话。继续？", "Sign out of this named account only and keep its conversations?")), signing || info.running);
+        if (isolated) addAccount();
         runtimeButton(installing ? this.text("正在更新…", "Updating…") : this.text("更新", "Update"), "grok-btn-subtle", () => act("install"), installing || info.running);
         runtimeButton(this.text("删除运行时", "Remove runtime"), "grok-btn-danger", () => act("uninstall", {}, this.text("删除已下载的 Antigravity 运行时？登录和对话记录会保留。", "Remove the downloaded Antigravity runtime? Sign-in and conversations are kept.")), info.running);
       }
@@ -214,7 +295,7 @@
         const manual = info.login.phase === "code";
         login.appendChild(node("strong", "subscription-login-title", manual
           ? this.text("打开 Google 授权页面，将显示的一次性授权码贴到下方。", "Open Google's sign-in page and paste its one-time authorization code below.")
-          : this.text("请在这台 Mac 打开的浏览器中完成 Google 登录", "Finish Google sign-in in the browser on this Mac")));
+          : this.text("请在这台电脑打开的浏览器中完成 Google 登录", "Finish Google sign-in in the browser on this computer")));
         if (info.login.url && info.login.phase !== "checking") {
           const row = node("div", "subscription-login-actions"), open = node("a", "grok-btn grok-btn-subtle", this.text("打开 Google 授权页面", "Open Google sign-in page"));
           open.href = info.login.url; open.rel = "noopener noreferrer"; open.target = "_blank";
@@ -247,24 +328,22 @@
       }
       const rules = node("div", "subscription-warning");
       rules.appendChild(node("strong", "", this.text("BotsTeam 使用范围", "How BotsTeam uses Antigravity")));
-      const list = node("ul", "antigravity-rules");
+      const list = node("ul", "antigravity-rules"), osName = OS_NAMES[caps.host_os] || "";
+      const ssh = caps.known && caps.ssh_acp === false
+        ? ["SSH 项目暂不支持 Antigravity" + (caps.ssh_reason ? "：" + caps.ssh_reason : "。") + "SSH 项目仍可使用 Pi 模型。", "Antigravity is not available for SSH projects" + (caps.ssh_reason ? ": " + caps.ssh_reason : ".") + " SSH projects can still use Pi models."]
+        : null;
       for (const [zh, en] of [
-        ["可从 Mac App、已登录的手机或网页直聊，也可让协调在本轮派工和续改。agy 始终在这台 Mac 上运行。", "Chat from the Mac app or a signed-in mobile or web client. The coordinator can assign work and follow-up changes in the same turn. agy always runs on this Mac."],
-        ["SSH 直聊和交互式团队派工共用 Remote SSH 工具和审批，不支持附件、图片读取、浏览器或本机工具。ACP 可接交互式团队的自动审查，SSH 审查只使用只读文件工具。工作流步骤和 Loop 不使用 Antigravity。", "SSH chats and interactive assignments share Remote SSH tools and approvals; attachments, image reads, browsers, and local tools are unavailable. ACP supports automatic review in interactive teams; SSH review uses read-only file tools. Workflow steps and Loops do not use Antigravity."],
-        ["同一时间只运行一个 Antigravity 任务。", "One Antigravity run at a time."],
-        ["在本地项目中，agy 以你的 macOS 用户身份运行原生工具，包括访问项目外文件；Antigravity 与 macOS 决定原生权限。", "On local projects, agy runs native tools as your macOS user, including outside the project. Antigravity and macOS govern native access."],
-        ["本地项目可让调研角色查资料、读开源源码和比较方案；需要浏览器交互时，使用隔离的浏览器 MCP。", "On local projects, the Researcher can look up sources, read open-source code and compare solutions. Browser interaction uses isolated browser MCP tools."],
-        ["自动换号默认关闭；Google 官方 FAQ 写明消费方案不支持自动轮换账号，开启即表示你接受账号被停用的风险。不要让它挂着过夜跑无人值守的任务。", "Automatic account switching is off by default; Google's FAQ says automated account rotation is not supported on consumer plans, so turning it on means you accept the risk of suspension. Do not leave unattended overnight tasks running."],
+        ["可从桌面 App、已登录的手机或网页直聊，也可让协调在本轮派工和续改。agy 始终在运行 BotsTeam 的这台电脑上运行。", "Chat from the desktop app or a signed-in mobile or web client. The coordinator can assign work and follow-up changes in the same turn. agy always runs on the computer running BotsTeam."],
+        ssh || ["SSH 直聊和交互式团队派工共用 Remote SSH 工具和审批，不支持附件、图片读取、浏览器或本机工具。ACP 可接交互式团队的自动审查，SSH 审查只使用只读文件工具。工作流步骤和 Loop 不使用 Antigravity。", "SSH chats and interactive assignments share Remote SSH tools and approvals; attachments, image reads, browsers, and local tools are unavailable. ACP supports automatic review in interactive teams; SSH review uses read-only file tools. Workflow steps and Loops do not use Antigravity."],
+        ["Antigravity 任务与其他任务共用 BotsTeam 的并发 Run 名额。", "Antigravity runs share BotsTeam's concurrent run slots with other runs."],
+        [`在本地项目中，agy 以你的${osName ? ` ${osName} ` : "系统"}用户身份运行原生工具，包括访问项目外文件；Antigravity 与${osName ? ` ${osName} ` : "操作系统"}决定原生权限。`, `On local projects, agy runs native tools as your ${osName || "OS"} user, including outside the project. Antigravity and ${osName || "the operating system"} govern native access.`],
+        ["本地项目可让调研角色查资料、读开源源码和比较方案；需要浏览器交互时，优先使用右侧浏览器面板，备用为隔离的无界面浏览器。", "On local projects, the Researcher can look up sources, read open-source code and compare solutions. Browser interaction uses the right-side Browser panel, with an isolated headless browser as the fallback."],
+        ...(isolated ? [["自动换号默认关闭；Google 官方 FAQ 写明消费方案不支持自动轮换账号，开启即表示你接受账号被停用的风险。不要让它挂着过夜跑无人值守的任务。", "Automatic account switching is off by default; Google's FAQ says automated account rotation is not supported on consumer plans, so turning it on means you accept the risk of suspension. Do not leave unattended overnight tasks running."]] : []),
         ["如果 Google 报告账号违反条款，BotsTeam 会立即停用、不重试；申诉恢复后再在这里解除。", "If Google reports a Terms violation, BotsTeam stops at once without retrying; clear it here after a successful appeal."]
       ]) list.appendChild(node("li", "", this.text(zh, en)));
       rules.appendChild(list);
       box.appendChild(rules);
-      if (info?.installed) {
-        box.appendChild(node("p", "field-hint", this.text(
-          "仅 Antigravity ACP 模型自动使用无界面浏览器，无需开关。首次运行会准备官方工具；Chrome 仅在需要浏览时启动，不使用日常档案或保留登录。需要本机 Chrome 和 Node.js/npm。",
-          "Headless browsing is automatic only for Antigravity ACP models. The first run prepares the official tool; Chrome starts when needed, without your regular profile or saved sign-ins. Requires local Chrome and Node.js/npm.")));
-        if (info.headless_browser_error) box.appendChild(node("p", "subscription-login-error", info.headless_browser_error));
-      }
+      if (info?.installed) box.append(...this.antigravityBrowser(info, caps));
       if (runtime.children.length) box.appendChild(runtime);
       if (info?.installed && info.models?.length) {
         const models = node("section", "subscription-models"), heading = node("div", "provider-model-heading");

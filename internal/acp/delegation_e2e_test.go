@@ -48,7 +48,7 @@ func checkLeaderACP(t *testing.T, local context.Context, eng *engine.Engine, s *
 	defer eng.CancelTask(local, parent.ID)
 	roster, err := eng.RuntimeTool(wire, parent.ID, "team_list", nil)
 	raw, _ := json.Marshal(roster)
-	if err != nil || !strings.Contains(string(raw), emp.ID) || !strings.Contains(string(raw), `"role":"researcher"`) || !strings.Contains(string(raw), `"tool_capabilities":["files","shell","browser"]`) || !strings.Contains(string(raw), `"tool_runtime":"antigravity"`) {
+	if err != nil || !strings.Contains(string(raw), emp.ID) || !strings.Contains(string(raw), `"role":"researcher"`) || !strings.Contains(string(raw), `"tool_capabilities":["files","shell"]`) || !strings.Contains(string(raw), `"browser_runtime":"none"`) || !strings.Contains(string(raw), `"tool_runtime":"antigravity"`) {
 		t.Fatalf("local roster: %s %v", raw, err)
 	}
 	if _, err = eng.DelegateSubtask(wire, parent.ID, emp.ID, "raw REST", "not a Leader callback", nil); !errors.Is(err, core.ErrACPSolo) {

@@ -22,10 +22,11 @@ type Options struct {
 	// ACPRotateAccount switches, if the user enabled it, from the Antigravity
 	// account the stopped session (Pi SessionDir/SessionID) used to the next
 	// signed-in one this task has not tried.
-	ACPRotateAccount func(sessionDir, sessionID string, tried []string) (fromID, from, to string, err error)
-	ACPBrowserMode   func() string // headless or unavailable; not a live connection check
-	SSHMCPAvailable  func() bool   // Probe the current managed ACP runtime at admission and execution.
-	CleanupTimeout   time.Duration // starts on cleanup, never at prompt submission
+	ACPRotateAccount  func(sessionDir, sessionID string, tried []string) (fromID, from, to string, err error)
+	ACPBrowserMode    func() string // panel, headless, or none
+	ACPLocalAdmission func() error  // host account policy; does not start or probe the CLI
+	SSHMCPAvailable   func() bool   // Probe the current managed ACP runtime at admission and execution.
+	CleanupTimeout    time.Duration // starts on cleanup, never at prompt submission
 	// SessionDir (private, 0700) persists Leader team-turn sessions across yields so
 	// the resumed Leader keeps its history and cached prefix. Empty = ephemeral.
 	SessionDir      string

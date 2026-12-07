@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"botsteam/internal/safefile"
 )
 
 const (
@@ -85,26 +87,7 @@ func WritePrivate(path string, b []byte) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return errors.New("could not create image storage")
 	}
-	f, err := os.CreateTemp(filepath.Dir(path), ".image-*")
-	if err != nil {
-		return errors.New("could not create private image file")
-	}
-	defer os.Remove(f.Name())
-	defer f.Close()
-	if err = f.Chmod(0600); err == nil {
-		_, err = f.Write(b)
-	}
-	if err == nil {
-		err = f.Sync()
-	}
-	closeErr := f.Close()
-	if err == nil {
-		err = closeErr
-	}
-	if err == nil {
-		err = os.Rename(f.Name(), path)
-	}
-	if err != nil {
+	if err := safefile.WritePrivate(path, b); err != nil {
 		return errors.New("could not save image file")
 	}
 	return nil

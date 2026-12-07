@@ -183,14 +183,14 @@ func (e *Engine) RetryTask(ctx context.Context, id string, req RetryRequest) (*c
 	if e.chatCompactingLocked(next) {
 		return nil, ErrContextBusy
 	}
-	if emp.IsACPEmployee() || interactiveMac(ctx) {
+	if emp.IsACPEmployee() || interactiveWorkbench(ctx) {
 		project, err := e.store.GetProject(ctx, next.ProjectID)
 		if err != nil {
 			return nil, err
 		}
 		if leader == nil {
 			parentCtx = acpRootContext(ctx, next, project)
-		} else if interactiveMac(ctx) {
+		} else if interactiveWorkbench(ctx) {
 			// A user-created continuation is a new brief, not the original
 			// coordinator assignment. Don't mint a fallback grant from its parent.
 			parentCtx = acpChildContext(parentCtx, next, emp.IsACPEmployee())

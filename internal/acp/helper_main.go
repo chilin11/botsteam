@@ -31,6 +31,9 @@ func HelperMain(args []string, in io.Reader, out io.Writer) (bool, error) {
 	case mcpHTTPCommand:
 		return true, mcpHTTPRelay(in, out)
 	case sshRelayCommand, coordinatorRelayCommand:
+		if len(args) == 4 {
+			return true, sshmcp.RelayEndpoint(args[2], args[3], in, out)
+		}
 		if len(args) != 3 || args[2] == "" {
 			return true, fmt.Errorf("usage: %s <socket>", args[1])
 		}

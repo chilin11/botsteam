@@ -33,6 +33,8 @@ func WindowsPrivateSecurityDescriptor() (*windows.SECURITY_DESCRIPTOR, error) {
 	return windows.SecurityDescriptorFromString("O:" + sid + "D:P(A;OICI;FA;;;" + sid + ")(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")
 }
 
+func openPrivateFile(path string) (*os.File, error) { return CreatePrivateWindowsFile(path) }
+
 // Create the owner and protected DACL atomically with the new file. Never open,
 // truncate or silently repair an existing path (including a reparse point).
 func CreatePrivateWindowsFile(path string) (*os.File, error) {
@@ -104,7 +106,8 @@ func CheckPrivateWindowsPath(path string, st os.FileInfo, dir bool) error {
 		if ace == nil {
 			return fmt.Errorf("invalid private storage ACE")
 		}
-		if ace.Header.AceFlags&windows.INHERIT_ONLY_ACE != 0 {
+		// A directory's inherit-only rules can grant access to its future children.
+		if !dir && ace.Header.AceFlags&windows.INHERIT_ONLY_ACE != 0 {
 			continue
 		}
 		switch ace.Header.AceType {
@@ -129,6 +132,32 @@ func CheckPrivateWindowsPath(path string, st os.FileInfo, dir bool) error {
 		}
 	}
 	return nil
+}
+
+func makePrivateDir(path string) error {
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return err
+	}
+	sd, err := WindowsPrivateSecurityDescriptor()
+	if err != nil {
+		return err
+	}
+	attr := windows.SecurityAttributes{Length: uint32(unsafe.Sizeof(windows.SecurityAttributes{})), SecurityDescriptor: sd}
+	err = windows.CreateDirectory(name, &attr)
+	runtime.KeepAlive(sd)
+	if err != nil {
+		return &os.PathError{Op: "mkdir", Path: path, Err: err}
+	}
+	return nil
+}
+
+func CheckPrivateDir(path string) error {
+	st, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	return CheckPrivateWindowsPath(path, st, true)
 }
 
 func PrivateRegular(path string, st os.FileInfo) bool {

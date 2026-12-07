@@ -152,6 +152,7 @@ func (s *Server) patchJournal(create bool) (*sql.DB, error) {
 func (s *Server) PrepareLocalACPRun(ctx context.Context, task *core.Task, project *core.Project, emp *core.Employee, runID string) (engine.RunSetup, error) {
 	setup, err := s.prepareACPTeamTools(ctx, task, project, emp, runID, nil)
 	if err != nil || s == nil || task == nil || project == nil || !emp.IsACPEmployee() || runID == "" || task.ProjectID != project.ID || task.AssignedEmployeeID != emp.ID || project.Workspace.IsRemote() || core.IsDirectorylessProject(project) || engine.MissingWorkspace(ctx) != "" || !filepath.IsAbs(project.RootPath) {
+		setup.ACPBrowserDisabled = true
 		return setup, err
 	}
 	root, err := filepath.EvalSymlinks(project.RootPath)
@@ -170,11 +171,14 @@ func (s *Server) PrepareLocalACPRun(ctx context.Context, task *core.Task, projec
 	// Classify the directory components, not the drive letter or UNC volume.
 	rootComponents := strings.Trim(filepath.ToSlash(strings.TrimPrefix(root, filepath.VolumeName(root))), "/")
 	if err != nil || rootComponents != "" && blockedPath(rootComponents) {
+		setup.ACPBrowserDisabled = true
 		return setup, nil // optional receipt; do not change ACP admission
 	}
-	// Optional: agy drives the Browser panel's page; on any failure it keeps
-	// its isolated headless browser, so ACP admission never depends on it.
-	if socket, closeBrowser, browserErr := s.prepareACPBrowser(ctx, task, project, emp, runID, root); browserErr == nil && socket != "" {
+	// A missing/offline panel can use headless. An endpoint failure after
+	// selecting the panel must not switch to another browser.
+	if socket, closeBrowser, browserErr := s.prepareACPBrowser(ctx, task, project, emp, runID, root); browserErr != nil {
+		setup.ACPBrowserDisabled = true
+	} else if socket != "" {
 		previous := setup.Cleanup
 		setup.ACPBrowserSocket = socket
 		setup.Cleanup = func() {

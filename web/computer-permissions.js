@@ -84,7 +84,7 @@
       }
       let message;
       if (!local) message = scope === "ssh" ? this.text("SSH 工作区不支持 Computer Use。切换到本地工作区后可查看本机权限。", "Computer Use is unavailable in SSH workspaces. Switch to a local workspace to check permissions.") : this.text("请在电脑本机的 BotsTeam 设置中查看或更改系统权限。", "View or change system permissions in BotsTeam Settings on the local computer.");
-      else if (supported === false) message = this.text("此系统不支持 Computer Use。目前仅支持 macOS。", "Computer Use is not supported on this system. It is available only on macOS.");
+      else if (supported === false) message = this.text("此系统不支持 Computer Use。目前仅支持 macOS；已保存的桌面观察/控制授权在这里不会提供桌面工具。", "Computer Use is not supported on this system. It is available only on macOS; saved Desktop observation/control grants provide no desktop tools here.");
       else if (this.busy) message = this.text("正在核对系统权限…", "Checking system permissions…");
       else if (this.error === "request") message = this.text("未能确认权限请求", "Could not confirm the permission request") + this.detail + this.text("。请在系统设置 → 隐私与安全性中查看，然后刷新状态。", ". Check System Settings → Privacy & Security, then refresh the status.");
       else if (this.error) message = this.text("无法读取系统权限", "Could not read system permissions") + this.detail + this.text("。请确认本机 BotsTeam 正在运行，再刷新状态。", ". Check that BotsTeam is running locally, then refresh the status.");

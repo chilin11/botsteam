@@ -10,7 +10,17 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+
+	"botsteam/internal/safefile"
 )
+
+// EnsureSessionDirectory prepares a private leaf under the host-owned sessions root.
+func EnsureSessionDirectory(dir string) error {
+	if err := os.MkdirAll(filepath.Dir(dir), 0700); err != nil {
+		return err
+	}
+	return safefile.EnsurePrivateDir(dir)
+}
 
 var ErrPrivateSessionCWD = errors.New("could not verify the private Pi session working directory")
 
@@ -31,7 +41,7 @@ func EnsureSessionCWD(dir, file, id, cwd string) error {
 		return ErrPrivateSessionCWD
 	}
 	st, err := os.Lstat(dir)
-	if err != nil || !st.IsDir() || (runtime.GOOS != "windows" && st.Mode().Perm()&0077 != 0) {
+	if err != nil || safefile.CheckPrivateDir(dir) != nil {
 		return ErrPrivateSessionCWD
 	}
 	root, err := os.OpenRoot(dir)
@@ -44,7 +54,7 @@ func EnsureSessionCWD(dir, file, id, cwd string) error {
 	}
 	base := filepath.Base(file)
 	original, err := root.Lstat(base)
-	if err != nil || !original.Mode().IsRegular() {
+	if err != nil || !original.Mode().IsRegular() || (runtime.GOOS == "windows" && !safefile.PrivateRegular(file, original)) {
 		return ErrPrivateSessionCWD
 	}
 	src, err := root.Open(base)

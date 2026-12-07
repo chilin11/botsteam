@@ -279,7 +279,7 @@ func (m *Manager) connect(c *connection, credentials Credentials) {
 			var err error
 			value, err = m.opts.Credentials.Get(ctx, CredentialScope(c.profile, fingerprint, kind, credentials.IdentityPath))
 			if err != nil {
-				return "", fmt.Errorf("saved SSH credential could not be read; unlock or allow BotsTeam Safe Storage in the system keychain, then reconnect (existing keys are unchanged): %w", err)
+				return "", fmt.Errorf("saved SSH credential could not be read; allow BotsTeam to access the system credential store, then reconnect (existing keys are unchanged): %w", err)
 			}
 		}
 		usedSecret, usedKind = value, kind

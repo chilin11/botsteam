@@ -17,12 +17,18 @@
   // Capture pairs from the static markup before app.js renders user data.
   // A title like "阿明 / Alex" can be a single custom name, not a translation.
   const bilingual = /^(.*[\u3400-\u9fff].*?) \/ ([^\u3400-\u9fff]+)$/;
+  // Shortcut hints follow the keyboard in use (not the BotsTeam host): ⌘ on Apple
+  // devices, Ctrl elsewhere. "⌘/Ctrl+Enter" style hints already name both.
+  const nav = globalThis.navigator, apple = /Mac|iPhone|iPad/.test(nav?.platform || nav?.userAgent || "");
+  const shortcut = text => apple ? String(text) : String(text).replace(/⌘(?=[^\s/])/g, "Ctrl+");
   const sources = new WeakMap();
   function capture(root) {
     const entries = [];
     for (const attr of ["aria-label", "title", "placeholder", null]) {
       for (const el of root.querySelectorAll(attr ? `[${attr}]` : "[data-i18n-pair]")) {
-        const original = attr ? el.getAttribute(attr) : el.textContent, parts = bilingual.exec(original);
+        let original = attr ? el.getAttribute(attr) : el.textContent;
+        if (attr && !apple && original.includes("⌘")) el.setAttribute(attr, original = shortcut(original));
+        const parts = bilingual.exec(original);
         if (parts) entries.push({el, attr, original, zh: parts[1], en: parts[2]});
       }
     }
@@ -40,6 +46,7 @@
   }
 
   window.BotsTeamLocalize = {
+    shortcut,
     presetName(employee, lang) {
       const preset = employee && Object.hasOwn(presets, employee.id) && presets[employee.id];
       return preset && (employee.name === preset.zh || preset.names.includes(employee.name)) ? preset[lang === "en" ? "en" : "zh"] : "";

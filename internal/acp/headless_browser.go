@@ -15,6 +15,7 @@ import (
 
 	"botsteam/internal/core"
 	"botsteam/internal/process"
+	"botsteam/internal/safefile"
 )
 
 const (
@@ -58,59 +59,32 @@ func headlessEntry(root string) (string, error) {
 	return entry, nil
 }
 
+// headlessPrerequisites is also used by the opt-in macOS Seatbelt probe.
 func headlessPrerequisites() (string, error) {
-	if runtime.GOOS != "darwin" {
-		return "", errors.New("Antigravity headless browser requires a Mac host")
-	}
-	if st, err := os.Stat(chromePath); err != nil || !st.Mode().IsRegular() || st.Mode().Perm()&0o111 == 0 {
-		return "", errors.New("install Google Chrome in /Applications to use the headless browser")
-	}
-	node, err := exec.LookPath("node")
-	if err != nil || !filepath.IsAbs(node) {
-		return "", errors.New("install Node.js (20.19+, 22.12+ or newer LTS) and ensure it is on the BotsTeam host PATH")
-	}
-	return node, nil
+	p, err := NewManager(os.TempDir()).headlessRuntime()
+	return p.node, err
 }
 
-func (m *Manager) headlessCheck() (node, entry string, err error) {
-	node, err = headlessPrerequisites()
-	if err != nil {
-		return "", "", err
-	}
-	entry, err = headlessEntry(m.headlessDir())
-	if err != nil {
-		if npm, npmErr := exec.LookPath("npm"); npmErr != nil || !filepath.IsAbs(npm) {
-			return "", "", errors.New("npm is required to prepare the official ACP headless browser")
-		}
-		return node, "", nil
-	}
-	return node, entry, nil
-}
-
-func (m *Manager) headlessAvailability() (string, error) {
-	node, _, err := m.headlessCheck()
-	return node, err
-}
-
-// Runs share account leases, so concurrent first Runs serialize the one-time
-// install on the root and re-check after waiting.
-func (m *Manager) prepareHeadless(ctx context.Context) (node, entry string, err error) {
+func (m *Manager) prepareHeadless(ctx context.Context, cwd string) (p headlessRuntime, err error) {
 	if _, _, err = m.Executable(); err != nil {
 		return
 	}
-	if node, entry, err = m.headlessCheck(); err != nil || entry != "" {
+	if p, err = m.headlessRuntimeFor(cwd); err != nil {
+		return
+	}
+	if p.entry != "" {
 		return
 	}
 	r := m.root()
 	r.headlessMu.Lock()
 	defer r.headlessMu.Unlock()
-	if entry, err = headlessEntry(m.headlessDir()); err == nil {
-		return // another Run finished the install while we waited
+	if p.entry, err = headlessEntry(m.headlessDir()); err == nil {
+		return
 	}
 	install, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	if err = m.installHeadlessBrowser(install); err == nil {
-		entry, err = headlessEntry(m.headlessDir())
+	if err = m.installHeadlessBrowser(install, p); err == nil {
+		p.entry, err = headlessEntry(m.headlessDir())
 	} else if errors.Is(err, context.DeadlineExceeded) {
 		err = errors.New("preparing the official ACP headless browser timed out; check npm registry connectivity")
 	}
@@ -139,20 +113,26 @@ func browserShortcut(message, lead string) string {
 	return strings.TrimSpace(lead + "\n" + strings.TrimSpace(rest))
 }
 
-// The MCP server is AGY's stdio child, so Chrome inherits the account
-// Seatbelt. macOS cannot apply Chrome's own renderer sandbox on top of it:
-// pages never get a main frame ("Requesting main frame too early!"). Chrome's
-// sandbox is therefore disabled for this research-only, temporary-profile
-// browser; the outer account Seatbelt and --no-file-navigations remain.
+// headlessMCP is used by the macOS Seatbelt fixture. Production uses the
+// detected executable and only drops Chrome's nested sandbox under Seatbelt.
 func headlessMCP(node, entry, tmp string) stdioMCPServer {
-	return stdioMCPServer{Name: headlessName, Command: node,
-		Args: []string{
-			entry, "--headless", "--isolated", "--executablePath=" + chromePath, "--chrome-arg=--no-sandbox",
-			"--no-file-navigations", "--no-performance-crux",
-			"--no-category-performance", "--no-category-emulation", "--no-category-memory", "--no-category-network",
-		},
-		Env: []mcpEnv{{"TMPDIR", tmp}, {"TMP", tmp}, {"TEMP", tmp}, {"NODE_OPTIONS", ""}, {"NODE_PATH", ""}, {"CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS", "1"}, {"CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS", "1"}, {"CHROME_DEVTOOLS_MCP_NO_CONFIG_DISCOVERY", "1"}},
+	return headlessRuntime{browser: chromePath, node: node, entry: entry, seatbelt: true}.server(tmp)
+}
+
+func (p headlessRuntime) server(tmp string) stdioMCPServer {
+	args := []string{p.entry, "--headless", "--isolated", "--executablePath=" + p.browser, "--no-file-navigations", "--no-performance-crux", "--no-category-performance", "--no-category-emulation", "--no-category-memory", "--no-category-network"}
+	if p.seatbelt && runtime.GOOS == "darwin" {
+		args = append(args, "--chrome-arg=--no-sandbox")
 	}
+	return stdioMCPServer{Name: headlessName, Command: p.node, Args: args, Env: []mcpEnv{{"TMPDIR", tmp}, {"TMP", tmp}, {"TEMP", tmp}, {"NODE_OPTIONS", ""}, {"NODE_PATH", ""}, {"CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS", "1"}, {"CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS", "1"}, {"CHROME_DEVTOOLS_MCP_NO_CONFIG_DISCOVERY", "1"}}}
+}
+
+func unavailableBrowserHint(err error) string {
+	reason := "not available to this workspace or role"
+	if err != nil {
+		reason = bound(err.Error(), 256)
+	}
+	return "\n\nThe isolated ACP browser is unavailable for this run: " + reason + ". For browser requests, report this blocker; do not use the native /browser subagent, attach to personal Chrome, or substitute shell for browser evidence. Other tasks can proceed."
 }
 
 // acpBrowserAllowed reports whether the Bot's configured tool capabilities
@@ -175,37 +155,33 @@ func acpBrowserAllowed(env map[string]string) bool {
 // launch AGY or probe Chrome. Never fall back to personal Chrome.
 func (m *Manager) BrowserMode() string {
 	if _, _, err := m.Executable(); err == nil && m.suspension() == nil {
-		if _, err := m.headlessAvailability(); err == nil {
+		if _, err := m.headlessRuntime(); err == nil {
 			return "headless"
 		}
 	}
 	return ""
 }
 
-func (m *Manager) installHeadlessBrowser(ctx context.Context) error {
+func (m *Manager) installHeadlessBrowser(ctx context.Context, p headlessRuntime) error {
 	r := m.root()
-	npm, err := exec.LookPath("npm")
-	if err != nil || !filepath.IsAbs(npm) {
-		return errors.New("npm is required for the first headless browser installation")
-	}
-	stage, err := os.MkdirTemp(r.dir, ".headless-mcp-*")
+	stage, err := safefile.CreatePrivateDir(r.dir, ".headless-mcp-")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(stage)
 	// Do not inherit project or user .npmrc, and never run npm lifecycle scripts.
 	// The exact official package is self-contained and has no runtime dependencies.
-	cmd := exec.Command(npm, "install", "--prefix="+stage, "--userconfig="+filepath.Join(stage, "user.npmrc"), "--globalconfig="+filepath.Join(stage, "global.npmrc"), "--registry=https://registry.npmjs.org", "--engine-strict", "--ignore-scripts", "--no-audit", "--no-fund", "--no-update-notifier", "--save-exact", "chrome-devtools-mcp@"+headlessVersion)
+	command := p.npm
+	var prefix []string
+	if runtime.GOOS == "windows" {
+		command = p.node
+		prefix = append(prefix, p.npm)
+	}
+	args := append(prefix, "install", "--prefix="+stage, "--userconfig="+filepath.Join(stage, "user.npmrc"), "--globalconfig="+filepath.Join(stage, "global.npmrc"), "--registry=https://registry.npmjs.org", "--engine-strict", "--ignore-scripts", "--no-audit", "--no-fund", "--no-update-notifier", "--save-exact", "chrome-devtools-mcp@"+headlessVersion)
+	cmd := exec.Command(command, args...)
 	cmd.Dir = stage
 	cmd.Stderr = &ringBuffer{} // npm diagnostics may contain local config; don't return verbatim
-	for _, line := range m.environment(nil, stage) {
-		key, _, _ := strings.Cut(line, "=")
-		switch key = strings.ToUpper(key); {
-		case strings.HasPrefix(key, "NPM_CONFIG_"), key == "NODE_PATH", key == "NODE_OPTIONS":
-		default:
-			cmd.Env = append(cmd.Env, line)
-		}
-	}
+	cmd.Env = headlessEnv(m.environment(nil, stage))
 	sup, err := process.Start(cmd)
 	if err != nil {
 		return err

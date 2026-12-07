@@ -13,7 +13,7 @@ const { desktopAddresses, copyRemoteAccessToken, copyRemoteConnection } = requir
 const { SSHVault } = require('./ssh-vault.cjs');
 const { CredentialBridge } = require('./credential-bridge.cjs');
 const { webLinkMenu, openWebExternal } = require('./external-links.cjs');
-const { fileLinkMenu, fileAction } = require('./file-actions.cjs');
+const { fileLinkMenu, fileAction, managerName } = require('./file-actions.cjs');
 const { attachTextMenu } = require('./text-menu.cjs');
 const { installUIPermissions } = require('./ui-permissions.cjs');
 
@@ -200,7 +200,7 @@ async function createWindow() {
       if (state === 'cancelled' || !Notification.isSupported()) return;
       const en = prefs.language === 'en', name = path.basename(item.getSavePath() || item.getFilename());
       const note = new Notification(state === 'completed'
-        ? { title: en ? 'Download complete' : '下载完成', body: en ? `${name} · click to show in ${process.platform === 'darwin' ? 'Finder' : 'folder'}` : `${name} · 点击在${process.platform === 'darwin' ? ' Finder ' : '文件夹'}中显示` }
+        ? { title: en ? 'Download complete' : '下载完成', body: en ? `${name} · click to show in ${managerName(process.platform, true)}` : `${name} · 点击在 ${managerName(process.platform, false)} 中显示` }
         : { title: en ? 'Download failed' : '下载失败', body: en ? `${name} did not finish; the file may have changed or the connection dropped.` : `${name} 未完成：文件可能已变化或连接中断。` });
       if (state === 'completed') note.on('click', () => shell.showItemInFolder(item.getSavePath()));
       note.show();

@@ -642,7 +642,9 @@ test('file menu previews, copies, and asks the desktop host to reveal or open on
   assert.deepEqual(plain(actions.filter(a=>a[0]==='action').map(a=>a[1])),[{project_id:'A',path:'docs/guide.md',action:'reveal',remote:false},{project_id:'A',path:'docs/guide.md',action:'open',remote:false}]);
   assert.deepEqual(plain(actions[0][1]),{remote:false,language:'en'});
   assert.deepEqual(copied,['/work/A/docs/guide.md','docs/guide.md']);
-  choices.push('open');await w.openFileMenu('run.sh');assert.match(f.notices.at(-1)[0],/can only be shown in Finder, not opened/);assert.equal(f.notices.at(-1)[1],true);
+  choices.push('open');await w.openFileMenu('run.sh');assert.match(f.notices.at(-1)[0],/can only be shown in the file manager, not opened/);assert.equal(f.notices.at(-1)[1],true);
+  for(const [platform,name] of [['darwin','Finder'],['win32','File Explorer']]){f.context.document.documentElement={dataset:{desktopPlatform:platform}};assert.equal(w.fileActionError(new Error('executable or script files can only be shown in the file manager')),`Executables and scripts can only be shown in ${name}, not opened.`);}
+  delete f.context.document.documentElement;
   const before=actions.length;await w.openFileMenu('../etc/passwd');await w.openFileMenu('https://x/a');assert.equal(actions.length,before,'invalid targets never reach the host');
   choices.push('preview');await w.openFileMenu('index.html');assert.ok(f.requests.some(r=>r.url.includes('/api/preview?project_id=A&path=index.html')));
   f.setProject({id:'remote',workspace:{kind:'ssh',canonical_root:'/srv/app'}});w.reset(f.options.project());

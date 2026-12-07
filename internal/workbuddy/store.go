@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"botsteam/internal/safefile"
 )
 
 type Model struct {
@@ -118,17 +120,14 @@ func (s *store) load() (document, error) {
 	if err != nil || !info.IsDir() {
 		return d, errStore
 	}
-	privateDir := info.Mode().Perm()&0077 == 0
 	info, err = os.Lstat(s.file())
 	if os.IsNotExist(err) {
 		return d, nil
 	}
-	if err != nil || !info.Mode().IsRegular() || info.Size() > maxStore {
+	if err != nil || !safefile.PrivateRegular(s.file(), info) || info.Size() > maxStore {
 		return d, errStore
 	}
-	// On POSIX don't consume an existing store that other users could read
-	// or replace. On Windows permissions are inherited ACLs, not mode bits.
-	if runtime.GOOS != "windows" && (!privateDir || info.Mode().Perm()&0077 != 0) {
+	if safefile.CheckPrivateDir(s.dir) != nil {
 		return d, errStore
 	}
 	f, err := os.Open(s.file())
@@ -147,27 +146,19 @@ func (s *store) save(d document) error {
 	if err != nil || len(b) > maxStore {
 		return errStore
 	}
-	if err = os.MkdirAll(s.dir, 0700); err != nil {
+	if os.MkdirAll(filepath.Dir(s.dir), 0700) != nil {
 		return errStore
 	}
-	info, err := os.Lstat(s.dir)
-	if err != nil || !info.IsDir() {
-		return errStore
+	if runtime.GOOS != "windows" {
+		// Keep the existing POSIX initialization behavior for a real leaf.
+		// An existing credential file has already been validated by load.
+		if st, err := os.Lstat(s.dir); err == nil && st.IsDir() && st.Mode().Perm()&0077 != 0 {
+			if os.Chmod(s.dir, 0700) != nil {
+				return errStore
+			}
+		}
 	}
-	if info.Mode().Perm()&0077 != 0 && os.Chmod(s.dir, 0700) != nil {
-		return errStore
-	}
-	f, err := os.CreateTemp(s.dir, ".workbuddy-*")
-	if err != nil {
-		return errStore
-	}
-	defer os.Remove(f.Name())
-	_, err = f.Write(b)
-	if err == nil {
-		err = f.Sync()
-	}
-	closeErr := f.Close()
-	if err != nil || closeErr != nil || os.Rename(f.Name(), s.file()) != nil {
+	if safefile.EnsurePrivateDir(s.dir) != nil || safefile.WritePrivate(s.file(), b) != nil {
 		return errStore
 	}
 	return nil
