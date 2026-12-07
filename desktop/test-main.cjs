@@ -222,12 +222,15 @@ app.whenReady().then(async () => {
         for(let i=0; i<100 && button.disabled; i++) await new Promise(resolve=>setTimeout(resolve,10));
         if(button.disabled) throw new Error('Reveal did not settle');
       }
-      const result = {count:buttons.length,labels:buttons.map(button=>button.getAttribute('aria-label')||button.textContent),code:root.querySelector('pre code').textContent.trim(),errors: [...root.querySelectorAll('.message-download-status')].filter(el=>!el.hidden).map(el=>el.textContent),notices};
+      const result = {count:buttons.length,labels:buttons.map(button=>button.getAttribute('aria-label')),titles:buttons.map(button=>button.title),code:root.querySelector('pre code').textContent.trim(),errors: [...root.querySelectorAll('.message-download-status')].filter(el=>!el.hidden).map(el=>el.textContent),notices};
       root.remove(); delete window.workbench; return result;
     })()`);
     // Link + code block name the same artifact: one control per message, not two.
     assert.equal(localResult.count, 1); assert.equal(localResult.code, 'dist/app.apk'); assert.deepEqual(localResult.errors, []);
-    assert(localResult.labels.every(label=>/Show in (Finder|folder)/.test(label)), 'local action must not claim an SSH download');
+    const expectedReveal = process.platform === 'darwin' ? 'Show in Finder' : process.platform === 'win32' ? 'Show in File Explorer' : 'Show in folder';
+    // Keep the Markdown author's label, but require an explicit local reveal action.
+    assert.deepEqual(localResult.labels, [`Download APK · ${expectedReveal}`]);
+    assert.deepEqual(localResult.titles, [`${expectedReveal}: dist/app.apk`], 'local action must not claim an SSH download');
     assert.equal(localResult.notices.length, 1); assert(localResult.notices.every(row=>!row.error));
   }
   assert.equal(fileRequests.length, 3); assert(fileRequests.slice(1).every(row=>row.url === '/api/browser-host/file-target' && row.body.action === 'reveal' && row.body.path === 'dist/app.apk'));
