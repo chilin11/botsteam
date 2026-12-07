@@ -42,6 +42,18 @@ app.whenReady().then(async () => {
     const settle = () => new Promise(resolve => setTimeout(resolve, 120));
     // A slow runner may deliver the wheel a few frames later; wait for the effect, bounded.
     const until = async (source, ms = 3000) => { const end = Date.now() + ms; while (Date.now() < end) { if (await js(source)) return true; await new Promise(resolve => setTimeout(resolve, 50)); } return false; };
+    // setContentSize is asynchronous: a slow runner can still lay out the previous size after a fixed delay,
+    // which made `before` measure the 390x720 sidebar and `after` the 1280x960 one. Wait for the real viewport.
+    const resize = async (width, height) => {
+      win.setContentSize(width, height);
+      if (!await until(`innerWidth===${width}&&innerHeight===${height}`, 10000)) throw new Error(`viewport never reached ${width}x${height}: `+JSON.stringify(await js('[innerWidth,innerHeight]')));
+      await settle();
+    };
+    // Finite sidebar animations (e.g. the narrow sidebar's 180ms surface-enter) must end before measuring positions;
+    // unrelated page animations such as the welcome hero's 14s breathe are ignored.
+    const animationsDone = () => js(`Promise.race([Promise.all(document.getAnimations().filter(a=>{const e=a.effect,t=e&&e.target;
+      return t&&t.closest&&t.closest('#app-sidebar')&&e.getComputedTiming().endTime!==Infinity;}).map(a=>a.finished.catch(()=>{}))),
+      new Promise(resolve=>setTimeout(resolve,3000))])`).then(settle);
     await js(fs.readFileSync(path.join(root, 'web/sidebar-recent.js'), 'utf8'));
     const recent = await js(`(async () => {
       const projects = document.querySelector('#tab-sidebar-projects'), tab = document.querySelector('#tab-sidebar-recent'), list = document.querySelector('#sidebar-recent-list');
@@ -64,7 +76,7 @@ app.whenReady().then(async () => {
     })()`);
     assert.deepEqual(recent, {initial:[10,'true','none'],expanded:12,clicks:[['p','project','p'],'c0',['p','bot','member']],errors:[],filtered:1,kept:true});
     await js(fs.readFileSync(path.join(root, 'web/send-mode.js'), 'utf8'));
-    win.setContentSize(390, 720); await settle();
+    await resize(390, 720);
     const modes = await js(`(() => {
       const $=id=>document.getElementById(id), wrap=$('send-mode-wrap'), toggle=$('send-mode'), send=$('btn-send-stop'), menu=$('send-mode-menu');
       const [steer,next]=menu.children, visible=e=>getComputedStyle(e).display!=='none';
@@ -84,7 +96,7 @@ app.whenReady().then(async () => {
     assert.deepEqual(modes,{idle:true,fit:true,arrow:true,selected:true,escape:true,acp:true,changes:1,closed:true});
     const reports = [];
     for (const [width, height, bots, theme] of [[1280, 960, 7, 'dark'], [1100, 600, 7, 'light'], [860, 580, 20, 'light'], [390, 720, 20, 'dark']]) {
-      win.setContentSize(width, height); await settle();
+      await resize(width, height);
       await js(`(() => {
         document.documentElement.dataset.desktopPlatform='darwin';
         document.documentElement.dataset.theme=${JSON.stringify(theme)};
@@ -109,7 +121,7 @@ app.whenReady().then(async () => {
           botY:bots.getBoundingClientRect().top,toolsY:document.querySelector('.sidebar-bottom-bar').getBoundingClientRect().top,
           outer:document.getElementById('app-sidebar').scrollTop,page:document.scrollingElement.scrollTop});
       })()`);
-      await settle(); // Let the narrow sidebar's native entry animation finish before measuring.
+      await animationsDone(); // Let the narrow sidebar's native entry animation finish before measuring.
       const before = await js('snapshot()');
       const point = await js('({x:projects.getBoundingClientRect().x+60,y:projects.getBoundingClientRect().y+projects.clientHeight/2})');
       await win.webContents.debugger.sendCommand('Input.dispatchMouseEvent', {type: 'mouseWheel', ...point, deltaX: 0, deltaY: 360});
