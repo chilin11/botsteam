@@ -132,9 +132,45 @@
       if (employees.length > 0 && !this.editingID) this.editingID = employees[0].id;
       this.load(this.editingID);
     }
+    // Bots saved with a model but switched off (the old per-role enable step).
+    pausedWithModel() { return this.o.employees().filter(employee => window.BotsTeamTargets.hasModel(employee) && !window.BotsTeamTargets.available(employee)); }
+    renderEnableAll() {
+      const heading = document.querySelector("#pane-bots .roles-list-heading");
+      if (!heading) return;
+      let button = el("btn-enable-configured-bots");
+      const count = this.pausedWithModel().length;
+      if (!count) { button?.remove(); return; }
+      if (!button) {
+        button = document.createElement("button"); button.type = "button"; button.id = "btn-enable-configured-bots"; button.className = "text-btn roles-enable-all";
+        button.addEventListener("click", () => this.enableConfigured());
+        heading.after(button);
+      }
+      button.disabled = this.saving;
+      button.textContent = this.text(`启用 ${count} 个已配模型的成员`, `Enable ${count} Bot${count > 1 ? "s" : ""} with a model`);
+    }
+    async enableConfigured() {
+      if (this.saving || !this.canDiscard()) return;
+      const targets = this.pausedWithModel();
+      if (!targets.length) return;
+      this.setBusy(true);
+      const failed = [];
+      try {
+        for (const employee of targets) {
+          try {
+            const response = await this.o.api(`/api/employees/${encodeURIComponent(employee.id)}`, { method: "POST", body: { enabled: true } });
+            if (!response.ok) failed.push(this.o.employeeName(employee));
+          } catch { failed.push(this.o.employeeName(employee)); }
+        }
+        await this.o.reloadEmployees();
+      } finally { this.setBusy(false); }
+      this.baseline = ""; this.load(this.editingID);
+      if (failed.length) this.feedback(`部分成员未启用：${failed.join("、")}`, `Some Bots were not enabled: ${failed.join(", ")}`);
+      else this.feedback("已启用所有已配模型的成员。", "Enabled every Bot that has a model.");
+    }
     renderCards() {
       const list = el("roles-cards-list");
       if (!list) return;
+      this.renderEnableAll();
       list.replaceChildren();
       const english = this.o.language() === "en";
       for (const employee of this.o.employees()) {
@@ -157,7 +193,10 @@
         name.textContent = this.o.employeeName(employee);
         sub.textContent = `${this.text("职责", "Duty")}: ${this.o.roleName(employee.role)}`;
         const thinking = employee.thinking_level && window.BotsTeamModelCapabilities ? window.BotsTeamModelCapabilities.label(employee.thinking_level, english) : "";
-        model.textContent = [window.BotsTeamTargets.available(employee) ? this.text("已启用", "Enabled") : this.text("已停用", "Disabled"), employee.model_id || this.text("未选模型", "No model"), thinking].filter(Boolean).join(" · ");
+        // A configured model means enabled; only an explicit opt-out is called out.
+        const configured = window.BotsTeamTargets.hasModel(employee), paused = configured && !window.BotsTeamTargets.available(employee);
+        model.textContent = configured ? [paused ? this.text("已停用", "Disabled") : "", employee.model_id, thinking].filter(Boolean).join(" · ") : this.text("未选模型 · 未启用", "No model · not enabled");
+        card.classList.toggle("is-inactive", !configured || paused);
         const details = native ? this.text("本机原生工具权限由 Antigravity 管理", "Antigravity manages permissions for its native local tools") : (caps.map(key => this.capName(key)).join(", ") || this.text("无", "None"));
         card.title = `${name.textContent}\n${this.dutyAndLevel(employee.role, employee.task_level)}\n${tools.textContent} · ${details}\n${employee.provider_id ? `${employee.provider_id} / ` : ""}${model.textContent}`;
         card.setAttribute("aria-label", card.title);
@@ -285,7 +324,6 @@
     // Fill every field from a role-shaped object (a saved role, or the defaults for a new one).
     fill(role, thinkingFallback = "off") {
       this.nameSource = role.id ? role : null;
-      el("cfg-enabled").checked = window.BotsTeamTargets.available(role);
       el("cfg-name").value = this.shownName = role.id ? this.o.employeeName(role) : role.name;
       this.setRole(role.role);
       el("cfg-level").value = role.task_level || "senior";
@@ -293,6 +331,11 @@
       this.o.avatar(el("avatar-preview"), role, 52);
       this.renderProviders(role.provider_id || "");
       el("cfg-model").value = role.model_id || "";
+      el("cfg-enabled").checked = window.BotsTeamTargets.available(role);
+      this.syncEnabledControl();
+      // An explicitly disabled Bot with a model: show the switch instead of hiding why.
+      const advanced = el("role-advanced");
+      if (advanced && window.BotsTeamTargets.hasModel(role) && !el("cfg-enabled").checked) advanced.open = true;
       this.thinkingModelKey = this.modelKey(); this.needsThinkingChoice = false;
       this.updateModelContextTip(false, role.thinking_level || thinkingFallback);
       el("cfg-auto-compact").checked = role.auto_compact !== false;
@@ -424,10 +467,20 @@
       this.modelDraftChanged();
     }
     modelKey() { return JSON.stringify([el("cfg-provider").value, el("cfg-model").value.trim()]); }
+    draftHasModel() { return window.BotsTeamTargets.hasModel({ provider_id: el("cfg-provider").value, model_id: el("cfg-model").value }); }
+    // Without a model the switch cannot be on; with one it is the only way to opt out.
+    syncEnabledControl() {
+      const input = el("cfg-enabled"), ready = this.draftHasModel();
+      if (!ready) input.checked = false;
+      input.disabled = this.saving || !ready;
+    }
     modelDraftChanged() {
       const key = this.modelKey(); let level;
       if (key !== this.thinkingModelKey) {
         this.thinkingModelKey = key;
+        // Choosing (or changing) a model enables the Bot; clearing it turns it off.
+        el("cfg-enabled").checked = this.draftHasModel();
+        this.syncEnabledControl();
         level = window.BotsTeamModelCapabilities?.geminiSelection(el("cfg-model").value, this.thinkingLevels(this.selectedModel()));
         this.needsThinkingChoice = level === "";
       }

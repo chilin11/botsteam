@@ -392,6 +392,14 @@ textarea.grok-input { resize: vertical; }
 .settings-tab-btn > span:not([data-icon]) { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .settings-tab-btn:hover { color: var(--text-main); background: var(--bg-hover); }
 .settings-tab-btn.active { background: var(--bg-active); color: var(--text-main); }
+/* Titled clusters (as in Pi Desktop) so the rail does not read as one dense list. */
+.settings-nav-group-label { margin: 12px 0 2px; padding: 0 12px; color: var(--text-muted); font-size: 11px; font-weight: 500; letter-spacing: .02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.settings-nav-group-label:first-child { margin-top: 0; }
+/* Rarely changed role options stay folded under one disclosure. */
+.role-advanced { margin-top: 8px; border-top: 1px solid var(--border-subtle); }
+.role-advanced > summary { width: fit-content; padding: 12px 0; cursor: pointer; color: var(--text-muted); font-size: 13px; }
+.role-advanced > summary:hover, .role-advanced[open] > summary { color: var(--text-main); }
+.role-advanced > .setting-row:first-of-type { border-top: 0; padding-top: 0; }
 .settings-app-version { margin: auto 0 0; padding: 14px 12px 0; color: var(--text-muted); font-size: 11.5px; line-height: 1.5; overflow-wrap: anywhere; user-select: text; }
 .settings-content { padding: 28px; }
 .settings-tab-pane { min-width: 0; }
@@ -1128,6 +1136,10 @@ button.activity-thinking-heading { display: grid; grid-template-columns: 13px mi
 .role-nav-card-name { font-size: 13px; font-weight: 600; color: var(--text-main); }
 .role-nav-card-sub { font-size: 11px; color: var(--text-muted); }
 .role-nav-card-model { font: 10.5px/1.5 var(--font-mono); color: var(--text-dim); }
+.roles-enable-all { align-self: stretch; margin-top: -4px; padding: 6px 8px; border: 1px dashed var(--border-medium); color: var(--text-main); text-align: left; }
+.roles-enable-all:hover:not(:disabled) { background: var(--bg-hover); }
+.role-nav-card.is-inactive .avatar-preview-box { opacity: .55; }
+.role-nav-card.is-inactive .role-nav-card-model { color: var(--text-muted); font-style: italic; }
 .role-detail-workspace { min-width: 0; display: flex; flex-direction: column; gap: 8px; }
 .role-detail-header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-bottom: 12px; border-bottom: 1px solid var(--border-subtle); }
 .role-heading-text { flex: 1; min-width: 0; }
@@ -1297,6 +1309,8 @@ button.activity-thinking-heading { display: grid; grid-template-columns: 13px mi
 @media (max-width: 800px) {
   .settings-layout { grid-template-columns: 56px minmax(0, 1fr); }
   .settings-tab-btn span:not([data-icon]) { display: none; }
+  .settings-nav-group-label { height: 1px; margin: 6px 8px; padding: 0; font-size: 0; background: var(--border-subtle); }
+  .settings-nav-group-label:first-child { display: none; }
   .settings-tab-btn { justify-content: center; padding: 10px 4px; }
 }
 @media (max-width: 640px) {

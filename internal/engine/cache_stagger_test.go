@@ -305,7 +305,7 @@ func TestPolicyIncludesSameBotShardingReadOnlyAndMemoryConvergence(t *testing.T)
 		"multiple shards of the same capable member",
 		"Set read_only=true",
 		"separate non-read-only task in the same batch",
-		"A takeover with read_only=true also stays read-only",
+		"read_only=true stays read-only",
 	} {
 		if !strings.Contains(leaderPolicy, want) {
 			t.Fatalf("leaderPolicy missing %q", want)

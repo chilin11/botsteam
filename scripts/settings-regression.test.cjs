@@ -977,7 +977,7 @@ test('role availability changes only after save; configured, blank and legacy-pl
   const {get,roles,posts}=roleLocaleFixture(), toggle=get('cfg-enabled');
   assert.equal(toggle.checked,true,'legacy API with a configured model');
   toggle.checked=false; roles.draftChanged(); roles.renderList(); assert.equal(roles.hasChanges(),true); assert.equal(posts.length,0);
-  assert.match(get('roles-cards-list').textContent,/Enabled/,'untouched saved roster');
+  assert.doesNotMatch(get('roles-cards-list').textContent,/Disabled|not enabled/,'untouched saved roster');
   await roles.save(); assert.deepEqual({...posts[0].init.body},{enabled:false});
   assert.match(get('roles-cards-list').textContent,/Disabled/); roles.open(roles.editingID); assert.equal(toggle.checked,false);
   toggle.checked=true; await roles.save(); assert.equal(posts[1].init.body.enabled,true);

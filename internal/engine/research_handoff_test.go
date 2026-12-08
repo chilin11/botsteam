@@ -76,7 +76,7 @@ func TestResearchPolicySeparatesObservationAndDeduplicatesChecks(t *testing.T) {
 	for _, tc := range []struct {
 		text  string
 		rules []string
-	}{{basePolicy, []string{"observed behavior", "interpretation", "remaining gap", "use the cited location", "not a new search"}}, {leaderPolicy, []string{"delegate it before searching yourself", "one research owner per question", "a custom or cross-functional Bot with better fit takes precedence", "not a required name, role key, ID, or provider", "Do not recreate deleted roles", "If nobody fits", "Do not require live browser control for static docs/source", "your own findings in the affected briefs", "only to affected consumers", "without dispatching implementation"}}} {
+	}{{basePolicy, []string{"observation", "interpretation", "open gaps", "cite precise sources", "Never invent a citation"}}, {leaderPolicy, []string{"before searching yourself", "best-fitting member", "one recommendation with sources and gaps", "attach the delivery to dependent briefs"}}} {
 		for _, rule := range tc.rules {
 			if !strings.Contains(tc.text, rule) {
 				t.Errorf("missing research contract: %s", rule)

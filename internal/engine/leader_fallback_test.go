@@ -32,7 +32,7 @@ func TestLeaderTakeoverCandidatesRespectStopsAndCapabilityEscalation(t *testing.
 		t.Fatalf("wrong takeover scopes: %+v", got)
 	}
 	packet, _ := leaderTakeoverPacket(rows, nil, nil, nil)
-	if len(packet) != 3 || packet[2].Kind != core.TaskKindReview || !strings.Contains(leaderPolicy, "kind=review stays read-only") {
+	if len(packet) != 3 || packet[2].Kind != core.TaskKindReview || !strings.Contains(leaderPolicy, "kind=review or read_only=true stays read-only") {
 		t.Fatal("review takeover lost its read-only/self-check contract", packet)
 	}
 	for _, control := range []*core.TaskControl{{DispatchPaused: true}, {UserInterrupted: true}, {BlockedBy: "stopped"}, {ReplacementID: "next"}} {

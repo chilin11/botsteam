@@ -272,7 +272,8 @@ func run() error {
 					return engine.RunSetup{}, lookupErr
 				}
 			}
-			env := map[string]string{"BOTSTEAM_BRIDGE_URL": baseURL + "/api/runtime", "BOTSTEAM_RUN_TOKEN": token, "BOTSTEAM_CODE_QUERY": "0"}
+			// BOTSTEAM_DEFER_TOOLS: declare only everyday tools; the rest load via tool_search.
+			env := map[string]string{"BOTSTEAM_BRIDGE_URL": baseURL + "/api/runtime", "BOTSTEAM_RUN_TOKEN": token, "BOTSTEAM_CODE_QUERY": "0", "BOTSTEAM_DEFER_TOOLS": "1"}
 			if !directoryless && missing == "" && filepath.IsAbs(project.RootPath) {
 				env["BOTSTEAM_CODE_QUERY"] = "1"
 				if engine.LocalBashCommandJobsAvailable() {

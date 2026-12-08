@@ -206,9 +206,23 @@ export default async function (pi: any) {
   // User questions, delegation/turn ending, checklists, Loops and compaction
   // belong to the model's own turn; a script must not trigger them.
   const scriptBlocked = new Set(["codemode", "ask_user", "delegate_tasks", "delegate_task", "workflow_run", "todo_write", "context_compact", "loop_create", "loop_stop"]);
+  // Like PI-Desktop: declare only everyday tools on every request; occasional
+  // ones use Pi's native deferred exposure and load through tool_search (still
+  // callable from codemode, still authorized per call). Read-only and SSH runs
+  // keep their explicit allowlists. Go opts in with BOTSTEAM_DEFER_TOOLS=1.
+  const deferrable = new Set(["GenerateImages", "Browser", "BrowserPreview", "preview_file", "code_query", "memory_save", "memory_forget", "task_history", "skill_save", "skill_list", "loop_list", "loop_create", "loop_stop", "task_result", "plugin_call", "plugin_list", "context_compact", "computer_screenshot", "computer_action", "workflow_list", "workflow_run"]);
+  const leaderDirect = new Set(["task_result"]); // takeover/resume reads it every time
+  const deferTools = !readOnly && !sshTools && process.env.BOTSTEAM_DEFER_TOOLS === "1";
+  const deferredTools = new Set<string>();
+  const exposure = (name: string) => {
+    if (!deferTools || !deferrable.has(name) || (isLeader && leaderDirect.has(name))) return {};
+    deferredTools.add(name);
+    return { exposure: "deferred" };
+  };
   pi.on("session_start", () => {
 		if (sshTools) { const active = readOnly ? sshTools.filter(name => !readOnlyBlocked.has(name)) : sshTools; pi.setActiveTools(codemode ? [...active, "codemode"] : active); return; }
-    const names = new Set<string>([...pi.getActiveTools(), ...ownTools]);
+    // Tools restored from the transcript (including earlier tool_search loads) stay declared.
+    const names = new Set<string>([...pi.getActiveTools(), ...[...ownTools].filter(name => !deferredTools.has(name))]);
     pi.setActiveTools([...names].filter((name: string) => name !== otherShell && (!readOnly || !readOnlyBlocked.has(name)) && (!toolGroup(name) || enabled(toolGroup(name)))));
   });
   installQuestionBarrier(pi);
@@ -301,6 +315,8 @@ export default async function (pi: any) {
     if (event.toolName === "codemode") return codemode ? undefined : { block: true, reason: "codemode is disabled" };
 	if (sshTools) return sshTools.includes(event.toolName) ? undefined : {block:true,reason:"Tool unavailable for SSH; local execution is forbidden"};
     if (managed.has(event.toolName) || event.toolName in fileTools || event.toolName in tools || event.toolName === "plugin_list") return;
+    // Without MCP, tool_search only declares BotsTeam's own deferred tools.
+    if (event.toolName === "tool_search" && !configPath) return;
     try {
       await call("authorize", { call_id: event.toolCallId, tool: event.toolName, input: event.input }, ctx.signal);
     } catch (error) {
@@ -309,6 +325,7 @@ export default async function (pi: any) {
   });
   pi.on("tool_result", async (event: any) => {
     if (managed.has(event.toolName) || event.toolName in fileTools || event.toolName in tools || event.toolName === "plugin_list" || event.toolName === "codemode") return;
+    if (event.toolName === "tool_search" && !configPath) return;
 	if (sshTools) return;
     // Failed release must fail closed: Go retains the lease until run teardown.
     // A failed write/edit drops the file claim it created; successful ones keep it.
@@ -324,7 +341,7 @@ export default async function (pi: any) {
     const desktopTool = toolGroup(name) === "computer";
     if (desktopTool && (process.platform !== "darwin" || sshTools)) continue;
     ownTools.add(name);
-    pi.registerTool({ name, label: name, description: definition.description, parameters: definition.parameters, ...(name === "ask_user" || desktopTool ? { executionMode: "sequential" } : {}),
+    pi.registerTool({ name, label: name, description: definition.description, parameters: definition.parameters, ...(name === "ask_user" || desktopTool ? { executionMode: "sequential" } : {}), ...exposure(name),
       async execute(callID: string, args: unknown, signal?: AbortSignal, _onUpdate?: unknown, ctx?: any) {
         if (desktopTool && !ctx?.model?.input?.includes("image")) throw new Error("Computer Use needs a model with image input to see and verify the desktop. Select an image-capable model; no screen was captured and no input was sent.");
         const toolArgs = name === "memory_search" ? { ...(args as object), allow_deferred: true } : args;
@@ -342,12 +359,18 @@ export default async function (pi: any) {
   }
   if (!readOnly) {
     ownTools.add("plugin_list");
-    pi.registerTool({ name: "plugin_list", label: "Plugin catalog", description: "List the enabled plugins with each tool's description and input_schema. Plugins add abilities the built-in tools lack (e.g. reading Office documents, exact calculation, dependency audits): check once before calling a capability unavailable or installing a CLI for it. When detail is \"index\", pass plugin_id for that plugin's schemas. Installing/enabling requires the user in the workbench.", parameters: object({ plugin_id: text }),
+    pi.registerTool({ name: "plugin_list", label: "Plugin catalog", ...exposure("plugin_list"), description: "List the enabled plugins with each tool's description and input_schema. Plugins add abilities the built-in tools lack (e.g. reading Office documents, exact calculation, dependency audits): check once before calling a capability unavailable or installing a CLI for it. When detail is \"index\", pass plugin_id for that plugin's schemas. Installing/enabling requires the user in the workbench.", parameters: object({ plugin_id: text }),
       async execute(_id: string, args: any, signal?: AbortSignal) {
         const result = await call("catalog", typeof args?.plugin_id === "string" && args.plugin_id ? { plugin_id: args.plugin_id } : {}, signal);
         return { content: [{ type: "text", text: JSON.stringify(result) }], details: undefined };
       },
     });
+  }
+  if (deferredTools.size) {
+    // Native loader; attachMCP may already have registered it for deferred servers.
+    const { createToolSearchExtension } = await import("@earendil-works/pi-coding-agent");
+    if (typeof createToolSearchExtension === "function" && !pi.getAllTools?.().some((tool: any) => tool?.name === "tool_search")) createToolSearchExtension()(pi);
+    ownTools.add("tool_search");
   }
 }
 

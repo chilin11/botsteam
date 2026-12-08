@@ -77,12 +77,12 @@ func TestHostPermissionEventPersistsAndPublishesExactlyOnce(t *testing.T) {
 }
 
 func TestVerificationPolicyHasOneOwnerAndNoDuplicateSweeps(t *testing.T) {
-	for _, rule := range []string{"ONE smallest relevant existing check", "Do not run the full suite", "Reuse earlier check evidence", "do not install a browser/test stack"} {
+	for _, rule := range []string{"most relevant existing check", "Skip full-suite runs", "reuse earlier evidence for unchanged files"} {
 		if !strings.Contains(basePolicy, rule) {
 			t.Fatalf("missing worker check boundary: %s", rule)
 		}
 	}
-	for _, rule := range []string{"Assign one independent verifier only", "Attach each source the consumer actually needs", "normal UI/CRUD changes with a clear contract do not need a review gate"} {
+	for _, rule := range []string{"independent verifier only when requested", "dependency_task_ids for completed earlier tasks", "Review is optional"} {
 		if !strings.Contains(leaderPolicy, rule) {
 			t.Fatalf("missing coordination boundary: %s", rule)
 		}

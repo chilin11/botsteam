@@ -224,15 +224,19 @@
       <header class="grok-modal-header"><h2 class="grok-modal-title" id="modal-bot-name" data-i18n="cfgTitle">设置</h2><button type="button" class="grok-modal-close" id="btn-cancel-bot-cfg" aria-label="关闭设置 / Close settings"><span data-icon="close"></span></button></header>
       <div class="settings-layout">
         <nav class="settings-modal-tabs" role="tablist" aria-orientation="vertical" aria-label="设置分区 / Settings sections">
+          <p class="settings-nav-group-label" role="presentation" data-i18n-pair>智能体 / Agent</p>
           <button type="button" class="settings-tab-btn active" id="tab-btn-providers" data-tab="providers" role="tab" aria-controls="pane-providers" aria-selected="true" title="服务商 / Providers"><span data-icon="plug"></span><span data-i18n="settingsProviders">服务商</span></button>
           <button type="button" class="settings-tab-btn" id="tab-btn-bots" data-tab="bots" role="tab" aria-controls="pane-bots" aria-selected="false" title="模型与角色 / Models and roles"><span data-icon="bot"></span><span data-i18n="settingsBots">模型与角色</span></button>
           <button type="button" class="settings-tab-btn" id="tab-btn-image-generation" data-tab="image-generation" role="tab" aria-controls="pane-image-generation" aria-selected="false" title="图像生成 / Image generation"><span data-icon="image"></span><span id="imagegen-tab-label">图像生成</span></button>
           <button type="button" class="settings-tab-btn" id="tab-btn-skills" data-tab="skills" role="tab" aria-controls="pane-skills" aria-selected="false" title="技能与记忆 / Skills and memory"><span data-icon="book"></span><span data-i18n="settingsSkills">技能与记忆</span></button>
+          <p class="settings-nav-group-label" role="presentation" data-i18n-pair>扩展 / Extensions</p>
           <button type="button" class="settings-tab-btn" id="tab-btn-plugins" data-tab="plugins" role="tab" aria-controls="pane-plugins" aria-selected="false" title="插件 / Plugins"><span data-icon="puzzle"></span><span data-i18n="plugins">插件</span></button>
           <button type="button" class="settings-tab-btn" id="tab-btn-mcp" data-tab="mcp" role="tab" aria-controls="pane-mcp" aria-selected="false" title="MCP"><span data-icon="server"></span><span>MCP</span></button>
+          <p class="settings-nav-group-label" role="presentation" data-i18n-pair>工作区 / Workspace</p>
           <button type="button" class="settings-tab-btn" id="tab-btn-permissions" data-tab="permissions" role="tab" aria-controls="pane-permissions" aria-selected="false" title="权限 / Permissions"><span data-icon="shield"></span><span data-i18n="settingsPermissions">权限</span></button>
           <button type="button" class="settings-tab-btn" id="tab-btn-remote-ssh" data-tab="remote-ssh" role="tab" aria-controls="pane-remote-ssh" aria-selected="false" title="SSH 主机与连接 / SSH hosts and connections"><span data-icon="monitor"></span><span>Remote SSH</span></button>
           <button type="button" class="settings-tab-btn" id="tab-btn-remote-access" data-tab="remote-access" role="tab" aria-controls="pane-remote-access" aria-selected="false" title="远程访问 / Remote access"><span data-icon="globe"></span><span data-i18n="settingsRemoteAccess">远程访问</span></button>
+          <p class="settings-nav-group-label" role="presentation" data-i18n-pair>偏好 / Preferences</p>
           <button type="button" class="settings-tab-btn" id="tab-btn-appearance" data-tab="appearance" role="tab" aria-controls="pane-appearance" aria-selected="false" title="外观 / Appearance"><span data-icon="palette"></span><span data-i18n="settingsAppearance">外观</span></button>
           <p class="settings-app-version" id="settings-app-version" hidden></p>
         </nav>
@@ -290,8 +294,7 @@
                     <button type="button" class="grok-btn grok-btn-danger" id="btn-delete-bot" style="display: none;" title="删除角色 / Delete role"><span data-icon="trash" data-icon-size="14"></span><span data-i18n="delete">删除</span></button>
                   </div>
                 </div>
-                <h5 class="section-label" data-i18n-pair>成员与分工 / Member &amp; delegation</h5>
-                <div class="setting-row"><div><label for="cfg-enabled" data-i18n-pair>接收新任务 / Accept new tasks</label><p class="field-hint" id="cfg-enabled-hint" data-i18n-pair>启用前请配置服务商和模型。保存后生效；停用保留模型、历史和当前运行。 / Choose a provider and model before enabling. Save to apply; disabling keeps the model, history and current run.</p></div><input type="checkbox" class="switch-input" id="cfg-enabled" aria-describedby="cfg-enabled-hint"></div>
+                <h5 class="section-label" data-i18n-pair>成员 / Member</h5>
                 <div class="form-grid">
                   <div class="grok-form-group"><label for="cfg-name" data-i18n="cfgName">显示名</label><input type="text" id="cfg-name" class="grok-input" autocomplete="off"></div>
                   <div class="grok-form-group"><label for="cfg-level" data-i18n="cfgLevel">任务级别</label><select id="cfg-level" class="grok-select" data-choice="segments"><option value="principal" data-i18n="levelPrincipal">专家级</option><option value="senior" data-i18n="levelSenior">高级</option><option value="mid" data-i18n="levelMid">常规</option><option value="junior" data-i18n="levelJunior">基础</option></select></div>
@@ -312,6 +315,22 @@
                   </select>
                   <input type="text" id="cfg-role" class="grok-input" aria-label="自定义协作职责 / Custom responsibility" placeholder="输入职责名称 / Enter a responsibility" autocomplete="off" hidden>
                 </div>
+                <h5 class="section-label" data-i18n-pair>模型 / Model</h5>
+                <div class="form-grid">
+                  <div class="grok-form-group"><label for="cfg-provider" data-i18n="cfgProvider">服务商</label><select id="cfg-provider" class="grok-select" data-choice="pills"></select></div>
+                  <div class="grok-form-group"><label for="cfg-thinking" data-i18n="cfgThinking">思考深度</label><select id="cfg-thinking" class="grok-select" data-choice="segments"></select></div>
+                </div>
+                <div class="grok-form-group">
+                  <div class="role-model-row">
+                    <div class="role-model-primary">
+                      <div class="field-label-row"><label for="cfg-model" data-i18n="cfgModel">模型</label><button type="button" class="text-btn" id="btn-sync-leader-model" hidden></button></div>
+                      <details class="role-model-picker" id="role-model-picker"><summary id="role-model-selected"></summary><input type="search" class="grok-input" id="role-model-search" placeholder="搜索名称或 ID / Search name or ID" aria-label="搜索此服务商模型 / Search provider models" autocomplete="off"><div class="role-model-options" id="role-model-options" role="group" aria-label="可用模型 / Available models"></div></details>
+                    </div>
+                  </div>
+                  <input type="text" id="cfg-model" class="grok-input" placeholder="手动模型 ID / Manual model ID" aria-label="手动模型 ID / Manual model ID" spellcheck="false" autocomplete="off">
+                  <p class="model-context-tip" id="cfg-model-context-tip"></p>
+                </div>
+                <h5 class="section-label" data-i18n-pair>分工与工具 / Delegation &amp; tools</h5>
                 <div class="grok-form-group">
                   <div class="field-label-row"><label for="cfg-dispatch-focus" data-i18n="cfgDispatchFocus">适合委派的任务（可选）</label><span class="field-hint" id="cfg-dispatch-bytes">0 / 480 B</span></div>
                   <textarea id="cfg-dispatch-focus" class="grok-textarea" rows="2" aria-describedby="role-delegation-hint cfg-dispatch-bytes" placeholder="例如：为 API 变更编写回归测试；不做界面设计。 / Example: Write regression tests for API changes; leave UI design to others."></textarea>
@@ -327,18 +346,10 @@
                   <div id="role-capabilities-chips" class="role-capabilities-chips" role="group" aria-labelledby="role-capabilities-label" aria-describedby="role-capabilities-hint"></div>
                   <p class="field-hint" id="role-capabilities-hint" data-i18n="roleCapabilitiesHint">仅对后续任务生效，不授予项目权限。统筹与派发只用于协调员的团队根任务；代码审查允许审查成员承接所请求的审查。</p>
                 </div>
-                <h5 class="section-label" data-i18n-pair>模型与上下文 / Model &amp; context</h5>
-                <div class="form-grid">
-                  <div class="grok-form-group"><label for="cfg-provider" data-i18n="cfgProvider">服务商</label><select id="cfg-provider" class="grok-select" data-choice="pills"></select></div>
-                  <div class="grok-form-group"><label for="cfg-thinking" data-i18n="cfgThinking">思考深度</label><select id="cfg-thinking" class="grok-select" data-choice="segments"></select></div>
-                </div>
-                <div class="grok-form-group">
-                  <div class="role-model-row">
-                    <div class="role-model-primary">
-                      <div class="field-label-row"><label for="cfg-model" data-i18n="cfgModel">模型</label><button type="button" class="text-btn" id="btn-sync-leader-model" hidden></button></div>
-                      <details class="role-model-picker" id="role-model-picker"><summary id="role-model-selected"></summary><input type="search" class="grok-input" id="role-model-search" placeholder="搜索名称或 ID / Search name or ID" aria-label="搜索此服务商模型 / Search provider models" autocomplete="off"><div class="role-model-options" id="role-model-options" role="group" aria-label="可用模型 / Available models"></div></details>
-                    </div>
-                    <div class="role-model-fallback" id="cfg-fallback-group">
+                <details class="role-advanced" id="role-advanced">
+                  <summary data-i18n-pair>高级设置 / Advanced settings</summary>
+                  <div class="setting-row"><div><label for="cfg-enabled" data-i18n-pair>接收新任务 / Accept new tasks</label><p class="field-hint" id="cfg-enabled-hint" data-i18n-pair>选好模型即自动启用。关闭后不再接新任务，模型、历史和当前运行保留。 / Turns on automatically once a model is chosen. Turn off to stop new tasks; the model, history and current run are kept.</p></div><input type="checkbox" class="switch-input" id="cfg-enabled" aria-describedby="cfg-enabled-hint"></div>
+                  <div class="grok-form-group role-model-fallback" id="cfg-fallback-group">
                       <label for="cfg-fallback-model" data-i18n-pair>备用模型 / Fallback model</label>
                       <div class="role-fallback-controls">
                         <select id="cfg-fallback-model" class="grok-select" title="同一 Bot 的备用模型：主模型自动重试后仍因限流、额度、服务不可用、网络或模型不存在而失败时，本任务改用它继续一次；角色、工具、记忆和权限不变。主动停止、认证/权限错误、账号停用不会切换。 / A backup model for this same Bot: if the primary model still fails after automatic retries because of a rate limit, quota, outage, network error or missing model, this task continues once on it. Role, tools, memory and permissions stay the same. Stops, sign-in/permission errors and suspended accounts never switch."></select>
@@ -346,19 +357,16 @@
                           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m13 2-9 12h7l-1 8 10-12h-7l1-8Z"/></svg>
                         </button>
                       </div>
-                    </div>
                   </div>
-                  <input type="text" id="cfg-model" class="grok-input" placeholder="手动模型 ID / Manual model ID" aria-label="手动模型 ID / Manual model ID" spellcheck="false" autocomplete="off">
-                  <p class="model-context-tip" id="cfg-model-context-tip"></p>
-                </div>
-                <div class="setting-row">
-                  <div><label for="cfg-auto-compact" data-i18n="cfgAutoCompact">自动压缩上下文</label><p class="field-hint" data-i18n="cfgAutoCompactTip">接近上下文上限时，自动整理对话。</p></div>
-                  <input type="checkbox" class="switch-input" id="cfg-auto-compact" checked>
-                </div>
-                <div class="grok-form-group threshold-group" id="cfg-threshold-group">
-                  <div class="field-label-row"><label for="cfg-compact-threshold" data-i18n="cfgCompactThreshold">压缩触发阈值</label><output id="cfg-threshold-val" for="cfg-compact-threshold">75%</output></div>
-                  <input type="range" id="cfg-compact-threshold" min="50" max="90" step="5" value="75">
-                </div>
+                  <div class="setting-row">
+                    <div><label for="cfg-auto-compact" data-i18n="cfgAutoCompact">自动压缩上下文</label><p class="field-hint" data-i18n="cfgAutoCompactTip">接近上下文上限时，自动整理对话。</p></div>
+                    <input type="checkbox" class="switch-input" id="cfg-auto-compact" checked>
+                  </div>
+                  <div class="grok-form-group threshold-group" id="cfg-threshold-group">
+                    <div class="field-label-row"><label for="cfg-compact-threshold" data-i18n="cfgCompactThreshold">压缩触发阈值</label><output id="cfg-threshold-val" for="cfg-compact-threshold">75%</output></div>
+                    <input type="range" id="cfg-compact-threshold" min="50" max="90" step="5" value="75">
+                  </div>
+                </details>
               </div>
             </div>
             <div class="settings-save-bar is-bottom"><div class="settings-save-actions"><strong id="role-editing-label"></strong><span class="settings-save-hint"><span class="when-clean" data-i18n-pair>保存后对后续任务生效 / Applies to later tasks once saved</span><span class="when-dirty" data-i18n-pair>有未保存的修改 / Unsaved changes</span></span><button type="button" class="grok-btn grok-btn-primary" id="btn-save-bot-cfg" data-i18n="saveApply">保存角色</button></div><p id="bot-save-feedback" class="settings-feedback" role="status" aria-live="polite"></p></div>

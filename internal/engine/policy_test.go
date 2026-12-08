@@ -34,7 +34,7 @@ func TestSystemPromptHasConstantPrefixAndRoleLast(t *testing.T) {
 			t.Fatal("fixed policy must not contain format verbs or per-run placeholders")
 		}
 	}
-	for _, rule := range []string{"same message as the tool call", "before delegating", "Put checkable outcomes in acceptance", "Never restate it"} {
+	for _, rule := range []string{"same message as the tool call", "Before delegating", "Put checkable outcomes in acceptance", "never restate it"} {
 		if !strings.Contains(leaderPolicy, rule) {
 			t.Fatal("missing Leader conversation/brief rule:", rule)
 		}
@@ -43,12 +43,10 @@ func TestSystemPromptHasConstantPrefixAndRoleLast(t *testing.T) {
 
 func TestCoordinatorRoutesByRemainingWork(t *testing.T) {
 	for _, rule := range []string{
-		"one lookup settles the request", "Without an explicit assignment or solo request",
-		"a single specialist is enough", "hand off the remaining scope",
-		"start with the acceptance criterion, not a job title", "candidates missing indispensable tools",
-		"not a rule assigning other people's work", "owner who already has the relevant context",
-		"For a new app cover both outcomes", "attach the UX handoff to the technical task",
-		"A specified button, color or spacing edit needs neither design step", "One capable member may own both outcomes",
+		"one lookup settles the request", "one specialist keeping diagnosis, change and check together",
+		"Split only for distinct deliverables", "Choose by the acceptance criterion",
+		"not by job title", "prefer the member who already has the context",
+		"A coordinator plus one capable executor is a valid team",
 	} {
 		if !strings.Contains(leaderPolicy, rule) {
 			t.Errorf("missing routing boundary: %s", rule)
@@ -63,14 +61,14 @@ func TestCoordinatorRoutesByRemainingWork(t *testing.T) {
 
 func TestExplicitMemberAssignmentTakesPriorityOverDefaultRouting(t *testing.T) {
 	for _, check := range []struct{ prompt, rule string }{
-		{leaderPolicy, "Delegate the named scope to that exact Bot"},
-		{leaderPolicy, "takes priority over default routing and the small-task shortcut"},
+		{leaderPolicy, "delegate the named scope to that exact Bot"},
+		{leaderPolicy, "takes priority over default routing"},
 		{leaderPolicy, "a mismatch with its role, focus or level is not a blocker"},
-		{leaderPolicy, "do not silently substitute or take over"},
+		{leaderPolicy, "say why and finish it yourself"},
 		{leaderPolicy, "Do not change saved workflows"},
-		{basePolicy, "explicitly assigned work takes precedence over the default duties in your role profile"},
+		{basePolicy, "assigned work takes precedence over your role's usual duties"},
 		{basePolicy, "Read-only review gates remain read-only"},
-		{resumeInstruction, "Keep the user's named owner for remaining steps of its scope"},
+		{resumeInstruction, "keep the user's named owner for remaining steps of its scope"},
 	} {
 		if !strings.Contains(check.prompt, check.rule) {
 			t.Errorf("missing explicit-assignment rule: %s", check.rule)
@@ -81,7 +79,7 @@ func TestExplicitMemberAssignmentTakesPriorityOverDefaultRouting(t *testing.T) {
 // Level follows the judgment a task needs, not the stakes of its outcome; going
 // higher must name a concrete unresolved decision. No task-type special cases.
 func TestMemberSelectionUsesJudgmentNotStakes(t *testing.T) {
-	for _, rule := range []string{"routine: follows an existing contract, pattern or procedure, even builds or releases", "explain the named assignment or the evidence for the default match", "matters only among several members with the same responsibility", "Custom members with a specific focus beat the default ones"} {
+	for _, rule := range []string{"routine: follows an existing pattern or procedure", "the user's explicit choice, or why this member fits", "only matters among several members with the same responsibility", "not by job title"} {
 		if !strings.Contains(leaderPolicy, rule) {
 			t.Fatal("missing selection rule:", rule)
 		}
@@ -92,10 +90,9 @@ func TestMemberSelectionUsesJudgmentNotStakes(t *testing.T) {
 // not a final "should I fix it?" question (gamehelper emulator check, 11-27).
 func TestCoordinatorFixesConfirmedDefects(t *testing.T) {
 	for _, rule := range []string{
-		"a confirmed defect it finds is then fixed per the resume rule below",
-		"is remaining work, not a question", "Do not end by asking",
+		"is remaining work, not a question", "Ask first only for a material preference",
 		"redo a requested artifact (build, package, install) the fix makes stale",
-		"or the user asked for a report only",
+		"the user asked for a report only",
 	} {
 		if !strings.Contains(leaderPolicy, rule) {
 			t.Errorf("missing defect follow-through rule: %s", rule)
@@ -104,15 +101,15 @@ func TestCoordinatorFixesConfirmedDefects(t *testing.T) {
 	if !strings.Contains(resumeInstruction, "do not stop to ask permission unless the fix needs a material preference") {
 		t.Error("Leader continuation must fix confirmed defects without asking first")
 	}
-	if !strings.Contains(leaderPolicy, "verification-only assignment reports evidence without editing") {
-		t.Error("verification scope must not authorize an implementation")
+	if !strings.Contains(basePolicy, "For a decision-only task, answer without implementing") {
+		t.Error("decision scope must not authorize an implementation")
 	}
 }
 
 func TestUserResolvablePrerequisitesWaitForDecision(t *testing.T) {
 	for _, leader := range []bool{false, true} {
 		prompt := systemPrompt(&core.Employee{Role: "engineer"}, leader)
-		for _, rule := range []string{"external user action", "use ask_user", "wait for the answer and continue this same task", "A missing prerequisite is not by itself a reason to finish", "authentication outside chat", "Do not blindly retry denied, failed or uncertain actions"} {
+		for _, rule := range []string{"external user action", "use ask_user", "wait for the answer and continue this same task", "A missing prerequisite is not by itself a reason to finish", "authentication outside chat", "do not blindly retry denied, failed or uncertain actions"} {
 			if !strings.Contains(prompt, rule) {
 				t.Fatal("missing user-resolvable blocker rule:", rule)
 			}
@@ -140,10 +137,8 @@ func TestVisibleProgressPolicyAppliesToEveryBot(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			prompt := systemPrompt(&core.Employee{Name: tc.name, Role: tc.role}, tc.leader)
 			for _, rule := range []string{
-				"Before your first tool call", "same assistant message as that tool call",
-				"opening and delivery are normally enough", "No checkpoint for tool batches",
-				"each distinct update its own paragraph", "configured display names",
-				"The final response is compact",
+				"one-line note on what you are about to do", "do not narrate every step",
+				"configured display names", "The final reply is short",
 			} {
 				if !strings.Contains(prompt, rule) {
 					t.Fatalf("missing shared progress rule %q", rule)
@@ -159,7 +154,7 @@ func TestVisibleProgressPolicyAppliesToEveryBot(t *testing.T) {
 func TestArtifactReportingUsesDirectWorkspaceLinks(t *testing.T) {
 	for _, leader := range []bool{false, true} {
 		prompt := systemPrompt(&core.Employee{Role: "engineer"}, leader)
-		for _, rule := range []string{"include a Markdown file link to the exact workspace artifact path", "Do not provide only an scp command", "or invent an HTTP download URL", "do not claim a file has already been downloaded to the user's device"} {
+		for _, rule := range []string{"link the exact workspace path as a Markdown file link", "Do not invent an HTTP URL", "claim it was already downloaded to the user's device"} {
 			if !strings.Contains(prompt, rule) {
 				t.Fatalf("missing artifact reporting rule %q", rule)
 			}
@@ -169,12 +164,12 @@ func TestArtifactReportingUsesDirectWorkspaceLinks(t *testing.T) {
 
 // Independent checks are scoped by missing evidence, not the verifier's title.
 func TestIndependentVerifierChecksOnlyTheUncoveredOutcome(t *testing.T) {
-	for _, rule := range []string{"Choose verification by the uncovered acceptance criterion", "start with the implementer's scoped check", "exact gap and expected observation", "do not call self-checks independent", "never block an independent reproduction on a future fix"} {
+	for _, rule := range []string{"Start from the implementer's own check", "independent verifier only when requested", "never call self-checks independent"} {
 		if !strings.Contains(leaderPolicy, rule) {
 			t.Fatal("missing Leader integration-owner rule:", rule)
 		}
 	}
-	for _, rule := range []string{"leave browser and visual checks to that owner", "no browser, end-to-end or whole-project checks"} {
+	for _, rule := range []string{"unless another member owns visual checks", "Skip full-suite runs, whole-project builds"} {
 		if !strings.Contains(basePolicy, rule) {
 			t.Fatal("missing member check-scope rule:", rule)
 		}

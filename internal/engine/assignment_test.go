@@ -99,7 +99,7 @@ func TestAssessedPlanPreservesExplicitCustomMembersAndFrozenContext(t *testing.T
 	if unchanged.ModelID != custom.ModelID || unchanged.ProviderID != custom.ProviderID || unchanged.ThinkingLevel != custom.ThinkingLevel {
 		t.Fatal("routing changed configured model")
 	}
-	for _, rule := range []string{"Never reserve an outcome for a role label", "not measured model ability", "matters only among several members with the same responsibility", "Honor the user's explicit member choice", "only exists when the team has several levels"} {
+	for _, rule := range []string{"not by job title", "Do not change saved workflows or a Bot's model", "only matters among several members with the same responsibility", "Honor the user's explicit member choice", "only exists when the team has several levels"} {
 		if !strings.Contains(leaderPolicy, rule) {
 			t.Fatal("missing grading boundary", rule)
 		}
