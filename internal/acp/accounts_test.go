@@ -12,7 +12,10 @@ import (
 	"time"
 )
 
+// These platform-neutral pool tests model the existing macOS vault contract.
+// Windows policy and real Windows filesystem leases have separate fixtures.
 func useTestVault(m *Manager) {
+	m.hostOS = "darwin"
 	m.pool.openVault = func(dir string) (string, func() error, error) {
 		home := filepath.Join(dir, "test-home")
 		return home, func() error { return nil }, os.MkdirAll(home, 0700)
@@ -21,6 +24,7 @@ func useTestVault(m *Manager) {
 }
 func TestAccountPoolSwitchResumeAndRestart(t *testing.T) {
 	m, cfg, _, log := fakeManager(t, true)
+	cfg.SessionDir = filepath.Join(cfg.SessionDir, "private-history")
 	useTestVault(m)
 	a, e := m.CreateAccount("Work")
 	if e != nil {
@@ -293,6 +297,7 @@ func TestIsolatedOnlyPoolNewDeleteAndNoSharedLogin(t *testing.T) {
 
 func TestNewAccountAndLoginRollsBackWhenSignInCannotStart(t *testing.T) {
 	m := NewManager(t.TempDir()) // not installed: sign-in cannot start
+	m.hostOS = "darwin"
 	vaultOpened := 0
 	m.pool.openVault = func(string) (string, func() error, error) {
 		vaultOpened++
@@ -406,6 +411,7 @@ func TestRotateAfterLimitMovesToNextSignedInAccount(t *testing.T) {
 // first switch instead of advancing past it.
 func TestRotationFollowsConcurrentSwitch(t *testing.T) {
 	m := NewManager(t.TempDir())
+	m.hostOS = "darwin"
 	m.pool.openVault = func(string) (string, func() error, error) { return t.TempDir(), func() error { return nil }, nil }
 	var ids []string
 	for _, n := range []string{"A", "B", "C"} {
@@ -455,6 +461,11 @@ func TestRotationFollowsConcurrentSwitch(t *testing.T) {
 
 func TestAccountReadyUsesOnlyTheLastCheck(t *testing.T) {
 	m := NewManager(t.TempDir())
+	if m.host() == "windows" {
+		if err := m.SetLocalAccountConsent(true); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if m.AccountReady() {
 		t.Fatal("ready before any check")
 	}

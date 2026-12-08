@@ -49,7 +49,7 @@ func TestPanelBrowserReplacesHeadlessServer(t *testing.T) {
 	}
 	server := req.Servers[0]
 	want := []string{coordinatorRelayCommand, socket}
-	if m.localDefaultOnly() {
+	if m.host() == "windows" {
 		want = append(want, sshmcp.BrowserServerName)
 	}
 	if server.Name != sshmcp.BrowserServerName || !slices.Equal(server.Args, want) {

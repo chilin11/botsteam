@@ -49,6 +49,9 @@ func genRow(id string, uncached, cached, output, ctxUsed int, retry bool) []byte
 
 func TestBridgeReportsAgyUsageAndContext(t *testing.T) {
 	m, cfg, _, _ := fakeManager(t, true)
+	if err := m.preparePrivateRuntime(); err != nil {
+		t.Fatal(err)
+	}
 	dir := filepath.Join(m.profileDir(), acpAppDataDir, "conversations")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)

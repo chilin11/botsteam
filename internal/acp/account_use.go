@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+
+	"botsteam/internal/process"
 )
 
 // Separate the slow attach/detach from the registry lock. Settings and
@@ -32,14 +34,18 @@ func (m *Manager) Acquire() (func(), error) {
 	return r.reserveAccountLocked(true)
 }
 
+func (r *Manager) maintenanceLocked() bool {
+	return r.pool.exclusive || r.pool.cleanupPending != 0 || r.host() == "windows" && r.installRunning()
+}
+
 func (r *Manager) reserveAccountLocked(exclusive bool) (func(), error) {
-	if r.pool.storageErr != nil {
-		return nil, r.pool.storageErr
+	if err := r.pool.blocked(); err != nil {
+		return nil, err
 	}
 	if r.suspension() != nil {
 		return nil, ErrSuspended
 	}
-	if r.pool.exclusive || (exclusive && r.pool.users != 0) {
+	if r.maintenanceLocked() || (exclusive && r.pool.users != 0) {
 		return nil, ErrBusy
 	}
 	r.pool.users++
@@ -116,11 +122,8 @@ func (m *Manager) bindAccount(exclusive bool) (*Manager, func(), error) {
 		return nil, nil, errAccountChanged
 	}
 	h := r.handleLocked(l.Active)
-	if r.localDefaultOnly() && !r.consentLocked() {
-		return nil, nil, ErrLocalAccountConsent
-	}
-	if r.pool.isolatedOnly && !h.managed() {
-		return nil, nil, ErrNoAccount
+	if err := r.accountAdmissionLocked(l.Active); err != nil {
+		return nil, nil, err
 	}
 	release, err := r.reserveAccountLocked(exclusive)
 	return h, release, err
@@ -134,7 +137,7 @@ func (h *Manager) useVault(ctx context.Context) (func(), error) {
 		return nil, err
 	}
 	r.pool.mu.Lock()
-	storageErr := r.pool.storageErr // a preceding last user may have failed to detach
+	storageErr := r.pool.blocked() // another process tree or a detach may be unconfirmed
 	r.pool.mu.Unlock()
 	if storageErr != nil {
 		return nil, storageErr
@@ -153,7 +156,7 @@ func (h *Manager) useVault(ctx context.Context) (func(), error) {
 		h.mu.Unlock()
 		v.detach = detach
 	}
-	if v.users == 0 {
+	if v.users == 0 && !(h.host() == "windows" && h.managed()) {
 		if err := h.clearSSHGate(); err != nil {
 			if v.detach != nil {
 				h.detachVault()
@@ -162,15 +165,61 @@ func (h *Manager) useVault(ctx context.Context) (func(), error) {
 		}
 	}
 	v.users++
-	return func() {
-		v.mu.Lock()
-		defer v.mu.Unlock()
-		v.users--
-		if v.users != 0 || v.detach == nil {
+	return sync.OnceFunc(h.releaseVault), nil
+}
+
+// Only called on a new, unpublished handle while the registry is locked.
+func (h *Manager) adoptNewVault(home string, detach func() error) func() {
+	h.mounted = home
+	h.vault.detach = detach
+	h.vault.users = 1
+	return sync.OnceFunc(h.releaseVault)
+}
+
+func (h *Manager) releaseVault() {
+	v := &h.vault
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.users--
+	if v.users == 0 && v.detach != nil {
+		h.detachVault()
+	}
+}
+
+func (p *accountPool) blocked() error {
+	if p.cleanupPending != 0 {
+		return process.ErrCleanupUnknown
+	}
+	return p.storageErr
+}
+
+// Called before the launching operation drops its own reservation. If Stop
+// timed out, Done only means the supervisor finished; require positive native
+// cleanup confirmation as well. An unconfirmed final result keeps the vault
+// lease (and admission fence) until this BotsTeam process exits.
+func (h *Manager) cleanupAfterProcess(tmp string, done <-chan struct{}, result func() error, stopErr error) {
+	if stopErr == nil {
+		h.retireTemp(tmp)
+		return
+	}
+	v, r := &h.vault, h.root()
+	v.mu.Lock()
+	r.pool.mu.Lock()
+	v.users++
+	r.pool.cleanupPending++
+	r.pool.mu.Unlock()
+	v.mu.Unlock()
+	go func() {
+		<-done
+		if result() != nil {
 			return
 		}
-		h.detachVault()
-	}, nil
+		h.retireTemp(tmp)
+		h.releaseVault()
+		r.pool.mu.Lock()
+		r.pool.cleanupPending--
+		r.pool.mu.Unlock()
+	}()
 }
 
 // retireTemp moves a finished Run's temporary directory out of the active path

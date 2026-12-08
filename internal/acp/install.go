@@ -105,7 +105,9 @@ func (m *Manager) setInstall(state, phase, errText string) {
 // StartInstall downloads and verifies the latest official agy in the background.
 func (m *Manager) StartInstall() error {
 	m = m.root()
-	if m.accountBusy() {
+	m.pool.mu.Lock()
+	defer m.pool.mu.Unlock()
+	if m.pool.users != 0 || m.pool.cleanupPending != 0 {
 		return ErrBusy
 	}
 	if platformTarget() == "" {
@@ -126,6 +128,9 @@ func (m *Manager) StartInstall() error {
 			return
 		}
 		m.setInstall("done", "", "")
+		if m.host() == "windows" {
+			_ = m.isolationStatus()
+		}
 	}()
 	return nil
 }
@@ -156,13 +161,15 @@ func (m *Manager) install1(ctx context.Context) error {
 	if !ok || !regexp.MustCompile(`^\d+/`).MatchString(rest) || regexp.MustCompile(`^\d+/`).ReplaceAllString(rest, "") != expectedAsset() {
 		return errors.New("Antigravity release manifest points to an unexpected download")
 	}
-	if _, version, err := m.Executable(); err == nil && version == mf.Version {
-		return nil // already current
+	if _, version, err := m.Executable(); err == nil && version == mf.Version && m.host() != "windows" {
+		return nil // Windows can reinstall a same-version image that failed proof
 	}
-	versions := filepath.Join(m.dir, "versions")
-	if err = os.MkdirAll(versions, 0o700); err != nil {
+	closePaths, err := m.pinInstallPaths(true)
+	if err != nil {
 		return err
 	}
+	defer closePaths()
+	versions := filepath.Join(m.dir, "versions")
 	m.setInstall("running", "downloading", "")
 	archive, err := os.CreateTemp(m.dir, ".download-*")
 	if err != nil {
@@ -216,20 +223,17 @@ func (m *Manager) install1(ctx context.Context) error {
 	// executable once any Run has acquired its account reservation.
 	m.pool.mu.Lock()
 	defer m.pool.mu.Unlock()
-	if m.pool.users != 0 {
+	if m.pool.users != 0 || m.pool.cleanupPending != 0 {
 		return ErrBusy
 	}
-	final := filepath.Join(versions, mf.Version)
-	_ = os.RemoveAll(final)
-	if err = os.Rename(staging, final); err != nil {
+	localChangeDone := m.beginIsolationChange()
+	defer localChangeDone()
+	unlock, err := m.lockRuntimeMaintenance()
+	if err != nil {
 		return err
 	}
-	rec, _ := json.Marshal(installRecord{Version: mf.Version, Path: m.executableName, SHA512: strings.ToLower(mf.SHA512), Bytes: size})
-	if err = writeFileAtomic(filepath.Join(m.dir, "active.json"), rec); err != nil {
-		return err
-	}
-	m.pruneVersions(mf.Version)
-	return nil
+	defer unlock()
+	return m.publishRuntime(staging, installRecord{Version: mf.Version, Path: m.executableName, SHA512: strings.ToLower(mf.SHA512), Bytes: size})
 }
 
 func copyExecutable(target string, src io.Reader) (int64, error) {
@@ -277,16 +281,12 @@ func extractSingle(src io.Reader, name, target string) (int64, error) {
 	return size, nil
 }
 
-func (m *Manager) pruneVersions(keep string) {
-	entries, err := os.ReadDir(filepath.Join(m.dir, "versions"))
+func (m *Manager) writeActiveInstall(rec installRecord) error {
+	raw, err := json.Marshal(rec)
 	if err != nil {
-		return
+		return err
 	}
-	for _, e := range entries {
-		if e.Name() != keep && !strings.HasPrefix(e.Name(), ".") {
-			_ = os.RemoveAll(filepath.Join(m.dir, "versions", e.Name()))
-		}
-	}
+	return writeFileAtomic(filepath.Join(m.dir, "active.json"), raw)
 }
 
 // Uninstall removes the managed runtime (not the sign-in or conversations).
@@ -294,9 +294,23 @@ func (m *Manager) Uninstall() error {
 	m = m.root()
 	m.pool.mu.Lock()
 	defer m.pool.mu.Unlock()
-	if m.pool.users != 0 {
+	if m.pool.users != 0 || m.maintenanceLocked() {
 		return ErrBusy
 	}
-	_ = os.Remove(filepath.Join(m.dir, "active.json"))
-	return os.RemoveAll(filepath.Join(m.dir, "versions"))
+	closePaths, err := m.pinInstallPaths(false)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer closePaths()
+	localChangeDone := m.beginIsolationChange()
+	defer localChangeDone()
+	unlock, err := m.lockRuntimeMaintenance()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return m.uninstallRuntime()
 }

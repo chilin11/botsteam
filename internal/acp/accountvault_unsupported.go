@@ -1,4 +1,4 @@
-//go:build !darwin
+//go:build !darwin && !windows
 
 package acp
 
@@ -7,7 +7,7 @@ import (
 	"os/exec"
 )
 
-var errAccountVaultUnsupported = errors.New("isolated Antigravity accounts require macOS")
+var errAccountVaultUnsupported = errors.New("isolated Antigravity accounts require macOS or Windows")
 
 func openAccountVault(dir string) (home string, release func() error, err error) {
 	return "", nil, errAccountVaultUnsupported

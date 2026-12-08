@@ -2,6 +2,9 @@ package acp
 
 // Capabilities describes host readiness, not permission for a particular Run.
 type Capabilities struct {
+	IsolationStatus
+	AccountIsolation    string `json:"account_isolation"`
+	LocalAccount        string `json:"local_account"`
 	HostOS              string `json:"host_os"`
 	LocalACP            bool   `json:"local_acp"`
 	AccountMode         string `json:"account_mode"`
@@ -19,17 +22,18 @@ func (m *Manager) capabilities(panel bool) Capabilities {
 	c := Capabilities{HostOS: host, AccountMode: "unavailable", BrowserPreferred: "none", HeadlessState: "unavailable"}
 	r.pool.mu.Lock()
 	c.LocalAccountConsent = r.consentLocked()
-	blocked := r.pool.storageErr != nil
+	blocked := r.pool.blocked() != nil
 	r.pool.mu.Unlock()
 	switch host {
 	case "darwin":
-		c.AccountMode = "isolated"
+		c.AccountMode, c.AccountIsolation, c.LocalAccount = "isolated", "encrypted_sandbox", "hidden"
 	case "windows":
-		c.AccountMode = "local_default"
+		c.AccountMode, c.AccountIsolation, c.LocalAccount = "isolated", "separate_profile", "consent"
 	}
+	c.IsolationStatus = r.isolationStatus()
 	_, v, installed := r.Executable()
 	active := installed == nil && r.suspension() == nil && !blocked
-	c.LocalACP = active && c.AccountMode != "unavailable" && (host != "windows" || c.LocalAccountConsent)
+	c.LocalACP = active && c.AccountMode != "unavailable" && (host != "windows" || c.LocalAccountConsent || c.IsolationState == "ready")
 	c.SSHACP = active && verifiedSSHAgentHost(host, v)
 	if !c.SSHACP {
 		c.SSHReason = "SSH ACP requires a verified Antigravity version on this host; SSH Pi is unaffected"
@@ -69,7 +73,7 @@ func (m *Manager) StatusForWorkbench(panel bool) Status {
 
 // BrowserPreference takes the fast panel path without probing Node/Chrome.
 func (m *Manager) BrowserPreference(panel bool) string {
-	if _, _, err := m.Executable(); err != nil || m.suspension() != nil || (m.localDefaultOnly() && m.sharedDisabled()) {
+	if _, _, err := m.Executable(); err != nil || m.suspension() != nil || (m.host() == "windows" && !m.accountPolicyReady()) {
 		return "none"
 	}
 	if panel && (m.host() == "darwin" || m.host() == "windows") {

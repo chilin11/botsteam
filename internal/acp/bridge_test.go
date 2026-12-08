@@ -326,7 +326,7 @@ func fakeManager(t *testing.T, allow bool) (*Manager, piruntime.Config, *authLog
 	t.Helper()
 	dir := t.TempDir()
 	m := NewManager(dir)
-	if m.localDefaultOnly() {
+	if m.host() == "windows" {
 		if err := m.SetLocalAccountConsent(true); err != nil {
 			t.Fatal(err)
 		}
@@ -353,7 +353,7 @@ func fakeManager(t *testing.T, allow bool) (*Manager, piruntime.Config, *authLog
 	}))
 	t.Cleanup(srv.Close)
 	work := t.TempDir()
-	sessions := t.TempDir()
+	sessions := filepath.Join(t.TempDir(), "private-history")
 	cfg := piruntime.Config{WorkDir: work, ProviderID: ProviderID, ModelID: "gemini-b", SystemPrompt: "BOTSTEAM ROLE",
 		SessionDir: sessions, SessionID: "bt-chat", Env: map[string]string{"BOTSTEAM_BRIDGE_URL": srv.URL + "/api/runtime", "BOTSTEAM_RUN_TOKEN": "tok"}}
 	cfg.TransportFactory = m.Factory(func(s string) string { return "REWRITTEN " + s })
@@ -577,6 +577,9 @@ func TestBridgeInline404FailsAndClearsSidecar(t *testing.T) {
 
 func TestBridgeDBStep404FailsEvenWithStreamedText(t *testing.T) {
 	m, cfg, _, _ := fakeManager(t, true)
+	if err := m.preparePrivateRuntime(); err != nil {
+		t.Fatal(err)
+	}
 	convDir := filepath.Join(m.profileDir(), acpAppDataDir, "conversations")
 	if err := os.MkdirAll(convDir, 0o700); err != nil {
 		t.Fatal(err)

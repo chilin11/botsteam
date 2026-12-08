@@ -80,3 +80,14 @@
 .antigravity-pool-main .field-hint { margin: 0; }
 .antigravity-pool-auto { display: flex; align-items: flex-start; gap: 8px; color: var(--text-main); font-size: 12px; line-height: 1.5; }
 .antigravity-pool-auto input { margin-top: 2px; }
+/* Windows merged list (antigravityWindowsPool): tags wrap, row tools drop below on phones. */
+.antigravity-windows .antigravity-pool-title { flex-wrap: wrap; gap: 4px 8px; }
+.antigravity-windows .subscription-status { white-space: normal; overflow-wrap: anywhere; }
+.antigravity-windows .antigravity-pool-tools { flex-wrap: wrap; align-items: center; }
+.antigravity-isolation { display: flex; flex-direction: column; gap: 6px; margin: 0; }
+.antigravity-isolation p { margin: 0; }
+@media (max-width: 640px) {
+  .antigravity-windows .antigravity-pool-row { flex-wrap: wrap; }
+  .antigravity-windows .antigravity-pool-main { flex-basis: 100%; }
+  .antigravity-windows .antigravity-pool-tools { flex-shrink: 1; justify-content: flex-end; margin-left: auto; }
+}

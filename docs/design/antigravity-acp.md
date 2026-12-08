@@ -54,7 +54,7 @@
 
 ## 4. 账号与凭据
 
-- **只用独立账号**（用户定）：正式版 `main.go` 调用 `RequireIsolatedAccounts()`，Antigravity 不再使用本机 IDE 的钥匙串登录；未添加账号时运行、登录与检查均报 `ErrNoAccount`，状态 `needs_account`，不显示 IDE 身份或其模型。旧 `local` 记录仅作为内部「未选择」占位保留，不迁移、不删除 IDE 登录。
+- **macOS 只用独立账号**（用户定）：正式版 `main.go` 调用 `RequireIsolatedAccounts()`，Antigravity 不再使用本机 IDE 的钥匙串登录；未添加账号时运行、登录与检查均报 `ErrNoAccount`，状态 `needs_account`，不显示 IDE 身份或其模型。旧 `local` 记录仅作为内部「未选择」占位保留，不迁移、不删除 IDE 登录。
 - **独立账号（macOS）**：设置里点「+ 添加 Google 账号」即新建、选中并启动官方 `agy acp --login`（`POST /api/antigravity/accounts/new`），无需输入名称，列表以登录后 agy 报告的 Google 地址显示；无法启动登录则回滚。每行可切换、删除（`accounts/delete`：占用中拒绝；先删钥匙串磁盘密钥再删加密映像与会话目录，挂载中拒绝）。所有实例共用二进制；每个独立账号的 HOME、凭据文件及原生会话存放在单独的加密映像，解锁密钥存入专属钥匙串条目。独立 `agy` 不能读取系统钥匙串或其他账号的映像；它不是能防御管理员或其他同用户程序的系统级安全边界。独立 HOME 不继承日常 shell/git/ssh 用户配置。
 - **对照 T3 Code（d2d4a56）**：T3 每个 Google 账号一个实例，只靠私有 `--gemini-dir`/`GEMINI_HOME`、`AGY_ACP_FORCE_FILE_STORAGE=1` 和伪造的 `SSH_CONNECTION` 让 agy 改用 `<profile>/antigravity-acp/acp_token.json` 明文文件，并把 `~/.gemini` 的技能/规则链接进实例。实测 agy 1.5.20 已不含 `AGY_ACP_FORCE_FILE_STORAGE`，且每次启动仍经 `/usr/bin/security` 读取/迁移那个所有 profile 共用的钥匙串条目（`peekKeyringStoredToken`、`migrateKeyringAndApplyFileMetadata`）；日常 IDE 已登录时，单靠环境提示可能让新实例沿用日常身份。BotsTeam 对独立账号同样设置这些提示与 `GEMINI_HOME`（须位于该账号映像内），但以 Seatbelt 拒绝钥匙串、加密映像存放凭据作为实际隔离边界；不链接 `~/.gemini` 用户配置。
 - **SSH 与本地共用账号登录**：见第 2 节。设置显示已登录即可用于 SSH；ACP `-32000` 对 SSH 和本地都表示该账号需要重新登录。
@@ -62,6 +62,12 @@
 - 选中项是整台主机的当前 ACP 账号，决定之后新开的 Run 用哪个号；在跑的 Run 不受切换影响，登录与检查期间拒绝切换。自动换号按停下的会话实际所用账号计算（开启时登记），若并发的另一任务已切到本任务未用过的已登录账号，则直接跟随，不再前进一格。不同账号不复用原生会话 ID。新账号先收到检查已有改动的续接说明，再收到任务本身。`acpTaskBrief` 直接使用任务字段和交付，不解析 Pi 提示文本；ACP 不召回、不登记 Pi 的启动记忆。切回原账号可继续原会话；条款封停仍会全局阻止 ACP。
 - OAuth 链接及验证码只在本机设置页显示/提交；一次性码只交给同一账号、同一次官方登录的标准输入，不存入设置或日志。不要把授权码、密码或 token 粘贴到聊天。
 - **真实双账号验收**：新建 A、B 两个独立项，分别选中并授权不同的 Google 账号。依次 A → B → A 点「检查登录与模型」核对官方身份（标签、模型数不是身份证据）；重启后再检查，最后删除或退出 B，确认 A 仍是原账号、日常 IDE 登录不受影响。无需耗尽订阅额度。
+
+### Windows：独立账号与本机默认账号并存
+
+- Windows 的独立账号使用私有 DACL profile 和 agy 的强制文件令牌选项；不使用 macOS 的加密镜像或进程沙箱。同一 Windows 用户下的其他程序仍可读取这些登录文件。
+- 启动独立账号前，BotsTeam 离线核对受管 agy 的实际映像、PE 架构和内置 SHA-512 批准清单；未知构建不启动独立账号，也不会回退到本机默认账号。
+- 本机默认登录仍需单独授权，不迁移也不参与自动换号。卸载运行时保留账号数据。详见 [Windows 多账号隔离与自动换号](antigravity-acp-windows-accounts.md)。
 
 ## 5. 架构
 

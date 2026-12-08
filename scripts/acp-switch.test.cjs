@@ -35,6 +35,27 @@ test('offered only for an Antigravity quota or rate-limit stop, never another fa
   // Only other signed-in isolated accounts with a known address; never the IDE login.
   assert.equal(JSON.stringify(S.candidates(status).map(a => a.id)), '["a2"]');
   assert.equal(S.candidates(null).length, 0);
+  // Windows: separate accounts paused until the isolation check passes (backend rejects the select).
+  for (const isolation_state of ['checking', 'unverified']) assert.equal(S.candidates({ ...status, capabilities: { isolation_state } }).length, 0, isolation_state);
+  assert.equal(JSON.stringify(S.candidates({ ...status, capabilities: { isolation_state: 'ready', local_account: 'consent' } }).map(a => a.id)), '["a2"]');
+});
+
+test('the local default account is never a switch source, and maintenance offers no switch', async () => {
+  const S = load();
+  // From local (explicit, or an older status without active_account): no card even with signed-in separate accounts.
+  assert.equal(S.candidates({ ...status, active_account: 'local' }).length, 0);
+  const { active_account, ...noActive } = status;
+  assert.equal(S.candidates(noActive).length, 0);
+  // Maintenance (e.g. an update with running:false) rejects selection on the backend.
+  assert.equal(S.candidates({ ...status, running: false, account_maintenance: true }).length, 0);
+  // An ordinary Run does not block switching for the next run.
+  assert.equal(JSON.stringify(S.candidates({ ...status, running: true, account_maintenance: false }).map(a => a.id)), '["a2"]');
+  for (const extra of [{ active_account: 'local' }, { account_maintenance: true }]) {
+    const ui = S.create({ english: () => true, employee: () => acp, notice() {}, api: async () => ({ ok: true, json: async () => ({ ...status, ...extra }) }) });
+    const row = ui.row(() => {});
+    assert.equal(await row.update(true, { empId: 'bot', piFailure: { code: 'quota' } }), false, JSON.stringify(extra));
+    assert.equal(row.el.hidden, true);
+  }
 });
 
 test('the card shows no account and no failure reason', () => {

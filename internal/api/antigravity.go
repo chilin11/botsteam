@@ -22,6 +22,7 @@ import (
 
 func (s *Server) registerAntigravityRoutes() {
 	s.mux.HandleFunc("GET /api/antigravity", s.handleAntigravityStatus)
+	s.mux.HandleFunc("POST /api/antigravity/isolation/check", s.handleAntigravityIsolationCheck)
 	s.mux.HandleFunc("POST /api/antigravity/consent", s.handleAntigravityConsent)
 	s.mux.HandleFunc("POST /api/antigravity/accounts", s.handleAntigravityCreateAccount)
 	s.mux.HandleFunc("POST /api/antigravity/accounts/select", s.handleAntigravitySelectAccount)
@@ -57,9 +58,26 @@ func (s *Server) handleAntigravityStatus(w http.ResponseWriter, r *http.Request)
 	}
 }
 
+func (s *Server) handleAntigravityIsolationCheck(w http.ResponseWriter, r *http.Request) {
+	m := s.antigravity(w)
+	if m == nil {
+		return
+	}
+	snapshot, err := m.RecheckIsolation()
+	if err != nil {
+		writeError(w, http.StatusConflict, err.Error())
+		return
+	}
+	s.writeAntigravityStatusSnapshot(w, m, &snapshot)
+}
+
 // Resolve the same account for both its label and its status. Never label a
 // probe, suspension, or login URL from another account as the active account.
 func (s *Server) writeAntigravityStatus(w http.ResponseWriter, m *acp.Manager) {
+	s.writeAntigravityStatusSnapshot(w, m, nil)
+}
+
+func (s *Server) writeAntigravityStatusSnapshot(w http.ResponseWriter, m *acp.Manager, isolation *acp.IsolationStatus) {
 	accounts, active, err := m.AccountSummaries()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -70,12 +88,40 @@ func (s *Server) writeAntigravityStatus(w http.ResponseWriter, m *acp.Manager) {
 		writeError(w, http.StatusConflict, err.Error())
 		return
 	}
+	status := scoped.StatusForWorkbench(s.services.Browser.Available() && appBrowserHost(s.services.AppBaseURL) != "")
+	if isolation != nil {
+		status.Capabilities.IsolationStatus = *isolation
+		if isolation.IsolationState != "ready" && !status.Capabilities.LocalAccountConsent {
+			status.Capabilities.LocalACP = false
+			status.Capabilities.BrowserPreferred = "none"
+		}
+	}
+	scrubAntigravityLocalIdentity(&status, accounts, active)
 	writeJSON(w, http.StatusOK, struct {
 		acp.Status
 		Accounts      []acp.AccountSummary `json:"accounts"`
 		ActiveAccount string               `json:"active_account"`
 		AutoRotate    bool                 `json:"auto_rotate"`
-	}{scoped.StatusForWorkbench(s.services.Browser.Available() && appBrowserHost(s.services.AppBaseURL) != ""), accounts, active, m.AutoRotate()})
+	}{status, accounts, active, m.AutoRotate()})
+}
+
+// The account list can precede a concurrent consent revocation. Use the
+// same final consent bit for the serialized capability and every local probe.
+func scrubAntigravityLocalIdentity(status *acp.Status, accounts []acp.AccountSummary, active string) {
+	if status.Capabilities.LocalAccount != "consent" || status.Capabilities.LocalAccountConsent {
+		return
+	}
+	for i := range accounts {
+		if accounts[i].ID == "local" {
+			accounts[i].Email, accounts[i].SignedIn, accounts[i].CheckedAt = "", nil, nil
+		}
+	}
+	if active == "local" {
+		status.Account, status.SignedIn, status.CheckedAt, status.CheckError = "", nil, nil, ""
+		status.NativeBrowser, status.Login = nil, nil
+		status.Models = []acp.Model{}
+		status.NeedsAccount = true
+	}
 }
 
 var acpAccountID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
@@ -131,7 +177,7 @@ func (s *Server) handleAntigravityDeleteAccount(w http.ResponseWriter, r *http.R
 }
 
 // Default-off, user-accepted: switch to another signed-in account after a quota
-// or rate-limit stop. Local Mac UI only (/api/antigravity is local-only).
+// or rate-limit stop. /api/antigravity is local-only.
 func (s *Server) handleAntigravityRotation(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Enabled bool `json:"enabled"`

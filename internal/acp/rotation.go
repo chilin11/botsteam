@@ -27,9 +27,6 @@ func (m *Manager) AutoRotate() bool {
 }
 
 func (r *Manager) autoRotateLocked() bool {
-	if r.localDefaultOnly() {
-		return false
-	}
 	var c rotationConfig
 	b, err := os.ReadFile(filepath.Join(r.dir, "rotation.json"))
 	return err == nil && json.Unmarshal(b, &c) == nil && c.Enabled
@@ -37,11 +34,16 @@ func (r *Manager) autoRotateLocked() bool {
 
 func (m *Manager) SetAutoRotate(enabled bool) error {
 	r := m.root()
-	if r.localDefaultOnly() {
-		return errNoIsolatedAccounts
-	}
 	r.pool.mu.Lock()
 	defer r.pool.mu.Unlock()
+	if r.host() == "windows" {
+		if r.maintenanceLocked() {
+			return ErrBusy
+		}
+		if enabled && r.isolationStatus() != isolationReady {
+			return ErrIsolationUnverified
+		}
+	}
 	if err := os.MkdirAll(r.dir, 0o700); err != nil {
 		return err
 	}
@@ -72,9 +74,14 @@ func (m *Manager) RotateAfterLimit(sessionDir, sessionID string, tried []string)
 	defer r.pool.mu.Unlock()
 	used := r.pool.sessionAccount[session]
 	delete(r.pool.sessionAccount, session)
-	if !r.autoRotateLocked() {
+	if !r.autoRotateLocked() || r.host() == "windows" && r.isolationStatus() != isolationReady {
 		return Rotation{}, errNoRotation
 	}
+	unlock, err := r.lockAccountRegistry()
+	if err != nil {
+		return Rotation{}, err
+	}
+	defer unlock()
 	l, err := r.listLocked()
 	if err != nil {
 		return Rotation{}, err
@@ -82,7 +89,7 @@ func (m *Manager) RotateAfterLimit(sessionDir, sessionID string, tried []string)
 	if r.pool.storageErr != nil {
 		return Rotation{}, r.pool.storageErr
 	}
-	if r.pool.exclusive {
+	if r.maintenanceLocked() {
 		return Rotation{}, ErrBusy
 	}
 	if used == "" {
@@ -101,8 +108,11 @@ func (m *Manager) RotateAfterLimit(sessionDir, sessionID string, tried []string)
 	}
 	signedIn := func(id string) (string, bool) {
 		h := r.handleLocked(id)
+		if skip[id] || !h.managed() {
+			return "", false
+		}
 		p := h.readProbe()
-		return p.Account, !skip[id] && h.managed() && p.SignedIn != nil && *p.SignedIn && p.Account != ""
+		return p.Account, p.SignedIn != nil && *p.SignedIn && p.Account != ""
 	}
 	from := current.readProbe().Account
 	if to, ok := signedIn(l.Active); ok {

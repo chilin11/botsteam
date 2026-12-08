@@ -258,9 +258,150 @@ test('unavailable account mode never falls back to the IDE sign-in', () => {
   assert.ok(!f.box.flatten().some(n => n.tag === 'input'), 'no consent toggle when consent cannot help');
 });
 
+// Windows separate-profile contract (docs/design/antigravity-acp-windows-accounts.md §5.1, §6).
+const winCaps = (extra = {}) => windowsCaps({ account_mode: 'isolated', account_isolation: 'separate_profile', local_account: 'consent',
+  isolation_state: 'ready', isolation_reason_code: '', isolation_reason: '', ...extra });
+const rowNames = box => box.flatten().filter(n => n.className === 'antigravity-pool-name').map(n => n.textContent);
+function windowsPanel(extra, json = () => ({}), confirmAnswer = true) {
+  const asks = [];
+  const ctx = { window: {}, document: { createElement: tag => new Node(tag) }, confirm: text => { asks.push(text); return confirmAnswer; }, setTimeout() {}, clearTimeout() {} };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../web/provider-antigravity.js'), 'utf8'), ctx);
+  const box = new Node();
+  const info = { installed: true, supported: true, active_account: 'local', accounts: [{ id: 'local', name: 'Local', isolated: false }], capabilities: winCaps(), ...extra };
+  const c = { ...ctx.window.BotsTeamProviderAntigravity.methods, antigravityInfo: info, antigravityPanel: {}, el: () => box, text: (_zh, en) => en,
+    json: async (url, opts) => json(url, opts, c), load() { return this.loadAntigravity(); } };
+  c.renderAntigravity();
+  return { c, box, info, asks, byText: text => box.flatten().find(n => n.textContent === text), all: () => texts(box).join('\n') };
+}
+
+test('Windows (upgrade, consented): only the default account, selected and signed in, no prompts', () => {
+  const f = windowsPanel({ signed_in: true, account: 'me@example.com', accounts: [{ id: 'local', isolated: false, signed_in: true, email: 'me@example.com' }],
+    capabilities: winCaps({ local_account_consent: true }) });
+  assert.deepEqual(rowNames(f.box), ['Default account on this computer']);
+  assert.ok(f.byText('Shared with the official IDE/CLI') && f.byText('Default account') && f.byText('me@example.com'));
+  assert.ok(f.byText('Signed in · me@example.com'));
+  assert.ok(f.byText('Withdraw consent') && !f.byText('Switch') && !f.byText('Authorize…'));
+  assert.ok(f.byText('Check sign-in and models') && f.byText('+ Add Google account'));
+  assert.match(f.all(), /accessible only to your Windows user/);
+  assert.match(f.all(), /antigravity\\accounts folder/);
+  assert.match(f.all(), /Automatic account switching is off by default/);
+  assert.doesNotMatch(f.all(), /Move to the next account|encrypted separately|Local Antigravity runs are not available/);
+  assert.deepEqual(f.asks, []);
+});
+
+test('Windows (no consent): status, primary add, authorize; first add confirms and cancel sends nothing', async () => {
+  const posts = [];
+  const f = windowsPanel({ needs_account: true, capabilities: winCaps({ local_acp: false }) }, (url, opts, c) => { if (opts) posts.push([url, JSON.parse(JSON.stringify(opts.body))]); return c.antigravityInfo; }, false);
+  assert.ok(f.byText('Add a Google account or authorize the default account'));
+  const add = f.byText('+ Add Google account');
+  assert.equal(add.className, 'grok-btn grok-btn-primary'); assert.equal(add.disabled, false);
+  assert.ok(f.byText('Authorize…') && !f.byText('Sign in with Google') && !f.byText('Check sign-in and models'));
+  assert.ok(!f.byText('Local Antigravity runs are not available on this computer yet.'));
+  await add.click();
+  assert.equal(f.asks.length, 1); assert.match(f.asks[0], /^Add a separate Google account on Windows/); assert.deepEqual(posts, []);
+  await f.byText('Authorize…').click();
+  assert.match(f.asks[1], /^Allow BotsTeam to use agy's default Google sign-in/); assert.deepEqual(posts, []);
+});
+
+test('Windows: confirmed first add opens sign-in; later adds and consent use the right requests', async () => {
+  const posts = [];
+  const f = windowsPanel({ needs_account: true }, (url, opts, c) => { if (opts) posts.push([url, JSON.parse(JSON.stringify(opts.body))]); return c.antigravityInfo; });
+  await f.byText('+ Add Google account').click();
+  assert.equal(f.asks.length, 1);
+  assert.deepEqual(posts, [['/api/antigravity/accounts/new', {}]]);
+  // With a separate account present the add is not confirmed again.
+  const g = windowsPanel({ signed_in: true, active_account: 'a1', accounts: [{ id: 'a1', isolated: true, signed_in: true, email: 'a@example.com' }, { id: 'local', isolated: false, signed_in: true, email: 'me@example.com' }],
+    capabilities: winCaps({ local_account_consent: true }) }, (url, opts, c) => { if (opts) posts.push([url, JSON.parse(JSON.stringify(opts.body))]); return c.antigravityInfo; });
+  assert.deepEqual(rowNames(g.box), ['a@example.com', 'Default account on this computer']);
+  assert.ok(g.byText('Switches only between separate accounts; the default account is never used.'));
+  await g.byText('+ Add Google account').click();
+  await g.byText('Switch').click();
+  await g.byText('Withdraw consent').click();
+  assert.deepEqual(g.asks, []);
+  assert.deepEqual(posts.slice(1), [['/api/antigravity/accounts/new', {}], ['/api/antigravity/accounts/select', { id: 'local' }], ['/api/antigravity/consent', { consented: false }]]);
+});
+
+test('Windows isolation unverified: banner, re-check, separate accounts paused, default account unaffected', async () => {
+  const posts = [];
+  const f = windowsPanel({ signed_in: true, active_account: 'local', account: 'me@example.com', accounts: [{ id: 'a1', isolated: true, signed_in: true, email: 'a@example.com' }, { id: 'local', isolated: false, signed_in: true, email: 'me@example.com' }],
+    capabilities: winCaps({ local_account_consent: true, isolation_state: 'unverified', isolation_reason_code: 'runtime_too_old', isolation_reason: 'agy too old' }) },
+  (url, opts, c) => { if (opts) { posts.push(url); c.antigravityInfo = { ...c.antigravityInfo, capabilities: { ...c.antigravityInfo.capabilities, isolation_state: 'checking' } }; } return c.antigravityInfo; });
+  assert.ok(f.byText('Separate accounts are unavailable: Antigravity 1.5.25 or newer is required; click Update. The default account is unaffected.'));
+  assert.ok(f.byText('This agy version has not passed the isolation check; paused'));
+  const sw = f.byText('Switch'); assert.equal(sw.disabled, true);
+  const add = f.byText('+ Add Google account'); assert.equal(add.disabled, true); assert.match(add.title, /1\.5\.25/);
+  assert.equal(f.box.flatten().find(n => n.tag === 'input' && n.type === 'checkbox').disabled, true);
+  assert.equal(f.byText('Check sign-in and models').disabled, false, 'default account keeps running');
+  assert.ok(f.byText('Signed in · me@example.com'));
+  await f.byText('Check again').click();
+  assert.deepEqual(posts, ['/api/antigravity/isolation/check']);
+  assert.ok(f.byText("Checking whether this agy version can store each account's sign-in separately…"));
+  assert.ok(!f.byText('Check again'));
+});
+
+test('Windows: a paused active separate account; checking polls until the result; reason codes are localized', async () => {
+  const f = windowsPanel({ active_account: 'a1', signed_in: true, accounts: [{ id: 'a1', isolated: true, signed_in: true, email: 'a@example.com' }, { id: 'local', isolated: false }],
+    capabilities: winCaps({ isolation_state: 'unverified', isolation_reason_code: 'check_timeout' }) });
+  assert.ok(f.byText('Separate accounts paused'));
+  for (const label of ['Sign in again to this account', 'Check sign-in and models', 'Sign out of this account']) assert.equal(f.byText(label).disabled, true, label);
+  assert.match(f.all(), /Separate accounts are unavailable: the check timed out\./);
+  const failed = windowsPanel({ capabilities: winCaps({ isolation_state: 'unverified', isolation_reason_code: 'check_failed' }) });
+  assert.match(failed.all(), /did not confirm that it stores sign-ins separately/);
+  const other = windowsPanel({ capabilities: winCaps({ isolation_state: 'unverified', isolation_reason_code: 'new_code', isolation_reason: 'backend text' }) });
+  assert.match(other.all(), /unavailable: backend text\./);
+  // checking → poll → ready.
+  let timer;
+  const ctx = { window: {}, document: { createElement: tag => new Node(tag) }, confirm: () => true, setTimeout: fn => { timer = fn; return 1; }, clearTimeout() {} };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../web/provider-antigravity.js'), 'utf8'), ctx);
+  const box = new Node(); let loads = 0;
+  const base = { installed: true, supported: true, active_account: 'local', accounts: [{ id: 'local' }] };
+  const c = { ...ctx.window.BotsTeamProviderAntigravity.methods, antigravityInfo: { ...base, capabilities: winCaps({ isolation_state: 'checking' }) }, antigravityPanel: {}, el: () => box, text: (_zh, en) => en,
+    json: async () => ({ ...base, capabilities: winCaps() }), async load() { loads++; return this.loadAntigravity(); } };
+  c.renderAntigravity(); c.pollAntigravity();
+  assert.ok(timer, 'checking schedules a poll');
+  await timer();
+  assert.equal(c.antigravityInfo.capabilities.isolation_state, 'ready'); assert.equal(loads, 1);
+  assert.ok(!texts(box).some(t => /Checking whether this agy version/.test(t)));
+});
+
+test('Windows: Run in progress keeps switching for new runs, locks consent and delete; maintenance locks switching', () => {
+  const accounts = [{ id: 'a1', isolated: true, signed_in: true, email: 'a@example.com' }, { id: 'local', isolated: false, signed_in: true, email: 'me@example.com' }];
+  const f = windowsPanel({ running: true, signed_in: true, active_account: 'a1', accounts, capabilities: winCaps({ local_account_consent: true }) });
+  assert.equal(f.byText('Switch').disabled, false);
+  assert.equal(f.byText('Withdraw consent').disabled, true);
+  assert.equal(f.byText('Delete').disabled, true);
+  assert.ok(f.byText('Running tasks keep their original account. Switching applies to new runs.'));
+  const m = windowsPanel({ account_maintenance: true, signed_in: true, active_account: 'a1', accounts, capabilities: winCaps({ local_account_consent: true }) });
+  assert.equal(m.byText('Switch').disabled, true);
+});
+
+test('account maintenance (running:false) disables every backend-exclusive action; an ordinary Run still allows switching', () => {
+  const accounts = [{ id: 'a1', isolated: true, signed_in: true, email: 'a@example.com' }, { id: 'a2', isolated: true, signed_in: true, email: 'b@example.com' }, { id: 'local', isolated: false, signed_in: true, email: 'me@example.com' }];
+  const locked = ['Switch', 'Delete', '+ Add Google account', 'Sign in again to this account', 'Check sign-in and models', 'Sign out of this account', 'Update', 'Remove runtime', 'Withdraw consent'];
+  const m = windowsPanel({ running: false, account_maintenance: true, signed_in: true, active_account: 'a1', accounts, capabilities: winCaps({ local_account_consent: true }) });
+  for (const label of locked) for (const n of m.box.flatten().filter(n => n.textContent === label)) assert.equal(n.disabled, true, label);
+  assert.equal(m.box.flatten().find(n => n.tag === 'input' && n.type === 'checkbox').disabled, true, 'auto switching');
+  // Unconsented local + maintenance: authorize and the primary add are locked too.
+  const u = windowsPanel({ running: false, account_maintenance: true, needs_account: true, capabilities: winCaps() });
+  for (const label of ['Authorize…', '+ Add Google account', 'Update', 'Remove runtime']) assert.equal(u.byText(label).disabled, true, label);
+  // Isolation re-check is a maintenance action as well.
+  const r = windowsPanel({ account_maintenance: true, capabilities: winCaps({ local_account_consent: true, isolation_state: 'unverified', isolation_reason_code: 'check_failed' }) });
+  assert.equal(r.byText('Check again').disabled, true);
+  // Ordinary Run: switching (both directions) stays available; the rest stays as before.
+  const run = windowsPanel({ running: true, account_maintenance: false, signed_in: true, active_account: 'a1', accounts, capabilities: winCaps({ local_account_consent: true }) });
+  assert.ok(run.box.flatten().filter(n => n.textContent === 'Switch').every(n => n.disabled === false));
+  assert.equal(run.box.flatten().find(n => n.tag === 'input' && n.type === 'checkbox').disabled, false, 'rotation is not maintenance');
+  // macOS pool and the legacy Windows local_default consent toggle honour maintenance too.
+  const mac = accountPanel(() => ({}), { account_maintenance: true, signed_in: true, active_account: 'work', accounts: [{ id: 'work', email: 'a@example.com', signed_in: true }, { id: 'w2', email: 'b@example.com', signed_in: true }] });
+  for (const label of ['Switch', 'Delete', '+ Add Google account', 'Check sign-in and models', 'Update']) assert.equal(mac.byText(label).disabled, true, label);
+  assert.equal(mac.box.flatten().find(n => n.tag === 'input' && n.type === 'checkbox').disabled, true);
+  const legacy = accountPanel(() => ({}), { account_maintenance: true, accounts: [{ id: 'local' }], capabilities: windowsCaps() });
+  assert.equal(legacy.box.flatten().find(n => n.tag === 'input' && n.type === 'checkbox').disabled, true);
+});
+
 test('macOS keeps isolated accounts with capabilities present', () => {
   const f = accountPanel(() => ({}), { signed_in: true, active_account: 'work', accounts: [{ id: 'work', name: 'G1', email: 'a@example.com', signed_in: true }],
-    capabilities: { host_os: 'darwin', local_acp: true, account_mode: 'isolated', ssh_acp: true, browser_preferred: 'panel', headless_state: 'ready' } });
+    capabilities: { host_os: 'darwin', local_acp: true, account_mode: 'isolated', account_isolation: 'encrypted_sandbox', isolation_state: 'ready', local_account: 'hidden', ssh_acp: true, browser_preferred: 'panel', headless_state: 'ready' } });
   const all = texts(f.box).join('\n');
   assert.ok(f.byText('+ Add Google account') && f.byText('Delete') && f.byText('Sign out of this account'));
   assert.match(all, /encrypted separately/); assert.match(all, /as your macOS user/); assert.match(all, /SSH chats and interactive assignments/);

@@ -7,6 +7,9 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
+
+	"botsteam/internal/safefile"
 )
 
 func TestWindowsLocalAccountConsentAndIsolationGuard(t *testing.T) {
@@ -14,9 +17,16 @@ func TestWindowsLocalAccountConsentAndIsolationGuard(t *testing.T) {
 	m := NewManager(data)
 	m.hostOS = "windows"
 	signed := true
-	m.writeProbe(probeCache{Account: "old-fixture", SignedIn: &signed})
-	if m.AccountReady() || !errors.Is(m.StartLogin(), ErrLocalAccountConsent) || !errors.Is(m.LocalAdmission(), ErrLocalAccountConsent) {
+	m.writeProbe(probeCache{Account: "old-fixture", SignedIn: &signed, CheckedAt: time.Now()})
+	if m.AccountReady() || !m.Status().NeedsAccount || !errors.Is(m.StartLogin(), ErrLocalAccountConsent) ||
+		!errors.Is(m.LocalAdmission(), ErrLocalAccountConsent) || !errors.Is(m.SelectAccount(localAccount), ErrLocalAccountConsent) {
 		t.Fatal("old probe bypassed consent")
+	}
+	if accounts, _, err := m.AccountSummaries(); err != nil || accounts[0].Email != "" || accounts[0].SignedIn != nil {
+		t.Fatalf("leaked pre-consent probe: %+v %v", accounts, err)
+	}
+	if _, err := m.CreateAccount("fixture"); !errors.Is(err, ErrIsolationUnverified) {
+		t.Fatalf("create without proof: %v", err)
 	}
 	if err := m.SetLocalAccountConsent(true); err != nil {
 		t.Fatal(err)
@@ -30,29 +40,94 @@ func TestWindowsLocalAccountConsentAndIsolationGuard(t *testing.T) {
 		t.Fatal("consent did not survive restart", err)
 	}
 	account, release, err := restart.bindAccount(false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if account.managed() {
-		t.Fatal("bound non-default account")
+	if err != nil || account.managed() {
+		t.Fatal("bound non-default account", err)
 	}
 	if !errors.Is(restart.SetLocalAccountConsent(false), ErrBusy) {
 		t.Fatal("revoked while Run acquired account")
 	}
 	release()
-	if _, err = restart.CreateAccount("fixture"); !errors.Is(err, errNoIsolatedAccounts) {
-		t.Fatalf("create %v", err)
-	}
-	for _, err := range []error{restart.SelectAccount("local"), restart.DeleteAccount("local"), restart.SetAutoRotate(true), account.Logout(context.Background())} {
+	for _, err := range []error{restart.DeleteAccount(localAccount), account.Logout(context.Background())} {
 		if err == nil {
-			t.Fatal("platform management restriction bypassed")
+			t.Fatal("allowed destructive action on shared login")
 		}
 	}
-	if err = restart.SetLocalAccountConsent(false); err != nil {
+	if err = restart.SetLocalAccountConsent(false); err != nil || !errors.Is(m.LocalAdmission(), ErrLocalAccountConsent) {
+		t.Fatal("revoked consent remained active", err)
+	}
+}
+
+func TestWindowsRotationNeverUsesLocalAccount(t *testing.T) {
+	m := NewManager(t.TempDir())
+	useTestVault(m)
+	m.hostOS = "windows"
+	isolation := isolationReady
+	m.testIsolation = func() IsolationStatus { return isolation }
+	a, err := m.CreateAccount("Account A")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if !errors.Is(m.LocalAdmission(), ErrLocalAccountConsent) {
-		t.Fatal("revoked consent remained active")
+	b, err := m.CreateAccount("Account B")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.SelectAccount(a.ID); err != nil || m.LocalAdmission() != nil {
+		t.Fatal("isolated account incorrectly required consent", err)
+	}
+	if err := m.SetLocalAccountConsent(true); err != nil {
+		t.Fatal(err)
+	}
+	yes := true
+	for _, id := range []string{localAccount, a.ID, b.ID} {
+		m.pool.mu.Lock()
+		h := m.handleLocked(id)
+		m.pool.mu.Unlock()
+		if h.managed() {
+			if err := os.MkdirAll(filepath.Dir(h.dir), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := safefile.EnsurePrivateDir(h.dir); err != nil {
+				t.Fatal(err)
+			}
+		}
+		h.writeProbe(probeCache{SignedIn: &yes, Account: id + "@fixture.invalid", CheckedAt: time.Now()})
+	}
+	if err := m.SetAutoRotate(true); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.SelectAccount(localAccount); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.RotateAfterLimit("", "", nil); !errors.Is(err, errNoRotation) {
+		t.Fatalf("rotated away from local: %v", err)
+	}
+	m.noteSessionAccount(sessionKey("d", "limited"), a.ID)
+	if r, err := m.RotateAfterLimit("d", "limited", nil); err != nil || r.ToID != b.ID {
+		t.Fatalf("rotation selected local or missed B: %+v %v", r, err)
+	}
+	if err := m.SetLocalAccountConsent(false); err != nil {
+		t.Fatal(err)
+	}
+	if _, id, _ := m.Accounts(); id != b.ID || m.LocalAdmission() != nil {
+		t.Fatal("consent revocation changed independent selection or readiness")
+	}
+	isolation = isolationFailed
+	for _, err := range []error{m.SelectAccount(a.ID), m.LocalAdmission(), m.StartLogin(), m.Logout(t.Context()), m.NewAccountAndLogin()} {
+		if !errors.Is(err, ErrIsolationUnverified) {
+			t.Fatalf("unapproved independent admission: %v", err)
+		}
+	}
+	if _, err := m.Refresh(t.Context()); !errors.Is(err, ErrIsolationUnverified) {
+		t.Fatalf("unapproved refresh: %v", err)
+	}
+	if _, err := m.RotateAfterLimit("", "", nil); !errors.Is(err, errNoRotation) {
+		t.Fatalf("rotated without an approved image: %v", err)
+	}
+	if err := m.SetLocalAccountConsent(true); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.SelectAccount(localAccount); err != nil || m.LocalAdmission() != nil {
+		t.Fatal("independent failure affected consented local", err)
 	}
 }
 

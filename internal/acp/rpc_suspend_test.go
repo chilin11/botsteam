@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -87,8 +88,8 @@ func TestSuspensionWakesEveryRunButCancelStaysLocal(t *testing.T) {
 func TestBridgeSuspensionEndsOtherInFlightRun(t *testing.T) {
 	m, cfg, _, log := fakeManager(t, true)
 	cfgA, cfgB := cfg, cfg
-	cfgA.SessionID, cfgA.SessionDir = "bt-chat-a", t.TempDir()
-	cfgB.SessionID, cfgB.SessionDir = "bt-chat-b", t.TempDir()
+	cfgA.SessionID, cfgA.SessionDir = "bt-chat-a", filepath.Join(t.TempDir(), "private-history")
+	cfgB.SessionID, cfgB.SessionDir = "bt-chat-b", filepath.Join(t.TempDir(), "private-history")
 
 	type outcome struct {
 		err error

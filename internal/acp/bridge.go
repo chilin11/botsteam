@@ -154,7 +154,7 @@ func (m *Manager) open(ctx context.Context, cfg piruntime.Config, rewrite func(s
 	if err = b.openSession(ctx); err != nil {
 		// session/new may already have succeeded before saving its sidecar failed.
 		b.shutdown()
-		return nil, err
+		return nil, errors.Join(err, b.stopErr)
 	}
 	go b.serve()
 	return b, nil
@@ -196,6 +196,8 @@ func (b *bridge) shutdown() {
 		b.stopErr = b.proc.stop()
 		_ = b.inR.Close()
 		_ = b.outW.Close()
+		// stop installs a quarantine lease before this Run releases its own
+		// reservation if the process tree was not confirmed empty.
 		b.release()
 		close(b.done)
 	})

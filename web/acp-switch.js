@@ -16,6 +16,16 @@
   // Other accounts that agy last reported as signed in, with their address.
   function candidates(status) {
     if (!Array.isArray(status?.accounts)) return [];
+    // The local default account is neither a target nor a source: switching only
+    // moves between separate accounts (same rule as automatic rotation). An
+    // older status without active_account means local too.
+    if ((status.active_account || "local") === "local") return [];
+    // Account maintenance (update, sign-in, delete…) rejects selection with 409.
+    if (status.account_maintenance) return [];
+    // Windows pauses separate accounts until the agy isolation check passes; the
+    // backend would reject the select (ErrIsolationUnverified), so offer none.
+    const isolation = status.capabilities?.isolation_state;
+    if (isolation && isolation !== "ready") return [];
     return status.accounts.filter(a => a.id !== "local" && a.id !== status.active_account && a.signed_in === true && a.email);
   }
 

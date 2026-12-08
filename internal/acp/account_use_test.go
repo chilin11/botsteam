@@ -12,6 +12,7 @@ import (
 
 func TestConcurrentACPRunsShareOnlyTheAccountVault(t *testing.T) {
 	m := NewManager(t.TempDir())
+	m.hostOS = "darwin"
 	var opens, closes atomic.Int32
 	home := t.TempDir()
 	m.pool.openVault = func(string) (string, func() error, error) {
@@ -96,6 +97,7 @@ func TestConcurrentACPRunsShareOnlyTheAccountVault(t *testing.T) {
 
 func TestRetireTempCompletesBeforeVaultDetach(t *testing.T) {
 	m := NewManager(t.TempDir())
+	m.hostOS = "darwin"
 	home := t.TempDir()
 	var detachedWithLeftovers atomic.Bool
 	m.pool.openVault = func(string) (string, func() error, error) {

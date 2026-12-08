@@ -18,10 +18,9 @@ func (m *Manager) host() string {
 	}
 	return runtime.GOOS
 }
-func (m *Manager) localDefaultOnly() bool { return m.host() == "windows" }
-func (m *Manager) consentFile() string    { return filepath.Join(m.root().dir, "local-account-consent") }
+func (m *Manager) consentFile() string { return filepath.Join(m.root().dir, "local-account-consent") }
 func (m *Manager) consentLocked() bool {
-	if !m.localDefaultOnly() {
+	if m.host() != "windows" {
 		return false
 	}
 	path := m.consentFile()
@@ -39,10 +38,10 @@ func (m *Manager) SetLocalAccountConsent(consent bool) error {
 	r := m.root()
 	r.pool.mu.Lock()
 	defer r.pool.mu.Unlock()
-	if !r.localDefaultOnly() {
+	if r.host() != "windows" {
 		return errNoIsolatedAccounts
 	}
-	if r.pool.users != 0 {
+	if r.pool.users != 0 || r.maintenanceLocked() {
 		return ErrBusy
 	}
 	if r.consentLocked() == consent && consent {
@@ -73,29 +72,53 @@ func (m *Manager) LocalAdmission() error {
 	r := m.root()
 	r.pool.mu.Lock()
 	defer r.pool.mu.Unlock()
-	if r.pool.storageErr != nil {
-		return r.pool.storageErr
+	if err := r.pool.blocked(); err != nil {
+		return err
 	}
-	switch r.host() {
-	case "windows":
-		if !r.consentLocked() {
-			return ErrLocalAccountConsent
-		}
-	case "darwin":
-		l, err := r.listLocked()
-		if err != nil {
-			return err
-		}
-		if r.pool.isolatedOnly && l.Active == localAccount {
-			return ErrNoAccount
-		}
-	default:
+	if r.host() != "windows" && r.host() != "darwin" {
 		return errors.New("local Antigravity ACP is unavailable on this host")
+	}
+	l, err := r.listLocked()
+	if err != nil {
+		return err
+	}
+	if err := r.accountAdmissionLocked(l.Active); err != nil {
+		return err
 	}
 	if r.suspension() != nil {
 		return ErrSuspended
 	}
 	return nil
+}
+
+// accountAdmissionLocked checks the selected track without touching a credential.
+func (r *Manager) accountAdmissionLocked(id string) error {
+	if id == localAccount {
+		if r.pool.isolatedOnly {
+			return ErrNoAccount
+		}
+		if r.host() == "windows" && !r.consentLocked() {
+			return ErrLocalAccountConsent
+		}
+	} else if r.host() == "windows" && r.isolationStatus() != isolationReady {
+		return ErrIsolationUnverified
+	}
+	return nil
+}
+
+func (m *Manager) accountPolicyReady() bool {
+	r := m.root()
+	r.pool.mu.Lock()
+	defer r.pool.mu.Unlock()
+	id := m.accountID
+	if m.owner == nil {
+		l, err := r.listLocked()
+		if err != nil {
+			return false
+		}
+		id = l.Active
+	}
+	return r.pool.blocked() == nil && r.accountAdmissionLocked(id) == nil
 }
 
 func (m *Manager) preparePrivateRuntime() error {

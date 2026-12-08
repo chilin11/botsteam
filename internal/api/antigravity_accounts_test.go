@@ -56,7 +56,7 @@ func TestAntigravityAccountEndpoints(t *testing.T) {
 	}
 	if runtime.GOOS != "darwin" {
 		return
-	} // independent credential storage is Mac-only
+	} // Only macOS permits account creation without an approved installed runtime.
 	a := status(call("/accounts", `{"name":"  Work  "}`, ""), "local")
 	if len(a) != 2 || a[1].Name != "Work" || a[1].ID == "local" {
 		t.Fatalf("unexpected pool: %+v", a)
@@ -108,7 +108,7 @@ func TestAntigravityAccountManagementLocalOnly(t *testing.T) {
 	bootstrap := local("POST", "/api/session", nil)
 	bootstrap.Header.Del("Authorization")
 	cookie := serve(srv, bootstrap).Result().Cookies()[0]
-	for path, body := range map[string]string{"/api/antigravity/accounts": `{"name":"Work"}`, "/api/antigravity/accounts/select": `{"id":"local"}`, "/api/antigravity/login/code": `{"account":"local","flow":"fake","code":"synthetic"}`, "/api/antigravity/logout": `{}`, "/api/antigravity/accounts/new": `{}`, "/api/antigravity/accounts/delete": `{"id":"local"}`} {
+	for path, body := range map[string]string{"/api/antigravity/isolation/check": `{}`, "/api/antigravity/accounts": `{"name":"Work"}`, "/api/antigravity/accounts/select": `{"id":"local"}`, "/api/antigravity/login/code": `{"account":"local","flow":"fake","code":"synthetic"}`, "/api/antigravity/logout": `{}`, "/api/antigravity/accounts/new": `{}`, "/api/antigravity/accounts/delete": `{"id":"local"}`} {
 		r := local("POST", path, strings.NewReader(body))
 		r.Header.Del("Authorization")
 		r.AddCookie(cookie)

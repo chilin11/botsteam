@@ -55,7 +55,7 @@ func TestAntigravityConsentRequiresLocalCSRFAndReportsHostCapability(t *testing.
 	if got := attempt(`{"consented":true}`, csrf, ""); got != 200 {
 		t.Fatalf("grant: %d", got)
 	}
-	if err := json.Unmarshal(get("/api/antigravity")["capabilities"], &caps); err != nil || !caps.LocalAccountConsent || caps.AccountMode != "local_default" {
+	if err := json.Unmarshal(get("/api/antigravity")["capabilities"], &caps); err != nil || !caps.LocalAccountConsent || caps.AccountMode != "isolated" || caps.AccountIsolation != "separate_profile" || caps.LocalAccount != "consent" || caps.IsolationState != "not_installed" {
 		t.Fatalf("consented capabilities: %+v %v", caps, err)
 	}
 	if got := attempt(`{"consented":false}`, csrf, ""); got != 200 {

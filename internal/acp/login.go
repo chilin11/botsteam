@@ -11,7 +11,6 @@ import (
 	"sync"
 	"time"
 
-	"botsteam/internal/process"
 	"botsteam/internal/safefile"
 )
 
@@ -70,9 +69,12 @@ func (m *Manager) startLoginLeased(release func()) error {
 		os.RemoveAll(tmp)
 		return err
 	}
-	sup, err := process.Start(cmd)
+	sup, err := m.startAccountProcess(cmd)
 	if err != nil {
 		os.RemoveAll(tmp)
+		if errors.Is(err, ErrIsolationUnverified) {
+			return err
+		}
 		return errors.New("could not start Antigravity sign-in")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
@@ -106,7 +108,6 @@ func (m *Manager) startLoginLeased(release func()) error {
 	go scan(stderr)
 	go func() {
 		defer release()
-		defer os.RemoveAll(tmp)
 		defer cancel()
 		select {
 		case <-sup.Done():
@@ -118,8 +119,12 @@ func (m *Manager) startLoginLeased(release func()) error {
 		_ = stdin.Close()
 		wg.Wait()
 		waitErr := sup.Wait()
+		cleanupErr := sup.CleanupError()
+		m.cleanupAfterProcess(tmp, sup.Done(), sup.CleanupError, cleanupErr)
 		state := TaskState{State: "done"}
 		switch {
+		case cleanupErr != nil:
+			state = TaskState{State: "failed", Error: cleanupErr.Error()}
 		case errors.Is(ctx.Err(), context.Canceled):
 			state = TaskState{State: "cancelled"}
 		case ctx.Err() != nil:

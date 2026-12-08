@@ -13,10 +13,17 @@ func (m *Manager) sidecarPath(file string) string {
 	return file + ".acp.json"
 }
 
-// Log out only inside a named account vault. Never erase files or revoke the
-// default Mac login; use the capability provided by the official runtime.
-func (m *Manager) Logout(ctx context.Context) error {
-	if !m.managed() || m.localDefaultOnly() {
+// Log out only inside a named account vault. Never alter the shared default
+// login; use the capability provided by the official runtime.
+func (m *Manager) Logout(ctx context.Context) (retErr error) {
+	if m.owner == nil {
+		h, err := m.activeHandle("", false)
+		if err != nil {
+			return err
+		}
+		return h.Logout(ctx)
+	}
+	if !m.managed() {
 		return errors.New("sign out of the shared account in the official Antigravity client")
 	}
 	h, release, err := m.leaseAccountForRuntime(ctx, true)
@@ -30,7 +37,7 @@ func (m *Manager) Logout(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	defer p.stop()
+	defer func() { retErr = errors.Join(retErr, p.stop()) }()
 	if !p.logout {
 		return errors.New("this Antigravity version does not offer ACP logout")
 	}

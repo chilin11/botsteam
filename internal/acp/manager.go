@@ -100,6 +100,9 @@ type Manager struct {
 	owner              *Manager // non-nil on a handle bound to a specific account
 	accountID, mounted string
 	pool               accountPool // used only by the root
+	isolation          isolationControl
+	testIsolation      func() IsolationStatus // policy fixtures, never configured in production
+	runtimeQuarantine  []func()               // live locks for processes whose cleanup could not be confirmed
 
 	suspensionMu sync.Mutex
 	latch        *suspension   // in-memory record; fails closed even when the disk write fails
@@ -125,8 +128,10 @@ func NewManager(dataDir string) *Manager {
 	if err != nil {
 		dir = filepath.Join(dataDir, "antigravity")
 	}
-	return &Manager{dir: dir,
+	m := &Manager{dir: dir,
 		manifestURL: manifestBase, downloadPrefix: downloadBase, executableName: executableName(), httpTimeout: 10 * time.Minute}
+	m.recoverDeletedAccounts()
+	return m
 }
 
 func (m *Manager) profileDir() string { return filepath.Join(m.privateRoot(), "profile") }
@@ -142,7 +147,7 @@ func (m *Manager) Executable() (string, string, error) {
 		return "", "", ErrNotInstalled
 	}
 	var rec installRecord
-	if json.Unmarshal(raw, &rec) != nil || rec.Path == "" || !versionAtLeast(rec.Version, MinVersion) {
+	if json.Unmarshal(raw, &rec) != nil || rec.Path == "" || !versionPattern.MatchString(rec.Version) || !versionAtLeast(rec.Version, MinVersion) {
 		return "", "", ErrNotInstalled
 	}
 	path := filepath.Join(m.dir, "versions", rec.Version, filepath.Base(rec.Path))
@@ -255,7 +260,10 @@ func (m *Manager) ClearSuspension() error {
 func (m *Manager) readProbe() probeCache {
 	var c probeCache
 	path := filepath.Join(m.dir, "probe.json")
-	if m.localDefaultOnly() {
+	if m.host() == "windows" {
+		if m.managed() && !privateDir(m.dir) {
+			return c
+		}
 		if st, err := os.Lstat(path); err != nil || !safefile.PrivateRegular(path, st) {
 			return c
 		}
@@ -281,7 +289,7 @@ func (m *Manager) Models() []Model {
 		}
 		return h.Models()
 	}
-	if _, _, err := m.Executable(); err != nil || m.sharedDisabled() {
+	if _, _, err := m.Executable(); err != nil || !m.accountPolicyReady() {
 		return nil
 	}
 	return m.readProbe().Models
@@ -294,7 +302,7 @@ func (m *Manager) HasNativeBrowser() bool {
 		return e == nil && h.HasNativeBrowser()
 	}
 	_, version, err := m.Executable()
-	if err != nil || m.suspension() != nil || m.sharedDisabled() {
+	if err != nil || m.suspension() != nil || !m.accountPolicyReady() {
 		return false
 	}
 	p := m.readProbe()
@@ -311,7 +319,7 @@ func (m *Manager) AccountReady() bool {
 	}
 	r := m.root()
 	r.pool.mu.Lock()
-	if r.pool.storageErr != nil {
+	if r.pool.blocked() != nil {
 		r.pool.mu.Unlock()
 		return false
 	}
@@ -321,7 +329,7 @@ func (m *Manager) AccountReady() bool {
 		return false
 	}
 	h := r.handleLocked(l.Active)
-	if r.pool.isolatedOnly && !h.managed() || r.localDefaultOnly() && !r.consentLocked() {
+	if r.accountAdmissionLocked(h.accountID) != nil {
 		r.pool.mu.Unlock()
 		return false
 	}
@@ -346,7 +354,7 @@ func (m *Manager) Status() Status {
 	probe := m.readProbe()
 	if m.sharedDisabled() {
 		// Never report the IDE's shared Keychain sign-in as a usable account.
-		probe, s.NeedsAccount = probeCache{}, !m.localDefaultOnly()
+		probe, s.NeedsAccount = probeCache{}, true
 	}
 	if s.Installed {
 		s.SignedIn, s.Account, s.CheckError = probe.SignedIn, probe.Account, probe.Error
@@ -376,11 +384,11 @@ func (m *Manager) Status() Status {
 	}
 	m.mu.Unlock()
 	r.pool.mu.Lock()
-	if r.pool.storageErr != nil {
-		s.CheckError = r.pool.storageErr.Error()
+	if err := r.pool.blocked(); err != nil {
+		s.CheckError = err.Error()
 	}
 	s.Running = r.pool.users != 0
-	s.AccountMaintenance = r.pool.exclusive
+	s.AccountMaintenance = r.maintenanceLocked()
 	r.pool.mu.Unlock()
 	return s
 }

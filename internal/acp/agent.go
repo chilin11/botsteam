@@ -27,7 +27,7 @@ var removedEnv = map[string]bool{
 	"GOOGLE_CLOUD_PROJECT": true, "GOOGLE_CLOUD_LOCATION": true, "GOOGLE_CLOUD_QUOTA_PROJECT": true,
 	"GOOGLE_GENAI_USE_VERTEXAI": true, "GCLOUD_PROJECT": true, "CLOUDSDK_CORE_PROJECT": true,
 	"GEMINI_HOME": true, "AGY_ACP_CCPA_PROJECT": true, "AGY_ACP_ENABLE_OAUTH": true,
-	"AGY_ACP_FORCE_FILE_STORAGE": true, "AGY_CLI_DISABLE_AUTO_UPDATE": true, "ELECTRON_RUN_AS_NODE": true,
+	"AGY_CLI_FORCE_FILE_TOKEN_STORAGE": true, "AGY_ACP_FORCE_FILE_STORAGE": true, "AGY_CLI_DISABLE_AUTO_UPDATE": true, "ELECTRON_RUN_AS_NODE": true,
 	"PI_CODING_AGENT_DIR": true, "BOTSTEAM_RUN_TOKEN": true, "BOTSTEAM_BRIDGE_URL": true, "BOTSTEAM_SYSTEM_PROMPT": true,
 }
 
@@ -58,7 +58,7 @@ type agentProc struct {
 	conn       *conn
 	stderr     *ringBuffer
 	tmp        string
-	retireTmp  func(string)
+	account    *Manager
 	sshBinding string // absent for local tools; revoked before this process is stopped
 	version    string
 	// capabilities from initialize
@@ -166,19 +166,21 @@ func (m *Manager) startMode(ctx context.Context, cwd string, handler Handler, op
 	}
 	stderr := &ringBuffer{}
 	cmd.Stderr = stderr
-	sup, err := process.Start(cmd)
+	sup, err := m.startAccountProcess(cmd)
 	if err != nil {
 		os.RemoveAll(tmp)
+		if errors.Is(err, ErrIsolationUnverified) {
+			return nil, err
+		}
 		return nil, errors.New("could not start the Antigravity runtime")
 	}
-	p := &agentProc{sup: sup, stdin: stdin, stderr: stderr, tmp: tmp, retireTmp: m.retireTemp, sshBinding: sshBinding}
+	p := &agentProc{sup: sup, stdin: stdin, stderr: stderr, tmp: tmp, account: m, sshBinding: sshBinding}
 	p.conn = m.newConn(stdout, stdin, handler)
 	if opts.onPhase != nil {
 		opts.onPhase("initializing_protocol")
 	}
 	if err = p.initialize(ctx, opts.elicitation); err != nil {
-		p.stop()
-		return nil, err
+		return nil, errors.Join(err, p.stop())
 	}
 	return p, nil
 }
@@ -241,11 +243,7 @@ func (p *agentProc) stop() error {
 	case <-time.After(1500 * time.Millisecond):
 	}
 	err := p.sup.Stop(ctx)
-	if p.retireTmp != nil {
-		p.retireTmp(p.tmp)
-	} else {
-		_ = os.RemoveAll(p.tmp)
-	}
+	p.account.cleanupAfterProcess(p.tmp, p.sup.Done(), p.sup.CleanupError, err)
 	return err
 }
 
@@ -283,12 +281,19 @@ func authRequired(err error) bool {
 }
 
 // accountFromLogs reads agy's own local log (no network) for the signed-in email.
-func (m *Manager) accountFromLogs() string {
+func (m *Manager) accountFromLogs() (string, error) {
 	dir := filepath.Join(m.profileDir(), acpAppDataDir, "log")
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return ""
+	unreadable := func(err error) (string, error) {
+		if m.host() == "windows" && !errors.Is(err, os.ErrNotExist) {
+			return "", errUnsafeAccountLog
+		}
+		return "", nil
 	}
+	entries, closeDir, err := readAccountLogDir(dir)
+	if err != nil {
+		return unreadable(err)
+	}
+	defer closeDir()
 	latest := ""
 	for _, e := range entries {
 		if strings.HasPrefix(e.Name(), "acp-server-") && e.Name() > latest {
@@ -296,14 +301,17 @@ func (m *Manager) accountFromLogs() string {
 		}
 	}
 	if latest == "" {
-		return ""
+		return "", nil
 	}
-	f, err := os.Open(filepath.Join(dir, latest))
+	f, err := openAccountLog(dir, latest)
 	if err != nil {
-		return ""
+		return unreadable(err)
 	}
 	defer f.Close()
-	raw, _ := io.ReadAll(io.LimitReader(f, 4<<20))
+	raw, err := io.ReadAll(io.LimitReader(f, 4<<20))
+	if err != nil {
+		return unreadable(err)
+	}
 	const marker = "authenticated successfully as "
 	if i := strings.LastIndex(string(raw), marker); i >= 0 {
 		rest := string(raw[i+len(marker):])
@@ -311,10 +319,10 @@ func (m *Manager) accountFromLogs() string {
 			rest = rest[:j]
 		}
 		if strings.Contains(rest, "@") && len(rest) <= 254 {
-			return rest
+			return rest, nil
 		}
 	}
-	return ""
+	return "", nil
 }
 
 // Refresh starts agy once (no prompt) to learn sign-in state and its model list.
@@ -328,10 +336,15 @@ func (m *Manager) Refresh(ctx context.Context) (Status, error) {
 	return h.refreshLeased(ctx)
 }
 
-func (m *Manager) refreshLeased(ctx context.Context) (Status, error) {
+func (m *Manager) refreshLeased(ctx context.Context) (state Status, retErr error) {
 	var err error
 	cwd := filepath.Join(m.privateRoot(), "probe")
-	if err = os.MkdirAll(cwd, 0o700); err != nil {
+	if m.host() == "windows" && m.managed() {
+		err = safefile.EnsurePrivateDir(cwd)
+	} else {
+		err = os.MkdirAll(cwd, 0o700)
+	}
+	if err != nil {
 		return m.Status(), err
 	}
 	type commandsUpdate struct {
@@ -357,7 +370,12 @@ func (m *Manager) refreshLeased(ctx context.Context) (Status, error) {
 		m.writeProbe(probeCache{CheckedAt: time.Now().UTC(), Error: bound(err.Error(), 300), Models: m.readProbe().Models})
 		return m.Status(), err
 	}
-	defer p.stop()
+	defer func() {
+		if err := p.stop(); err != nil {
+			retErr = errors.Join(retErr, err)
+			state = m.Status()
+		}
+	}()
 	callCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
 	var res newSessionResult
@@ -387,7 +405,11 @@ func (m *Manager) refreshLeased(ctx context.Context) (Status, error) {
 			}
 		}
 		stop()
-		cache.Account = m.accountFromLogs()
+		cache.Account, err = m.accountFromLogs()
+		if err != nil {
+			cache.SignedIn, cache.Models, cache.NativeBrowser = nil, []Model{}, nil
+			cache.Error = err.Error()
+		}
 		if p.close && res.SessionID != "" {
 			if closeErr := p.conn.Call(callCtx, "session/close", map[string]any{"sessionId": res.SessionID}, nil); errors.Is(closeErr, ErrSuspended) {
 				err = closeErr

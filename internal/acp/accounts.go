@@ -1,6 +1,7 @@
 package acp
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -28,6 +29,15 @@ type accountList struct {
 	Items  []Account `json:"accounts"`
 }
 
+func (l accountList) contains(id string) bool {
+	for _, a := range l.Items {
+		if a.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
 const localAccount = "local"
 
 var accountIDPattern = regexp.MustCompile(`^a-[a-f0-9]{32}$`)
@@ -35,11 +45,12 @@ var errAccountChanged = errors.New("Antigravity account selection changed; reloa
 var errAccountStore = errors.New("unreadable Antigravity account registry; no account was selected")
 
 type accountPool struct {
-	mu         sync.Mutex
-	handles    map[string]*Manager
-	storageErr error
-	users      int  // reservations, including process startup and teardown
-	exclusive  bool // account maintenance never overlaps any Run
+	mu             sync.Mutex
+	handles        map[string]*Manager
+	storageErr     error
+	cleanupPending int  // unconfirmed process trees retain the account vault and block new admission
+	users          int  // reservations, including process startup and teardown
+	exclusive      bool // account maintenance never overlaps any Run
 	// Injectable boundaries for tests; production never reads Google's credential.
 	openVault   func(string) (string, func() error, error)
 	removeVault func(string) error
@@ -69,7 +80,7 @@ func (m *Manager) sharedDisabled() bool {
 	r := m.root()
 	r.pool.mu.Lock()
 	defer r.pool.mu.Unlock()
-	return r.pool.isolatedOnly || r.localDefaultOnly() && !r.consentLocked()
+	return r.pool.isolatedOnly || r.host() == "windows" && !r.consentLocked()
 }
 
 func (m *Manager) root() *Manager {
@@ -79,9 +90,6 @@ func (m *Manager) root() *Manager {
 	return m
 }
 func (m *Manager) listLocked() (accountList, error) {
-	if m.localDefaultOnly() {
-		return accountList{Active: localAccount, Items: []Account{{localAccount, "Local"}}}, nil
-	}
 	var list accountList
 	b, err := os.ReadFile(filepath.Join(m.dir, "accounts.json"))
 	if errors.Is(err, os.ErrNotExist) {
@@ -149,7 +157,7 @@ func (m *Manager) AccountSummaries() ([]AccountSummary, string, error) {
 		h := r.handleLocked(a.ID)
 		s := AccountSummary{Account: a, Isolated: h.managed()}
 		var p probeCache
-		if !r.localDefaultOnly() || r.consentLocked() {
+		if h.managed() || r.host() != "windows" || r.consentLocked() {
 			p = h.readProbe()
 		}
 		if !p.CheckedAt.IsZero() {
@@ -167,17 +175,33 @@ func (m *Manager) CreateAccount(name string) (Account, error) {
 	r := m.root()
 	r.pool.mu.Lock()
 	defer r.pool.mu.Unlock()
-	if r.localDefaultOnly() {
+	if r.host() == "windows" && (r.pool.users != 0 || r.maintenanceLocked()) {
+		return Account{}, ErrBusy
+	}
+	unlock, err := r.lockAccountRegistry()
+	if err != nil {
+		return Account{}, err
+	}
+	defer unlock()
+	l, err := r.listLocked()
+	if err != nil {
+		return Account{}, err
+	}
+	a, err := r.appendAccountLocked(&l, name)
+	if err != nil {
+		return Account{}, err
+	}
+	return a, r.saveAccounts(l)
+}
+
+func (r *Manager) appendAccountLocked(l *accountList, name string) (Account, error) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "windows" && r.pool.openVault == nil {
 		return Account{}, errNoIsolatedAccounts
 	}
+	if r.host() == "windows" && r.isolationStatus() != isolationReady {
+		return Account{}, ErrIsolationUnverified
+	}
 	name = strings.TrimSpace(name)
-	if runtime.GOOS != "darwin" && r.pool.openVault == nil {
-		return Account{}, errors.New("isolated Antigravity accounts require macOS")
-	}
-	l, e := r.listLocked()
-	if e != nil {
-		return Account{}, e
-	}
 	if name == "" { // the Google address replaces this label once signed in
 		for n := len(l.Items); name == ""; n++ {
 			name = fmt.Sprintf("Google %d", n)
@@ -200,35 +224,42 @@ func (m *Manager) CreateAccount(name string) (Account, error) {
 		}
 	}
 	var id [16]byte
-	if _, e = rand.Read(id[:]); e != nil {
+	if _, e := rand.Read(id[:]); e != nil {
 		return Account{}, e
 	}
 	a := Account{"a-" + hex.EncodeToString(id[:]), name}
 	l.Items = append(l.Items, a)
-	return a, r.saveAccounts(l)
+	return a, nil
 }
 func (m *Manager) SelectAccount(id string) error {
 	r := m.root()
-	if r.localDefaultOnly() {
-		return errNoIsolatedAccounts
-	}
 	r.pool.mu.Lock()
 	defer r.pool.mu.Unlock()
+	unlock, err := r.lockAccountRegistry()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	l, e := r.listLocked()
 	if e != nil {
 		return e
 	}
-	if l.Active == id {
-		return nil
-	}
 	if r.pool.storageErr != nil {
 		return r.pool.storageErr
 	}
-	if r.pool.exclusive { // Runs keep their account; only maintenance blocks a switch
-		return ErrBusy
-	}
 	for _, a := range l.Items {
 		if a.ID == id {
+			if r.host() == "windows" {
+				if err := r.accountAdmissionLocked(id); err != nil {
+					return err
+				}
+			}
+			if l.Active == id {
+				return nil
+			}
+			if r.maintenanceLocked() { // Runs keep their original account
+				return ErrBusy
+			}
 			l.Active = id
 			return r.saveAccounts(l)
 		}
@@ -300,39 +331,106 @@ func (m *Manager) protect(cmd *exec.Cmd) error {
 // agy reports it. A sign-in that cannot start leaves no empty account behind.
 func (m *Manager) NewAccountAndLogin() error {
 	r := m.root()
-	if r.localDefaultOnly() {
-		return errNoIsolatedAccounts
+	r.pool.mu.Lock()
+	release, err := r.reserveAccountLocked(true)
+	if err != nil {
+		r.pool.mu.Unlock()
+		return err
+	}
+	h, previous, unmount, err := r.publishNewLoginAccountLocked()
+	r.pool.mu.Unlock()
+	if err != nil {
+		release()
+		return err
+	}
+	if unmount == nil {
+		unmount, err = h.useVault(context.Background())
+	}
+	if err == nil {
+		if h.suspension() != nil {
+			err = ErrSuspended
+		} else if err = h.startLoginLeased(func() { unmount(); release() }); err == nil {
+			return nil
+		}
+		unmount()
 	}
 	r.pool.mu.Lock()
-	storageErr, busy := r.pool.storageErr, r.pool.users != 0
+	rollback := r.rollbackNewAccountLocked(h, previous)
 	r.pool.mu.Unlock()
-	if storageErr != nil {
-		return storageErr
+	release()
+	return errors.Join(err, rollback)
+}
+
+func (r *Manager) publishNewLoginAccountLocked() (*Manager, string, func(), error) {
+	unlock, err := r.lockAccountRegistry()
+	if err != nil {
+		return nil, "", nil, err
 	}
-	if m.suspension() != nil {
-		return ErrSuspended
+	defer unlock()
+	list, err := r.listLocked()
+	if err != nil {
+		return nil, "", nil, err
 	}
-	if busy {
-		return ErrBusy
+	previous := list.Active
+	a, err := r.appendAccountLocked(&list, "")
+	if err != nil {
+		return nil, "", nil, err
 	}
-	if err := m.runtimeReady(); err != nil {
-		return err
+	if err = r.runtimeReady(); err != nil {
+		return nil, "", nil, err
 	}
-	_, previous, err := m.Accounts()
+	h := r.handleLocked(a.ID)
+	unmount, err := h.prepareNewAccountVault()
+	if err != nil {
+		delete(r.pool.handles, a.ID)
+		return nil, "", nil, err // selection has not been published
+	}
+	list.Active = a.ID
+	if err = r.saveAccounts(list); err != nil {
+		if unmount != nil {
+			unmount()
+			err = errors.Join(err, r.deleteVaultAndCommit(h.dir, func() error { return nil }))
+		}
+		delete(r.pool.handles, a.ID)
+		return nil, "", nil, err
+	}
+	return h, previous, unmount, nil
+}
+
+func (r *Manager) rollbackNewAccountLocked(h *Manager, previous string) error {
+	unlock, err := r.lockAccountRegistry()
 	if err != nil {
 		return err
 	}
-	a, err := m.CreateAccount("")
+	defer unlock()
+	l, err := r.listLocked()
 	if err != nil {
 		return err
 	}
-	if err = m.SelectAccount(a.ID); err == nil {
-		err = m.StartLogin()
+	for i, a := range l.Items {
+		if a.ID != h.accountID {
+			continue
+		}
+		l.Items = append(l.Items[:i], l.Items[i+1:]...)
+		if l.Active == a.ID {
+			l.Active = localAccount
+			if l.contains(previous) {
+				l.Active = previous
+			}
+		}
+		commit := func() error { return r.saveAccounts(l) }
+		if _, statErr := os.Lstat(h.dir); errors.Is(statErr, os.ErrNotExist) {
+			err = commit() // no storage to remove or to weaken ACL checks for
+		} else {
+			err = r.deleteVaultAndCommit(h.dir, commit)
+		}
+		if err != nil {
+			return err
+		}
+		break
 	}
-	if err != nil && m.DeleteAccount(a.ID) == nil {
-		_ = m.SelectAccount(previous)
-	}
-	return err
+	delete(r.pool.handles, h.accountID)
+	return nil
 }
 
 // DeleteAccount removes an isolated account: its encrypted HOME (sign-in and
@@ -340,14 +438,16 @@ func (m *Manager) NewAccountAndLogin() error {
 // Antigravity session, sign-in or check is running.
 func (m *Manager) DeleteAccount(id string) error {
 	r := m.root()
-	if r.localDefaultOnly() {
-		return errNoIsolatedAccounts
-	}
 	r.pool.mu.Lock()
 	defer r.pool.mu.Unlock()
 	if id == localAccount || !accountIDPattern.MatchString(id) {
 		return errors.New("unknown Antigravity account")
 	}
+	unlock, err := r.lockAccountRegistry()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	l, e := r.listLocked()
 	if e != nil {
 		return e
@@ -364,15 +464,8 @@ func (m *Manager) DeleteAccount(id string) error {
 	if idx < 0 {
 		return errors.New("unknown Antigravity account")
 	}
-	if r.pool.users != 0 {
+	if r.pool.users != 0 || r.maintenanceLocked() {
 		return ErrBusy
-	}
-	remove := r.pool.removeVault
-	if remove == nil {
-		remove = removeAccountVault
-	}
-	if err := remove(filepath.Join(r.dir, "accounts", id)); err != nil {
-		return err
 	}
 	l.Items = append(l.Items[:idx], l.Items[idx+1:]...)
 	if l.Active == id {
@@ -381,6 +474,19 @@ func (m *Manager) DeleteAccount(id string) error {
 			l.Active = l.Items[1].ID
 		}
 	}
+	if err := r.deleteVaultAndCommit(filepath.Join(r.dir, "accounts", id), func() error { return r.saveAccounts(l) }); err != nil {
+		return err
+	}
 	delete(r.pool.handles, id)
-	return r.saveAccounts(l)
+	return nil
+}
+
+func (r *Manager) deleteVaultAndCommit(dir string, commit func() error) error {
+	if remove := r.pool.removeVault; remove != nil {
+		if err := remove(dir); err != nil {
+			return err
+		}
+		return commit()
+	}
+	return deleteAccountVaultLocked(dir, commit)
 }
