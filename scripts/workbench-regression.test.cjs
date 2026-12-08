@@ -825,3 +825,24 @@ test('desktop-local artifacts reveal via the restricted bridge with truthful cap
   const pending=w.revealFile('dist/app.apk'),before=f.notices.length;chat='two';finish({ok:true});assert.equal(await pending,undefined);assert.equal(f.notices.length,before);
   const count=calls.length;await button.listeners.click();assert.equal(calls.length,count,'old conversation link cannot reveal');
 });
+
+test('Windows workspace roots accept native paths; POSIX roots keep rejecting backslashes',()=>{
+  const f=fixture(),local=f.context.window.BotsTeamMessages.localPath;
+  vm.runInContext(fs.readFileSync(path.join(__dirname,'../web/turn-changes.js'),'utf8'),f.context);
+  const receipt=f.context.window.BotsTeamTurnChanges.receiptPath;
+  for(const root of ['C:\\Users\\me\\proj','C:\\Users\\me\\proj\\','c:/users/me/proj']){
+    assert.equal(local('C:\\Users\\me\\proj\\src\\app.ts',root),'src/app.ts',root);
+    assert.equal(local('c:/users/ME/proj/src/app.ts',root),'src/app.ts',root);
+    assert.equal(local('src\\app.ts',root),'src/app.ts',root);
+    assert.equal(receipt('C:\\Users\\me\\proj\\src\\app.ts',root),'src/app.ts',root);
+    assert.equal(receipt('src\\app.ts',root),'src/app.ts',root);
+    for(const raw of ['D:\\other\\x.ts','C:\\Users\\me\\projX\\a.ts','..\\x','src\\..\\..\\x','\\\\server\\share\\x']) {
+      assert.equal(local(raw,root),null,`${root} ${raw}`); assert.equal(receipt(raw,root),null,`${root} ${raw}`);
+    }
+  }
+  assert.equal(local('\\\\nas\\team\\proj\\docs\\a.md','\\\\nas\\team\\proj'),'docs/a.md');
+  // macOS/Linux semantics are unchanged.
+  assert.equal(local('a\\b','/work/A'),null); assert.equal(receipt('a\\b','/work/A'),null);
+  assert.equal(receipt('/work/A/src/a.ts','/work/A'),'src/a.ts'); assert.equal(receipt('/WORK/A/src/a.ts','/work/A'),null);
+  assert.equal(local('/WORK/A/x','/work/A'),null);
+});

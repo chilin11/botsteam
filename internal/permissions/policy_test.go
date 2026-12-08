@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -36,7 +37,7 @@ func TestProjectPoliciesPersistAndRemainScopedRevocable(t *testing.T) {
 		t.Fatal(err)
 	}
 	st, _ := os.Stat(path)
-	if st.Mode().Perm() != 0600 {
+	if runtime.GOOS != "windows" && st.Mode().Perm() != 0600 { // Windows has no POSIX mode bits; the profile ACL keeps it private
 		t.Fatal("policy file is not private")
 	}
 	b = permissions.New(time.Second, nil)

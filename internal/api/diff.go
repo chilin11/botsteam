@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -155,7 +156,21 @@ func computeFileDiff(ctx context.Context, rootPath, name string) (*fileDiff, err
 	if baseErr != nil && !errors.Is(baseErr, errTooLarge) {
 		return nil, baseErr
 	}
+	if runtime.GOOS == "windows" && exists && tracked {
+		current = lfFromCheckout(current, base)
+	}
 	return buildFileDiff(name, current, exists, errors.Is(curErr, errTooLarge), base, tracked, errors.Is(baseErr, errTooLarge))
+}
+
+// lfFromCheckout compares a Windows working file as Git does: Git for Windows
+// checks LF blobs out as CRLF (core.autocrlf=true), while headBlob reads the
+// raw LF blob with system config disabled. Without this every line of every
+// tracked file would show as changed. Blobs that store CRLF are compared raw.
+func lfFromCheckout(current, base []byte) []byte {
+	if bytes.IndexByte(base, '\r') >= 0 || !bytes.Contains(current, []byte("\r\n")) || !isText(current) || !isText(base) {
+		return current
+	}
+	return bytes.ReplaceAll(current, []byte("\r\n"), []byte("\n"))
 }
 
 // buildFileDiff is shared by local and remote targets; inputs are already read.

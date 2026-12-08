@@ -7,7 +7,7 @@ const { randomBytes } = require('node:crypto');
 const { BrowserHost, trustedAppSender } = require('./browser-host.cjs');
 const { HostBridge } = require('./bridge.cjs');
 const { exportLegacyUI, pendingUIState, importUIState, safeWindowBounds, legacyWindowBounds } = require('./legacy-ui.cjs');
-const { gracefulQuit, GPU_FALLBACK_MARKER, gpuFallbackActive, renderCrashBreaker } = require('./lifecycle.cjs');
+const { gracefulQuit, rendererHasUnsavedChanges, GPU_FALLBACK_MARKER, gpuFallbackActive, renderCrashBreaker } = require('./lifecycle.cjs');
 const { userShellEnv } = require('./shell-path.cjs');
 const { desktopAddresses, copyRemoteAccessToken, copyRemoteConnection } = require('./remote-access.cjs');
 const { SSHVault } = require('./ssh-vault.cjs');
@@ -106,7 +106,8 @@ function menu(language) {
       command('stop', '停止当前对话', 'Stop Current Chat', 'CmdOrCtrl+.'),
     ] },
     { label: en ? 'Window' : '窗口', submenu: [{ role: 'minimize', label: en ? 'Minimize' : '最小化' },
-      { role: 'zoom', label: en ? 'Zoom' : '缩放' }, { role: 'togglefullscreen', label: en ? 'Toggle Full Screen' : '切换全屏' },
+      // 'zoom' maps to macOS performZoom and is inert on Windows.
+      ...(process.platform === 'win32' ? [] : [{ role: 'zoom', label: en ? 'Zoom' : '缩放' }]), { role: 'togglefullscreen', label: en ? 'Toggle Full Screen' : '切换全屏' },
       { type: 'separator' }, { role: 'close', label: en ? 'Close' : '关闭' }] },
   ]));
 }
@@ -124,17 +125,33 @@ function startBackend() {
     : path.join(root, process.platform === 'win32' ? `build/pi-engine-windows-${process.arch}/pi.exe` : 'resources/pi-engine/pi');
   const workspace = dataHome === legacy ? legacy : path.join(dataHome, 'Workspace');
   fs.mkdirSync(workspace, { recursive: true });
+  // Windows has no console for a GUI app: keep the backend's stderr so a failed
+  // start (port in use, database migration error) is diagnosable.
+  const backendLog = process.platform === 'win32' ? openBackendLog() : null;
   backend = spawn(binary, [`-addr=${address}`, '-open=false', `-db=${path.join(dataHome, 'botsteam.db')}`,
     `-data-dir=${path.join(dataHome, '.botsteam')}`, `-workspace=${workspace}`, `-pi=${pi}`,
     ...(process.platform === 'win32' ? ['-shutdown-on-stdin-eof'] : [])], {
     cwd: dataHome, env: { ...process.env, ...userShellEnv(), BOTSTEAM_BROWSER_HOST_TOKEN: hostToken },
-    windowsHide: true, stdio: [process.platform === 'win32' ? 'pipe' : 'ignore', 'ignore', 'ignore'],
+    windowsHide: true, stdio: [process.platform === 'win32' ? 'pipe' : 'ignore', 'ignore', backendLog?.fd ?? 'ignore'],
   });
-  backend.on('error', () => fail('Could not launch the bundled backend. Build the application first.'));
-  backend.on('exit', () => { if (!quitting) fail('Backend exited. Check the listen port and data directory. No existing data was replaced.'); });
+  if (backendLog) fs.closeSync(backendLog.fd); // The child owns its inherited handle.
+  const detail = () => backendLog ? `\n\nBackend log: ${backendLog.file}` : '';
+  backend.on('error', () => fail('Could not launch the bundled backend. Build the application first.' + detail()));
+  backend.on('exit', () => { if (!quitting) fail('Backend exited. Check the listen port and data directory. No existing data was replaced.' + detail()); });
 }
+const BACKEND_LOG_LIMIT = 4 * 1024 * 1024;
+function openBackendLog() {
+  try {
+    fs.mkdirSync(crashLogDir, { recursive: true, mode: 0o700 });
+    const file = path.join(crashLogDir, 'backend.log');
+    try { if (fs.statSync(file).size > BACKEND_LOG_LIMIT) fs.renameSync(file, `${file}.1`); } catch { /* First launch. */ }
+    return { fd: fs.openSync(file, 'a', 0o600), file };
+  } catch { return null; } // Logging must never block startup.
+}
+let failed = false;
 function fail(message) {
-  if (quitting) return;
+  if (quitting || (process.platform === 'win32' && failed)) return;
+  if (process.platform === 'win32') failed = true;
   dialog.showErrorBox('BotsTeam could not start', message);
   app.quit();
 }
@@ -300,9 +317,13 @@ const shutdown = gracefulQuit({
   app, getBackend: () => backend,
   canQuit: async () => {
     if (!win || win.isDestroyed()) return true;
-    let dirty = true;
-    try { dirty = await win.webContents.executeJavaScript('Boolean(window.BotsTeamHasUnsavedChanges?.())'); } catch { /* Ask rather than discard an unreadable editor. */ }
-    if (!dirty) return true;
+    if (process.platform === 'win32') {
+      if (!await rendererHasUnsavedChanges({ webContents: win.webContents, baseURL })) return true;
+    } else {
+      let dirty = true;
+      try { dirty = await win.webContents.executeJavaScript('Boolean(window.BotsTeamHasUnsavedChanges?.())'); } catch { /* Ask rather than discard an unreadable editor. */ }
+      if (!dirty) return true;
+    }
     return confirmDiscardChanges();
   },
   // Windows SIGTERM is abrupt termination. EOF on our private pipe lets Go drain

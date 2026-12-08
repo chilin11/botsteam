@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -37,8 +38,18 @@ var launchExtensions = map[string]bool{
 	".exe": true, ".com": true, ".bat": true, ".cmd": true, ".ps1": true, ".vbs": true, ".vbe": true, ".wsf": true, ".msi": true, ".msix": true, ".lnk": true, ".scr": true, ".reg": true,
 }
 
+// Windows has no executable bit, and ShellExecute also runs these types (or
+// mounts/installs them); they are refused only on Windows hosts.
+var windowsLaunchExtensions = map[string]bool{
+	".hta": true, ".cpl": true, ".msc": true, ".jse": true, ".pif": true, ".chm": true, ".hlp": true, ".appref-ms": true, ".application": true,
+	".msp": true, ".mst": true, ".msu": true, ".scf": true, ".sct": true, ".shb": true, ".shs": true, ".wsh": true, ".wsc": true, ".ws": true, ".inf": true, ".ins": true, ".isp": true,
+	".settingcontent-ms": true, ".library-ms": true, ".search-ms": true, ".searchconnector-ms": true, ".diagcab": true, ".diagpkg": true, ".website": true, ".xbap": true,
+	".appx": true, ".appxbundle": true, ".msixbundle": true, ".gadget": true, ".psm1": true, ".psd1": true, ".ps1xml": true, ".psc1": true, ".vb": true, ".xll": true,
+}
+
 func launchable(name string, mode os.FileMode) bool {
-	return launchExtensions[strings.ToLower(path.Ext(name))] || mode&0o111 != 0
+	ext := strings.ToLower(path.Ext(name))
+	return launchExtensions[ext] || mode&0o111 != 0 || runtime.GOOS == "windows" && windowsLaunchExtensions[ext]
 }
 
 func (s *Server) handleFileTarget(w http.ResponseWriter, r *http.Request) {

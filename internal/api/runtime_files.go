@@ -252,7 +252,7 @@ func (s *Server) serveRuntimeFile(ctx context.Context, w http.ResponseWriter, r 
 		mode = st.Mode().Perm()
 	}
 	if err == nil {
-		err = root.Chmod(tmp, mode)
+		err = root.Chmod(tmp, checkpointMode(mode))
 	}
 	// Catch non-cooperating editor/shell changes before publication. This is not
 	// an OS filesystem transaction; external writers still have a final race.
@@ -264,7 +264,11 @@ func (s *Server) serveRuntimeFile(ctx context.Context, w http.ResponseWriter, r 
 		}
 	}
 	if err == nil {
-		err = root.Rename(tmp, name)
+		err = publishCheckpoint(root, tmp, name, mode)
+	}
+	if windowsReplaceDenied(err) {
+		writeError(w, 423, windowsReplaceMessage)
+		return
 	}
 	if err != nil {
 		writeError(w, 500, "file write failed")

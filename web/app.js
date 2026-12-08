@@ -189,7 +189,9 @@
   function projectDisplayName(project) {
     if (!project) return t("brandTag");
     if (project.id === "proj_botsteam" && project.name === "botsteam (当前工作区)") {
-      const folder = (window.BotsTeamWorkspace.root(project) || "").split("/").filter(Boolean).at(-1);
+      const root = window.BotsTeamWorkspace.root(project) || "";
+      // Windows roots (C:\… or \\server\…) use "\" separators.
+      const folder = root.split(/^(?:[A-Za-z]:[\\/]|\\\\)/.test(root) ? /[\\/]/ : "/").filter(Boolean).at(-1);
       return folder && folder !== "Workspace" ? folder : t("brandTag");
     }
     return project.name || project.id;

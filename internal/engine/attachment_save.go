@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"path"
+	"runtime"
 	"strings"
 	"time"
 
@@ -114,12 +115,16 @@ const excludeLine = "/" + core.AttachmentUploadDir + "/"
 
 func (e *Engine) saveAttachment(ctx context.Context, s attachmentSaver, taskID, dir string, a core.Attachment) (string, error) {
 	open := func() (io.ReadCloser, error) { return e.store.AttachmentReader(ctx, taskID, a) }
+	base := a.Name
+	if _, local := s.(*localAttachmentSaver); local && runtime.GOOS == "windows" {
+		base = windowsFileName(base)
+	}
 	for attempt := 0; attempt < 2; attempt++ {
 		taken, err := s.taken(ctx, dir)
 		if err != nil {
 			return "", fmt.Errorf("cannot list %s: %w", dir, err)
 		}
-		name := freeAttachmentName(a.Name, taken)
+		name := freeAttachmentName(base, taken)
 		if name == "" {
 			return "", errors.New("too many files with this name in " + dir)
 		}
@@ -148,7 +153,7 @@ func freeAttachmentName(name string, taken map[string]bool) string {
 		if i > 1 {
 			candidate = fmt.Sprintf("%s (%d)%s", stem, i, ext)
 		}
-		if !taken[candidate] && !strings.HasPrefix(candidate, ".botsteam-upload-") {
+		if !taken[candidate] && !taken[foldedName(candidate)] && !strings.HasPrefix(candidate, ".botsteam-upload-") {
 			return candidate
 		}
 	}
@@ -183,6 +188,9 @@ func (l *localAttachmentSaver) taken(_ context.Context, dir string) (map[string]
 	}
 	for _, entry := range entries {
 		out[entry.Name()] = true
+		if runtime.GOOS == "windows" { // NTFS names are case-insensitive.
+			out[foldedName(entry.Name())] = true
+		}
 	}
 	return out, err
 }
@@ -218,6 +226,34 @@ func (l *localAttachmentSaver) save(ctx context.Context, dir, name string, _ int
 		return errAttachmentExists
 	}
 	return err
+}
+
+// foldedName is a case-insensitive lookup key that cannot collide with a real
+// file name; only Windows listings add it.
+func foldedName(name string) string { return "\x00" + strings.ToLower(name) }
+
+// windowsFileName makes an uploaded name creatable on Windows: characters
+// Win32 rejects become "_", trailing dots/spaces are dropped and reserved
+// device names (CON, NUL.txt, COM1.log…) get a "_" prefix.
+func windowsFileName(name string) string {
+	name = strings.Map(func(r rune) rune {
+		if r < 32 || strings.ContainsRune(`<>:"|?*\/`, r) {
+			return '_'
+		}
+		return r
+	}, name)
+	name = strings.TrimRight(name, " .")
+	stem, _, _ := strings.Cut(name, ".")
+	switch strings.ToUpper(strings.TrimRight(stem, " ")) {
+	case "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$",
+		"COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "COM¹", "COM²", "COM³",
+		"LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9", "LPT¹", "LPT²", "LPT³":
+		name = "_" + name
+	}
+	if name == "" {
+		return "_"
+	}
+	return name
 }
 
 func (l *localAttachmentSaver) exclude(context.Context) {

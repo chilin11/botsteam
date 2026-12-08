@@ -69,7 +69,11 @@
     const redact = value => window.BotsTeamActivity?.redact(value) ?? String(value || "");
     const resource = redact(request.resource), root = (options.root || "").replace(/\/$/, "");
     ref.title.textContent = options.capability;
-    ref.resource.textContent = ["file_read", "file_write"].includes(request.capability) && root && resource.startsWith(root + "/") ? resource.slice(root.length + 1) : resource;
+    // Windows roots (C:\… or \\server\…) report "\" paths, compared case-insensitively.
+    const windowsRoot = /^(?:[A-Za-z]:[\\/]|\\\\)/.test(root), winRoot = root.replace(/\\/g, "/").replace(/\/+$/, "");
+    const under = windowsRoot ? resource.replace(/\\/g, "/").toLowerCase().startsWith(winRoot.toLowerCase() + "/")
+      : resource.startsWith(root + "/");
+    ref.resource.textContent = ["file_read", "file_write"].includes(request.capability) && root && under ? resource.slice((windowsRoot ? winRoot : root).length + 1) : resource;
     ref.resource.title = resource;
     ref.card.dataset.ownerName = options.name || request.employee_id; ref.card.dataset.employeeId = request.employee_id; ref.card.dataset.taskId = request.task_id;
     ref.attribution.textContent = [ref.card.dataset.ownerName, options.taskTitle].filter(Boolean).join(" · ");

@@ -31,8 +31,17 @@ func (s *Store) retireMacHostSeed() error {
 	if err != nil {
 		return err
 	}
-	if err = snapshotMemoryTx(ctx, tx, m); err != nil {
+	// Databases created by earlier releases already hold this revision's
+	// snapshot (snapshotLegacyMemories ran on every previous start). Keep that
+	// original record; a duplicate insert would abort startup on upgrade.
+	var baseline bool
+	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM memory_revisions WHERE memory_id=? AND revision=?)`, m.ID, m.Revision).Scan(&baseline); err != nil {
 		return err
+	}
+	if !baseline {
+		if err = snapshotMemoryTx(ctx, tx, m); err != nil {
+			return err
+		}
 	}
 	m.Verification = core.VerificationStale
 	m.Revision++

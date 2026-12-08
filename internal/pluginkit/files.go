@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 
@@ -24,6 +25,9 @@ func Protected(name string) bool {
 		if p == ".git" || p == ".botsteam" || p == ".pi" || p == ".ssh" || p == ".aws" || p == ".gnupg" || strings.HasPrefix(p, ".env") || p == "auth.json" || p == "models.json" || p == "models-store.json" || p == "credentials" || p == "credentials.json" || p == "botsteam" && appDataParents[parent] {
 			return true
 		}
+		if runtime.GOOS == "windows" && shortNameAlias(p) {
+			return true
+		}
 		parent = p
 	}
 	lower := strings.ToLower(name)
@@ -33,6 +37,24 @@ func Protected(name string) bool {
 		}
 	}
 	return false
+}
+
+// shortNameAlias reports a component shaped like a Windows 8.3 short name
+// (GIT~1, ENV~1.LOC, CREDEN~1.JSO). NTFS resolves these to long names, so a
+// name-only denylist cannot tell what they reach (.git, .env, .ssh); deny
+// them on Windows, as git does with core.protectNTFS.
+func shortNameAlias(part string) bool {
+	base, ext, _ := strings.Cut(part, ".")
+	tilde := strings.LastIndexByte(base, '~')
+	if tilde <= 0 || tilde == len(base)-1 || len(base) > 8 || len(ext) > 3 || strings.Contains(ext, ".") {
+		return false
+	}
+	for _, r := range base[tilde+1:] {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // SkipDirs are never descended into by Walk: dependency trees, build output

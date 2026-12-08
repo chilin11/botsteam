@@ -7,9 +7,14 @@
   const VISIBLE = 12;
   // These are literal filenames from tools, not Markdown URLs (# and % are data).
   function receiptPath(value, root) {
+    // Windows workspaces (C:\… or \\server\… roots) report native "\" paths and
+    // compare case-insensitively; POSIX roots keep the strict rules.
+    const windows = /^(?:[A-Za-z]:[\\/]|\\\\)/.test(String(root || ""));
+    if (windows && typeof value === "string") value = value.replace(/\\/g, "/");
     if (typeof value !== "string" || /[\\\x00-\x1f]|\[(?:bounded|redacted)\]/.test(value)) return null;
     const prefix = String(root || "").replace(/\\/g, "/").replace(/\/+$/, "");
-    const path = (prefix && value.startsWith(prefix + "/") ? value.slice(prefix.length+1) : value).replace(/^(\.\/)+/, "");
+    const under = prefix && (windows ? value.toLowerCase().startsWith(prefix.toLowerCase() + "/") : value.startsWith(prefix + "/"));
+    const path = (under ? value.slice(prefix.length+1) : value).replace(/^(\.\/)+/, "");
     return path.length <= 512 && !/[\\:\x00-\x1f]/.test(path) && path.split("/").every(part => part && part !== "." && part !== "..") ? path : null;
   }
   class TurnChanges {

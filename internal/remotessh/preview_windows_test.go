@@ -34,3 +34,22 @@ func TestWindowsPreviewPowerShellUsesPortAndStops(t *testing.T) {
 		t.Fatalf("cleanup: %+v", st)
 	}
 }
+
+func TestWindowsPreviewKeepsUTF8Output(t *testing.T) {
+	p, err := StartPreviewProcess(t.TempDir(), `Write-Output '预览-中文-ok'; Start-Sleep -Seconds 30`, 43211, os.Environ())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+	defer p.Stop(ctx)
+	for deadline := time.Now().Add(8 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		st := p.Status()
+		if strings.Contains(st.Output, "预览-中文-ok") {
+			break
+		}
+		if !st.Running || time.Now().After(deadline) {
+			t.Fatalf("preview output = %q (running=%v)", st.Output, st.Running)
+		}
+	}
+}

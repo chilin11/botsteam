@@ -2,13 +2,13 @@
 (function () {
   "use strict";
   const node = (tag, cls, text) => { const el = document.createElement(tag); el.className = cls || ""; if (text !== undefined) el.textContent = text; return el; };
-  function localPath(value, root = "") {
-    let path;
+  function localPath(value, root = "") { // Windows roots (C:\…, \\server\…): native "\" paths, case-insensitive root; POSIX rules unchanged.
+    let path, win = /^(?:[A-Za-z]:[\\/]|\\\\)/.test(root);
     try { path = decodeURIComponent(value); } catch { return null; }
-    path = path.split("#")[0];
-    if (root && path.startsWith(root.replace(/\/$/, "") + "/")) path = path.slice(root.replace(/\/$/, "").length + 1);
+    path = path.split("#")[0]; const base = (win ? root.replace(/\\/g, "/") : root || "").replace(win ? /\/+$/ : /\/$/, "");
+    if (win) path = path.replace(/\\/g, "/"); if (root && (win ? path.toLowerCase().startsWith(base.toLowerCase() + "/") : path.startsWith(base + "/"))) path = path.slice(base.length + 1);
     path = path.replace(/^(\.\/)+/, "");
-    if (!path || path.startsWith("/") || /[\\?\x00-\x1f]/.test(path) || /^[a-z][a-z\d+.-]*:/i.test(path) || path.split("/").some(part => part === "..")) return null;
+    if (!path || path.startsWith("/") || /[\\?\x00-\x1f]/.test(path) || (win && path.includes(":")) || /^[a-z][a-z\d+.-]*:/i.test(path) || path.split("/").some(part => part === "..")) return null;
     return path;
   }
   function sanitizeUrl(raw) {
@@ -483,7 +483,7 @@
         if (!current()) return;
         if (action === "preview") return await this.openArtifact(path);
         if (action === "copy-full" || action === "copy-relative") {
-          const text = action === "copy-full" && root ? `${root.replace(/\/$/, "")}/${path}` : path;
+          const text = action !== "copy-full" || !root ? path : /^(?:[A-Za-z]:[\\/]|\\\\)/.test(root) ? `${root.replace(/\//g, "\\").replace(/\\+$/, "")}\\${path.replace(/\//g, "\\")}` : `${root.replace(/\/$/, "")}/${path}`;
           if (!navigator.clipboard?.writeText) throw new Error(this.text("无法访问剪贴板", "Clipboard unavailable"));
           await navigator.clipboard.writeText(text);
           if (current()) this.options.notice(this.text(`已复制路径：${text}`, `Copied path: ${text}`));

@@ -107,3 +107,10 @@ smoke 必须对**已打包** backend 验证 SQLite 可用、bundled Pi 能启动
 - macOS：现有测试/race/vet、App/DMG/archive 构建成功。
 - Windows ZIP 与 macOS DMG 的上传均因 `Artifact storage quota has been hit` 失败；该次 Artifacts API 数量为 **0**，不能把 runner 上生成文件称为已交付下载。
 - 原生运行暴露并修正：同 tick/时钟回拨的记忆替换修订保护、用量测试对数组顺序的误假设、Windows 隐藏页截图缺少活动合成器，以及 packager 缺少 author 时的 CompanyName 推断失败。未放宽 deadline、截图大小或安全限制。
+
+## Windows 桌面排查提示
+
+- 下载便携 ZIP 后先完整解压，再运行 `BotsTeam.exe`；不要只复制 exe。升级不需要删除 `%APPDATA%\BotsTeam`，旧库升级会保留已有的记忆修订记录。
+- 若启动失败，查看 `%APPDATA%\BotsTeam\Desktop\logs\backend.log`。默认端口 `8099` 被占用时，可在 PowerShell 中设置 `$env:BOTSTEAM_ADDR='127.0.0.1:18109'`，再启动程序；这是本机访问地址，不提供局域网连接。
+- 本地预览命令使用 Windows PowerShell 5.1。若系统策略不允许运行 `npm.ps1`，预览命令可填 `npm.cmd run dev`；应用不会更改 PowerShell 的执行策略。
+- Windows 仍不提供桌面 Computer Use、受管 Bash 后台任务和基于 PTY 的 Pi 订阅登录。Windows 客户端可连接 Linux/macOS SSH 工作区，但 Windows 不能作为 SSH 工作区的目标主机。附件写入项目需要文件系统支持硬链接。

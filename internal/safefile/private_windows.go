@@ -91,7 +91,12 @@ func CheckPrivateWindowsPath(path string, st os.FileInfo, dir bool) error {
 	if err != nil {
 		return err
 	}
-	if owner == nil || !owner.Equals(user.User.Sid) {
+	// Files written by child processes (pi.exe session logs, `pi mcp login`
+	// tokens) get the token's default owner, which for an elevated
+	// administrator is BUILTIN\Administrators. An elevated process already holds
+	// that group's rights, so this owner is not a weaker boundary than the user.
+	adminOwner := owner != nil && owner.IsWellKnown(windows.WinBuiltinAdministratorsSid) && token.IsElevated()
+	if owner == nil || !owner.Equals(user.User.Sid) && !adminOwner {
 		return fmt.Errorf("private storage owner SID mismatch")
 	}
 	acl, _, err := sd.DACL()
@@ -124,7 +129,7 @@ func CheckPrivateWindowsPath(path string, st os.FileInfo, dir bool) error {
 			if !sid.IsValid() || uintptr(ace.Header.AceSize) < unsafe.Offsetof(ace.SidStart)+uintptr(sid.Len()) {
 				return fmt.Errorf("invalid private storage SID")
 			}
-			if !sid.Equals(owner) && !sid.IsWellKnown(windows.WinLocalSystemSid) && !sid.IsWellKnown(windows.WinBuiltinAdministratorsSid) {
+			if !sid.Equals(owner) && !sid.Equals(user.User.Sid) && !sid.IsWellKnown(windows.WinLocalSystemSid) && !sid.IsWellKnown(windows.WinBuiltinAdministratorsSid) {
 				return fmt.Errorf("private storage DACL grants another account access")
 			}
 		default:

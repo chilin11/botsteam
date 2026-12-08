@@ -87,6 +87,22 @@ function gracefulQuit({ app, getBackend, prepare, canQuit = async () => true, on
     },
   };
 }
+// Whether quitting could discard renderer edits. A page that never reached the
+// app origin (startup failed before load) has none, and executeJavaScript on it
+// never settles, which would hang the quit while holding the single-instance
+// lock. An unreadable or slow probe still answers "maybe" so the user is asked.
+async function rendererHasUnsavedChanges({ webContents, baseURL, timeoutMs = 3000, setTimer = setTimeout, clearTimer = clearTimeout }) {
+  let loaded = false;
+  try { loaded = new URL(webContents.getURL()).origin === new URL(baseURL).origin; } catch { /* Never navigated. */ }
+  if (!loaded) return false;
+  let timer;
+  try {
+    return Boolean(await Promise.race([
+      webContents.executeJavaScript('Boolean(window.BotsTeamHasUnsavedChanges?.())'),
+      new Promise((_, reject) => { timer = setTimer(() => reject(new Error('unsaved-changes probe timed out')), timeoutMs); }),
+    ]));
+  } catch { return true; } finally { clearTimer(timer); }
+}
 // Presence of this userData file means: start with hardware acceleration disabled.
 const GPU_FALLBACK_MARKER = 'gpu-fallback.json';
 function gpuFallbackActive({ fs, file }) {
@@ -142,4 +158,4 @@ function renderCrashBreaker({ threshold = 5, stableMs = 10 * 60 * 1000, fallback
     },
   };
 }
-module.exports = { stopOwnedBackend, gracefulQuit, GPU_FALLBACK_MARKER, gpuFallbackActive, renderCrashBreaker };
+module.exports = { stopOwnedBackend, gracefulQuit, rendererHasUnsavedChanges, GPU_FALLBACK_MARKER, gpuFallbackActive, renderCrashBreaker };

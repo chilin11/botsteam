@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -24,7 +25,7 @@ func TestDefaultModePersistsAndAppliesToNewConversations(t *testing.T) {
 		t.Fatal(err)
 	}
 	info, err := os.Stat(path + ".default")
-	if err != nil || info.Mode().Perm() != 0600 {
+	if err != nil || runtime.GOOS != "windows" && info.Mode().Perm() != 0600 { // Windows has no POSIX mode bits; the profile ACL keeps it private
 		t.Fatal("default not private", err)
 	}
 	b = permissions.New(time.Second, nil)

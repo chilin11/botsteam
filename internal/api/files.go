@@ -260,15 +260,19 @@ func (s *Server) handleSaveFile(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		err = closeErr
 	}
+	mode := os.FileMode(0644)
 	if err == nil {
-		mode := os.FileMode(0644)
 		if st, e := root.Stat(req.Path); e == nil {
 			mode = st.Mode().Perm()
 		}
-		err = root.Chmod(tmp, mode)
+		err = root.Chmod(tmp, checkpointMode(mode))
 	}
 	if err == nil {
-		err = root.Rename(tmp, req.Path)
+		err = publishCheckpoint(root, tmp, req.Path, mode)
+	}
+	if windowsReplaceDenied(err) {
+		writeError(w, 423, windowsReplaceMessage)
+		return
 	}
 	if err != nil {
 		writeError(w, 500, "save failed")

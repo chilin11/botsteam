@@ -1,0 +1,18 @@
+# Keep LF working trees on every OS; the index is already LF, so macOS/Linux
+# checkouts are unchanged. Without this, Git for Windows (core.autocrlf=true)
+# checks out CRLF, which breaks source hashing (pi-engine verify) and tests that
+# slice sources on "\n".
+* text=auto eol=lf
+# Windows batch files keep following core.autocrlf, as before.
+*.bat text -eol
+
+*.png binary
+*.icns binary
+*.ico binary
+*.wasm binary
+*.gz binary
+*.zip binary
+*.jar binary
+*.node binary
+resources/packaging/PkgInfo binary
+resources/pi-engine/pi binary
