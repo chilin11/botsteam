@@ -197,7 +197,7 @@ func TestMemoryPromptPreparationCrashAndLostAcknowledgement(t *testing.T) {
 	e.jobs[task.ID] = j
 	defer delete(e.jobs, task.ID)
 	old := memoryCheckpoint{Initialized: true, Pins: map[string]int{"previous-reference": 1}}
-	plan := sessionPlan{dir: t.TempDir(), id: "session-memory", kind: sessionNewTurn, marker: sessionMarker{TaskID: task.ID, Memory: &old}}
+	plan := sessionPlan{dir: filepath.Join(t.TempDir(), "private-history"), id: "session-memory", kind: sessionNewTurn, marker: sessionMarker{TaskID: task.ID, Memory: &old}}
 	e.beginMemoryContext(j, plan)
 	packet := memoryBoundary{Note: memoryBoundaryNote, next: memoryCheckpoint{Initialized: true, Pins: map[string]int{"new-reference": 2}}, References: []recalledMemory{{ID: "new-reference", Revision: 2}}}
 	e.stageMemoryPrompt(ctx, j, plan, plan.marker, packet)

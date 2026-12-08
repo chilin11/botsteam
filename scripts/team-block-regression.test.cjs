@@ -494,3 +494,194 @@ test('the shared conversation shows only the main-chat sentence of a report, liv
     item.expand.listeners.click();assert.doesNotMatch(bodies(item).join('\n'),/FINAL_RECOMMENDATION/);
   }
 });
+
+test('complex horizontal DAG skip edges use clear inner gaps or bottom bypass instead of the top header boundary',()=>{
+  const pathYs = d => {
+    const ys = [];
+    const tokens = String(d).match(/[MLHVQCZ]|-?\d+(?:\.\d+)?/g) || [];
+    let cmd = '', i = 0;
+    while (i < tokens.length) {
+      if (/^[A-Z]$/.test(tokens[i])) { cmd = tokens[i++]; continue; }
+      if (cmd === 'H') { i++; }
+      else if (cmd === 'V') { ys.push(Number(tokens[i++])); }
+      else if (cmd === 'M' || cmd === 'L') { i++; ys.push(Number(tokens[i++])); }
+      else if (cmd === 'Q') { i++; ys.push(Number(tokens[i++])); i++; ys.push(Number(tokens[i++])); }
+      else if (cmd === 'C') { i++; ys.push(Number(tokens[i++])); i++; ys.push(Number(tokens[i++])); i++; ys.push(Number(tokens[i++])); }
+      else i++;
+    }
+    return ys;
+  };
+  const rootTask = {id:'root',assigned_employee_id:'leader',status:'pending',phase:'waiting_children'};
+
+  // 1) PS5 Batch 2 topology: cpp -> [qml, build] -> review, plus skip edge cpp -> review.
+  //    The skip edge must pass straight through the open middle gap between qml and build,
+  //    never shooting up into the top lane headers, and the 3 incoming arrows must spread out.
+  {
+    const {block} = ui(), root = block.create();
+    const batch2 = {tasks:[
+      {key:'cpp',task_id:'cpp',assigned_employee_id:'be',title:'C++ wiring'},
+      {key:'qml',task_id:'qml',assigned_employee_id:'fe',title:'QML wiring',depends_on:['cpp']},
+      {key:'build',task_id:'build',assigned_employee_id:'be',title:'Build & CI',depends_on:['cpp']},
+      {key:'review',task_id:'rv',assigned_employee_id:'rv',title:'Review',kind:'review',depends_on:['cpp','qml','build']},
+    ]};
+    const tasks = [rootTask, child('cpp','be',{status:'completed'}), child('qml','fe',{status:'running',dependency_task_ids:['cpp']}), child('build','be',{status:'running',dependency_task_ids:['cpp']}), child('rv','rv',{kind:'review',dependency_task_ids:['cpp','qml','build']})];
+    block.update(root,{plan:batch2,tasksByID:byID(tasks),rootID:'root',latest:true,english:true});
+    const graph = root._structure;
+    const skip = [...graph.paths.values()].find(p => p.edge.from === 'cpp' && p.edge.to === 'rv');
+    const qmlBox = graph.items.get('qml').button.style, buildBox = graph.items.get('build').button.style;
+    const qmlBottom = parseFloat(qmlBox.top) + parseFloat(qmlBox.height), buildTop = parseFloat(buildBox.top);
+    const ys = pathYs(skip.path.getAttribute('d'));
+    assert.ok(ys.every(y => y > qmlBottom && y < buildTop), `expected skip edge between qml (${qmlBottom}) and build (${buildTop}), got d=${skip.path.getAttribute('d')}`);
+    assert.match(skip.path.getAttribute('d'), /^M[\d.]+,[\d.]+ H[\d.]+$/, 'unobstructed centered skip edge should stay straight');
+    // Three incoming arrows to rv should land at distinct Y coordinates (no overlapping arrowheads).
+    const tips = [...graph.paths.values()].filter(p => p.edge.to === 'rv').map(p => p.arrow.getAttribute('d'));
+    assert.equal(new Set(tips).size, 3, 'incoming arrowheads should spread across distinct ports');
+  }
+
+  // 2) Single-row chain with skip edge (research -> design -> arch, plus research -> arch):
+  //    Must route cleanly below the cards in the bottom channel and expand canvas height,
+  //    never colliding with top lane headings (y <= 46).
+  {
+    const {block} = ui(), root = block.create();
+    const chain = {tasks:[
+      {key:'r',task_id:'r',assigned_employee_id:'be',title:'Research'},
+      {key:'d',task_id:'d',assigned_employee_id:'fe',title:'Design',depends_on:['r']},
+      {key:'a',task_id:'a',assigned_employee_id:'db',title:'Architecture',depends_on:['r','d']},
+    ]};
+    const tasks = [rootTask, child('r','be',{status:'completed'}), child('d','fe',{status:'completed',dependency_task_ids:['r']}), child('a','db',{status:'running',dependency_task_ids:['r','d']})];
+    block.update(root,{plan:chain,tasksByID:byID(tasks),rootID:'root',latest:true,english:true});
+    const graph = root._structure;
+    const skip = [...graph.paths.values()].find(p => p.edge.from === 'r' && p.edge.to === 'a');
+    const dBox = graph.items.get('d').button.style, dBottom = parseFloat(dBox.top) + parseFloat(dBox.height);
+    const ys = pathYs(skip.path.getAttribute('d'));
+    assert.ok(Math.min(...ys) >= 50, `skip edge must never touch top header area: d=${skip.path.getAttribute('d')}`);
+    assert.ok(Math.max(...ys) > dBottom, `1-row skip edge should route below blocking card (${dBottom}): d=${skip.path.getAttribute('d')}`);
+    assert.ok(parseFloat(graph.canvas.style.height) >= Math.max(...ys) + 16, 'canvas height must expand to keep bottom channel padded');
+  }
+
+  // 3) Three-row middle column (a -> [m0, m1, m2] -> z, plus a -> z):
+  //    a -> z is blocked straight-through by m1, so it must route through an inner row gap
+  //    (between m0/m1 or m1/m2) rather than jumping to the top boundary.
+  {
+    const {block} = ui(), root = block.create();
+    const three = {tasks:[
+      {key:'a',task_id:'a',assigned_employee_id:'be',title:'Start'},
+      {key:'m0',task_id:'m0',assigned_employee_id:'fe',title:'Mid 0',depends_on:['a']},
+      {key:'m1',task_id:'m1',assigned_employee_id:'be',title:'Mid 1',depends_on:['a']},
+      {key:'m2',task_id:'m2',assigned_employee_id:'db',title:'Mid 2',depends_on:['a']},
+      {key:'z',task_id:'z',assigned_employee_id:'rv',title:'Finish',kind:'review',depends_on:['a','m0','m1','m2']},
+    ]};
+    const tasks = [rootTask, child('a','be',{status:'completed'}), child('m0','fe',{dependency_task_ids:['a']}), child('m1','be',{dependency_task_ids:['a']}), child('m2','db',{dependency_task_ids:['a']}), child('z','rv',{kind:'review',dependency_task_ids:['a','m0','m1','m2']})];
+    block.update(root,{plan:three,tasksByID:byID(tasks),rootID:'root',latest:true,english:true});
+    const graph = root._structure;
+    const skip = [...graph.paths.values()].find(p => p.edge.from === 'a' && p.edge.to === 'z');
+    const m0Bottom = parseFloat(graph.items.get('m0').button.style.top) + parseFloat(graph.items.get('m0').button.style.height);
+    const m2Top = parseFloat(graph.items.get('m2').button.style.top);
+    const ys = pathYs(skip.path.getAttribute('d'));
+    assert.ok(ys.every(y => y > m0Bottom && y < m2Top), `3-row skip edge should stay inside an inner row gap (${m0Bottom}..${m2Top}), got d=${skip.path.getAttribute('d')}`);
+  }
+});
+
+test('pipeline nodes display real deduplicated step counts, live activity and todo progress in place',()=>{
+  const {Messages} = load(), projection = new Messages();
+  const todos = { 'c-be': [{content:'Wire service',status:'completed'},{content:'Edit dx12fg.cpp',status:'in_progress'},{content:'Syntax check',status:'pending'}] };
+  const {block} = ui({ projection, todos: id => todos[id] });
+  // Pass todos hook through block.o (as app.js wires it).
+  block.o.todos = id => todos[id];
+  const root = block.create();
+  const rootTask = {id:'root',assigned_employee_id:'leader',status:'pending',phase:'waiting_children'};
+  const tasks = [rootTask, child('c-fe','fe',{status:'pending'}), child('c-be','be',{status:'running'}), child('c-rv','rv',{kind:'review'})];
+  const emit = (id, taskID, type, payload) => {
+    const ev = {id, task_id: taskID, run_id: 'r1', type, payload: JSON.stringify(payload), created_at: '2026-01-01T00:00:05Z'};
+    projection.ingest(ev);
+    projection.ingest(ev); // duplicate replay must not double-count steps
+  };
+
+  emit(1, 'c-be', 'run_starting', {});
+  emit(2, 'c-be', 'tool_execution_start', {toolCallId:'tc1', toolName:'read', args:{path:'gui/src/dx12fg.cpp'}});
+  emit(3, 'c-be', 'tool_execution_end', {toolCallId:'tc1', toolName:'read'});
+  emit(4, 'c-be', 'tool_execution_start', {toolCallId:'tc2', toolName:'edit', args:{path:'gui/src/dx12fg.cpp'}});
+
+  render(block, root, tasks, {english: true});
+  const graph = root._structure;
+  const be = graph.items.get('c-be'), fe = graph.items.get('c-fe'), hub = graph.items.get('root');
+  assert.equal(be.steps.hidden, false);
+  assert.equal(be.steps.textContent, '2 steps');
+  assert.equal(be.status.textContent, 'Edit · gui/src/dx12fg.cpp (1/3)');
+  assert.match(be.button.title, /2 steps run · Checklist 1\/3/);
+  assert.equal(fe.steps.hidden, true, 'queued node with 0 steps hides the step pill');
+  assert.equal(hub.steps.hidden, true, 'coordinator hub never shows a step pill');
+
+  // Step 3 arrives while still running: updates in place without touching DOM identity or SVG paths.
+  const prevButton = be.button, prevStatus = be.status, prevPath = [...graph.paths.values()][0].path;
+  emit(5, 'c-be', 'tool_execution_end', {toolCallId:'tc2', toolName:'edit'});
+  emit(6, 'c-be', 'tool_execution_start', {toolCallId:'tc3', toolName:'bash', args:{command:'go test ./...'}});
+  render(block, root, tasks, {english: false});
+  assert.equal(graph.items.get('c-be').button, prevButton);
+  assert.equal(graph.items.get('c-be').status, prevStatus);
+  assert.equal([...graph.paths.values()][0].path, prevPath);
+  assert.equal(be.steps.textContent, '3 步');
+  assert.equal(be.status.textContent, '命令 · go test ./...（1/3）');
+
+  // Once settled, total step count remains visible while status returns to Done / 已完成.
+  emit(7, 'c-be', 'tool_execution_end', {toolCallId:'tc3', toolName:'bash'});
+  emit(8, 'c-be', 'task_completed', {reply:'Done.'});
+  render(block, root, tasks.map(t => t.id === 'c-be' ? {...t, status:'completed'} : t), {english: false});
+  assert.equal(be.steps.hidden, false);
+  assert.equal(be.steps.textContent, '3 步');
+  assert.equal(be.status.textContent, '已完成');
+});
+
+test('pipeline command deck renders stage columns, header progress rail, in-card micro-meters, and GPU-safe CSS', () => {
+  const {Messages} = load(), projection = new Messages();
+  const todos = { 'c-be': [{content:'A',status:'completed'},{content:'B',status:'in_progress'}] };
+  const {block} = ui({ projection });
+  block.o.todos = id => todos[id];
+  const root = block.create();
+  const rootTask = {id:'root',assigned_employee_id:'leader',status:'pending',phase:'waiting_children'};
+  const tasks = [
+    rootTask,
+    child('c-fe','fe',{status:'completed'}),
+    child('c-be','be',{status:'running'}),
+    child('c-rv','rv',{kind:'review',status:'pending',phase:'waiting_dependency'}),
+  ];
+  projection.ingest({id:1,task_id:'c-be',run_id:'r1',type:'tool_execution_start',payload:JSON.stringify({toolCallId:'tc1',toolName:'read',args:{path:'a.go'}})});
+  render(block, root, tasks, {english: true});
+  const graph = root._structure;
+
+  // Stage column backdrops exist in horizontal mode and track real lane states.
+  assert.equal(graph.cols.length, 3);
+  assert.equal(graph.cols[0].dataset.laneState, 'coordinator');
+  assert.equal(graph.cols[1].dataset.laneState, 'running');
+  assert.equal(graph.cols[2].dataset.laneState, 'idle');
+  assert.equal(graph.lanes[1].dataset.laneState, 'running');
+
+  // Header progress rail reflects 1/3 done + 1/3 running (pure scaleX transform).
+  assert.equal(graph.progressTrack.dataset.tone, 'running');
+  assert.equal(graph.progressDone.style.transform, `scaleX(${1 / 3})`);
+  assert.equal(graph.progressLive.style.transform, `scaleX(${1 / 3})`);
+
+  // In-card micro-meters: ratio for todos, done for completed, hidden for queued & coordinator.
+  assert.equal(graph.items.get('c-be').meter.hidden, false);
+  assert.equal(graph.items.get('c-be').meter.dataset.mode, 'ratio');
+  assert.equal(graph.items.get('c-be').meterBar.style.transform, 'scaleX(0.5)');
+  assert.equal(graph.items.get('c-fe').meter.hidden, false);
+  assert.equal(graph.items.get('c-fe').meter.dataset.mode, 'done');
+  assert.equal(graph.items.get('c-rv').meter.hidden, true);
+  assert.equal(graph.items.get('root').meter.hidden, true);
+
+  // Footer telemetry summarizes real settled count and total steps.
+  assert.equal(graph.telemetry.hidden, false);
+  assert.equal(graph.telemetry.textContent, '1/3 done · 1 step');
+
+  // Narrow vertical mode cleans up horizontal column backdrops cleanly.
+  graph.el.clientWidth = 420;
+  graph.reflow();
+  assert.equal(graph.el.dataset.axis, 'vertical');
+  assert.equal(graph.cols.length, 0);
+
+  // GPU budget guard on team-block.css: never introduce CSS filter or backdrop-filter in the diagram.
+  const css = fs.readFileSync(path.join(__dirname, '../web/team-block.css'), 'utf8');
+  assert.doesNotMatch(css, /\bbackdrop-filter\s*:/, 'diagram must not use backdrop-filter (GPU readback)');
+  assert.doesNotMatch(css, /(?:^|[;{\s])filter\s*:/, 'diagram must not use CSS filter (per-frame rasterization)');
+});

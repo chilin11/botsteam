@@ -66,6 +66,7 @@ type Engine struct {
 	store                  *store.Store
 	opts                   Options
 	sem                    chan struct{}
+	slots                  *slotScheduler
 	mu                     sync.Mutex
 	jobs                   map[string]*job // registered before dispatch, including queued tasks
 	activeRuns             map[string]*piruntime.Client
@@ -104,7 +105,7 @@ func NewEngine(s *store.Store, opts Options) *Engine {
 	if opts.CleanupTimeout <= 0 {
 		opts.CleanupTimeout = 10 * time.Second
 	}
-	e := &Engine{store: s, opts: opts, sem: make(chan struct{}, opts.MaxConcurrentRuns), jobs: map[string]*job{}, activeRuns: map[string]*piruntime.Client{}, stopping: map[string]bool{}, roots: map[string]*rootLease{}, changed: make(chan struct{}), subscribers: map[chan core.Event]struct{}{}}
+	e := &Engine{store: s, opts: opts, sem: make(chan struct{}, opts.MaxConcurrentRuns), slots: newSlotScheduler(opts.MaxConcurrentRuns), jobs: map[string]*job{}, activeRuns: map[string]*piruntime.Client{}, stopping: map[string]bool{}, roots: map[string]*rootLease{}, changed: make(chan struct{}), subscribers: map[chan core.Event]struct{}{}}
 	e.remoteReservations = map[string]func(){}
 	e.cacheWindows = newCacheWindows(opts.SessionDir)
 	e.idleCompact = newIdleCompactionState(opts.SessionDir)
@@ -467,7 +468,26 @@ func (e *Engine) ActiveCount() int {
 	}
 	return n
 }
-func (e *Engine) ConcurrencyLimit() int { return cap(e.sem) }
+func (e *Engine) schedulerLocked() *slotScheduler {
+	if e.slots == nil {
+		limit := cap(e.sem)
+		if limit <= 0 {
+			limit = 2
+		}
+		e.slots = newSlotScheduler(limit)
+	}
+	return e.slots
+}
+
+func (e *Engine) scheduler() *slotScheduler {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.schedulerLocked()
+}
+
+func (e *Engine) ConcurrencyLimit() int { return e.scheduler().stats().Limit }
+
+func (e *Engine) SchedulerStats() SchedulerStats { return e.scheduler().stats() }
 
 // RuntimeActivity distinguishes live local work from reserved cleanup fences.
 // ActiveCount remains the scheduler reservation count for existing callers.
@@ -680,9 +700,15 @@ type rootLease struct {
 }
 
 // Different conversations can share a workspace subject to the global run
-// limit. Same-conversation ordering is enforced separately.
+// limit, with priority and per-project fairness enforced by slotScheduler.
+// Same-conversation ordering is enforced separately.
 func (e *Engine) acquireLane(ctx context.Context, root string, onSlotWait func()) (func(), error) {
+	return e.acquireLaneClass(ctx, root, "", slotInteractive, onSlotWait)
+}
+
+func (e *Engine) acquireLaneClass(ctx context.Context, root, projectID string, class slotClass, onSlotWait func()) (func(), error) {
 	e.mu.Lock()
+	sched := e.schedulerLocked()
 	if l := e.roots[root]; l != nil {
 		l.count++
 	} else {
@@ -699,25 +725,23 @@ func (e *Engine) acquireLane(ctx context.Context, root string, onSlotWait func()
 		e.signalLocked()
 		e.mu.Unlock()
 	}
-	select {
-	case e.sem <- struct{}{}:
-	default:
-		if onSlotWait != nil {
-			onSlotWait()
-		}
-		select {
-		case <-ctx.Done():
-			releaseRoot()
-			return nil, ctx.Err()
-		case e.sem <- struct{}{}:
-		}
-	}
-	if err := ctx.Err(); err != nil {
-		<-e.sem
+	if err := sched.acquire(ctx, projectID, class, onSlotWait); err != nil {
 		releaseRoot()
 		return nil, err
 	}
-	return func() { <-e.sem; releaseRoot() }, nil
+	if e.sem != nil {
+		e.sem <- struct{}{}
+	}
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			if e.sem != nil {
+				<-e.sem
+			}
+			sched.release(projectID, class)
+			releaseRoot()
+		})
+	}, nil
 }
 func (e *Engine) SubscribeEvents(ch chan core.Event) {
 	e.subMu.Lock()

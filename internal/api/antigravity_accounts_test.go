@@ -108,7 +108,7 @@ func TestAntigravityAccountManagementLocalOnly(t *testing.T) {
 	bootstrap := local("POST", "/api/session", nil)
 	bootstrap.Header.Del("Authorization")
 	cookie := serve(srv, bootstrap).Result().Cookies()[0]
-	for path, body := range map[string]string{"/api/antigravity/isolation/check": `{}`, "/api/antigravity/accounts": `{"name":"Work"}`, "/api/antigravity/accounts/select": `{"id":"local"}`, "/api/antigravity/login/code": `{"account":"local","flow":"fake","code":"synthetic"}`, "/api/antigravity/logout": `{}`, "/api/antigravity/accounts/new": `{}`, "/api/antigravity/accounts/delete": `{"id":"local"}`} {
+	for path, body := range map[string]string{"/api/antigravity/quota": `{}`, "/api/antigravity/isolation/check": `{}`, "/api/antigravity/accounts": `{"name":"Work"}`, "/api/antigravity/accounts/select": `{"id":"local"}`, "/api/antigravity/login/code": `{"account":"local","flow":"fake","code":"synthetic"}`, "/api/antigravity/logout": `{}`, "/api/antigravity/accounts/new": `{}`, "/api/antigravity/accounts/delete": `{"id":"local"}`} {
 		r := local("POST", path, strings.NewReader(body))
 		r.Header.Del("Authorization")
 		r.AddCookie(cookie)

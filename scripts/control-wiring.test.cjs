@@ -8,8 +8,8 @@ const ts=require('typescript');
 const directory=path.join(__dirname,'../resources/extensions');
 const code=ts.transpileModule(fs.readFileSync(path.join(directory,'control.ts'),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
 
-async function fixture({ssh=false,managed=false,dispatch,env:extra={}}){
-  const tools=new Map(),hooks={},exports={},requests=[];let active=[];
+async function fixture({ssh=false,managed=false,mcpDefersTools=false,dispatch,env:extra={}}){
+  const tools=new Map(),hooks={},exports={},requests=[],registrations=[];let active=[],initialized=false;
   const definition=(_cwd,opts)=>({label:'file',description:'file',parameters:{type:'object',properties:{path:{type:'string'}}},
     async execute(_id,args){
       if(args.edits)await opts.operations.readFile(args.path);
@@ -19,11 +19,15 @@ async function fixture({ssh=false,managed=false,dispatch,env:extra={}}){
   const env={BOTSTEAM_BRIDGE_URL:'http://127.0.0.1:9/api/runtime',BOTSTEAM_RUN_TOKEN:'fixture',BOTSTEAM_TOOL_CAPABILITIES:'["files","shell"]',
     ...(ssh?{BOTSTEAM_SSH_TOOLS:'["read","bash"]'}:{}),...(managed?{BOTSTEAM_MANAGED_BASH:'1'}:{}),...extra};
   const context={exports,process:{env,platform:'darwin',cwd:()=>'/fixture'},Set,Map,AbortSignal,Buffer,TextEncoder,
-    require(name){if(name.startsWith('./'))return require(path.join(directory,name));assert.equal(name,'@earendil-works/pi-coding-agent');return{createWriteTool:definition,createEditTool:definition,createToolSearchExtension:()=>pi=>pi.registerTool({name:'tool_search',description:'search',parameters:{}})};},
+    require(name){if(name==='./control-mcp.ts')return {...require(path.join(directory,name)),attachMCP:async()=>mcpDefersTools};if(name.startsWith('./'))return require(path.join(directory,name));assert.equal(name,'@earendil-works/pi-coding-agent');return{createWriteTool:definition,createEditTool:definition,createToolSearchExtension:()=>pi=>pi.registerTool({name:'tool_search',description:'search',parameters:{},defaultActive:false})};},
     async fetch(url, options){const route=new URL(url).pathname.split('/').at(-1),body=JSON.parse(options.body);requests.push({route,body});const [status,data]=dispatch(route,body);return {ok:status===200,status,json:async()=>data};}};
   vm.runInNewContext(code,context);
-  await exports.default({registerTool(tool){tools.set(tool.name,tool);},on(name,fn){(hooks[name]??=[]).push(fn)},getActiveTools:()=>active,setActiveTools(names){active=names;},getAllTools:()=>[...tools.values()]});
-  return {tools,hooks,requests,active:()=>active};
+  await exports.default({registerTool(tool){tools.set(tool.name,tool);registrations.push(tool.name);},on(name,fn){(hooks[name]??=[]).push(fn)},getActiveTools:()=>active,setActiveTools(names){active=names;},getAllTools(){
+    if(!initialized)throw new Error('Extension runtime not initialized. Action methods cannot be called during extension loading.');
+    return [...tools.values()];
+  }});
+  initialized=true;
+  return {tools,hooks,requests,registrations,active:()=>active};
 }
 
 test('Go opt-in defers occasional tools behind native tool_search; everyday tools stay declared',async()=>{
@@ -39,6 +43,34 @@ test('Go opt-in defers occasional tools behind native tool_search; everyday tool
   const plain=await fixture({dispatch:()=>[200,{}]});
   for(const hook of plain.hooks.session_start)hook({},{});
   assert(plain.active().includes('memory_save')&&!plain.tools.has('tool_search')&&!plain.tools.get('memory_save').exposure);
+});
+
+test('tool_search uses MCP authorization only when MCP tools are deferred',async()=>{
+  for(const mcpDefersTools of [false,true]){
+    const f=await fixture({mcpDefersTools,env:{BOTSTEAM_MCP_CONFIG:'/fixture/mcp.json',BOTSTEAM_DEFER_TOOLS:'1'},dispatch:()=>[200,{}]});
+    for(const hook of f.hooks.session_start)await hook({},{});
+    assert(f.active().includes('tool_search'));
+    const event={toolName:'tool_search',toolCallId:'search',input:{query:'memory'}};
+    for(const hook of f.hooks.tool_call)assert.equal(await hook(event,{}),undefined);
+    for(const hook of f.hooks.tool_result)await hook(event,{});
+    assert.deepEqual(f.requests,mcpDefersTools?[
+      {route:'authorize',body:{call_id:'search',tool:'tool_search',input:event.input}},
+      {route:'release',body:{call_id:'search',failed:false}},
+    ]:[]);
+  }
+});
+
+test('deferred MCP and managed tools share one loader; discovered tools still use bridge authorization',async()=>{
+  for(const defer of ['0','1']){
+    const f=await fixture({mcpDefersTools:true,env:{BOTSTEAM_MCP_CONFIG:'/fixture/mcp.json',BOTSTEAM_DEFER_TOOLS:defer},dispatch:()=>[403,{error:'permission_denied'}]});
+    for(const hook of f.hooks.session_start)await hook({},{});
+    assert.equal(f.registrations.filter(name=>name==='tool_search').length,1);
+    assert(f.active().includes('tool_search'));
+    if(defer==='1')assert(!f.active().includes('memory_save'));
+    const args={title:'fixture',content:'fixture'};
+    await assert.rejects(f.tools.get('memory_save').execute('deny',args),/permission_denied/);
+    assert.deepEqual(f.requests,[{route:'tool',body:{name:'memory_save',call_id:'deny',args}}]);
+  }
 });
 
 test('Pi file wrappers send preserved raw aliases to Go before SSH read, edit snapshot or write',async()=>{

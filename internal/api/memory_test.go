@@ -99,9 +99,9 @@ func TestProjectSkillsEndpointReturnsSafeMetadata(t *testing.T) {
 	if len(result) != 1+len(store.BuiltinSkills()) || result[0].Name != "safe-skill" || result[0].Body != "" || !result[1].Builtin || result[1].Body == "" {
 		t.Fatalf("unexpected skills: %+v", result)
 	}
-	list, err := s.ListMemories(context.Background(), store.MemoryFilter{Scope: core.ScopeGlobal})
+	list, err := s.ListMemories(context.Background(), store.MemoryFilter{Scope: core.ScopeProject, ProjectID: "proj_botsteam"})
 	if err != nil || len(list) == 0 {
-		t.Fatal("generic facts missing")
+		t.Fatal("project facts missing", err)
 	}
 }
 

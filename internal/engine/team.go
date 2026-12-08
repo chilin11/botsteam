@@ -163,6 +163,7 @@ type dependencyOutcome struct {
 	Reply        string   `json:"reply,omitempty"`
 	ReplyMode    string   `json:"reply_mode"`
 	Revision     int      `json:"revision,omitempty"` // consumed handoff version
+	APISpec      string   `json:"api_spec,omitempty"`
 	ChangedFiles []string `json:"changed_files,omitempty"`
 	Evidence     string   `json:"evidence,omitempty"`
 	Blockers     string   `json:"blockers,omitempty"`
@@ -174,8 +175,9 @@ func compactDependency(dep *core.Task) dependencyOutcome {
 	out.Truncated = out.Title != dep.Title
 	if h := dep.Handoff; h != nil {
 		out.Revision = h.Revision
+		out.APISpec = store.BoundText(h.APISpec, 1024)
 		out.Evidence, out.Blockers = store.BoundText(h.TestEvidence, 400), store.BoundText(h.UnresolvedIssues, 600)
-		out.Truncated = out.Truncated || out.Evidence != h.TestEvidence || out.Blockers != h.UnresolvedIssues || strings.HasSuffix(out.Evidence, "\n[bounded]") || strings.HasSuffix(out.Blockers, "\n[bounded]")
+		out.Truncated = out.Truncated || out.APISpec != h.APISpec || out.Evidence != h.TestEvidence || out.Blockers != h.UnresolvedIssues || strings.HasSuffix(out.Evidence, "\n[bounded]") || strings.HasSuffix(out.Blockers, "\n[bounded]")
 		for i, path := range h.ChangedFiles {
 			if i == 40 {
 				out.Truncated = true

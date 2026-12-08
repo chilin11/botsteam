@@ -4,6 +4,7 @@ import (
 	"botsteam/internal/permissions"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -16,6 +17,24 @@ import (
 type lineChanges struct {
 	Added   int `json:"added"`
 	Removed int `json:"removed"`
+}
+
+func concurrentEditWarning(broker *permissions.Broker, run permissions.Run, resource string) string {
+	if broker == nil {
+		return ""
+	}
+	owner, ok := broker.FileOwner(run, resource)
+	if !ok {
+		return ""
+	}
+	verb := "actively modifying"
+	if owner.Declared {
+		verb = "assigned to edit"
+	}
+	if owner.TaskTitle != "" {
+		return fmt.Sprintf("Note: parallel teammate %s (%s: %q) is %s this file; contents may still change until that task finishes.", owner.EmployeeID, owner.TaskID, owner.TaskTitle, verb)
+	}
+	return fmt.Sprintf("Note: parallel teammate %s (%s) is %s this file; contents may still change until that task finishes.", owner.EmployeeID, owner.TaskID, verb)
 }
 
 func observedLineChanges(before, after string) *lineChanges {
@@ -212,7 +231,11 @@ func (s *Server) serveRuntimeFile(ctx context.Context, w http.ResponseWriter, r 
 				return
 			}
 		}
-		writeJSON(w, 200, map[string]string{"content": string(before), "version": version})
+		resp := map[string]string{"content": string(before), "version": version}
+		if warn := concurrentEditWarning(s.services.Permissions, run, resource); warn != "" {
+			resp["concurrent_edit_warning"] = warn
+		}
+		writeJSON(w, 200, resp)
 		return
 	}
 	if req.Name == "edit" && fileVersion(before) != args.ExpectedVersion {

@@ -89,6 +89,7 @@ func (s *Server) routes() {
 			pending = s.services.Permissions.PendingRuns()
 		}
 		ids, activity := s.engine.LiveProjectActivity(pending)
+		sched := s.engine.SchedulerStats()
 		writeJSON(w, http.StatusOK, map[string]any{
 			"app_version":           s.services.AppVersion,
 			"app_build":             s.services.AppBuild,
@@ -98,7 +99,8 @@ func (s *Server) routes() {
 			"cleanup_pending_runs":  cleanup,
 			"live_project_ids":      ids,
 			"live_project_activity": activity,
-			"max_concurrency":       s.engine.ConcurrencyLimit(),
+			"max_concurrency":       sched.Limit,
+			"scheduler":             sched,
 			"acp_ssh_mcp":           s.acpSSHReady(r.Context()),
 		})
 	})

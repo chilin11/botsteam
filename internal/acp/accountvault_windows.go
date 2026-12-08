@@ -216,7 +216,7 @@ func openWindowsVaultLocked(dir string, fresh bool) (string, func() error, error
 	if entries, e := os.ReadDir(tmp); e == nil {
 		for _, entry := range entries {
 			name := entry.Name()
-			if strings.HasPrefix(name, "run-") || strings.HasPrefix(name, "login-") || strings.HasPrefix(name, ".retired-") {
+			if strings.HasPrefix(name, "run-") || strings.HasPrefix(name, "login-") || strings.HasPrefix(name, "usage-") || strings.HasPrefix(name, ".retired-") {
 				_ = windowsRemoveAccountTree(filepath.Join(tmp, name))
 			}
 		}
@@ -407,10 +407,7 @@ func (m *Manager) recoverDeletedAccounts() {
 
 const forceFileTokenEnv = "AGY_CLI_FORCE_FILE_TOKEN_STORAGE"
 
-func isolateAccountCommand(cmd *exec.Cmd, home string) error {
-	if !filepath.IsAbs(cmd.Path) || len(cmd.Args) < 2 {
-		return errors.New("Antigravity requires an absolute executable path")
-	}
+func requireWindowsAccountHome(home string) error {
 	wanted, ok := windowsVaultHomes.Load(strings.ToLower(home))
 	f, current, err := windowsOpenPath(home, true, windows.FILE_READ_ATTRIBUTES, windowsVaultShare)
 	if f != nil {
@@ -418,6 +415,34 @@ func isolateAccountCommand(cmd *exec.Cmd, home string) error {
 	}
 	if !ok || err != nil || current != wanted || safefile.CheckPrivateDir(home) != nil {
 		return errors.New("Antigravity requires a live private account lease")
+	}
+	return nil
+}
+
+func isolateUsageCommand(cmd *exec.Cmd, home, usageHome string) error {
+	if !quotaInvocation(cmd) || cmd.Dir != usageHome {
+		return errQuotaIsolation
+	}
+	if err := requireWindowsAccountHome(home); err != nil {
+		return err
+	}
+	tmp, err := quotaTempPath(home, usageHome)
+	if err != nil {
+		return err
+	}
+	volume := filepath.VolumeName(usageHome)
+	cmd.Env = append(quotaEnv(cmd.Environ(), tmp, true), forceFileTokenEnv+"=1",
+		"HOME="+usageHome, "USERPROFILE="+usageHome, "HOMEDRIVE="+volume, "HOMEPATH="+strings.TrimPrefix(usageHome, volume),
+		"APPDATA="+filepath.Join(usageHome, "AppData", "Roaming"), "LOCALAPPDATA="+filepath.Join(usageHome, "AppData", "Local"))
+	return nil
+}
+
+func isolateAccountCommand(cmd *exec.Cmd, home string) error {
+	if !filepath.IsAbs(cmd.Path) || len(cmd.Args) < 2 {
+		return errors.New("Antigravity requires an absolute executable path")
+	}
+	if err := requireWindowsAccountHome(home); err != nil {
+		return err
 	}
 	profile := filepath.Join(home, "profile")
 	var seenProfile, seenAppDir bool
@@ -439,6 +464,7 @@ func isolateAccountCommand(cmd *exec.Cmd, home string) error {
 	if !seenProfile || !seenAppDir || safefile.CheckPrivateDir(profile) != nil || safefile.CheckPrivateDir(filepath.Join(profile, acpAppDataDir)) != nil {
 		return errors.New("Antigravity requires a private account profile")
 	}
+	var err error
 	cmd.Env, err = windowsAccountEnvironment(cmd.Env, home, profile)
 	return err
 }

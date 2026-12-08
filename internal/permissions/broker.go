@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -34,6 +35,7 @@ type Run struct {
 	BindingRevision  int64               `json:"-"`
 	RunID            string              `json:"run_id"`
 	TaskID           string              `json:"task_id"`
+	TaskTitle        string              `json:"-"` // display context for concurrent file-conflict diagnostics
 	ProjectID        string              `json:"project_id"`
 	EmployeeID       string              `json:"employee_id"`
 	Root             string              `json:"-"`
@@ -41,8 +43,18 @@ type Run struct {
 	MCPServers       []string            `json:"-"` // immutable Go-owned server allowlist, never model input
 	MCPAllowedTools  map[string][]string `json:"-"` // restricted servers only; also excludes their shared resource access
 	ToolCapabilities []string            `json:"-"` // frozen role-native tool groups; nil is legacy all
+	OwnedPaths       []string            `json:"-"` // optional declared relative write scopes from delegate_tasks
 	ReadOnly         bool                `json:"-"` // task-level read-only downgrade: forbids writes, shell, plugins/MCP, memory/skill saves
 	WorkspaceMissing string              `json:"-"` // deleted/moved project folder: every workspace tool is refused
+}
+
+// FileOwnership describes another live run currently owning or declaring a write scope over a file.
+type FileOwnership struct {
+	RunID      string
+	TaskID     string
+	TaskTitle  string
+	EmployeeID string
+	Declared   bool
 }
 type Request struct {
 	ID              string    `json:"id"`
@@ -127,6 +139,7 @@ func (b *Broker) Register(ctx context.Context, run Run) (string, func()) {
 		run.MCPAllowedTools = frozen
 	}
 	run.ToolCapabilities = slices.Clone(run.ToolCapabilities)
+	run.OwnedPaths = normalizeOwnedScopes(run.OwnedPaths)
 	token := randomID()
 	run.Context = ctx
 	b.mu.Lock()
@@ -187,6 +200,7 @@ func (b *Broker) Lookup(token string) (Run, error) {
 		return Run{}, ErrInactive
 	}
 	run.ToolCapabilities = slices.Clone(run.ToolCapabilities)
+	run.OwnedPaths = normalizeOwnedScopes(run.OwnedPaths)
 	return run, nil
 }
 func (b *Broker) activeLocked(run Run) bool {
@@ -238,10 +252,17 @@ func (b *Broker) beginFile(ctx context.Context, run Run, callID string, key file
 	}
 	if c != nil && c.runID != run.RunID {
 		if b.liveRunLocked(c.runID) {
+			title := b.runTitleLocked(c.runID)
 			b.mu.Unlock()
-			return fmt.Errorf("%w: %s is owned by member %s (task %s) running in parallel; do not edit it or work around this with shell. Continue with your own files and report the needed change", ErrClaimed, resource, c.employeeID, c.taskID)
+			return fmt.Errorf("%w: %s is owned by member %s (task %s%s) running in parallel; do not edit it or work around this with shell. Continue with your own files and report the needed change", ErrClaimed, resource, c.employeeID, c.taskID, formatTaskTitleSuffix(title))
 		}
 		c = nil
+	}
+	if c == nil && key.authority == "" {
+		if owner, ok := b.scopeOwnerLocked(run, resource); ok {
+			b.mu.Unlock()
+			return fmt.Errorf("%w: %s is within the declared write scope of member %s (task %s%s) running in parallel; do not edit it or work around this with shell. Continue with your own files and report the needed change", ErrClaimed, resource, owner.EmployeeID, owner.TaskID, formatTaskTitleSuffix(owner.TaskTitle))
+		}
 	}
 	if c == nil {
 		c = &claim{runID: run.RunID, taskID: run.TaskID, employeeID: run.EmployeeID, key: key, resource: resource, gate: make(chan struct{}, 1)}
@@ -304,6 +325,125 @@ func (b *Broker) liveRunLocked(runID string) bool {
 		}
 	}
 	return false
+}
+
+func (b *Broker) runTitleLocked(runID string) string {
+	for _, r := range b.runs {
+		if r.RunID == runID {
+			return r.TaskTitle
+		}
+	}
+	return ""
+}
+
+func formatTaskTitleSuffix(title string) string {
+	title = strings.TrimSpace(title)
+	if title == "" {
+		return ""
+	}
+	if len(title) > 80 {
+		title = title[:80] + "…"
+	}
+	return fmt.Sprintf(": %q", title)
+}
+
+func normalizeOwnedScopes(paths []string) []string {
+	if len(paths) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(paths))
+	for _, raw := range paths {
+		p := strings.TrimSpace(strings.ReplaceAll(raw, "\\", "/"))
+		if p == "" {
+			continue
+		}
+		p = filepath.ToSlash(filepath.Clean(p))
+		p = strings.TrimPrefix(p, "./")
+		p = strings.TrimSuffix(p, "/")
+		if p == "" || p == ".." || strings.HasPrefix(p, "../") || strings.HasPrefix(p, "/") {
+			continue
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+func pathMatchesOwnedScopes(root, resource string, owned []string) bool {
+	if root == "" || resource == "" || len(owned) == 0 {
+		return false
+	}
+	rel, err := filepath.Rel(root, resource)
+	if err != nil {
+		// Retry using normalized local identities for case/symlink variants.
+		rel, err = filepath.Rel(fileidentity.Local(root), fileidentity.Local(resource))
+		if err != nil {
+			return false
+		}
+	}
+	rel = filepath.ToSlash(filepath.Clean(rel))
+	if rel == ".." || strings.HasPrefix(rel, "../") {
+		return false
+	}
+	lowRel := strings.ToLower(rel)
+	for _, scope := range owned {
+		lowScope := strings.ToLower(scope)
+		if lowScope == "." || lowRel == lowScope || strings.HasPrefix(lowRel, lowScope+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+func (b *Broker) scopeOwnerLocked(run Run, resource string) (FileOwnership, bool) {
+	for _, other := range b.runs {
+		if other.RunID == run.RunID || other.ReadOnly || len(other.OwnedPaths) == 0 {
+			continue
+		}
+		if other.Context != nil && other.Context.Err() != nil {
+			continue
+		}
+		if run.ProjectID != "" && other.ProjectID != "" && other.ProjectID != run.ProjectID {
+			continue
+		}
+		if pathMatchesOwnedScopes(other.Root, resource, other.OwnedPaths) {
+			return FileOwnership{
+				RunID:      other.RunID,
+				TaskID:     other.TaskID,
+				TaskTitle:  other.TaskTitle,
+				EmployeeID: other.EmployeeID,
+				Declared:   true,
+			}, true
+		}
+	}
+	return FileOwnership{}, false
+}
+
+// FileOwner reports whether another live run currently holds a write claim or
+// declared write scope covering this local file path. Non-blocking, for read
+// concurrency warnings and diagnostics.
+func (b *Broker) FileOwner(run Run, resource string) (FileOwnership, bool) {
+	key := fileKey{path: fileidentity.Local(resource)}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	c := b.claims[key]
+	if c == nil {
+		for held, other := range b.claims {
+			if held.authority == "" && fileidentity.Equal(held.path, key.path) {
+				c = other
+				break
+			}
+		}
+	}
+	if c != nil && c.runID != run.RunID && b.liveRunLocked(c.runID) {
+		return FileOwnership{
+			RunID:      c.runID,
+			TaskID:     c.taskID,
+			TaskTitle:  b.runTitleLocked(c.runID),
+			EmployeeID: c.employeeID,
+			Declared:   false,
+		}, true
+	}
+	return b.scopeOwnerLocked(run, resource)
 }
 func (b *Broker) begin(ctx context.Context, run Run, callID string, file *claim) error {
 	if callID == "" || len(callID) > 256 {

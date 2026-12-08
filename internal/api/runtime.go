@@ -262,7 +262,11 @@ func (s *Server) serveRuntime(w http.ResponseWriter, r *http.Request, run permis
 					return
 				}
 			}
-			writeJSON(w, 200, map[string]bool{"allow": true})
+			resp := map[string]any{"allow": true}
+			if warn := concurrentEditWarning(s.services.Permissions, run, filepath.Clean(resource)); warn != "" {
+				resp["concurrent_edit_warning"] = warn
+			}
+			writeJSON(w, 200, resp)
 			return
 		}
 		// Parallel teammates share the workspace: writes are owned and serialized per

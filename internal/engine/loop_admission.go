@@ -11,7 +11,10 @@ import (
 
 // Interval fires reserve an execution slot without queueing. Ownership moves
 // from admission to execute; early validation/cancellation returns it in run().
-type loopAdmission struct{ root string }
+type loopAdmission struct {
+	root      string
+	projectID string
+}
 
 func (e *Engine) reserveLoopLaneLocked(p *core.Project) (*loopAdmission, error) {
 	lane := ""
@@ -27,21 +30,26 @@ func (e *Engine) reserveLoopLaneLocked(p *core.Project) (*loopAdmission, error) 
 			return nil, err
 		}
 	}
-	select {
-	case e.sem <- struct{}{}:
-	default:
+	sched := e.schedulerLocked()
+	if !sched.tryAcquire(p.ID, slotLoop) {
 		return nil, nil
+	}
+	if e.sem != nil {
+		e.sem <- struct{}{}
 	}
 	if lease := e.roots[lane]; lease != nil {
 		lease.count++
 	} else {
 		e.roots[lane] = &rootLease{count: 1}
 	}
-	return &loopAdmission{root: lane}, nil
+	return &loopAdmission{root: lane, projectID: p.ID}, nil
 }
 
 func (e *Engine) dropLoopAdmissionLocked(admission *loopAdmission) {
-	<-e.sem
+	if e.sem != nil {
+		<-e.sem
+	}
+	e.schedulerLocked().release(admission.projectID, slotLoop)
 	if lease := e.roots[admission.root]; lease != nil {
 		if lease.count--; lease.count == 0 {
 			delete(e.roots, admission.root)
@@ -60,10 +68,14 @@ func (e *Engine) releaseLoopAdmission(j *job) {
 	e.mu.Unlock()
 }
 
-func (e *Engine) acquireTaskLane(j *job, lane string, wait func()) (func(), error) {
+func (e *Engine) acquireTaskLane(j *job, t *core.Task, lane string, wait func()) (func(), error) {
 	admission := j.loopAdmission
 	if admission == nil {
-		return e.acquireLane(j.ctx, lane, wait)
+		projectID := j.projectID
+		if projectID == "" && t != nil {
+			projectID = t.ProjectID
+		}
+		return e.acquireLaneClass(j.ctx, lane, projectID, taskSlotClass(t), wait)
 	}
 	if admission.root != lane {
 		return nil, errors.New("workspace changed after scheduled execution admission")

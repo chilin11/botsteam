@@ -189,21 +189,199 @@
   const reconcile = (parent, desired) => { for (let i = 0; i < desired.length; i++) if (parent.children[i] !== desired[i]) parent.insertBefore(desired[i], parent.children[i] || null); for (const node of Array.from(parent.children)) if (!desired.includes(node)) node.remove(); };
 
   // Orthogonal polyline with rounded corners: long links and the narrow-window gutter.
-  function rounded(points, radius = 8) {
-    let d = `M${points[0][0]},${points[0][1]}`;
-    for (let i = 1; i < points.length - 1; i++) {
-      const [px, py] = points[i - 1], [x, y] = points[i], [nx, ny] = points[i + 1];
+  function rounded(points, radius = 10) {
+    const clean = [];
+    for (const pt of points) {
+      const prev = clean[clean.length - 1];
+      if (!prev || Math.hypot(pt[0] - prev[0], pt[1] - prev[1]) >= 0.5) clean.push(pt);
+    }
+    const simplified = [];
+    for (const pt of clean) {
+      while (simplified.length >= 2) {
+        const a = simplified[simplified.length - 2], b = simplified[simplified.length - 1];
+        if ((Math.abs(a[0] - b[0]) < 0.5 && Math.abs(b[0] - pt[0]) < 0.5) || (Math.abs(a[1] - b[1]) < 0.5 && Math.abs(b[1] - pt[1]) < 0.5)) simplified.pop();
+        else break;
+      }
+      simplified.push(pt);
+    }
+    if (simplified.length <= 2) return `M${simplified[0][0]},${simplified[0][1]} L${simplified[simplified.length - 1][0]},${simplified[simplified.length - 1][1]}`;
+    let d = `M${simplified[0][0]},${simplified[0][1]}`;
+    for (let i = 1; i < simplified.length - 1; i++) {
+      const [px, py] = simplified[i - 1], [x, y] = simplified[i], [nx, ny] = simplified[i + 1];
       const r = Math.min(radius, Math.hypot(x - px, y - py) / 2, Math.hypot(nx - x, ny - y) / 2);
       d += ` L${x - Math.sign(x - px) * r},${y - Math.sign(y - py) * r} Q${x},${y} ${x + Math.sign(nx - x) * r},${y + Math.sign(ny - y) * r}`;
     }
-    const last = points[points.length - 1]; return `${d} L${last[0]},${last[1]}`;
+    const last = simplified[simplified.length - 1]; return `${d} L${last[0]},${last[1]}`;
   }
+
+  // Corridor-aware horizontal router: adjacent lanes use smooth Bezier curves;
+  // long/skip edges prefer unobstructed inner gaps between rows (straight through
+  // when clear), and fall back to a dedicated bottom bypass channel below cards
+  // instead of colliding with lane headers or card top badges.
+  function horizontalRoutes(view, positions, P) {
+    const routes = new Map();
+    const edgeKey = edge => JSON.stringify([edge.from, edge.to, edge.kind]);
+    const incoming = new Map();
+    for (const edge of view.edges) {
+      (incoming.get(edge.to) || incoming.set(edge.to, []).get(edge.to)).push(edge);
+    }
+    const targetPortY = new Map();
+    for (const [toID, list] of incoming) {
+      const to = positions.get(toID), cy = to.y + to.h / 2;
+      if (list.length === 1) { targetPortY.set(edgeKey(list[0]), cy); continue; }
+      const ordered = [...list].sort((a, b) => {
+        const fa = positions.get(a.from), fb = positions.get(b.from);
+        return (fa.y + fa.h / 2) - (fb.y + fb.h / 2) || fb.column - fa.column || String(a.from).localeCompare(String(b.from));
+      });
+      const step = Math.min(16, Math.floor((to.h - 36) / (ordered.length - 1)));
+      const start = cy - step * (ordered.length - 1) / 2;
+      ordered.forEach((edge, i) => targetPortY.set(edgeKey(edge), start + i * step));
+    }
+
+    const colSpan = new Map();
+    let maxCardBottom = P.pad + P.heading + P.height;
+    for (const node of view.nodes) {
+      maxCardBottom = Math.max(maxCardBottom, node.y + node.h);
+      const cur = colSpan.get(node.column) || {left: node.x, right: node.x + node.w};
+      cur.left = Math.min(cur.left, node.x); cur.right = Math.max(cur.right, node.x + node.w);
+      colSpan.set(node.column, cur);
+    }
+
+    const topFloor = P.pad + P.heading + 4; // strictly below lane headings
+    const usedCorridors = []; // {y, minX, maxX}
+    const exitSlots = new Map(), enterSlots = new Map();
+    const overlapsUsed = (y, minX, maxX, tol = 6) => usedCorridors.some(c => Math.abs(c.y - y) < tol && c.minX < maxX && minX < c.maxX);
+    const hasTopBadge = node => !!(node.review || node.reference || node.readOnly);
+    const mergedBands = nodes => {
+      const raw = nodes.map(n => [n.y - (hasTopBadge(n) ? 13 : 6), n.y + n.h + 6]).sort((a, b) => a[0] - b[0]);
+      const merged = [];
+      for (const band of raw) {
+        const last = merged[merged.length - 1];
+        if (!last || band[0] > last[1]) merged.push([...band]);
+        else last[1] = Math.max(last[1], band[1]);
+      }
+      return merged;
+    };
+    const isClearInBands = (y, bands) => y >= topFloor && bands.every(b => y <= b[0] || y >= b[1]);
+
+    let maxBottomY = maxCardBottom;
+    // Route shorter spans first so nested bypass arcs wrap cleanly without crossing.
+    const orderedEdges = [...view.edges].sort((a, b) => {
+      const fa = positions.get(a.from), ta = positions.get(a.to), fb = positions.get(b.from), tb = positions.get(b.to);
+      return Math.abs(ta.column - fa.column) - Math.abs(tb.column - fb.column);
+    });
+    for (const edge of orderedEdges) {
+      const key = edgeKey(edge), from = positions.get(edge.from), to = positions.get(edge.to);
+      const sx = from.x + from.w, sy = from.y + from.h / 2, tx = to.x - 1, ey = targetPortY.get(key) ?? (to.y + to.h / 2);
+      const tip = `M${tx - 7},${ey - 3.8} L${tx},${ey} L${tx - 7},${ey + 3.8} L${tx - 5.2},${ey} Z`;
+      if (to.column === from.column + 1) {
+        const mid = (sx + tx) / 2;
+        const d = Math.abs(sy - ey) < 0.5 ? `M${sx},${sy} H${tx - 5}` : `M${sx},${sy} C${mid},${sy} ${mid},${ey} ${tx - 5},${ey}`;
+        routes.set(key, {d, tip});
+        continue;
+      }
+
+      const forward = to.column > from.column + 1;
+      const minX = Math.min(sx, tx), maxX = Math.max(sx, tx);
+      const between = forward ? view.nodes.filter(n => n.column > from.column && n.column < to.column) : [];
+      const bands = mergedBands(between);
+
+      // 1. Direct straight horizontal corridor when unobstructed.
+      if (forward && Math.abs(sy - ey) <= 2 && isClearInBands(sy, bands) && !overlapsUsed(sy, minX, maxX)) {
+        usedCorridors.push({y: sy, minX, maxX});
+        routes.set(key, {d: `M${sx},${sy} H${tx - 5}`, tip});
+        continue;
+      }
+
+      // 2. Collect clear inner corridors between rows (or above/below shorter intermediate columns).
+      let chosenY = null;
+      if (forward) {
+        const prefer = (sy + ey) / 2;
+        const gapRanges = [];
+        if (!bands.length) {
+          gapRanges.push([topFloor, maxCardBottom - 4]);
+        } else {
+          if (bands[0][0] >= topFloor + 6) gapRanges.push([topFloor, bands[0][0]]);
+          for (let i = 0; i < bands.length - 1; i++) {
+            if (bands[i + 1][0] - bands[i][1] >= 4) gapRanges.push([bands[i][1], bands[i + 1][0]]);
+          }
+          if (bands[bands.length - 1][1] <= maxCardBottom - 6) gapRanges.push([bands[bands.length - 1][1], maxCardBottom - 4]);
+        }
+        const candidates = [];
+        for (const [lo, hi] of gapRanges) {
+          const mid = (lo + hi) / 2;
+          const basePoints = [mid];
+          if (hi - lo >= 20) basePoints.push(Math.max(lo + 4, Math.min(hi - 4, prefer)));
+          for (const base of basePoints) {
+            for (const delta of [0, 7, -7, 14, -14]) {
+              const y = base + delta;
+              if (y >= lo && y <= hi && !overlapsUsed(y, minX, maxX)) {
+                candidates.push(y);
+                break;
+              }
+            }
+          }
+        }
+        if (candidates.length) {
+          candidates.sort((a, b) => (Math.abs(a - sy) + Math.abs(a - ey)) - (Math.abs(b - sy) + Math.abs(b - ey)));
+          chosenY = candidates[0];
+        }
+      }
+
+      // 3. Dedicated bottom bypass channel (never collides with top lane headers or badges).
+      if (chosenY === null) {
+        let track = 0;
+        while (overlapsUsed(maxCardBottom + 16 + track * 10, minX, maxX, 8)) track++;
+        chosenY = maxCardBottom + 16 + track * 10;
+        maxBottomY = Math.max(maxBottomY, chosenY);
+      }
+
+      usedCorridors.push({y: chosenY, minX, maxX});
+      const exitKey = `${from.column}:${chosenY < sy ? "u" : "d"}`;
+      const enterKey = `${to.column}:${chosenY < ey ? "u" : "d"}`;
+      const exitSlot = exitSlots.get(exitKey) || 0; exitSlots.set(exitKey, exitSlot + 1);
+      const enterSlot = enterSlots.get(enterKey) || 0; enterSlots.set(enterKey, enterSlot + 1);
+      const nextCol = colSpan.get(from.column + 1), prevCol = colSpan.get(to.column - 1);
+      const gapRight = nextCol ? Math.max(24, nextCol.left - sx) : P.gapX;
+      const gapLeft = prevCol ? Math.max(24, tx - prevCol.right) : P.gapX;
+      const exitX = Math.min(view.width - 6, sx + Math.min(gapRight * 0.56, 13 + (exitSlot % 4) * 5));
+      const enterX = Math.max(6, tx - Math.min(gapLeft * 0.56, 14 + (enterSlot % 4) * 5));
+      const pts = [[sx, sy]];
+      if (Math.abs(chosenY - sy) >= 1) pts.push([exitX, sy], [exitX, chosenY]);
+      if (Math.abs(chosenY - ey) >= 1) pts.push([enterX, chosenY], [enterX, ey]);
+      pts.push([tx - 5, ey]);
+      routes.set(key, {d: rounded(pts, 12), tip});
+    }
+
+    const height = Math.max(view.height, maxBottomY > maxCardBottom ? maxBottomY + P.pad : view.height);
+    return {routes, height, maxCardBottom};
+  }
+  // Real per-node execution progress derived only from observed tool calls, live
+  // activity, and published checklists (never fabricated or time-estimated).
+  function nodeProgress(node, runs, todos, pathFn, english) {
+    if (node.coordinator) return {steps: 0, todoDone: 0, todoTotal: 0, pill: "", status: node.label, detail: ""};
+    const list = Array.isArray(runs) ? runs : [];
+    let steps = 0;
+    for (const run of list) steps += run?.toolCalls?.size ?? run?.tools?.size ?? 0;
+    const activeTodos = Array.isArray(todos) ? todos.filter(item => item.status !== "cancelled") : [];
+    const todoTotal = activeTodos.length, todoDone = activeTodos.filter(item => item.status === "completed").length;
+    const latest = list.at(-1);
+    const hasLive = !!(latest && (latest.tools?.size > 0 || latest.retry || latest.lastStream || latest.phase === "starting"));
+    const status = node.state === "running" && hasLive ? actionText(latest, english, {path: pathFn, todos}) : node.label;
+    const pill = steps > 0 ? pick(english, `${steps} 步`, `${steps} ${steps === 1 ? "step" : "steps"}`) : todoTotal > 0 ? `${todoDone}/${todoTotal}` : "";
+    const parts = [];
+    if (steps > 0) parts.push(pick(english, `已执行 ${steps} 步`, `${steps} ${steps === 1 ? "step" : "steps"} run`));
+    if (todoTotal > 0) parts.push(pick(english, `清单 ${todoDone}/${todoTotal}`, `Checklist ${todoDone}/${todoTotal}`));
+    if (status && status !== node.label) parts.push(pick(english, `当前：${status}`, `Current: ${status}`));
+    return {steps, todoDone, todoTotal, pill, status, detail: parts.join(" · ")};
+  }
+
   let diagramID = 0;
   // The diagram is a task navigator, not another member list or progress estimate.
   // It opens by default; who is working and which route is live carry the emphasis.
   class DelegationDiagram {
     constructor(options) {
-      this.o = options; this.open = true; this.items = new Map(); this.paths = new Map(); this.order = new Map(); this.lanes = [];
+      this.o = options; this.open = true; this.items = new Map(); this.paths = new Map(); this.order = new Map(); this.lanes = []; this.cols = [];
       this.el = el("section", "team-structure");
       const header = el("div", "team-structure-header");
       this.toggle = el("button", "team-structure-toggle"); this.toggle.type = "button";
@@ -214,12 +392,17 @@
       this.sources = el("span", "team-structure-count");
       const chevron = el("span", "team-structure-chevron", "⌄"); chevron.setAttribute("aria-hidden", "true");
       this.toggle.append(icon, this.heading, this.count, this.sources, chevron);
-      this.signal = el("span", "team-structure-signal"); header.append(this.toggle, this.signal);
+      this.signal = el("span", "team-structure-signal");
+      this.progressTrack = el("div", "team-structure-progress"); this.progressTrack.setAttribute("aria-hidden", "true");
+      this.progressDone = el("span", "team-structure-progress-done"); this.progressLive = el("span", "team-structure-progress-live");
+      this.progressTrack.append(this.progressDone, this.progressLive);
+      header.append(this.toggle, this.signal, this.progressTrack);
       this.scroll = el("div", "team-structure-scroll"); this.scroll.id = `delegation-diagram-${++diagramID}`;
       this.scroll.setAttribute("tabindex", "0"); this.scroll.setAttribute("role", "group"); this.toggle.setAttribute("aria-controls", this.scroll.id);
       this.canvas = el("div", "team-structure-canvas"); this.svg = svgEl("svg", {"aria-hidden": "true"}); this.canvas.append(this.svg); this.scroll.append(this.canvas);
       this.legend = el("div", "team-structure-legend"); this.connection = el("span", "team-structure-key"); this.activity = el("span", "team-structure-key is-active");
-      this.hint = el("span", "team-structure-hint"); this.legend.append(this.connection, this.activity, this.hint);
+      this.telemetry = el("span", "team-structure-telemetry"); this.telemetry.hidden = true;
+      this.hint = el("span", "team-structure-hint"); this.legend.append(this.connection, this.activity, this.telemetry, this.hint);
       this.el.append(header, this.scroll, this.legend);
       // Only a reader's own toggle plays the reveal; mounting history never animates.
       this.toggle.addEventListener("click", () => { this.open = !this.open; this.el.dataset.motion = this.open ? "in" : ""; this.setOpen(); this.reflow(); });
@@ -295,18 +478,50 @@
         : view.running ? runners.length && runners.length <= 2 ? `${runners.join(" · ")} ${pick(english, "执行中", "working")}` : pick(english, `${view.running} 项执行中`, `${view.running} working`)
         : pick(english, "任务关系", "Task connections"));
       this.signal.dataset.tone = this.el.dataset.tone = view.attention ? "attention" : view.running ? "running" : "quiet";
+      const realNodes = view.nodes.filter(node => !node.reference && !node.coordinator);
+      const settledCount = realNodes.filter(node => SETTLED_OK.includes(node.state) || ["failed", "changes", "blocked", "stopped"].includes(node.state)).length;
+      const doneRatio = realNodes.length ? settledCount / realNodes.length : 0;
+      const liveRatio = realNodes.length ? Math.min(1 - doneRatio, view.running / realNodes.length) : 0;
+      this.progressTrack.dataset.tone = view.attention ? "attention" : view.running ? "running" : doneRatio >= 1 && realNodes.length ? "done" : "idle";
+      this.progressDone.style.transform = `scaleX(${doneRatio})`;
+      this.progressLive.style.left = `${(doneRatio * 100).toFixed(2)}%`;
+      this.progressLive.style.transform = `scaleX(${liveRatio})`;
       this.scroll.setAttribute("aria-label", pick(english, "真实任务关系图；Tab 选择节点，Enter 查看详情", "Real task graph; Tab to a task, Enter for details"));
       setText(this.connection, pick(english, "任务关系", "Task connection")); setText(this.activity, pick(english, "执行中", "Working"));
       setText(this.hint, pick(english, "点击节点查看详情", "Select a task to inspect"));
-      const signature = JSON.stringify([view, english]); if (signature === this.signature) return; this.signature = signature;
-      this.canvas.style.width = `${view.width}px`; this.canvas.style.height = `${view.height}px`;
-      this.svg.setAttribute("width", view.width); this.svg.setAttribute("height", view.height);
+      const positions = new Map(view.nodes.map(node => [node.id, node]));
+      const signature = JSON.stringify([view, english]);
+      if (signature === this.signature) {
+        this.updateProgress(view, positions, english);
+        return;
+      }
+      this.signature = signature;
+      const keepEdges = new Set();
+      const routed = this.vertical ? null : horizontalRoutes(view, positions, P.DIAGRAM);
+      const canvasHeight = routed ? routed.height : view.height;
+      this.canvas.style.width = `${view.width}px`; this.canvas.style.height = `${canvasHeight}px`;
+      this.svg.setAttribute("width", view.width); this.svg.setAttribute("height", canvasHeight);
       for (let i = 0; i < view.lanes.length; i++) {
+        const laneNodes = view.nodes.filter(node => node.column === i);
+        const laneState = laneNodes[0]?.coordinator ? "coordinator"
+          : laneNodes.every(node => node.reference) ? "reference"
+          : laneNodes.some(node => node.state === "failed") ? "failed"
+          : laneNodes.some(node => ["approval", "changes", "blocked"].includes(node.state)) ? "attention"
+          : laneNodes.some(node => node.state === "running") ? "running"
+          : laneNodes.length && laneNodes.every(node => SETTLED_OK.includes(node.state)) ? "done" : "idle";
         const lane = this.lanes[i] ||= el("div", "team-structure-lane");
-        lane.style.left = `${view.lanes[i].x}px`; lane.style.top = `${view.lanes[i].y}px`; lane.style.width = `${view.lanes[i].w}px`; setText(lane, view.lanes[i].label); lane.setAttribute("aria-hidden", "true");
+        lane.style.left = `${view.lanes[i].x}px`; lane.style.top = `${view.lanes[i].y}px`; lane.style.width = `${view.lanes[i].w}px`;
+        lane.dataset.laneState = laneState; setText(lane, view.lanes[i].label); lane.setAttribute("aria-hidden", "true");
+        if (!this.vertical) {
+          const col = this.cols[i] ||= el("div", "team-structure-col");
+          const padX = 6, left = Math.max(4, view.lanes[i].x - padX), right = Math.min(view.width - 4, view.lanes[i].x + view.lanes[i].w + padX);
+          col.style.left = `${left}px`; col.style.top = `${P.DIAGRAM.pad - 6}px`;
+          col.style.width = `${right - left}px`; col.style.height = `${routed.maxCardBottom - P.DIAGRAM.pad + 14}px`;
+          col.dataset.laneState = laneState; col.setAttribute("aria-hidden", "true");
+        }
       }
       for (const lane of this.lanes.splice(view.lanes.length)) lane.remove();
-      const positions = new Map(view.nodes.map(node => [node.id, node])), keepEdges = new Set();
+      for (const col of this.cols.splice(this.vertical ? 0 : view.lanes.length)) col.remove();
       for (const [index, edge] of view.edges.entries()) {
         const key = JSON.stringify([edge.from, edge.to, edge.kind]); keepEdges.add(key);
         let item = this.paths.get(key);
@@ -317,7 +532,7 @@
           const halo = svgEl("path", {class: "team-structure-halo"});
           group.append(title, halo, path, flow, arrow); item = {group, title, halo, path, flow, arrow, edge}; this.paths.set(key, item); this.svg.append(group);
         }
-        const from = positions.get(edge.from), to = positions.get(edge.to), sx = from.x + from.w, sy = from.y + from.h / 2, ty = to.y + to.h / 2;
+        const from = positions.get(edge.from), to = positions.get(edge.to);
         const route = P.routeState(edge, from, to, english);
         item.group.setAttribute("data-state", route.state); setText(item.title, (edge.kind === "rework" ? pick(english, "审查返工 · ", "Review fixes · ") : "") + route.label);
         let d, tip;
@@ -334,16 +549,12 @@
             const clear = x => view.nodes.every(node => x < node.x - 2 || x > node.x + node.w + 2 || node.y + node.h < low || node.y > high);
             const lanesX = [to.x - view.gap / 2, to.x + to.w + view.gap / 2, from.x - view.gap / 2, from.x + from.w + view.gap / 2]
               .filter(x => x > 0 && x < view.width && clear(x)).sort((a, b) => Math.abs(a - tx) + Math.abs(a - bx) - Math.abs(b - tx) - Math.abs(b - bx));
-            const x = lanesX[0] ?? view.gutter + index % 3 * 3;
-            d = rounded([[bx, by], [bx, y1], [x, y1], [x, y2], [tx, y2], [tx, end]]);
+            const x = lanesX[0] ?? Math.min(view.width - 5, view.gutter + index % 3 * 3);
+            d = rounded([[bx, by], [bx, y1], [x, y1], [x, y2], [tx, y2], [tx, end]], 8);
           }
-          tip = `M${tx - 3.5},${end} L${tx},${top} L${tx + 3.5},${end} Z`;
+          tip = `M${tx - 3.8},${end - 1.5} L${tx},${top} L${tx + 3.8},${end - 1.5} L${tx},${end + 0.5} Z`;
         } else {
-          const tx = to.x - 1, mid = (sx + tx) / 2, lift = P.DIAGRAM.pad + 18 + index % 3 * 4;
-          // Adjacent lanes flow along a curve; long/cyclic links use the top gutter, never through a card.
-          d = to.column !== from.column + 1 ? rounded([[sx, sy], [sx + 12, sy], [sx + 12, lift], [tx - 13, lift], [tx - 13, ty], [tx - 5, ty]])
-            : sy === ty ? `M${sx},${sy} H${tx - 5}` : `M${sx},${sy} C${mid},${sy} ${mid},${ty} ${tx - 5},${ty}`;
-          tip = `M${tx - 5},${ty - 3.5} L${tx},${ty} L${tx - 5},${ty + 3.5} Z`;
+          ({d, tip} = routed.routes.get(key));
         }
         item.path.setAttribute("d", d); item.halo.setAttribute("d", d); item.flow.setAttribute("d", d); item.arrow.setAttribute("d", tip);
       }
@@ -352,13 +563,14 @@
       for (const node of view.nodes) {
         keep.add(node.id); let item = this.items.get(node.id);
         if (!item) {
-          const button = el("button", "team-structure-node"), ring = el("span", "team-structure-ring"), top = el("span", "team-structure-node-top"), avatar = el("span", "team-structure-avatar"), name = el("strong", "team-structure-name"), kind = el("span", "team-structure-kind"), title = el("span", "team-structure-task"), bottom = el("span", "team-structure-node-bottom"), mark = el("span", "team-structure-mark"), status = el("span", "team-structure-status"), inspect = el("span", "team-structure-inspect", "↗");
-          button.type = "button"; for (const part of [ring, avatar, mark, inspect]) part.setAttribute("aria-hidden", "true");
-          top.append(avatar, name); bottom.append(mark, status, inspect); button.append(ring, top, kind, title, bottom);
+          const button = el("button", "team-structure-node"), ring = el("span", "team-structure-ring"), top = el("span", "team-structure-node-top"), avatar = el("span", "team-structure-avatar"), name = el("strong", "team-structure-name"), steps = el("span", "team-structure-steps"), kind = el("span", "team-structure-kind"), title = el("span", "team-structure-task"), bottom = el("span", "team-structure-node-bottom"), mark = el("span", "team-structure-mark"), status = el("span", "team-structure-status"), inspect = el("span", "team-structure-inspect", "↗"), meter = el("span", "team-structure-meter"), meterBar = el("span", "team-structure-meter-bar");
+          button.type = "button"; for (const part of [ring, avatar, mark, inspect, meter]) part.setAttribute("aria-hidden", "true");
+          steps.hidden = true; meter.hidden = true; meter.append(meterBar);
+          top.append(avatar, name, steps); bottom.append(mark, status, inspect); button.append(ring, top, kind, title, bottom, meter);
           button.addEventListener("click", () => { if (item.button.dataset.reference === "true") this.o.locate?.(node.id); else this.o.focus?.(node.id); });
           button.addEventListener("mouseenter", () => { this.hovered = node.id; this.highlight(); }); button.addEventListener("mouseleave", () => { this.hovered = ""; this.highlight(); });
           button.addEventListener("focus", () => { this.focused = node.id; this.reveal(button); this.highlight(); }); button.addEventListener("blur", () => { this.focused = ""; this.highlight(); });
-          item = {button, avatar, name, kind, title, mark, status}; this.items.set(node.id, item);
+          item = {button, avatar, name, steps, kind, title, mark, status, meter, meterBar}; this.items.set(node.id, item);
         }
         item.button.style.left = `${node.x}px`; item.button.style.top = `${node.y}px`; item.button.style.width = `${node.w}px`; item.button.style.height = `${node.h}px`;
         item.button.dataset.taskId = node.id; item.button.dataset.state = node.state; item.button.dataset.coordinator = String(!!node.coordinator); item.button.dataset.reference = String(!!node.reference);
@@ -366,17 +578,53 @@
         item.button.disabled = false;
         const avatarKey = this.o.avatarKey?.(node.employeeID) ?? node.employeeID;
         if (item.avatarKey !== avatarKey) { item.avatarKey = avatarKey; this.o.avatar?.(item.avatar, node.employeeID); }
-        setText(item.name, node.name); setText(item.title, node.title || pick(english, "未命名任务", "Untitled task")); setText(item.status, node.label);
+        setText(item.name, node.name); setText(item.title, node.title || pick(english, "未命名任务", "Untitled task"));
         item.kind.hidden = !node.review && !node.coordinator && !node.reference && !node.readOnly;
+        item.kind.dataset.kind = node.reference ? "reference" : node.coordinator ? "coordinator" : node.review ? "review" : node.readOnly ? "readonly" : "";
         setText(item.kind, node.reference ? pick(english, node.review ? "前序审查" : "前序任务", node.review ? "PRIOR REVIEW" : "PRIOR TASK") : node.coordinator ? pick(english, "协调", "COORDINATE") : node.review ? pick(english, "审查", "REVIEW") : pick(english, "只读", "READ-ONLY"));
         setText(item.mark, SETTLED_OK.includes(node.state) ? "✓" : ["failed", "changes", "approval", "blocked"].includes(node.state) ? "!" : ["stopped", "stopping"].includes(node.state) ? "■" : node.state === "running" ? "●" : "◷");
-        const incoming = view.edges.filter(edge => edge.to === node.id);
-        const relations = incoming.map(edge => (edge.kind === "rework" ? pick(english, "审查返工：", "Review fixes from: ") : pick(english, edge.kind === "dependency" ? "依赖：" : "派工：", edge.kind === "dependency" ? "Depends on: " : "Delegated by: ")) + positions.get(edge.from).name + " · " + P.routeState(edge, positions.get(edge.from), node, english).label);
-        const description = [node.name, node.title, node.label, node.readOnly && !node.review ? pick(english, "只读任务", "Read-only task") : "", node.reference ? pick(english, "前序来源 · 不计入本批任务", "Prior source · not counted in this batch") : "", ...relations, pick(english, "查看任务详情", "Inspect task details")].filter(Boolean).join("\n");
-        item.button.title = description; item.button.setAttribute("aria-label", description);
       }
       for (const [id, item] of this.items) if (!keep.has(id)) { item.button.remove(); this.items.delete(id); if (this.focused === id) this.focused = ""; if (this.hovered === id) this.hovered = ""; }
-      reconcile(this.canvas, [this.svg, ...this.lanes, ...view.nodes.map(node => this.items.get(node.id).button)]); this.highlight();
+      this.updateProgress(view, positions, english);
+      reconcile(this.canvas, [...this.cols, this.svg, ...this.lanes, ...view.nodes.map(node => this.items.get(node.id).button)]); this.highlight();
+    }
+    updateProgress(view, positions, english) {
+      const P = window.BotsTeamPipeline;
+      let totalSteps = 0, settled = 0;
+      for (const node of view.nodes) {
+        const item = this.items.get(node.id);
+        if (!item) continue;
+        const progress = nodeProgress(node, this.o.runs?.(node.id), this.o.todos?.(node.id), this.o.path, english);
+        if (!node.coordinator && !node.reference) {
+          totalSteps += progress.steps;
+          if (SETTLED_OK.includes(node.state)) settled++;
+        }
+        item.steps.hidden = !progress.pill;
+        setText(item.steps, progress.pill);
+        setText(item.status, progress.status);
+        if (node.coordinator || node.reference) {
+          item.meter.hidden = true;
+        } else if (progress.todoTotal > 0) {
+          item.meter.hidden = false; item.meter.dataset.mode = "ratio";
+          item.meterBar.style.transform = `scaleX(${Math.max(0.06, progress.todoDone / progress.todoTotal)})`;
+        } else if (node.state === "running") {
+          item.meter.hidden = false; item.meter.dataset.mode = "live"; item.meterBar.style.transform = "";
+        } else if (SETTLED_OK.includes(node.state)) {
+          item.meter.hidden = false; item.meter.dataset.mode = "done"; item.meterBar.style.transform = "";
+        } else {
+          item.meter.hidden = true;
+        }
+        const incoming = view.edges.filter(edge => edge.to === node.id);
+        const relations = incoming.map(edge => (edge.kind === "rework" ? pick(english, "审查返工：", "Review fixes from: ") : pick(english, edge.kind === "dependency" ? "依赖：" : "派工：", edge.kind === "dependency" ? "Depends on: " : "Delegated by: ")) + positions.get(edge.from).name + " · " + P.routeState(edge, positions.get(edge.from), node, english).label);
+        const description = [node.name, node.title, node.label, progress.detail, node.readOnly && !node.review ? pick(english, "只读任务", "Read-only task") : "", node.reference ? pick(english, "前序来源 · 不计入本批任务", "Prior source · not counted in this batch") : "", ...relations, pick(english, "查看任务详情", "Inspect task details")].filter(Boolean).join("\n");
+        if (item.button.title !== description) { item.button.title = description; item.button.setAttribute("aria-label", description); }
+      }
+      const parts = [];
+      if (view.total > 0 && (settled > 0 || totalSteps > 0)) parts.push(pick(english, `${settled}/${view.total} 完成`, `${settled}/${view.total} done`));
+      if (totalSteps > 0) parts.push(pick(english, `共 ${totalSteps} 步`, `${totalSteps} ${totalSteps === 1 ? "step" : "steps"}`));
+      const summaryText = parts.join(" · ");
+      this.telemetry.hidden = !summaryText;
+      if (summaryText) setText(this.telemetry, summaryText);
     }
   }
 
@@ -441,6 +689,7 @@
       const head = el("header", "team-block-head"), title = el("span", "team-block-title"), round = el("span", "team-block-round"), progress = el("span", "team-block-progress"), fold = el("button", "team-block-fold", pick(english, "收起", "Collapse"));
       fold.type = "button"; fold.addEventListener("click", () => { root._expanded = false; this.o.refresh?.(); }); progress.setAttribute("role", "status"); head.append(title, round, progress, fold);
       root._structure ||= new DelegationDiagram({focus: id => this.o.focus?.(id), locate:id => this.o.locate?.(id),
+        runs: id => this.o.runs?.(id), todos: id => this.o.todos?.(id), path: this.o.path,
         avatar: (slot, id) => this.o.avatar?.(slot, this.o.employee(id) || {id}, 26), avatarKey: id => { const emp = this.o.employee(id); return `${id}:${emp?.avatar || ""}:${emp?.role || ""}`; }});
       const messages = el("ol", "team-chat-messages"), pending = el("ul", "team-chat-pending"), body = el("div", "team-block-body"); body.append(head, ...(root._structure ? [root._structure.el] : []), messages, pending);
       const summary = el("button", "team-block-summary"), mark = el("span", "team-block-summary-mark"), label = el("span", "team-block-summary-text"), more = el("span", "team-block-summary-more", pick(english, "展开", "Expand"));
@@ -530,5 +779,5 @@
       head.append(name, status, stop); content.append(head, task, item.diagnostic, source, reply, expand, actions); li.append(avatar, content); Object.assign(item, {actions, resume, reassign}); return item;
     }
   }
-  window.BotsTeamTeamBlock = Object.freeze({model, extras, batch, taskNodes, rowContent, summary, actionText, firstSentence, memberHeadline, plainText, issueCount, duration, DelegationDiagram, UI});
+  window.BotsTeamTeamBlock = Object.freeze({model, extras, batch, taskNodes, rowContent, summary, actionText, nodeProgress, firstSentence, memberHeadline, plainText, issueCount, duration, DelegationDiagram, UI});
 })();

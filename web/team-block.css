@@ -54,112 +54,232 @@
 /* Delegation signal deck. Geometry is shared with Pipeline.DIAGRAM; the graph
    scrolls rather than shrinking text. Colour derives from the active theme: the
    vivid --dg-* tones are for strokes and glows only, text keeps the theme inks.
-   Emphasis order: working node and its live route > needs attention > settled > pending. */
+   GPU budget: zero CSS filter / backdrop-filter, stepped low-FPS motion only on
+   live elements, every loop pauses off screen and under prefers-reduced-motion. */
 .team-structure {
-  --dg-accent: color-mix(in srgb, var(--accent-cyan) 38%, #3aa0ff); --dg-accent-2: color-mix(in srgb, var(--accent-purple) 45%, #9b7bff); --dg-ink: var(--accent-cyan);
-  --dg-paper: color-mix(in srgb, var(--bg-surface) 82%, #06080d); --dg-card: var(--bg-card); --dg-line: color-mix(in srgb, var(--text-dim) 58%, var(--dg-paper));
-  --dg-live-line: color-mix(in srgb, var(--dg-accent) 68%, var(--dg-paper)); --dg-spark: color-mix(in srgb, #fff 74%, var(--dg-accent)); --dg-halo: color-mix(in srgb, var(--dg-accent) 58%, transparent);
-  --dg-ok: color-mix(in srgb, var(--accent-emerald) 60%, #4ad08a); --dg-warn: color-mix(in srgb, var(--accent-amber) 55%, #ffb648); --dg-fail: color-mix(in srgb, var(--accent-rose) 55%, #ff6b6b);
-  position: relative; margin: 10px 0 18px; min-width: 0; border: 1px solid color-mix(in srgb, var(--dg-accent) 16%, var(--border-subtle)); border-radius: 16px; background: var(--dg-paper); box-shadow: inset 0 1px 0 rgb(255 255 255 / 4%), 0 12px 30px -20px rgb(0 0 0 / 60%); overflow: hidden; isolation: isolate;
+  --dg-accent: color-mix(in srgb, var(--accent-cyan) 34%, #38a3ff);
+  --dg-accent-2: color-mix(in srgb, var(--accent-purple) 42%, #9a7bff);
+  --dg-ink: var(--accent-cyan);
+  --dg-paper: color-mix(in srgb, var(--bg-surface) 76%, #050810);
+  --dg-card: color-mix(in srgb, var(--bg-card) 88%, #10141e);
+  --dg-col: color-mix(in srgb, var(--bg-card) 26%, transparent);
+  --dg-line: color-mix(in srgb, var(--text-dim) 56%, var(--dg-paper));
+  --dg-live-line: color-mix(in srgb, var(--dg-accent) 76%, var(--dg-paper));
+  --dg-spark: color-mix(in srgb, #fff 80%, var(--dg-accent));
+  --dg-halo: color-mix(in srgb, var(--dg-accent) 56%, transparent);
+  --dg-ok: color-mix(in srgb, var(--accent-emerald) 55%, #3fd68a);
+  --dg-warn: color-mix(in srgb, var(--accent-amber) 52%, #ffb84d);
+  --dg-fail: color-mix(in srgb, var(--accent-rose) 52%, #ff6b72);
+  position: relative; margin: 10px 0 18px; min-width: 0;
+  border: 1px solid color-mix(in srgb, var(--dg-accent) 22%, var(--border-subtle));
+  border-radius: 16px; background: var(--dg-paper);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 6%), 0 14px 34px -22px rgb(0 0 0 / 70%);
+  overflow: hidden; isolation: isolate;
 }
-:root[data-theme="light"] .team-structure { --dg-accent: color-mix(in srgb, var(--accent-cyan) 30%, #1f7ae8); --dg-accent-2: color-mix(in srgb, var(--accent-purple) 40%, #7a55e6); --dg-paper: color-mix(in srgb, var(--bg-card) 45%, #fff); --dg-card: color-mix(in srgb, var(--bg-card) 18%, #fff); --dg-live-line: color-mix(in srgb, var(--dg-accent) 60%, var(--dg-paper)); --dg-spark: color-mix(in srgb, var(--dg-accent) 70%, #00214f); --dg-halo: color-mix(in srgb, var(--dg-accent) 36%, transparent); --dg-ok: color-mix(in srgb, var(--accent-emerald) 45%, #2fa565); --dg-warn: color-mix(in srgb, var(--accent-amber) 35%, #e89a14); --dg-fail: color-mix(in srgb, var(--accent-rose) 40%, #e5484d); }
+:root[data-theme="light"] .team-structure {
+  --dg-accent: color-mix(in srgb, var(--accent-cyan) 28%, #1a73e8);
+  --dg-accent-2: color-mix(in srgb, var(--accent-purple) 36%, #744ee6);
+  --dg-paper: color-mix(in srgb, var(--bg-card) 56%, #f4f6fa);
+  --dg-card: color-mix(in srgb, var(--bg-card) 20%, #f9fafc);
+  --dg-col: color-mix(in srgb, var(--bg-surface) 38%, transparent);
+  --dg-line: color-mix(in srgb, var(--text-dim) 52%, var(--dg-paper));
+  --dg-live-line: color-mix(in srgb, var(--dg-accent) 68%, var(--dg-paper));
+  --dg-spark: color-mix(in srgb, var(--dg-accent) 72%, #00214f);
+  --dg-halo: color-mix(in srgb, var(--dg-accent) 32%, transparent);
+  --dg-ok: color-mix(in srgb, var(--accent-emerald) 45%, #249e5e);
+  --dg-warn: color-mix(in srgb, var(--accent-amber) 38%, #e09110);
+  --dg-fail: color-mix(in srgb, var(--accent-rose) 42%, #df4248);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 65%), 0 12px 28px -20px rgb(20 28 45 / 26%);
+}
 @media (prefers-color-scheme: light) {
-  :root[data-theme="system"] .team-structure, :root:not([data-theme="dark"]) .team-structure { --dg-accent: color-mix(in srgb, var(--accent-cyan) 30%, #1f7ae8); --dg-accent-2: color-mix(in srgb, var(--accent-purple) 40%, #7a55e6); --dg-paper: color-mix(in srgb, var(--bg-card) 45%, #fff); --dg-card: color-mix(in srgb, var(--bg-card) 18%, #fff); --dg-live-line: color-mix(in srgb, var(--dg-accent) 60%, var(--dg-paper)); --dg-spark: color-mix(in srgb, var(--dg-accent) 70%, #00214f); --dg-halo: color-mix(in srgb, var(--dg-accent) 36%, transparent); --dg-ok: color-mix(in srgb, var(--accent-emerald) 45%, #2fa565); --dg-warn: color-mix(in srgb, var(--accent-amber) 35%, #e89a14); --dg-fail: color-mix(in srgb, var(--accent-rose) 40%, #e5484d); }
+  :root[data-theme="system"] .team-structure, :root:not([data-theme="dark"]) .team-structure {
+    --dg-accent: color-mix(in srgb, var(--accent-cyan) 28%, #1a73e8);
+    --dg-accent-2: color-mix(in srgb, var(--accent-purple) 36%, #744ee6);
+    --dg-paper: color-mix(in srgb, var(--bg-card) 56%, #f4f6fa);
+    --dg-card: color-mix(in srgb, var(--bg-card) 20%, #f9fafc);
+    --dg-col: color-mix(in srgb, var(--bg-surface) 38%, transparent);
+    --dg-line: color-mix(in srgb, var(--text-dim) 52%, var(--dg-paper));
+    --dg-live-line: color-mix(in srgb, var(--dg-accent) 68%, var(--dg-paper));
+    --dg-spark: color-mix(in srgb, var(--dg-accent) 72%, #00214f);
+    --dg-halo: color-mix(in srgb, var(--dg-accent) 32%, transparent);
+    --dg-ok: color-mix(in srgb, var(--accent-emerald) 45%, #249e5e);
+    --dg-warn: color-mix(in srgb, var(--accent-amber) 38%, #e09110);
+    --dg-fail: color-mix(in srgb, var(--accent-rose) 42%, #df4248);
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 65%), 0 12px 28px -20px rgb(20 28 45 / 26%);
+  }
 }
-.team-structure[hidden], .team-structure-scroll[hidden], .team-structure-legend[hidden], .team-structure-kind[hidden] { display: none; }
-/* Top light edge; a scan passes along it only while someone is working. */
-.team-structure::before, .team-structure::after { content: ""; position: absolute; top: 0; left: 0; height: 1px; pointer-events: none; z-index: 1; }
-.team-structure::before { right: 0; background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--dg-accent) 75%, transparent) 22%, color-mix(in srgb, var(--dg-accent-2) 75%, transparent) 68%, transparent); opacity: .5; }
+.team-structure[hidden], .team-structure-scroll[hidden], .team-structure-legend[hidden], .team-structure-kind[hidden], .team-structure-steps[hidden], .team-structure-meter[hidden], .team-structure-telemetry[hidden] { display: none; }
+/* Top light edge; a stepped low-FPS scan passes along it only while someone is working. */
+.team-structure::before, .team-structure::after { content: ""; position: absolute; top: 0; left: 0; height: 1px; pointer-events: none; z-index: 2; }
+.team-structure::before { right: 0; background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--dg-accent) 82%, transparent) 22%, color-mix(in srgb, var(--dg-accent-2) 82%, transparent) 68%, transparent); opacity: .55; }
 .team-structure[data-tone="running"]::before { opacity: 1; }
-.team-structure[data-tone="attention"]::before { background: linear-gradient(90deg, transparent, var(--dg-warn) 30%, var(--dg-warn) 70%, transparent); opacity: .8; }
+.team-structure[data-tone="attention"]::before { background: linear-gradient(90deg, transparent, var(--dg-warn) 28%, var(--dg-warn) 72%, transparent); opacity: .9; }
 .team-structure::after { display: none; width: 26%; background: linear-gradient(90deg, transparent, var(--dg-spark), transparent); }
-.team-structure[data-tone="running"]::after { display: block; animation: team-structure-scan 3.4s linear infinite; }
-.team-structure-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 12px; min-height: 44px; padding: 0 14px; }
+.team-structure[data-tone="running"]::after { display: block; animation: team-structure-scan 3.6s steps(72) infinite; }
+.team-structure-header { position: relative; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 12px; min-height: 44px; padding: 0 14px; background: linear-gradient(180deg, color-mix(in srgb, var(--dg-card) 48%, transparent), transparent); border-bottom: 1px solid color-mix(in srgb, var(--border-subtle) 65%, transparent); }
+.team-structure[data-open="false"] .team-structure-header { border-bottom-color: transparent; }
+.team-structure-progress { position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; overflow: hidden; pointer-events: none; background: transparent; }
+.team-structure-progress-done, .team-structure-progress-live { position: absolute; top: 0; bottom: 0; left: 0; width: 100%; transform-origin: 0 50%; transform: scaleX(0); transition: transform .35s cubic-bezier(.22, 1, .36, 1); }
+.team-structure-progress-done { background: linear-gradient(90deg, color-mix(in srgb, var(--dg-ok) 72%, var(--dg-accent)), var(--dg-ok)); }
+.team-structure-progress[data-tone="attention"] .team-structure-progress-done { background: linear-gradient(90deg, var(--dg-warn), color-mix(in srgb, var(--dg-warn) 75%, var(--dg-fail))); }
+.team-structure-progress-live { background: linear-gradient(90deg, var(--dg-accent), var(--dg-accent-2)); opacity: .9; }
 .team-structure-toggle { display: inline-flex; align-items: center; gap: 9px; min-height: 44px; min-width: 0; padding: 0; border: 0; background: none; color: var(--text-main); font: 600 12px var(--font-sans); cursor: pointer; }
-.team-structure-toggle > svg { box-sizing: content-box; flex: 0 0 auto; width: 14px; height: 14px; padding: 4px; border-radius: 7px; color: var(--dg-ink); background: color-mix(in srgb, var(--dg-accent) 14%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--dg-accent) 30%, transparent); }
+.team-structure-toggle > svg { box-sizing: content-box; flex: 0 0 auto; width: 14px; height: 14px; padding: 4px; border-radius: 7px; color: var(--dg-ink); background: linear-gradient(150deg, color-mix(in srgb, var(--dg-accent) 22%, transparent), color-mix(in srgb, var(--dg-accent-2) 10%, transparent)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--dg-accent) 34%, transparent); }
+.team-structure[data-tone="running"] .team-structure-toggle > svg { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--dg-accent) 55%, transparent), 0 0 12px -3px var(--dg-halo); }
 .team-structure-toggle:hover .team-structure-heading { text-decoration: underline; text-underline-offset: 4px; }
-.team-structure-count { padding: 1px 7px; border-radius: 999px; background: color-mix(in srgb, var(--text-dim) 13%, transparent); color: var(--text-muted); font-size: 10px; font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.team-structure-count { padding: 1px 7px; border-radius: 999px; background: color-mix(in srgb, var(--text-dim) 13%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--border-subtle) 75%, transparent); color: var(--text-muted); font-size: 10px; font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .team-structure-chevron { margin-left: 2px; color: var(--text-dim); transition: transform .15s ease; }
 .team-structure[data-open="false"] .team-structure-chevron { transform: rotate(-90deg); }
 .team-structure-signal { display: inline-flex; align-items: center; gap: 7px; min-width: 0; min-height: 22px; padding: 0 10px 0 9px; border-radius: 999px; color: var(--text-muted); font-size: 10.5px; white-space: nowrap; }
 .team-structure-signal::before { content: ""; flex: 0 0 6px; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
-.team-structure-signal[data-tone="running"] { color: var(--dg-ink); font-weight: 600; background: color-mix(in srgb, var(--dg-accent) 13%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--dg-accent) 34%, transparent); }
-.team-structure-signal[data-tone="running"]::before { background: var(--dg-accent); box-shadow: 0 0 8px var(--dg-halo); animation: team-structure-beat 1.5s ease-in-out infinite; }
-.team-structure-signal[data-tone="attention"] { color: var(--accent-amber); font-weight: 600; background: color-mix(in srgb, var(--accent-amber) 12%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent-amber) 34%, transparent); }
+.team-structure-signal[data-tone="running"] { color: var(--dg-ink); font-weight: 600; background: linear-gradient(90deg, color-mix(in srgb, var(--dg-accent) 16%, transparent), color-mix(in srgb, var(--dg-accent-2) 10%, transparent)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--dg-accent) 38%, transparent); }
+.team-structure-signal[data-tone="running"]::before { background: var(--dg-accent); box-shadow: 0 0 8px var(--dg-halo); animation: team-structure-beat 1.8s steps(18) infinite; }
+.team-structure-signal[data-tone="attention"] { color: var(--accent-amber); font-weight: 600; background: color-mix(in srgb, var(--accent-amber) 12%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent-amber) 36%, transparent); }
 .team-structure-signal[data-tone="quiet"] { padding-inline: 0; }
 .team-structure-signal[data-tone="quiet"]::before { display: none; }
-.team-structure-scroll { max-width: 100%; overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; scrollbar-width: thin; scrollbar-color: var(--border-medium) transparent; background-image: radial-gradient(circle, color-mix(in srgb, var(--text-dim) 22%, transparent) .7px, transparent .9px), radial-gradient(60% 95% at 10% 0, color-mix(in srgb, var(--dg-accent) 10%, transparent), transparent 70%), radial-gradient(55% 85% at 100% 100%, color-mix(in srgb, var(--dg-accent-2) 9%, transparent), transparent 70%); background-size: 18px 18px, 100% 100%, 100% 100%; }
-.team-structure-canvas { position: relative; margin-inline: auto; counter-reset: lane; }
+.team-structure-scroll { max-width: 100%; overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; scrollbar-width: thin; scrollbar-color: var(--border-medium) transparent; background-image: radial-gradient(circle, color-mix(in srgb, var(--text-dim) 24%, transparent) .75px, transparent .95px), radial-gradient(58% 92% at 8% 0, color-mix(in srgb, var(--dg-accent) 12%, transparent), transparent 68%), radial-gradient(52% 88% at 96% 100%, color-mix(in srgb, var(--dg-accent-2) 11%, transparent), transparent 68%); background-size: 18px 18px, 100% 100%, 100% 100%; }
+.team-structure-canvas { position: relative; margin-inline: auto; counter-reset: lane; contain: layout style; }
 .team-structure-canvas > svg { position: absolute; inset: 0; pointer-events: none; overflow: visible; }
-.team-structure-lane { position: absolute; display: flex; align-items: center; gap: 7px; height: 14px; color: var(--text-dim); font: 600 9.5px/14px var(--font-sans); letter-spacing: .14em; white-space: nowrap; counter-increment: lane; }
-.team-structure-lane::before { content: counter(lane, decimal-leading-zero); color: var(--dg-ink); font: 600 9.5px/14px var(--font-mono); letter-spacing: .04em; }
-.team-structure-lane::after { content: ""; flex: 1; min-width: 0; height: 1px; background: linear-gradient(90deg, var(--border-medium), transparent); }
+/* Recessed stage column wells behind each lane (zero blur, pure static layer). */
+.team-structure-col { position: absolute; box-sizing: border-box; border-radius: 16px; border: 1px solid color-mix(in srgb, var(--border-subtle) 58%, transparent); background: linear-gradient(180deg, color-mix(in srgb, var(--dg-col) 92%, transparent), color-mix(in srgb, var(--dg-col) 35%, transparent)); pointer-events: none; transition: border-color .2s, background .2s; }
+.team-structure-col[data-lane-state="running"] { border-color: color-mix(in srgb, var(--dg-accent) 30%, var(--border-subtle)); background: linear-gradient(180deg, color-mix(in srgb, var(--dg-accent) 9%, var(--dg-col)), color-mix(in srgb, var(--dg-accent-2) 4%, transparent) 68%, transparent); box-shadow: inset 0 1px 0 color-mix(in srgb, var(--dg-accent) 26%, transparent); }
+.team-structure-col[data-lane-state="done"] { border-color: color-mix(in srgb, var(--dg-ok) 22%, var(--border-subtle)); background: linear-gradient(180deg, color-mix(in srgb, var(--dg-ok) 6%, var(--dg-col)), transparent 65%); }
+.team-structure-col[data-lane-state="attention"] { border-color: color-mix(in srgb, var(--dg-warn) 28%, var(--border-subtle)); background: linear-gradient(180deg, color-mix(in srgb, var(--dg-warn) 7%, var(--dg-col)), transparent 65%); }
+.team-structure-col[data-lane-state="failed"] { border-color: color-mix(in srgb, var(--dg-fail) 30%, var(--border-subtle)); background: linear-gradient(180deg, color-mix(in srgb, var(--dg-fail) 7%, var(--dg-col)), transparent 65%); }
+.team-structure-col[data-lane-state="reference"] { border-style: dashed; background: transparent; }
+.team-structure-col[data-lane-state="coordinator"] { background: linear-gradient(180deg, color-mix(in srgb, var(--dg-accent) 5%, var(--dg-col)), transparent 75%); }
+.team-structure-lane { position: absolute; display: flex; align-items: center; gap: 6px; height: 16px; color: var(--text-dim); font: 600 9.5px/16px var(--font-sans); letter-spacing: .12em; white-space: nowrap; counter-increment: lane; pointer-events: none; }
+.team-structure-lane::before { content: counter(lane, decimal-leading-zero); padding: 0 5px; border-radius: 5px; background: color-mix(in srgb, var(--text-dim) 14%, transparent); color: var(--dg-ink); font: 600 9px/14px var(--font-mono); letter-spacing: .04em; }
+.team-structure-lane[data-lane-state="running"] { color: var(--dg-ink); }
+.team-structure-lane[data-lane-state="running"]::before { background: color-mix(in srgb, var(--dg-accent) 22%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--dg-accent) 42%, transparent); color: var(--dg-ink); }
+.team-structure-lane[data-lane-state="done"]::before { background: color-mix(in srgb, var(--dg-ok) 18%, transparent); color: var(--accent-emerald); }
+.team-structure-lane[data-lane-state="attention"]::before { background: color-mix(in srgb, var(--dg-warn) 18%, transparent); color: var(--accent-amber); }
+.team-structure-lane[data-lane-state="failed"]::before { background: color-mix(in srgb, var(--dg-fail) 18%, transparent); color: var(--accent-rose); }
+.team-structure-lane::after { content: ""; flex: 1; min-width: 0; height: 1px; background: linear-gradient(90deg, color-mix(in srgb, var(--border-medium) 85%, transparent), transparent); }
+.team-structure-lane[data-lane-state="running"]::after { background: linear-gradient(90deg, color-mix(in srgb, var(--dg-accent) 50%, transparent), transparent); }
 /* Routes: one solid line per real relation. Only a live route glows and carries moving light. */
-.team-structure-route { --route: var(--dg-line); color: var(--route); stroke: var(--route); stroke-width: 1.4; stroke-linejoin: round; stroke-linecap: round; fill: none; transition: stroke .15s, opacity .15s; }
-.team-structure-arrow { fill: currentColor; stroke-width: 1; }
+.team-structure-route { --route: var(--dg-line); color: var(--route); stroke: var(--route); stroke-width: 1.5; stroke-linejoin: round; stroke-linecap: round; fill: none; transition: stroke .15s, opacity .15s; }
+.team-structure-arrow { fill: currentColor; stroke-width: .7; stroke-linejoin: round; }
 .team-structure-flow, .team-structure-halo { display: none; }
 /* GPU budget: the glow is a static wide stroke (no per-frame filter re-raster), the
-   spark steps at ~30fps, and every loop pauses while the diagram is off screen. */
+   spark steps at 30fps, and every loop pauses while the diagram is off screen. */
 .team-structure-route[data-state="active"] { --route: var(--dg-live-line); stroke-width: 2.2; }
-.team-structure-route[data-state="active"] .team-structure-halo { display: inline; stroke: var(--dg-halo); stroke-width: 7; opacity: .45; }
-.team-structure-route[data-state="active"] .team-structure-flow { display: inline; stroke: var(--dg-spark); stroke-width: 2.8; stroke-dasharray: 9 41; animation: team-structure-flow 1.5s steps(45) infinite; }
+.team-structure-route.is-rework[data-state="active"] { --route: color-mix(in srgb, var(--dg-warn) 65%, var(--dg-accent-2)); }
+.team-structure-route[data-state="active"] .team-structure-halo { display: inline; stroke: var(--dg-halo); stroke-width: 7.5; opacity: .38; }
+.team-structure-route.is-rework[data-state="active"] .team-structure-halo { stroke: color-mix(in srgb, var(--dg-warn) 48%, transparent); }
+.team-structure-route[data-state="active"] .team-structure-flow { display: inline; stroke: var(--dg-spark); stroke-width: 2.8; stroke-dasharray: 11 39; animation: team-structure-flow 1.5s steps(45) infinite; }
 .team-structure[data-offscreen="true"]::after, .team-structure[data-offscreen="true"] *, .team-structure[data-offscreen="true"] *::before, .team-structure[data-offscreen="true"] *::after { animation-play-state: paused !important; }
 .team-structure-route[data-state="attention"] { --route: var(--dg-warn); stroke-width: 2; }
 .team-structure-route[data-state="failed"] { --route: var(--dg-fail); stroke-width: 2; }
-.team-structure[data-highlight="true"] .team-structure-route[data-related="false"][data-state="idle"] { opacity: .3; }
-.team-structure[data-highlight="true"] .team-structure-route[data-related="true"][data-state="idle"] { --route: color-mix(in srgb, var(--text-main) 62%, var(--dg-paper)); stroke-width: 2; }
+.team-structure[data-highlight="true"] .team-structure-route[data-related="false"][data-state="idle"] { opacity: .22; }
+.team-structure[data-highlight="true"] .team-structure-route[data-related="true"][data-state="idle"] { --route: color-mix(in srgb, var(--dg-accent) 55%, var(--text-main)); stroke-width: 2.1; }
 .team-structure[data-highlight="true"] .team-structure-route[data-related="true"]:not([data-state="idle"]) { stroke-width: 2.6; }
 /* Nodes. --node-accent paints strokes and glow; --node-ink is the readable status colour. */
-.team-structure-node { --node-accent: var(--text-dim); --node-ink: var(--text-dim); box-sizing: border-box; position: absolute; display: flex; flex-direction: column; gap: 7px; width: 170px; height: 108px; padding: 10px 12px 9px; border: 1px solid color-mix(in srgb, var(--node-accent) 24%, var(--border-medium)); border-radius: 14px; background: linear-gradient(160deg, color-mix(in srgb, var(--node-accent) 9%, transparent), transparent 58%) var(--dg-card); color: var(--text-main); font-family: var(--font-sans); text-align: left; cursor: pointer; box-shadow: inset 0 1px 0 rgb(255 255 255 / 5%), 0 6px 16px -12px rgb(0 0 0 / 55%); transition: border-color .15s, box-shadow .15s, transform .15s, opacity .15s; }
-.team-structure-node:is([data-state="queued"], [data-state="waiting"], [data-state="stopped"], [data-state="stopping"]) { background: color-mix(in srgb, var(--dg-card) 62%, var(--dg-paper)); box-shadow: none; }
-.team-structure-node:is([data-state="done"], [data-state="approved"], [data-state="skipped"]) { --node-accent: var(--dg-ok); --node-ink: var(--accent-emerald); }
-.team-structure-node:is([data-state="approval"], [data-state="changes"], [data-state="blocked"]) { --node-accent: var(--dg-warn); --node-ink: var(--accent-amber); box-shadow: 0 0 0 1px color-mix(in srgb, var(--dg-warn) 30%, transparent), 0 0 18px -6px color-mix(in srgb, var(--dg-warn) 60%, transparent); }
-.team-structure-node[data-state="failed"] { --node-accent: var(--dg-fail); --node-ink: var(--accent-rose); box-shadow: 0 0 0 1px color-mix(in srgb, var(--dg-fail) 30%, transparent), 0 0 18px -6px color-mix(in srgb, var(--dg-fail) 60%, transparent); }
-.team-structure-node[data-state="running"] { --node-accent: var(--dg-accent); --node-ink: var(--dg-ink); border-color: color-mix(in srgb, var(--dg-accent) 55%, transparent); background: linear-gradient(160deg, color-mix(in srgb, var(--dg-accent) 20%, transparent), color-mix(in srgb, var(--dg-accent-2) 7%, transparent) 70%) var(--dg-card); box-shadow: 0 0 0 1px color-mix(in srgb, var(--dg-accent) 26%, transparent), 0 0 26px -4px var(--dg-halo), 0 10px 22px -14px rgb(0 0 0 / 60%); }
-.team-structure-node[data-reference="true"] { border-style: dashed; background: color-mix(in srgb, var(--dg-card) 45%, var(--dg-paper)); box-shadow: none; }
-/* State beam on the top edge, and an outgoing port where a real route leaves. */
-.team-structure-node::before { content: ""; position: absolute; top: -1px; left: 18px; right: 18px; height: 2px; border-radius: 2px; background: linear-gradient(90deg, transparent, var(--node-accent), transparent); opacity: .85; pointer-events: none; }
+.team-structure-node {
+  --node-accent: var(--text-dim); --node-ink: var(--text-dim);
+  box-sizing: border-box; position: absolute; display: flex; flex-direction: column; gap: 7px;
+  width: 170px; height: 108px; padding: 10px 12px 9px;
+  border: 1px solid color-mix(in srgb, var(--node-accent) 26%, var(--border-medium));
+  border-radius: 14px;
+  background-color: var(--dg-card);
+  background-image: linear-gradient(155deg, color-mix(in srgb, var(--node-accent) 11%, transparent), color-mix(in srgb, var(--bot-tint, transparent) 5%, transparent) 48%, transparent 78%);
+  color: var(--text-main); font-family: var(--font-sans); text-align: left; cursor: pointer;
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 7%), 0 8px 18px -14px rgb(0 0 0 / 65%);
+  transition: border-color .15s, box-shadow .15s, transform .15s, opacity .15s;
+}
+:root[data-theme="light"] .team-structure-node { box-shadow: inset 0 1px 0 rgb(255 255 255 / 80%), 0 6px 14px -10px rgb(20 30 50 / 22%); }
+@media (prefers-color-scheme: light) {
+  :root[data-theme="system"] .team-structure-node, :root:not([data-theme="dark"]) .team-structure-node { box-shadow: inset 0 1px 0 rgb(255 255 255 / 80%), 0 6px 14px -10px rgb(20 30 50 / 22%); }
+}
+.team-structure-node:is([data-state="queued"], [data-state="waiting"], [data-state="stopped"], [data-state="stopping"]) {
+  background-color: color-mix(in srgb, var(--dg-card) 66%, var(--dg-paper));
+  background-image: none;
+  border-color: color-mix(in srgb, var(--border-medium) 72%, transparent);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 3%);
+}
+.team-structure-node:is([data-state="done"], [data-state="approved"], [data-state="skipped"]) {
+  --node-accent: var(--dg-ok); --node-ink: var(--accent-emerald);
+  border-color: color-mix(in srgb, var(--dg-ok) 32%, var(--border-medium));
+}
+.team-structure-node:is([data-state="approval"], [data-state="changes"], [data-state="blocked"]) {
+  --node-accent: var(--dg-warn); --node-ink: var(--accent-amber);
+  border-color: color-mix(in srgb, var(--dg-warn) 52%, var(--border-medium));
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 8%), 0 0 0 1px color-mix(in srgb, var(--dg-warn) 28%, transparent), 0 0 20px -6px color-mix(in srgb, var(--dg-warn) 58%, transparent);
+}
+.team-structure-node[data-state="failed"] {
+  --node-accent: var(--dg-fail); --node-ink: var(--accent-rose);
+  border-color: color-mix(in srgb, var(--dg-fail) 54%, var(--border-medium));
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 8%), 0 0 0 1px color-mix(in srgb, var(--dg-fail) 28%, transparent), 0 0 20px -6px color-mix(in srgb, var(--dg-fail) 58%, transparent);
+}
+.team-structure-node[data-state="running"] {
+  --node-accent: var(--dg-accent); --node-ink: var(--dg-ink);
+  border-color: color-mix(in srgb, var(--dg-accent) 62%, transparent);
+  background-color: var(--dg-card);
+  background-image: linear-gradient(150deg, color-mix(in srgb, var(--dg-accent) 22%, transparent), color-mix(in srgb, var(--dg-accent-2) 9%, transparent) 64%, transparent 100%);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 12%), 0 0 0 1px color-mix(in srgb, var(--dg-accent) 30%, transparent), 0 0 28px -5px var(--dg-halo), 0 12px 24px -14px rgb(0 0 0 / 68%);
+}
+.team-structure-node[data-reference="true"] {
+  border-style: dashed;
+  background-color: color-mix(in srgb, var(--dg-card) 52%, var(--dg-paper));
+  background-image: none;
+  box-shadow: none;
+}
+/* State beam on the top edge, and a machined outgoing port where a real route leaves. */
+.team-structure-node::before { content: ""; position: absolute; top: -1px; left: 16px; right: 16px; height: 2px; border-radius: 2px; background: linear-gradient(90deg, transparent, var(--node-accent), transparent); opacity: .9; pointer-events: none; }
 .team-structure-node:is([data-state="queued"], [data-state="waiting"], [data-state="stopped"], [data-state="stopping"])::before, .team-structure-node[data-reference="true"]::before { opacity: 0; }
-.team-structure-node[data-out="true"]::after { content: ""; position: absolute; top: calc(50% - 4px); right: -4px; box-sizing: border-box; width: 7px; height: 7px; border: 1.5px solid color-mix(in srgb, var(--node-accent) 80%, var(--dg-line)); border-radius: 50%; background: var(--dg-paper); pointer-events: none; }
-.team-structure-node[data-state="running"][data-out="true"]::after { background: var(--dg-accent); box-shadow: 0 0 8px var(--dg-halo); }
+.team-structure-node[data-out="true"]::after { content: ""; position: absolute; top: calc(50% - 4px); right: -4.5px; box-sizing: border-box; width: 8px; height: 8px; border: 1.5px solid color-mix(in srgb, var(--node-accent) 82%, var(--dg-line)); border-radius: 50%; background: var(--dg-paper); pointer-events: none; z-index: 2; }
+.team-structure-node[data-state="running"][data-out="true"]::after { border-color: var(--dg-spark); background: var(--dg-accent); box-shadow: 0 0 9px var(--dg-halo); }
+.team-structure-node:is([data-state="done"], [data-state="approved"])[data-out="true"]::after { background: color-mix(in srgb, var(--dg-ok) 35%, var(--dg-paper)); }
 /* The working node wears a travelling light border: this is the answer to "who is running". */
 .team-structure-ring { position: absolute; inset: -1px; display: none; padding: 1.5px; border-radius: inherit; overflow: hidden; pointer-events: none; container-type: size; -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); mask-composite: exclude; }
 .team-structure-node[data-state="running"] .team-structure-ring { display: block; }
 /* The spinning square only needs to cover the card's diagonal: same look, ~1/5 of the old 280% layer. */
-.team-structure-ring::before { content: ""; position: absolute; top: 50%; left: 50%; width: calc(hypot(100cqw, 100cqh) + 6px); aspect-ratio: 1; translate: -50% -50%; background: conic-gradient(from 0deg, transparent 0 58%, var(--dg-accent-2) 76%, var(--dg-accent) 91%, var(--dg-spark) 100%); animation: team-structure-spin 2.6s steps(52) infinite; }
-.team-structure-node:hover, .team-structure-node:focus-visible { border-color: color-mix(in srgb, var(--dg-accent) 70%, var(--border-medium)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--dg-accent) 12%, transparent), 0 10px 22px -14px rgb(0 0 0 / 60%); transform: translateY(-1px); }
-.team-structure[data-highlight="true"] .team-structure-node[data-related="false"]:not([data-state="running"]) { opacity: .5; }
+.team-structure-ring::before { content: ""; position: absolute; top: 50%; left: 50%; width: calc(hypot(100cqw, 100cqh) + 6px); aspect-ratio: 1; translate: -50% -50%; background: conic-gradient(from 0deg, transparent 0 50%, var(--dg-accent-2) 72%, var(--dg-accent) 88%, var(--dg-spark) 100%); animation: team-structure-spin 2.6s steps(52) infinite; }
+.team-structure-node:hover, .team-structure-node:focus-visible { border-color: color-mix(in srgb, var(--dg-accent) 76%, var(--border-medium)); box-shadow: inset 0 1px 0 rgb(255 255 255 / 12%), 0 0 0 3px color-mix(in srgb, var(--dg-accent) 14%, transparent), 0 12px 24px -14px rgb(0 0 0 / 68%); transform: translateY(-2px); }
+.team-structure[data-highlight="true"] .team-structure-node[data-related="false"]:not([data-state="running"]) { opacity: .44; }
+.team-structure[data-highlight="true"] .team-structure-node[data-related="true"]:not(:hover):not(:focus-visible) { border-color: color-mix(in srgb, var(--dg-accent) 48%, var(--border-medium)); }
 .team-structure-node-top, .team-structure-node-bottom { display: flex; align-items: center; min-width: 0; }
 .team-structure-node-top { gap: 8px; }
-.team-structure-avatar { flex: 0 0 26px; display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; border-radius: 9px; background: color-mix(in srgb, var(--bot-tint, var(--text-dim)) 16%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--bot-tint, var(--text-dim)) 30%, transparent); color: var(--text-muted); font: 600 11px/1 var(--font-sans); overflow: hidden; }
+.team-structure-avatar { flex: 0 0 26px; display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; border-radius: 9px; background: radial-gradient(circle at 30% 25%, color-mix(in srgb, var(--bot-tint, var(--text-dim)) 28%, transparent), color-mix(in srgb, var(--bot-tint, var(--text-dim)) 10%, transparent)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--bot-tint, var(--text-dim)) 36%, transparent); color: var(--text-muted); font: 600 11px/1 var(--font-sans); overflow: hidden; }
+.team-structure-node[data-state="running"] .team-structure-avatar { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--dg-accent) 55%, var(--bot-tint, var(--dg-accent))), 0 0 10px -2px var(--dg-halo); }
 .team-structure-avatar svg { width: 20px; height: 20px; }
-.team-structure-name { flex: 1; min-width: 0; color: color-mix(in srgb, var(--bot-tint, var(--text-dim)) 42%, var(--text-main)); font-size: 12px; font-weight: 600; line-height: 16px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.team-structure-name { flex: 1; min-width: 0; color: color-mix(in srgb, var(--bot-tint, var(--text-dim)) 36%, var(--text-main)); font-size: 12px; font-weight: 600; line-height: 16px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .team-structure-node[data-state="running"] .team-structure-name { color: var(--text-main); }
-.team-structure-kind { position: absolute; top: -8px; right: 12px; height: 15px; padding: 0 7px; border: 1px solid color-mix(in srgb, var(--accent-purple) 40%, var(--border-medium)); border-radius: 999px; background: var(--dg-paper); color: var(--accent-purple); font-size: 9px; font-weight: 600; line-height: 14px; letter-spacing: .06em; white-space: nowrap; }
-.team-structure-node[data-reference="true"] .team-structure-kind { border-color: var(--border-medium); color: var(--text-muted); }
+.team-structure-steps { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 4px; padding: 1px 6px; border-radius: 999px; background: color-mix(in srgb, var(--node-accent) 14%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--node-accent) 26%, transparent); color: var(--text-muted); font: 600 9.5px/14px var(--font-mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.team-structure-node[data-state="running"] .team-structure-steps { color: var(--node-ink); background: color-mix(in srgb, var(--dg-accent) 20%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--dg-accent) 40%, transparent); }
+.team-structure-node[data-state="running"] .team-structure-steps::before { content: ""; width: 4px; height: 4px; border-radius: 50%; background: var(--dg-accent); }
+.team-structure-node:is([data-state="done"], [data-state="approved"]) .team-structure-steps { color: var(--accent-emerald); background: color-mix(in srgb, var(--dg-ok) 13%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--dg-ok) 28%, transparent); }
+.team-structure-kind { position: absolute; top: -9px; right: 10px; height: 16px; padding: 0 7px; border: 1px solid color-mix(in srgb, var(--accent-purple) 45%, var(--border-medium)); border-radius: 999px; background: var(--dg-paper); box-shadow: 0 2px 6px -2px rgb(0 0 0 / 35%); color: var(--accent-purple); font-size: 9px; font-weight: 600; line-height: 14px; letter-spacing: .06em; white-space: nowrap; }
+.team-structure-kind[data-kind="readonly"] { border-color: color-mix(in srgb, var(--dg-accent) 44%, var(--border-medium)); color: var(--dg-ink); }
+.team-structure-node[data-reference="true"] .team-structure-kind { border-style: dashed; border-color: var(--border-medium); color: var(--text-muted); box-shadow: none; }
 .team-structure-task { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; height: 32px; flex: 0 0 32px; min-width: 0; overflow: hidden; color: var(--text-muted); font-size: 11px; line-height: 16px; overflow-wrap: anywhere; }
 .team-structure-node-bottom { gap: 6px; margin-top: auto; color: var(--node-ink); }
 .team-structure-status { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--node-ink); font-size: 10.5px; font-weight: 500; line-height: 14px; }
 .team-structure-node[data-state="running"] .team-structure-status { font-weight: 600; }
-.team-structure-mark { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 14px; flex: 0 0 14px; border-radius: 50%; background: color-mix(in srgb, var(--node-accent) 18%, transparent); color: var(--node-ink); font-size: 9px; font-weight: 700; line-height: 1; }
-.team-structure-node[data-state="running"] .team-structure-mark { background: none; font-size: 0; }
+.team-structure-mark { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 14px; flex: 0 0 14px; border-radius: 50%; background: color-mix(in srgb, var(--node-accent) 18%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--node-accent) 30%, transparent); color: var(--node-ink); font-size: 9px; font-weight: 700; line-height: 1; }
+.team-structure-node[data-state="running"] .team-structure-mark { background: none; box-shadow: none; font-size: 0; }
 .team-structure-node[data-state="running"] .team-structure-mark::before, .team-structure-node[data-state="running"] .team-structure-mark::after { content: ""; position: absolute; inset: 4px; border-radius: 50%; background: var(--dg-accent); }
 .team-structure-node[data-state="running"] .team-structure-mark::before { box-shadow: 0 0 8px var(--dg-halo); }
-.team-structure-node[data-state="running"] .team-structure-mark::after { animation: team-structure-ripple 1.5s ease-out infinite; }
-.team-structure-inspect { flex: 0 0 12px; color: var(--text-dim); font-size: 12px; opacity: 0; transition: opacity .15s; }
-.team-structure-node:is(:hover, :focus-visible) .team-structure-inspect { opacity: 1; }
-/* Coordinator hub: a narrow lead node the routes fan out from. */
-.team-structure-node[data-coordinator="true"] { align-items: center; justify-content: center; gap: 5px; padding: 9px 6px 8px; border-radius: 18px; text-align: center; }
+.team-structure-node[data-state="running"] .team-structure-mark::after { animation: team-structure-ripple 1.8s steps(24) infinite; }
+.team-structure-inspect { flex: 0 0 12px; color: var(--text-dim); font-size: 12px; opacity: 0; transition: opacity .15s, transform .15s; }
+.team-structure-node:is(:hover, :focus-visible) .team-structure-inspect { opacity: 1; transform: translate(1px, -1px); }
+/* Bottom interior 2px micro-meter: factual todo ratio, quiet live glide, or settled edge. */
+.team-structure-meter { position: absolute; left: 12px; right: 12px; bottom: 0; height: 2px; border-radius: 2px; background: color-mix(in srgb, var(--node-accent) 16%, transparent); overflow: hidden; pointer-events: none; }
+.team-structure-meter-bar { display: block; width: 100%; height: 100%; border-radius: inherit; background: linear-gradient(90deg, color-mix(in srgb, var(--node-accent) 75%, var(--dg-accent-2)), var(--node-accent)); transform-origin: 0 50%; transition: transform .3s cubic-bezier(.22, 1, .36, 1); }
+.team-structure-meter[data-mode="live"] .team-structure-meter-bar { width: 38%; background: linear-gradient(90deg, transparent, var(--dg-accent), var(--dg-spark), transparent); animation: team-structure-meter-glide 2.2s steps(36) infinite; }
+.team-structure-meter[data-mode="done"] .team-structure-meter-bar { background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--dg-ok) 80%, transparent) 20%, color-mix(in srgb, var(--dg-ok) 80%, transparent) 80%, transparent); opacity: .7; }
+/* Coordinator hub: a narrow mission-control core the routes fan out from. */
+.team-structure-node[data-coordinator="true"] { align-items: center; justify-content: center; gap: 5px; padding: 9px 6px 8px; border-radius: 18px; text-align: center; background-image: radial-gradient(85% 65% at 50% 24%, color-mix(in srgb, var(--bot-tint, var(--dg-accent)) 18%, transparent), transparent 78%); }
 .team-structure-node[data-coordinator="true"] .team-structure-node-top { flex-direction: column; gap: 6px; width: 100%; }
-.team-structure-node[data-coordinator="true"] .team-structure-avatar { flex-basis: 40px; width: 40px; height: 40px; border-radius: 50%; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--bot-tint, var(--text-dim)) 42%, transparent), 0 0 0 4px color-mix(in srgb, var(--bot-tint, var(--text-dim)) 9%, transparent), 0 0 18px -4px color-mix(in srgb, var(--bot-tint, var(--text-dim)) 55%, transparent); font-size: 13px; }
+.team-structure-node[data-coordinator="true"] .team-structure-avatar { flex-basis: 40px; width: 40px; height: 40px; border-radius: 50%; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--bot-tint, var(--text-dim)) 48%, transparent), 0 0 0 4px color-mix(in srgb, var(--bot-tint, var(--text-dim)) 11%, transparent), 0 0 20px -4px color-mix(in srgb, var(--bot-tint, var(--text-dim)) 58%, transparent); font-size: 13px; }
 .team-structure-node[data-coordinator="true"] .team-structure-avatar svg { width: 28px; height: 28px; }
 .team-structure-node[data-coordinator="true"] .team-structure-name { flex: none; max-width: 100%; }
-.team-structure-node[data-coordinator="true"] :is(.team-structure-task, .team-structure-kind, .team-structure-inspect) { display: none; }
+.team-structure-node[data-coordinator="true"] :is(.team-structure-task, .team-structure-kind, .team-structure-steps, .team-structure-inspect, .team-structure-meter) { display: none; }
 .team-structure-node[data-coordinator="true"] .team-structure-node-bottom { justify-content: center; width: 100%; margin-top: 0; gap: 5px; }
 .team-structure-node[data-coordinator="true"] .team-structure-status { flex: 0 1 auto; font-size: 10px; }
 .team-structure-node[data-coordinator="true"]:not([data-state="running"]) .team-structure-mark { display: none; }
 /* Top-to-bottom flow: routes leave from the bottom centre of a card. */
-.team-structure[data-axis="vertical"] .team-structure-node[data-out="true"]::after { top: auto; right: auto; bottom: -4px; left: calc(50% - 4px); }
+.team-structure[data-axis="vertical"] .team-structure-node[data-out="true"]::after { top: auto; right: auto; bottom: -4.5px; left: calc(50% - 4px); }
 .team-structure[data-axis="vertical"] .team-structure-node[data-coordinator="true"] { flex-direction: row; justify-content: flex-start; gap: 10px; padding: 8px 12px; border-radius: 14px; text-align: left; }
 .team-structure[data-axis="vertical"] .team-structure-node[data-coordinator="true"] .team-structure-node-top { flex: 1; flex-direction: row; gap: 9px; width: auto; }
 .team-structure[data-axis="vertical"] .team-structure-node[data-coordinator="true"] .team-structure-avatar { flex-basis: 32px; width: 32px; height: 32px; }
@@ -174,11 +294,12 @@
 .team-structure-node:has(.bot-avatar-svg.role-frontend_junior) { --bot-tint: var(--persona-frontend_junior); }
 .team-structure-node:has(.bot-avatar-svg.role-reviewer) { --bot-tint: var(--persona-reviewer); }
 .team-structure-node:has(.bot-avatar-svg.role-operator) { --bot-tint: var(--persona-operator); }
-.team-structure-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; padding: 8px 14px 9px; border-top: 1px solid color-mix(in srgb, var(--border-subtle) 70%, transparent); color: var(--text-muted); font-size: 10px; line-height: 16px; }
+.team-structure-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 8px 14px 9px; border-top: 1px solid color-mix(in srgb, var(--border-subtle) 65%, transparent); background: linear-gradient(0deg, color-mix(in srgb, var(--dg-card) 38%, transparent), transparent); color: var(--text-muted); font-size: 10px; line-height: 16px; }
 .team-structure-key { display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; }
 .team-structure-key::before { content: ""; width: 20px; height: 2px; border-radius: 2px; background: var(--dg-line); }
 .team-structure-key.is-active { color: var(--dg-ink); }
 .team-structure-key.is-active::before { background: linear-gradient(90deg, var(--dg-live-line), var(--dg-spark)); box-shadow: 0 0 8px var(--dg-halo); }
+.team-structure-telemetry { padding: 1px 7px; border-radius: 999px; background: color-mix(in srgb, var(--dg-accent) 11%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--dg-accent) 24%, transparent); color: var(--text-muted); font: 600 9.5px/15px var(--font-mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .team-structure-hint { margin-left: auto; color: var(--text-dim); }
 .team-structure-toggle:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 3px; border-radius: 6px; }
 .team-structure-node:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 3px; }
@@ -197,6 +318,7 @@
 @keyframes team-structure-scan { from { transform: translateX(-100%); } to { transform: translateX(485%); } }
 @keyframes team-structure-beat { 50% { opacity: .4; transform: scale(.8); } }
 @keyframes team-structure-ripple { from { opacity: .7; transform: scale(1); } to { opacity: 0; transform: scale(3.2); } }
+@keyframes team-structure-meter-glide { from { transform: translateX(-110%); } to { transform: translateX(290%); } }
 @media (max-width: 480px) {
   .team-structure-header { padding-inline: 12px; gap: 0 8px; }
   .team-structure-toggle { gap: 6px; }
@@ -207,7 +329,7 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .team-structure, .team-structure *, .team-structure::before, .team-structure::after, .team-structure *::before, .team-structure *::after { transition: none; animation: none; scroll-behavior: auto; }
-  .team-structure[data-tone="running"]::after, .team-structure-route[data-state="active"] .team-structure-flow { display: none; }
+  .team-structure[data-tone="running"]::after, .team-structure-route[data-state="active"] .team-structure-flow, .team-structure-meter[data-mode="live"] { display: none; }
 }
 
 /* Settled-turn footer: one line of small links under the Leader's summary. */

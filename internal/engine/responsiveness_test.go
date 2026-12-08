@@ -82,7 +82,7 @@ func TestVerificationPolicyHasOneOwnerAndNoDuplicateSweeps(t *testing.T) {
 			t.Fatalf("missing worker check boundary: %s", rule)
 		}
 	}
-	for _, rule := range []string{"independent verifier only when requested", "dependency_task_ids for completed earlier tasks", "Review is optional"} {
+	for _, rule := range []string{"independent verifier only when requested", "dependency_task_ids for completed children of this coordinator root", "completed deliverables from earlier settled turns in this conversation", "Review is optional"} {
 		if !strings.Contains(leaderPolicy, rule) {
 			t.Fatalf("missing coordination boundary: %s", rule)
 		}

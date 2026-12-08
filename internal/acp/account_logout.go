@@ -26,7 +26,12 @@ func (m *Manager) Logout(ctx context.Context) (retErr error) {
 	if !m.managed() {
 		return errors.New("sign out of the shared account in the official Antigravity client")
 	}
-	h, release, err := m.leaseAccountForRuntime(ctx, true)
+	target, resume, err := m.quiesceQuota(ctx, "")
+	if err != nil {
+		return err
+	}
+	defer resume()
+	h, release, err := target.leaseAccountForRuntime(ctx, true)
 	if err != nil {
 		return err
 	}
@@ -46,5 +51,8 @@ func (m *Manager) Logout(ctx context.Context) (retErr error) {
 	}
 	no := false
 	h.writeProbe(probeCache{SignedIn: &no, CheckedAt: time.Now().UTC(), Models: []Model{}})
-	return nil
+	r := h.root()
+	r.pool.mu.Lock()
+	defer r.pool.mu.Unlock()
+	return h.clearQuotaLocked()
 }

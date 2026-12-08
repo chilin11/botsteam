@@ -229,11 +229,38 @@ func insertPendingTask(ctx context.Context, tx *sql.Tx, t *core.Task, scheduled 
 			return errors.New("invalid duplicate/self dependency")
 		}
 		seen[id] = true
-		var project, parent string
-		if err := tx.QueryRowContext(ctx, `SELECT project_id,parent_id FROM tasks WHERE id=?`, id).Scan(&project, &parent); err != nil {
+		var project, parent, conv, status string
+		var depCreated time.Time
+		if err := tx.QueryRowContext(ctx, `SELECT project_id,parent_id,conversation_id,status,created_at FROM tasks WHERE id=?`, id).Scan(&project, &parent, &conv, &status, &depCreated); err != nil {
 			return fmt.Errorf("dependency: %w", err)
 		}
-		if project != t.ProjectID || parent != t.ParentID || t.ParentID == "" {
+		if project != t.ProjectID || t.ParentID == "" {
+			return errors.New("dependencies must be existing siblings in same project")
+		}
+		if parent == t.ParentID {
+			continue
+		}
+		// Also permit completed deliverables from a strictly earlier, already-settled
+		// turn in the exact same conversation (e.g., prior-turn Architect/UX handoffs).
+		if status != string(core.TaskCompleted) || t.ConversationID == "" || conv != t.ConversationID || id == t.ParentID {
+			return errors.New("dependencies must be existing siblings in same project")
+		}
+		var currentParentCreated time.Time
+		if err := tx.QueryRowContext(ctx, `SELECT created_at FROM tasks WHERE id=?`, t.ParentID).Scan(&currentParentCreated); err != nil {
+			return errors.New("dependencies must be existing siblings in same project")
+		}
+		if parent == "" {
+			if !depCreated.Before(currentParentCreated) {
+				return errors.New("dependencies must be existing siblings in same project")
+			}
+			continue
+		}
+		var depParentStatus, depParentConv, depParentProj string
+		var depParentCreated time.Time
+		if err := tx.QueryRowContext(ctx, `SELECT project_id,conversation_id,status,created_at FROM tasks WHERE id=?`, parent).Scan(&depParentProj, &depParentConv, &depParentStatus, &depParentCreated); err != nil {
+			return errors.New("dependencies must be existing siblings in same project")
+		}
+		if depParentProj != t.ProjectID || depParentConv != t.ConversationID || depParentStatus != string(core.TaskCompleted) || !depParentCreated.Before(currentParentCreated) {
 			return errors.New("dependencies must be existing siblings in same project")
 		}
 	}

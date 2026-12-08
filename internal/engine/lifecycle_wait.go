@@ -20,7 +20,14 @@ func (e *Engine) waitDependencies(ctx context.Context, t *core.Task) error {
 			if err != nil {
 				return err
 			}
-			if dep == nil || dep.ProjectID != t.ProjectID || dep.ParentID != t.ParentID {
+			if dep == nil {
+				return errors.New("dependency owner mismatch or missing")
+			}
+			ok, depErr := e.validTaskDependency(ctx, t, dep)
+			if depErr != nil {
+				return depErr
+			}
+			if !ok {
 				return errors.New("dependency owner mismatch or missing")
 			}
 			if store.Terminal(dep.Status) && dep.Status != core.TaskCompleted {

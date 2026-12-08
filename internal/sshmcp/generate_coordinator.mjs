@@ -13,11 +13,13 @@ const catalog = allow.map(name => JSON.parse(JSON.stringify({name, description:t
 const single = catalog.find(t => t.name === 'delegate_task');
 const batch = catalog.find(t => t.name === 'delegate_tasks');
 const fields = batch.inputSchema.properties.tasks.items.properties;
-const priorDelivery = 'Only completed child task IDs of this exact coordinator root. For findings from a previous user turn (even in the same chat) or a failed task, put the relevant context in description instead.';
+const priorDelivery = 'Completed child task IDs of this coordinator root, or completed deliverables from an earlier settled turn in this exact conversation. Never pass pending, failed, or other-conversation task IDs.';
 single.description = 'Coordinator only. Submit one ready task now using an exact member ID, a brief and checkable acceptance. Use read_only=true for read-only work; native Antigravity still manages its own permissions. An acceptance receipt means assigned, not complete. Then yield; resumes after delivery.';
-batch.description = 'Coordinator only. Submit 1–8 tasks you can scope now in one call with a stable plan_id, exact member IDs and short briefs. Use read_only=true for read-only work and review=true to add a review gate. An acceptance receipt means assigned, not complete. Then yield; resumes after delivery.';
+batch.description = 'Coordinator only. Submit 1–8 tasks you can scope now in one call with a stable plan_id, exact member IDs and short briefs. Put shared repo/contract facts once in shared_context and declare disjoint relative owned_paths on concurrent write tasks. Use read_only=true for read-only work and review=true to add a review gate. An acceptance receipt means assigned, not complete. Then yield; resumes after delivery.';
 batch.inputSchema.properties.summary.description = 'One line describing this batch, separate from the Antigravity toolSummary wrapper field.';
+batch.inputSchema.properties.shared_context.description = 'Optional shared facts, design contracts, or repo/build pointers injected once into every task in this batch.';
 fields.key.description = 'Unique step key within this batch, e.g. ux_design.';
+fields.owned_paths.description = 'Optional relative files or directories this task owns for editing; concurrent tasks cannot overlap owned_paths.';
 fields.depends_on.description = 'Keys in this same batch, not task IDs. Example: architecture uses ["ux_design"] if it needs the design delivery; omit if independent.';
 fields.dependency_task_ids.description = priorDelivery;
 single.inputSchema.properties.dependency_task_ids.description = priorDelivery;

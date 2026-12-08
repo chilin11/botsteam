@@ -1,6 +1,7 @@
 package acp
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -36,11 +37,18 @@ func (m *Manager) consentLocked() bool {
 // never signs the user out of Google's shared account or alters its profile.
 func (m *Manager) SetLocalAccountConsent(consent bool) error {
 	r := m.root()
-	r.pool.mu.Lock()
-	defer r.pool.mu.Unlock()
 	if r.host() != "windows" {
 		return errNoIsolatedAccounts
 	}
+	if !consent {
+		_, resume, err := r.quiesceQuota(context.Background(), localAccount)
+		if err != nil {
+			return err
+		}
+		defer resume()
+	}
+	r.pool.mu.Lock()
+	defer r.pool.mu.Unlock()
 	if r.pool.users != 0 || r.maintenanceLocked() {
 		return ErrBusy
 	}
@@ -50,7 +58,10 @@ func (m *Manager) SetLocalAccountConsent(consent bool) error {
 	if err := os.MkdirAll(filepath.Dir(r.dir), 0700); err != nil {
 		return err
 	}
-	// Do not let a pre-consent probe become authoritative on the first grant.
+	// Do not let pre-consent account data become authoritative on the first grant.
+	if err := r.handleLocked(localAccount).clearQuotaLocked(); err != nil {
+		return err
+	}
 	if err := os.Remove(filepath.Join(r.dir, "probe.json")); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}

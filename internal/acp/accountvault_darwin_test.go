@@ -281,6 +281,7 @@ printf '%s' "$message"`
 	if isolateAccountCommand(exec.Command("/bin/true", "acp", "--gemini-dir", filepath.Join(other, "profile")), home) == nil {
 		t.Fatal("accepted profile outside the leased vault")
 	}
+	t.Run("quota", func(t *testing.T) { checkQuotaSandboxDarwin(t, home, r) })
 	// A replaced HOME under the right mount is not the leased directory.
 	if err := os.Rename(home, home+".old"); err != nil {
 		t.Fatal(err)

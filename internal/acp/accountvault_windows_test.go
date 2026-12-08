@@ -107,6 +107,58 @@ func windowsJunction(t *testing.T, link, target string) {
 	t.Cleanup(func() { _ = os.Remove(link) })
 }
 
+func TestWindowsQuotaIsolationRequiresLiveLeaseAndPrivateTemp(t *testing.T) {
+	m, a, _ := windowsVaultFixture(t)
+	if err := m.SelectAccount(a.ID); err != nil {
+		t.Fatal(err)
+	}
+	h, release, err := m.leaseAccount(t.Context(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	home := h.privateRoot()
+	usage, err := safefile.CreatePrivateDir(h.tempRoot(), "usage-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmp := filepath.Join(usage, "tmp")
+	if err := safefile.CreatePrivateNamedDir(tmp); err != nil {
+		t.Fatal(err)
+	}
+	command := func(dir string) *exec.Cmd {
+		cmd := exec.Command(filepath.Join(m.dir, "agy.exe"), "usage", "--json")
+		cmd.Dir = dir
+		cmd.Env = h.environment([]string{"USERPROFILE=host", "APPDATA=host", "agy_cli_force_file_token_storage=0", "GOOGLE_API_KEY=fixture"}, tmp)
+		return cmd
+	}
+	cmd := command(usage)
+	if err := isolateUsageCommand(cmd, home, usage); err != nil {
+		t.Fatal(err)
+	}
+	for _, wanted := range []string{"HOME=" + usage, "USERPROFILE=" + usage, "TMPDIR=" + tmp, "TMP=" + tmp, "TEMP=" + tmp, forceFileTokenEnv + "=1"} {
+		if !strings.Contains("\n"+strings.Join(cmd.Env, "\n")+"\n", "\n"+wanted+"\n") {
+			t.Fatalf("missing %s from quota environment", wanted)
+		}
+	}
+	for _, env := range cmd.Env {
+		if strings.HasSuffix(env, "=host") || strings.HasSuffix(env, "=fixture") {
+			t.Fatal("host identity environment leaked")
+		}
+	}
+	if err := isolateUsageCommand(command(home), home, home); err == nil {
+		t.Fatal("accepted a usage HOME outside home\\tmp")
+	}
+	makeWindowsFixtureNonPrivate(t, tmp)
+	if err := isolateUsageCommand(command(usage), home, usage); err == nil {
+		t.Fatal("accepted a non-private TMPDIR")
+	}
+	release()
+	if err := isolateUsageCommand(command(usage), home, usage); err == nil {
+		t.Fatal("accepted a stale lease")
+	}
+}
+
 func TestWindowsAccountVaultRejectsReparseAndNonPrivateACL(t *testing.T) {
 	for _, leaf := range []string{"accounts", "home", "profile", ".lease.lock"} {
 		t.Run(leaf, func(t *testing.T) {

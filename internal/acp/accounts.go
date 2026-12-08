@@ -51,10 +51,11 @@ type accountPool struct {
 	cleanupPending int  // unconfirmed process trees retain the account vault and block new admission
 	users          int  // reservations, including process startup and teardown
 	exclusive      bool // account maintenance never overlaps any Run
-	// Injectable boundaries for tests; production never reads Google's credential.
-	openVault   func(string) (string, func() error, error)
-	removeVault func(string) error
-	isolate     func(*exec.Cmd, string) error
+	// Injectable platform boundaries for tests.
+	openVault    func(string) (string, func() error, error)
+	removeVault  func(string) error
+	isolate      func(*exec.Cmd, string) error
+	isolateUsage func(*exec.Cmd, string, string) error
 	// isolatedOnly: production never uses the shared Keychain (IDE) sign-in.
 	isolatedOnly bool
 	// sessionAccount: account each engine session opened on, read by rotation.
@@ -131,14 +132,14 @@ func (m *Manager) Accounts() ([]Account, string, error) {
 	return l.Items, l.Active, e
 }
 
-// AccountSummary is the last check result per account, read from each
-// account's own probe cache. It never starts agy or mounts a vault.
+// AccountSummary exposes only cached observations. It never starts agy or mounts a vault.
 type AccountSummary struct {
 	Account
-	Isolated  bool       `json:"isolated"`
-	SignedIn  *bool      `json:"signed_in,omitempty"`
-	Email     string     `json:"email,omitempty"`
-	CheckedAt *time.Time `json:"checked_at,omitempty"`
+	Isolated  bool           `json:"isolated"`
+	SignedIn  *bool          `json:"signed_in,omitempty"`
+	Email     string         `json:"email,omitempty"`
+	CheckedAt *time.Time     `json:"checked_at,omitempty"`
+	Quota     *QuotaSnapshot `json:"quota,omitempty"`
 }
 
 func (m *Manager) AccountSummaries() ([]AccountSummary, string, error) {
@@ -159,6 +160,9 @@ func (m *Manager) AccountSummaries() ([]AccountSummary, string, error) {
 		var p probeCache
 		if h.managed() || r.host() != "windows" || r.consentLocked() {
 			p = h.readProbe()
+			if h.managed() || r.host() == "windows" {
+				s.Quota = h.readQuotaLocked()
+			}
 		}
 		if !p.CheckedAt.IsZero() {
 			at := p.CheckedAt
@@ -434,15 +438,20 @@ func (r *Manager) rollbackNewAccountLocked(h *Manager, previous string) error {
 }
 
 // DeleteAccount removes an isolated account: its encrypted HOME (sign-in and
-// native sessions), cached status and Keychain disk key. Never while any
-// Antigravity session, sign-in or check is running.
+// native sessions), cached status and Keychain disk key. Cancel this account's
+// quota check first; other Antigravity Runs or maintenance still block deletion.
 func (m *Manager) DeleteAccount(id string) error {
 	r := m.root()
-	r.pool.mu.Lock()
-	defer r.pool.mu.Unlock()
 	if id == localAccount || !accountIDPattern.MatchString(id) {
 		return errors.New("unknown Antigravity account")
 	}
+	_, resume, err := r.quiesceQuota(context.Background(), id)
+	if err != nil {
+		return err
+	}
+	defer resume()
+	r.pool.mu.Lock()
+	defer r.pool.mu.Unlock()
 	unlock, err := r.lockAccountRegistry()
 	if err != nil {
 		return err

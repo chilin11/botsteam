@@ -91,8 +91,9 @@ func TestCoordinatorMCPNewResumeCoexistsAndRebinds(t *testing.T) {
 		appendPrompt := req.Meta.Antigravity.SystemPrompt.Append
 		for _, hint := range []string{
 			"botsteam-coordinator MCP", "dispatch the next batch in one call now", "separate from the plan's summary",
-			`"depends_on":["ux_design"]`, "completed children of this exact coordinator root",
-			"not tasks from a previous user turn", "Only say work was dispatched after an acceptance receipt",
+			`"depends_on":["ux_design"]`, "completed children of this coordinator root",
+			"completed deliverables from an earlier settled turn in this exact conversation", "never pending, failed, or other-conversation tasks",
+			"shared_context", "owned_paths", "Only say work was dispatched after an acceptance receipt",
 		} {
 			if (i < 2) != strings.Contains(appendPrompt, hint) {
 				t.Fatalf("%s: missing or leaked coordinator hint %q", method, hint)

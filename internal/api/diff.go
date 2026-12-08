@@ -11,7 +11,6 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
-	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -78,16 +77,25 @@ func readWorkingFile(rootPath, name string) ([]byte, bool, error) {
 	return raw, true, err
 }
 
-// git runs a plumbing command with user/system config ignored and no
-// optional locks, pagers, prompts or fsmonitor hooks. Plumbing commands used
-// here never run diff drivers, textconv or external diff programs.
+// git runs plumbing without optional locks, pagers, prompts or fsmonitor
+// hooks. Only attribute and config lookups consult user/system config; none
+// of these commands run filters, diff drivers, or textconv.
 func git(ctx context.Context, dir string, limit int64, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, gitDiffTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-c", "core.fsmonitor=false", "--no-pager"}, args...)...)
 	cmd.Dir = dir
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.TempDir(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull,
-		"GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0", "LC_ALL=C"}
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0", "LC_ALL=C"}
+	if args[0] == "check-attr" || args[0] == "config" {
+		// Git for Windows can set core.autocrlf in the installation config.
+		for _, key := range []string{"HOME", "XDG_CONFIG_HOME", "USERPROFILE", "PROGRAMDATA"} {
+			if value, ok := os.LookupEnv(key); ok {
+				cmd.Env = append(cmd.Env, key+"="+value)
+			}
+		}
+	} else {
+		cmd.Env = append(cmd.Env, "HOME="+os.TempDir(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull)
+	}
 	cmd.Env = gitref.HostGitEnvironment(cmd.Env)
 	cmd.WaitDelay = 500 * time.Millisecond
 	var out bytes.Buffer
@@ -156,21 +164,63 @@ func computeFileDiff(ctx context.Context, rootPath, name string) (*fileDiff, err
 	if baseErr != nil && !errors.Is(baseErr, errTooLarge) {
 		return nil, baseErr
 	}
-	if runtime.GOOS == "windows" && exists && tracked {
-		current = lfFromCheckout(current, base)
+	if exists && tracked && curErr == nil && baseErr == nil {
+		current = lfFromCheckout(ctx, rootPath, name, current, base)
 	}
 	return buildFileDiff(name, current, exists, errors.Is(curErr, errTooLarge), base, tracked, errors.Is(baseErr, errTooLarge))
 }
 
-// lfFromCheckout compares a Windows working file as Git does: Git for Windows
-// checks LF blobs out as CRLF (core.autocrlf=true), while headBlob reads the
-// raw LF blob with system config disabled. Without this every line of every
-// tracked file would show as changed. Blobs that store CRLF are compared raw.
-func lfFromCheckout(current, base []byte) []byte {
+// lfFromCheckout only normalizes text relative to an LF blob if Git enables
+// EOL conversion for this path. On lookup failure or a blob containing CR,
+// keep the original bytes so we don't hide edits.
+func lfFromCheckout(ctx context.Context, rootPath, name string, current, base []byte) []byte {
 	if bytes.IndexByte(base, '\r') >= 0 || !bytes.Contains(current, []byte("\r\n")) || !isText(current) || !isText(base) {
 		return current
 	}
-	return bytes.ReplaceAll(current, []byte("\r\n"), []byte("\n"))
+	path := strings.ReplaceAll(name, string(os.PathSeparator), "/")
+	out, err := git(ctx, rootPath, int64(3*len(path)+1024), "check-attr", "-z", "text", "crlf", "eol", "--", path)
+	fields := bytes.Split(out, []byte{0}) // NUL-terminated path, attribute, value triples
+	if err != nil || len(fields) != 10 {
+		return current
+	}
+	text, legacy, eol := string(fields[2]), string(fields[5]), string(fields[8])
+	if text != "set" && text != "unset" && text != "auto" {
+		// Git consults the legacy crlf attribute only when text is unspecified.
+		text = legacy
+	}
+	if text == "unset" { // -text (including the binary macro), or legacy -crlf
+		return current
+	}
+	normalized := bytes.ReplaceAll(current, []byte("\r\n"), []byte("\n"))
+	if text == "set" || text == "input" || (text != "auto" && (eol == "lf" || eol == "crlf")) {
+		return normalized
+	}
+	if text != "auto" {
+		config, err := git(ctx, rootPath, 64, "config", "--type=bool-or-str", "--get", "core.autocrlf")
+		if value := strings.ToLower(strings.TrimSpace(string(config))); err != nil || (value != "true" && value != "input") {
+			return current
+		}
+	}
+	// Like Git's text=auto, do not convert data with lone CRs or a high
+	// proportion of control bytes. NUL and non-UTF-8 are excluded above.
+	var printable, controls int
+	for _, b := range normalized {
+		switch {
+		case b == '\r':
+			return current
+		case b == '\n':
+		case b == '\b' || b == '\t' || b == '\f' || b == 0x1b:
+			printable++
+		case b < 0x20 || b == 0x7f:
+			controls++
+		default:
+			printable++
+		}
+	}
+	if printable/128 < controls {
+		return current
+	}
+	return normalized
 }
 
 // buildFileDiff is shared by local and remote targets; inputs are already read.

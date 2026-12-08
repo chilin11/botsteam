@@ -360,7 +360,7 @@ func TestNewTurnExplicitlyRevokesAllDeletedProjectRules(t *testing.T) {
 }
 
 func TestSessionMarkerAtomicWriteReportsFailures(t *testing.T) {
-	plan := sessionPlan{dir: t.TempDir()}
+	plan := sessionPlan{dir: filepath.Join(t.TempDir(), "private-history")}
 	if err := plan.writeMarker(sessionMarker{TaskID: "first"}); err != nil {
 		t.Fatal(err)
 	}

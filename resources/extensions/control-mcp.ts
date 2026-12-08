@@ -437,7 +437,7 @@ async function attachMCP(pi: any, path: string, probe: boolean) {
   const { dirname } = await import("node:path");
   const { spawn } = await import("node:child_process");
   const { AsyncLocalStorage } = await import("node:async_hooks");
-  const { createMcpExtension, createToolSearchExtension } = await import("@earendil-works/pi-coding-agent");
+  const { createMcpExtension } = await import("@earendil-works/pi-coding-agent");
   const raw = JSON.parse(fs.readFileSync(path, "utf8"));
   const entries = Object.entries(raw.mcpServers || {}).map(([name, config]: any) => ({name, config: probe ? {...config, exposure:"direct"} : config, source:"BotsTeam settings", scope:"global"}));
   if (entries.length > 32) throw new Error("MCP snapshot exceeds server limit");
@@ -596,8 +596,7 @@ async function attachMCP(pi: any, path: string, probe: boolean) {
   }});
   // Pi v1.8 owns MCP protocol negotiation and on-demand reconnect. The stdio
   // factory below must return a fresh transport per attempt, in the Run's group.
-  // Deferred tools still go through native tool_search and Go authorization.
-  if(!probe&&entries.some(entry=>entry.config.exposure==="deferred"))createToolSearchExtension()(pi);
+  // control.ts registers one native tool_search for both MCP and BotsTeam tools.
   entries.forEach((server,index)=>{
     createMcpExtension({loadConfig:()=>({servers:[server],errors:[],autoEnableCodemode:false}),startupWaitMs:20000,credentials,
       updateConfig:()=>{throw new Error("Manage MCP in BotsTeam Settings");},openUrl:()=>{throw new Error("Sign in from BotsTeam Settings → MCP");},
@@ -620,6 +619,7 @@ async function attachMCP(pi: any, path: string, probe: boolean) {
     ctx.ui.notify(JSON.stringify({type:"botsteam_mcp_probe",data:{servers}}));
   });
   else pi.on("before_agent_start",async (_event: any,ctx: any)=>{await waitInitial(ctx);frozen=true;});
+  return entries.some(entry=>entry.config.exposure==="deferred");
 }
 
 export { attachMCP, MCP_RESOURCE_TOOLS };

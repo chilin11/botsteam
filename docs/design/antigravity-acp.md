@@ -13,8 +13,8 @@
 - 只运行官方、未修改的 `agy` 二进制，版本 ≥ 1.5.1。
 - 安装来源：官方 manifest `antigravity-cli-auto-updater-…run.app/manifests/<os_arch>.json`。下载 URL 必须以 `https://storage.googleapis.com/antigravity-public/antigravity-cli/` 开头，并校验 SHA-512 和大小上限。
 - `initialize` 时用 `clientInfo: botsteam` 表明身份。不冒充 zed、T3 或 Antigravity，不伪造 UA。
-- BotsTeam 不读取、不刷新、不转发 Google token；登录全部由 agy 完成（`antigravity acp --login`）。
-- BotsTeam 不调用 `cloudcode-pa`、`retrieveUserQuotaSummary`、`fetchAvailableModels` 等 Google 接口，也不显示额度。模型列表来自 agy 的 `session/new` 返回。
+- BotsTeam 不解析、不刷新、不转发 Google token；登录全部由 agy 完成（`antigravity acp --login`）。额度检查只为同账号的官方 CLI 在其私有存储内暂存一份不透明的凭据文件副本，不回写原文件。
+- BotsTeam 不调用 `cloudcode-pa`、`retrieveUserQuotaSummary`、`fetchAvailableModels` 等 Google 接口。模型列表来自 agy 的 `session/new`，订阅额度来自官方 `agy usage --json`（≥ 1.5.22）。
 - 子进程环境会去掉 `GOOGLE_*`、`GEMINI_*` 和 `BOTSTEAM_*`。同时设置 `AGY_CLI_DISABLE_AUTO_UPDATE`，并给它独立的 `TMPDIR`。
 - 准入按 provider `antigravity-acp` 判断，与模型名是否叫 Gemini 无关。
 
@@ -69,12 +69,24 @@
 - 启动独立账号前，BotsTeam 离线核对受管 agy 的实际映像、PE 架构和内置 SHA-512 批准清单；未知构建不启动独立账号，也不会回退到本机默认账号。
 - 本机默认登录仍需单独授权，不迁移也不参与自动换号。卸载运行时保留账号数据。详见 [Windows 多账号隔离与自动换号](antigravity-acp-windows-accounts.md)。
 
+### 订阅额度（本机按需）
+
+- 参考 [T3 Code `2674f6d` / PR #47750](https://github.com/pingdotgg/t3code/pull/47750) 的官方命令路径：`agy usage --json` 不消耗模型 Token，忽略 `--gemini-dir`、`--app-data-dir` 和 `GEMINI_HOME`。BotsTeam 不使用 T3 已移除的 Google 内部接口方案。
+- 独立帐号使用共享租约，可与同账号的 ACP Run 共用已挂载存储。仅将 `<profile>/antigravity-acp/antigravity-oauth-token` 复制到该次私有 `tmp/usage-*/.gemini/antigravity-cli/`（0600 或 Windows 私有 DACL，拒绝符号链接和非私有文件），重定向 HOME 和独立 `TMPDIR`。macOS 通过 Seatbelt 禁止钥匙串和访问其他账号，原 profile 不授予额度子进程数据访问；Windows 仍须通过现有映像批准、活租约及 DACL 校验。两者均强制官方 CLI 使用文件存储。Windows `local` 获同意后直接使用宿主 `USERPROFILE` 和官方凭据库，不查找或复制令牌文件。
+- 不定时轮询或批量探测，额度不参与被动换号。每账号同一时刻只有一次检查；非强制请求复用 5 分钟内的结果，强制请求也有 20 秒防抖。探测限时 30 秒；监督器确认进程树退出后清理整个临时目录，若无法确认退出则保留隔离租约并阻断新的启动。登录、登出、删号及撤销同意取消同账号正在执行的检查；开始登录、成功登出、删除账号或撤销同意时移除缓存。不记录 stdout/stderr 原文。
+- 额度是订阅窗口的剩余百分比，不代表订阅等级、AI Credits 或即时 429 限流。`disabled` 桶显示为 0 且不含重置时间；无效或 epoch ≤ 0 的时间省略。支持企业版 `All Models` 和无窗口的桶。
+- `GET /api/antigravity` 在当前账号及各 `accounts[]` 项中返回可选 `quota`；只读各账号持久化的私有 `quota.json`，不为额度启动进程或挂载。撤销 Windows 本机默认账号同意后，响应不再包含该账号的额度。`POST /api/antigravity/refresh` 成功且版本满足门槛时尝试一次非强制额度检查；额度失败不改变模型检查的结果。
+- `POST /api/antigravity/quota` 仅本机可用，沿用认证与 CSRF；必须携带 `X-BotsTeam-ACP-Account: <当前账号 ID>`。请求体为空或为 `{ "force": true }`（默认），可传 `false` 遵循 5 分钟节流。HTTP 200 返回 `{ "account_id": "…", "quota": { … } }`；无效请求 400，鉴权/CSRF 或远端访问不放行，账号已切换、缺少同意、隔离/运行时未就绪或账号操作冲突返回 409，未配置服务返回 503。
+- 额度快照包含 `status`（`ok`、`unsupported`、`unavailable`、`error`）、`version`、`checked_at`、`last_attempt_at`，以及可选 `reason_code`、`message`、`groups`、`last_error`。探测结果通过 HTTP 200 返回，包括旧版本 `unsupported/runtime_too_old`（不启进程或挂载，也不覆写历史缓存）、`unavailable/not_signed_in`、`error/probe_failed` 与 `error/timeout`。如果此账号已有成功缓存，失败只更新 `last_attempt_at` 和 `last_error: {status, reason_code, message}`，保留 `ok`、`checked_at`、`version` 和旧 `groups`。每组是 `{name, buckets}`；桶有 `id`、`remaining_percent`（0–100）及可选的 `name`、`window`、`window_mins`、`disabled`、`resets_at`、`description`。
+- 额度最低版本不会放宽 SSH 的版本允许列表或 Windows 的 SHA-512 批准表。尚未用生产 Google 账号或官方新版本验证 macOS Seatbelt 与 Windows 两种凭据路径；不要据此推荐 SSH 用户升级到尚未验证的版本。
+
 ## 5. 架构
 
 - `internal/acp/`
   - `manager.go`：安装状态、封禁标记（含在途调用扇出）、探测缓存；`account_use.go`：Run 共享租约、账号维护独占与映像引用计数。
   - `install.go`：下载、校验、解压、`active.json`。
   - `agent.go`：启动进程、握手、版本门槛、`Refresh`。
+  - `quota.go`、`quota_probe.go`：订阅额度归一化、缓存、刷新调度与私有探测。
   - `login.go`：登录流程。
   - `outcome.go`：读取本地 steps 表并分类错误。
   - `bridge.go`、`bridge_permission.go`：把 Pi RPC 翻译成 ACP。

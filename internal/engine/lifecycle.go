@@ -136,7 +136,7 @@ func (e *Engine) execute(j *job) (result error) {
 			// Retain authority identity for cleanup tracking, not normal exclusion.
 			lane = "remote:" + p.Workspace.AuthorityID
 		}
-		release, getErr := e.acquireTaskLane(j, lane, func() { e.setPhase(j, "run_slot_queue") })
+		release, getErr := e.acquireTaskLane(j, t, lane, func() { e.setPhase(j, "run_slot_queue") })
 		if getErr != nil {
 			return getErr
 		}

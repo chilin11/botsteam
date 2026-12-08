@@ -18,7 +18,7 @@ const tools: Record<string, { description: string; parameters: any }> = {
   grep: { description: "Search file contents in the project with a Go RE2 regex (literal:true for fixed text). Returns path, line and text per match; context adds up to 5 lines around each. Narrow with path (a relative directory or file) and glob (e.g. **/*.go, *.{ts,tsx}). Skips binaries, files over 1 MiB, links, .git and node_modules. Results are capped; when truncated, refine the pattern or path instead of paging. Prefer this over shell grep/rg.", parameters: object({ pattern: { ...text, minLength: 1, maxLength: 1000 }, path: text, glob: text, ignore_case: { type: "boolean" }, literal: { type: "boolean" }, context: { type: "integer", minimum: 0, maximum: 5 }, limit: { type: "integer", minimum: 1, maximum: 500 } }, ["pattern"]) },
   find: { description: "Find project files by glob, e.g. **/*_test.go or src/**/{index,main}.ts; a pattern without / matches file names at any depth. Returns relative paths (capped at 1000). Skips links, .git and node_modules. Prefer this over shell find/ls -R.", parameters: object({ pattern: { ...text, minLength: 1, maxLength: 1000 }, path: text, limit: { type: "integer", minimum: 1, maximum: 1000 } }, ["pattern"]) },
   ls: { description: "List one project directory (default: the project root): names, types and file sizes, excluding protected paths.", parameters: object({ path: text }) },
-  delegate_tasks: { description: "Coordinator only. Submit 1–8 ready tasks with a stable plan_id. depends_on uses batch keys; dependency_task_ids uses earlier completed siblings. read_only=true forbids writes, shell, plugins/MCP and memory/skill saves. review=true adds a review gate. Resumes after delivery.", parameters: object({ plan_id: text, summary: text, review: { type: "boolean" }, reviewer_id: { ...text, maxLength: 128, description: "Exact eligible reviewer ID for review=true; omit or leave empty for the default or no review." }, tasks: { type: "array", minItems: 1, maxItems: 8, items: object({ key: text, assigned_employee_id: text, title: text, description: text, acceptance: text, read_only: { type: "boolean" }, assessment, depends_on: { type: "array", items: text, maxItems: 8 }, dependency_task_ids: { type: "array", items: text, maxItems: 16 } }, ["key", "assigned_employee_id", "title", "description", "acceptance", "assessment"]) } }, ["plan_id", "summary", "tasks"]) },
+  delegate_tasks: { description: "Coordinator only. Submit 1–8 ready tasks with a stable plan_id. Put shared repo/contract facts once in shared_context (cached across parallel shards). Declare disjoint relative owned_paths on concurrent write tasks to prevent conflicts. depends_on uses batch keys; dependency_task_ids uses earlier completed siblings or prior-turn deliverables in this conversation. read_only=true forbids writes, shell, plugins/MCP and memory/skill saves. review=true adds a review gate. Resumes after delivery.", parameters: object({ plan_id: text, summary: text, shared_context: { ...text, maxLength: 6144 }, review: { type: "boolean" }, reviewer_id: { ...text, maxLength: 128, description: "Exact eligible reviewer ID for review=true; omit or leave empty for the default or no review." }, tasks: { type: "array", minItems: 1, maxItems: 8, items: object({ key: text, assigned_employee_id: text, title: text, description: text, acceptance: text, read_only: { type: "boolean" }, owned_paths: { type: "array", items: { ...text, maxLength: 256 }, maxItems: 32 }, assessment, depends_on: { type: "array", items: text, maxItems: 8 }, dependency_task_ids: { type: "array", items: text, maxItems: 16 } }, ["key", "assigned_employee_id", "title", "description", "acceptance", "assessment"]) } }, ["plan_id", "summary", "tasks"]) },
   memory_search: { description: "A query starts a search. To read pages, leave query empty; use ref, then next_cursor. Restart on revision change.", parameters: object({ query: text, ref: object({ id: text, revision: { type: "integer", minimum: 1 } }, ["id", "revision"]), cursor: text }) },
   memory_save: { description: "Save a reusable non-secret fact with conditions and evidence. Corrections need replaces_id and expected_revision; reread conflicts.", parameters: object({ title: text, content: text, kind: text, scope: { type: "string", enum: ["employee", "project"] }, evidence: text, aliases: { type: "array", maxItems: 8, items: { ...text, maxLength: 48 } }, replaces_id: text, expected_revision: { type: "integer", minimum: 1 } }, ["title", "content"]) },
   memory_forget: { description: "Archive an obsolete Bot-recorded lesson by id and revision. User-confirmed and other Bots' private facts are protected.", parameters: object({ id: text, revision: { type: "integer", minimum: 1 } }, ["id", "revision"]) },
@@ -139,7 +139,7 @@ export default async function (pi: any) {
   const probe = process.env.BOTSTEAM_MCP_PROBE === "1";
   const readOnly = process.env.BOTSTEAM_READ_ONLY === "1";
   const configPath = process.env.BOTSTEAM_MCP_CONFIG;
-  if (configPath && !readOnly) await attachMCP(pi, configPath, probe);
+  const mcpDefersTools = configPath && !readOnly ? await attachMCP(pi, configPath, probe) : false;
   if (probe) return;
   const url = process.env.BOTSTEAM_BRIDGE_URL;
   const token = process.env.BOTSTEAM_RUN_TOKEN;
@@ -161,11 +161,17 @@ export default async function (pi: any) {
   attachModelObservation(pi, (body: any, signal: AbortSignal) => fetch(`${url}/model-observation`, { method: "POST", redirect: "error", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` }, body: JSON.stringify(body), signal }));
   // Like PI-Desktop: a hyphenated session header lets a gateway keep one
   // conversation on one backend (its cache) even when proxies drop session_id.
+  // Align any existing session_id / session-id headers emitted by Pi's native
+  // Responses transport so concurrent sibling shards share one cache backend.
   const affinity = process.env.BOTSTEAM_SESSION_AFFINITY;
   if (affinity) pi.on("before_provider_headers", (event: any) => {
     const headers = event?.headers;
     if (!headers || typeof headers !== "object") return;
-    for (const key of Object.keys(headers)) if (key.toLowerCase() === "x-session-affinity") delete headers[key];
+    for (const key of Object.keys(headers)) {
+      const lower = key.toLowerCase();
+      if (lower === "x-session-affinity") delete headers[key];
+      else if (lower === "session_id" || lower === "session-id") headers[key] = affinity;
+    }
     headers["x-session-affinity"] = affinity;
   });
   // Every tool schema is resent on every model call; members never get Leader-only tools.
@@ -223,6 +229,11 @@ export default async function (pi: any) {
 		if (sshTools) { const active = readOnly ? sshTools.filter(name => !readOnlyBlocked.has(name)) : sshTools; pi.setActiveTools(codemode ? [...active, "codemode"] : active); return; }
     // Tools restored from the transcript (including earlier tool_search loads) stay declared.
     const names = new Set<string>([...pi.getActiveTools(), ...[...ownTools].filter(name => !deferredTools.has(name))]);
+    // Pi 1.8 binds its tool registry after the extension factory returns. The
+    // native loader registers inactive; only activate it once visible here.
+    if ((mcpDefersTools || deferredTools.size) && pi.getAllTools().some((tool: any) => tool.name === "tool_search")) {
+      names.add("tool_search");
+    }
     pi.setActiveTools([...names].filter((name: string) => name !== otherShell && (!readOnly || !readOnlyBlocked.has(name)) && (!toolGroup(name) || enabled(toolGroup(name)))));
   });
   installQuestionBarrier(pi);
@@ -315,8 +326,8 @@ export default async function (pi: any) {
     if (event.toolName === "codemode") return codemode ? undefined : { block: true, reason: "codemode is disabled" };
 	if (sshTools) return sshTools.includes(event.toolName) ? undefined : {block:true,reason:"Tool unavailable for SSH; local execution is forbidden"};
     if (managed.has(event.toolName) || event.toolName in fileTools || event.toolName in tools || event.toolName === "plugin_list") return;
-    // Without MCP, tool_search only declares BotsTeam's own deferred tools.
-    if (event.toolName === "tool_search" && !configPath) return;
+    // Without deferred MCP tools, tool_search only declares BotsTeam tools.
+    if (event.toolName === "tool_search" && !mcpDefersTools) return;
     try {
       await call("authorize", { call_id: event.toolCallId, tool: event.toolName, input: event.input }, ctx.signal);
     } catch (error) {
@@ -325,7 +336,7 @@ export default async function (pi: any) {
   });
   pi.on("tool_result", async (event: any) => {
     if (managed.has(event.toolName) || event.toolName in fileTools || event.toolName in tools || event.toolName === "plugin_list" || event.toolName === "codemode") return;
-    if (event.toolName === "tool_search" && !configPath) return;
+    if (event.toolName === "tool_search" && !mcpDefersTools) return;
 	if (sshTools) return;
     // Failed release must fail closed: Go retains the lease until run teardown.
     // A failed write/edit drops the file claim it created; successful ones keep it.
@@ -366,11 +377,10 @@ export default async function (pi: any) {
       },
     });
   }
-  if (deferredTools.size) {
-    // Native loader; attachMCP may already have registered it for deferred servers.
+  if (mcpDefersTools || deferredTools.size) {
+    // One native loader for both the MCP and managed-tool catalogs.
     const { createToolSearchExtension } = await import("@earendil-works/pi-coding-agent");
-    if (typeof createToolSearchExtension === "function" && !pi.getAllTools?.().some((tool: any) => tool?.name === "tool_search")) createToolSearchExtension()(pi);
-    ownTools.add("tool_search");
+    createToolSearchExtension()(pi);
   }
 }
 

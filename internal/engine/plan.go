@@ -18,15 +18,17 @@ type PlannedWork struct {
 	Description       string   `json:"description"`
 	Acceptance        string   `json:"acceptance"`
 	ReadOnly          bool     `json:"read_only,omitempty"`
+	OwnedPaths        []string `json:"owned_paths,omitempty"` // Relative write scopes for concurrent conflict detection and pre-claims.
 	DependsOn         []string `json:"depends_on,omitempty"`
-	DependencyTaskIDs []string `json:"dependency_task_ids,omitempty"` // Completed siblings from an earlier batch.
+	DependencyTaskIDs []string `json:"dependency_task_ids,omitempty"` // Completed siblings (or earlier completed turn deliverables in this conversation).
 
 	Assessment *WorkAssessment `json:"assessment,omitempty"`
 }
 type DelegationPlan struct {
-	ID      string        `json:"plan_id"`
-	Summary string        `json:"summary"`
-	Tasks   []PlannedWork `json:"tasks"`
+	ID            string        `json:"plan_id"`
+	Summary       string        `json:"summary"`
+	SharedContext string        `json:"shared_context,omitempty"` // Shared facts/contracts injected once into every task's cacheable prefix.
+	Tasks         []PlannedWork `json:"tasks"`
 	// Review asks the engine to append one read-only review gate after the plan. The
 	// Leader decides per plan; small or trivial edits should not request it.
 	Review     bool   `json:"review,omitempty"`
@@ -38,6 +40,7 @@ type PlanNode struct {
 	EmployeeID string   `json:"assigned_employee_id"`
 	Title      string   `json:"title"`
 	Acceptance string   `json:"acceptance"`
+	OwnedPaths []string `json:"owned_paths,omitempty"`
 	DependsOn  []string `json:"depends_on,omitempty"`
 	Kind       string   `json:"kind,omitempty"`
 	ReadOnly   bool     `json:"read_only,omitempty"`
@@ -47,10 +50,11 @@ type PlanNode struct {
 	Level string `json:"member_level,omitempty"`
 }
 type PlanReceipt struct {
-	ID      string     `json:"plan_id"`
-	Summary string     `json:"summary"`
-	Hash    string     `json:"request_hash"`
-	Tasks   []PlanNode `json:"tasks"`
+	ID            string     `json:"plan_id"`
+	Summary       string     `json:"summary"`
+	SharedContext string     `json:"shared_context,omitempty"`
+	Hash          string     `json:"request_hash"`
+	Tasks         []PlanNode `json:"tasks"`
 	// Workflow is set only for plans built verbatim from a saved workflow.
 	Workflow *WorkflowRunRef `json:"workflow,omitempty"`
 }
@@ -58,6 +62,9 @@ type PlanReceipt struct {
 func orderPlan(plan DelegationPlan) ([]PlannedWork, error) {
 	if strings.TrimSpace(plan.ID) == "" || len(plan.ID) > 128 || strings.TrimSpace(plan.Summary) == "" || len(plan.Summary) > 2048 || len(plan.Tasks) < 1 || len(plan.Tasks) > 8 {
 		return nil, errors.New("plan_id, summary and 1–8 bounded tasks required")
+	}
+	if len(plan.SharedContext) > maxBatchSharedContext {
+		return nil, fmt.Errorf("shared_context must be at most %d bytes", maxBatchSharedContext)
 	}
 	if plan.ReviewerID != "" && (!plan.Review || len(plan.ReviewerID) > 128) {
 		return nil, errors.New("reviewer_id requires review=true and an exact reviewer ID")
@@ -70,6 +77,14 @@ func orderPlan(plan DelegationPlan) ([]PlannedWork, error) {
 		if len(task.DependencyTaskIDs) > 16 {
 			return nil, errors.New("at most 16 earlier task dependencies per item")
 		}
+		if task.ReadOnly && len(task.OwnedPaths) > 0 {
+			return nil, fmt.Errorf("task %s: read_only task cannot declare owned_paths", task.Key)
+		}
+		normalizedPaths, err := normalizeOwnedPaths(task.OwnedPaths)
+		if err != nil {
+			return nil, fmt.Errorf("task %s: %w", task.Key, err)
+		}
+		task.OwnedPaths = normalizedPaths
 		if err := task.Assessment.validate(); err != nil {
 			return nil, fmt.Errorf("task %s: %w", task.Key, err)
 		}
@@ -114,6 +129,9 @@ func orderPlan(plan DelegationPlan) ([]PlannedWork, error) {
 		if err := visit(task.Key); err != nil {
 			return nil, err
 		}
+	}
+	if err := validateConcurrentOwnedPaths(ordered); err != nil {
+		return nil, err
 	}
 	return ordered, nil
 }
@@ -219,7 +237,7 @@ func (e *Engine) delegatePlan(ctx context.Context, parentID string, build func(*
 			completed[child.ID] = true
 		}
 	}
-	receipt := &PlanReceipt{ID: plan.ID, Summary: plan.Summary, Hash: hash, Tasks: []PlanNode{}, Workflow: workflow}
+	receipt := &PlanReceipt{ID: plan.ID, Summary: plan.Summary, SharedContext: strings.TrimSpace(plan.SharedContext), Hash: hash, Tasks: []PlanNode{}, Workflow: workflow}
 	ids := map[string]string{}
 	tasks := make([]*core.Task, 0, len(ordered)+1)
 	members := make(map[string]*core.Employee)
@@ -247,7 +265,13 @@ func (e *Engine) delegatePlan(ctx context.Context, parentID string, build func(*
 		dependencies := make([]string, 0, len(work.DependencyTaskIDs)+len(work.DependsOn))
 		for _, source := range work.DependencyTaskIDs {
 			if !completed[source] {
-				return nil, fmt.Errorf("task %s: dependency_task_ids must name completed siblings under this parent", work.Key)
+				ok, depErr := e.isEarlierCompletedConversationDeliverable(ctx, parent, source)
+				if depErr != nil {
+					return nil, depErr
+				}
+				if !ok {
+					return nil, fmt.Errorf("task %s: dependency_task_ids must name completed siblings under this parent or completed deliverables from an earlier settled turn in this conversation", work.Key)
+				}
 			}
 			dependencies = append(dependencies, source)
 		}
@@ -255,7 +279,7 @@ func (e *Engine) delegatePlan(ctx context.Context, parentID string, build func(*
 			dependencies = append(dependencies, ids[dep])
 		}
 		tasks = append(tasks, &core.Task{ID: id, ProjectID: parent.ProjectID, ParentID: parentID, AssignedEmployeeID: emp.ID, Title: work.Title, Description: work.Description + "\n\nAcceptance criteria:\n" + work.Acceptance, DependencyTaskIDs: dependencies, InputHandoff: handoff, Mode: core.ModeDirect, Status: core.TaskPending, ReadOnly: work.ReadOnly})
-		receipt.Tasks = append(receipt.Tasks, PlanNode{Key: work.Key, TaskID: id, EmployeeID: emp.ID, Title: work.Title, Acceptance: work.Acceptance, DependsOn: work.DependsOn, ReadOnly: work.ReadOnly, Assessment: work.Assessment, Level: emp.TaskLevel})
+		receipt.Tasks = append(receipt.Tasks, PlanNode{Key: work.Key, TaskID: id, EmployeeID: emp.ID, Title: work.Title, Acceptance: work.Acceptance, OwnedPaths: work.OwnedPaths, DependsOn: work.DependsOn, ReadOnly: work.ReadOnly, Assessment: work.Assessment, Level: emp.TaskLevel})
 	}
 	if hasReviewer && plan.ReviewerID != "" {
 		return nil, errors.New("use reviewer_id for the review gate, not alongside an ordinary reviewer task")

@@ -106,7 +106,7 @@
   // Diagram-only model: a plan entry is not a node until its persisted task exists.
   // Status never participates in geometry; first-seen order can be supplied by the UI.
   // The coordinator is a narrow hub so the usual four lanes fit a 760px chat column.
-  const DIAGRAM = Object.freeze({width: 170, height: 108, hub: 100, gapX: 36, gapY: 18, pad: 16, heading: 30});
+  const DIAGRAM = Object.freeze({width: 170, height: 108, hub: 100, gapX: 36, gapY: 22, pad: 16, heading: 30});
   function diagram(nodes, root, tasksByID, nameOf, english = false, order = new Map()) {
     const seen = new Set(), real = nodes.filter(node => {
       const id = node.work?.task_id;

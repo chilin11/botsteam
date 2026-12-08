@@ -1,11 +1,10 @@
 // Package acp runs Google's official Antigravity agent (`antigravity acp`) as a
 // BotsTeam Bot over the Agent Client Protocol.
 //
-// Boundary (see docs/design/antigravity-acp.md): BotsTeam only speaks ACP to the
-// unmodified official binary and identifies itself as "botsteam". It never reads
-// or refreshes Antigravity/Google tokens, never calls Google APIs itself (no
-// quota or model probes outside agy), never impersonates another client, and
-// stops without retrying when the account reports a Terms of Service suspension.
+// Boundary (see docs/design/antigravity-acp.md): BotsTeam uses the unmodified
+// official binary for ACP and read-only usage checks. It never parses or
+// refreshes tokens itself, calls Google APIs directly, or impersonates another
+// client. It stops when the account reports a Terms of Service suspension.
 package acp
 
 import (
@@ -64,22 +63,23 @@ type suspension struct {
 
 // Status is the JSON shown in Settings.
 type Status struct {
-	Capabilities       Capabilities `json:"capabilities"`
-	NativeBrowser      *bool        `json:"native_browser,omitempty"` // was /browser announced, not a Chrome check
-	HeadlessError      string       `json:"headless_browser_error,omitempty"`
-	Supported          bool         `json:"supported"`
-	Installed          bool         `json:"installed"`
-	Version            string       `json:"version,omitempty"`
-	Install            *TaskState   `json:"install,omitempty"`
-	Login              *TaskState   `json:"login,omitempty"`
-	SignedIn           *bool        `json:"signed_in,omitempty"`
-	Account            string       `json:"account,omitempty"`
-	Models             []Model      `json:"models"`
-	CheckedAt          *time.Time   `json:"checked_at,omitempty"`
-	CheckError         string       `json:"check_error,omitempty"`
-	Suspended          *suspension  `json:"suspended,omitempty"`
-	Running            bool         `json:"running"`
-	AccountMaintenance bool         `json:"account_maintenance,omitempty"` // exclusive lease; unlike a Run, blocks account selection
+	Capabilities       Capabilities   `json:"capabilities"`
+	NativeBrowser      *bool          `json:"native_browser,omitempty"` // was /browser announced, not a Chrome check
+	HeadlessError      string         `json:"headless_browser_error,omitempty"`
+	Supported          bool           `json:"supported"`
+	Installed          bool           `json:"installed"`
+	Version            string         `json:"version,omitempty"`
+	Install            *TaskState     `json:"install,omitempty"`
+	Login              *TaskState     `json:"login,omitempty"`
+	SignedIn           *bool          `json:"signed_in,omitempty"`
+	Account            string         `json:"account,omitempty"`
+	Models             []Model        `json:"models"`
+	CheckedAt          *time.Time     `json:"checked_at,omitempty"`
+	CheckError         string         `json:"check_error,omitempty"`
+	Quota              *QuotaSnapshot `json:"quota,omitempty"`
+	Suspended          *suspension    `json:"suspended,omitempty"`
+	Running            bool           `json:"running"`
+	AccountMaintenance bool           `json:"account_maintenance,omitempty"` // exclusive lease; unlike a Run, blocks account selection
 	// NeedsAccount: only isolated accounts may run and none is selected.
 	NeedsAccount bool `json:"needs_account,omitempty"`
 }
@@ -104,23 +104,27 @@ type Manager struct {
 	testIsolation      func() IsolationStatus // policy fixtures, never configured in production
 	runtimeQuarantine  []func()               // live locks for processes whose cleanup could not be confirmed
 
-	suspensionMu sync.Mutex
-	latch        *suspension   // in-memory record; fails closed even when the disk write fails
-	latchLoaded  bool          // suspended.json read once; this process is its only writer
-	suspendWake  chan struct{} // closed when this process records a suspension; wakes in-flight calls on every Run
-	mu           sync.Mutex
-	install      *TaskState
-	login        *TaskState
-	cancel       func()             // active login
-	submit       func(string) error // one-shot stdin handoff to agy's active login
-	vault        vaultUse           // on the chosen account handle, shared across its Runs
-	headlessMu   sync.Mutex         // root only: one headless-browser install at a time
+	suspensionMu  sync.Mutex
+	latch         *suspension   // in-memory record; fails closed even when the disk write fails
+	latchLoaded   bool          // suspended.json read once; this process is its only writer
+	suspendWake   chan struct{} // closed when this process records a suspension; wakes in-flight calls on every Run
+	mu            sync.Mutex
+	install       *TaskState
+	login         *TaskState
+	cancel        func()             // active login
+	submit        func(string) error // one-shot stdin handoff to agy's active login
+	vault         vaultUse           // on the chosen account handle, shared across its Runs
+	quotaFlight   *quotaFlight       // per account, guarded by root pool.mu
+	quotaChanging bool               // identity mutation blocks new probes; guarded by root pool.mu
+	quotaHidden   bool               // suppress stale disk data after invalidation; guarded by root pool.mu
+	headlessMu    sync.Mutex         // root only: one headless-browser install at a time
 	// manifestURL/downloadPrefix are fixed in production; tests override.
-	manifestURL    string
-	downloadPrefix string
-	executableName string
-	httpTimeout    time.Duration
-	testCommand    func(args ...string) *exec.Cmd // tests: fake ACP agent
+	manifestURL      string
+	downloadPrefix   string
+	executableName   string
+	httpTimeout      time.Duration
+	testCommand      func(args ...string) *exec.Cmd        // tests: fake ACP agent
+	testQuotaProcess func(*exec.Cmd) (quotaProcess, error) // tests: native cleanup outcomes
 }
 
 func NewManager(dataDir string) *Manager {
@@ -386,6 +390,9 @@ func (m *Manager) Status() Status {
 	r.pool.mu.Lock()
 	if err := r.pool.blocked(); err != nil {
 		s.CheckError = err.Error()
+	}
+	if m.managed() || (m.host() == "windows" && !r.pool.isolatedOnly && r.consentLocked()) {
+		s.Quota = m.readQuotaLocked()
 	}
 	s.Running = r.pool.users != 0
 	s.AccountMaintenance = r.maintenanceLocked()

@@ -2,7 +2,9 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"regexp"
 	"strings"
@@ -17,8 +19,8 @@ import (
 
 // Antigravity (Settings → Providers → Antigravity): Google's official agy runs
 // as an ACP agent for single-Bot chats. BotsTeam installs the official binary,
-// starts agy's own sign-in and reads agy's model list; it never touches the
-// account's tokens or calls Google itself (internal/acp).
+// starts agy's own sign-in and reads agy's model list and subscription quota;
+// it never parses tokens or calls Google APIs itself (internal/acp).
 
 func (s *Server) registerAntigravityRoutes() {
 	s.mux.HandleFunc("GET /api/antigravity", s.handleAntigravityStatus)
@@ -34,6 +36,7 @@ func (s *Server) registerAntigravityRoutes() {
 	s.mux.HandleFunc("POST /api/antigravity/login", s.handleAntigravityLogin)
 	s.mux.HandleFunc("POST /api/antigravity/login/cancel", s.handleAntigravityLoginCancel)
 	s.mux.HandleFunc("POST /api/antigravity/refresh", s.handleAntigravityRefresh)
+	s.mux.HandleFunc("POST /api/antigravity/quota", s.handleAntigravityQuota)
 	s.mux.HandleFunc("POST /api/antigravity/clear-suspension", s.handleAntigravityClearSuspension)
 }
 
@@ -113,12 +116,12 @@ func scrubAntigravityLocalIdentity(status *acp.Status, accounts []acp.AccountSum
 	}
 	for i := range accounts {
 		if accounts[i].ID == "local" {
-			accounts[i].Email, accounts[i].SignedIn, accounts[i].CheckedAt = "", nil, nil
+			accounts[i].Email, accounts[i].SignedIn, accounts[i].CheckedAt, accounts[i].Quota = "", nil, nil, nil
 		}
 	}
 	if active == "local" {
 		status.Account, status.SignedIn, status.CheckedAt, status.CheckError = "", nil, nil, ""
-		status.NativeBrowser, status.Login = nil, nil
+		status.NativeBrowser, status.Login, status.Quota = nil, nil, nil
 		status.Models = []acp.Model{}
 		status.NeedsAccount = true
 	}
@@ -245,14 +248,70 @@ func (s *Server) handleAntigravityClearSuspension(w http.ResponseWriter, r *http
 	s.antigravityAction(w, r, true, func(m *acp.Manager) error { return m.ClearSuspension() })
 }
 
-// Refresh launches agy once without a prompt to read sign-in state and models.
+type antigravityQuotaRefresh func(*acp.Manager, context.Context, bool) (acp.QuotaSnapshot, error)
+
+// Refresh reads sign-in state and models without a prompt, then optionally quota.
 func (s *Server) handleAntigravityRefresh(w http.ResponseWriter, r *http.Request) {
+	s.serveAntigravityRefresh(w, r, (*acp.Manager).Refresh, (*acp.Manager).RefreshQuota)
+}
+
+func (s *Server) serveAntigravityRefresh(w http.ResponseWriter, r *http.Request, refresh func(*acp.Manager, context.Context) (acp.Status, error), refreshQuota antigravityQuotaRefresh) {
 	s.antigravityAction(w, r, true, func(m *acp.Manager) error {
 		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
 		defer cancel()
-		_, err := m.Refresh(ctx)
+		state, err := refresh(m, ctx)
+		if err == nil && acp.SupportsQuota(state.Version) {
+			// The exclusive model check has released its lease. Use a shared
+			// quota lease now; quota failures must not fail the model check.
+			_, _ = refreshQuota(m, ctx, false)
+		}
 		return err
 	})
+}
+
+// Covered by the same local-only route prefix, authentication and CSRF rules
+// as account management. Unlike legacy actions, quota always requires a scope.
+func (s *Server) handleAntigravityQuota(w http.ResponseWriter, r *http.Request) {
+	s.serveAntigravityQuota(w, r, (*acp.Manager).RefreshQuota)
+}
+
+func (s *Server) serveAntigravityQuota(w http.ResponseWriter, r *http.Request, refresh antigravityQuotaRefresh) {
+	const key = "X-BotsTeam-ACP-Account"
+	expected := r.Header.Get(key)
+	if len(r.Header.Values(key)) != 1 || !acpAccountID.MatchString(expected) {
+		writeError(w, http.StatusBadRequest, "a valid expected Antigravity account id is required")
+		return
+	}
+	var body struct {
+		Force *bool `json:"force"`
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 1024)
+	if err := decode(r, &body); err != nil && !errors.Is(err, io.EOF) {
+		writeError(w, http.StatusBadRequest, "invalid quota request")
+		return
+	}
+	m := s.antigravity(w)
+	if m == nil {
+		return
+	}
+	target, err := m.AccountForAction(expected)
+	if err != nil {
+		writeError(w, http.StatusConflict, err.Error())
+		return
+	}
+	quota, err := refresh(target, r.Context(), body.Force == nil || *body.Force)
+	if err != nil {
+		writeError(w, http.StatusConflict, err.Error())
+		return
+	}
+	if expected == "local" && !target.Status().Capabilities.LocalAccountConsent {
+		writeError(w, http.StatusConflict, acp.ErrLocalAccountConsent.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, struct {
+		AccountID string            `json:"account_id"`
+		Quota     acp.QuotaSnapshot `json:"quota"`
+	}{expected, quota})
 }
 
 // antigravityModels lists agy's last reported models for Bot settings. They

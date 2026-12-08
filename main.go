@@ -18,6 +18,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -62,7 +63,7 @@ func run() error {
 	importFlag := flag.String("import-provider", "", "Explicit source models.json to import, preserving unknown fields")
 	workspaceFlag := flag.String("workspace", ".", "Initial project root")
 	remoteAssetsFlag := flag.String("remote-assets", getEnvOrDefault("BOTSTEAM_REMOTE_ASSETS", ""), "Generated SSH helper assets directory (manifest.json)")
-	concurrency := flag.Int("concurrency", 4, "Maximum concurrent model runs (Pi and ACP)")
+	concurrency := flag.Int("concurrency", getEnvIntOrDefault("BOTSTEAM_CONCURRENCY", 8, 1, 64), "Maximum concurrent model runs (Pi and ACP)")
 	openFlag := flag.Bool("open", false, "Open authenticated workbench in browser")
 	parentEOF := flag.Bool("shutdown-on-stdin-eof", false, "Desktop host only: drain workers when the private parent stdin pipe closes")
 	memEmbedAddr := flag.String("memory-embedding-addr", os.Getenv("BOTSTEAM_MEMORY_EMBEDDING_ADDR"), "Optional numeric loopback address of a trusted offline E5 embedding service")
@@ -261,7 +262,11 @@ func run() error {
 					}
 				}
 			}
-			token, cleanup := broker.Register(ctx, permissions.Run{RunID: runID, TaskID: task.ID, ProjectID: project.ID, EmployeeID: employee.ID, Root: root, MCPServers: servers, MCPAllowedTools: limits.Tools, ToolCapabilities: employee.ToolCapabilities, ReadOnly: task.ReadOnly, WorkspaceMissing: missing})
+			var ownedPaths []string
+			if eng := eventEngine.Load(); eng != nil {
+				ownedPaths = eng.TaskOwnedPaths(ctx, task)
+			}
+			token, cleanup := broker.Register(ctx, permissions.Run{RunID: runID, TaskID: task.ID, TaskTitle: task.Title, ProjectID: project.ID, EmployeeID: employee.ID, Root: root, MCPServers: servers, MCPAllowedTools: limits.Tools, ToolCapabilities: employee.ToolCapabilities, OwnedPaths: ownedPaths, ReadOnly: task.ReadOnly, WorkspaceMissing: missing})
 			if len(servers) > 0 {
 				run, lookupErr := broker.Lookup(token)
 				if lookupErr == nil {
@@ -410,6 +415,17 @@ func getEnvOrDefault(key, fallback string) string {
 		return value
 	}
 	return fallback
+}
+func getEnvIntOrDefault(key string, fallback, minVal, maxVal int) int {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return fallback
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < minVal || n > maxVal {
+		return fallback
+	}
+	return n
 }
 
 // appVersion/appBuild are set at link time by the build scripts

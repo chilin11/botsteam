@@ -9,15 +9,16 @@ import (
 )
 
 type childDelivery struct {
-	TaskID          string          `json:"task_id"`
-	Status          core.TaskStatus `json:"status"`
-	Summary         string          `json:"summary"`
-	HandoffRevision int             `json:"handoff_revision,omitempty"`
-	ChangedFiles    []string        `json:"changed_files,omitempty"`
-	Evidence        string          `json:"test_evidence,omitempty"`
-	Blockers        string          `json:"blockers,omitempty"`
-	Truncated       bool            `json:"truncated,omitempty"`
-	Source          string          `json:"source"`
+	TaskID            string          `json:"task_id"`
+	Status            core.TaskStatus `json:"status"`
+	Summary           string          `json:"summary"`
+	HandoffRevision   int             `json:"handoff_revision,omitempty"`
+	ChangedFiles      []string        `json:"changed_files,omitempty"`
+	ChangedFilesTotal int             `json:"changed_files_total,omitempty"`
+	Evidence          string          `json:"test_evidence,omitempty"`
+	Blockers          string          `json:"blockers,omitempty"`
+	Truncated         bool            `json:"truncated,omitempty"`
+	Source            string          `json:"source"`
 }
 
 // childrenWithDeliveries lists a parent's children and attaches handoffs to
@@ -69,18 +70,38 @@ func readyDeliveries(rows []core.Task) ([]childDelivery, []string) {
 		if h := child.Handoff; h != nil {
 			d.HandoffRevision = h.Revision
 			d.Evidence, d.Blockers = store.BoundText(h.TestEvidence, 240), store.BoundText(h.UnresolvedIssues, 240)
-			for i, path := range h.ChangedFiles {
-				if i == 6 {
-					d.Truncated = true
-					break
+			if len(h.ChangedFiles) > 0 {
+				const maxFiles = 20
+				for i, path := range h.ChangedFiles {
+					if i == maxFiles {
+						d.Truncated = true
+						d.ChangedFilesTotal = len(h.ChangedFiles)
+						break
+					}
+					d.ChangedFiles = append(d.ChangedFiles, store.BoundText(path, 160))
 				}
-				d.ChangedFiles = append(d.ChangedFiles, store.BoundText(path, 160))
 			}
 		}
 		raw, _ := json.Marshal(d)
-		if len(raw) > 2048 {
+		// Trim summary first so changed_files stay visible for integration/wiring batches.
+		if len(raw) > 2048 && len(d.Summary) > 600 {
+			d.Summary = store.BoundText(d.Summary, 600)
+			d.Truncated = true
+			raw, _ = json.Marshal(d)
+		}
+		for len(raw) > 2048 && len(d.ChangedFiles) > 4 {
+			if d.ChangedFilesTotal == 0 && child.Handoff != nil {
+				d.ChangedFilesTotal = len(child.Handoff.ChangedFiles)
+			}
+			d.ChangedFiles = d.ChangedFiles[:len(d.ChangedFiles)/2]
+			d.Truncated = true
+			raw, _ = json.Marshal(d)
+		}
+		if len(raw) > 2048 && len(d.ChangedFiles) > 0 {
+			if d.ChangedFilesTotal == 0 && child.Handoff != nil {
+				d.ChangedFilesTotal = len(child.Handoff.ChangedFiles)
+			}
 			d.ChangedFiles = nil
-			d.Summary = store.BoundText(d.Summary, 800)
 			d.Truncated = true
 			raw, _ = json.Marshal(d)
 		}
@@ -88,6 +109,7 @@ func readyDeliveries(rows []core.Task) ([]childDelivery, []string) {
 			d.Summary = store.BoundText(d.Summary, len(d.Summary)/2)
 			d.Evidence = store.BoundText(d.Evidence, 120)
 			d.Blockers = store.BoundText(d.Blockers, 120)
+			d.Truncated = true
 			raw, _ = json.Marshal(d)
 		}
 		if len(raw) > 2048 {

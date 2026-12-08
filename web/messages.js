@@ -222,7 +222,7 @@
       const key = image?.run_id || event.run_id || "legacy";
       let run = state.runs.get(key);
       if(!run&&event.type==="tool_execution_end")return true;
-      if (!run) { run = {id:`reply:${event.task_id}:${key}`,kind:"reply",runID:image?.run_id || event.run_id || "",time:event.created_at,eventID:event.id,text:"",segments:[],status:"running",tools:new Map(),approvals:new Set(),questions:new Set(),images:new Map(),pendingImages:new Map()}; state.runs.set(key,run); }
+      if (!run) { run = {id:`reply:${event.task_id}:${key}`,kind:"reply",runID:image?.run_id || event.run_id || "",time:event.created_at,eventID:event.id,text:"",segments:[],status:"running",tools:new Map(),toolCalls:new Set(),completedTools:new Set(),approvals:new Set(),questions:new Set(),images:new Map(),pendingImages:new Map()}; state.runs.set(key,run); }
       if (image) { run.images.set(image.id, image); state.imageIDs.add(image.id); }
       run.lastAt=event.created_at;run.lastEventID=event.id;
       if(event.type==="run_starting")run.phase="starting";
@@ -248,8 +248,8 @@
       if (event.type === "tool_execution_start") run.lastStream="tool";
       if(event.type==="task_phase")run.phase=data.phase;
       // An observed, still-open GenerateImages call is the only placeholder source.
-      if(event.type==="tool_execution_start") {run.tools.set(data.toolCallId||event.id,data.toolName||"");run.phase="tool";if(data.toolName==="GenerateImages")run.pendingImages.set(data.toolCallId||event.id,{id:String(data.toolCallId||event.id),at:event.created_at});}
-      if(event.type==="tool_execution_end") {run.tools.delete(data.toolCallId||event.id);run.pendingImages.delete(data.toolCallId||event.id);if(run.phase!=="waiting_children")run.phase=run.tools.size?"tool":"responding";}
+      if(event.type==="tool_execution_start") {const callKey=String(data.toolCallId||event.id||run.toolCalls.size);run.tools.set(data.toolCallId||event.id,data.toolName||"");run.toolCalls.add(callKey);run.phase="tool";if(data.toolName==="GenerateImages")run.pendingImages.set(data.toolCallId||event.id,{id:String(data.toolCallId||event.id),at:event.created_at});}
+      if(event.type==="tool_execution_end") {const callKey=String(data.toolCallId||event.id||"");if(callKey){run.toolCalls.add(callKey);run.completedTools.add(callKey);}run.tools.delete(data.toolCallId||event.id);run.pendingImages.delete(data.toolCallId||event.id);if(run.phase!=="waiting_children")run.phase=run.tools.size?"tool":"responding";}
       if(["tool_execution_start","tool_execution_end"].includes(event.type)) {
         const at=Date.parse(event.created_at);
         // Only a short target (file path or command) is kept for one-line status rows.

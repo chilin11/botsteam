@@ -482,21 +482,24 @@ func (e *Engine) resumePromptSince(ctx context.Context, task *core.Task, cursor 
 func newTurnPrompt(task *core.Task, prompt promptPayload, team []teamMember, reviewGate string, control *core.TaskControl, marker sessionMarker) string {
 	teamSHA, rulesSHA := contextHashes(prompt, team)
 	update := struct {
-		Team         []teamMember           `json:"team_directory,omitempty"`
-		ReviewGate   string                 `json:"review_gate_member_id,omitempty"`
-		Workflows    *workflowCatalog       `json:"saved_workflows,omitempty"`
-		Instructions *[]instructionSnapshot `json:"project_instruction_snapshots,omitempty"`
-		TaskID       string                 `json:"task_id"`
-		InputVersion int                    `json:"input_version"`
-		ParentTaskID string                 `json:"parent_task_id,omitempty"`
-		Assignment   *assignmentContext     `json:"assignment"`
-		Handoff      *core.HandoffContract  `json:"upstream_handoff"`
-		Control      *core.TaskControl      `json:"task_control,omitempty"`
-		Workspace    string                 `json:"workspace_status,omitempty"`
-		Skills       *[]store.SkillMetadata `json:"available_skills,omitempty"`
-		SkillsNote   string                 `json:"available_skills_note,omitempty"`
-		Invoked      *invokedSkill          `json:"invoked_skill,omitempty"`
-	}{TaskID: task.ID, ParentTaskID: task.ParentID, InputVersion: task.InputVersion, Assignment: prompt.assignment, Handoff: task.InputHandoff, Control: control}
+		Team               []teamMember           `json:"team_directory,omitempty"`
+		ReviewGate         string                 `json:"review_gate_member_id,omitempty"`
+		Workflows          *workflowCatalog       `json:"saved_workflows,omitempty"`
+		Instructions       *[]instructionSnapshot `json:"project_instruction_snapshots,omitempty"`
+		BatchSharedContext string                 `json:"batch_shared_context,omitempty"`
+		TaskID             string                 `json:"task_id"`
+		InputVersion       int                    `json:"input_version"`
+		ParentTaskID       string                 `json:"parent_task_id,omitempty"`
+		OwnedPaths         []string               `json:"owned_paths,omitempty"`
+		ParallelSiblings   []siblingScope         `json:"parallel_siblings,omitempty"`
+		Assignment         *assignmentContext     `json:"assignment"`
+		Handoff            *core.HandoffContract  `json:"upstream_handoff"`
+		Control            *core.TaskControl      `json:"task_control,omitempty"`
+		Workspace          string                 `json:"workspace_status,omitempty"`
+		Skills             *[]store.SkillMetadata `json:"available_skills,omitempty"`
+		SkillsNote         string                 `json:"available_skills_note,omitempty"`
+		Invoked            *invokedSkill          `json:"invoked_skill,omitempty"`
+	}{BatchSharedContext: prompt.batchSharedContext, TaskID: task.ID, ParentTaskID: task.ParentID, InputVersion: task.InputVersion, OwnedPaths: prompt.ownedPaths, ParallelSiblings: prompt.parallelSiblings, Assignment: prompt.assignment, Handoff: task.InputHandoff, Control: control}
 	if len(team) > 0 && teamSHA != marker.TeamSHA {
 		update.Team, update.ReviewGate, update.Workflows = team, reviewGate, prompt.workflows // membership or workflows changed
 		if prompt.workflows == nil && marker.Workflows {

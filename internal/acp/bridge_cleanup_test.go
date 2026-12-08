@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"botsteam/internal/piruntime"
 )
 
 // A successful session/new is already live in the agent's profile, even if
@@ -12,6 +14,9 @@ import (
 // not revive it with the previous run's tools.
 func TestFailedSidecarCommitClosesNativeSession(t *testing.T) {
 	m, cfg, _, log := fakeManager(t, true)
+	if err := piruntime.EnsureSessionDirectory(cfg.SessionDir); err != nil {
+		t.Fatal(err)
+	}
 	cfg.SessionFile = filepath.Join(cfg.SessionDir, "fixture.jsonl")
 	if err := os.Mkdir(m.sidecarPath(cfg.SessionFile), 0700); err != nil {
 		t.Fatal(err)

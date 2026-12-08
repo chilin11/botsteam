@@ -70,30 +70,64 @@ func accountSandboxArgs(l *accountLease, home string, homes []string) ([]string,
 	return args, profile.String()
 }
 
-func isolateAccountCommand(cmd *exec.Cmd, home string) error {
+func sandboxAccountHome(cmd *exec.Cmd, home string) ([]string, string, error) {
 	entry, ok := accountLeases.Load(home)
 	if !ok {
-		return errors.New("isolated command requires an active encrypted account vault")
+		return nil, "", errors.New("isolated command requires an active encrypted account vault")
 	}
 	l := entry.(*accountLease)
 	if err := l.verifyHome(); err != nil {
-		return err
+		return nil, "", err
 	}
 	if cmd == nil || !filepath.IsAbs(cmd.Path) || len(cmd.Args) == 0 {
-		return errors.New("isolated command requires an absolute executable")
+		return nil, "", errors.New("isolated command requires an absolute executable")
 	}
 	if st, err := os.Stat(accountSandbox); err != nil || !st.Mode().IsRegular() || st.Mode().Perm()&0o111 == 0 {
-		return errors.New("macOS sandbox-exec is unavailable")
+		return nil, "", errors.New("macOS sandbox-exec is unavailable")
 	}
 	u, err := user.Current()
 	if err != nil || !filepath.IsAbs(u.HomeDir) {
-		return errors.New("could not determine login home for account sandbox")
+		return nil, "", errors.New("could not determine login home for account sandbox")
 	}
 	homes := []string{u.HomeDir}
 	if ambient := os.Getenv("HOME"); filepath.IsAbs(ambient) && ambient != u.HomeDir && ambient != home {
 		homes = append(homes, ambient)
 	}
 	args, profile := accountSandboxArgs(l, home, homes)
+	return args, profile, nil
+}
+
+func isolateUsageCommand(cmd *exec.Cmd, home, usageHome string) error {
+	if !quotaInvocation(cmd) || cmd.Dir != usageHome {
+		return errQuotaIsolation
+	}
+	tmp, err := quotaTempPath(home, usageHome)
+	if err != nil {
+		return err
+	}
+	args, profile, err := sandboxAccountHome(cmd, home)
+	if err != nil {
+		return err
+	}
+	// Unlike ACP, usage needs no access to the long-lived account profile.
+	// Allow ancestor metadata for traversal, not reads or writes of its data.
+	profile += `(deny file-read-data file-write*
+  (require-all (subpath (param "OWN_HOME")) (require-not (subpath (param "USAGE_HOME")))))` + "\n"
+	args = append(args, "-D", "USAGE_HOME="+usageHome, "-p", profile, cmd.Path)
+	args = append(args, cmd.Args[1:]...)
+	cmd.Env = append(quotaEnv(cmd.Environ(), tmp, true), quotaFileTokenEnv+"=1",
+		"HOME="+usageHome, "CFFIXED_USER_HOME="+usageHome,
+		"XDG_CONFIG_HOME="+filepath.Join(usageHome, ".config"), "XDG_DATA_HOME="+filepath.Join(usageHome, ".local/share"),
+		"XDG_CACHE_HOME="+filepath.Join(usageHome, ".cache"), "XDG_STATE_HOME="+filepath.Join(usageHome, ".local/state"))
+	cmd.Path, cmd.Args = accountSandbox, args
+	return nil
+}
+
+func isolateAccountCommand(cmd *exec.Cmd, home string) error {
+	args, profile, err := sandboxAccountHome(cmd, home)
+	if err != nil {
+		return err
+	}
 	// Same hints T3 Code uses (SSH_CONNECTION, GEMINI_HOME, file storage) so
 	// agy prefers acp_token.json under --gemini-dir. They are not sufficient:
 	// 1.5.20 no longer contains AGY_ACP_FORCE_FILE_STORAGE and still peeks at

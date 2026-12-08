@@ -36,6 +36,9 @@ func TestOfficialRPCSuspensionStopsLifecycle(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
 			if tc.method == "session/resume" {
+				if err := piruntime.EnsureSessionDirectory(cfg.SessionDir); err != nil {
+					t.Fatal(err)
+				}
 				cfg.SessionFile = filepath.Join(cfg.SessionDir, "chat.jsonl")
 				if err := os.WriteFile(cfg.SessionFile+".acp.json", []byte(mustJSON(sessionSidecar{SessionID: "sess-1", CWD: cfg.WorkDir})), 0600); err != nil {
 					t.Fatal(err)

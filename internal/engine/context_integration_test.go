@@ -58,6 +58,13 @@ func TestBundledPiSameBotCrossProjectFreshStableContext(t *testing.T) {
 	}
 	extension := filepath.Join(template, "control.ts")
 	mustWrite(extension, string(originalExtension))
+	for _, name := range []string{"control-mcp.ts", "control-command.ts"} {
+		body, err := os.ReadFile(filepath.Join("../../resources/extensions", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		mustWrite(filepath.Join(template, name), string(body))
+	}
 	settings := `{"cacheWarming":"off","enableInstallTelemetry":false}`
 	mustWrite(filepath.Join(template, "settings.json"), settings)
 	mustWrite(filepath.Join(template, "SYSTEM.md"), "MUST_NOT_DISCOVER_TEMPLATE_SYSTEM")

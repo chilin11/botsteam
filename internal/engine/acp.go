@@ -164,9 +164,21 @@ func acpSystemPrompt(prompt string, emp *core.Employee) string {
 
 // Build from task fields, never by parsing delimiters in user or project text.
 func acpTaskBrief(t *core.Task, sources []dependencyOutcome) string {
+	return acpTaskBriefWithContext(t, sources, "", nil)
+}
+
+func acpTaskBriefWithContext(t *core.Task, sources []dependencyOutcome, sharedContext string, siblings []siblingScope) string {
 	title, text := strings.TrimSpace(t.Title), strings.TrimSpace(t.Description)
 	if text == "" || !strings.HasPrefix(text, strings.TrimSuffix(title, "…")) {
 		text = strings.TrimSpace(title + "\n" + text)
+	}
+	if strings.TrimSpace(sharedContext) != "" {
+		text = "Batch shared context (reference facts from the coordinator):\n" + strings.TrimSpace(sharedContext) + "\n\n" + text
+	}
+	if len(siblings) > 0 {
+		if raw, err := json.Marshal(siblings); err == nil {
+			text += "\n\nParallel sibling tasks running in this workspace (do not edit their owned_paths):\n" + string(raw)
+		}
 	}
 	text += dependencyReport(sources)
 	if t.ParentID != "" && t.InputHandoff != nil {

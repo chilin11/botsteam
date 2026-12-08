@@ -16,3 +16,7 @@ func openAccountVault(dir string) (home string, release func() error, err error)
 func removeAccountVault(dir string) error { return errAccountVaultUnsupported }
 
 func isolateAccountCommand(cmd *exec.Cmd, home string) error { return errAccountVaultUnsupported }
+
+func isolateUsageCommand(cmd *exec.Cmd, home, usageHome string) error {
+	return errAccountVaultUnsupported
+}

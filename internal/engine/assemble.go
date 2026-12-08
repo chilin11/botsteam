@@ -22,15 +22,18 @@ type promptPayload struct {
 	system, context, full string
 	instructions          []instructionSnapshot
 
-	assignment       *assignmentContext
-	dependencies     []dependencyOutcome
-	deliveryCursor   map[string]string
-	workflows        *workflowCatalog // Leader only; resent with the team directory when changed
-	workspaceMissing string           // unavailable local project folder for this run
-	skills           skillContext
-	team             []teamMember
-	reviewGate       string
-	teamLoaded       bool
+	assignment         *assignmentContext
+	batchSharedContext string
+	ownedPaths         []string
+	parallelSiblings   []siblingScope
+	dependencies       []dependencyOutcome
+	deliveryCursor     map[string]string
+	workflows          *workflowCatalog // Leader only; resent with the team directory when changed
+	workspaceMissing   string           // unavailable local project folder for this run
+	skills             skillContext
+	team               []teamMember
+	reviewGate         string
+	teamLoaded         bool
 }
 type instructionSnapshot struct {
 	Path    string `json:"path"`
@@ -59,7 +62,11 @@ func (e *Engine) assemble(ctx context.Context, task *core.Task, project *core.Pr
 		if err != nil {
 			return promptPayload{}, nil, nil, err
 		}
-		if dep == nil || dep.ProjectID != task.ProjectID || dep.ParentID != task.ParentID || task.ParentID == "" || dep.Status != core.TaskCompleted {
+		validDep, depErr := e.validTaskDependency(ctx, task, dep)
+		if depErr != nil {
+			return promptPayload{}, nil, nil, depErr
+		}
+		if !validDep || dep.Status != core.TaskCompleted {
 			return promptPayload{}, nil, nil, fmt.Errorf("dependency %s is not a completed sibling", id)
 		}
 		out := compactDependency(dep)
@@ -75,12 +82,20 @@ func (e *Engine) assemble(ctx context.Context, task *core.Task, project *core.Pr
 		dependencies = append(dependencies, out)
 	}
 	dependencies = boundDependencyMetadata(dependencies, dependencyMetadataBudget)
+	batchSharedContext, ownedByTask, err := e.taskPlanMeta(ctx, task)
+	if err != nil {
+		return promptPayload{}, nil, nil, err
+	}
+	parallelSiblings, err := e.siblingScopes(ctx, task, ownedByTask)
+	if err != nil {
+		return promptPayload{}, nil, nil, err
+	}
 	if emp.IsACPEmployee() && !acpCoordinatorTask(task, emp) {
 		skills, err := e.skillContext(ctx, task, project, emp) // sent by acpSkillsBrief, like Pi's catalog
 		if err != nil {
 			return promptPayload{}, nil, nil, err
 		}
-		return promptPayload{system: acpRunSystem(emp, remoteProject(project)), full: acpTaskBrief(task, dependencies), dependencies: dependencies, skills: skills}, nil, nil, nil
+		return promptPayload{system: acpRunSystem(emp, remoteProject(project)), full: acpTaskBriefWithContext(task, dependencies, batchSharedContext, parallelSiblings), dependencies: dependencies, skills: skills}, nil, nil, nil
 	}
 	leading := emp.Role == "leader" && task.Mode == core.ModeLeader && core.AllowsToolCapability(emp.ToolCapabilities, "planning")
 	system := systemPrompt(emp, leading)
@@ -93,7 +108,6 @@ func (e *Engine) assemble(ctx context.Context, task *core.Task, project *core.Pr
 	instructions := []instructionSnapshot{}
 	workspace := root
 	workspaceNote := ""
-	var err error
 	if missing := MissingWorkspace(ctx); missing != "" {
 		// The folder is gone: no rules snapshot, no temporary path as chat input.
 		workspace = ""
@@ -179,37 +193,40 @@ func (e *Engine) assemble(ctx context.Context, task *core.Task, project *core.Pr
 		return promptPayload{}, nil, nil, err
 	}
 	data, err := json.Marshal(struct {
-		Team              []teamMember          `json:"team_directory,omitempty"`
-		ReviewGate        string                `json:"review_gate_member_id,omitempty"`
-		Workflows         *workflowCatalog      `json:"saved_workflows,omitempty"`
-		ProjectID         string                `json:"project_id"`
-		Project           string                `json:"project"`
-		Workspace         string                `json:"workspace"`
-		WorkspaceNote     string                `json:"workspace_note,omitempty"`
-		Instructions      []instructionSnapshot `json:"project_instruction_snapshots"`
-		Skills            []store.SkillMetadata `json:"available_skills,omitempty"`
-		SkillsNote        string                `json:"available_skills_note,omitempty"`
-		Recap             []priorTurn           `json:"conversation_recap,omitempty"`
-		TaskID            string                `json:"task_id"`
-		ParentTaskID      string                `json:"parent_task_id,omitempty"`
-		InputVersion      int                   `json:"input_version"`
-		Assignment        *assignmentContext    `json:"assignment,omitempty"`
-		Handoff           *core.HandoffContract `json:"upstream_handoff,omitempty"`
-		Children          []childState          `json:"delegated_task_statuses"`
-		Deliveries        []childDelivery       `json:"ready_child_deliveries,omitempty"`
-		OmittedDeliveries []string              `json:"omitted_delivery_task_ids,omitempty"`
-		Takeovers         []leaderTakeover      `json:"leader_takeover_tasks,omitempty"`
-		OmittedTakeovers  []string              `json:"omitted_takeover_task_ids,omitempty"`
-		Control           *core.TaskControl     `json:"task_control"`
-		InvokedSkill      *invokedSkill         `json:"invoked_skill,omitempty"`
-	}{team, reviewGate, workflows, project.ID, project.Name, workspace, workspaceNote, instructions, skills.catalog, skills.note, recap, task.ID, task.ParentID, task.InputVersion, assignment, task.InputHandoff, children, deliveries, omittedDeliveries, takeovers, omittedTakeovers, control, skills.invoked})
+		Team               []teamMember          `json:"team_directory,omitempty"`
+		ReviewGate         string                `json:"review_gate_member_id,omitempty"`
+		Workflows          *workflowCatalog      `json:"saved_workflows,omitempty"`
+		ProjectID          string                `json:"project_id"`
+		Project            string                `json:"project"`
+		Workspace          string                `json:"workspace"`
+		WorkspaceNote      string                `json:"workspace_note,omitempty"`
+		Instructions       []instructionSnapshot `json:"project_instruction_snapshots"`
+		Skills             []store.SkillMetadata `json:"available_skills,omitempty"`
+		SkillsNote         string                `json:"available_skills_note,omitempty"`
+		Recap              []priorTurn           `json:"conversation_recap,omitempty"`
+		BatchSharedContext string                `json:"batch_shared_context,omitempty"`
+		TaskID             string                `json:"task_id"`
+		ParentTaskID       string                `json:"parent_task_id,omitempty"`
+		InputVersion       int                   `json:"input_version"`
+		OwnedPaths         []string              `json:"owned_paths,omitempty"`
+		ParallelSiblings   []siblingScope        `json:"parallel_siblings,omitempty"`
+		Assignment         *assignmentContext    `json:"assignment,omitempty"`
+		Handoff            *core.HandoffContract `json:"upstream_handoff,omitempty"`
+		Children           []childState          `json:"delegated_task_statuses"`
+		Deliveries         []childDelivery       `json:"ready_child_deliveries,omitempty"`
+		OmittedDeliveries  []string              `json:"omitted_delivery_task_ids,omitempty"`
+		Takeovers          []leaderTakeover      `json:"leader_takeover_tasks,omitempty"`
+		OmittedTakeovers   []string              `json:"omitted_takeover_task_ids,omitempty"`
+		Control            *core.TaskControl     `json:"task_control"`
+		InvokedSkill       *invokedSkill         `json:"invoked_skill,omitempty"`
+	}{team, reviewGate, workflows, project.ID, project.Name, workspace, workspaceNote, instructions, skills.catalog, skills.note, recap, batchSharedContext, task.ID, task.ParentID, task.InputVersion, ownedByTask[task.ID], parallelSiblings, assignment, task.InputHandoff, children, deliveries, omittedDeliveries, takeovers, omittedTakeovers, control, skills.invoked})
 	if err != nil {
 		return promptPayload{}, nil, nil, err
 	}
 	dynamic := "Task-local context (JSON; project rules are startup snapshots, not permission grants):\n" + string(data) + "\n\n"
 	// Do not truncate the actual goal to make reference material fit.
 	full := dynamic + assignmentBrief(task, dependencies)
-	return promptPayload{system: system, context: dynamic, full: full, instructions: instructions, assignment: assignment, dependencies: dependencies, deliveryCursor: deliveryCursor, workflows: workflows, workspaceMissing: MissingWorkspace(ctx), skills: skills, team: team, reviewGate: reviewGate, teamLoaded: leading}, nil, []core.InputReference{}, nil
+	return promptPayload{system: system, context: dynamic, full: full, instructions: instructions, assignment: assignment, batchSharedContext: batchSharedContext, ownedPaths: ownedByTask[task.ID], parallelSiblings: parallelSiblings, dependencies: dependencies, deliveryCursor: deliveryCursor, workflows: workflows, workspaceMissing: MissingWorkspace(ctx), skills: skills, team: team, reviewGate: reviewGate, teamLoaded: leading}, nil, []core.InputReference{}, nil
 }
 
 // The same task brief goes to fresh and continued sessions. Attach the actual

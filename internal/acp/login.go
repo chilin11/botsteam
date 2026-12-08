@@ -20,7 +20,13 @@ var googleAuthURL = regexp.MustCompile(`https://accounts\.google\.com/[^\s"'<>]+
 // agy opens the browser and stores the credential itself; BotsTeam never sees
 // a token. The printed Google URL is surfaced only as a fallback link.
 func (m *Manager) StartLogin() error {
-	h, release, err := m.leaseAccountForRuntime(context.Background(), true)
+	ctx := context.Background()
+	target, resume, err := m.quiesceQuota(ctx, "")
+	if err != nil {
+		return err
+	}
+	defer resume()
+	h, release, err := target.leaseAccountForRuntime(ctx, true)
 	if err != nil {
 		return err
 	}
@@ -64,6 +70,15 @@ func (m *Manager) startLoginLeased(release func()) error {
 		return err
 	}
 	flow, err := newLoginFlow()
+	if err != nil {
+		_ = stdin.Close()
+		os.RemoveAll(tmp)
+		return err
+	}
+	r := m.root()
+	r.pool.mu.Lock()
+	err = m.clearQuotaLocked()
+	r.pool.mu.Unlock()
 	if err != nil {
 		_ = stdin.Close()
 		os.RemoveAll(tmp)
