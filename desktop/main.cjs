@@ -5,6 +5,7 @@ const path = require('node:path');
 const { spawn, execFileSync } = require('node:child_process');
 const { randomBytes } = require('node:crypto');
 const { BrowserHost, trustedAppSender } = require('./browser-host.cjs');
+const { installNativeDialogs } = require('./native-dialog.cjs');
 const { HostBridge } = require('./bridge.cjs');
 const { exportLegacyUI, pendingUIState, importUIState, safeWindowBounds, legacyWindowBounds } = require('./legacy-ui.cjs');
 const { gracefulQuit, rendererHasUnsavedChanges, GPU_FALLBACK_MARKER, gpuFallbackActive, renderCrashBreaker } = require('./lifecycle.cjs');
@@ -269,6 +270,8 @@ async function createWindow() {
       return result.canceled || !result.filePaths[0] ? { cancelled: true } : { path: fs.realpathSync(result.filePaths[0]) };
     } finally { choosingDirectory = false; }
   });
+  // Windows: confirm()/alert() from preload.cjs; renderer-native dialogs leave the page unfocused.
+  if (process.platform === 'win32') installNativeDialogs({ ipcMain, dialog, window: () => win, trusted: event => trustedAppSender(event, win, baseURL), language: () => prefs.language });
   ipc('botsteam:web-link-menu', value => webLinkMenu({ Menu, window: win, url: value?.url, language: value?.language }));
   ipc('botsteam:open-web-external', value => openWebExternal(shell, value?.url));
   ipc('botsteam:file-link-menu', value => fileLinkMenu({ Menu, window: win, language: value?.language, remote: value?.remote === true }));

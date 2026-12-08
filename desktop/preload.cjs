@@ -19,6 +19,25 @@ if (process.isMainFrame) {
     fileLinkMenu: { postMessage: value => ipcRenderer.invoke('botsteam:file-link-menu', value) },
     fileAction: { postMessage: value => ipcRenderer.invoke('botsteam:file-action', value) },
   } });
+  // Windows: a renderer-native confirm()/alert() leaves the page blurred after it closes
+  // (document.hasFocus() false while the window and webContents stay focused), so the
+  // next clicked input gets no caret or :focus until the window is re-activated. A
+  // message box owned by the window, shown by the main process, restores focus. Same
+  // synchronous contract; only the message text crosses, and the answer is a boolean.
+  if (process.platform === 'win32') {
+    const show = (kind, message) => ipcRenderer.sendSync('botsteam:native-dialog', { kind, message: message === undefined ? '' : String(message) });
+    contextBridge.exposeInMainWorld('botsteamNativeDialog', Object.freeze({
+      confirm: message => show('confirm', message) === true,
+      alert: message => { show('alert', message); },
+    }));
+    contextBridge.executeInMainWorld({
+      func: () => {
+        const dialogs = window.botsteamNativeDialog;
+        window.confirm = function confirm(message) { return dialogs.confirm(message === undefined ? '' : String(message)); };
+        window.alert = function alert(message) { dialogs.alert(message === undefined ? '' : String(message)); };
+      },
+    });
+  }
   ipcRenderer.on('botsteam:browser-state', (_event, state) => {
     // Structured arguments, not interpolated JavaScript or HTML.
     contextBridge.executeInMainWorld({

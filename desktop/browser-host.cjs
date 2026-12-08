@@ -245,7 +245,9 @@ class BrowserHost {
       try { base = page.view.webContents.isDestroyed() ? this.blankState(page.scope) : this.state(page); } catch { base = this.blankState(page.scope); }
     }
     page.destroyed = true;
+    const hadFocus = this.guestFocused(page);
     if (page.parent && !page.parent.isDestroyed()) page.parent.contentView.removeChildView(page.view);
+    if (hadFocus) this.restoreAppFocus();
     page.cdp.detach(page.view.webContents);
     if (!page.view.webContents.isDestroyed()) page.view.webContents.close({ waitForBeforeUnload: false });
     if (this.pages.get(page.scope) === page) this.pages.delete(page.scope);
@@ -255,12 +257,25 @@ class BrowserHost {
       this.emitState(this.publicState(page, base));
     }
   }
+  // A focused guest that leaves the window (hidden behind an overlay, switched or
+  // closed) takes keyboard focus with it: the app page is left with no focus at all,
+  // so its inputs show no caret. Hand focus back to the app page in that case only.
+  guestFocused(page) {
+    try { return page.parent === this.window && !page.view.webContents.isDestroyed() && page.view.webContents.isFocused(); } catch { return false; }
+  }
+  restoreAppFocus() {
+    const win = this.window;
+    if (!win || win.isDestroyed() || !win.isFocused() || win.webContents.isDestroyed()) return;
+    win.webContents.focus();
+  }
   hide(page) {
+    const hadFocus = this.guestFocused(page);
     if (page.parent === this.window && !this.window.isDestroyed()) this.window.contentView.removeChildView(page.view);
     if (page.parent !== this.backing) this.backing.contentView.addChildView(page.view);
     page.parent = this.backing;
     page.view.setBounds({ x: 0, y: 0, width: page.rect.width, height: page.rect.height });
     if (this.visibleScope === page.scope) this.visibleScope = null;
+    if (hadFocus) this.restoreAppFocus();
   }
   present(input) {
     validScope(input.scope);

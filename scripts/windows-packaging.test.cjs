@@ -83,7 +83,7 @@ test('Mac packager options preserve the existing plist, icon, version and resour
 test('desktop staging allowlist and Mac PkgInfo/icon operations are retained', async () => {
   const source = await fs.readFile(path.join(project, 'desktop/package.cjs'), 'utf8');
   const names = source.match(/for \(const name of \[(.*?)\]\) \{/)[1].match(/'([^']+)'/g).map(name => name.slice(1, -1));
-  assert.deepEqual(names, ['main.cjs', 'preload.cjs', 'ui-permissions.cjs', 'browser-host.cjs', 'bridge.cjs', 'ssh-vault.cjs', 'credential-bridge.cjs', 'external-links.cjs', 'file-actions.cjs', 'text-menu.cjs', 'legacy-ui.cjs', 'lifecycle.cjs', 'shell-path.cjs', 'remote-access.cjs', 'transpile-vendor.cjs', 'vendor']);
+  assert.deepEqual(names, ['main.cjs', 'preload.cjs', 'ui-permissions.cjs', 'browser-host.cjs', 'native-dialog.cjs', 'bridge.cjs', 'ssh-vault.cjs', 'credential-bridge.cjs', 'external-links.cjs', 'file-actions.cjs', 'text-menu.cjs', 'legacy-ui.cjs', 'lifecycle.cjs', 'shell-path.cjs', 'remote-access.cjs', 'transpile-vendor.cjs', 'vendor']);
   assert.match(source, /resources\/packaging\/PkgInfo/);
   assert.match(source, /Contents\/PkgInfo/);
   assert.match(source, /models\.dev-LICENSE\.txt/);
