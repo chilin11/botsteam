@@ -124,6 +124,7 @@
           <div class="quick-attach-menu" id="quick-attach-menu" style="display: none;" aria-label="工作区工具 / Workspace tools">
             <button type="button" class="quick-attach-item" id="btn-attach-files"><span data-icon="folder"></span><span data-i18n="files">工作区文件</span></button>
             <button type="button" class="quick-attach-item" id="btn-attach-knowledge"><span data-icon="book"></span><span data-i18n="knowledge">技能与记忆</span></button>
+            <button type="button" class="quick-attach-item" id="btn-copy-conversation" title="复制可见消息；长对话保存为 Markdown / Copies visible messages; long chats save as Markdown" disabled><span data-icon="copy"></span><span data-i18n-pair>复制对话 / Copy conversation</span></button>
             <button type="button" class="quick-attach-item" id="btn-attach-imagegen" title="图像生成设置 / Image generation settings"><span data-icon="image"></span><span id="imagegen-attach-label">图像生成</span></button>
           </div>
         </div>
@@ -553,6 +554,7 @@ console.log(greeting);</code></pre></div></article></div>
   <script src="pipeline.js"></script>
   <script src="team-block.js"></script>
   <script src="long-conversation.js"></script>
+  <script src="conversation-export.js"></script>
   <script src="workflows.js"></script>
   <script src="loops.js"></script>
   <script src="mcp-interop.js"></script>

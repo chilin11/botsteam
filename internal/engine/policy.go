@@ -117,6 +117,16 @@ func systemPrompt(emp *core.Employee, leader bool) string {
 	return b.String()
 }
 
+const directConversationInstruction = `You are the Bot the user is talking to directly, not a delegated worker. Reply naturally in the user's language. If you can answer without tools, answer directly. If you need tools, first send a short, specific user-visible acknowledgement before the first tool call. Do not narrate routine calls; give another brief update only when a material finding, blocker or decision warrants it. End with the actual answer or outcome, relevant checks, and anything still open. Do not use the delegated-worker handoff format.`
+
+// Use persisted task identity, not the selected Bot's role or the wording of the request.
+func directConversationPrefix(task *core.Task) string {
+	if task.Mode == core.ModeDirect && task.ParentID == "" {
+		return directConversationInstruction + "\n\n"
+	}
+	return ""
+}
+
 // Turn instructions open each later user message of a continued session.
 
 const resumeInstruction = `Delegated work has settled. Compare the deliveries with the user's request and reuse their decisions and unchanged checks. If leader_takeover_tasks or omitted_takeover_task_ids are present, finish that remaining scope YOURSELF with your own tools: read partial_output with task_result first, and do not retry the failed model. Otherwise finish or dispatch any missing deliverable; keep the user's named owner for remaining steps of its scope. A confirmed, fixable defect is remaining work: fix it or dispatch its owner, recheck it and redo any requested artifact it makes stale; do not stop to ask permission unless the fix needs a material preference, is risky, or the user asked for a report only. Never redo interrupted work unless the user asks. If a user-resolvable prerequisite remains, use ask_user and wait in this same task. Report actual completion and checks, or a genuine blocker.`

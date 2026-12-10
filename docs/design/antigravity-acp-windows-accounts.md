@@ -267,3 +267,11 @@
 1. **隔离强度**（推荐：接受）。Windows 版只做到“凭据分离 + 不碰默认登录”，没有 macOS 的进程沙箱。另一个选项是不上线，继续只用本机默认账号。用户已要求在 Windows 上实现，所以按推荐执行，并用 §6.3-B 的首次确认让用户知情。
 2. **静态加密**（推荐：本期不做额外加密，依靠私有 ACL 和系统盘的 BitLocker/设备加密）。可选后续：Pro/Enterprise 上对 `accounts\` 启用 EFS，Home 版跳过。代价是系统通知、密钥丢失风险，以及 Home 不支持。
 3. 后续可考虑（不在本批）：macOS 也加上 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` 作为纵深防御。macOS 现有路径已经验证过，本批不改。
+
+### Windows x64 独立额度预览（2026-12-09）
+
+- 仅预览构建通过 `-X botsteam/internal/acp.windowsNativeQuotaPreview=1` 为新账号写入 `windows-native-quota-v1`。普通构建仍使用原来的新增账号方式；旧账号不迁移、不复制登录文件。
+- 预览构建的安装按钮下载 Google 官方 1.5.25 发布 ZIP，先校验归档 SHA-256，再校验唯一解出的 Windows 可执行文件的 SHA-512。它与现有隔离门禁的批准项完全一致，不放行滚动清单中的未批准版本。
+- 登录与额度使用同一个受租约保护的账号 HOME、`.gemini/antigravity-cli` 和固定的 file-token 配置。额度只运行官方 `agy usage --json`，不读写或转存凭据。它们仍以同一个 Windows 用户运行，这不是 Windows 用户级沙箱。
+- 预览包独用 `%APPDATA%\BotsTeam-Quota-Preview-v1` 和回环端口 `127.0.0.1:17869`，不能作为覆盖安装。验收：从现有「添加账号」界面登录 A、刷新；登录 B、刷新；切回 A、刷新，对照官方显示；可选退出 B 后验证 A。无需发原始日志、登录码或凭据。
+- 当前已验证官方 ZIP 和精确 exe、完成 Windows x64（启用 CGO/SQLite）交叉构建，编译了 Windows 双账号测试，并通过 macOS 上的定向回归。真实 Windows 双账号的 Google 登录与额度尚未验收。

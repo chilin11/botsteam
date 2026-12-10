@@ -241,11 +241,12 @@ test("QueuePolish recalls latest queued task on Alt+Up and promotes head to Stee
   assert.match(warnNotices.at(-1)?.msg || "", /409/);
 });
 
-test("Attachments converts >= 32 KiB pasted text into a text file attachment", async () => {
+test("Attachments makes a long plain paste a local .txt draft and stages only on Send", async () => {
   const uploaded = [];
   const { win, doc } = loadScripts(["attachments.js"]);
-  new win.BotsTeamAttachments.Attachments({
+  const attachments = new win.BotsTeamAttachments.Attachments({
     language: () => "zh",
+    notice: () => {},
     scope: () => ({ key: "s1", project_id: "p1", channel: "direct", employee_id: "bot_1" }),
     api: async (url, opts) => {
       uploaded.push({ url, size: opts.body.size });
@@ -258,9 +259,16 @@ test("Attachments converts >= 32 KiB pasted text into a text file attachment", a
     clipboardData: { items: [], getData: type => (type === "text/plain" ? big : "") }
   });
   assert.equal(ev._prevented, true);
-  await new Promise(r => setTimeout(r, 10));
+  assert.equal(uploaded.length, 0);
+  assert.equal(attachments.group()[0].status, "local");
+  assert.equal(attachments.allowSend("hello", true), false);
+  assert.equal(attachments.allowSend("hello"), true);
+  const snap = await attachments.prepareForSend(() => true);
   assert.equal(uploaded.length, 1);
-  assert.ok(uploaded[0].size >= 35 * 1024);
+  assert.equal(uploaded[0].size, 35 * 1024);
+  assert.deepEqual(Array.from(snap.ids), ["att_1"]);
+  attachments.sent(snap);
+  assert.equal(attachments.has(), false);
 });
 
 test("HistoryGap requests bounded window and renders skipped gap banners", async () => {

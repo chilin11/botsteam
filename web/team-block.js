@@ -358,22 +358,33 @@
   }
   // Real per-node execution progress derived only from observed tool calls, live
   // activity, and published checklists (never fabricated or time-estimated).
-  function nodeProgress(node, runs, todos, pathFn, english) {
-    if (node.coordinator) return {steps: 0, todoDone: 0, todoTotal: 0, pill: "", status: node.label, detail: ""};
-    const list = Array.isArray(runs) ? runs : [];
-    let steps = 0;
-    for (const run of list) steps += run?.toolCalls?.size ?? run?.tools?.size ?? 0;
+  // Each card answers, from observed data only: how long (Run wall time), progress
+  // (the member's published checklist; tool steps are activity, not progress),
+  // speed (request-paired output tok/s) and usage (Run-scoped tokens). The status
+  // line is the task state only - per-file operations are too short to matter -
+  // except a Run silent for a minute, which is a stall signal, not an estimate.
+  const QUIET_MS = 60000;
+  function nodeProgress(node, runs, todos, pathFn, english, task, now = Date.now()) {
+    const P = window.BotsTeamPipeline;
+    if (node.coordinator) return {steps: 0, todoDone: 0, todoTotal: 0, progress: "", status: node.label, detail: "", metrics: null, quiet: false};
+    const list = (Array.isArray(runs) ? runs : []).filter(Boolean), m = P.metrics(list, task, now), steps = m.steps;
     const activeTodos = Array.isArray(todos) ? todos.filter(item => item.status !== "cancelled") : [];
     const todoTotal = activeTodos.length, todoDone = activeTodos.filter(item => item.status === "completed").length;
     const latest = list.at(-1);
-    const hasLive = !!(latest && (latest.tools?.size > 0 || latest.retry || latest.lastStream || latest.phase === "starting"));
-    const status = node.state === "running" && hasLive ? actionText(latest, english, {path: pathFn, todos}) : node.label;
-    const pill = steps > 0 ? pick(english, `${steps} 步`, `${steps} ${steps === 1 ? "step" : "steps"}`) : todoTotal > 0 ? `${todoDone}/${todoTotal}` : "";
+    let status = node.state === "running" && latest?.retry ? actionText(latest, english) : node.label, quiet = false;
+    if (node.state === "running" && m.live && latest && !latest.retry && !latest.tools?.size) {
+      const span = now - Date.parse(latest.lastAt || latest.time);
+      if (span >= QUIET_MS) { status = pick(english, `${P.clock(span)} 无新输出`, `No output for ${P.clock(span)}`); quiet = true; }
+    }
+    const progress = todoTotal > 0 ? `${todoDone}/${todoTotal}` : SETTLED_OK.includes(node.state) ? pick(english, "完成", "Done") : "";
     const parts = [];
-    if (steps > 0) parts.push(pick(english, `已执行 ${steps} 步`, `${steps} ${steps === 1 ? "step" : "steps"} run`));
+    // Live clocks stay out of the accessible name so it does not change every second.
+    if (m.elapsed !== null && !m.live) parts.push(pick(english, `执行耗时 ${duration(m.elapsed, english)}`, `Run time ${duration(m.elapsed, english)}`) + (m.runs > 1 ? pick(english, `（${m.runs} 次运行）`, ` (${m.runs} runs)`) : ""));
     if (todoTotal > 0) parts.push(pick(english, `清单 ${todoDone}/${todoTotal}`, `Checklist ${todoDone}/${todoTotal}`));
-    if (status && status !== node.label) parts.push(pick(english, `当前：${status}`, `Current: ${status}`));
-    return {steps, todoDone, todoTotal, pill, status, detail: parts.join(" · ")};
+    if (steps > 0) parts.push(pick(english, `已执行 ${steps} 步`, `${steps} ${steps === 1 ? "step" : "steps"} run`));
+    if (m.speed) parts.push(pick(english, `输出 ${P.rate(m.speed.tps)} tok/s`, `Output ${P.rate(m.speed.tps)} tok/s`) + (m.speed.partial ? pick(english, "（部分采样）", " (partial)") : ""));
+    if (m.tokens) parts.push(`Tokens ${P.tokenCount(m.tokens.total)}` + pick(english, `（输入 ${P.tokenCount(m.tokens.input)} · 输出 ${P.tokenCount(m.tokens.output)} · 缓存 ${P.tokenCount(m.tokens.cacheRead + m.tokens.cacheWrite)}）`, ` (in ${P.tokenCount(m.tokens.input)} · out ${P.tokenCount(m.tokens.output)} · cache ${P.tokenCount(m.tokens.cacheRead + m.tokens.cacheWrite)})`));
+    return {steps, todoDone, todoTotal, progress, status, quiet, metrics: m, detail: parts.join(" · ")};
   }
 
   let diagramID = 0;
@@ -396,13 +407,19 @@
       this.progressTrack = el("div", "team-structure-progress"); this.progressTrack.setAttribute("aria-hidden", "true");
       this.progressDone = el("span", "team-structure-progress-done"); this.progressLive = el("span", "team-structure-progress-live");
       this.progressTrack.append(this.progressDone, this.progressLive);
-      header.append(this.toggle, this.signal, this.progressTrack);
+      // Batch HUD: wall time, settled/total, output speed and tokens of the members.
+      this.stats = el("span", "team-structure-stats"); this.stat = {};
+      for (const kind of ["time", "progress", "speed", "tokens"]) {
+        const chip = el("span", "team-structure-stat"), label = el("span", "team-structure-stat-label"), value = el("span", "team-structure-stat-value");
+        chip.dataset.kind = kind; label.setAttribute("aria-hidden", "true"); chip.append(label, value); chip.hidden = true;
+        this.stat[kind] = {chip, label, value}; this.stats.append(chip);
+      }
+      header.append(this.toggle, this.stats, this.signal, this.progressTrack);
       this.scroll = el("div", "team-structure-scroll"); this.scroll.id = `delegation-diagram-${++diagramID}`;
       this.scroll.setAttribute("tabindex", "0"); this.scroll.setAttribute("role", "group"); this.toggle.setAttribute("aria-controls", this.scroll.id);
       this.canvas = el("div", "team-structure-canvas"); this.svg = svgEl("svg", {"aria-hidden": "true"}); this.canvas.append(this.svg); this.scroll.append(this.canvas);
       this.legend = el("div", "team-structure-legend"); this.connection = el("span", "team-structure-key"); this.activity = el("span", "team-structure-key is-active");
-      this.telemetry = el("span", "team-structure-telemetry"); this.telemetry.hidden = true;
-      this.hint = el("span", "team-structure-hint"); this.legend.append(this.connection, this.activity, this.telemetry, this.hint);
+      this.hint = el("span", "team-structure-hint"); this.legend.append(this.connection, this.activity, this.hint);
       this.el.append(header, this.scroll, this.legend);
       // Only a reader's own toggle plays the reveal; mounting history never animates.
       this.toggle.addEventListener("click", () => { this.open = !this.open; this.el.dataset.motion = this.open ? "in" : ""; this.setOpen(); this.reflow(); });
@@ -563,14 +580,18 @@
       for (const node of view.nodes) {
         keep.add(node.id); let item = this.items.get(node.id);
         if (!item) {
-          const button = el("button", "team-structure-node"), ring = el("span", "team-structure-ring"), top = el("span", "team-structure-node-top"), avatar = el("span", "team-structure-avatar"), name = el("strong", "team-structure-name"), steps = el("span", "team-structure-steps"), kind = el("span", "team-structure-kind"), title = el("span", "team-structure-task"), bottom = el("span", "team-structure-node-bottom"), mark = el("span", "team-structure-mark"), status = el("span", "team-structure-status"), inspect = el("span", "team-structure-inspect", "↗"), meter = el("span", "team-structure-meter"), meterBar = el("span", "team-structure-meter-bar");
-          button.type = "button"; for (const part of [ring, avatar, mark, inspect, meter]) part.setAttribute("aria-hidden", "true");
-          steps.hidden = true; meter.hidden = true; meter.append(meterBar);
-          top.append(avatar, name, steps); bottom.append(mark, status, inspect); button.append(ring, top, kind, title, bottom, meter);
+          const button = el("button", "team-structure-node"), ring = el("span", "team-structure-ring"), top = el("span", "team-structure-node-top"), avatar = el("span", "team-structure-avatar"), name = el("strong", "team-structure-name"), clock = el("span", "team-structure-clock"), kind = el("span", "team-structure-kind"), title = el("span", "team-structure-task"), bottom = el("span", "team-structure-node-bottom"), mark = el("span", "team-structure-mark"), status = el("span", "team-structure-status"), inspect = el("span", "team-structure-inspect", "↗"), meter = el("span", "team-structure-meter"), meterBar = el("span", "team-structure-meter-bar");
+          // Telemetry strip: labelled 进度 | 速度 | 用量 cells, "—" when unknown.
+          const strip = el("span", "team-structure-strip"), cell = kind => { const box = el("span", "team-structure-cell"), label = el("span", "team-structure-cell-label"), value = el("span", "team-structure-cell-value"); box.dataset.cell = kind; box.append(label, value); strip.append(box); return [box, label, value]; };
+          const [progressCell, progressLabel, steps] = cell("progress"), [speedCell, speedLabel, speedValue] = cell("speed"), [tokenCell, tokenLabel, tokens] = cell("tokens");
+          const speed = el("span", "team-structure-cell-number"), unit = el("span", "team-structure-cell-unit", "tok/s"); speedValue.append(speed, unit);
+          button.type = "button"; for (const part of [ring, avatar, mark, inspect, meter, strip, clock]) part.setAttribute("aria-hidden", "true");
+          clock.hidden = true; meter.hidden = true; meter.append(meterBar);
+          top.append(avatar, name, clock); bottom.append(mark, status, inspect); button.append(ring, top, kind, title, bottom, strip, meter);
           button.addEventListener("click", () => { if (item.button.dataset.reference === "true") this.o.locate?.(node.id); else this.o.focus?.(node.id); });
           button.addEventListener("mouseenter", () => { this.hovered = node.id; this.highlight(); }); button.addEventListener("mouseleave", () => { this.hovered = ""; this.highlight(); });
           button.addEventListener("focus", () => { this.focused = node.id; this.reveal(button); this.highlight(); }); button.addEventListener("blur", () => { this.focused = ""; this.highlight(); });
-          item = {button, avatar, name, steps, kind, title, mark, status, meter, meterBar}; this.items.set(node.id, item);
+          item = {button, avatar, name, clock, steps, kind, title, mark, status, meter, meterBar, strip, progressCell, progressLabel, speedCell, speedLabel, speed, tokenCell, tokenLabel, tokens}; this.items.set(node.id, item);
         }
         item.button.style.left = `${node.x}px`; item.button.style.top = `${node.y}px`; item.button.style.width = `${node.w}px`; item.button.style.height = `${node.h}px`;
         item.button.dataset.taskId = node.id; item.button.dataset.state = node.state; item.button.dataset.coordinator = String(!!node.coordinator); item.button.dataset.reference = String(!!node.reference);
@@ -589,19 +610,30 @@
       reconcile(this.canvas, [...this.cols, this.svg, ...this.lanes, ...view.nodes.map(node => this.items.get(node.id).button)]); this.highlight();
     }
     updateProgress(view, positions, english) {
-      const P = window.BotsTeamPipeline;
-      let totalSteps = 0, settled = 0;
+      const P = window.BotsTeamPipeline, now = Date.now(), tasks = this.input?.tasksByID || new Map();
+      this.view = view; this.positions = positions; this.english = english;
+      const members = [];
+      let settled = 0, todoDone = 0, todoTotal = 0;
       for (const node of view.nodes) {
         const item = this.items.get(node.id);
         if (!item) continue;
-        const progress = nodeProgress(node, this.o.runs?.(node.id), this.o.todos?.(node.id), this.o.path, english);
+        const progress = nodeProgress(node, this.o.runs?.(node.id), this.o.todos?.(node.id), this.o.path, english, tasks.get(node.id), now), m = progress.metrics;
         if (!node.coordinator && !node.reference) {
-          totalSteps += progress.steps;
+          members.push(m); todoDone += progress.todoDone; todoTotal += progress.todoTotal;
           if (SETTLED_OK.includes(node.state)) settled++;
         }
-        item.steps.hidden = !progress.pill;
-        setText(item.steps, progress.pill);
-        setText(item.status, progress.status);
+        setText(item.status, progress.status); item.button.dataset.quiet = String(progress.quiet);
+        // How long: the clock ticks only for a live Run; settled tasks keep their final time.
+        item.clock.hidden = !m || m.elapsed === null;
+        if (m && m.elapsed !== null) { setText(item.clock, P.clock(m.elapsed)); item.clock.dataset.live = String(m.live); }
+        // Progress: checklist first (a real ratio), else tool steps as plain activity.
+        item.strip.hidden = !m; item.button.dataset.telemetry = String(!!m?.runs);
+        if (m) {
+          setText(item.progressLabel, pick(english, "进度", "Progress")); setText(item.speedLabel, pick(english, "速度", "Speed")); setText(item.tokenLabel, pick(english, "用量", "Tokens"));
+          setText(item.steps, progress.progress || "—"); item.progressCell.dataset.known = String(!!progress.progress);
+          setText(item.speed, m.speed ? P.rate(m.speed.tps) : "—"); item.speedCell.dataset.known = String(!!m.speed);
+          setText(item.tokens, m.tokens ? P.tokenCount(m.tokens.total) : "—"); item.tokenCell.dataset.known = String(!!m.tokens);
+        }
         if (node.coordinator || node.reference) {
           item.meter.hidden = true;
         } else if (progress.todoTotal > 0) {
@@ -619,12 +651,31 @@
         const description = [node.name, node.title, node.label, progress.detail, node.readOnly && !node.review ? pick(english, "只读任务", "Read-only task") : "", node.reference ? pick(english, "前序来源 · 不计入本批任务", "Prior source · not counted in this batch") : "", ...relations, pick(english, "查看任务详情", "Inspect task details")].filter(Boolean).join("\n");
         if (item.button.title !== description) { item.button.title = description; item.button.setAttribute("aria-label", description); }
       }
-      const parts = [];
-      if (view.total > 0 && (settled > 0 || totalSteps > 0)) parts.push(pick(english, `${settled}/${view.total} 完成`, `${settled}/${view.total} done`));
-      if (totalSteps > 0) parts.push(pick(english, `共 ${totalSteps} 步`, `${totalSteps} ${totalSteps === 1 ? "step" : "steps"}`));
-      const summaryText = parts.join(" · ");
-      this.telemetry.hidden = !summaryText;
-      if (summaryText) setText(this.telemetry, summaryText);
+      this.paintStats(P.aggregate(members), {settled, total: view.total, todoDone, todoTotal}, english);
+    }
+    // Batch HUD. Each chip is hidden until its figure is actually known.
+    paintStats(sum, counts, english) {
+      const P = window.BotsTeamPipeline, labels = {time: ["耗时", "Time"], progress: ["完成", "Done"], speed: ["速度", "Speed"], tokens: ["用量", "Tokens"]}, chip = (kind, text, title) => {
+        const {chip: node, label, value} = this.stat[kind]; node.hidden = !text;
+        if (text) { setText(label, pick(english, ...labels[kind])); setText(value, text); if (node.title !== title) { node.title = title; node.setAttribute("aria-label", title); } }
+        return node;
+      };
+      chip("time", sum.elapsed === null ? "" : P.clock(sum.elapsed), pick(english, "本批耗时：首个成员开始到最后结束（并行重叠只计一次）", "Batch time: first member start to last finish (parallel work counted once)")).dataset.live = String(sum.live);
+      chip("progress", counts.total ? `${counts.settled}/${counts.total}` : "", pick(english, `${counts.settled}/${counts.total} 项完成`, `${counts.settled}/${counts.total} done`) + (counts.todoTotal ? pick(english, ` · 清单 ${counts.todoDone}/${counts.todoTotal}`, ` · checklist ${counts.todoDone}/${counts.todoTotal}`) : ""));
+      chip("speed", sum.speed ? `${P.rate(sum.speed.tps)} tok/s` : "", pick(english, `成员输出速度：${sum.speed?.calls || 0} 次请求的输出 token ÷ 响应耗时，不含工具和等待`, `Member output speed: output tokens / response time over ${sum.speed?.calls || 0} requests; tools and waits excluded`) + (sum.speed?.partial ? pick(english, " · 部分采样", " · partial") : ""));
+      chip("tokens", sum.tokens ? P.tokenCount(sum.tokens.total) : "", sum.tokens ? pick(english, `成员 Tokens ${sum.tokens.total.toLocaleString()} · 输入 ${P.tokenCount(sum.tokens.input)} · 输出 ${P.tokenCount(sum.tokens.output)} · 缓存 ${P.tokenCount(sum.tokens.cacheRead + sum.tokens.cacheWrite)}`, `Member tokens ${sum.tokens.total.toLocaleString()} · in ${P.tokenCount(sum.tokens.input)} · out ${P.tokenCount(sum.tokens.output)} · cache ${P.tokenCount(sum.tokens.cacheRead + sum.tokens.cacheWrite)}`) + (sum.tokens.partial ? pick(english, " · 运行中/不完整", " · live or incomplete") : "") : "");
+      this.stats.hidden = Object.values(this.stat).every(item => item.chip.hidden);
+      this.ticking(sum.live);
+    }
+    // One 1 s ticker per live diagram; it skips work while folded or off screen and
+    // stops by itself once nothing is running or the diagram leaves the document.
+    ticking(live) {
+      if (live && !this.timer && typeof setInterval === "function") this.timer = setInterval(() => {
+        if (this.el.isConnected === false) { this.ticking(false); return; }
+        if (!this.open || this.el.dataset.offscreen === "true" || !this.view) return;
+        this.updateProgress(this.view, this.positions, this.english);
+      }, 1000);
+      else if (!live && this.timer) { clearInterval(this.timer); this.timer = null; }
     }
   }
 

@@ -69,7 +69,7 @@ public final class SmokeTestRunner extends Instrumentation {
     private static volatile boolean botSettingsFixture, frontendAutoCompact = true, frontendFallbackFast, loseSettingReply;
     private static volatile String frontendModel = "fixture-model", frontendThinking = "medium";
     private static volatile boolean oversizedEvents;
-    private static volatile boolean computerConversation, pickedProject;
+    private static volatile boolean computerConversation, pickedProject, largeDrawer;
     private static volatile boolean folderCreated, legacyFolders, lostFolder, steerLost, remoteFolder, remoteOpened, gptFast;
     private static int steerSequence;
     // Desktop-parity fixtures: conversation model override (CAS), attachments, continue, context, search, inbox, downloads.
@@ -278,6 +278,15 @@ public final class SmokeTestRunner extends Instrumentation {
             }
             activity = startActivitySync(new Intent(getTargetContext(), MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             await(() -> field("connectButton", TextView.class).isEnabled()); capture("00-connect");
+            if (arguments != null && "true".equals(arguments.getString("mobileParity"))) {
+                mobileParity(); onMain(activity::finish); activity = null;
+                result.putString("stream", "\nOK: Mobile recovery, local paste, accepted-but-lost receipt and later SSE passed.\n");
+                finish(Activity.RESULT_OK, result); return;
+            }
+            if (arguments != null && "true".equals(arguments.getString("drawerPerformance"))) {
+                String stats = drawerPerformance(); onMain(activity::finish); activity = null;
+                result.putString("stream", "\nOK: " + stats + "\n"); finish(Activity.RESULT_OK, result); return;
+            }
             if (arguments != null && arguments.getString("chatRead") != null) {
                 chatReadAcceptance("scoped".equals(arguments.getString("chatRead"))); onMain(activity::finish); activity = null;
                 result.putString("stream", "\nOK: chat read acceptance " + arguments.getString("chatRead") + "\n"); finish(Activity.RESULT_OK, result); return;
@@ -285,6 +294,10 @@ public final class SmokeTestRunner extends Instrumentation {
             if (arguments != null && "true".equals(arguments.getString("roleAvailability"))) {
                 roleAvailability(); onMain(activity::finish); activity = null;
                 result.putString("stream", "\nOK: role availability passed\n"); finish(Activity.RESULT_OK, result); return;
+            }
+            if (arguments != null && "true".equals(arguments.getString("thoughtTimeline"))) {
+                thoughtTimeline(); onMain(activity::finish); activity = null;
+                result.putString("stream", "\nOK: thought chronology, timestamps, replay and independent expansion.\n"); finish(Activity.RESULT_OK, result); return;
             }
             if (settingsOnly) {
                 settingsAcceptance("zh".equals(language)); onMain(activity::finish); activity = null;
@@ -403,6 +416,80 @@ public final class SmokeTestRunner extends Instrumentation {
         }
     }
 
+    private static volatile boolean mobileReceiptFixture, mobileReceiptBlocked;
+    private void mobileParity() throws Exception {
+        onMain(() -> { field("urlInput", EditText.class).setText(ORIGIN); field("tokenInput", EditText.class).setText(TOKEN); field("connectButton", TextView.class).performClick(); });
+        projectsTab(); clickInDrawer("Native workspace");
+        await(() -> allText().contains("A native response"));
+        invoke("stopCurrent");
+        await(() -> field("chat", ChatState.class).active("conv_a", "", false).isEmpty());
+        int sent = count("/api/tasks", "POST"), uploadedBefore = count("/api/attachments", "POST");
+        onMain(() -> {
+            EditText composer = field("composer", EditText.class);
+            composer.setText("Please review");
+            ((ClipboardManager) activity.getSystemService(Activity.CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("fixture-paste", "long chinese 文本".repeat(2400)));
+            check(composer.onTextContextMenuItem(android.R.id.paste), "Native paste not handled");
+        });
+        await(() -> allText().contains("Local only"));
+        check(count("/api/attachments", "POST") == uploadedBefore && count("/api/tasks", "POST") == sent, "Paste was uploaded without Send");
+        onMain(() -> callActivityOnPause(activity));
+        onMain(() -> check(!field("sendButton", View.class).isEnabled(), "Stale snapshot can send while paused"));
+        onMain(() -> callActivityOnResume(activity));
+        await(() -> field("sendButton", View.class).isEnabled());
+        mobileReceiptFixture = true; mobileReceiptBlocked = true; failWrite = true;
+        try {
+            onMain(() -> field("sendButton", View.class).performClick());
+            await(() -> count("/api/tasks", "POST") == sent + 1);
+            JSONObject request = lastPost("/api/tasks").getJSONObject("body");
+            String taskId = "task_mobile_" + request.getString("client_submission_id");
+            await(() -> count("/api/tasks/" + taskId, "GET") >= 1);
+            check(field("composer", EditText.class).getText().toString().equals("Please review"), "Failed readback erased draft");
+            ActivityMonitor monitor = addMonitor(MainActivity.class.getName(), null, false);
+            try {
+                onMain(activity::recreate);
+                Activity restored = waitForMonitorWithTimeout(monitor, 9000);
+                check(restored != null, "Receipt recreation timed out"); activity = restored;
+            } finally { removeMonitor(monitor); }
+            mobileReceiptBlocked = false;
+            await(() -> field("composer", EditText.class) != null && field("composer", EditText.class).length() == 0);
+            check(count("/api/attachments", "POST") == uploadedBefore + 1 && count("/api/tasks/" + taskId, "GET") >= 2, "Receipt did not survive recreation or upload repeated");
+            check(request.getJSONArray("attachment_ids").length() == 1 && request.getString("description").equals("Please review"), "Pasted text entered prompt or attachment was dropped");
+            event(taskId, "run_current", "mobile_event_omitted", "{}");
+            event(taskId, "run_current", "text_delta", "Later mobile output survives.");
+            await(() -> allText().contains("History incomplete") && allText().contains("Later mobile output survives."));
+            check(count("/api/tasks", "POST") == sent + 1 && !field("chat", ChatState.class).streamLimited, "Gap stopped streaming or resubmitted");
+        } finally { mobileReceiptFixture = mobileReceiptBlocked = false; }
+    }
+    private void thoughtTimeline() throws Exception {
+        onMain(() -> MobileProjectionChecks.run(activity));
+        String id = "task_timeline", run = "run_current", opening = "I’ll check the document.", reply = "The document is ready.";
+        String first = "Review the request.", second = "Check the title.";
+        java.time.ZonedDateTime start = java.time.ZonedDateTime.now().withHour(10).withMinute(24).withSecond(5).withNano(0);
+        synchronized (LOCK) {
+            tasks.add(task(id, "direct_fixture", "", "direct", "completed", "Check the document title"));
+            event(id, run, "thinking_delta", first); put(events.get(events.size() - 1), "created_at", start.toInstant().toString());
+            event(id, run, "text_delta", opening);
+            event(id, run, "tool_execution_end", obj("type", "tool_execution_end", "toolName", "read", "toolCallId", "c", "args", obj("path", "README.md")).toString());
+            event(id, run, "thinking_delta", second); put(events.get(events.size() - 1), "created_at", start.plusSeconds(18).toInstant().toString());
+            event(id, run, "task_completed", obj("reply", reply).toString());
+        }
+        onMain(() -> { field("urlInput", EditText.class).setText(ORIGIN); field("tokenInput", EditText.class).setText(TOKEN); field("connectButton", View.class).performClick(); });
+        botsTab(); clickInDrawer("Frontend"); await(() -> findText(reply) != null);
+        clickText("10:24:23");
+        String chat = allText();
+        check(!chat.contains(first) && chat.contains(second) && chat.indexOf("10:24:05") >= 0 && chat.indexOf("10:24:05") < chat.indexOf(opening)
+                && chat.indexOf(opening) < chat.indexOf("10:24:23") && chat.indexOf(second) < chat.indexOf(reply), "Wrong chronological chat/expansion");
+        capture("thought-timeline");
+        onMain(() -> invokeWith("activityDetails", new Class<?>[]{String.class}, id + ":" + run));
+        await(() -> inDialog("detailSheet", "10:24:23") != null);
+        onMain(() -> {
+            StringBuilder details = new StringBuilder(); collect(field("detailBody", LinearLayout.class), details); String text = details.toString();
+            check(text.indexOf("10:24:05") < text.indexOf("README.md") && text.indexOf("README.md") < text.indexOf("10:24:23"), "Detail reordered tool/thoughts");
+            tap(inDialog("detailSheet", "10:24:05"));
+            check(inDialog("detailSheet", first) != null && inDialog("detailSheet", second) == null, "Detail thoughts did not expand independently");
+        });
+    }
+
     /** Direct chat has no identity line: assert the actual multiline transcript view, not just parsed data. */
     private void providerChat() throws Exception {
         MobileProjectionChecks.providerEvents();
@@ -474,6 +561,40 @@ public final class SmokeTestRunner extends Instrumentation {
         openDrawer();
     }
 
+    private String drawerPerformance() throws Exception {
+        scopedFixture = largeDrawer = true;
+        synchronized (LOCK) { tasks.add(task("task_perf", "proj_native", "conv_a", "project", "running", "Stream behind sidebar")); }
+        onMain(() -> { field("urlInput", EditText.class).setText(ORIGIN); field("tokenInput", EditText.class).setText(TOKEN); field("connectButton", View.class).performClick(); });
+        projectsTab(); clickInDrawer("Native workspace");
+        await(() -> allText().contains("A native response") && field("connectionPolicy", ConnectionPolicy.class).state() == ConnectionPolicy.State.LIVE);
+        openDrawer(); await(() -> !field("drawerMoving", Boolean.class) && findInDrawer("Native workspace") != null);
+        DrawerList list = field("drawerList", DrawerList.class);
+        await(() -> list.getCount() >= 320 && !field("listSyncing", Boolean.class) && field("projectStamp", String.class) != null);
+        int[] stats = new int[2];
+        onMain(() -> {
+            stats[0] = list.getCount(); stats[1] = list.getChildCount();
+            check(stats[1] > 0 && stats[1] < 35, "Offscreen projects inflated: " + stats[1]);
+            findEdit(field("drawer", View.class)).setText("Perf project 319");
+        });
+        await(() -> findInDrawer("Perf project 319") != null && list.getCount() == 2);
+        onMain(() -> findEdit(field("drawer", View.class)).setText("")); await(() -> findInDrawer("Native workspace") != null);
+        AtomicReference<View> first = new AtomicReference<>();
+        onMain(() -> { first.set(findInDrawer("Native workspace")); invokeNow("closeDrawerNow"); invokeWith("openDrawer", new Class<?>[]{boolean.class}, false); });
+        await(() -> !field("drawerMoving", Boolean.class) && !field("listSyncing", Boolean.class));
+        onMain(() -> check(first.get() == findInDrawer("Native workspace"), "Reopening rebuilt an unchanged visible row"));
+        capture("drawer-performance");
+        event("task_perf", "run_perf", "text_delta", "Delivered while drawer was open");
+        await(() -> field("transcriptDirty", Boolean.class) && field("chat", ChatState.class).runs.containsKey("task_perf:run_perf"));
+        onMain(() -> check(!allText().contains("Delivered while drawer was open"), "Hidden transcript was repainted"));
+        invoke("closeDrawer"); await(() -> allText().contains("Delivered while drawer was open"));
+        return stats[0] + " rows / " + stats[1] + " attached; unchanged reopen, search and live catch-up passed";
+    }
+    // This projection check includes off-screen rows, which are intentionally not in the view tree.
+    private int drawerPosition(String label, boolean description) {
+        DrawerList list = field("drawerList", DrawerList.class);
+        for (int i = 0; i < list.getCount(); i++) if (find(list.getAdapter().getView(i, null, list), label, description) != null) return i;
+        return -1;
+    }
     private void checkDrawerProjectPaths() throws Exception {
         onMain(() -> {
             JSONArray projects = field("projects", JSONArray.class);
@@ -485,17 +606,16 @@ public final class SmokeTestRunner extends Instrumentation {
             projects.put(obj("id", "unique", "name", "Unique folder", "root_path", "/unique"));
             try {
                 invokeNow("refreshDrawer");
-                check(findInDrawer(local) != null && findInDrawer(remote) != null, "Duplicate project paths missing");
-                check(findInDrawer("/unique") == null, "Unique project should stay compact");
-                ViewGroup rows = field("drawerList", ViewGroup.class);
-                View a = find(drawer, name + " · " + local, true), b = find(drawer, name + " · " + remote, true);
-                check(a != null && b != null && rows.indexOfChild(a) >= 0 && rows.indexOfChild(a) < rows.indexOfChild(b), "Accessible project rows out of server order");
+                check(drawerPosition(local, false) >= 0 && drawerPosition(remote, false) >= 0, "Duplicate project paths missing");
+                check(drawerPosition("/unique", false) < 0, "Unique project should stay compact");
+                int a = drawerPosition(name + " · " + local, true), b = drawerPosition(name + " · " + remote, true);
+                check(a >= 0 && a < b, "Accessible project rows out of server order");
                 for (String query : new String[]{"/srv/remote", "Native workspace"}) {
                     search.setText(query);
-                    check(find(drawer, name, true) != null && findInDrawer(local) == null && findInDrawer(remote) == null, "Single search match needs no path: " + query);
+                    check(drawerPosition(name, true) >= 0 && drawerPosition(local, false) < 0 && drawerPosition(remote, false) < 0, "Single search match needs no path: " + query);
                 }
                 search.setText("");
-                check(findInDrawer(local) != null && findInDrawer(remote) != null, "Clearing search must restore both paths");
+                check(drawerPosition(local, false) >= 0 && drawerPosition(remote, false) >= 0, "Clearing search must restore both paths");
             } finally {
                 while (projects.length() > original) projects.remove(projects.length() - 1);
                 search.setText(""); invokeNow("refreshDrawer");
@@ -885,7 +1005,19 @@ public final class SmokeTestRunner extends Instrumentation {
         projectsTab();
         clickInDrawer("Native workspace");
         // This case tests a fresh dispatch target after recreation, not steering a live run.
-        await(() -> field("chat", ChatState.class).loaded); invoke("stopCurrent");
+        await(() -> field("chat", ChatState.class).loaded && field("stopButton", View.class).isEnabled());
+        // The legacy-server lost-receipt scenario above is intentionally unresolved.
+        // This is a different message. Simulate the user checking the known old task
+        // on the desktop then explicitly dismissing its warning, without resubmitting.
+        check(count("/api/tasks", "POST") == 3, "Unexpected sends before restore");
+        onMain(() -> {
+            String scope = field("draftKey", String.class);
+            DraftStore store = field("drafts", DraftStore.class);
+            JSONObject pending = store.readReceipt(scope);
+            if (pending != null) store.clearReceipt(scope, pending.optString("id"));
+            field("uncertainSends", java.util.Map.class).remove(scope);
+        });
+        invoke("stopCurrent");
         await(() -> field("chat", ChatState.class).active("conv_a", "bot_frontend", false).isEmpty());
         onMain(() -> {
             try {
@@ -898,6 +1030,7 @@ public final class SmokeTestRunner extends Instrumentation {
         try { onMain(activity::recreate); Activity restored = waitForMonitorWithTimeout(monitor, 9000); check(restored != null, "Activity recreation timed out"); activity = restored; }
         finally { removeMonitor(monitor); }
         await(() -> field("composer", EditText.class) != null && field("composer", EditText.class).getText().toString().equals("restore non-leader target"));
+        await(() -> field("sendButton", View.class).isEnabled() && field("chat", ChatState.class).active("conv_a", "bot_frontend", false).isEmpty());
         onMain(() -> { check(!field("team", Boolean.class) && field("botId", String.class).equals("bot_frontend"), "Restoration changed dispatch target"); field("sendButton", View.class).performClick(); });
         await(() -> count("/api/tasks", "POST") == 4);
         JSONObject sent = lastPost("/api/tasks").getJSONObject("body");
@@ -929,7 +1062,7 @@ public final class SmokeTestRunner extends Instrumentation {
     // focused window through the accessibility tree, as a user would.
     private static boolean uiMatches(android.view.accessibility.AccessibilityNodeInfo node, String value) {
         CharSequence text = node.getText(), description = node.getContentDescription();
-        return (text != null && value.equalsIgnoreCase(text.toString())) || (description != null && description.toString().startsWith(value + " · "));
+        return (text != null && value.equalsIgnoreCase(text.toString())) || (description != null && (value.equalsIgnoreCase(description.toString()) || description.toString().startsWith(value + " · ")));
     }
     private static android.view.accessibility.AccessibilityNodeInfo uiNode(android.view.accessibility.AccessibilityNodeInfo node, String value, String type) {
         if (node == null) return null;
@@ -1112,6 +1245,7 @@ public final class SmokeTestRunner extends Instrumentation {
         onMain(() -> find(field("drawer", View.class), on, true).performClick());
         await(() -> count("/api/employees/bot_gpt", "POST") == before + 2 && find(field("drawer", View.class), off, true) != null);
         check(!lastPost("/api/employees/bot_gpt").getJSONObject("body").getBoolean("fast_mode") && !gptFast, "Fast toggle did not turn off");
+        onMain(() -> findEdit(field("drawer", View.class)).setText("")); // Keep the next project scenario independent.
     }
     /** A new remote project from the phone: saved host → connect with saved credentials → browse → new folder → open. */
     private void remoteProjectPicker() throws Exception {
@@ -1169,6 +1303,7 @@ public final class SmokeTestRunner extends Instrumentation {
             try { Field target = MainActivity.class.getDeclaredField("team"); target.setAccessible(true); target.set(activity, true);
                 Field bot = MainActivity.class.getDeclaredField("botId"); bot.setAccessible(true); bot.set(activity, "bot_leader"); }
             catch (Exception error) { throw new RuntimeException(error); }
+            invokeWith("chooseExplicitTarget", new Class<?>[]{String.class}, "team");
             field("composer", EditText.class).setText("Hand this to the team"); field("sendButton", View.class).performClick();
         });
         uiSee("Hand over to Team?"); uiClick("OK");
@@ -1661,7 +1796,10 @@ public final class SmokeTestRunner extends Instrumentation {
                 if (path.startsWith("/api/tasks/")) {
                     String[] parts = path.split("/"); String id = parts[3], tail = parts.length > 4 ? parts[4] : "";
                     JSONObject owner = null; for (JSONObject task : tasks) if (task.optString("id").equals(id)) owner = task;
-                    if (owner != null && tail.isEmpty() && getRequestMethod().equals("GET")) { response = owner.toString().getBytes(StandardCharsets.UTF_8); return; }
+                    if (owner != null && tail.isEmpty() && getRequestMethod().equals("GET")) {
+                        if (mobileReceiptBlocked && id.startsWith("task_mobile_")) { status = 503; response = "{}".getBytes(StandardCharsets.UTF_8); return; }
+                        response = owner.toString().getBytes(StandardCharsets.UTF_8); return;
+                    }
                     if (owner != null && tail.equals("stats")) { response = obj("contextUsage", obj("tokens", compacted ? 12000 : 50000, "contextWindow", 200000, "percent", compacted ? 6 : 25)).toString().getBytes(StandardCharsets.UTF_8); return; }
                     if (owner != null && tail.equals("compact")) { compacted = true; response = obj("summary", "fixture summary", "tokensBefore", 50000, "estimatedTokensAfter", 12000).toString().getBytes(StandardCharsets.UTF_8); return; }
                     if (owner != null && tail.equals("retry")) {
@@ -1701,6 +1839,7 @@ public final class SmokeTestRunner extends Instrumentation {
                             value = obj("id", "proj_picked", "name", "picked-app", "root_path", body.optString("root_path"), "mode", "leader", "leader_employee_id", "bot_leader", "default_employee_id", "bot_frontend"); break;
                         }
                         JSONArray listed = new JSONArray().put(obj("id", "proj_native", "name", "Native project", "root_path", "/fixture/project", "mode", "leader", "leader_employee_id", "bot_leader", "default_employee_id", "bot_frontend"));
+                        if (largeDrawer) for (int i = 0; i < 320; i++) listed.put(obj("id", "proj_perf_" + i, "name", "Perf project " + i));
                         if (sshFixture) listed.put(obj("id", "proj_ssh", "name", "Remote project", "root_path", "", "mode", "leader", "leader_employee_id", "bot_leader", "default_employee_id", "bot_frontend", "workspace", obj("kind", "ssh", "authority_id", "auth-1", "canonical_root", "/srv/app")));
                         if (remoteOpened) listed.put(obj("id", "proj_remote_new", "name", "svc · deploy@build.example.com", "root_path", "", "mode", "leader", "leader_employee_id", "bot_leader", "default_employee_id", "bot_frontend", "workspace", obj("kind", "ssh", "authority_id", "auth-1", "canonical_root", "/home/deploy/apps/svc")));
                         if (pickedProject) listed.put(obj("id", "proj_picked", "name", "picked-app", "root_path", "/Users/fixture/Code/picked-app", "mode", "leader", "leader_employee_id", "bot_leader", "default_employee_id", "bot_frontend"));
@@ -1813,7 +1952,7 @@ public final class SmokeTestRunner extends Instrumentation {
                     case "/api/tasks":
                         if (getRequestMethod().equals("POST")) {
                             taskSequence++; String project = body.optString("project_id"), conv = body.optString("conversation_id");
-                            String id = "task_current" + taskSequence; JSONObject created = task(id, project, conv, body.optString("channel"), "running", body.optString("description")); tasks.add(created); value = created; status = 201;
+                            String id = mobileReceiptFixture ? "task_mobile_" + body.optString("client_submission_id") : "task_current" + taskSequence; JSONObject created = task(id, project, conv, body.optString("channel"), "running", body.optString("description")); put(created, "mode", body.optString("mode")); put(created, "assigned_employee_id", body.optString("assigned_employee_id")); tasks.add(created); value = created; status = 201;
                             JSONArray bound = new JSONArray(); JSONArray ids = body.optJSONArray("attachment_ids");
                             if (ids != null) for (int i = 0; i < ids.length(); i++) { JSONObject meta = uploaded.remove(ids.optString(i)); check(meta != null, "Unknown attachment bound"); bound.put(meta); }
                             put(created, "attachments", bound);

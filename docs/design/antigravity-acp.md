@@ -72,7 +72,7 @@
 ### 订阅额度（本机按需）
 
 - 参考 [T3 Code `2674f6d` / PR #47750](https://github.com/pingdotgg/t3code/pull/47750) 的官方命令路径：`agy usage --json` 不消耗模型 Token，忽略 `--gemini-dir`、`--app-data-dir` 和 `GEMINI_HOME`。BotsTeam 不使用 T3 已移除的 Google 内部接口方案。
-- 独立帐号使用共享租约，可与同账号的 ACP Run 共用已挂载存储。仅将 `<profile>/antigravity-acp/antigravity-oauth-token` 复制到该次私有 `tmp/usage-*/.gemini/antigravity-cli/`（0600 或 Windows 私有 DACL，拒绝符号链接和非私有文件），重定向 HOME 和独立 `TMPDIR`。macOS 通过 Seatbelt 禁止钥匙串和访问其他账号，原 profile 不授予额度子进程数据访问；Windows 仍须通过现有映像批准、活租约及 DACL 校验。两者均强制官方 CLI 使用文件存储。Windows `local` 获同意后直接使用宿主 `USERPROFILE` 和官方凭据库，不查找或复制令牌文件。
+- 现有隔离配置暂停内嵌额度查询，不读取或复制旧登录文件。Windows 的本机默认登录须明确同意，额度由官方 CLI 使用其自己的登录。Mac 验证了共同隔离 HOME 的官方原生登录可同时供 ACP 和额度命令使用；它还没有接入旧配置，也没有迁移凭据。
 - 不定时轮询或批量探测，额度不参与被动换号。每账号同一时刻只有一次检查；非强制请求复用 5 分钟内的结果，强制请求也有 20 秒防抖。探测限时 30 秒；监督器确认进程树退出后清理整个临时目录，若无法确认退出则保留隔离租约并阻断新的启动。登录、登出、删号及撤销同意取消同账号正在执行的检查；开始登录、成功登出、删除账号或撤销同意时移除缓存。不记录 stdout/stderr 原文。
 - 额度是订阅窗口的剩余百分比，不代表订阅等级、AI Credits 或即时 429 限流。`disabled` 桶显示为 0 且不含重置时间；无效或 epoch ≤ 0 的时间省略。支持企业版 `All Models` 和无窗口的桶。
 - `GET /api/antigravity` 在当前账号及各 `accounts[]` 项中返回可选 `quota`；只读各账号持久化的私有 `quota.json`，不为额度启动进程或挂载。撤销 Windows 本机默认账号同意后，响应不再包含该账号的额度。`POST /api/antigravity/refresh` 成功且版本满足门槛时尝试一次非强制额度检查；额度失败不改变模型检查的结果。
@@ -141,3 +141,8 @@
 - `internal/engine/acp_test.go`：覆盖各个拒绝点。
 - 真实 agy 冒烟测试：`BOTSTEAM_REAL_AGY=1 go test ./internal/acp -run Real`，需用户主动开启，并使用临时 HOME，走未登录路径。
 - Headless 本机验收：隔离源代码后端、官方 AGY 1.5.18、Chrome 158、Chrome DevTools MCP 1.14.0。冷启动只检查登录（没有 MCP 安装或开关），「调研」Bot 首轮收到 `/browser` 后自动准备官方包并读回点击结果；同一 ACP 会话用自然语言续接，复用官方包并读回另一随机验证码。两轮均核对 HeadlessChrome 请求、官方 MCP 点击事件和结束后的临时进程/档案清理，正式 App 和配置未改。
+
+### 同一独立登录的额度查询（Mac / Windows）
+新增独立账号使用 agy 原生目录；ACP 登录和 `agy usage --json` 使用同一个账号目录和租约。正式版不从共享钥匙串读取独立账号的登录，不复制凭据、不轮询，也不改动自动换号规则。旧登录和历史不迁移；需要查额度时，用「添加 Google 账号」重新走官方登录，可以授权同一个 Google 账号。
+
+macOS 在 agy 1.5.27 起为新账号启用这一布局，沿用原加密卷和 Seatbelt。Windows x64 的“安装兼容版”只安装通过现有隔离检查的官方版本（当前 1.5.25，双重校验归档与可执行文件），不自动替换当前版本，不更改系统上的 agy。Windows 仍只分离登录目录，不是不同 Windows 用户或进程沙箱。Windows 真实双账号验收仍需本机 A → B → A 测试。

@@ -4,6 +4,12 @@
   "use strict";
   const node = (tag, cls, text) => { const el = document.createElement(tag); el.className = cls; if (text !== undefined) el.textContent = text; return el; };
   const storageKey = projectID => `botsteam_conversation:${projectID}`;
+  // Model overrides are versioned by the server. Compare visible/dispatch fields
+  // separately so unchanged polls don't rebuild the conversation rail or composer;
+  // the kept object still receives every other field (e.g. updated_at) in place.
+  const railFields = ["title", "title_source", "archived", "model_revision", "turn_count", "active_count"];
+  const sameRailConversation = (current, incoming) => current &&
+    railFields.every(key => current[key] === incoming[key]);
   class Conversations {
     // options: api(url, init), project(), language(), icon(el, name, size), onSelect(id), notice(message, error)
     constructor(options) { this.o = options; this.loops = window.BotsTeamLoops?.Rail ? new window.BotsTeamLoops.Rail({api: options.api, project: options.project, language: options.language, onChange: () => options.rerender?.()}) : null; this.list = []; this.archived = []; this.loopConversations = new Map(); this.selected = ""; this.scope = ""; this.sequence = 0; this.navigation = 0; this.showArchived = false; this.editing = ""; this.editDrafts = new Map(); this.busy = false; this.deleted = new Set(); }
@@ -78,10 +84,14 @@
       if (!this.selected || this.o.project()?.id !== scope || this.busy || this.editing) return;
       const all = await this.fetchList(scope, false);
       if (this.sequence !== sequence || this.list !== previous || this.o.project()?.id !== scope || this.busy || this.editing) return;
-      const ordered = all.filter(item => !item.loop_id);
-      const selected = previous.find(item => item.id === this.selected);
+      const known = new Map(previous.map(item => [item.id, item]));
+      const ordered = all.filter(item => !item.loop_id).map(item => {
+        const current = known.get(item.id);
+        return sameRailConversation(current, item) ? Object.assign(current, item) : item;
+      });
+      const selected = known.get(this.selected);
       if (selected && !ordered.some(item => item.id === selected.id)) ordered.push(selected);
-      if (ordered.length === previous.length && ordered.every((item, i) => item.id === previous[i].id)) return;
+      if (ordered.length === previous.length && ordered.every((item, i) => item === previous[i])) return;
       this.list = ordered; this.o.rerender?.();
     }
     async loadArchive(scope) {

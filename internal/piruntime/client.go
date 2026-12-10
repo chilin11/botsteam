@@ -59,6 +59,8 @@ type Client struct {
 	supervisor     *process.Supervisor
 	transport      ProcessTransport
 	cleanupErr     error
+	finalWireErr   error // unexpected read/exit, not an owner-requested teardown
+	stdoutClosing  atomic.Bool
 	tempDir        string
 	templateDir    string // Original host configuration root; never passed to Pi.
 	closeWorkBuddy func()
@@ -77,17 +79,20 @@ type Client struct {
 	runCtx         context.Context
 	cancel         context.CancelFunc
 
-	subMu       sync.RWMutex
-	subscribers map[chan EventRecord]bool // true: reliable (never dropped)
-	promptMu    sync.Mutex
-	resultMu    sync.Mutex
-	changed     chan struct{}
-	prompted    bool
-	accepted    bool
-	settled     bool
-	terminal    bool
-	finalText   string
-	finalErr    error
+	subMu        sync.RWMutex
+	subscribers  map[chan EventRecord]bool // true: reliable (never dropped)
+	promptMu     sync.Mutex
+	resultMu     sync.Mutex
+	changed      chan struct{}
+	prompted     bool
+	accepted     bool
+	settled      bool
+	terminal     bool
+	finalText    string
+	finalErr     error
+	capturedStop string // exact current message_end text; not a terminal receipt
+	projectedEnd bool   // validated oversized agent_end in this prompt's current low-level run
+	retrying     bool
 }
 
 func NewClient(cfg Config) (*Client, error) {
@@ -281,13 +286,16 @@ func (c *Client) Start(ctx context.Context) error {
 	if err != nil {
 		return errors.New("open Pi stdin failed")
 	}
-	stdout, err := cmd.StdoutPipe()
+	// Own the read end: exec.Cmd.Wait would close a StdoutPipe while
+	// the reader is still draining an exiting child's last JSONL records.
+	stdout, childStdout, err := os.Pipe()
 	if err != nil {
 		_ = stdin.Close()
 		return errors.New("open Pi stdout failed")
 	}
-	cmd.Stderr = c.stderr
+	cmd.Stdout, cmd.Stderr = childStdout, c.stderr
 	supervisor, err := process.Start(cmd)
+	_ = childStdout.Close()
 	if err != nil {
 		_ = stdin.Close()
 		_ = stdout.Close()
@@ -305,12 +313,18 @@ func (c *Client) Start(ctx context.Context) error {
 func (c *Client) requestStop() { c.stopOnce.Do(func() { close(c.stopCh) }) }
 
 func (c *Client) supervise() {
+	ownerStop := false
 	select {
 	case <-c.runCtx.Done():
+		ownerStop = true
 		c.setRunError(c.runCtx.Err())
 	case <-c.stopCh:
+		ownerStop = true
 	case <-c.readDone:
 	}
+	// A natural exit may have raced Close. Check the pinned local leader
+	// before closing stdin or asking the supervisor to terminate its group.
+	exitedBeforeStop := c.supervisor != nil && !c.supervisor.StillRunning()
 	c.cancel()
 	if c.closeWorkBuddy != nil {
 		c.closeWorkBuddy()
@@ -335,6 +349,7 @@ func (c *Client) supervise() {
 		}
 	}
 	stopCancel()
+	c.stdoutClosing.Store(true)
 	_ = c.stdout.Close()
 	if cleanupErr != nil {
 		c.mu.Lock()
@@ -342,7 +357,14 @@ func (c *Client) supervise() {
 		c.mu.Unlock()
 	}
 	if waitErr != nil {
-		c.setRunError(exitFailure(waitErr, c.stderr.String()))
+		failure := exitFailure(waitErr, c.stderr.String())
+		if !ownerStop || exitedBeforeStop {
+			c.setWireError(failure)
+		} else {
+			// Windows terminates a requested Job with exit 1; Unix uses a
+			// signal. Neither is an unexpected result after an owned stop.
+			c.setRunError(failure)
+		}
 	}
 	<-c.readDone
 	c.setRunError(processFailure(nil))
@@ -356,6 +378,25 @@ func (c *Client) setRunError(err error) {
 	}
 	c.mu.Unlock()
 }
+func (c *Client) setWireError(err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.finalWireErr == nil {
+		c.finalWireErr = err
+	}
+	if c.runErr == nil {
+		c.runErr = err
+	}
+}
+
+// FinalWireError must be checked after Close before recording a settled turn
+// as successful. The process cleanup receipt and stream health are independent.
+func (c *Client) FinalWireError() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.finalWireErr
+}
+
 func (c *Client) processError() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -367,18 +408,40 @@ func (c *Client) processError() error {
 
 func (c *Client) readLoop() {
 	defer close(c.readDone)
-	scanner := bufio.NewScanner(c.stdout)
-	scanner.Buffer(make([]byte, 64*1024), maxRecordBytes)
-	for scanner.Scan() {
-		raw := scanner.Bytes()
+	reader := bufio.NewReaderSize(c.stdout, 64<<10)
+	for {
+		raw, projected, err := readRPCRecord(reader)
+		if err != nil {
+			if errors.Is(err, io.EOF) || (c.stdoutClosing.Load() && (errors.Is(err, os.ErrClosed) || errors.Is(err, io.ErrClosedPipe))) {
+				return
+			}
+			switch {
+			case errors.Is(err, errRecordTooLarge):
+				c.setWireError(&Failure{Source: core.PiFailureSourceTransport, Code: core.PiFailureCodeRecordTooLarge, text: errRecordTooLarge.Error(), cause: err})
+			case errors.Is(err, errInvalidRecord):
+				c.setWireError(&Failure{Source: "transport", Code: "invalid_stdout_record", text: errInvalidRecord.Error(), cause: err})
+			default:
+				c.setWireError(&Failure{Source: "transport", Code: "stdout_read_failed", text: "read Pi stdout failed", cause: err})
+			}
+			return
+		}
 		if len(bytes.TrimSpace(raw)) == 0 {
 			continue
 		}
 		var rec EventRecord
-		if json.Unmarshal(raw, &rec) != nil {
-			c.setRunError(errors.New("invalid Pi JSONL record"))
+		if json.Unmarshal(raw, &rec) != nil || rec.Type == "" {
+			c.setWireError(&Failure{Source: "transport", Code: "invalid_stdout_record", text: errInvalidRecord.Error()})
 			return
 		}
+		if rec.Type == "agent_settled" {
+			aborted, valid := wireSettled(raw)
+			if !valid {
+				c.setWireError(&Failure{Source: "transport", Code: "invalid_stdout_record", text: "invalid Pi settle receipt"})
+				return
+			}
+			rec.settleAborted = aborted
+		}
+		rec.projectedEnd = projected
 		rec.Raw = append([]byte(nil), raw...)
 		rec.Timestamp = time.Now().UTC()
 		if rec.Type == "response" && rec.ID != "" {
@@ -408,14 +471,6 @@ func (c *Client) readLoop() {
 			}
 		}
 		c.subMu.RUnlock()
-	}
-	if err := scanner.Err(); err != nil {
-		// Do not expose raw subprocess diagnostics or credential-bearing output.
-		if errors.Is(err, bufio.ErrTooLong) {
-			c.setRunError(errors.New("Pi stdout record exceeds 8 MiB limit"))
-		} else {
-			c.setRunError(errors.New("read Pi stdout failed"))
-		}
 	}
 }
 
@@ -625,149 +680,6 @@ func (c *Client) SetModelAndThinking(ctx context.Context, provider, modelID, thi
 	return &EffectiveSettings{ProviderID: state.Model.Provider, ModelID: state.Model.ID,
 		ThinkingLevel: state.ThinkingLevel, Supported: levels,
 		Clamped: thinkingLevel != "" && state.ThinkingLevel != thinkingLevel}, nil
-}
-
-func (c *Client) notifyResultLocked() {
-	close(c.changed)
-	c.changed = make(chan struct{})
-}
-
-// Prompt accepts only a new, accepted turn. Queued/steered prompts cannot be
-// attributed to one FinalResult and are explicitly rejected by this client.
-func (c *Client) Prompt(ctx context.Context, message string) (string, error) {
-	return c.PromptWithImages(ctx, message, nil)
-}
-
-func (c *Client) Abort(ctx context.Context) error {
-	_, err := c.Call(ctx, "abort", nil)
-	return err
-}
-
-// WaitSettled waits for idle, not prompt acceptance and not delta text.
-func (c *Client) WaitSettled(ctx context.Context) error {
-	for {
-		c.resultMu.Lock()
-		settled, changed := c.settled, c.changed
-		c.resultMu.Unlock()
-		if settled {
-			return nil
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-c.doneCh:
-			return c.processError()
-		case <-changed:
-		}
-	}
-}
-
-func lastAssistant(messages []json.RawMessage) (string, bool, error) {
-	// A previous turn's answer is not a fallback for the current user message.
-	for i := len(messages) - 1; i >= 0; i-- {
-		var m struct {
-			Role string `json:"role"`
-		}
-		if json.Unmarshal(messages[i], &m) != nil {
-			return "", false, errors.New("invalid Pi messages")
-		}
-		if m.Role == "user" {
-			break
-		}
-		text, ok, err := assistantText(messages[i])
-		if ok || err != nil {
-			return text, ok, err
-		}
-	}
-	return "", false, nil
-}
-
-func (c *Client) trackResult(rec EventRecord) {
-	c.resultMu.Lock()
-	defer c.resultMu.Unlock()
-	if !c.prompted {
-		return
-	}
-	switch rec.Type {
-	case "message_end":
-		var e struct {
-			Message json.RawMessage `json:"message"`
-		}
-		if json.Unmarshal(rec.Raw, &e) == nil && len(e.Message) > 0 {
-			text, ok, err := assistantText(e.Message)
-			if ok || err != nil {
-				c.finalText, c.finalErr = text, err
-			}
-		}
-	case "agent_end":
-		var e struct {
-			Messages []json.RawMessage `json:"messages"`
-			Error    json.RawMessage   `json:"error"`
-		}
-		if json.Unmarshal(rec.Raw, &e) != nil {
-			c.finalErr = errors.New("invalid Pi agent_end")
-		} else if len(e.Error) > 0 && !bytes.Equal(e.Error, []byte("null")) {
-			c.finalErr = resolveAgentFailure(c.finalErr, e.Messages, e.Error)
-		} else if text, ok, err := lastAssistant(e.Messages); ok || err != nil {
-			c.finalText, c.finalErr = text, err
-		}
-		c.terminal = true
-	case "agent_settled":
-		c.settled = true
-	default:
-		return
-	}
-	c.notifyResultLocked()
-}
-
-// FinalResult waits for terminal/idle state, then returns the final complete
-// assistant message. get_messages is used only when terminal text is absent.
-func (c *Client) FinalResult(ctx context.Context) (string, error) {
-	for {
-		c.resultMu.Lock()
-		prompted, ready, text, err, changed := c.prompted, c.terminal || c.settled, c.finalText, c.finalErr, c.changed
-		c.resultMu.Unlock()
-		if !prompted {
-			return "", errors.New("Pi has no prompt result")
-		}
-		if ready {
-			if err != nil {
-				return "", err
-			}
-			if strings.TrimSpace(text) != "" {
-				return text, nil
-			}
-			break
-		}
-		select {
-		case <-ctx.Done():
-			return "", ctx.Err()
-		case <-c.doneCh:
-			return "", c.processError()
-		case <-changed:
-		}
-	}
-	r, err := c.Call(ctx, "get_messages", nil)
-	if err != nil {
-		return "", err
-	}
-	var data struct {
-		Messages []json.RawMessage `json:"messages"`
-	}
-	if json.Unmarshal(r.Data, &data) != nil {
-		return "", errors.New("invalid Pi messages response")
-	}
-	text, ok, err := lastAssistant(data.Messages)
-	if err != nil {
-		return "", err
-	}
-	if !ok || strings.TrimSpace(text) == "" {
-		return "", errors.New("Pi has no final assistant text")
-	}
-	c.resultMu.Lock()
-	c.finalText = text
-	c.resultMu.Unlock()
-	return text, nil
 }
 
 // SubscribeEvents registers a lossy notification channel; full channels skip events.

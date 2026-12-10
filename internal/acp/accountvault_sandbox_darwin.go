@@ -124,6 +124,41 @@ func isolateUsageCommand(cmd *exec.Cmd, home, usageHome string) error {
 }
 
 func isolateAccountCommand(cmd *exec.Cmd, home string) error {
+	return isolateDarwinAccountCommand(cmd, home, false)
+}
+
+func init() {
+	protectDarwinNativeAccount = func(cmd *exec.Cmd, home string) error {
+		return isolateDarwinAccountCommand(cmd, home, true)
+	}
+	configureDarwinNativeUsage = darwinNativeUsageCommand
+}
+
+func darwinNativeUsageCommand(cmd *exec.Cmd, home, usageHome string) error {
+	if !quotaInvocation(cmd) || cmd.Dir != usageHome {
+		return errQuotaIsolation
+	}
+	tmp, err := quotaTempPath(home, usageHome)
+	if err != nil || !privateDir(filepath.Join(home, ".gemini")) {
+		return errQuotaIsolation
+	}
+	args, profile, err := sandboxAccountHome(cmd, home)
+	if err != nil {
+		return err
+	}
+	// Permit the account's native profile and short-lived scratch only.
+	profile += `(deny file-read-data file-write*
+	  (require-all (subpath (param "OWN_HOME")) (require-not (subpath (param "NATIVE_GEMINI"))) (require-not (subpath (param "USAGE_DIR")))))` + "\n"
+	args = append(args, "-D", "NATIVE_GEMINI="+filepath.Join(home, ".gemini"), "-D", "USAGE_DIR="+usageHome, "-p", profile, cmd.Path)
+	cmd.Env = append(quotaEnv(cmd.Environ(), tmp, true), quotaFileTokenEnv+"=1",
+		"HOME="+home, "CFFIXED_USER_HOME="+home,
+		"XDG_CONFIG_HOME="+filepath.Join(usageHome, ".config"), "XDG_DATA_HOME="+filepath.Join(usageHome, ".local/share"),
+		"XDG_CACHE_HOME="+filepath.Join(usageHome, ".cache"), "XDG_STATE_HOME="+filepath.Join(usageHome, ".local/state"))
+	cmd.Path, cmd.Args = accountSandbox, append(args, cmd.Args[1:]...)
+	return nil
+}
+
+func isolateDarwinAccountCommand(cmd *exec.Cmd, home string, native bool) error {
 	args, profile, err := sandboxAccountHome(cmd, home)
 	if err != nil {
 		return err
@@ -134,10 +169,17 @@ func isolateAccountCommand(cmd *exec.Cmd, home string) error {
 	// and migrates its single shared keyring entry via /usr/bin/security on
 	// every launch. The Seatbelt keychain denial above is the real boundary.
 	gemini := ""
-	for i := 1; i+1 < len(cmd.Args); i++ {
-		if cmd.Args[i] == "--gemini-dir" {
+	for i := 1; i < len(cmd.Args); i++ {
+		name, _, _ := strings.Cut(cmd.Args[i], "=")
+		if native && (name == "--gemini-dir" || name == "--gemini_dir" || name == "--app-data-dir" || name == "--app_data_dir") {
+			return errQuotaIsolation
+		}
+		if cmd.Args[i] == "--gemini-dir" && i+1 < len(cmd.Args) {
 			gemini = filepath.Clean(cmd.Args[i+1])
 		}
+	}
+	if native && !privateDir(filepath.Join(home, ".gemini")) {
+		return errQuotaIsolation
 	}
 	if gemini != "" {
 		if rel, err := filepath.Rel(home, gemini); err != nil || rel == ".." || strings.HasPrefix(rel, "../") || filepath.IsAbs(rel) {
@@ -155,8 +197,12 @@ func isolateAccountCommand(cmd *exec.Cmd, home string) error {
 		}
 		cmd.Env = append(cmd.Env, kv)
 	}
-	cmd.Env = append(cmd.Env, "HOME="+home, "CFFIXED_USER_HOME="+home, "XDG_CONFIG_HOME="+filepath.Join(home, ".config"), "XDG_DATA_HOME="+filepath.Join(home, ".local/share"), "XDG_CACHE_HOME="+filepath.Join(home, ".cache"), "XDG_STATE_HOME="+filepath.Join(home, ".local/state"), "AGY_CLI_DISABLE_AUTO_UPDATE=true",
-		"AGY_ACP_FORCE_FILE_STORAGE=1", "SSH_CONNECTION=127.0.0.1 0 127.0.0.1 0")
+	cmd.Env = append(cmd.Env, "HOME="+home, "CFFIXED_USER_HOME="+home, "XDG_CONFIG_HOME="+filepath.Join(home, ".config"), "XDG_DATA_HOME="+filepath.Join(home, ".local/share"), "XDG_CACHE_HOME="+filepath.Join(home, ".cache"), "XDG_STATE_HOME="+filepath.Join(home, ".local/state"), "AGY_CLI_DISABLE_AUTO_UPDATE=true")
+	if native {
+		cmd.Env = append(cmd.Env, quotaFileTokenEnv+"=1")
+	} else {
+		cmd.Env = append(cmd.Env, "AGY_ACP_FORCE_FILE_STORAGE=1", "SSH_CONNECTION=127.0.0.1 0 127.0.0.1 0")
+	}
 	if gemini != "" {
 		cmd.Env = append(cmd.Env, "GEMINI_HOME="+gemini)
 	}

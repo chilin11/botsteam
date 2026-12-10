@@ -33,7 +33,11 @@ test('native connection text is bounded pure Java, not a credential URI', () => 
 });
 
 test('clipboard is read once only from explicit Paste gesture; manual and share imports only fill', () => {
-  assert.equal((activity.match(/getPrimaryClip\(/g) || []).length, 1);
+  assert.equal((activity.match(/getPrimaryClip\(/g) || []).length, 2);
+  const composerPaste = between('private boolean receiveLongPaste()', 'private static final class PickScope');
+  assert.equal((composerPaste.match(/getPrimaryClip\(/g) || []).length, 1);
+  assert.doesNotMatch(composerPaste, /client\.upload|client\.send/);
+  assert.match(activity, /onTextContextMenuItem\(int item\)[\s\S]{0,250}receiveLongPaste\(\)/);
   assert.match(between('private void pasteConnectionDetails()', 'private void enterConnectionDetails()'), /getPrimaryClip\(/);
   assert.doesNotMatch(between('@Override public void onCreate(', 'private String t('), /getPrimaryClip|pasteConnectionDetails\(\)/);
   assert.match(activity, /onNewIntent\(Intent intent\)/);

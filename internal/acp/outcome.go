@@ -31,7 +31,7 @@ func (m *Manager) sessionDB(sessionID string) string {
 	if !safeSessionID.MatchString(sessionID) {
 		return ""
 	}
-	path := filepath.Join(m.profileDir(), acpAppDataDir, "conversations", sessionID+".db")
+	path := filepath.Join(m.profileDir(), m.appDataDir(), "conversations", sessionID+".db")
 	if st, err := os.Lstat(path); err == nil && st.Mode().IsRegular() {
 		return path
 	}

@@ -20,7 +20,7 @@
   let workspaceLayout = null, deliveryUI = null, turnChangesUI = null, turnUsageUI = null;
   let conversationsUI = null, currentConversationId = "", conversationRail = null, todoDock = null, questionInbox = null;
   let credentialInbox = null;
-  let longConversation = null, questionDialog = null, permissionSnapshot = [];
+  let longConversation = null, conversationExport = null, questionDialog = null, permissionSnapshot = [];
   let sessionRenewal = null, chatAttachments = null, reviewComments = null, queuePolish = null, connectionHealth = null;
   // Active View State (PI-Desktop & Codex style dual workspace)
   // type: 'project' | 'bot'
@@ -262,7 +262,7 @@
   function isLoopConversation() { return currentView.type === "project" && !!conversationsUI?.loopConversations?.has(currentConversationId); }
   function updateWorkspaceUI() {
     const hasProject = !!currentProject;
-    questionInbox?.render();
+    questionInbox?.render(); conversationExport?.sync();
     const hasWorkspace = hasProject && !isDirectoryless();
     const input = document.getElementById("chat-input-text");
     input.disabled = !hasProject || workspaceAttachBusy || historyMutationBusy() || isLoopConversation();
@@ -593,7 +593,7 @@
   }
 
   function renderConversationRail() {
-    if (!conversationRail || !conversationsUI) return;
+    conversationExport?.sync(); if (!conversationRail || !conversationsUI) return;
     const live = new Set(lastLoadedTasks.filter(task => ["pending", "running"].includes(task.status) && !cleanupPendingTask(task) && task.conversation_id).map(task => task.conversation_id));
     const cleanup = new Set(lastLoadedTasks.filter(task => cleanupPendingTask(task) && task.conversation_id).map(task => task.conversation_id));
     conversationsUI.render(conversationRail, live, cleanup);
@@ -1196,7 +1196,7 @@
     if (queueNext && currentView.type === "project" && !currentConversationId) { showNotice(currentLang === "en" ? "Waiting for the active conversation; draft kept." : "正在等待当前会话就绪，草稿已保留。",true); return; }
     if (!dispatchAvailable()) return;
     const project = currentProject, target = currentView.type === "bot" ? currentView.id : conversationTarget();
-    const draftID = draftKey(project.id), navigation = chatNavigation, attachmentSnapshot = chatAttachments?.capture();
+    const draftID = draftKey(project.id), navigation = chatNavigation;
     composerDrafts.set(draftID, draft);
     const success = /^\/(?:[a-z0-9-]+(?:\s|$)|$)/i.test(desc) ? await mainContextUI()?.submit(desc) : null;
     if (success !== null && success !== undefined) { // null: a /skill-name message is sent normally
@@ -1210,20 +1210,20 @@
     if (!queueNext && !isSingleBotChat() && activeTaskIDs.size > 0) { showNotice(currentLang === "en" ? "This conversation is still working. Choose Queue for next turn; draft kept." : "当前对话仍在执行；可选择排队到下一轮，草稿已保留。", true); return; }
     const replying = dispatchEmployee(target);
     if (mainContext?.isBusy() || navigation !== chatNavigation || !dispatchAvailable(target) || target !== dispatchTarget()) return;
-    // Earlier turns of this conversation reach the Bot as a bounded server-side recap.
-    const taskDesc = desc;
     const botSubmission = currentView.type === "bot", conversationID = botSubmission ? "" : currentConversationId;
-    dispatchBusy = true;
-    updateSendStopButton();
-    const timeline = document.getElementById("chat-timeline"), sendReceipt = conversationUI?.sending(timeline, currentLang === "en", {text:desc,name:replying?employeeDisplayName(replying):target,avatar:node=>mountBotAvatar(node,replying,24)});
-    pendingSendReceipt = {node:sendReceipt,scope:draftID,navigation};
-    setupTimelineScroll().resume();
+    let sendReceipt; dispatchBusy = true; updateSendStopButton();
     try {
+      const stillCurrent = () => navigation === chatNavigation && draftID === draftKey() && !historyMutationBusy() && !isLoopConversation() &&
+        target === dispatchTarget() && replying?.id === dispatchEmployee(target)?.id && dispatchAvailable(target);
+      const attachmentSnapshot = chatAttachments?.hasLocalDrafts?.() ? await chatAttachments.prepareForSend(stillCurrent) : chatAttachments?.capture();
+      if (attachmentSnapshot === null || !stillCurrent()) return;
+      sendReceipt = conversationUI?.sending(document.getElementById("chat-timeline"), currentLang === "en", {text:desc,name:replying?employeeDisplayName(replying):target,avatar:node=>mountBotAvatar(node,replying,24)});
+      pendingSendReceipt = {node:sendReceipt,scope:draftID,navigation}; setupTimelineScroll().resume();
       const response = await apiFetch("/api/tasks", {
         method: "POST", body: {
           project_id: project.id, attachment_ids: attachmentSnapshot?.ids || [],
           assigned_employee_id: replying.id,
-          channel: currentView.type === "bot" ? "direct" : "project", conversation_id: conversationID || undefined, title: desc.slice(0, 60), description: taskDesc, mode: target === "team" ? "leader" : "direct"
+          channel: botSubmission ? "direct" : "project", conversation_id: conversationID || undefined, title: desc.slice(0, 60), description: desc, mode: target === "team" ? "leader" : "direct"
         }
       });
       if (!response.ok) {
@@ -1541,10 +1541,9 @@
     ref.card.classList.toggle("is-running", running);
     ref.typingCursor.style.display = "none";
     const terminal = ["completed", "failed", "cancelled", "interrupted"].includes(status);
-    if (terminal) ref.sumContent.dataset.final = "true";
-    else delete ref.sumContent.dataset.final;
-    const badgeStatus = cleanup ? "interrupted" : status;
-    if (ref.badge.dataset.status !== badgeStatus) renderBadgeContent(ref.badge, badgeStatus);
+    if (terminal && !ref.completionUnconfirmed) ref.sumContent.dataset.final = "true"; else delete ref.sumContent.dataset.final;
+    const badgeStatus = cleanup ? "interrupted" : ref.completionUnconfirmed ? "completion_unconfirmed" : status;
+    if (ref.badge.dataset.status !== badgeStatus || ref.completionUnconfirmed) renderBadgeContent(ref.badge, badgeStatus);
     if (cleanup) ref.badge.textContent = t(`phase_${ref.phase}`);
     ref.badge.hidden = !terminal && !cleanup;
     if (summary) {
@@ -1664,7 +1663,7 @@
         const split=plans.length&&Number.isInteger(entry.planAt)&&range?{headSpeech:range(words,0,entry.planAt),tailSpeech:range(words,entry.planAt)}:null;
         if(split){split.head=split.headSpeech.map(block=>block.text).join("");split.tail=split.tailSpeech.map(block=>block.text).join("");}
         ref.speech=split?split.headSpeech:words;
-        ref.lastSummary=entry.text;
+        ref.lastSummary=entry.text; ref.completionUnconfirmed=entry.outcome==="completion_unconfirmed";
         applyTaskState(ref,entry.status,entry.text);
         if(!entry.text)renderMessageBody(ref,stoppedText(ref,entry.text));
         if(!entry.text&&["pending","running"].includes(entry.status))renderMessageBody(ref, "");
@@ -1692,7 +1691,7 @@
           if (split?.tail) ref.typingCursor.style.display = "none";
         }
         const hasContent = words.some(block=>String(block.text||"").trim()) || entry.images?.length || entry.pendingImages?.length;
-        const mainPresence = !task.parent_id && !!entry.activity;
+        const mainPresence = !task.parent_id && (!!entry.activity || !!entry.outcome);
         ref.card.classList.toggle("plan-only", !hasContent && boardCount > 0 && !mainPresence);
         ref.card.classList.toggle("plan-first", !!split && !split.head);
         ref.card.hidden = !hasContent && !boardCount && !mainPresence && ref.recoveryActions.hidden;
@@ -1735,7 +1734,7 @@
       badge.appendChild(label);
     } else {
       const label = document.createElement("span");
-      label.textContent = status === "cancelled" ? t("stopped") : (t(`status_${status}`) || status);
+      label.textContent = status === "completion_unconfirmed" ? window.BotsTeamMessageProjection.completionUnconfirmedLabel(currentLang==="en") : status === "cancelled" ? t("stopped") : (t(`status_${status}`) || status);
       badge.appendChild(label);
     }
   }
@@ -2035,7 +2034,7 @@
     let mutatesFiles=false;
     if(ev.type==="tool_execution_end"){try{mutatesFiles=["write","edit","bash"].includes(JSON.parse(ev.payload).toolName);}catch{}}
     if(terminal||mutatesFiles)scheduleWorkspaceRefresh();
-    if(steerEvent || ["auto_retry_start","auto_retry_end","image_generated","run_starting","startup_phase","run_ready","text_delta","thinking_delta","assistant_message_start","assistant_message_end","team_plan","todo_update","tool_execution_start","tool_execution_end","task_phase","loop_round","remote_execution","remote_cleanup_confirmed","remote_cleanup_external","compaction_summary"].includes(ev.type)||ev.type.startsWith("permission_")||ev.type.startsWith("question_")||terminal)scheduleTimelineRender();
+    if(steerEvent || ["auto_retry_start","auto_retry_end","image_generated","run_starting","startup_phase","run_ready","text_delta","thinking_delta","assistant_message_start","assistant_message_end","team_plan","todo_update","tool_execution_start","tool_execution_end","task_phase","loop_round","remote_execution","remote_cleanup_confirmed","remote_cleanup_external","compaction_summary"].includes(ev.type)||ev.run_id&&["context_usage","model_observation"].includes(ev.type)||ev.type.startsWith("permission_")||ev.type.startsWith("question_")||terminal)scheduleTimelineRender();
     return replay && changesTasks; // One catch-up at the boundary, not one per historical event.
   }
 
@@ -2421,6 +2420,9 @@
     // Quick Attach Menu
     const attachBtn = document.getElementById("btn-quick-attach");
     const attachMenu = document.getElementById("quick-attach-menu");
+    conversationExport = window.BotsTeamConversationExport?.mount({api:apiFetch, language:()=>currentLang, notice:showNotice, projectName:projectDisplayName,
+      view:()=>({project:currentProject, employee:currentView.type==="bot"?currentView.id:"", conversation:currentConversationId, chat:conversationsUI?.current(), navigation:chatNavigation, mayRead:!historyMutationBusy(), legacy:isDirectoryless()||!!timelineLoad?.conversations}),
+      botName:id=>{const bot=employees.find(member=>member.id===id);return bot?employeeDisplayName(bot):"";}, clearNotice:version=>{if(noticeVersion===version)showNotice("");}, closeMenu:()=>{setAttachMenu(false);attachBtn?.focus?.({preventScroll:true});}});
     attachBtn?.addEventListener("click", e => {
       e.stopPropagation(); // the document handler below would close it again
       const open = attachMenu?.style.display === "none";

@@ -17,7 +17,12 @@ import (
 
 const windowsVaultShare = windows.FILE_SHARE_READ | windows.FILE_SHARE_WRITE
 
-var windowsVaultHomes sync.Map // lowercase fixed home -> identity protected by the live lease
+type windowsLeaseHome struct {
+	id     windowsFileID
+	native bool
+}
+
+var windowsVaultHomes sync.Map // lowercase fixed home -> windowsLeaseHome protected by the live lease
 var deletingWindowsAccount = regexp.MustCompile(`^\.deleting-(a-[a-f0-9]{32})-[a-f0-9]{24}$`)
 var errWindowsVaultInUse = errors.New("Antigravity account storage is in use by another BotsTeam process")
 var errWindowsVaultOccupied = errors.New("Antigravity account files are in use; the account was not deleted. Close remaining Antigravity processes and try again")
@@ -134,12 +139,12 @@ func openAccountVault(dir string) (string, func() error, error) {
 	if err := recoverWindowsAccountLocked(filepath.Dir(dir), id); err != nil {
 		return "", nil, err
 	}
-	return openWindowsVaultLocked(dir, false)
+	return openWindowsVaultLocked(dir, false, list.account(id).ProfileLayout == windowsNativeProfileLayout)
 }
 
 // Caller holds the registry guard. For a new, unpublished ID never accept a
 // preexisting directory. Prepare and lease the vault before publishing it.
-func openWindowsVaultLocked(dir string, fresh bool) (string, func() error, error) {
+func openWindowsVaultLocked(dir string, fresh, native bool) (string, func() error, error) {
 	if !accountIDPattern.MatchString(filepath.Base(dir)) {
 		return "", nil, errors.New("invalid Antigravity account ID")
 	}
@@ -199,8 +204,12 @@ func openWindowsVaultLocked(dir string, fresh bool) (string, func() error, error
 		return "", nil, err
 	}
 	tmp := filepath.Join(home, "tmp")
-	profile := filepath.Join(home, "profile")
-	for _, path := range []string{profile, filepath.Join(profile, acpAppDataDir), tmp} {
+	profile, appDir := accountProfilePaths(home, native)
+	paths := []string{profile, filepath.Join(profile, appDir), tmp}
+	if native {
+		paths = append(paths, filepath.Join(home, "AppData"), filepath.Join(home, "AppData", "Roaming"), filepath.Join(home, "AppData", "Local"))
+	}
+	for _, path := range paths {
 		if err = safefile.EnsurePrivateDir(path); err != nil {
 			return "", nil, err
 		}
@@ -222,7 +231,7 @@ func openWindowsVaultLocked(dir string, fresh bool) (string, func() error, error
 		}
 	}
 	key := strings.ToLower(home)
-	windowsVaultHomes.Store(key, id)
+	windowsVaultHomes.Store(key, windowsLeaseHome{id: id, native: native})
 	success = true
 	close := sync.OnceFunc(func() {
 		windowsVaultHomes.Delete(key)
@@ -267,7 +276,7 @@ func (m *Manager) prepareNewAccountVault() (func(), error) {
 	if m.root().pool.openVault != nil {
 		return nil, nil // test or externally supplied vault boundary
 	}
-	home, detach, err := openWindowsVaultLocked(m.dir, true)
+	home, detach, err := openWindowsVaultLocked(m.dir, true, m.windowsNativeProfile())
 	if err != nil {
 		return nil, err
 	}
@@ -407,24 +416,25 @@ func (m *Manager) recoverDeletedAccounts() {
 
 const forceFileTokenEnv = "AGY_CLI_FORCE_FILE_TOKEN_STORAGE"
 
-func requireWindowsAccountHome(home string) error {
-	wanted, ok := windowsVaultHomes.Load(strings.ToLower(home))
+func windowsAccountHome(home string) (windowsLeaseHome, error) {
+	value, _ := windowsVaultHomes.Load(strings.ToLower(home))
+	wanted, ok := value.(windowsLeaseHome)
 	f, current, err := windowsOpenPath(home, true, windows.FILE_READ_ATTRIBUTES, windowsVaultShare)
 	if f != nil {
 		defer f.Close()
 	}
-	if !ok || err != nil || current != wanted || safefile.CheckPrivateDir(home) != nil {
-		return errors.New("Antigravity requires a live private account lease")
+	if !ok || err != nil || current != wanted.id || safefile.CheckPrivateDir(home) != nil {
+		return windowsLeaseHome{}, errors.New("Antigravity requires a live private account lease")
 	}
-	return nil
+	return wanted, nil
 }
 
 func isolateUsageCommand(cmd *exec.Cmd, home, usageHome string) error {
 	if !quotaInvocation(cmd) || cmd.Dir != usageHome {
 		return errQuotaIsolation
 	}
-	if err := requireWindowsAccountHome(home); err != nil {
-		return err
+	if lease, err := windowsAccountHome(home); err != nil || lease.native {
+		return errQuotaIsolation
 	}
 	tmp, err := quotaTempPath(home, usageHome)
 	if err != nil {
@@ -441,10 +451,11 @@ func isolateAccountCommand(cmd *exec.Cmd, home string) error {
 	if !filepath.IsAbs(cmd.Path) || len(cmd.Args) < 2 {
 		return errors.New("Antigravity requires an absolute executable path")
 	}
-	if err := requireWindowsAccountHome(home); err != nil {
+	lease, err := windowsAccountHome(home)
+	if err != nil {
 		return err
 	}
-	profile := filepath.Join(home, "profile")
+	profile, appDir := accountProfilePaths(home, lease.native)
 	var seenProfile, seenAppDir bool
 	for i, arg := range cmd.Args[1:] {
 		name, _, inline := strings.Cut(arg, "=")
@@ -455,17 +466,19 @@ func isolateAccountCommand(cmd *exec.Cmd, home string) error {
 			}
 			seenProfile = true
 		case "--app-data-dir":
-			if seenAppDir || inline || arg != "--app-data-dir" || i+2 >= len(cmd.Args) || cmd.Args[i+2] != acpAppDataDir {
+			if seenAppDir || inline || arg != "--app-data-dir" || i+2 >= len(cmd.Args) || cmd.Args[i+2] != appDir {
 				return errors.New("Antigravity requires the fixed account app data directory")
 			}
 			seenAppDir = true
 		}
 	}
-	if !seenProfile || !seenAppDir || safefile.CheckPrivateDir(profile) != nil || safefile.CheckPrivateDir(filepath.Join(profile, acpAppDataDir)) != nil {
+	if !seenProfile || !seenAppDir || safefile.CheckPrivateDir(profile) != nil || safefile.CheckPrivateDir(filepath.Join(profile, appDir)) != nil {
 		return errors.New("Antigravity requires a private account profile")
 	}
-	var err error
 	cmd.Env, err = windowsAccountEnvironment(cmd.Env, home, profile)
+	if err == nil && lease.native {
+		cmd.Env = windowsNativeEnvironment(cmd.Env, home, profile)
+	}
 	return err
 }
 

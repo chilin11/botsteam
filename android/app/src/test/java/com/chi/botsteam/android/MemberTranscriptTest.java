@@ -7,16 +7,16 @@ import static org.junit.Assert.*;
 
 public class MemberTranscriptTest {
     private static ChatState.Run run() { return new ChatState.Run("t:r", "t", "r", 1); }
-    private static void say(ChatState.Run r, int order, String text) { r.append(r.text, text, order, "time" + order); }
+    private static void say(ChatState.Run r, int order, String text) { r.append(ChatState.Kind.SPEECH, text, order, "time" + order); }
     private static ChatState.Message source(ChatState.Run r, String status) {
         return new ChatState.Message("t:r", "t", "r", false, r == null ? "" : r.reply, "member", status, r).member(true);
     }
     private static List<ChatState.Message> rows(ChatState.Message m, String headline, String summary) {
-        List<ChatState.Message> out = new ArrayList<>(); MemberTranscript.add(out, m, headline, summary); return out;
+        List<ChatState.Message> out = new ArrayList<>(); RunTranscript.add(out, m, headline, summary); return out;
     }
-    @Test public void liveRowsFollowRealBoundariesNotTokensThinkingOrRepeatedStarts() {
+    @Test public void liveSpeechFollowsMessageBoundariesNotTokensOrRepeatedStarts() {
         ChatState.Run r = run(); r.boundary(1, false); say(r, 2, "开");
-        r.append(r.thinking, "thinking", 3, ""); r.boundary(1, false); r.boundary("2", false); r.boundary(0, true); say(r, 4, "工");
+        r.boundary(1, false); r.boundary("2", false); r.boundary(0, true); say(r, 4, "工");
         r.boundary(1, true); r.boundary(2, false); say(r, 7, ""); say(r, 8, "查明原因");
         r.tool("c", 9, "t9"); r.tools.put("c", null); r.tool("c", 10, "t10"); say(r, 11, "开始修复");
         List<ChatState.Message> a = rows(source(r, "running"), "", "");
@@ -24,6 +24,31 @@ public class MemberTranscriptTest {
         assertEquals("查明原因", a.get(1).text); assertEquals("t:r:part:8", a.get(1).key);
         assertEquals(List.of("c"), a.get(2).calls); assertEquals("开始修复", a.get(3).text); assertNull(a.get(3).conclusion);
         assertTrue(a.get(0).historical); assertFalse(a.get(3).historical);
+    }
+    @Test public void thoughtSegmentsKeepFirstEventTimeAndStayOutOfSpeechAcrossSettle() {
+        for (boolean member : List.of(true, false)) {
+            ChatState.Run r = run();
+            r.append(ChatState.Kind.THOUGHT, "First", 2, "t2"); r.append(ChatState.Kind.THOUGHT, " phase", 3, "t3");
+            say(r, 4, "Checking."); r.tool("read", 5, "t5"); r.tools.put("read", null);
+            r.append(ChatState.Kind.THOUGHT, "Second", 6, "t6"); r.tool("read", 7, "t7");
+            r.append(ChatState.Kind.THOUGHT, "Third", 8, "t8"); say(r, 9, "Done.");
+            r.reply = "Checking.Done.";
+            List<ChatState.Message> a = rows(source(r, "completed").member(member), "", "");
+            assertEquals(6, a.size()); assertEquals("t2", a.get(0).time); assertEquals(2, a.get(0).order);
+            assertEquals("First phase", a.get(0).thought.text.toString()); assertEquals("", a.get(0).text);
+            assertNull(a.get(0).conclusion); assertEquals("Checking.", a.get(1).text); assertEquals(List.of("read"), a.get(2).calls);
+            assertEquals("Second", a.get(3).thought.text.toString()); assertEquals("Third", a.get(4).thought.text.toString());
+            assertEquals("Done.", member ? a.get(5).conclusion : a.get(5).text); assertEquals("Checking.Done.", r.text.toString());
+            assertNull(a.get(5).thought); assertFalse(a.get(5).historical);
+        }
+    }
+    @Test public void terminalAfterThoughtDoesNotRepeatEarlierSpeechAndMissingTimeIsNotGuessed() {
+        ChatState.Run r = run(); say(r, 2, "Checking."); r.append(ChatState.Kind.THOUGHT, "Later", 3, "");
+        r.reply = "Checking."; r.settledOrder = 5; r.settledTime = "t5";
+        List<ChatState.Message> a = rows(source(r, "completed").member(false).at("t1"), "", "");
+        assertEquals(2, a.size()); assertEquals("", a.get(1).time); assertEquals("", a.get(1).text);
+        r.reply += "Done."; a = rows(source(r, "completed").member(false), "", "");
+        assertEquals(3, a.size()); assertEquals("Done.", a.get(2).text); assertEquals("t5", a.get(2).time);
     }
     @Test public void settleKeepsOpeningAndReusesFinalRowWithLosslessOriginal() {
         ChatState.Run r = run(); r.boundary(1, false); say(r, 2, "I’ll inspect the parser.");
@@ -93,5 +118,15 @@ public class MemberTranscriptTest {
             assertEquals(report, last.text); assertEquals("以下是调研结论。", last.conclusion);
         }
         assertFalse(MemberTranscript.longSpeech("开始调研。"));
+    }
+    @Test public void unconfirmedReplyShowsCapturedTextOnceAndNeverClaimsDelivery() {
+        ChatState.Run r = run(); r.unconfirmed = true; r.captured = "Checked. Actual result.";
+        say(r, 2, "Checked."); r.tool("t", 3, "t3"); r.settledOrder = 4;
+        List<ChatState.Message> parts = rows(source(r, "interrupted").member(false), "", "");
+        assertEquals(3, parts.size());
+        assertEquals("Checked.", parts.get(0).text);
+        assertEquals(" Actual result.", parts.get(2).text);
+        assertTrue(parts.get(2).notice(false).contains("Result unconfirmed"));
+        assertTrue(parts.get(0).notice(false).isEmpty());
     }
 }

@@ -32,6 +32,26 @@ test('project file links reject traversal, protocols, query and foreign roots',(
   for(const raw of ['../x','%2e%2e/x','https://x/a','javascript:alert(1)','/work/AB/x','a?token=x','a\\b','a%00b']) assert.equal(local(raw,'/work/A'),null,raw);
   assert.equal(local('/work/A/assets/a.svg','/work/A'),'assets/a.svg');assert.equal(local('./index.html#top'),'index.html');
 });
+test('chat links to indexed extensionless files with Windows and POSIX separators',()=>{
+  const {context}=fixture(), {render}=context.window.BotsTeamMessages;
+  const files=new Set(['src/Makefile','outside/Makefile']);
+  const links=(root,raw)=>{
+    const el=new Element();
+    render(el,raw,{root,files,open(){}});
+    return descendants(el).filter(child=>child.className?.includes('message-file-link')).map(child=>child.dataset.artifactPath);
+  };
+  const tests=[['C:\\work','src\\Makefile',true],['C:\\work','C:\\work\\src\\Makefile:12:2',true],
+    ['C:\\work','src/Makefile',true],['\\\\nas\\work','\\\\nas\\work\\src\\Makefile',true],
+    ['/work','src/Makefile',true],['/work','src\\Makefile',false],['C:\\work','..\\outside\\Makefile',false],
+    ['C:\\work','D:\\work\\src\\Makefile',false],['C:\\work','src\\Unknown',false]];
+  for(const [root,raw,valid] of tests){
+    const expected=valid?['src/Makefile']:[];
+    assert.deepEqual(links(root,'`'+raw+'`'),expected,raw);
+    // A literal UNC prefix belongs in a code span: in plain Markdown, two
+    // leading backslashes are an escape for one backslash.
+    if(!raw.startsWith('\\\\')) assert.deepEqual(links(root,raw),expected,raw);
+  }
+});
 test('safe Markdown keeps file buttons and native web links; left-click remains in-app and right-click is explicit', () => {
   const f = fixture(), container = new Element(), opens = [], webUrls = [], menus = [];
   f.context.window.BotsTeamMessages.render(container, '<img src=x onerror=alert(1)>\n[page](./index.html)\n[missing](gone.html)\n[external](https://x)\n```html\n<script>bad()</script>\n```',

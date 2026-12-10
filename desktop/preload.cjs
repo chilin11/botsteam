@@ -13,6 +13,7 @@ if (process.isMainFrame) {
     appUIReady: { postMessage: () => ipcRenderer.invoke('botsteam:ui-ready') },
     copyRemoteAccessToken: { postMessage: value => ipcRenderer.invoke('botsteam:copy-remote-token', value) },
     copyRemoteConnection: { postMessage: value => ipcRenderer.invoke('botsteam:copy-remote-connection', value) },
+    saveConversationExport: { postMessage: value => ipcRenderer.invoke('botsteam:save-conversation-export', value) },
     browserPanel: { postMessage: value => ipcRenderer.invoke('botsteam:browser-panel', value) },
     webLinkMenu: { postMessage: value => ipcRenderer.invoke('botsteam:web-link-menu', value) },
     openWebExternal: { postMessage: value => ipcRenderer.invoke('botsteam:open-web-external', value) },

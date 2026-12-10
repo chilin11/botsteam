@@ -49,5 +49,23 @@ final class DraftStore {
     void setLastView(String origin, JSONObject view) {
         preferences.edit().putString("view:" + key(origin, "", ""), view == null ? "{}" : view.toString()).apply();
     }
-    void clear() { while (drafts.keys().hasNext()) drafts.remove(drafts.keys().next()); preferences.edit().clear().apply(); }
+    private JSONObject receipts() {
+        try { return new JSONObject(preferences.getString("send_receipts", "{}")); }
+        catch (Exception error) { return new JSONObject(); }
+    }
+    synchronized JSONObject readReceipt(String scope) { return receipts().optJSONObject(scope); }
+    /** Persist IDs and a draft digest before a write, never the message, files or credentials. */
+    synchronized boolean saveReceipt(String scope, JSONObject value) {
+        try {
+            JSONObject receipts = receipts(); receipts.remove(scope); receipts.put(scope, value);
+            while (receipts.length() > 50) receipts.remove(receipts.keys().next());
+            return preferences.edit().putString("send_receipts", receipts.toString()).commit();
+        } catch (Exception error) { return false; }
+    }
+    synchronized void clearReceipt(String scope, String id) {
+        JSONObject receipts = receipts(), saved = receipts.optJSONObject(scope);
+        if (saved == null || !id.equals(saved.optString("id"))) return;
+        receipts.remove(scope); preferences.edit().putString("send_receipts", receipts.toString()).apply();
+    }
+    synchronized void clear() { while (drafts.keys().hasNext()) drafts.remove(drafts.keys().next()); preferences.edit().clear().apply(); }
 }

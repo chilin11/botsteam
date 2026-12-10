@@ -17,6 +17,7 @@ const { webLinkMenu, openWebExternal } = require('./external-links.cjs');
 const { fileLinkMenu, fileAction, managerName } = require('./file-actions.cjs');
 const { attachTextMenu } = require('./text-menu.cjs');
 const { installUIPermissions } = require('./ui-permissions.cjs');
+const { conversationExport } = require('./conversation-export.cjs');
 
 // Downloads are limited to explicit workspace files and persisted generated images.
 function downloadAllowed(url, baseURL) {
@@ -251,6 +252,7 @@ async function createWindow() {
   ipc('botsteam:ui-ready', () => { resolveInterface(); return { ok: true }; });
   ipc('botsteam:copy-remote-token', value => copyRemoteAccessToken(value, clipboard));
   ipc('botsteam:copy-remote-connection', value => copyRemoteConnection(value, clipboard));
+  ipc('botsteam:save-conversation-export', conversationExport({dialog, window:() => win, downloads:() => app.getPath('downloads')}));
   ipc('botsteam:choose-directory', async value => {
     if (choosingDirectory) throw new Error('A folder selection is already open');
     choosingDirectory = true;

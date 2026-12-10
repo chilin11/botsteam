@@ -19,11 +19,12 @@ final class ChatState {
     }
     final ProjectData common;
     long cursor;
-    boolean streamLimited;
+    boolean streamLimited, mobileGap;
+    int taskSyncGeneration = -1;
     /** True once a task snapshot arrived; an empty transcript before that is "loading", not "empty". */
     boolean loaded, tasksFailed;
     /** True once the event stream reached its replay boundary (or gave up waiting for it). */
-    boolean replayed;
+    boolean replayed, replayComplete;
     final LinkedHashMap<String, JSONObject> tasks = new LinkedHashMap<>();
     final LinkedHashMap<String, Run> runs = new LinkedHashMap<>();
     private final Map<String, StartupNotice> startupFailures = new LinkedHashMap<>();
@@ -107,8 +108,8 @@ final class ChatState {
         if (type.startsWith("steer_")) {
             if (steering.event(event)) {
                 JSONObject owner = tasks.get(task);
-                if (owner != null) for (Run run : runs.values()) if (belongs(tasks.get(run.task), string(owner, "conversation_id"),
-                        string(owner, "assigned_employee_id"), string(owner, "channel").equals("direct"))) run.speechBreak = true;
+                for (Run run : runs.values()) if (run.task.equals(task) || !conversation.isEmpty() || owner != null && belongs(tasks.get(run.task),
+                        string(owner, "conversation_id"), string(owner, "assigned_employee_id"), string(owner, "channel").equals("direct"))) run.speechBreak = true;
             }
             return;
         }
@@ -117,6 +118,8 @@ final class ChatState {
         if (type.startsWith("permission_") || type.startsWith("question_")) {
             InboxSnapshot<JSONObject> inbox = type.startsWith("permission_") ? permissions : questions;
             inbox.changed();
+            Run interrupted = runs.get(task + ":" + runId);
+            if (interrupted != null) interrupted.textBreak = true;
             JSONObject value = json(payload); if (!string(value, "id").isEmpty()) inbox.rows.put(string(value, "id"), value); return;
         }
         if (type.equals("team_plan")) {
@@ -135,7 +138,7 @@ final class ChatState {
                 startupSnapshotPending = true;
             return;
         }
-        if (task.isEmpty() || runId.isEmpty()) return;
+        if (task.isEmpty() || runId.isEmpty() || type.equals("mobile_event_omitted")) return;
         String key = task + ":" + runId;
         Run run = runs.get(key);
         if (run == null) { run = new Run(key, task, runId, id); runs.put(key, run); }
@@ -144,10 +147,13 @@ final class ChatState {
         switch (type) {
             case "assistant_message_start": case "assistant_message_end":
                 run.boundary(json(payload).opt("index"), type.equals("assistant_message_end")); break;
-            case "text_delta": run.append(run.text, payload, id, string(event, "created_at")); break;
-            case "thinking_delta": run.append(run.thinking, payload, id, string(event, "created_at")); break;
+            case "text_delta": run.append(Kind.SPEECH, payload, id, run.lastTime); break;
+            case "thinking_delta": run.append(Kind.THOUGHT, payload, id, run.lastTime); break;
             case "run_starting": run.employee = payload; break;
-            case "task_phase": run.phase = string(json(payload), "phase"); break;
+            case "task_phase":
+                run.phase = string(json(payload), "phase");
+                if (run.phase.equals("waiting_children")) run.textBreak = true;
+                break;
             case "model_fallback": case "model_fallback_skipped": {
                 JSONObject f = json(payload);
                 String from = modelRef(f, "from_provider", "from_model"), to = modelRef(f, "to_provider", "to_model");
@@ -169,7 +175,15 @@ final class ChatState {
                 JSONObject tool = json(payload); String call = string(tool, "toolCallId");
                 if (!call.isEmpty()) { run.tool(call, id, string(event, "created_at")); run.tools.put(call, mergeTool(run.tools.get(call), tool)); } break;
             case "task_completed": case "task_failed": case "task_cancelled": case "task_interrupted":
+                if (run.unconfirmed) break; // The first durable unconfirmed outcome is terminal.
                 JSONObject result = json(payload); run.status = type.substring(5); run.retryActive = false;
+                JSONObject diagnosis = result.optJSONObject("pi_failure");
+                if (type.equals("task_interrupted") && string(result, "outcome").equals("completion_unconfirmed")
+                        && string(diagnosis, "source").equals("transport") && string(diagnosis, "code").equals("stdout_record_too_large")
+                        && !result.has("reply") && (!result.has("status") || string(result, "status").equals("interrupted"))) {
+                    run.unconfirmed = true;
+                    run.captured = string(result, "captured_reply");
+                }
                 run.settledOrder = id; run.settledTime = run.lastTime;
                 String reply = string(result, "reply");
                 if (!reply.isEmpty()) run.reply = reply;
@@ -220,14 +234,23 @@ final class ChatState {
         List<Message> out = new ArrayList<>();
         List<JSONObject> ordered = new ArrayList<>(tasks.values());
         ordered.sort(Comparator.comparing((JSONObject task) -> string(task, "created_at")).thenComparing(task -> string(task, "id")));
+        // Index once, rather than walking every run and ancestor again for every round.
+        Map<String, String> roots = new java.util.HashMap<>();
+        Map<String, List<JSONObject>> tasksByRoot = new java.util.HashMap<>();
+        Map<String, List<Run>> runsByRoot = new java.util.HashMap<>();
+        for (JSONObject item : ordered) {
+            String id = string(item, "id");
+            String owner = roots.computeIfAbsent(id, this::root);
+            tasksByRoot.computeIfAbsent(owner, ignored -> new ArrayList<>()).add(item);
+        }
+        for (Run run : runs.values()) runsByRoot.computeIfAbsent(roots.computeIfAbsent(run.task, this::root), ignored -> new ArrayList<>()).add(run);
         for (JSONObject task : ordered) {
             if (!string(task, "parent_id").isEmpty() || !belongs(task, conversation, bot, direct)) continue;
             String taskId = string(task, "id");
             String request = MobileFeatures.requestDisplay(string(task, "description"), zh);
             if (request.isEmpty()) request = string(task, "title");
             out.add(new Message("user:" + taskId, taskId, "", true, request, "", "", null).at(string(task, "created_at")));
-            List<Run> turn = new ArrayList<>();
-            for (Run run : runs.values()) if (root(run.task).equals(taskId)) turn.add(run);
+            List<Run> turn = runsByRoot.getOrDefault(taskId, new ArrayList<>());
             turn.sort(Comparator.comparingLong(run -> run.firstId));
             Map<String, Run> latest = new LinkedHashMap<>();
             for (Run run : turn) latest.put(run.task, run);
@@ -247,8 +270,8 @@ final class ChatState {
                     text = string(owner, "result_summary");
                     if (text.isEmpty()) text = string(owner.optJSONObject("handoff"), "headline");
                 }
-                if (text.isEmpty() && terminal(status) && run.tools.isEmpty() && run.thinking.length() == 0 && run.fallback == null
-                        && (!status.equals("failed") || prior)) continue;
+                if (text.isEmpty() && terminal(status) && run.tools.isEmpty() && run.thinkingChars == 0 && run.fallback == null
+                        && !run.unconfirmed && (!status.equals("failed") || prior)) continue;
                 Message message = new Message(run.key, run.task, run.id, false, text, string(owner, "assigned_employee_id"), status, run)
                         .member(member).at(run.time.isEmpty() ? string(owner, "created_at") : run.time);
                 message.historical = prior;
@@ -259,9 +282,8 @@ final class ChatState {
             }
             spoken.sort(Comparator.comparingLong(m -> m.order));
             out.addAll(spoken);
-            for (JSONObject member : ordered) {
+            for (JSONObject member : tasksByRoot.get(taskId)) {
                 String id = string(member, "id");
-                if (!root(id).equals(taskId)) continue;
                 if (represented.contains(id)) continue;
                 String status = string(member, "status"), summary = string(member, "result_summary");
                 if (latest.containsKey(id) && !status.equals("failed")) continue;
@@ -277,17 +299,19 @@ final class ChatState {
         return steering.messages(this, out, conversation, bot, direct);
     }
     private static void project(List<Message> out, Message message, JSONObject owner) {
-        if (!message.member) { out.add(message); return; }
         JSONObject handoff = owner == null ? null : owner.optJSONObject("handoff");
-        MemberTranscript.add(out, message, string(handoff, "headline"), string(owner, "result_summary"));
+        RunTranscript.add(out, message, string(handoff, "headline"), string(owner, "result_summary"));
     }
     static final class Run {
         final String key, task, id;
         final long firstId;
         String employee = "", phase = "", status = "", reply = "", summary = "";
-        final StringBuilder text = new StringBuilder(), thinking = new StringBuilder();
+        final StringBuilder text = new StringBuilder();
+        boolean unconfirmed;
+        String captured = "";
+        int thinkingChars; // The actual thinking text is stored only in its chronological segments.
         final Map<String, JSONObject> tools = new LinkedHashMap<>();
-        /** Arrival order of speech and tool calls, so tool groups fold between paragraphs. */
+        /** First observed event order/time of each stretch; tool results update the original call. */
         final List<Segment> segments = new ArrayList<>();
         ProviderNotice retry, failure;
         /** {from, to, code, skipped reason} of a same-Bot model fallback on this Run, or null. */
@@ -301,6 +325,10 @@ final class ChatState {
         long lastId;
         String time = "", lastTime = "";
         Run(String key, String task, String id, long firstId) { this.key = key; this.task = task; this.id = id; this.firstId = firstId; }
+        boolean thinkingNow(Segment segment) {
+            return segment != null && segment.kind == Kind.THOUGHT && !segments.isEmpty() && segments.get(segments.size() - 1) == segment
+                    && !textBreak && !speechBreak && !retryActive && !phase.equals("waiting_children");
+        }
         void boundary(Object ordinal, boolean end) {
             if (!(ordinal instanceof Integer || ordinal instanceof Long)) return;
             long index = ((Number) ordinal).longValue();
@@ -308,38 +336,35 @@ final class ChatState {
             if (end || index != messageIndex) textBreak = true;
             messageIndex = index;
         }
-        void append(StringBuilder builder, String delta, long order, String time) {
+        void append(Kind kind, String delta, long order, String time) {
             if (delta.isEmpty()) return;
-            if (builder.length() + delta.length() <= 4 * 1024 * 1024) {
-                builder.append(delta);
-                if (builder == text) {
-                    Segment last = segments.isEmpty() ? null : segments.get(segments.size() - 1);
-                    if (speechBreak || textBreak || last == null || last.calls != null) {
-                        last = new Segment(false, order, time); last.messageIndex = messageIndex; segments.add(last);
-                    }
-                    speechBreak = textBreak = false;
-                    last.text.append(delta);
-                }
+            if (delta.length() > 4 * 1024 * 1024 - (kind == Kind.THOUGHT ? thinkingChars : text.length())) { truncated = true; return; }
+            if (kind == Kind.THOUGHT) thinkingChars += delta.length(); else text.append(delta);
+            Segment last = segments.isEmpty() ? null : segments.get(segments.size() - 1);
+            if (speechBreak || textBreak || last == null || last.kind != kind) {
+                last = new Segment(kind, order, time); last.messageIndex = messageIndex; segments.add(last);
             }
-            else truncated = true;
+            speechBreak = textBreak = false;
+            last.text.append(delta);
         }
         void tool(String call, long order, String time) {
             textBreak = true;
             if (tools.containsKey(call)) return;
             Segment last = segments.isEmpty() ? null : segments.get(segments.size() - 1);
-            if (speechBreak || last == null || last.calls == null) { last = new Segment(true, order, time); segments.add(last); }
+            if (speechBreak || last == null || last.calls == null) { last = new Segment(Kind.TOOLS, order, time); segments.add(last); }
             speechBreak = false;
             last.calls.add(call);
         }
     }
-    /** One stretch of consecutive speech (text) or consecutive tool calls (calls). */
+    enum Kind { SPEECH, THOUGHT, TOOLS }
     static final class Segment {
+        final Kind kind;
         final StringBuilder text = new StringBuilder();
         final List<String> calls;
         final long order;
         final String time;
         long messageIndex;
-        Segment(boolean tools, long order, String time) { calls = tools ? new ArrayList<>() : null; this.order = order; this.time = time; }
+        Segment(Kind kind, long order, String time) { this.kind = kind; calls = kind == Kind.TOOLS ? new ArrayList<>() : null; this.order = order; this.time = time; }
     }
     static final class Message {
         final String key, task, runId, text, employee, status;
@@ -349,7 +374,8 @@ final class ChatState {
         StartupNotice startup;
         boolean member;
         boolean historical;
-        List<String> calls; // One existing folded tool group on a member timeline row.
+        List<String> calls;
+        Segment thought; // Never included in the spoken reply, copy action or artifact detection.
         String conclusion; // Non-null only for a member's settled delivery; text stays unabridged.
         long order;
         SteerState.Entry steer;
@@ -358,6 +384,9 @@ final class ChatState {
         Message at(String value) { time = value; return this; }
         String notice(boolean zh) {
             if (historical || user) return "";
+            if (run != null && run.unconfirmed) return zh
+                    ? "结果待确认：Pi 的收尾记录超过限制，重试前请先检查工作区。"
+                    : "Result unconfirmed: Pi’s closing record was too large. Check the workspace before retrying.";
             if (member && conclusion != null && status.equals("failed") && MemberTranscript.escalated(text)
                     && (failure == null || failure == ProviderNotice.UNKNOWN_FAILURE)) return ""; // Work escalated, not a provider failure.
             if (status.equals("failed") && startup != null) return startup.text(zh);

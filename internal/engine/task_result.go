@@ -99,19 +99,29 @@ func (e *Engine) taskResult(ctx context.Context, caller *core.Task, args json.Ra
 		}
 		if reply == nil {
 			result["reply_unavailable_reason"] = "no_saved_final_reply"
-			// A failed/cancelled Run may have streamed a complete answer before
-			// its teardown failed. Expose that text, paged like a reply but in
-			// separate fields, so a Leader can judge before redoing the work.
-			partial, err := e.store.GetTaskStreamedText(ctx, target.ID)
+			// Exact captured text outranks a delta preview, but neither is
+			// a verified delivery. This is not the dependency-only API.
+			source := "streamed_text_unverified"
+			partial, err := e.store.GetTaskUnconfirmedReply(ctx, target.ID)
 			if err != nil {
 				return nil, err
+			}
+			if partial != nil {
+				source = "captured_message_end_unconfirmed"
+				result["outcome"] = "completion_unconfirmed"
+				result["reply_unavailable_reason"] = "completion_unconfirmed"
+			} else {
+				partial, err = e.store.GetTaskStreamedText(ctx, target.ID)
+				if err != nil {
+					return nil, err
+				}
 			}
 			if partial != nil {
 				page, err := replyPage(partial.Text, req.ReplyOffset, req.ReplyLimit)
 				if err != nil {
 					return nil, err
 				}
-				result["partial_output_available"], result["partial_output_source"] = true, "streamed_text_unverified"
+				result["partial_output_available"], result["partial_output_source"] = true, source
 				result["partial_output"], result["partial_output_offset"] = page.text, req.ReplyOffset
 				result["partial_output_complete"], result["next_reply_offset"] = page.complete, page.next
 				result["partial_output_total_chars"], result["partial_output_run_id"] = page.total, partial.RunID

@@ -283,12 +283,12 @@ func (f PreRunFailure) fields() map[string]string {
 // FinalizeStartupFailure records a failure that escaped the attempt. runID, when
 // non-empty, is the attempt's own Run; it is closed only if still unfinished.
 func (s *Store) FinalizeStartupFailure(ctx context.Context, taskID, runID, summary string, h *core.HandoffContract, cause PreRunFailure) error {
-	return s.finalizeTask(ctx, taskID, runID, core.TaskFailed, core.RunFailed, summary, "", h, "", nil, &cause)
+	return s.finalizeTask(ctx, taskID, runID, core.TaskFailed, core.RunFailed, summary, "", h, "", nil, &cause, "")
 }
 
 // FinalizeTask commits the task, run and output together; terminal tasks are never rewritten.
 func (s *Store) FinalizeTask(ctx context.Context, taskID, runID string, status core.TaskStatus, runStatus core.RunStatus, summary, errMsg string, h *core.HandoffContract) error {
-	return s.finalizeTask(ctx, taskID, runID, status, runStatus, summary, errMsg, h, "", nil, nil)
+	return s.finalizeTask(ctx, taskID, runID, status, runStatus, summary, errMsg, h, "", nil, nil, "")
 }
 
 // FinalizeTaskWithReply preserves the authoritative final assistant text in the
@@ -298,10 +298,20 @@ func (s *Store) FinalizeTaskWithReply(ctx context.Context, taskID, runID string,
 	if len(failures) > 0 {
 		failure = failures[0]
 	}
-	return s.finalizeTask(ctx, taskID, runID, status, runStatus, summary, errMsg, h, reply, failure, nil)
+	return s.finalizeTask(ctx, taskID, runID, status, runStatus, summary, errMsg, h, reply, failure, nil, "")
 }
 
-func (s *Store) finalizeTask(ctx context.Context, taskID, runID string, status core.TaskStatus, runStatus core.RunStatus, summary, errMsg string, h *core.HandoffContract, reply string, failure *core.PiFailure, startup *PreRunFailure) error {
+// FinalizeTaskWithUnconfirmedReply preserves an exact observed assistant
+// message in a separate field. It must never act as a completed dependency.
+func (s *Store) FinalizeTaskWithUnconfirmedReply(ctx context.Context, taskID, runID, summary, errMsg string, h *core.HandoffContract, captured string, failure *core.PiFailure) error {
+	if runID == "" || strings.TrimSpace(captured) == "" || len(captured) > 8<<20 ||
+		!failure.UnconfirmedCompletion() {
+		return errors.New("invalid unconfirmed Pi completion")
+	}
+	return s.finalizeTask(ctx, taskID, runID, core.TaskInterrupted, core.RunFailed, summary, errMsg, h, "", failure, nil, captured)
+}
+
+func (s *Store) finalizeTask(ctx context.Context, taskID, runID string, status core.TaskStatus, runStatus core.RunStatus, summary, errMsg string, h *core.HandoffContract, reply string, failure *core.PiFailure, startup *PreRunFailure, captured string) error {
 	if !Terminal(status) {
 		return errors.New("terminal task status required")
 	}
@@ -317,16 +327,16 @@ func (s *Store) finalizeTask(ctx context.Context, taskID, runID string, status c
 	defer tx.Rollback()
 	now := time.Now().UTC()
 	// The first committed decision wins, including a stop racing a model error.
-	if status == core.TaskCompleted || status == core.TaskFailed {
+	if status == core.TaskCompleted || status == core.TaskFailed || captured != "" {
 		control, err := controlAt(ctx, tx, taskID)
 		if err != nil {
 			return err
 		}
 		if control.UserInterrupted {
-			if status == core.TaskFailed {
+			if status == core.TaskFailed || captured != "" {
 				summary = "Cancelled before a verified result. Inspect the workspace before continuing."
 			}
-			startup = nil
+			startup, captured = nil, ""
 			status = core.TaskCancelled
 			runStatus = core.RunAborted
 			errMsg = "user_interrupted"
@@ -379,6 +389,11 @@ func (s *Store) finalizeTask(ctx context.Context, taskID, runID string, status c
 		}
 	}
 	if status == core.TaskFailed && runStatus == core.RunFailed && failure != nil {
+		output["pi_failure"] = failure
+	}
+	if status == core.TaskInterrupted && runStatus == core.RunFailed && captured != "" {
+		output["outcome"] = "completion_unconfirmed"
+		output["captured_reply"] = captured
 		output["pi_failure"] = failure
 	}
 	// User interruption wins above. Never present an unverified/failed run as a

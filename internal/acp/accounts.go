@@ -21,21 +21,24 @@ import (
 
 // Account is only a local label, never a Google identity or credential.
 type Account struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	ProfileLayout string `json:"profile_layout,omitempty"`
 }
 type accountList struct {
 	Active string    `json:"active"`
 	Items  []Account `json:"accounts"`
 }
 
-func (l accountList) contains(id string) bool {
+func (l accountList) contains(id string) bool { return l.account(id).ID != "" }
+
+func (l accountList) account(id string) Account {
 	for _, a := range l.Items {
 		if a.ID == id {
-			return true
+			return a
 		}
 	}
-	return false
+	return Account{}
 }
 
 const localAccount = "local"
@@ -52,10 +55,11 @@ type accountPool struct {
 	users          int  // reservations, including process startup and teardown
 	exclusive      bool // account maintenance never overlaps any Run
 	// Injectable platform boundaries for tests.
-	openVault    func(string) (string, func() error, error)
-	removeVault  func(string) error
-	isolate      func(*exec.Cmd, string) error
-	isolateUsage func(*exec.Cmd, string, string) error
+	openVault           func(string) (string, func() error, error)
+	removeVault         func(string) error
+	isolate             func(*exec.Cmd, string) error
+	isolateUsage        func(*exec.Cmd, string, string) error
+	legacyLayoutFixture bool // old account fixtures do not enroll into the new layout
 	// isolatedOnly: production never uses the shared Keychain (IDE) sign-in.
 	isolatedOnly bool
 	// sessionAccount: account each engine session opened on, read by rotation.
@@ -94,14 +98,15 @@ func (m *Manager) listLocked() (accountList, error) {
 	var list accountList
 	b, err := os.ReadFile(filepath.Join(m.dir, "accounts.json"))
 	if errors.Is(err, os.ErrNotExist) {
-		return accountList{Active: localAccount, Items: []Account{{localAccount, "Local"}}}, nil
+		return accountList{Active: localAccount, Items: []Account{{ID: localAccount, Name: "Local"}}}, nil
 	}
 	if err != nil || len(b) > 32768 || json.Unmarshal(b, &list) != nil || len(list.Items) == 0 || len(list.Items) > 32 || list.Items[0].ID != localAccount {
 		return accountList{}, errAccountStore
 	}
 	seen := map[string]bool{}
 	for i, a := range list.Items {
-		if (i != 0 && !accountIDPattern.MatchString(a.ID)) || seen[a.ID] || !validAccountName(a.Name) {
+		if (i != 0 && !accountIDPattern.MatchString(a.ID)) || seen[a.ID] || !validAccountName(a.Name) ||
+			(a.ProfileLayout != "" && (i == 0 || a.ProfileLayout != windowsNativeProfileLayout && a.ProfileLayout != darwinNativeProfileLayout)) {
 			return accountList{}, errAccountStore
 		}
 		seen[a.ID] = true
@@ -231,7 +236,10 @@ func (r *Manager) appendAccountLocked(l *accountList, name string) (Account, err
 	if _, e := rand.Read(id[:]); e != nil {
 		return Account{}, e
 	}
-	a := Account{"a-" + hex.EncodeToString(id[:]), name}
+	a := Account{ID: "a-" + hex.EncodeToString(id[:]), Name: name}
+	if !r.pool.legacyLayoutFixture {
+		a.ProfileLayout = r.newNativeProfileLayout()
+	}
 	l.Items = append(l.Items, a)
 	return a, nil
 }
@@ -281,7 +289,13 @@ func (r *Manager) handleLocked(id string) *Manager {
 	if id != localAccount {
 		dir = filepath.Join(dir, "accounts", id)
 	}
-	h := &Manager{dir: dir, owner: r, accountID: id}
+	var layout string
+	if id != localAccount {
+		if list, err := r.listLocked(); err == nil {
+			layout = list.account(id).ProfileLayout
+		}
+	}
+	h := &Manager{dir: dir, owner: r, accountID: id, profileLayout: layout}
 	r.pool.handles[id] = h
 	return h
 }
@@ -325,7 +339,14 @@ func (m *Manager) protect(cmd *exec.Cmd) error {
 	}
 	fn := m.root().pool.isolate
 	if fn == nil {
-		fn = isolateAccountCommand
+		if m.darwinNativeProfile() {
+			if err := m.darwinNativeRuntimeReady(); err != nil {
+				return err
+			}
+			fn = protectDarwinNativeAccount
+		} else {
+			fn = isolateAccountCommand
+		}
 	}
 	return fn(cmd, home)
 }
@@ -384,6 +405,7 @@ func (r *Manager) publishNewLoginAccountLocked() (*Manager, string, func(), erro
 		return nil, "", nil, err
 	}
 	h := r.handleLocked(a.ID)
+	h.profileLayout = a.ProfileLayout // this account is not yet in the registry
 	unmount, err := h.prepareNewAccountVault()
 	if err != nil {
 		delete(r.pool.handles, a.ID)

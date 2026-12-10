@@ -99,6 +99,7 @@ type Manager struct {
 	hostOS             string   // empty means runtime.GOOS; tests exercise policy on other hosts
 	owner              *Manager // non-nil on a handle bound to a specific account
 	accountID, mounted string
+	profileLayout      string      // immutable after publishing a managed account
 	pool               accountPool // used only by the root
 	isolation          isolationControl
 	testIsolation      func() IsolationStatus // policy fixtures, never configured in production
@@ -121,6 +122,7 @@ type Manager struct {
 	// manifestURL/downloadPrefix are fixed in production; tests override.
 	manifestURL      string
 	downloadPrefix   string
+	pinnedURL        string // Windows preview's fixed official release; tests override
 	executableName   string
 	httpTimeout      time.Duration
 	testCommand      func(args ...string) *exec.Cmd        // tests: fake ACP agent
@@ -133,13 +135,22 @@ func NewManager(dataDir string) *Manager {
 		dir = filepath.Join(dataDir, "antigravity")
 	}
 	m := &Manager{dir: dir,
-		manifestURL: manifestBase, downloadPrefix: downloadBase, executableName: executableName(), httpTimeout: 10 * time.Minute}
+		manifestURL: manifestBase, downloadPrefix: downloadBase, pinnedURL: windowsCompatibleRelease.URL, executableName: executableName(), httpTimeout: 10 * time.Minute}
 	m.recoverDeletedAccounts()
 	return m
 }
 
-func (m *Manager) profileDir() string { return filepath.Join(m.privateRoot(), "profile") }
-func (m *Manager) tempRoot() string   { return filepath.Join(m.privateRoot(), "tmp") }
+func (m *Manager) profileDir() string {
+	profile, _ := accountProfilePaths(m.privateRoot(), m.ManagedNativeQuota())
+	return profile
+}
+func (m *Manager) appDataDir() string {
+	if m.ManagedNativeQuota() {
+		return nativeQuotaAppDir
+	}
+	return acpAppDataDir
+}
+func (m *Manager) tempRoot() string { return filepath.Join(m.privateRoot(), "tmp") }
 
 // Executable returns the verified managed agy, or ErrNotInstalled.
 func (m *Manager) Executable() (string, string, error) {

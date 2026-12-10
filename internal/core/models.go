@@ -263,6 +263,20 @@ type PiFailure struct {
 	ResetSeconds int `json:"reset_seconds,omitempty"`
 }
 
+// The one typed failure that may keep an exact captured reply: Pi delivered
+// an oversized terminal record and exited without its settle receipt.
+const (
+	PiFailureSourceTransport     = "transport"
+	PiFailureCodeRecordTooLarge  = "stdout_record_too_large"
+	PiFailureDetailSettleMissing = "settle_receipt_missing"
+)
+
+// UnconfirmedCompletion reports whether f is that failure. It is never a
+// verified completion and must not release dependencies.
+func (f *PiFailure) UnconfirmedCompletion() bool {
+	return f != nil && f.Source == PiFailureSourceTransport && f.Code == PiFailureCodeRecordTooLarge && f.Detail == PiFailureDetailSettleMissing
+}
+
 // Run records one specific Pi execution attempt for a task.
 type Run struct {
 	ID                string     `json:"id"`

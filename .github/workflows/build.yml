@@ -237,6 +237,9 @@ jobs:
       - name: Native SQLite, official tools, plugin process, lifecycle, ACL and SSH tests (CGO enabled)
         run: go test -count=1 -v ./internal/store ./internal/plugins ./internal/officialplugins/... ./internal/pluginkit ./internal/process ./internal/safefile ./internal/remotessh ./internal/mcpconfig ./internal/remoteaccess
 
+      - name: Windows parity regressions (UI, API, scheduler and ACP isolation)
+        run: node scripts/test-platform-parity.cjs
+
       - name: Validate Electron Chromium browser host on Windows
         run: npm run desktop:test
 

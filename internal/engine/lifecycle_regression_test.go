@@ -89,6 +89,42 @@ func TestPiProtocolHelper(t *testing.T) {
 				send(map[string]any{"type": "message_update", "assistantMessageEvent": map[string]any{"type": "text_delta", "delta": finalText}})
 				send(map[string]any{"type": "message_end", "message": message})
 			}
+			if mode := os.Getenv("BOTSTEAM_TEST_OVERSIZE_TERMINAL"); mode != "" {
+				send(map[string]any{"type": "message_end", "message": message})
+				// Several bounded tool receipts can total more than 8 MiB
+				// when native Pi repeats the whole run in its terminal record.
+				// The fixture has no tool authority and performs no work.
+				fmt.Print(`{"type":"agent_end","messages":[{"role":"toolResult","content":"SYNTHETIC REPEATED TOOL TEXT `)
+				const repeated = 8<<20 + 4096
+				_, _ = os.Stdout.WriteString(strings.Repeat("x", repeated))
+				if mode == "malformed" {
+					fmt.Println(`"}, invalid]}`)
+					os.Exit(1)
+				}
+				if mode == "model_failure" {
+					message["stopReason"] = "error"
+					message["errorMessage"] = "401 synthetic invalid credentials"
+				}
+				raw, _ := json.Marshal(message)
+				fmt.Printf(`"},%s],"willRetry":false}`+"\n", raw)
+				if mode == "no_receipt" || mode == "model_failure" {
+					os.Exit(1)
+				}
+				if mode == "oversized_tool" {
+					fmt.Print(`{"type":"tool_execution_end","toolCallId":"later","toolName":"write","result":{"content":"`)
+					_, _ = os.Stdout.WriteString(strings.Repeat("x", repeated))
+					fmt.Println(`"},"isError":true}`)
+					os.Exit(1)
+				}
+				send(map[string]any{"type": "agent_settled", "aborted": mode == "aborted"})
+				if mode == "exit_failed" {
+					os.Exit(1)
+				}
+				if mode == "done" {
+					send(map[string]any{"type": "agent_settled", "aborted": false})
+				}
+				continue
+			}
 			send(map[string]any{"type": "agent_end", "messages": []any{message}})
 			send(map[string]any{"type": "agent_settled"})
 		}
@@ -96,7 +132,7 @@ func TestPiProtocolHelper(t *testing.T) {
 	os.Exit(0)
 }
 
-func offlineEngine(t *testing.T, prepare func(context.Context, *core.Task, *core.Project, *core.Employee, string) (RunSetup, error)) (*Engine, *store.Store) {
+func offlineEngine(t *testing.T, prepare func(context.Context, *core.Task, *core.Project, *core.Employee, string) (RunSetup, error), expectedError ...string) (*Engine, *store.Store) {
 	t.Helper()
 	dir := t.TempDir()
 	script := fakePiScript(t, dir, "BOTSTEAM_TEST_PROTOCOL_HELPER", "TestPiProtocolHelper")
@@ -114,7 +150,12 @@ func offlineEngine(t *testing.T, prepare func(context.Context, *core.Task, *core
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		if err := e.Close(ctx); err != nil {
+		err := e.Close(ctx)
+		if len(expectedError) > 0 {
+			if err == nil || !strings.Contains(err.Error(), expectedError[0]) {
+				t.Errorf("expected run %q, got %v", expectedError[0], err)
+			}
+		} else if err != nil {
 			t.Error(err)
 		}
 	})
@@ -432,6 +473,111 @@ func TestPreRunFailureEvent(t *testing.T) {
 			}
 			if failed != 1 {
 				t.Fatalf("want one task_failed, got %d", failed)
+			}
+		})
+	}
+}
+
+func TestOversizePiTerminalNeedsGenuineSettleAndCleanExecution(t *testing.T) {
+	for _, tc := range []struct {
+		mode, failure, failedText string
+		status                    core.TaskStatus
+		wantCaptured              bool
+	}{
+		{"done", "", "", core.TaskCompleted, false},
+		{"no_receipt", "stdout_record_too_large", "did not confirm completion", core.TaskInterrupted, true},
+		{"malformed", "invalid_stdout_record", "invalid Pi JSONL record", core.TaskFailed, false},
+		{"oversized_tool", "stdout_record_too_large", "record exceeds 8 MiB", core.TaskFailed, false},
+		{"model_failure", "authentication", "Pi assistant stopped", core.TaskFailed, false},
+		{"aborted", "", "assistant stopped: aborted", core.TaskFailed, false},
+		{"exit_failed", "process_exit", "subprocess exited unexpectedly", core.TaskFailed, false},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			const text = "SYNTHETIC COMPLETE ASSISTANT ✓"
+			t.Setenv("BOTSTEAM_TEST_OVERSIZE_TERMINAL", tc.mode)
+			t.Setenv("BOTSTEAM_TEST_FINAL_TEXT", text)
+			var expectedError []string
+			if tc.failedText != "" {
+				expectedError = append(expectedError, tc.failedText)
+			}
+			e, s := offlineEngine(t, nil, expectedError...)
+			ctx := context.Background()
+			task, err := e.SubmitTask(ctx, SubmitTaskRequest{ProjectID: "proj_botsteam", Title: "synthetic large Pi outcome", Mode: core.ModeDirect})
+			if err != nil {
+				t.Fatal(err)
+			}
+			settled := awaitTask(t, s, task.ID)
+			if settled.Status != tc.status {
+				t.Fatalf("status %s want %s, summary %q", settled.Status, tc.status, settled.ResultSummary)
+			}
+			events, err := s.ListEvents(ctx, task.ID, 0, 100)
+			if err != nil {
+				t.Fatal(err)
+			}
+			terminal := 0
+			for _, ev := range events {
+				if strings.Contains(ev.Payload, "REPEATED TOOL TEXT") {
+					t.Fatal("duplicated transcript leaked into durable payload")
+				}
+				if ev.Type != "task_completed" && ev.Type != "task_failed" && ev.Type != "task_cancelled" && ev.Type != "task_interrupted" {
+					continue
+				}
+				terminal++
+				var out struct {
+					Reply    string          `json:"reply"`
+					Outcome  string          `json:"outcome"`
+					Captured string          `json:"captured_reply"`
+					Failure  *core.PiFailure `json:"pi_failure"`
+				}
+				if err := json.Unmarshal([]byte(ev.Payload), &out); err != nil {
+					t.Fatal(err)
+				}
+				if tc.status == core.TaskCompleted {
+					if out.Reply != text {
+						t.Fatal("clean settle lost the exact assistant reply")
+					}
+				} else if out.Reply != "" {
+					t.Fatal("unconfirmed or failed run became a final reply")
+				}
+				if tc.wantCaptured {
+					if out.Outcome != "completion_unconfirmed" || out.Captured != text || out.Failure == nil || out.Failure.Status != 1 {
+						t.Fatalf("unconfirmed reply incomplete: %+v", out)
+					}
+					info, err := e.taskResult(ctx, settled, json.RawMessage(fmt.Sprintf(`{"task_id":%q}`, task.ID)))
+					if err != nil {
+						t.Fatal(err)
+					}
+					data := info.(map[string]any)
+					if data["reply_available"] != false || data["partial_output_source"] != "captured_message_end_unconfirmed" || data["partial_output"] != text {
+						t.Fatalf("chat-scoped captured reply unavailable or trusted incorrectly: %v", data)
+					}
+					outside := *settled
+					outside.ConversationID = "different-fixture-conversation"
+					info, err = e.taskResult(ctx, &outside, json.RawMessage(fmt.Sprintf(`{"task_id":%q}`, task.ID)))
+					if err != nil {
+						t.Fatal(err)
+					}
+					hidden := info.(map[string]any)
+					if hidden["partial_output"] != nil || hidden["reply_available"] != false || hidden["reply_unavailable_reason"] != "outside_conversation" {
+						t.Fatalf("captured reply escaped its conversation: %v", hidden)
+					}
+				} else if out.Captured != "" || out.Outcome != "" {
+					t.Fatal("unrelated failure represented as a recoverable terminal-size outcome")
+				}
+				if tc.failure != "" && (out.Failure == nil || out.Failure.Code != tc.failure) {
+					t.Fatalf("unexpected diagnosis: %+v, want %s", out.Failure, tc.failure)
+				}
+			}
+			if terminal != 1 {
+				t.Fatalf("expected one terminal event; got %d", terminal)
+			}
+			capture, err := s.GetTaskUnconfirmedReply(ctx, task.ID)
+			if err != nil || (capture != nil) != tc.wantCaptured {
+				t.Fatalf("captured lookup: has=%v err=%v", capture != nil, err)
+			}
+			reply, err := s.GetTaskFinalReply(ctx, task.ID)
+			if err != nil || (reply != nil) != (tc.status == core.TaskCompleted) {
+				t.Fatalf("verified lookup: has=%v err=%v", reply != nil, err)
 			}
 		})
 	}

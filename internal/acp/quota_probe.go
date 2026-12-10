@@ -198,7 +198,15 @@ func (h *Manager) probeQuota(ctx context.Context, path string) (groups []QuotaGr
 	}
 	cmd.Dir = usageHome
 	cmd.Env = quotaEnv(h.environment(cmd.Env, tmp), tmp, h.managed())
-	if h.managed() {
+	if h.darwinNativeProfile() {
+		if err := configureDarwinNativeUsage(cmd, home, usageHome); err != nil {
+			return nil, &quotaFailed, nil
+		}
+	} else if h.windowsNativeProfile() {
+		if err := configureWindowsNativeUsage(cmd, home, usageHome); err != nil {
+			return nil, &quotaFailed, nil
+		}
+	} else if h.managed() {
 		isolate := isolateUsageCommand
 		if test := h.root().pool.isolateUsage; test != nil {
 			isolate = test

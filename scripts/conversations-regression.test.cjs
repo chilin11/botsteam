@@ -93,3 +93,44 @@ test('foreground reorder follows real server activity, not history navigation or
   const stale=f.c.refreshOrder(); f.setProject({id:'C'}); f.c.reset();
   release({ok:true,json:async()=>ordered}); await stale; assert.equal(f.c.list.length,0);
 });
+
+test('foreground refresh updates metadata without reordering or repainting unchanged snapshots',async()=>{
+  const f=fixture(); let paints=0;
+  f.c.o.rerender=()=>paints++;
+  const first=f.c.current(), second=f.c.list[1];
+  f.c.list[0]={...first,model_revision:1,active_count:0};
+  const override={provider_id:'provider',model_id:'new-model',thinking_level:'high'};
+  let rows=[{...f.c.current(),title:'Renamed elsewhere',model_revision:2,model_overrides:{leader:override},active_count:1},{...second}];
+  f.setHandler(async()=>({ok:true,json:async()=>JSON.parse(JSON.stringify(rows))}));
+  await f.c.refreshOrder();
+  assert.equal(f.c.current().title,'Renamed elsewhere');
+  assert.equal(f.c.current().model_revision,2);
+  assert.equal(f.c.modelSelection('leader').model_id,'new-model');
+  assert.equal(f.c.current().active_count,1);
+  assert.equal(f.c.list[1],second,'unchanged rows retain identity');
+  await f.c.refreshOrder(); assert.equal(paints,1);
+  rows=[rows[0],{...second,updated_at:'2026-12-09T10:00:00Z'}];
+  await f.c.refreshOrder(); assert.equal(paints,1,'non-rail fields do not repaint');
+  assert.equal(f.c.list[1],second,'kept row identity'); assert.equal(f.c.list[1].updated_at,'2026-12-09T10:00:00Z','kept row is not stale');
+  rows=[{...rows[0],model_revision:3,model_overrides:{},active_count:0},rows[1]];
+  await f.c.refreshOrder();
+  assert.equal(f.c.modelSelection('leader'),undefined);
+  assert.equal(f.c.current().active_count,0);
+  assert.equal(f.c.selected,'a'); assert.deepEqual(f.selections,[]); assert.equal(paints,2);
+});
+
+test('late foreground snapshot cannot undo an acknowledged local model change',async()=>{
+  const f=fixture();
+  const previous={...f.c.current(),model_revision:1};
+  f.c.list[0]=previous;
+  const override={provider_id:'provider',model_id:'local-choice',thinking_level:'high'};
+  let finishPoll;
+  f.setHandler((url,options)=>options?.method==='POST'
+    ? Promise.resolve({ok:true,json:async()=>({...previous,model_revision:2,model_overrides:{leader:override}})})
+    : new Promise(resolve=>{finishPoll=resolve;}));
+  const inFlight=f.c.refreshOrder();
+  assert.equal(await f.c.saveModel('leader',override),true);
+  finishPoll({ok:true,json:async()=>[previous,f.c.list[1]]}); await inFlight;
+  assert.equal(f.c.current().model_revision,2);
+  assert.equal(f.c.modelSelection('leader').model_id,'local-choice');
+});

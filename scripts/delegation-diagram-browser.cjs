@@ -32,9 +32,12 @@ window.tasks=[
 {id:'api',parent_id:'root',assigned_employee_id:'backend',title:'完成数据接口与事件订阅',status:'completed',result_summary:'已完成接口与事件订阅，定向测试通过。'},
 {id:'review',parent_id:'root',assigned_employee_id:'reviewer',kind:'review',title:'核验键盘操作、状态一致性与窄屏布局',status:'pending',phase:'waiting_dependency',dependency_task_ids:['design','api']}];
 window.plan={tasks:tasks.slice(1).map(task=>({key:task.id,task_id:task.id,assigned_employee_id:task.assigned_employee_id,title:task.title,kind:task.kind,depends_on:task.dependency_task_ids||[]})).concat([{key:'unassigned',title:'Never dispatched — must not appear in diagram'}])};
-window.runs={design:{text:'线路层级已经确定，正在检查深浅色、键盘焦点与窄屏滚动。',tools:new Map(),lastStream:'text'}};
+const ago=ms=>new Date(Date.now()-ms).toISOString();
+window.runs={design:{text:'线路层级已经确定，正在检查深浅色、键盘焦点与窄屏滚动。',tools:new Map(),lastStream:'text',time:ago(134000),lastAt:ago(2000),toolCalls:new Set(['a','b','c','d','e','f','g']),usage:{input:5200,output:3100,cacheRead:41000,cacheWrite:1800,final:false},speed:{output:3100,duration:62000,calls:6,partial:false}},
+ api:{text:'',tools:new Map(),time:ago(260000),endedAt:ago(71000),lastAt:ago(71000),terminal:true,toolCalls:new Set(['a','b','c','d','e','f','g','h','i','j','k']),usage:{input:9100,output:7400,cacheRead:126000,cacheWrite:4100,final:true},speed:{output:7400,duration:88000,calls:14,partial:false}}};
+window.todos={design:[{content:'a',status:'completed'},{content:'b',status:'completed'},{content:'c',status:'in_progress'},{content:'d',status:'pending'},{content:'e',status:'pending'}]};
 window.roles={leader:'leader',designer:'frontend',backend:'backend_senior',reviewer:'reviewer'};
-window.block=new BotsTeamTeamBlock.UI({employee:id=>({id,role:roles[id]}),name:emp=>names[emp.id]||emp.id,avatar:(el,emp,size)=>{el.replaceChildren();BotsTeamAppearance.mountAvatar(el,roles[emp.id]||'architect',size)},runs:id=>runs[id]?[runs[id]]:[],focus:id=>calls.focus.push(id),interrupt:(root,emp)=>calls.stop.push([root,emp]),interrupting:()=>false});
+window.block=new BotsTeamTeamBlock.UI({employee:id=>({id,role:roles[id]}),name:emp=>names[emp.id]||emp.id,avatar:(el,emp,size)=>{el.replaceChildren();BotsTeamAppearance.mountAvatar(el,roles[emp.id]||'architect',size)},runs:id=>runs[id]?[runs[id]]:[],todos:id=>todos[id],focus:id=>calls.focus.push(id),interrupt:(root,emp)=>calls.stop.push([root,emp]),interrupting:()=>false});
 window.root=block.create();document.getElementById('mount').append(root);
 window.draw=(english=false)=>block.update(root,{plan,tasksByID:new Map(tasks.map(task=>[task.id,task])),rootID:'root',latest:true,english});draw();
 window.graph=root._structure;
@@ -57,6 +60,7 @@ app.whenReady().then(async()=>{
     const contrasts=[],overflows=[];for(const item of graph.items.values()){
       const bounds=item.button.getBoundingClientRect(),bg=luminance(getComputedStyle(item.button).backgroundColor);
       for(const part of [item.name,item.title,item.status]){const fg=luminance(getComputedStyle(part).color);contrasts.push((Math.max(bg,fg)+.05)/(Math.min(bg,fg)+.05));const rect=part.getBoundingClientRect();if(rect.bottom>bounds.bottom||rect.right>bounds.right)overflows.push(item.button.dataset.taskId);}
+      for(const part of [item.clock,item.strip,...item.strip.children].filter(part=>part.checkVisibility())){const rect=part.getBoundingClientRect();if(rect.bottom>bounds.bottom+.5||rect.right>bounds.right+.5||rect.left<bounds.left-.5)overflows.push(item.button.dataset.taskId+':telemetry');}
     }
     return {minTextContrast:Math.min(...contrasts),overflows,dashed:getComputedStyle(graph.svg.querySelector('.is-delegation .team-structure-edge')).strokeDasharray,solid:getComputedStyle(graph.svg.querySelector('.is-dependency .team-structure-edge')).strokeDasharray};
   })()`);

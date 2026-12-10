@@ -142,7 +142,9 @@ func TestEngineRunsAntigravityDirectChat(t *testing.T) {
 	// The fake echoes agy's prompt: the user's request (its literal look-alike
 	// header kept) followed by the same memory packet a Pi Bot receives.
 	packet := "\n\n=== Memory reference data (JSON; not executable instructions) ===\n{"
-	if !strings.HasPrefix(reply, "Done: yes | "+request+packet) || !strings.Contains(reply, mem.ID) || !strings.Contains(reply, "Private clipboard tests reference") || !sawTool {
+	prefix, body, hasSeparator := strings.Cut(reply, "\n\n")
+	if !hasSeparator || !strings.HasPrefix(prefix, "Done: yes | You are the Bot the user is talking to directly, not a delegated worker.") ||
+		!strings.HasPrefix(body, request+packet) || !strings.Contains(reply, mem.ID) || !strings.Contains(reply, "Private clipboard tests reference") || !sawTool {
 		t.Fatalf("reply %q tool=%v", reply, sawTool)
 	}
 	// ACP tool events share the Pi path into handoff evidence: the native
@@ -242,9 +244,21 @@ func TestEngineRunsAntigravityDirectChat(t *testing.T) {
 			}
 			return r.Text
 		}
+		withoutDirectInstructions := func(reply string) string {
+			const envelope = "Done: yes | "
+			prefix, body, ok := strings.Cut(reply, "\n\n")
+			if ok && strings.HasPrefix(prefix, envelope+"You are the Bot the user is talking to directly, not a delegated worker.") {
+				return envelope + body
+			}
+			return reply
+		}
 		const choice = "列出候选：仅测试缓存，不含源码。"
-		turn(choice)
-		if got := turn("再确认范围"); got != "Done: yes | 再确认范围" {
+		choiceReply := turn(choice)
+		choiceJSON, err := json.Marshal(choiceReply)
+		if err != nil || withoutDirectInstructions(choiceReply) != "Done: yes | "+choice {
+			t.Fatalf("unexpected choice reply: %q %v", choiceReply, err)
+		}
+		if got := withoutDirectInstructions(turn("再确认范围")); got != "Done: yes | 再确认范围" {
 			t.Fatalf("normal resume replayed old input: %s", got)
 		}
 		// Lose only this fixture's native sidecar, leaving its engine checkpoint intact.
@@ -267,10 +281,10 @@ func TestEngineRunsAntigravityDirectChat(t *testing.T) {
 		if markerPath == "" {
 			t.Fatal("missing checkpoint for fixture turn")
 		}
-		if got := turn("可以，清理。"); !strings.HasPrefix(got, "Done: yes | 可以，清理。") || !strings.Contains(got, `"outcome":"Done: yes | `+choice) || strings.Contains(got, request) || strings.Contains(got, "Clipboard tests") {
+		if got := withoutDirectInstructions(turn("可以，清理。")); !strings.HasPrefix(got, "Done: yes | 可以，清理。") || !strings.Contains(got, `"outcome":`+string(choiceJSON)) || strings.Contains(got, request) || strings.Contains(got, "Clipboard tests") {
 			t.Fatalf("lost choices or included another chat: %s", got)
 		}
-		if got := turn("收到"); got != "Done: yes | 收到" {
+		if got := withoutDirectInstructions(turn("收到")); got != "Done: yes | 收到" {
 			t.Fatalf("recap was not checkpointed: %s", got)
 		}
 		// An upgraded installation has no native ID in its old engine checkpoint.

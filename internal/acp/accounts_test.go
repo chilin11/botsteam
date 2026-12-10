@@ -15,6 +15,7 @@ import (
 // These platform-neutral pool tests model the existing macOS vault contract.
 // Windows policy and real Windows filesystem leases have separate fixtures.
 func useTestVault(m *Manager) {
+	m.pool.legacyLayoutFixture = true
 	m.hostOS = "darwin"
 	m.pool.openVault = func(dir string) (string, func() error, error) {
 		home := filepath.Join(dir, "test-home")

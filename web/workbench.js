@@ -2,8 +2,9 @@
 (function () {
   "use strict";
   const node = (tag, cls, text) => { const el = document.createElement(tag); el.className = cls || ""; if (text !== undefined) el.textContent = text; return el; };
+  const windowsRoot = root => /^(?:[A-Za-z]:[\\/]|\\\\)/.test(root);
   function localPath(value, root = "") { // Windows roots (C:\…, \\server\…): native "\" paths, case-insensitive root; POSIX rules unchanged.
-    let path, win = /^(?:[A-Za-z]:[\\/]|\\\\)/.test(root);
+    let path, win = windowsRoot(root);
     try { path = decodeURIComponent(value); } catch { return null; }
     path = path.split("#")[0]; const base = (win ? root.replace(/\\/g, "/") : root || "").replace(win ? /\/+$/ : /\/$/, "");
     if (win) path = path.replace(/\\/g, "/"); if (root && (win ? path.toLowerCase().startsWith(base.toLowerCase() + "/") : path.startsWith(base + "/"))) path = path.slice(base.length + 1);
@@ -66,11 +67,10 @@
     const label = /^([^@]+)@(.+):([0-9]+)$/.exec(connection?.profile_label || "");
     return !!label && label[1] === source?.user && label[2].toLowerCase() === source?.host?.toLowerCase() && Number(label[3]) === source?.port;
   }
-  // A code span or plain-text token becomes a file link only when it names an
-  // existing project file exactly (optionally with :line[:column]); prose that
-  // merely looks like a path stays text.
+  // Link exact indexed project files only, optionally with :line[:column].
   function fileReference(raw, options) {
-    if (!options.files?.size || typeof raw !== "string" || !raw || raw.length > 4096 || !/[./]/.test(raw)) return null;
+    if (!options.files?.size || typeof raw !== "string" || !raw || raw.length > 4096 ||
+        (!/[./]/.test(raw) && !(raw.includes("\\") && windowsRoot(options.root)))) return null;
     const value = raw.trim(), stripped = value.match(/^(.+?):\d+(?::\d+)?$/)?.[1];
     for (const candidate of stripped ? [value, stripped] : [value]) {
       const path = localPath(candidate, options.root);

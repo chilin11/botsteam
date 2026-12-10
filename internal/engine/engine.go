@@ -5,6 +5,7 @@ import (
 	"botsteam/internal/piruntime"
 	"botsteam/internal/store"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -164,6 +165,7 @@ type SubmitTaskRequest struct {
 	ConversationID     string             `json:"conversation_id,omitempty"` // project chat thread; empty uses the latest
 	Loop               *core.LoopConfig   `json:"loop,omitempty"`
 	AttachmentIDs      []string           `json:"attachment_ids,omitempty"`
+	ClientSubmissionID string             `json:"client_submission_id,omitempty"` // optional 128-bit phone receipt
 }
 
 // stopKey scopes a team-stop fence: a whole project, or one conversation in it.
@@ -249,7 +251,19 @@ func (e *Engine) submit(ctx context.Context, req SubmitTaskRequest, insideFence 
 	if req.Loop, err = e.freezeLoop(ctx, req, mode, channel, emp, false); err != nil {
 		return nil, err
 	}
-	t := &core.Task{ID: core.NewID("task"), ProjectID: p.ID, Title: req.Title, Description: req.Description, AssignedEmployeeID: id, Mode: mode, Channel: channel, ConversationID: req.ConversationID, Status: core.TaskPending, Loop: req.Loop}
+	taskID := core.NewID("task")
+	if req.ClientSubmissionID != "" {
+		if len(req.ClientSubmissionID) != 32 || strings.ToLower(req.ClientSubmissionID) != req.ClientSubmissionID {
+			return nil, errors.New("invalid client submission ID")
+		}
+		if _, err := hex.DecodeString(req.ClientSubmissionID); err != nil {
+			return nil, errors.New("invalid client submission ID")
+		}
+		// CreateDispatchTasks uses a plain INSERT in a transaction. A collision cannot
+		// replace a task, bind attachments twice, or reach dispatch.
+		taskID = "task_mobile_" + req.ClientSubmissionID
+	}
+	t := &core.Task{ID: taskID, ProjectID: p.ID, Title: req.Title, Description: req.Description, AssignedEmployeeID: id, Mode: mode, Channel: channel, ConversationID: req.ConversationID, Status: core.TaskPending, Loop: req.Loop}
 	t.AttachmentIDs = append([]string(nil), req.AttachmentIDs...)
 	if e.chatCompactingLocked(t) {
 		return nil, ErrContextBusy

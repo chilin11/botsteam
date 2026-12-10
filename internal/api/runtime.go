@@ -579,8 +579,13 @@ func (s *Server) handleSSEEvents(w http.ResponseWriter, r *http.Request) {
 	defer tick.Stop()
 	heartbeat := time.NewTicker(15 * time.Second)
 	defer heartbeat.Stop()
+	mobile := r.URL.Query().Get("mobile") == "1"
 	writeEvent := func(ev core.Event) bool {
-		raw, err := json.Marshal(projectReplayEvent(ev))
+		ev = projectReplayEvent(ev)
+		if mobile {
+			ev = projectMobileEvent(ev)
+		}
+		raw, err := json.Marshal(ev)
 		if err != nil {
 			return false
 		}

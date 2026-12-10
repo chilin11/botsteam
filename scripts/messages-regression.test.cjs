@@ -329,3 +329,54 @@ test('speech rows rewrite marker text and body only when an input changed',()=>{
  writes=0;render(container,[{...blocks[0],text:'First!'},{...blocks[1],failure:undefined}],{english:false});assert.equal(row._time.textContent,new Date(Date.parse(blocks[0].time)).toLocaleTimeString('zh-CN',{hour12:false}));
  assert.equal(row._time.dateTime,blocks[0].time);assert.equal(row._time.title,blocks[0].time);
 });
+
+test('unconfirmed shutdown keeps the captured reply with no settled delivery, in live history and replay',()=>{
+ const preview='First work note.', partial='已完成检查', captured='已完成检查：报告末尾🙂', called='captured only secret tool text';
+ const record={status:'interrupted',outcome:'completion_unconfirmed',captured_reply:captured,summary:'Internal threshold',pi_failure:{source:'transport',code:'stdout_record_too_large',detail:called}};
+ const events=[
+  ev(1,'run_starting','run1',''),ev(2,'assistant_message_start','run1','{"index":1}'),ev(3,'text_delta','run1',preview),
+  ev(4,'assistant_message_end','run1','{"index":1}'),ev(5,'assistant_message_start','run1','{"index":2}'),ev(6,'text_delta','run1',partial),
+  ev(7,'assistant_message_end','run1','{"index":2}'),ev(8,'task_interrupted','run1',JSON.stringify(record))
+ ];
+ for(const p of [create(),create()]){
+  for(const event of events.slice(0,-1))p.ingest(event);
+  assert.equal(p.project([task]).find(row=>row.kind==='reply').status,'running');
+  p.ingest(events.at(-1));p.ingest(events.at(-1));
+  for(const status of ['interrupted','running','completed']){
+   const item=p.project([{...task,status,result_summary:'Internal threshold'}]).find(row=>row.kind==='reply');
+   assert.equal(item.status,'interrupted');assert.equal(item.outcome,'completion_unconfirmed');
+   assert.equal(item.activity,null);assert.equal(item.text,captured);
+   assert.deepEqual(Array.from(item.speech,part=>part.text),[preview,captured]);
+   assert.ok(item.speech.every(part=>!part.final));assert.equal(item.savedReply,undefined);
+   assert.equal(item.finalText,undefined);assert.equal(item.forkEventID,0);
+   assert.ok(!JSON.stringify(item).includes(called));
+  }
+ }
+ const first=create();first.ingest(events.at(-1));const item=first.project([task]).find(r=>r.kind==='reply');
+ assert.deepEqual(Array.from(item.speech,part=>part.text),[captured]);
+ assert.equal(item.savedReply,undefined,'rehydrated terminal text is display-only');
+});
+test('only the exact transport outcome is unconfirmed; ordinary failure, interruption and remote cleanup stay distinct',()=>{
+ const common={status:'interrupted',outcome:'completion_unconfirmed',captured_reply:'private unrelated data',summary:'Original status',pi_failure:{source:'transport',code:'stdout_record_too_large'}};
+ for(const [type,id,extra] of [['task_interrupted','',{}],['task_failed','run1',{}],['task_interrupted','run1',{pi_failure:{source:'model',code:'stdout_record_too_large'}}],['task_interrupted','run1',{outcome:'unknown_kind'}],['task_interrupted','run1',{reply:'old final shape'}]]){
+  const p=create();p.ingest(ev(1,type,id,JSON.stringify({...common,...extra})));
+  const item=p.project([{...task,status:type.slice(5),result_summary:'Original status'}]).find(r=>r.kind==='reply');
+  assert.equal(item.outcome,undefined);assert.ok(!JSON.stringify(item).includes(common.captured_reply));
+ }
+ const p=create();p.ingest(ev(1,'text_delta','run1','preserved stream'));p.ingest(ev(2,'remote_execution','run1','{"state":"unknown"}'));
+ const item=p.project([task]).find(r=>r.kind==='reply');
+ assert.equal(item.outcome,undefined);assert.equal(item.activity.kind,'cleanup_unknown');
+ assert.equal(item.text,'preserved stream');assert.equal(item.savedReply,undefined);
+});
+test('a steer keeps earlier speech separate; only the last row carries the unconfirmed receipt',()=>{
+ const p=create(),captured='Same closing message ✅';
+ p.ingest(ev(1,'text_delta','run1','earlier'));
+ p.ingest(ev(2,'steer_queued','run1',JSON.stringify({id:'steer',message:'check independently'})));
+ p.ingest(ev(3,'assistant_message_start','run1','{"index":2}'));
+ p.ingest(ev(4,'text_delta','run1',captured));
+ p.ingest(ev(5,'assistant_message_end','run1','{"index":2}'));
+ p.ingest(ev(6,'task_interrupted','run1',JSON.stringify({outcome:'completion_unconfirmed',captured_reply:captured,pi_failure:{source:'transport',code:'stdout_record_too_large'}})));
+ const rows=Array.from(p.project([task]));
+ assert.deepEqual(rows.map(row=>row.kind),['user','reply','steer','reply']);
+ assert.deepEqual(rows.filter(row=>row.kind==='reply').map(row=>[row.text,row.outcome]),[['earlier',undefined],[captured,'completion_unconfirmed']]);
+});

@@ -106,7 +106,8 @@
   // Diagram-only model: a plan entry is not a node until its persisted task exists.
   // Status never participates in geometry; first-seen order can be supplied by the UI.
   // The coordinator is a narrow hub so the usual four lanes fit a 760px chat column.
-  const DIAGRAM = Object.freeze({width: 170, height: 108, hub: 100, gapX: 36, gapY: 22, pad: 16, heading: 30});
+  // Card height includes the telemetry strip; status never changes geometry.
+  const DIAGRAM = Object.freeze({width: 170, height: 144, hub: 100, gapX: 36, gapY: 22, pad: 16, heading: 30});
   function diagram(nodes, root, tasksByID, nameOf, english = false, order = new Map()) {
     const seen = new Set(), real = nodes.filter(node => {
       const id = node.work?.task_id;
@@ -174,5 +175,77 @@
       height: pad * 2 + heading + rows * (height + gapY) - gapY};
   }
 
-  window.BotsTeamPipeline = { MAX_TASKS, stages, nodeState, view, stageLabel, cleanupPending, DIAGRAM, diagram, routeState };
+  // Observed execution telemetry of one task, from its Runs only (messages.js):
+  //  - elapsed: summed wall time of its Runs (queue time before a Run is excluded);
+  //    only the latest unfinished Run of a live task keeps ticking against `now`.
+  //  - tokens: each Run's latest run-scoped snapshot, summed. Missing => null, never 0.
+  //  - speed: request-paired output tokens / response time (tools and waits excluded).
+  const TOKEN_KEYS = ["input", "output", "cacheRead", "cacheWrite"];
+  function metrics(runs, task, now = Date.now()) {
+    const list = (Array.isArray(runs) ? runs : []).filter(Boolean), live = !!task && !terminal(task.status);
+    let elapsed = 0, timed = 0, start = Infinity, end = -Infinity, ticking = false, steps = 0, usageRuns = 0, unknownRuns = 0, partialUsage = false;
+    const tokens = {input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0}, speed = {output: 0, duration: 0, calls: 0, partial: false};
+    for (const [index, run] of list.entries()) {
+      steps += run.toolCalls?.size ?? run.tools?.size ?? 0;
+      const from = Date.parse(run.time);
+      if (Number.isFinite(from)) {
+        let to = Date.parse(run.endedAt);
+        if (!Number.isFinite(to)) {
+          if (!run.terminal && live && index === list.length - 1) { to = now; ticking = true; }
+          else to = Date.parse(run.lastAt) || Date.parse(task?.updated_at);
+        }
+        if (Number.isFinite(to) && to >= from) { elapsed += to - from; timed++; start = Math.min(start, from); end = Math.max(end, to); }
+      }
+      if (run.usage) {
+        usageRuns++; if (!run.usage.final) partialUsage = true;
+        for (const key of TOKEN_KEYS) tokens[key] += run.usage[key];
+      } else if (run.usageUnknown || run.terminal) unknownRuns++;
+      if (run.speed) { speed.output += run.speed.output; speed.duration += run.speed.duration; speed.calls += run.speed.calls; speed.partial ||= run.speed.partial; }
+    }
+    tokens.total = tokens.input + tokens.output + tokens.cacheRead + tokens.cacheWrite;
+    tokens.partial = partialUsage || unknownRuns > 0;
+    return {runs: list.length, steps, live: ticking,
+      elapsed: timed ? elapsed : null, start: timed ? start : null, end: timed ? end : null,
+      tokens: usageRuns ? tokens : null,
+      speed: speed.calls && speed.duration > 0 ? {...speed, tps: speed.output / speed.duration * 1000} : null};
+  }
+
+  // Batch totals. Elapsed is the wall span from the first Run start to the last
+  // end (parallel members overlap), never a sum of member times.
+  function aggregate(list) {
+    const items = list.filter(Boolean), timed = items.filter(item => item.start !== null);
+    const usage = items.filter(item => item.tokens), sampled = items.filter(item => item.speed);
+    let tokens = null;
+    if (usage.length) {
+      tokens = {input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, partial: usage.length < items.filter(item => item.runs).length};
+      for (const item of usage) { for (const key of [...TOKEN_KEYS, "total"]) tokens[key] += item.tokens[key]; tokens.partial ||= item.tokens.partial; }
+    }
+    const speed = {output: 0, duration: 0, calls: 0, partial: false};
+    for (const item of sampled) { speed.output += item.speed.output; speed.duration += item.speed.duration; speed.calls += item.speed.calls; speed.partial ||= item.speed.partial; }
+    return {live: items.some(item => item.live), tokens, steps: items.reduce((sum, item) => sum + item.steps, 0),
+      elapsed: timed.length ? Math.max(...timed.map(item => item.end)) - Math.min(...timed.map(item => item.start)) : null,
+      speed: speed.calls && speed.duration > 0 ? {...speed, tps: speed.output / speed.duration * 1000} : null};
+  }
+
+  // Compact readouts shared by cards, header and tests.
+  function clock(ms) {
+    if (!Number.isFinite(ms) || ms < 0) return "";
+    const s = Math.floor(ms / 1000), h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), sec = String(s % 60).padStart(2, "0");
+    return h ? `${h}:${String(m).padStart(2, "0")}:${sec}` : `${m}:${sec}`;
+  }
+  function tokenCount(value) {
+    if (!Number.isSafeInteger(value) || value < 0) return "";
+    if (value < 1000) return String(value);
+    const units = [["B", 1e9], ["M", 1e6], ["K", 1e3]];
+    for (const [index, [unit, size]] of units.entries()) {
+      if (value < size) continue;
+      const scaled = value / size, digits = scaled >= 100 ? 0 : unit === "K" || scaled >= 10 ? 1 : 2, shown = Number(scaled.toFixed(digits));
+      if (shown >= 1000 && index > 0) return `${Number((value / units[index - 1][1]).toFixed(2))}${units[index - 1][0]}`;
+      return `${shown}${unit}`;
+    }
+    return String(value);
+  }
+  function rate(tps) { return Number.isFinite(tps) && tps > 0 ? tps < 1 ? "<1" : String(Math.round(tps)) : ""; }
+
+  window.BotsTeamPipeline = { MAX_TASKS, stages, nodeState, view, stageLabel, cleanupPending, DIAGRAM, diagram, routeState, metrics, aggregate, clock, tokenCount, rate };
 })();

@@ -99,7 +99,8 @@ func (c *Client) PromptWithImagesBeforeWrite(ctx context.Context, message string
 	}
 	c.prompted, c.settled, c.terminal = true, false, false
 	c.accepted = false
-	c.finalText, c.finalErr = "", nil
+	c.finalText, c.capturedStop, c.finalErr = "", "", nil
+	c.projectedEnd, c.retrying = false, false
 	c.notifyResultLocked()
 	c.resultMu.Unlock()
 	fields := map[string]any{"message": message}

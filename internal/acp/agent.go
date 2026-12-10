@@ -86,7 +86,12 @@ const acpAppDataDir = "antigravity-acp"
 // agyArgs is the one launch line for every mode: optional global flags, then
 // `acp` on this account's profile and app-data dir, then mode flags.
 func (m *Manager) agyArgs(global []string, mode ...string) []string {
-	args := append(append([]string{}, global...), "acp", "--gemini-dir", m.profileDir(), "--app-data-dir", acpAppDataDir, "--disable-telemetry")
+	args := append(append([]string{}, global...), "acp")
+	// Darwin uses the documented agy defaults inside the leased HOME.
+	if !m.darwinNativeProfile() {
+		args = append(args, "--gemini-dir", m.profileDir(), "--app-data-dir", m.appDataDir())
+	}
+	args = append(args, "--disable-telemetry")
 	return append(args, mode...)
 }
 
@@ -282,7 +287,7 @@ func authRequired(err error) bool {
 
 // accountFromLogs reads agy's own local log (no network) for the signed-in email.
 func (m *Manager) accountFromLogs() (string, error) {
-	dir := filepath.Join(m.profileDir(), acpAppDataDir, "log")
+	dir := filepath.Join(m.profileDir(), m.appDataDir(), "log")
 	unreadable := func(err error) (string, error) {
 		if m.host() == "windows" && !errors.Is(err, os.ErrNotExist) {
 			return "", errUnsafeAccountLog

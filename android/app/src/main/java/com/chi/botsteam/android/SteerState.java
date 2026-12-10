@@ -8,7 +8,6 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.TreeMap;
 
 /** Read-only projection of the same durable steer receipts as the desktop client. */
 final class SteerState {
@@ -59,54 +58,45 @@ final class SteerState {
         visible.sort(Comparator.comparingLong(entry -> entry.order));
         List<ChatState.Message> out = new ArrayList<>();
         for (ChatState.Message message : original) {
-            // Member rows already follow segment/steer boundaries. Re-projecting their shared Run would duplicate them.
-            if (message.run == null || message.user || message.member) { out.add(message); continue; }
-            ChatState.Run source = message.run;
-            TreeMap<Long, List<ChatState.Segment>> groups = new TreeMap<>();
-            for (ChatState.Segment segment : source.segments) groups.computeIfAbsent(boundary(visible, segment.order), ignored -> new ArrayList<>()).add(segment);
-            long lastBoundary = boundary(visible, source.lastId);
-            if (!ChatState.terminal(message.status)) groups.computeIfAbsent(Math.max(lastBoundary, visible.get(visible.size() - 1).order), ignored -> new ArrayList<>());
-            else if (source.failure != null) groups.computeIfAbsent(lastBoundary, ignored -> new ArrayList<>());
-            if (groups.isEmpty()) groups.put(lastBoundary, new ArrayList<>());
-            int index = 0;
-            for (Map.Entry<Long, List<ChatState.Segment>> group : groups.entrySet()) {
-                boolean last = ++index == groups.size();
-                long order = group.getValue().isEmpty() ? Math.max(source.lastId, group.getKey() + 1) : group.getValue().get(0).order;
-                ChatState.Run part = new ChatState.Run(source.key, source.task, source.id, order);
-                part.phase = source.phase; part.status = source.status;
-                if (last) { part.retry = source.retry; part.retryActive = source.retryActive; part.failure = source.failure; }
-                part.segments.addAll(group.getValue());
-                for (ChatState.Segment segment : group.getValue()) {
-                    if (segment.calls == null) part.text.append(segment.text);
-                    else for (String call : segment.calls) if (source.tools.containsKey(call)) part.tools.put(call, source.tools.get(call));
-                }
-                if (last) {
-                    part.thinking.append(source.thinking); part.summary = source.summary;
-                    if (!source.reply.isEmpty()) part.reply = source.reply.equals(source.text.toString()) ? part.text.toString() : source.reply;
-                }
-                String text = part.reply.isEmpty() ? part.text.toString() : part.reply;
-                if (text.isEmpty() && last && !message.status.equals("failed")) text = source.summary;
-                String time = group.getValue().isEmpty() ? source.lastTime : group.getValue().get(0).time;
-                if (group.getValue().isEmpty() && group.getKey() >= source.lastId) for (Entry entry : visible) if (entry.order == group.getKey() && !entry.time.isEmpty()) time = entry.time;
-                if (time.isEmpty()) time = message.time;
-                ChatState.Message split = new ChatState.Message(group.getKey() == 0 ? message.key : message.key + ":steer:" + group.getKey(), message.task, message.runId, false,
-                        text, message.employee, message.status, part).member(message.member).at(time);
-                split.historical = message.historical || !last; split.failure = last ? message.failure : null;
-                split.order = order; out.add(split);
-            }
+            out.add(message);
+            // The Run is already projected by event ID. Keep a live placeholder after an
+            // instruction until the next real output, without moving any earlier thought.
+            if (message.user || message.member || message.run == null || message.historical || ChatState.terminal(message.status)) continue;
+            Entry pending = null;
+            for (Entry entry : visible) if (entry.task.equals(message.task) && entry.order > message.order) pending = entry;
+            if (pending == null) continue;
+            message.historical = true;
+            ChatState.Message waiting = new ChatState.Message(message.run.key + ":steer:" + pending.order, message.task, message.runId,
+                    false, "", message.employee, message.status, message.run).at(pending.time);
+            waiting.order = pending.order; out.add(waiting);
         }
         for (Entry entry : visible) {
             String time = entry.time.isEmpty() ? ChatState.string(state.tasks.get(entry.task), "created_at") : entry.time;
             ChatState.Message message = new ChatState.Message("steer:" + entry.id, entry.task, "", true, entry.text, "", entry.status, null).at(time);
             message.steer = entry; message.order = entry.order; out.add(message);
         }
-        out.sort(Comparator.comparingLong((ChatState.Message message) -> timestamp(message.time)).thenComparingLong(message -> message.order));
+        // SSE IDs, not wall clocks, order actual events (including when a legacy clock is missing).
+        // Only snapshot-only rows such as the original request need time to find their place.
+        List<ChatState.Message> events = new ArrayList<>(), snapshots = new ArrayList<>();
+        for (ChatState.Message m : out) (m.order > 0 ? events : snapshots).add(m);
+        events.sort(Comparator.comparingLong((ChatState.Message m) -> m.order).thenComparing(m -> m.steer == null));
+        snapshots.sort(Comparator.comparingLong(m -> timestamp(m.time)));
+        Map<String, Integer> first = new LinkedHashMap<>();
+        for (int i = 0; i < events.size(); i++) first.putIfAbsent(state.root(events.get(i).task), i);
+        Map<Integer, List<ChatState.Message>> before = new LinkedHashMap<>();
+        int pos = 0;
+        for (ChatState.Message snapshot : snapshots) {
+            long time = timestamp(snapshot.time);
+            if (time > 0) while (pos < events.size() && timestamp(events.get(pos).time) < time) pos++;
+            int slot = snapshot.user ? Math.min(pos, first.getOrDefault(snapshot.task, pos)) : pos;
+            before.computeIfAbsent(slot, ignored -> new ArrayList<>()).add(snapshot);
+        }
+        out.clear();
+        for (int i = 0; i <= events.size(); i++) {
+            if (before.containsKey(i)) out.addAll(before.get(i));
+            if (i < events.size()) out.add(events.get(i));
+        }
         return out;
-    }
-    private static long boundary(List<Entry> entries, long order) {
-        long boundary = 0;
-        for (Entry entry : entries) if (entry.order < order) boundary = entry.order;
-        return boundary;
     }
     private static long timestamp(String value) { try { return Instant.parse(value).toEpochMilli(); } catch (Exception ignored) { return 0; } }
 }

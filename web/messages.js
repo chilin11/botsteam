@@ -3,6 +3,12 @@
   "use strict";
   const terminal = status => ["completed", "failed", "cancelled", "interrupted"].includes(status);
   const parse = value => {try{return JSON.parse(value)||{};}catch{return {};}};
+  const completionUnconfirmed = (event, data) => event.type === "task_interrupted" && !!event.run_id &&
+    data.outcome === "completion_unconfirmed" && data.pi_failure?.source === "transport" &&
+    data.pi_failure.code === "stdout_record_too_large" && !Object.hasOwn(data,"reply") &&
+    (!Object.hasOwn(data,"status") || data.status === "interrupted");
+  const completionUnconfirmedLabel = en => en ? "Result unconfirmed" : "结果待确认";
+  const completionUnconfirmedNote = en => en ? "Pi’s closing record was too large. Check the workspace before retrying." : "Pi 的收尾记录超过限制，未能确认本轮完成。重试前请先检查工作区。";
   // Accept only the runtime's fixed vocabulary; never render upstream error text.
   const failureCodes=["unknown","authentication","permission","quota","rate_limit","network","unavailable","invalid_request","not_found","image_parameter","image_invalid","process_exit","process_start","model_unavailable"];
   const failureKinds=["api_error","authentication_error","permission_error","rate_limit_error","overloaded_error","invalid_request_error","not_found_error"];
@@ -123,9 +129,19 @@
     if (!run.segments?.length) return [{id:`${run.id}:stream`, start:0, time:run.time, text:run.text}];
     return run.segments.map(segment => ({...segment, text:run.text.slice(segment.start, segment.end)}));
   }
+  // A captured stop message can complete a partial stream, but is not a
+  // settled final reply. Preserve earlier milestones and don't append it twice.
+  function capturedSpeech(run) {
+    const blocks=streamedSpeech(run), last=blocks.at(-1), text=run.capturedReply;
+    if (!text || run.text.endsWith(text)) return blocks;
+    if (last && last.messageIndex===run.messageIndex && text.startsWith(last.text)) last.text=text;
+    else blocks.push({id:`${run.id}:captured`,start:run.text.length,time:run.messageTime||run.endedAt,text});
+    return blocks;
+  }
   // Member delivery and stream are independent records. Remove only an observed
   // overlap; a terminal reply that did not stream must not erase the last milestone.
   function memberSpeech(run, final) {
+    if (run?.outcome==="completion_unconfirmed") return capturedSpeech(run);
     const blocks = streamedSpeech(run), last = blocks.at(-1);
     if (typeof final !== "string" || !final.trim()) return blocks;
     let result = {id:`${run?.id}:final`, time:run?.endedAt, text:final, final:true};
@@ -146,6 +162,7 @@
   function speech(run,text,continued) {
     let blocks=streamedSpeech(run);
     const notice=run.fallback&&{id:`${run.id}:fallback`,start:run.text.length,time:run.fallback.at,text:fallbackText(run.fallback),fallback:run.fallback};
+    if(run.outcome==="completion_unconfirmed")return capturedSpeech(run).map((block,index)=>({...block,continuation:continued||index>0}));
     if(run.terminal && run.status==="failed") {
       const summary=startupText(run.startup,false) || text || failureText(run.failure);
       if(summary)blocks.push({id:`${run.id}:failure`,start:run.text.length,time:run.endedAt,text:summary,final:true,startup:run.startup,failure:run.failure,retry:run.lastRetry,runID:run.runID});
@@ -218,6 +235,29 @@
         }
         if(owner&&!owner.messageOpen)owner.speechBreak=true;
       }
+      // A cleanup receipt may stop an existing activity indicator. It does
+      // not start a Run or replace the existing placeholder card before replay.
+      if (event.type==="remote_execution") {
+        const active=state.runs.get(event.run_id || "legacy");
+        if(data.state==="unknown" && active && !active.terminal){active.phase="cleanup_unknown";active.tools.clear();active.approvals.clear();active.questions.clear();active.pendingImages.clear();}
+        return true;
+      }
+      // Run telemetry for the pipeline cards: the Run's latest run-scoped token
+      // snapshot and its cumulative request-paired output speed. Unknown stays unset.
+      if (event.type==="context_usage"||event.type==="model_observation") {
+        const run=event.run_id?state.runs.get(event.run_id):null;
+        if(!run)return true;
+        const count=n=>Number.isSafeInteger(n)&&n>=0;
+        if(event.type==="context_usage"){
+          const t=data.tokens;
+          if(data.usage_scope==="run"&&t&&[t.input,t.output,t.cacheRead,t.cacheWrite].every(count))run.usage={input:t.input,output:t.output,cacheRead:t.cacheRead,cacheWrite:t.cacheWrite,final:data.usage_final===true};
+          else if(data.usage_scope==="unknown"){run.usage=null;run.usageUnknown=true;}
+        } else {
+          const s=data.run_speed;
+          if(s&&[s.output_tokens,s.duration_ms,s.measured_calls].every(n=>count(n)&&n>0)&&(!run.speed||s.measured_calls>=run.speed.calls))run.speed={output:s.output_tokens,duration:s.duration_ms,calls:s.measured_calls,partial:s.partial===true};
+        }
+        return true;
+      }
       if (!["model_fallback","model_fallback_skipped","acp_account_switch","auto_retry_start","auto_retry_end","image_generated","run_starting","startup_phase","run_ready","text_delta","thinking_delta","assistant_message_start","assistant_message_end","task_phase","tool_execution_start","tool_execution_end","loop_round","task_completed","task_failed","task_cancelled","task_interrupted"].includes(event.type)&&!event.type.startsWith("permission_")&&!event.type.startsWith("question_")) return true;
       const key = image?.run_id || event.run_id || "legacy";
       let run = state.runs.get(key);
@@ -265,9 +305,21 @@
       if(event.type==="question_pending")run.questions.add(data.id||event.id);
       else if(event.type==="question_answered"||event.type==="question_cancelled")run.questions.delete(data.id||event.id);
       if(event.type==="task_phase"&&data.phase==="waiting_children"){run.tools.clear();run.pendingImages.clear();}
-      if(event.type==="remote_execution"&&data.state==="unknown"){run.phase="cleanup_unknown";run.tools.clear();run.approvals.clear();run.questions.clear();run.pendingImages.clear();}
       if(event.type==="task_failed"&&!event.run_id)run.startup=startupKey(data.pre_run_failure);
-      if (["task_completed","task_failed","task_cancelled","task_interrupted"].includes(event.type)) { run.status=event.type.slice(5); run.summary=data.summary || ""; run.failure=event.type==="task_failed"?safeFailure(data.pi_failure):null; run.savedReply=typeof data.reply==="string" && (event.type!=="task_failed" || data.reply) ? data.reply : undefined; run.finalText=event.type==="task_failed" ? run.summary : run.savedReply; run.terminal=true;run.endedAt=event.created_at;run.endEventID=event.id;run.tools.clear();run.approvals.clear();run.questions.clear();run.pendingImages.clear(); }
+      if (["task_completed","task_failed","task_cancelled","task_interrupted"].includes(event.type)) {
+        if(run.outcome==="completion_unconfirmed")return true; // the first committed outcome is terminal
+        run.status=event.type.slice(5); run.summary=data.summary || "";
+        if(completionUnconfirmed(event,data)){
+          run.outcome="completion_unconfirmed";
+          run.capturedReply=typeof data.captured_reply==="string" && data.captured_reply.trim()?data.captured_reply:"";
+          run.forkEventID=0;
+        }
+        run.failure=event.type==="task_failed"?safeFailure(data.pi_failure):null;
+        run.savedReply=typeof data.reply==="string" && (event.type!=="task_failed" || data.reply) ? data.reply : undefined;
+        run.finalText=event.type==="task_failed" ? run.summary : run.savedReply;
+        run.terminal=true;run.endedAt=event.created_at;run.endEventID=event.id;
+        run.tools.clear();run.approvals.clear();run.questions.clear();run.pendingImages.clear();
+      }
       return true;
     }
     response(task,run,latest=true,now=Date.now()) {
@@ -308,9 +360,10 @@
         const last=runs.at(-1);
         for (const run of runs) {
           const latest=run===last,plans=owned.get(run)||[];
-          if (!latest && !plans.length && !run.text && !run.summary && !run.finalText && !run.thinking && !run.images?.size && !run.fallback) continue;
-          const status=latest ? (run.terminal&&!terminal(task.status)?run.status:task.status) : (run.terminal ? run.status : "settled");
-          const text=run.finalText ?? (latest && terminal(status) ? (task.result_summary || run.summary || run.text) : (run.summary || run.text));
+          if (!latest && !plans.length && !run.text && !run.summary && !run.finalText && !run.outcome && !run.thinking && !run.images?.size && !run.fallback) continue;
+          const unconfirmed=run.outcome==="completion_unconfirmed";
+          const status=unconfirmed ? "interrupted" : latest ? (run.terminal&&!terminal(task.status)?run.status:task.status) : (run.terminal ? run.status : "settled");
+          const text=unconfirmed ? (run.capturedReply || run.text) : run.finalText ?? (latest && terminal(status) ? (task.result_summary || run.summary || run.text) : (run.summary || run.text));
           const activity=this.response(task,run,latest);
           // A working Leader (e.g. waiting for its members) stays visible as a
           // status line next to the Pipeline; only idle empty entries collapse.
@@ -323,7 +376,7 @@
           const anchor=plans.find(plan=>Number.isInteger(plan.textAt)&&state.runs.get(plan.ownerKey)===run);
           const blocks=speech(run,text,real.indexOf(run)>0&&real.slice(0,real.indexOf(run)).some(previous=>previous.text||previous.finalText));
           // Only a failed task's own Go summary may be localized, never a model reply that happens to match.
-          if(run.finalText==null&&latest&&["failed","cancelled","interrupted"].includes(task.status)&&task.result_summary&&text===task.result_summary)for(const block of blocks)if(block.text===text)block.engine=true;
+          if(!unconfirmed&&run.finalText==null&&latest&&["failed","cancelled","interrupted"].includes(task.status)&&task.result_summary&&text===task.result_summary)for(const block of blocks)if(block.text===text)block.engine=true;
           const anchorAt=splitAt(anchor),planAt=Number.isInteger(anchorAt)&&blocks.some(block=>block.start+block.text.length>anchorAt)?anchorAt:undefined;
           const pendingImages=latest&&!run.terminal&&!terminal(status)?[...(run.pendingImages?.values()||[])]:[];
           const compactions=[...state.compactions.values()].filter(item=>item.replyID===run.id||run===last&&!real.some(other=>other.id===item.replyID)).sort((a,b)=>a.eventID-b.eventID);
@@ -345,7 +398,7 @@
               const partPlans=plans.filter(plan=>(!previous||plan.eventID>previous.eventID)&&(!cut||plan.eventID<cut.eventID));
               const anchor=partPlans.find(plan=>Number.isInteger(plan.textAt)&&state.runs.get(plan.ownerKey)===run),partAt=splitAt(anchor);
               const partPlanAt=Number.isInteger(partAt)&&part.some(block=>block.start+block.text.length>partAt)?partAt:undefined;
-              if(part.length || lastPart || partPlans.length) {const own=[...before,...(lastPart?after:[])];before=[];entries.push({...entry,id:previous?`${run.id}:after:${previous.id}`:entry.id,time:previous?.time||entry.time,eventID:previous?(previous.eventID||0)+0.5:entry.eventID,text:part.map(b=>b.text).join(""),speech:part,latest:lastPart&&entry.latest,activity:lastPart?entry.activity:null,plans:partPlans,planAt:partPlanAt,images:lastPart?entry.images:[],pendingImages:lastPart?entry.pendingImages:[],compactions:own,forkEventID:lastPart?entry.forkEventID:0,thinking:previous?"":entry.thinking});}
+              if(part.length || lastPart || partPlans.length) {const own=[...before,...(lastPart?after:[])];before=[];entries.push({...entry,id:previous?`${run.id}:after:${previous.id}`:entry.id,time:previous?.time||entry.time,eventID:previous?(previous.eventID||0)+0.5:entry.eventID,text:part.map(b=>b.text).join(""),speech:part,latest:lastPart&&entry.latest,activity:lastPart?entry.activity:null,outcome:lastPart?entry.outcome:undefined,capturedReply:lastPart?entry.capturedReply:undefined,plans:partPlans,planAt:partPlanAt,images:lastPart?entry.images:[],pendingImages:lastPart?entry.pendingImages:[],compactions:own,forkEventID:lastPart?entry.forkEventID:0,thinking:previous?"":entry.thinking});}
               if(cut){from=cut.textAt;previous=cut;}
             }
           }
@@ -453,6 +506,11 @@
       ref.presenceTime.hidden=!observed||!["responding","tool"].includes(state?.kind);
       if(observed){ref.presenceTime.textContent=`· ${new Date(last.at).toLocaleTimeString(english?"en-GB":"zh-CN",{hour12:false})}`;ref.presenceTime.dateTime=new Date(last.at).toISOString();ref.presenceTime.title=observed;}
       if(!state && entry.loopRound) { ref.presence.hidden=false; ref.presenceTime.hidden=true; const loop=entry.loopRound, summary=entry.summary||entry.task?.result_summary||""; let outcome=english?"stopped or incomplete; not verified":"已停止或未完成，未验证"; if(entry.status==="completed")outcome=english?"model-reported, not independently verified":"模型报告结果，未独立验证"; else if(summary.includes("round limit"))outcome=english?"round limit reached; not verified":"达到轮次上限，未验证"; else if(summary.includes("Loop blocked"))outcome=english?"blocked; not verified":"遇到阻碍，未验证"; ref.presenceLabel.textContent=`Loop ${loop.round}${loop.max ? `/${loop.max}` : ""} · ${outcome}`; ref.presence.dataset.state="settled"; return; }
+      if(!state && entry.outcome==="completion_unconfirmed" && !["cleanup_unknown","waiting_cleanup"].includes(entry.task.phase)) {
+        ref.presence.hidden=false; ref.presenceTime.hidden=true;
+        ref.presenceLabel.textContent=completionUnconfirmedNote(english);
+        ref.presence.dataset.state="completion_unconfirmed"; return;
+      }
       if(!state)return;
       const labels={typing:["正在回复","Replying"],responding:["等待响应","Waiting for response"],starting:["正在启动","Starting"],queued:["已收到 · 等待执行","Received · queued"],waiting_children:["等待本轮成员交付","Waiting for this turn’s members"],waiting_dependency:["等待前置交付","Waiting for dependency"],workspace_queue:["等待工作区","Waiting for workspace"],run_slot_queue:["等待空闲执行位","Waiting for a run slot"],waiting_approval:["等待你的授权","Waiting for your approval"],dispatch_paused:["自动派工已暂停","Auto-dispatch paused"]};
       labels.thinking=["思考中", "Thinking"]; labels.stopping=["正在停止", "Stopping"];
@@ -548,4 +606,5 @@
   window.BotsTeamConversationUI = ConversationUI;
   Messages.failureText=failureText;Messages.retryText=retryText;Messages.fallbackText=fallbackText;Messages.engineSummary=engineSummary;
   Messages.startupText=startupText;
+  Messages.completionUnconfirmedLabel=completionUnconfirmedLabel;Messages.completionUnconfirmed=completionUnconfirmed;
 })();

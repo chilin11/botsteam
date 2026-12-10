@@ -63,11 +63,13 @@ type QuotaSnapshot struct {
 }
 
 var (
-	quotaOldRuntime = QuotaError{"unsupported", "runtime_too_old", "Update Antigravity to " + MinQuotaVersion + " or newer to check subscription quota."}
-	quotaSignedOut  = QuotaError{"unavailable", "not_signed_in", "Sign in to Antigravity to check subscription quota."}
-	quotaFailed     = QuotaError{"error", "probe_failed", "Antigravity could not report subscription quota."}
-	quotaTimedOut   = QuotaError{"error", "timeout", "The Antigravity subscription quota check timed out."}
-	errQuotaCache   = errors.New("could not update the Antigravity subscription quota cache")
+	quotaOldRuntime            = QuotaError{"unsupported", "runtime_too_old", "Update Antigravity to " + MinQuotaVersion + " or newer to check subscription quota."}
+	quotaSignedOut             = QuotaError{"unavailable", "not_signed_in", "Sign in to Antigravity to check subscription quota."}
+	quotaNativeRuntimeOld      = QuotaError{"unsupported", "runtime_too_old", "Update Antigravity to " + minDarwinNativeQuotaVersion + " or newer to check this account's subscription quota."}
+	quotaNativeProfileRequired = QuotaError{"unavailable", "native_profile_required", "This isolated login cannot yet be queried directly. Use the official Antigravity CLI with the same account."}
+	quotaFailed                = QuotaError{"error", "probe_failed", "Antigravity could not report subscription quota."}
+	quotaTimedOut              = QuotaError{"error", "timeout", "The Antigravity subscription quota check timed out."}
+	errQuotaCache              = errors.New("could not update the Antigravity subscription quota cache")
 )
 
 func parseQuotaUsage(raw []byte) ([]QuotaGroup, bool) {
@@ -226,12 +228,22 @@ func quotaSnapshot(version string, groups []QuotaGroup, failure *QuotaError) Quo
 // RefreshQuota probes only the selected account, or joins that account's flight.
 // A client disconnect stops the probe only if no other caller is waiting.
 func (m *Manager) RefreshQuota(ctx context.Context, force bool) (QuotaSnapshot, error) {
+	return m.refreshQuota(ctx, force, false)
+}
+
+// RefreshNativeQuota is the app boundary. Never read or copy an isolated OAuth
+// file. The consented Windows default profile uses the official CLI directly.
+func (m *Manager) RefreshNativeQuota(ctx context.Context, force bool) (QuotaSnapshot, error) {
+	return m.refreshQuota(ctx, force, true)
+}
+
+func (m *Manager) refreshQuota(ctx context.Context, force, nativeOnly bool) (QuotaSnapshot, error) {
 	if err := ctx.Err(); err != nil {
 		return QuotaSnapshot{}, err
 	}
 	r := m.root()
 	r.pool.mu.Lock()
-	h, f, snapshot, err := m.startQuotaLocked(force)
+	h, f, snapshot, err := m.startQuotaLocked(force, nativeOnly)
 	r.pool.mu.Unlock()
 	if f == nil {
 		return snapshot, err
@@ -250,7 +262,7 @@ func (m *Manager) RefreshQuota(ctx context.Context, force bool) (QuotaSnapshot, 
 	}
 }
 
-func (m *Manager) startQuotaLocked(force bool) (*Manager, *quotaFlight, QuotaSnapshot, error) {
+func (m *Manager) startQuotaLocked(force, nativeOnly bool) (*Manager, *quotaFlight, QuotaSnapshot, error) {
 	r := m.root()
 	var empty QuotaSnapshot
 	list, err := r.listLocked()
@@ -284,6 +296,14 @@ func (m *Manager) startQuotaLocked(force bool) (*Manager, *quotaFlight, QuotaSna
 	}
 	if !SupportsQuota(version) {
 		return nil, nil, quotaSnapshot(version, nil, &quotaOldRuntime), nil
+	}
+	if h.darwinNativeProfile() && !versionAtLeast(version, minDarwinNativeQuotaVersion) {
+		return nil, nil, quotaSnapshot(version, nil, &quotaNativeRuntimeOld), nil
+	}
+	if nativeOnly && h.managed() && !h.ManagedNativeQuota() {
+		// Select and pin the policy under the same lock as quota admission.
+		// Never let a concurrent account switch choose a legacy token path.
+		return nil, nil, quotaSnapshot(version, nil, &quotaNativeProfileRequired), nil
 	}
 	if err = r.accountAdmissionLocked(h.accountID); err != nil {
 		return nil, nil, empty, err

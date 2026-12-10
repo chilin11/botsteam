@@ -282,6 +282,7 @@ printf '%s' "$message"`
 		t.Fatal("accepted profile outside the leased vault")
 	}
 	t.Run("quota", func(t *testing.T) { checkQuotaSandboxDarwin(t, home, r) })
+	t.Run("native quota", func(t *testing.T) { checkNativeQuotaSandboxDarwin(t, home, r, other) })
 	// A replaced HOME under the right mount is not the leased directory.
 	if err := os.Rename(home, home+".old"); err != nil {
 		t.Fatal(err)

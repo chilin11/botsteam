@@ -338,6 +338,11 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 			}
 			stop()
 			cleanupErr = errors.Join(cleanupErr, client.Close())
+			if result == nil && usageSettled && !yielded && j.ctx.Err() == nil {
+				// An independently failed stream/process is not successful
+				// merely because a settle message was parsed before teardown.
+				result = client.FinalWireError()
+			}
 		}
 		remoteUnknown := false
 		if remote && remoteReserved {
@@ -431,40 +436,19 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 			result = e.beginModelFallback(cleanup, j, t, runID, fallback, result, observed)
 			return
 		}
-		rs := core.RunSettled
-		status, summary, reason := settledTerminal(t, finalText, loopFailure)
-		if result != nil || cleanupErr != nil {
-			status, rs = core.TaskFailed, core.RunFailed
-			reason = fmt.Sprint(errors.Join(result, cleanupErr))
-			summary = offlineOr(result, reason, store.BoundText("Execution failed: "+reason, 8192))
+		captured := ""
+		contextErr := j.ctx.Err()
+		if client != nil && promptAccepted && cleanupErr == nil && !yielded && contextErr == nil {
+			captured = client.CapturedUnconfirmedReply()
 		}
-		if j.ctx.Err() != nil {
-			status, rs = core.TaskCancelled, core.RunAborted
-			reason = j.ctx.Err().Error()
-			summary = store.BoundText("[WIP; unverified streaming preview]\n"+wip, 8192)
-			if strings.TrimSpace(wip) == "" {
-				summary = "[WIP] Cancelled; no streamed text was observed. Inspect workspace before retry."
-			}
+		status, rs, persistErr := e.persistAttemptOutcome(cleanup, t, attemptOutcome{
+			runID: runID, employeeID: emp.ID, finalText: finalText, loopFailure: loopFailure,
+			wip: wip, captured: captured, observed: observed,
+			err: result, cleanupErr: cleanupErr, contextErr: contextErr,
+		})
+		if contextErr != nil {
 			result = nil
 		}
-		unresolved := "Run did not deliver verified acceptance; inspect command receipts and recheck the workspace."
-		h := outputHandoff(t.ID, emp.ID, summary)
-		// The pump has been joined above, so observed paths are complete and race-free.
-		h.ChangedFiles, h.TestEvidence = observed.files, observed.evidence()
-		// Only a member's own settled reply carries a conclusion; engine-written
-		// failure, cancellation and loop summaries never become a headline.
-		if t.ParentID != "" && result == nil && cleanupErr == nil && j.ctx.Err() == nil && loopFailure == "" {
-			h.Headline = replyHeadline(finalText)
-		}
-		if status != core.TaskCompleted {
-			h.UnresolvedIssues = store.BoundText(unresolved+" "+reason, 2048)
-		}
-		var diagnosis *core.PiFailure
-		var failure *piruntime.Failure
-		if status == core.TaskFailed && errors.As(result, &failure) {
-			diagnosis = &core.PiFailure{Source: failure.Source, Code: failure.Code, Kind: failure.Kind, Detail: failure.Detail, Status: failure.Status, ResetSeconds: failure.ResetSeconds}
-		}
-		persistErr := e.store.FinalizeTaskWithReply(cleanup, t.ID, runID, status, rs, summary, reason, h, finalText, diagnosis)
 		persistErr = errors.Join(persistErr, e.finishCommandOrigin(cleanup, runID, j.ctx.Err() != nil || status == core.TaskCancelled, prompted && usageSettled && cleanupErr == nil && !remoteUnknown && rs == core.RunSettled && persistErr == nil))
 		// The full final reply and bounded handoff commit with the terminal event.
 		stopBeforeSnap()

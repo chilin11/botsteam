@@ -240,3 +240,25 @@ test('quota styles use theme tokens for light and dark themes', () => {
   assert.ok(rules.length >= 10);
   for (const rule of rules) assert.ok(!/#[0-9a-f]{3,8}\b|rgb\(/i.test(rule), rule);
 });
+
+test('a legacy isolated profile shows the official CLI alternative without offering a probe', () => {
+  const f = panel({ native_quota: false, quota: okQuota() });
+  assert.ok(f.card());
+  assert.equal(f.refresh(), undefined);
+  assert.ok(f.texts().some(t => t.includes('Use agy usage in the official Antigravity CLI with the same account.')));
+  assert.deepEqual(f.calls, []);
+});
+
+test('a legacy profile kept after upgrade offers a new official login, not its cached quota', () => {
+  const f = panel({ native_quota: false, native_quota_new_accounts: true, quota: okQuota() });
+  assert.equal(f.refresh(), undefined);
+  assert.ok(f.texts().some(t => t.includes('You can use the same Google account.')));
+  assert.ok(!f.card().flatten().some(n => n.textContent?.includes('82% left')));
+  assert.deepEqual(f.calls, []);
+});
+
+test('Windows exposes the verified compatible installer version without changing a profile on render', () => {
+  const f = panel({ compatible_runtime: '1.5.25', version: '1.5.27' });
+  assert.ok(f.byText('Install compatible build 1.5.25'));
+  assert.deepEqual(f.calls, []);
+});

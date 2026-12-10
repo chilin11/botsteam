@@ -45,16 +45,22 @@
       const composer = document.getElementById("chat-input-text"), drop = document.getElementById("attachment-drop-zone");
       const LARGE_PASTE_BYTES = 32 * 1024;
       composer.addEventListener("paste", event => {
-        const files = [...(event.clipboardData?.items || [])].filter(item => item.kind === "file").map(item => item.getAsFile()).filter(Boolean);
-        if (files.length && !this.disabled()) { event.preventDefault(); this.add(files); return; }
-        const text = event.clipboardData?.getData?.("text/plain") || "";
-        if (text && new Blob([text]).size >= LARGE_PASTE_BYTES && !this.disabled() && this.o.allowLargePaste?.() !== false) {
-          event.preventDefault();
-          const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
-          const file = typeof File === "function" ? new File([text], `pasted-${stamp}.txt`, { type: "text/plain" }) : Object.assign(new Blob([text], { type: "text/plain" }), { name: `pasted-${stamp}.txt` });
-          this.o.notice?.(this.text("粘贴内容超过 32 KB，已自动转为文本附件以免卡顿。", "Pasted text exceeds 32 KB; attached as a text file."));
-          this.add([file]);
-        }
+        if (event.defaultPrevented || composer.disabled || composer.readOnly || this.disabled()) return;
+        const clipboard = event.clipboardData;
+        const fileItems = [...(clipboard?.items || [])].filter(item => item.kind === "file");
+        const files = fileItems.map(item => item.getAsFile()).filter(Boolean);
+        if (files.length) { event.preventDefault(); this.add(files); return; }
+        if (fileItems.length || [...(clipboard?.types || [])].includes("Files") || this.o.allowLargePaste?.() === false) return;
+        const text = clipboard?.getData?.("text/plain") || "";
+        if (!text) return;
+        const blob = new Blob([text], {type:"text/plain"});
+        if (blob.size < LARGE_PASTE_BYTES) return;
+        const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+        const name = `pasted-${stamp}.txt`;
+        const file = typeof File === "function" ? new File([blob], name, {type:"text/plain"}) : Object.assign(blob, {name});
+        if (!this.holdPaste(file)) return; // If the chip cannot be created, preserve native paste.
+        event.preventDefault();
+        this.o.notice?.(this.text("已将长文本放入本地 .txt 草稿。点发送前不会上传，可点 × 移除。", "Long text is now a local .txt draft. It will not upload until you send; remove it with ×."));
       });
       drop.addEventListener("dragover", event => {
         if ([...(event.dataTransfer?.types || [])].includes("Files")) { event.preventDefault(); event.dataTransfer.dropEffect = this.disabled() ? "none" : "copy"; }
@@ -74,6 +80,17 @@
     group(scope = this.scope()) { return this.groups.get(scope.key) || []; }
     has() { return this.group().length > 0; }
     changed() { this.refresh(); this.o.change?.(); }
+    hasLocalDrafts() { return this.group().some(item => item.status === "local"); }
+    holdPaste(file) {
+      const scope = this.scope(), group = this.group(scope);
+      if (!file.size || file.size > MAX_BYTES || group.length >= MAX_FILES) return false;
+      // Unlike an explicit file picker, a clipboard paste is not consent to
+      // upload. Keep generated text bytes in memory; no API or filesystem yet.
+      this.groups.set(scope.key, group);
+      group.push({file, name:file.name, size:file.size, status:"local", scope});
+      this.changed();
+      return true;
+    }
     async add(files) {
       if (this.disabled()) return;
       const scope = this.scope(), group = this.group(scope);
@@ -115,12 +132,35 @@
       if (group.some(item => item.status !== "ready")) { this.o.notice(this.text("请等待附件上传完成，或移除上传失败的文件；草稿已保留。", "Wait for uploads or remove failed files; draft kept."), true); return null; }
       return {key:scope.key, ids:group.map(item => item.meta.id)};
     }
+    async prepareForSend(current) {
+      const scope = this.scope();
+      const applies = () => current() && scope.key === this.scope().key;
+      const group = this.group(scope).slice();
+      const ready = item => (item.status === "ready" && item.meta?.id) || item.status === "local";
+      if (!group.every(ready) || !applies()) return null;
+      for (const item of group) {
+        if (!applies()) return null;
+        if (item.status === "local") {
+          await this.upload(item);
+          // The pasted text exists only in this draft. Keep it local (with the
+          // error shown) so the next explicit send retries instead of losing it.
+          if (item.status === "error" && item.file) { item.status = "local"; this.changed(); }
+        }
+        if (item.status !== "ready") {
+          if (applies()) this.o.notice?.(this.text("消息未发送。已保留粘贴的草稿，请检查附件。", "Message was not sent. The pasted draft was kept; check the attachment."), true);
+          return null;
+        }
+      }
+      return applies() ? this.capture() : null;
+    }
     allowSend(text, running = false) {
       if (!this.has()) return true;
       const message = running ? this.text("Steer 不发送附件。请选「排队到下一轮」；文字和附件已保留。", "Steer cannot send files. Choose Queue for next turn; text and files are kept.")
         : /^\/(?:compact(?:\s|$)|$)/i.test(text) ? this.text("请先移除附件再执行压缩命令；附件仍在草稿中。", "Remove attachments before compacting; files remain in the draft.") : "";
       if (message) { this.o.notice(message, true); return false; }
-      return this.capture() !== null;
+      if (this.group().every(item => (item.status === "ready" && item.meta?.id) || item.status === "local")) return true;
+      this.capture(); // Explain why an unfinished upload prevents the explicit send.
+      return false;
     }
     sent(snapshot) {
       if (!snapshot) return;
@@ -141,7 +181,7 @@
         const card = node("div", "attachment-draft"), info = node("div", "attachment-info"), name = node("span", "attachment-name", item.name);
         card.setAttribute("role", "listitem");
         name.title = item.name; info.append(name);
-        const labels = {uploading:this.text("上传中…", "Uploading…"), removing:this.text("移除中…", "Removing…"), ready:this.text("待发送", "Ready"), error:this.text("上传失败", "Upload failed")};
+        const labels = {local:this.text("仅本地草稿 · 发送时上传", "Local draft · uploads when sent"), uploading:this.text("上传中…", "Uploading…"), removing:this.text("移除中…", "Removing…"), ready:this.text("待发送", "Ready"), error:this.text("上传失败", "Upload failed")};
         const status = node("small", item.error ? "attachment-error" : "", `${size(item.size)} · ${item.error || labels[item.status]}`); info.append(status);
         if (item.meta?.kind === "image") {
           const button = node("button", "attachment-thumbnail"), image = node("img"); button.type = "button"; image.src = url(item.meta, item.scope.project_id); image.alt = item.name;
@@ -150,6 +190,10 @@
         }
         const remove = node("button", "icon-btn", "×"); remove.type = "button"; remove.title = this.text("移除附件", "Remove attachment"); remove.setAttribute("aria-label", `${remove.title} ${item.name}`);
         remove.disabled = disabled || ["uploading", "removing"].includes(item.status); remove.onclick = () => this.remove(item);
+        remove.addEventListener("keydown", event => {
+          if (event.key !== "Escape" || item.status !== "local" || remove.disabled) return;
+          event.preventDefault(); event.stopPropagation?.(); this.remove(item); document.getElementById("chat-input-text")?.focus?.();
+        });
         card.append(info, remove); this.list.append(card);
       }
     }

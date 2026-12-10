@@ -17,6 +17,7 @@ func windowsVaultFixture(t *testing.T) (m *Manager, a Account, dir string) {
 	t.Helper()
 	m = NewManager(t.TempDir())
 	m.testIsolation = func() IsolationStatus { return isolationReady }
+	m.pool.legacyLayoutFixture = true
 	a, err := m.CreateAccount("Fixture")
 	if err != nil {
 		t.Fatal(err)
@@ -324,7 +325,7 @@ func TestWindowsAccountVaultRecoversStartupTombstones(t *testing.T) {
 	if err := os.Rename(dir, tomb); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.saveAccounts(accountList{Active: localAccount, Items: []Account{{localAccount, "Local"}}}); err != nil {
+	if err := m.saveAccounts(accountList{Active: localAccount, Items: []Account{{ID: localAccount, Name: "Local"}}}); err != nil {
 		t.Fatal(err)
 	}
 	outside := t.TempDir()

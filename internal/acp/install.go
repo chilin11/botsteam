@@ -2,8 +2,10 @@ package acp
 
 import (
 	"archive/tar"
+	"archive/zip"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/hex"
 	"encoding/json"
@@ -137,29 +139,16 @@ func (m *Manager) StartInstall() error {
 
 func (m *Manager) install1(ctx context.Context) error {
 	client := &http.Client{Timeout: m.httpTimeout}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, m.manifestURL+"/"+platformTarget()+".json", nil)
-	if err != nil {
-		return err
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return errors.New("could not reach the Antigravity release manifest")
-	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-	resp.Body.Close()
-	if err != nil || resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("Antigravity release manifest returned HTTP %d", resp.StatusCode)
-	}
-	var mf manifest
-	if json.Unmarshal(raw, &mf) != nil || !versionPattern.MatchString(mf.Version) || !sha512Pattern.MatchString(mf.SHA512) {
-		return errors.New("Antigravity release manifest is invalid")
-	}
-	if !versionAtLeast(mf.Version, MinVersion) {
-		return fmt.Errorf("Antigravity %s is older than the required %s", mf.Version, MinVersion)
-	}
-	rest, ok := strings.CutPrefix(mf.URL, m.downloadPrefix+mf.Version+"-")
-	if !ok || !regexp.MustCompile(`^\d+/`).MatchString(rest) || regexp.MustCompile(`^\d+/`).ReplaceAllString(rest, "") != expectedAsset() {
-		return errors.New("Antigravity release manifest points to an unexpected download")
+	compatible := m.CompatibleWindowsRuntimeVersion() != ""
+	mf := windowsCompatibleRelease
+	if compatible {
+		mf.URL = m.pinnedURL
+	} else {
+		var err error
+		mf, err = m.fetchManifest(ctx, client)
+		if err != nil {
+			return err
+		}
 	}
 	if _, version, err := m.Executable(); err == nil && version == mf.Version && m.host() != "windows" {
 		return nil // Windows can reinstall a same-version image that failed proof
@@ -177,11 +166,11 @@ func (m *Manager) install1(ctx context.Context) error {
 	}
 	defer os.Remove(archive.Name())
 	defer archive.Close()
-	req, err = http.NewRequestWithContext(ctx, http.MethodGet, mf.URL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, mf.URL, nil)
 	if err != nil {
 		return err
 	}
-	resp, err = client.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return errors.New("Antigravity download failed")
 	}
@@ -189,7 +178,10 @@ func (m *Manager) install1(ctx context.Context) error {
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("Antigravity download returned HTTP %d", resp.StatusCode)
 	}
-	hash := sha512.New()
+	hash, want := sha512.New(), mf.SHA512
+	if compatible {
+		hash, want = sha256.New(), windowsCompatibleArchiveSHA256
+	}
 	n, err := io.Copy(io.MultiWriter(archive, hash), io.LimitReader(resp.Body, maxArchiveBytes+1))
 	if err != nil {
 		return errors.New("Antigravity download was interrupted")
@@ -197,7 +189,10 @@ func (m *Manager) install1(ctx context.Context) error {
 	if n > maxArchiveBytes {
 		return errors.New("Antigravity download exceeds the size limit")
 	}
-	if !strings.EqualFold(hex.EncodeToString(hash.Sum(nil)), mf.SHA512) {
+	if !strings.EqualFold(hex.EncodeToString(hash.Sum(nil)), want) {
+		if compatible {
+			return errors.New("Antigravity download failed SHA-256 verification")
+		}
 		return errors.New("Antigravity download failed SHA-512 verification")
 	}
 	m.setInstall("running", "extracting", "")
@@ -211,7 +206,9 @@ func (m *Manager) install1(ctx context.Context) error {
 		return err
 	}
 	var size int64
-	if runtime.GOOS == "windows" {
+	if compatible {
+		size, err = extractPinnedWindowsZIP(archive, n, target, mf.SHA512)
+	} else if runtime.GOOS == "windows" {
 		size, err = copyExecutable(target, archive)
 	} else {
 		size, err = extractSingle(archive, m.executableName, target)
@@ -234,6 +231,73 @@ func (m *Manager) install1(ctx context.Context) error {
 	}
 	defer unlock()
 	return m.publishRuntime(staging, installRecord{Version: mf.Version, Path: m.executableName, SHA512: strings.ToLower(mf.SHA512), Bytes: size})
+}
+
+// The Windows x64 preview installs the executable already on the explicit
+// isolation allowlist, not today's rolling manifest. The unmodified binary
+// is available directly from Google's official release and checked twice.
+// Bumping it means updating Version, URL, SHA512 and the archive SHA-256
+// together, after the new build passes the isolation gate.
+var windowsCompatibleRelease = manifest{
+	Version: "1.5.25",
+	URL:     "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.25/agy_cli_windows_x64.zip",
+	SHA512:  "e1fed5a7e87a1235822a3714f898481bffa0597be98fa72bc6b1fce7e31930daf1b0d47c1d6ba949202d8853862551b3c9ab382d7c935a7af0e1d0bbc646f2e5",
+}
+
+const windowsCompatibleArchiveSHA256 = "de7196fff446bd7cc853f14b31f7cb6976fd67efec94a8fc9ee16d92f7581093"
+
+func (m *Manager) fetchManifest(ctx context.Context, client *http.Client) (manifest, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, m.manifestURL+"/"+platformTarget()+".json", nil)
+	if err != nil {
+		return manifest{}, err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return manifest{}, errors.New("could not reach the Antigravity release manifest")
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	resp.Body.Close()
+	if err != nil || resp.StatusCode != http.StatusOK {
+		return manifest{}, fmt.Errorf("Antigravity release manifest returned HTTP %d", resp.StatusCode)
+	}
+	var mf manifest
+	if json.Unmarshal(raw, &mf) != nil || !versionPattern.MatchString(mf.Version) || !sha512Pattern.MatchString(mf.SHA512) {
+		return manifest{}, errors.New("Antigravity release manifest is invalid")
+	}
+	if !versionAtLeast(mf.Version, MinVersion) {
+		return manifest{}, fmt.Errorf("Antigravity %s is older than the required %s", mf.Version, MinVersion)
+	}
+	rest, ok := strings.CutPrefix(mf.URL, m.downloadPrefix+mf.Version+"-")
+	if !ok || !regexp.MustCompile(`^\d+/`).MatchString(rest) || regexp.MustCompile(`^\d+/`).ReplaceAllString(rest, "") != expectedAsset() {
+		return manifest{}, errors.New("Antigravity release manifest points to an unexpected download")
+	}
+	return mf, nil
+}
+
+func extractPinnedWindowsZIP(src io.ReaderAt, size int64, target, expectedSHA512 string) (int64, error) {
+	z, err := zip.NewReader(src, size)
+	if err != nil || len(z.File) != 1 {
+		return 0, errors.New("Antigravity archive has unexpected contents")
+	}
+	entry := z.File[0]
+	if entry.Name != "antigravity.exe" || !entry.Mode().IsRegular() ||
+		entry.UncompressedSize64 == 0 || entry.UncompressedSize64 > maxExecutableBytes {
+		return 0, errors.New("Antigravity archive has an invalid executable")
+	}
+	f, err := entry.Open()
+	if err != nil {
+		return 0, err
+	}
+	defer f.Close()
+	h := sha512.New()
+	n, err := copyExecutable(target, io.TeeReader(f, h))
+	if err != nil {
+		return 0, err
+	}
+	if uint64(n) != entry.UncompressedSize64 || !strings.EqualFold(hex.EncodeToString(h.Sum(nil)), expectedSHA512) {
+		return 0, errors.New("Antigravity executable failed SHA-512 verification")
+	}
+	return n, nil
 }
 
 func copyExecutable(target string, src io.Reader) (int64, error) {

@@ -102,10 +102,13 @@ func (s *Server) writeAntigravityStatusSnapshot(w http.ResponseWriter, m *acp.Ma
 	scrubAntigravityLocalIdentity(&status, accounts, active)
 	writeJSON(w, http.StatusOK, struct {
 		acp.Status
-		Accounts      []acp.AccountSummary `json:"accounts"`
-		ActiveAccount string               `json:"active_account"`
-		AutoRotate    bool                 `json:"auto_rotate"`
-	}{status, accounts, active, m.AutoRotate()})
+		Accounts               []acp.AccountSummary `json:"accounts"`
+		ActiveAccount          string               `json:"active_account"`
+		AutoRotate             bool                 `json:"auto_rotate"`
+		NativeQuota            bool                 `json:"native_quota"`
+		NativeQuotaNewAccounts bool                 `json:"native_quota_new_accounts,omitempty"`
+		CompatibleRuntime      string               `json:"compatible_runtime,omitempty"`
+	}{status, accounts, active, m.AutoRotate(), scoped.ManagedNativeQuota() || (active == "local" && status.Capabilities.LocalAccountConsent), m.NativeQuotaForNewAccounts(), m.CompatibleWindowsRuntimeVersion()})
 }
 
 // The account list can precede a concurrent consent revocation. Use the
@@ -252,7 +255,7 @@ type antigravityQuotaRefresh func(*acp.Manager, context.Context, bool) (acp.Quot
 
 // Refresh reads sign-in state and models without a prompt, then optionally quota.
 func (s *Server) handleAntigravityRefresh(w http.ResponseWriter, r *http.Request) {
-	s.serveAntigravityRefresh(w, r, (*acp.Manager).Refresh, (*acp.Manager).RefreshQuota)
+	s.serveAntigravityRefresh(w, r, (*acp.Manager).Refresh, (*acp.Manager).RefreshNativeQuota)
 }
 
 func (s *Server) serveAntigravityRefresh(w http.ResponseWriter, r *http.Request, refresh func(*acp.Manager, context.Context) (acp.Status, error), refreshQuota antigravityQuotaRefresh) {
@@ -272,7 +275,7 @@ func (s *Server) serveAntigravityRefresh(w http.ResponseWriter, r *http.Request,
 // Covered by the same local-only route prefix, authentication and CSRF rules
 // as account management. Unlike legacy actions, quota always requires a scope.
 func (s *Server) handleAntigravityQuota(w http.ResponseWriter, r *http.Request) {
-	s.serveAntigravityQuota(w, r, (*acp.Manager).RefreshQuota)
+	s.serveAntigravityQuota(w, r, (*acp.Manager).RefreshNativeQuota)
 }
 
 func (s *Server) serveAntigravityQuota(w http.ResponseWriter, r *http.Request, refresh antigravityQuotaRefresh) {

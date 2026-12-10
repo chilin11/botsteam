@@ -142,7 +142,7 @@
       try {
         const status = await this.request("/api/remote-access/pairing");
         if (sequence !== this.sequence || !this.offer) return;
-        if (status.device) { this.stop(); this.feedback(this.text(`已连接：${status.device.name}`, `Connected: ${status.device.name}`)); this.loadDevices(); }
+        if (status.device) { this.stop(); this.feedback(this.text(`已配对：${status.device.name}。请在手机上确认工作台已打开。`, `Paired: ${status.device.name}. Confirm the workbench opens on the phone.`)); this.loadDevices(); }
         else if (!status.active) { this.stop(); this.feedback(this.text("配对已结束，可重新生成。", "Pairing ended. Create a new code.")); }
       } catch { /* transient; the countdown still bounds the window */ }
     }

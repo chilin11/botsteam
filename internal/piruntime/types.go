@@ -124,6 +124,9 @@ type EventRecord struct {
 	Data      json.RawMessage `json:"data,omitempty"`
 	Raw       []byte          `json:"-"`
 	Timestamp time.Time       `json:"timestamp"`
+
+	projectedEnd  bool // Go-owned overflow projection, never read from the wire
+	settleAborted bool // validated on the real agent_settled record
 }
 
 type commandEnvelope struct {

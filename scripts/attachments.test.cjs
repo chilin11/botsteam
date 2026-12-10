@@ -72,3 +72,49 @@ test('unchanged drafts preserve DOM and running status refreshes its hint',async
   const card=f.elements.get('chat-attachment-drafts').children[0];f.attachments.refresh();assert.equal(f.elements.get('chat-attachment-drafts').children[0],card);
   f.running(true);f.attachments.refresh();assert.match(f.elements.get('chat-attachment-hint').textContent,/next turn/);
 });
+
+test('local pasted file removal and focus-scoped Escape never call the upload/delete API',async()=>{
+  const f=fixture(async()=>{throw new Error('unexpected API');});
+  assert.equal(f.attachments.holdPaste(file('pasted-local.txt',33*1024)),true);
+  const first=f.attachments.group()[0]; assert.equal(first.status,'local');
+  await f.attachments.remove(first);
+  assert.equal(f.calls.length,0); assert.equal(f.attachments.has(),false);
+  f.attachments.holdPaste(file('pasted-escape.txt',33*1024));
+  const list=f.elements.get('chat-attachment-drafts'), remove=list.children[0].children[1];
+  let prevented=false;
+  remove.listeners.keydown({key:'Escape',preventDefault(){prevented=true;}});
+  assert.equal(prevented,true);
+  assert.equal(f.calls.length,0);assert.equal(f.attachments.has(),false);
+});
+
+test('if a pasted draft upload settles after navigation, do not upload a second chip or return another chat IDs',async()=>{
+  let resolve;
+  const f=fixture(()=>new Promise(ok=>resolve=ok));
+  const orig={key:'A:conv', project_id:'A', conversation_id:'conv', channel:'project', employee_id:'bot_a'};
+  f.attachments.holdPaste(file('pasted-a.txt',33*1024));
+  f.attachments.holdPaste(file('pasted-b.txt',34*1024));
+  let current=true;
+  const p=f.attachments.prepareForSend(()=>current);
+  assert.equal(f.calls.length,1);
+  f.scope({key:'B:other',project_id:'B',conversation_id:'other',channel:'project',employee_id:'bot_b'}); current=false;
+  resolve(ok(meta('att_a')));
+  assert.equal(await p,null);
+  assert.equal(f.calls.length,1);
+  assert.equal(f.attachments.has(),false);
+  f.scope(orig);
+  assert.deepEqual(Array.from(f.attachments.group(),item=>item.status),['ready','local']);
+});
+
+test('a failed pasted-draft upload stays a local draft and the next explicit send retries it',async()=>{
+  let fail=true;
+  const f=fixture(async()=>{ if(fail) throw new Error('offline'); return ok(meta('att_retry')); });
+  f.attachments.holdPaste(file('pasted-retry.txt',33*1024));
+  assert.equal(await f.attachments.prepareForSend(()=>true),null);
+  const item=f.attachments.group()[0];
+  assert.equal(item.status,'local'); assert.equal(item.error,'offline'); assert.ok(item.file);
+  assert.match(f.notices.at(-1),/pasted draft was kept/);
+  assert.equal(f.attachments.allowSend('hello'),true);
+  fail=false;
+  assert.deepEqual(Array.from((await f.attachments.prepareForSend(()=>true)).ids),['att_retry']);
+  assert.equal(f.calls.length,2); assert.equal(item.error,'');
+});

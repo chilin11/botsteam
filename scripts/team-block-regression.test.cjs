@@ -605,12 +605,17 @@ test('pipeline nodes display real deduplicated step counts, live activity and to
   render(block, root, tasks, {english: true});
   const graph = root._structure;
   const be = graph.items.get('c-be'), fe = graph.items.get('c-fe'), hub = graph.items.get('root');
-  assert.equal(be.steps.hidden, false);
-  assert.equal(be.steps.textContent, '2 steps');
-  assert.equal(be.status.textContent, 'Edit · gui/src/dx12fg.cpp (1/3)');
-  assert.match(be.button.title, /2 steps run · Checklist 1\/3/);
-  assert.equal(fe.steps.hidden, true, 'queued node with 0 steps hides the step pill');
-  assert.equal(hub.steps.hidden, true, 'coordinator hub never shows a step pill');
+  // Progress is the published checklist; tool steps stay in the description as activity.
+  assert.equal(be.strip.hidden, false);
+  assert.equal(be.steps.textContent, '1/3');
+  assert.equal(be.progressLabel.textContent, 'Progress'); assert.equal(be.speedLabel.textContent, 'Speed'); assert.equal(be.tokenLabel.textContent, 'Tokens');
+  assert.equal(be.status.textContent, 'Working', 'the card states the task state, never the file or command in hand');
+  assert.doesNotMatch(be.button.title, /dx12fg|Current:/);
+  assert.match(be.button.title, /Checklist 1\/3 · 2 steps run/);
+  assert.equal(fe.steps.textContent, '—', 'queued node keeps its strip with unknown cells');
+  assert.equal(fe.button.dataset.telemetry, 'false');
+  assert.equal(hub.strip.hidden, true, 'coordinator hub never shows a telemetry strip');
+  assert.equal(hub.clock.hidden, true);
 
   // Step 3 arrives while still running: updates in place without touching DOM identity or SVG paths.
   const prevButton = be.button, prevStatus = be.status, prevPath = [...graph.paths.values()][0].path;
@@ -620,15 +625,18 @@ test('pipeline nodes display real deduplicated step counts, live activity and to
   assert.equal(graph.items.get('c-be').button, prevButton);
   assert.equal(graph.items.get('c-be').status, prevStatus);
   assert.equal([...graph.paths.values()][0].path, prevPath);
-  assert.equal(be.steps.textContent, '3 步');
-  assert.equal(be.status.textContent, '命令 · go test ./...（1/3）');
+  assert.equal(be.steps.textContent, '1/3');
+  assert.match(be.button.title, /已执行 3 步/);
+  assert.equal(be.status.textContent, '执行中');
+  assert.equal(be.progressLabel.textContent, '进度');
 
   // Once settled, total step count remains visible while status returns to Done / 已完成.
   emit(7, 'c-be', 'tool_execution_end', {toolCallId:'tc3', toolName:'bash'});
   emit(8, 'c-be', 'task_completed', {reply:'Done.'});
+  delete todos['c-be'];
   render(block, root, tasks.map(t => t.id === 'c-be' ? {...t, status:'completed'} : t), {english: false});
-  assert.equal(be.steps.hidden, false);
-  assert.equal(be.steps.textContent, '3 步');
+  assert.equal(be.steps.textContent, '完成', 'without a checklist, progress is only known once the task is done');
+  assert.match(be.button.title, /已执行 3 步/, 'tool steps remain activity detail, not progress');
   assert.equal(be.status.textContent, '已完成');
 });
 
@@ -670,9 +678,11 @@ test('pipeline command deck renders stage columns, header progress rail, in-card
   assert.equal(graph.items.get('c-rv').meter.hidden, true);
   assert.equal(graph.items.get('root').meter.hidden, true);
 
-  // Footer telemetry summarizes real settled count and total steps.
-  assert.equal(graph.telemetry.hidden, false);
-  assert.equal(graph.telemetry.textContent, '1/3 done · 1 step');
+  // Header HUD: settled/total is known; time, speed and tokens stay hidden without Run data.
+  assert.equal(graph.stat.progress.chip.hidden, false);
+  assert.equal(graph.stat.progress.value.textContent, '1/3');
+  assert.equal(graph.stat.speed.chip.hidden, true);
+  assert.equal(graph.stat.tokens.chip.hidden, true);
 
   // Narrow vertical mode cleans up horizontal column backdrops cleanly.
   graph.el.clientWidth = 420;
@@ -684,4 +694,51 @@ test('pipeline command deck renders stage columns, header progress rail, in-card
   const css = fs.readFileSync(path.join(__dirname, '../web/team-block.css'), 'utf8');
   assert.doesNotMatch(css, /\bbackdrop-filter\s*:/, 'diagram must not use backdrop-filter (GPU readback)');
   assert.doesNotMatch(css, /(?:^|[;{\s])filter\s*:/, 'diagram must not use CSS filter (per-frame rasterization)');
+});
+
+test('pipeline cards show observed run time, output speed and run-scoped tokens; unknown is never 0', () => {
+  const {Messages} = load(), projection = new Messages();
+  const {block} = ui({ projection });
+  const root = block.create();
+  const rootTask = {id:'root',assigned_employee_id:'leader',status:'pending',phase:'waiting_children'};
+  const tasks = [rootTask, child('c-fe','fe',{status:'completed'}), child('c-be','be',{status:'completed'}), child('c-rv','rv',{kind:'review',status:'pending'})];
+  let id = 0;
+  const emit = (taskID, run, type, payload, at) => projection.ingest({id:++id, task_id:taskID, run_id:run, type, payload:JSON.stringify(payload), created_at:at});
+  emit('c-fe','f1','run_starting',{},'2026-01-01T00:00:00Z');
+  emit('c-fe','f1','model_observation',{call:1,run_speed:{output_tokens:400,duration_ms:10000,measured_calls:1}},'2026-01-01T00:00:20Z');
+  emit('c-fe','f1','model_observation',{call:2,run_speed:{output_tokens:900,duration_ms:20000,measured_calls:2}},'2026-01-01T00:00:40Z');
+  emit('c-fe','f1','context_usage',{usage_scope:'run',usage_final:true,tokens:{input:2000,output:900,cacheRead:15000,cacheWrite:300}},'2026-01-01T00:02:05Z');
+  emit('c-fe','f1','task_completed',{reply:'Done.'},'2026-01-01T00:02:05Z');
+  // An unknown-scope snapshot must not become zero tokens.
+  emit('c-be','b1','run_starting',{},'2026-01-01T00:01:00Z');
+  emit('c-be','b1','context_usage',{usage_scope:'unknown',tokens:{input:1,output:1,cacheRead:1,cacheWrite:1}},'2026-01-01T00:01:30Z');
+  emit('c-be','b1','task_completed',{reply:'Done.'},'2026-01-01T00:03:00Z');
+  render(block, root, tasks, {english: true});
+  const graph = root._structure, fe = graph.items.get('c-fe'), be = graph.items.get('c-be'), rv = graph.items.get('c-rv');
+  assert.equal(fe.clock.hidden, false); assert.equal(fe.clock.textContent, '2:05'); assert.equal(fe.clock.dataset.live, 'false');
+  assert.equal(fe.speed.textContent, '45'); assert.equal(fe.speedCell.dataset.known, 'true');
+  assert.equal(fe.tokens.textContent, '18.2K');
+  assert.match(fe.button.title, /Run time 2m 5s · .*Output 45 tok\/s · Tokens 18\.2K \(in 2K · out 900 · cache 15\.3K\)/);
+  assert.equal(be.tokens.textContent, '—'); assert.equal(be.tokenCell.dataset.known, 'false'); assert.equal(be.speed.textContent, '—');
+  assert.equal(rv.clock.hidden, true, 'no Run yet: no clock');
+  // Batch wall time spans 00:00 to 03:00 (overlap counted once), not 2:05 + 2:00.
+  assert.equal(graph.stat.time.value.textContent, '3:00');
+  assert.equal(graph.stat.speed.value.textContent, '45 tok/s');
+  assert.equal(graph.stat.tokens.value.textContent, '18.2K');
+  assert.match(graph.stat.tokens.chip.title, /live or incomplete/, 'a member without known usage marks the total incomplete');
+});
+
+test('pipeline metrics tick only for a live Run and flag a silent Run as a stall', () => {
+  const P = load().B && (() => { const c = { window: {}, document: { createElement: () => ({}) } }; vm.createContext(c); vm.runInContext(fs.readFileSync(path.join(__dirname, '../web/dom.js'), 'utf8'), c); vm.runInContext(fs.readFileSync(path.join(__dirname, '../web/pipeline.js'), 'utf8'), c); return c.window.BotsTeamPipeline; })();
+  const t0 = Date.parse('2026-01-01T00:00:00Z');
+  const live = P.metrics([{time:'2026-01-01T00:00:00Z', lastAt:'2026-01-01T00:00:10Z', toolCalls:new Set(['a'])}], {status:'running'}, t0 + 95000);
+  assert.equal(live.live, true); assert.equal(live.elapsed, 95000); assert.equal(P.clock(live.elapsed), '1:35'); assert.equal(live.tokens, null); assert.equal(live.speed, null);
+  const stale = P.metrics([{time:'2026-01-01T00:00:00Z', lastAt:'2026-01-01T00:00:10Z'}, {time:'2026-01-01T00:01:00Z', terminal:true, endedAt:'2026-01-01T00:01:30Z'}], {status:'completed'}, t0 + 999999);
+  assert.equal(stale.live, false); assert.equal(stale.elapsed, 40000, 'an earlier unfinished Run ends at its last event');
+  assert.equal(P.clock(3723000), '1:02:03'); assert.equal(P.tokenCount(999), '999'); assert.equal(P.tokenCount(18240), '18.2K'); assert.equal(P.tokenCount(1250000), '1.25M'); assert.equal(P.tokenCount(999999), '1M');
+  const B = load().B, node = {id:'x', state:'running', label:'Working'};
+  const silent = B.nodeProgress(node, [{time:'2026-01-01T00:00:00Z', lastAt:'2026-01-01T00:00:10Z', tools:new Map(), lastStream:'text'}], [], null, true, {status:'running'}, t0 + 80000);
+  assert.equal(silent.quiet, true); assert.equal(silent.status, 'No output for 1:10');
+  const tool = B.nodeProgress(node, [{time:'2026-01-01T00:00:00Z', lastAt:'2026-01-01T00:00:10Z', tools:new Map([['t','bash']]), lastActivity:{at:t0 + 10000, tool:'bash', ended:false, args:{command:'go test ./...'}}}], [], null, true, {status:'running'}, t0 + 52000);
+  assert.equal(tool.quiet, false); assert.equal(tool.status, 'Working', 'a long tool is not silence, and its command is not shown');
 });

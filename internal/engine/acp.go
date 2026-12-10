@@ -190,7 +190,7 @@ func acpTaskBriefWithContext(t *core.Task, sources []dependencyOutcome, sharedCo
 	} else if t.ReadOnly {
 		text += "\n\nRead-only task: inspect and report findings only. Do not modify files, run mutating commands, or save persistent memory/skills."
 	}
-	return text
+	return directConversationPrefix(t) + text
 }
 
 // acpSkillsBrief carries Pi's progressive-disclosure skill catalog into the

@@ -351,3 +351,16 @@ func TestQuotaRejectsLinkedCredential(t *testing.T) {
 		t.Fatalf("linked credential accepted or leaked: %+v %v", q, err)
 	}
 }
+
+func TestNativeQuotaNeverLaunchesWithLegacyManagedCredentials(t *testing.T) {
+	m, h, _ := quotaAccount(t, "1.5.27")
+	m.testCommand = func(...string) *exec.Cmd {
+		panic("native-only quota must not launch for a legacy managed login")
+	}
+	for _, target := range []*Manager{m, h} {
+		s, err := target.RefreshNativeQuota(t.Context(), true)
+		if err != nil || s.ReasonCode != "native_profile_required" || len(s.Groups) != 0 {
+			t.Fatalf("native quota: %+v %v", s, err)
+		}
+	}
+}

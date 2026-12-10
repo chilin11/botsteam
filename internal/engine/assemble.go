@@ -232,7 +232,7 @@ func (e *Engine) assemble(ctx context.Context, task *core.Task, project *core.Pr
 // The same task brief goes to fresh and continued sessions. Attach the actual
 // dependency reports once, below the goal, rather than rebriefing them from memory.
 func assignmentBrief(task *core.Task, sources []dependencyOutcome) string {
-	return fmt.Sprintf("Task goal: %s\n%s\n", task.Title, task.Description) + dependencyReport(sources)
+	return directConversationPrefix(task) + fmt.Sprintf("Task goal: %s\n%s\n", task.Title, task.Description) + dependencyReport(sources)
 }
 
 func dependencyReport(sources []dependencyOutcome) string {

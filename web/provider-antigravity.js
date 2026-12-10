@@ -159,6 +159,7 @@
       switch (error?.reason_code) {
         case "runtime_too_old": return this.text(`查询订阅额度需要 Antigravity ${MIN_QUOTA_VERSION} 或更新版本${version ? `（当前 ${version}）` : ""}，请点「更新」。`, `Checking subscription quota needs Antigravity ${MIN_QUOTA_VERSION} or newer${version ? ` (now ${version})` : ""}; click Update.`);
         case "not_signed_in": return this.text("请先登录这个 Google 账号，再查询订阅额度。", "Sign in to this Google account first, then check its quota.");
+        case "native_profile_required": return this.text("暂不能直接查询这个隔离登录。请在官方 Antigravity CLI 用同一个账号运行 agy usage。", "This isolated sign-in cannot be checked directly yet. Use agy usage in the official Antigravity CLI with the same account.");
         case "probe_failed": return this.text("Antigravity 没有返回订阅额度，请稍后重试。", "Antigravity did not report the subscription quota. Try again later.");
         case "timeout": return this.text("查询订阅额度超时，请稍后重试。", "The quota check timed out. Try again later.");
       }
@@ -210,6 +211,14 @@
       }
     },
     antigravityQuota(info, panel, active, locked, lockedReason) {
+      if (info.native_quota === false && active !== "local") {
+        const section = node("section", "antigravity-quota");
+        section.append(node("strong", "", this.text("订阅额度", "Subscription quota")),
+          node("p", "field-hint antigravity-quota-note", info.native_quota_new_accounts
+            ? this.text("旧登录和历史已保留。要在 BotsTeam 查额度，请点「添加 Google 账号」重新授权，可以用同一个 Google 账号。", "Your previous sign-in and history are unchanged. To see quota in BotsTeam, choose Add Google account and authorize again. You can use the same Google account.")
+            : this.antigravityQuotaReason({ reason_code: "native_profile_required" }, info.version)));
+        return section;
+      }
       const quota = info.quota && typeof info.quota === "object" ? info.quota : null;
       const failure = panel.quotaFailure?.account === active ? panel.quotaFailure : null;
       const groups = quotaGroups(quota), tooOld = versionBelow(info.version, MIN_QUOTA_VERSION);
@@ -246,7 +255,7 @@
         if (lastError.reason_code !== "runtime_too_old") retryRow("antigravity-quota-note is-stale", this.text("上次数据 · 刷新失败：", "Last data · refresh failed: ") + this.antigravityQuotaReason(lastError, info.version));
       } else if (!groups.length) {
         const error = failure || (quota && quota.status !== "ok" ? quota : null);
-        if (error && error.reason_code === "not_signed_in") section.appendChild(node("p", "field-hint antigravity-quota-note", this.antigravityQuotaReason(error, info.version)));
+        if (error && ["not_signed_in", "native_profile_required"].includes(error.reason_code)) section.appendChild(node("p", "field-hint antigravity-quota-note", this.antigravityQuotaReason(error, info.version)));
         else if (error && error.reason_code !== "runtime_too_old") retryRow("antigravity-quota-note subscription-login-error", this.antigravityQuotaReason(error, info.version));
         else if (!error && !tooOld) section.appendChild(node("p", "field-hint antigravity-quota-note", this.text("还没有额度数据。点「刷新额度」由官方 agy 在本机查询，不消耗模型 Token。", "No quota data yet. Refresh quota asks the official agy on this computer; it uses no model tokens.")));
       }
@@ -568,9 +577,25 @@
       };
       const installing = info?.install?.state === "running", signing = info?.login?.state === "running";
       const runtime = node("div", "subscription-actions antigravity-runtime");
+      const compat = info.compatible_runtime || "";
+      const installLabel = installing ? this.text("正在安装…", "Installing…") : compat
+        ? this.text(`安装 Antigravity ${compat}（独立账号兼容版）`, `Install Antigravity ${compat} (separate-account build)`)
+        : this.text("安装 Antigravity（约 90 MB）", "Install Antigravity (~90 MB)");
+      const updateLabel = installing ? this.text("正在更新…", "Updating…") : compat
+        ? (info.version === compat ? this.text(`重装 ${compat}`, `Reinstall ${compat}`)
+          : this.text(`安装兼容版 ${compat}`, `Install compatible build ${compat}`))
+        : this.text("更新", "Update");
+      const installRuntime = () => act("install", undefined, info.installed && compat && info.version !== compat
+        ? this.text(`将 BotsTeam 管理的 Antigravity 换成已验证的官方 ${compat}。不会更改系统安装的 agy、你的登录或会话。继续？`,
+          `Replace BotsTeam's managed Antigravity with the verified official ${compat} build? System agy, sign-ins, and conversations are unchanged.`)
+        : undefined);
       const runtimeButton = (label, kind, onClick, disabled) => {
         const b = node("button", "grok-btn " + kind, label); b.type = "button"; b.disabled = !!(disabled || panel.busy || this.busy || maintaining(info));
         b.addEventListener("click", onClick); runtime.appendChild(b); return b;
+      };
+      const runtimeMaintenance = () => {
+        runtimeButton(updateLabel, "grok-btn-subtle", installRuntime, installing || info.running);
+        runtimeButton(this.text("删除运行时", "Remove runtime"), "grok-btn-danger", () => act("uninstall", {}, this.text("删除已下载的 Antigravity 运行时？登录和对话记录会保留。", "Remove the downloaded Antigravity runtime? Sign-in and conversations are kept.")), info.running);
       };
       // Windows: the first separate account needs an informed confirmation (§6.3-B); cancel sends nothing.
       const firstSeparate = windowsList && !(info.accounts || []).some(account => account.id !== "local");
@@ -584,25 +609,22 @@
         return b;
       };
       if (!info?.supported) box.appendChild(node("p", "field-hint", this.text("这个系统没有 Antigravity CLI 发行版。", "Antigravity CLI has no release for this system.")));
-      else if (!info?.installed) button(installing ? this.text("正在安装…", "Installing…") : this.text("安装 Antigravity（约 90 MB）", "Install Antigravity (~90 MB)"), "grok-btn-primary", () => act("install"), installing || info.running);
+      else if (!info?.installed) button(installLabel, "grok-btn-primary", installRuntime, installing || info.running);
       else if (noAccount || waitingConsent) {
-        runtimeButton(installing ? this.text("正在更新…", "Updating…") : this.text("更新", "Update"), "grok-btn-subtle", () => act("install"), installing || info.running);
-        runtimeButton(this.text("删除运行时", "Remove runtime"), "grok-btn-danger", () => act("uninstall", {}, this.text("删除已下载的 Antigravity 运行时？登录和对话记录会保留。", "Remove the downloaded Antigravity runtime? Sign-in and conversations are kept.")), info.running);
+        runtimeMaintenance();
       } else if (isolated && info.needs_account) {
         addAccount();
-        runtimeButton(installing ? this.text("正在更新…", "Updating…") : this.text("更新", "Update"), "grok-btn-subtle", () => act("install"), installing || info.running);
-        runtimeButton(this.text("删除运行时", "Remove runtime"), "grok-btn-danger", () => act("uninstall", {}, this.text("删除已下载的 Antigravity 运行时？登录和对话记录会保留。", "Remove the downloaded Antigravity runtime? Sign-in and conversations are kept.")), info.running);
+        runtimeMaintenance();
       } else {
         // A paused separate account (Windows, isolation not ready) is rejected by the backend: disable its maintenance.
         button(signing ? this.text("等待浏览器登录…", "Waiting for browser sign-in…") : info.signed_in ? this.text("重新登录当前账号", "Sign in again to this account") : this.text("用 Google 登录", "Sign in with Google"), info.signed_in ? "grok-btn-subtle" : "grok-btn-primary", () => act("login"), signing || !!info.running || !!info.suspended || separatePaused);
         button(panel.busy === "refresh" ? this.text("正在检查…", "Checking…") : this.text("检查登录与模型", "Check sign-in and models"), "grok-btn-subtle", () => act("refresh"), signing || info.running || separatePaused);
         if (isolated && active !== "local" && info.signed_in) button(this.text("退出当前独立账号", "Sign out of this account"), "grok-btn-subtle", () => act("logout", {}, this.text("只退出当前独立账号，保留其会话。继续？", "Sign out of this named account only and keep its conversations?")), signing || info.running || separatePaused);
         if (isolated) addAccount();
-        runtimeButton(installing ? this.text("正在更新…", "Updating…") : this.text("更新", "Update"), "grok-btn-subtle", () => act("install"), installing || info.running);
-        runtimeButton(this.text("删除运行时", "Remove runtime"), "grok-btn-danger", () => act("uninstall", {}, this.text("删除已下载的 Antigravity 运行时？登录和对话记录会保留。", "Remove the downloaded Antigravity runtime? Sign-in and conversations are kept.")), info.running);
+        runtimeMaintenance();
       }
       box.appendChild(actions);
-      if (info?.install?.state === "running") box.appendChild(node("p", "field-hint", { manifest: this.text("读取官方发行清单…", "Reading the official release manifest…"), downloading: this.text("下载中（校验 SHA-512）…", "Downloading (SHA-512 verified)…"), extracting: this.text("解压中…", "Extracting…") }[info.install.phase] || ""));
+      if (info?.install?.state === "running") box.appendChild(node("p", "field-hint", { manifest: this.text("读取官方发行清单…", "Reading the official release manifest…"), downloading: this.text("下载并校验官方发行文件…", "Downloading and verifying the official release…"), extracting: this.text("解压中…", "Extracting…") }[info.install.phase] || ""));
       if (info?.install?.state === "failed") box.appendChild(node("p", "subscription-login-error", info.install.error));
       if (signing) {
         const login = node("div", "subscription-login"); login.dataset.status = "running";
@@ -658,9 +680,9 @@
         ["可从桌面 App、已登录的手机或网页直聊，也可让协调在本轮派工和续改。agy 始终在运行 BotsTeam 的这台电脑上运行。", "Chat from the desktop app or a signed-in mobile or web client. The coordinator can assign work and follow-up changes in the same turn. agy always runs on the computer running BotsTeam."],
         ssh || ["SSH 直聊和交互式团队派工共用 Remote SSH 工具和审批，不支持附件、图片读取、浏览器或本机工具。ACP 可接交互式团队的自动审查，SSH 审查只使用只读文件工具。工作流步骤和 Loop 不使用 Antigravity。", "SSH chats and interactive assignments share Remote SSH tools and approvals; attachments, image reads, browsers, and local tools are unavailable. ACP supports automatic review in interactive teams; SSH review uses read-only file tools. Workflow steps and Loops do not use Antigravity."],
         ["Antigravity 任务与其他任务共用 BotsTeam 的并发 Run 名额。", "Antigravity runs share BotsTeam's concurrent run slots with other runs."],
+        ...(isolated ? [["自动换号默认关闭；Google 官方 FAQ 写明消费方案不支持自动轮换账号，开启即表示你接受账号被停用的风险。不要让它挂着过夜跑无人值守的任务。", "Automatic account switching is off by default; Google's FAQ says automated account rotation is not supported on consumer plans, so turning it on means you accept the risk of suspension. Do not leave unattended overnight tasks running."]] : []),
         [`在本地项目中，agy 以你的${osName ? ` ${osName} ` : "系统"}用户身份运行原生工具，包括访问项目外文件；Antigravity 与${osName ? ` ${osName} ` : "操作系统"}决定原生权限。`, `On local projects, agy runs native tools as your ${osName || "OS"} user, including outside the project. Antigravity and ${osName || "the operating system"} govern native access.`],
         ["本地项目可让调研角色查资料、读开源源码和比较方案；需要浏览器交互时，优先使用右侧浏览器面板，备用为隔离的无界面浏览器。", "On local projects, the Researcher can look up sources, read open-source code and compare solutions. Browser interaction uses the right-side Browser panel, with an isolated headless browser as the fallback."],
-        ...(isolated ? [["自动换号默认关闭；Google 官方 FAQ 写明消费方案不支持自动轮换账号，开启即表示你接受账号被停用的风险。不要让它挂着过夜跑无人值守的任务。", "Automatic account switching is off by default; Google's FAQ says automated account rotation is not supported on consumer plans, so turning it on means you accept the risk of suspension. Do not leave unattended overnight tasks running."]] : []),
         ...(windowsList ? [["卸载 BotsTeam 不会自动删除独立账号的登录文件。要清除，请先在这里删除账号，或删除数据目录中的 antigravity\\accounts 文件夹。", "Uninstalling BotsTeam does not remove separate accounts' sign-in files. Delete the accounts here first, or delete the antigravity\\accounts folder in the data folder."]] : []),
         ["如果 Google 报告账号违反条款，BotsTeam 会立即停用、不重试；申诉恢复后再在这里解除。", "If Google reports a Terms violation, BotsTeam stops at once without retrying; clear it here after a successful appeal."]
       ]) list.appendChild(node("li", "", this.text(zh, en)));

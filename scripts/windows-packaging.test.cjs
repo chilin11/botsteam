@@ -83,7 +83,7 @@ test('Mac packager options preserve the existing plist, icon, version and resour
 test('desktop staging allowlist and Mac PkgInfo/icon operations are retained', async () => {
   const source = await fs.readFile(path.join(project, 'desktop/package.cjs'), 'utf8');
   const names = source.match(/for \(const name of \[(.*?)\]\) \{/)[1].match(/'([^']+)'/g).map(name => name.slice(1, -1));
-  assert.deepEqual(names, ['main.cjs', 'preload.cjs', 'ui-permissions.cjs', 'browser-host.cjs', 'native-dialog.cjs', 'bridge.cjs', 'ssh-vault.cjs', 'credential-bridge.cjs', 'external-links.cjs', 'file-actions.cjs', 'text-menu.cjs', 'legacy-ui.cjs', 'lifecycle.cjs', 'shell-path.cjs', 'remote-access.cjs', 'transpile-vendor.cjs', 'vendor']);
+  assert.deepEqual(names, ['main.cjs', 'preload.cjs', 'ui-permissions.cjs', 'browser-host.cjs', 'native-dialog.cjs', 'bridge.cjs', 'ssh-vault.cjs', 'credential-bridge.cjs', 'external-links.cjs', 'file-actions.cjs', 'text-menu.cjs', 'legacy-ui.cjs', 'lifecycle.cjs', 'shell-path.cjs', 'remote-access.cjs', 'conversation-export.cjs', 'transpile-vendor.cjs', 'vendor']);
   assert.match(source, /resources\/packaging\/PkgInfo/);
   assert.match(source, /Contents\/PkgInfo/);
   assert.match(source, /models\.dev-LICENSE\.txt/);
@@ -209,4 +209,13 @@ test('native build and CI retain real CGO tests and smoke before artifact upload
     assert.ok(packages.has(`./internal/${pkg}`), `native Windows tests must cover ${pkg}`);
   }
   assert.ok(windows.indexOf('node scripts/windows-smoke.cjs build/electron/BotsTeam-win32-x64') < windows.indexOf('uses: actions/upload-artifact@v4'));
+});
+
+test('both Windows workflows run the same parity tests before building', async () => {
+  for (const name of ['build.yml', 'build-windows.yml']) {
+    const workflow = await fs.readFile(path.join(project, '.github/workflows', name), 'utf8');
+    const job = workflow.slice(workflow.indexOf('  build-windows:'));
+    const gate = job.indexOf('run: node scripts/test-platform-parity.cjs');
+    assert.ok(gate >= 0 && gate < job.indexOf('run: npm run desktop:build:windows'), name);
+  }
 });

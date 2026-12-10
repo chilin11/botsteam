@@ -83,7 +83,18 @@ func TestEngineACPThresholdCompactionKeepsLiveSteerAndTask(t *testing.T) {
 			if err := json.Unmarshal([]byte(line), &msg); err != nil || msg.SessionID != "sess-1" || len(msg.Prompt) != 1 || msg.Prompt[0].Type != "text" {
 				t.Fatalf("wrong native session or prompt blocks: %s (%v)", line, err)
 			}
-			texts = append(texts, msg.Prompt[0].Text)
+			text := msg.Prompt[0].Text
+			// Direct-chat instructions are attached only to regular turns.
+			// Keep comparing the untouched user text and the exact raw
+			// /compact and Steer messages, including their ordering.
+			if strings.HasPrefix(text, "You are the Bot the user is talking to directly, not a delegated worker.") {
+				_, body, found := strings.Cut(text, "\n\n")
+				if !found {
+					t.Fatal("direct conversation instructions were not separated from the user's text")
+				}
+				text = body
+			}
+			texts = append(texts, text)
 		}
 		return texts
 	}
