@@ -15,10 +15,16 @@ func TestWindowsPreviewPowerShellUsesPortAndStops(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
-	defer cancel()
-	defer p.Stop(ctx)
-	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+	stop := func() error {
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		return p.Stop(ctx)
+	}
+	defer stop()
+	// Cold PowerShell startup on a busy Windows runner can exceed five
+	// seconds. Still fail immediately on exit, and keep an independent
+	// cleanup budget so a slow startup cannot invalidate the stop check.
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(20 * time.Millisecond) {
 		st := p.Status()
 		if strings.Contains(st.Output, "port=43210") && strings.Contains(strings.ToLower(st.Output), strings.ToLower(root)) {
 			break
@@ -27,7 +33,7 @@ func TestWindowsPreviewPowerShellUsesPortAndStops(t *testing.T) {
 			t.Fatalf("preview did not publish port and CWD: %+v", st)
 		}
 	}
-	if err = p.Stop(ctx); err != nil {
+	if err = stop(); err != nil {
 		t.Fatal(err)
 	}
 	if st := p.Status(); st.Running || st.Cleanup != "confirmed" || !st.Stopped {
@@ -40,10 +46,13 @@ func TestWindowsPreviewKeepsUTF8Output(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
-	defer cancel()
-	defer p.Stop(ctx)
-	for deadline := time.Now().Add(8 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+	stop := func() error {
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		return p.Stop(ctx)
+	}
+	defer stop()
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(20 * time.Millisecond) {
 		st := p.Status()
 		if strings.Contains(st.Output, "预览-中文-ok") {
 			break
