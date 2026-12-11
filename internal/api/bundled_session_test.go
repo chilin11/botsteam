@@ -80,14 +80,22 @@ func TestBundledLeaderResumesSameSessionWithStableCacheKey(t *testing.T) {
 			raw, _ := json.Marshal(chunk)
 			fmt.Fprintf(w, "data: %s\n\n", raw)
 		}
+		// A single buffered burst is deliberately not a generation-speed sample.
+		// Flush the first real output and leave a measurable window for this
+		// end-to-end assertion; the observer's unit tests cover fast bursts.
+		finishStream := func(reason string) {
+			w.(http.Flusher).Flush()
+			time.Sleep(180 * time.Millisecond)
+			emit(map[string]any{}, reason)
+		}
 		call := func(id, name string, args any) {
 			raw, _ := json.Marshal(args)
 			emit(map[string]any{"role": "assistant", "tool_calls": []any{map[string]any{"index": 0, "id": id, "type": "function", "function": map[string]any{"name": name, "arguments": string(raw)}}}}, nil)
-			emit(map[string]any{}, "tool_calls")
+			finishStream("tool_calls")
 		}
 		final := func(text string) {
 			emit(map[string]any{"role": "assistant", "content": text}, nil)
-			emit(map[string]any{}, "stop")
+			finishStream("stop")
 		}
 		switch {
 		case role == "worker" && workerCalls == 1:
