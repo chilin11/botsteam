@@ -177,6 +177,7 @@ func (e *Engine) SetLoopJobActive(ctx context.Context, id string, revision int, 
 	} else {
 		job.Status, job.NextRunAt, job.LastError = "paused", time.Time{}, "Stopped by user."
 	}
+	job.AttentionTaskID = ""
 	err = e.store.UpdateLoopJob(ctx, job)
 	if err == nil {
 		e.signalLocked()
@@ -203,10 +204,11 @@ func (e *Engine) pauseLoopJobsLocked(ctx context.Context, projectID, conversatio
 	}
 	for i := range jobs {
 		job := &jobs[i]
-		if job.Status != "active" || conversationID != "" && job.ConversationID != conversationID {
+		if (job.Status != "active" && job.AttentionTaskID == "") || conversationID != "" && job.ConversationID != conversationID {
 			continue
 		}
 		job.Status, job.NextRunAt, job.LastError = "paused", time.Time{}, "Stopped by user."
+		job.AttentionTaskID = ""
 		if err = e.store.UpdateLoopJob(ctx, job); err != nil {
 			return err
 		}
@@ -429,6 +431,9 @@ func (e *Engine) settleLoopIterationLocked(ctx context.Context, job *core.LoopJo
 	}
 	job.LastTaskID, job.LastOutcome, job.CurrentTaskID = task.ID, outcome, ""
 	if task.Status != core.TaskCompleted || outcome != "COMPLETE" && outcome != "CONTINUE" {
+		if outcome == "BLOCKED" && job.Status == "active" {
+			job.AttentionTaskID = task.ID
+		}
 		job.Status, job.NextRunAt = "paused", time.Time{}
 		job.LastError = "Execution stopped, failed or needs input. Inspect the Loop session; resuming starts a new iteration, never replays the old one."
 	} else if failedStep {

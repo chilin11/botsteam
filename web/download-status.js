@@ -11,6 +11,15 @@ window.BotsTeamDownloadStatus = {
     const dismissLater = entry => later(entry, () => { entry.notice = notice(""); }, 5000);
     window.addEventListener("botsteam-download-state", event => {
       const entry = active, detail = event.detail;
+      // Untracked app downloads (images, attachments, templates) finishing while the
+      // window is in front: a generic in-app result instead of a system notification.
+      if (detail?.id === "" && (!entry || entry.finished) && ["completed", "interrupted"].includes(detail.state)) {
+        const generic = active = { id: "", name: "", scope: scope(), notice: 0, finished: true };
+        generic.notice = detail.state === "completed" ? notice(english() ? "Download complete." : "下载完成。")
+          : notice(english() ? "Download failed. The file may have changed or the connection dropped." : "下载失败：文件可能已变化或连接中断。", true);
+        if (detail.state === "completed") dismissLater(generic); else active = null;
+        return;
+      }
       if (!entry || entry.finished || !detail || detail.id !== entry.id || !["completed", "cancelled", "interrupted"].includes(detail.state)) return;
       if (!current(entry)) { active = null; return; }
       entry.finished = true;
@@ -19,7 +28,7 @@ window.BotsTeamDownloadStatus = {
         entry.notice = notice(english() ? `Download failed: ${entry.name}. Check the connection and try again.` : `下载失败：${entry.name}。请检查连接后重试。`, true);
         active = null; return;
       }
-      entry.notice = notice(english() ? `Downloaded ${entry.name}.` : `已下载 ${entry.name}。`);
+      entry.notice = notice(english() ? `Download complete: ${entry.name}.` : `下载完成：${entry.name}。`);
       dismissLater(entry);
     });
     return {

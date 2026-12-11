@@ -77,5 +77,14 @@ test('retry and foreground snapshot policy is capped without runtime dependencie
   assert.match(policy, /: 6000/);
   assert.match(policy, /void ready\(\) \{ failures = 0;/);
   assert.doesNotMatch(read('android/app/build.gradle'), /^\s*implementation\b/m);
-  assert.doesNotMatch(read('android/app/src/main/AndroidManifest.xml'), /<service|<receiver|<provider/);
+  // The only component besides the Activity is the non-exported dataSync keep-alive
+  // for user-started downloads. No other service, and no receiver or provider.
+  const manifest = read('android/app/src/main/AndroidManifest.xml');
+  const services = manifest.match(/<service\b[\s\S]*?\/>/g) || [];
+  assert.equal(services.length, 1, 'exactly one <service>');
+  assert.match(services[0], /android:name="\.TransferService"/);
+  assert.match(services[0], /android:exported="false"/);
+  assert.match(services[0], /android:foregroundServiceType="dataSync"/);
+  assert.equal((manifest.match(/<service\b/g) || []).length, 1, 'no other (or non-self-closing) <service>');
+  assert.doesNotMatch(manifest, /<receiver|<provider/);
 });

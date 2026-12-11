@@ -62,6 +62,7 @@
         this.resolved.add(id);
         if (this.resolved.size > 128) this.resolved.delete(this.resolved.values().next().value);
         if (this.current?.id === id) this.close();
+        window.BotsTeamNotifications?.sync()?.poll(); // the handled credential prompt leaves the inbox now
       } catch {
         if (this.current?.id === id) this.error.textContent = this.text('提交结果未确认。正在查询提示是否仍有效；不会自动重复提交。', 'Submission not confirmed. Checking whether the prompt is still active; no automatic resubmission.');
       } finally {

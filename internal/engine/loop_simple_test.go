@@ -121,6 +121,13 @@ func TestLoopJobSimpleRepeatAndOptInCompletion(t *testing.T) {
 				if err != nil || job.Status != want || job.Runs != iteration+1 || job.CurrentTaskID != "" {
 					t.Fatalf("iteration %d: %+v want=%s err=%v", iteration+1, job, want, err)
 				}
+				attention := ""
+				if tc.outcome == "BLOCKED" {
+					attention = task.ID
+				}
+				if job.AttentionTaskID != attention {
+					t.Fatalf("attention = %q, want %q for %s", job.AttentionTaskID, attention, tc.outcome)
+				}
 			}
 		})
 	}

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +18,9 @@ func TestTaskNotificationsRoute(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
+	if err := db.InitTaskNotifications(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 	s := &Server{store: db, mux: http.NewServeMux()}
 	s.registerTaskNotificationRoutes()
 	for _, tc := range []struct {

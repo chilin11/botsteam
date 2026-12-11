@@ -74,6 +74,9 @@ public final class SmokeTestRunner extends Instrumentation {
     private static int steerSequence;
     // Desktop-parity fixtures: conversation model override (CAS), attachments, continue, context, search, inbox, downloads.
     private static volatile boolean compacted, notifyPending;
+    /** Results the fixture computer has seen marked read (v1 inbox receipts). */
+    private static final JSONArray notificationReads = new JSONArray();
+    private static final String SERVER_ID = "fedcba9876543210fedcba9876543210";
     private static volatile String loopStatus = "active";
     private static volatile int loopRevision = 1;
     private static int convRevision, attachmentSequence, continueSequence;
@@ -276,6 +279,8 @@ public final class SmokeTestRunner extends Instrumentation {
                 getTargetContext().getSharedPreferences("botsteam_reading", 0).edit().clear().apply();
                 NativeUi.setThemeMode(getTargetContext(), NativeUi.THEME_SYSTEM);
             }
+            // The one-time notification permission request must not cover the suite screens.
+            AppNotifications.prefs(getTargetContext()).edit().putBoolean(AppNotifications.ASKED, true).commit();
             activity = startActivitySync(new Intent(getTargetContext(), MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             await(() -> field("connectButton", TextView.class).isEnabled()); capture("00-connect");
             if (arguments != null && "true".equals(arguments.getString("mobileParity"))) {
@@ -294,6 +299,10 @@ public final class SmokeTestRunner extends Instrumentation {
             if (arguments != null && "true".equals(arguments.getString("roleAvailability"))) {
                 roleAvailability(); onMain(activity::finish); activity = null;
                 result.putString("stream", "\nOK: role availability passed\n"); finish(Activity.RESULT_OK, result); return;
+            }
+            if (arguments != null && "true".equals(arguments.getString("transferKeepAlive"))) {
+                transferKeepAlive();
+                result.putString("stream", "\nOK: download keep-alive foreground service started, updated and stopped.\n"); finish(Activity.RESULT_OK, result); return;
             }
             if (arguments != null && "true".equals(arguments.getString("thoughtTimeline"))) {
                 thoughtTimeline(); onMain(activity::finish); activity = null;
@@ -460,6 +469,43 @@ public final class SmokeTestRunner extends Instrumentation {
             check(count("/api/tasks", "POST") == sent + 1 && !field("chat", ChatState.class).streamLimited, "Gap stopped streaming or resubmitted");
         } finally { mobileReceiptFixture = mobileReceiptBlocked = false; }
     }
+    /** The dataSync keep-alive really enters the foreground on this API level (type, permissions), then stops after end(). */
+    private void transferKeepAlive() throws Exception {
+        android.content.Context app = getTargetContext().getApplicationContext();
+        TransferService.begin(app);
+        android.app.ActivityManager manager = app.getSystemService(android.app.ActivityManager.class);
+        await(() -> {
+            for (android.app.ActivityManager.RunningServiceInfo info : manager.getRunningServices(20))
+                if (info.service.getClassName().equals(TransferService.class.getName()) && info.foreground) return true;
+            return false;
+        });
+        TransferService.progress(app, 512 * 1024, 2 * 1024 * 1024);
+        android.app.NotificationManager notes = app.getSystemService(android.app.NotificationManager.class);
+        boolean shown = false;
+        for (android.service.notification.StatusBarNotification n : notes.getActiveNotifications()) if (n.getId() == 7 && n.getNotification().extras.getInt(android.app.Notification.EXTRA_PROGRESS) == 250) shown = true;
+        check(shown || notes.areNotificationsEnabled() == false, "Progress notification missing");
+        TransferRecords.Record record = new TransferRecords.Record(); record.id = TransferRecords.newId(); record.saved = true; record.bytes = 2 * 1024 * 1024;
+        check(!TransferService.end(app, record), "A visible app got a second, system result for the same download");
+        await(() -> !TransferService.running());
+        check(!TransferService.active(), "Transfer still marked active");
+        // The real path: a streamed save runs on the process-scoped executor under the keep-alive, then stops it.
+        onMain(() -> { field("urlInput", EditText.class).setText(ORIGIN); field("tokenInput", EditText.class).setText(TOKEN); field("connectButton", View.class).performClick(); });
+        botsTab();
+        Uri target = mediaFile("keepalive-" + System.currentTimeMillis() + ".apk", new byte[0]);
+        onMain(() -> {
+            try { Field pending = MainActivity.class.getDeclaredField("pendingDownload"); pending.setAccessible(true); pending.set(activity, new String[]{"proj_native", "build/app-release.apk", "file", "app-release.apk", String.valueOf(ARTIFACT.length)}); }
+            catch (Exception error) { throw new RuntimeException(error); }
+            invokeWith("finishDownload", new Class<?>[]{Uri.class}, target);
+        });
+        await(() -> allText().contains("Saved to phone: app-release.apk"));
+        await(() -> !TransferService.running() && !TransferService.active());
+        try (InputStream in = getTargetContext().getContentResolver().openInputStream(target)) {
+            ByteArrayOutputStream copy = new ByteArrayOutputStream(); byte[] buffer = new byte[4096]; int n; while ((n = in.read(buffer)) > 0) copy.write(buffer, 0, n);
+            check(java.util.Arrays.equals(copy.toByteArray(), ARTIFACT), "Downloaded bytes differ");
+        }
+        getTargetContext().getContentResolver().delete(target, null, null);
+        onMain(activity::finish); activity = null;
+    }
     private void thoughtTimeline() throws Exception {
         onMain(() -> MobileProjectionChecks.run(activity));
         String id = "task_timeline", run = "run_current", opening = "I’ll check the document.", reply = "The document is ready.";
@@ -471,20 +517,27 @@ public final class SmokeTestRunner extends Instrumentation {
             event(id, run, "text_delta", opening);
             event(id, run, "tool_execution_end", obj("type", "tool_execution_end", "toolName", "read", "toolCallId", "c", "args", obj("path", "README.md")).toString());
             event(id, run, "thinking_delta", second); put(events.get(events.size() - 1), "created_at", start.plusSeconds(18).toInstant().toString());
+            event(id, run, "tool_execution_end", obj("type", "tool_execution_end", "toolName", "write", "toolCallId", "w", "args", obj("path", "notes.md")).toString());
             event(id, run, "task_completed", obj("reply", reply).toString());
         }
         onMain(() -> { field("urlInput", EditText.class).setText(ORIGIN); field("tokenInput", EditText.class).setText(TOKEN); field("connectButton", View.class).performClick(); });
-        botsTab(); clickInDrawer("Frontend"); await(() -> findText(reply) != null);
-        clickText("10:24:23");
+        // The Bots tab lists only running members; this settled direct chat is opened like a search hit.
+        botsTab(); onMain(() -> invokeWith("openBot", new Class<?>[]{JSONObject.class}, obj("id", "bot_frontend")));
+        await(() -> findText(reply) != null);
         String chat = allText();
-        check(!chat.contains(first) && chat.contains(second) && chat.indexOf("10:24:05") >= 0 && chat.indexOf("10:24:05") < chat.indexOf(opening)
-                && chat.indexOf(opening) < chat.indexOf("10:24:23") && chat.indexOf(second) < chat.indexOf(reply), "Wrong chronological chat/expansion");
+        // The chat keeps one Bot message (speech + tool group); thinking lives only in execution details.
+        check(!chat.contains(first) && !chat.contains(second) && !chat.contains("10:24:05") && !chat.contains("10:24:23")
+                && chat.indexOf(opening) >= 0 && chat.indexOf(opening) < chat.indexOf(reply), "Thinking leaked into chat or speech reordered");
+        // Calls separated only by thinking fold into one activity row, like before.
+        check(chat.contains("Read 1 file, edited 1 file") && chat.indexOf("Read 1 file") == chat.lastIndexOf("Read 1 file"), "Tool burst was not folded: " + chat);
+        onMain(() -> check(field("messageRows", java.util.Map.class).size() == 2, "Run was split into several chat messages"));
         capture("thought-timeline");
         onMain(() -> invokeWith("activityDetails", new Class<?>[]{String.class}, id + ":" + run));
         await(() -> inDialog("detailSheet", "10:24:23") != null);
         onMain(() -> {
             StringBuilder details = new StringBuilder(); collect(field("detailBody", LinearLayout.class), details); String text = details.toString();
-            check(text.indexOf("10:24:05") < text.indexOf("README.md") && text.indexOf("README.md") < text.indexOf("10:24:23"), "Detail reordered tool/thoughts");
+            check(text.indexOf("10:24:05") < text.indexOf("README.md") && text.indexOf("README.md") < text.indexOf("10:24:23")
+                    && text.indexOf("10:24:23") < text.indexOf("notes.md"), "Detail reordered tool/thoughts");
             tap(inDialog("detailSheet", "10:24:05"));
             check(inDialog("detailSheet", first) != null && inDialog("detailSheet", second) == null, "Detail thoughts did not expand independently");
         });
@@ -705,18 +758,23 @@ public final class SmokeTestRunner extends Instrumentation {
         check(sent.getJSONArray("attachment_ids").length() == 1 && sent.getJSONArray("attachment_ids").getString(0).equals(imageId)
                 && sent.getString("description").equals("Please review the attached files."), "Attachment task contract: " + sent);
         await(() -> findText(imageName) == null && allText().contains(imageName + " · "));
-        // 5. Notification inbox: baseline first (no replay), then one finished root; tap opens its chat.
-        onMain(() -> notificationPrefs().edit().clear().commit());
+        // 5. Notification inbox (v1): baseline first (no replay), then one finished root; opening its chat marks it read on the computer.
+        NotificationStore.EXECUTOR.submit(() -> NotificationStore.get(getTargetContext()).clear()).get();
+        synchronized (LOCK) { while (notificationReads.length() > 0) notificationReads.remove(0); }
         await(() -> !field("notificationsLoading", Boolean.class));
-        onMain(() -> invokeNow("pollNotifications")); await(() -> !field("notificationsLoading", Boolean.class) && count("/api/task-notifications", "GET") >= 1);
-        check(((java.util.Set<?>) field("notificationUnread", java.util.Set.class)).isEmpty(), "Baseline replayed old history");
+        onMain(() -> { try { Field state = MainActivity.class.getDeclaredField("notificationState"); state.setAccessible(true); state.set(activity, null); } catch (Exception error) { throw new RuntimeException(error); } });
+        int inboxReads = count("/api/notifications", "GET");
+        onMain(() -> invokeNow("pollNotifications")); await(() -> !field("notificationsLoading", Boolean.class) && count("/api/notifications", "GET") > inboxReads && field("notificationState", NotificationModel.State.class) != null);
+        check(field("notificationState", NotificationModel.State.class).unreadCount() == 0 && field("notificationState", NotificationModel.State.class).serverId.equals(SERVER_ID), "Baseline replayed old history");
         notifyPending = true;
-        onMain(() -> invokeNow("pollNotifications")); await(() -> ((java.util.Set<?>) field("notificationUnread", java.util.Set.class)).size() == 1);
+        onMain(() -> invokeNow("pollNotifications")); await(() -> field("notificationState", NotificationModel.State.class).unreadCount() == 1);
+        check(NotificationModel.decode(getTargetContext().getSharedPreferences("botsteam_notifications_v1", 0).getString("s:" + SERVER_ID, "")).isUnread(EPOCH + ":6"), "Unread entry and cursor were not committed together");
         onMain(() -> invokeWith("showPanel", new Class<?>[]{String.class}, "notifications"));
         await(() -> findText("Completed · Native project · Native workspace") != null); capture("23-notifications");
         clickText("Completed · Native project · Native workspace");
         await(() -> field("panel", String.class).isEmpty() && field("inChat", Boolean.class) && "conv_a".equals(ChatState.string(field("conversation", JSONObject.class), "id")) && field("locateTask", String.class).isEmpty());
-        check(((java.util.Set<?>) field("notificationUnread", java.util.Set.class)).isEmpty() && count("/api/tasks/task_old", "GET") >= 1, "Notification navigation did not re-read ownership");
+        await(() -> field("notificationState", NotificationModel.State.class).unreadCount() == 0);
+        check(count("/api/tasks/task_old", "GET") >= 1 && lastPost("/api/notifications/receipt").getJSONObject("body").getString("id").equals(EPOCH + ":6"), "Notification navigation did not re-read ownership before the read receipt");
         // 6. Chat history search: body search across projects, then open and locate the hit.
         onMain(() -> invokeWith("openSearch", new Class<?>[]{String.class}, "native"));
         await(() -> findText("1 result") != null); capture("24-search");
@@ -805,7 +863,6 @@ public final class SmokeTestRunner extends Instrumentation {
         onMain(() -> invokeWith("openSearch", new Class<?>[]{String.class}, "native"));
         await(() -> allText().contains(coordinator + " · " + (zh ? "最终回复" : "Final reply")));
     }
-    private android.content.SharedPreferences notificationPrefs() { return getTargetContext().getSharedPreferences("botsteam_notifications", 0); }
     private View inDialog(String name, String text) { Dialog dialog = field(name, Dialog.class); return dialog == null || dialog.getWindow() == null ? null : find(dialog.getWindow().getDecorView(), text, false); }
     private Uri mediaFile(String name, byte[] data) throws Exception {
         android.content.ContentValues values = new android.content.ContentValues();
@@ -1691,6 +1748,7 @@ public final class SmokeTestRunner extends Instrumentation {
         return obj("id", "conv_a", "project_id", "proj_native", "title", "Native workspace", "turn_count", 1, "model_overrides", overrides, "model_revision", convRevision);
     }
     private static void put(JSONObject target, String key, Object value) { try { target.put(key, value); } catch (Exception impossible) { throw new RuntimeException(impossible); } }
+    private static JSONArray readsCopy() { JSONArray out = new JSONArray(); for (int i = 0; i < notificationReads.length(); i++) out.put(notificationReads.opt(i)); return out; }
     private static String param(String query, String key) {
         if (query == null) return "";
         for (String part : query.split("&")) { int eq = part.indexOf('='); if (eq > 0 && part.substring(0, eq).equals(key)) { try { return java.net.URLDecoder.decode(part.substring(eq + 1), "UTF-8"); } catch (Exception bad) { return ""; } } }
@@ -2006,6 +2064,21 @@ public final class SmokeTestRunner extends Instrumentation {
                         check(!param(url.getQuery(), "q").isEmpty() && param(url.getQuery(), "before").equals("0"), "Search query/cursor");
                         value = obj("hits", new JSONArray().put(obj("task_id", "task_old", "project_id", "proj_native", "project_name", "Native project", "conversation_id", "conv_a", "conversation_title", "Native workspace",
                                 "channel", "project", "employee_id", "bot_leader", "employee_name", "Leader", "title", "Review the project", "source", "reply", "snippet", "…Your native project is ready…", "archived", false, "loop_id", "")), "next_before", 0, "scanned", 3); break;
+                    case "/api/notifications": {
+                        String cursor = param(url.getQuery(), "cursor");
+                        boolean baseline = !cursor.startsWith(EPOCH + ":");
+                        JSONArray items = new JSONArray();
+                        if (!baseline && notifyPending) { notifyPending = false; items.put(obj("id", EPOCH + ":6", "task_id", "task_old", "project_id", "proj_native", "conversation_id", "conv_a", "employee_id", "", "status", "completed", "created_at", "2026-11-01T10:00:00Z")); }
+                        value = obj("version", 1, "server_id", SERVER_ID, "cursor", baseline ? EPOCH + ":5" : items.length() > 0 ? EPOCH + ":6" : cursor, "retained_from", EPOCH + ":1",
+                                "more", false, "reset", baseline, "gap", false, "items", items, "read_ids", readsCopy(), "ignored_ids", new JSONArray(), "pending", new JSONArray(),
+                                "presence", obj("desktop_active", false, "viewing", new JSONArray()));
+                        break;
+                    }
+                    case "/api/notifications/receipt":
+                        if (!SERVER_ID.equals(body.optString("server_id"))) { status = 409; value = obj("error", "notification server changed"); break; }
+                        if (body.has("id")) notificationReads.put(body.optString("id"));
+                        value = obj("ok", true); break;
+                    case "/api/notifications/presence": value = obj("ok", true, "ttl_seconds", 30); break;
                     case "/api/task-notifications": {
                         String cursor = param(url.getQuery(), "cursor");
                         if (cursor.isEmpty()) { value = obj("items", new JSONArray(), "cursor", EPOCH + ":5", "more", false, "reset", true, "gap", false); break; }

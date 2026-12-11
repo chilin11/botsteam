@@ -157,7 +157,4 @@ func TestWindowsHeadlessResolutionAndSandbox(t *testing.T) {
 			t.Errorf("version %s: %v", version, got)
 		}
 	}
-	if verifiedSSHAgentHost("windows", "1.5.20") || !verifiedSSHAgentHost("darwin", "1.5.20") {
-		t.Fatal("SSH validation leaked across host platforms")
-	}
 }

@@ -7,7 +7,7 @@
   const thinkingLabel = (level, english) => (english ? { off: "Off", minimal: "Minimal", low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "max" } : { off: "关闭", minimal: "极低", low: "低", medium: "中", high: "高", xhigh: "超高", max: "max" })[level] || level;
   // Verified against the bundled Pi via RPC without a prompt/model request.
   // These are custom-model fallbacks, not vendor capability claims.
-  const settingsTabs=["providers","bots","image-generation","skills","plugins","mcp","permissions","remote-ssh","remote-access","appearance"];
+  const settingsTabs=["providers","bots","image-generation","skills","plugins","mcp","permissions","remote-ssh","remote-access","notifications","appearance"];
   const piDefaults = Object.freeze({contextWindow:128000, maxTokens:16384, reasoning:false});
   // App preference: undeclared reasoning starts enabled; an explicit false is authoritative.
   const reasoningEnabled = model => !!model && model.reasoning !== false;
@@ -195,6 +195,7 @@
       if(this.tab==="remote-access")this.remoteAccess?.load();
       if(this.tab==="remote-ssh")this.remoteSSH?.mountManager(this.el("remote-ssh-settings"));
       if(this.tab==="image-generation")this.imageGeneration?.show();
+      if(this.tab==="notifications")window.BotsTeamNotifications?.renderSettings(this.el("notification-settings"));
       return true;
     }
     // Call only after the app's unsaved-settings guard permits closing.

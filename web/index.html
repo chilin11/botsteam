@@ -33,6 +33,7 @@
   <link rel="stylesheet" href="image-lightbox.css">
   <link rel="stylesheet" href="browser-mute.css">
   <link rel="stylesheet" href="conversation-extras.css">
+  <link rel="stylesheet" href="notifications.css">
 </head>
 <body class="grok-app">
   <div class="app-viewport">
@@ -56,6 +57,7 @@
         <button type="button" class="sidebar-nav-item" id="btn-new-loop"><span data-icon="refresh"></span><span data-i18n="loopTasks">Loop 任务</span></button>
         <button type="button" class="sidebar-nav-item" id="btn-sidebar-workflows"><span data-icon="flow"></span><span data-i18n="workflowsNav">工作流</span></button>
         <button type="button" class="sidebar-nav-item" id="btn-sidebar-knowledge"><span data-icon="book"></span><span data-i18n="knowledge">技能与记忆</span></button>
+        <button type="button" class="sidebar-nav-item" id="btn-sidebar-inbox" aria-haspopup="dialog" aria-controls="notifications-modal"><span data-icon="bell"></span><span id="inbox-label" data-i18n-pair>通知 / Notifications</span><span class="nav-badge" id="inbox-badge" aria-hidden="true" hidden></span></button>
         <button type="button" class="sidebar-nav-item" id="btn-sidebar-settings"><span data-icon="settings"></span><span data-i18n="settings">设置</span></button>
         <div class="status-indicator sidebar-status" role="status"><span class="pulse-dot" aria-hidden="true"></span><span id="active-runs-label">就绪</span></div>
       </nav>
@@ -168,6 +170,13 @@
     <section class="question-stack" id="question-stack" aria-label="等待回答 / Questions" aria-live="polite" hidden></section>
   </dialog>
 
+  <div class="grok-modal-overlay" id="notifications-modal">
+    <section class="grok-modal-dialog notifications-dialog" role="dialog" aria-modal="true" aria-labelledby="notifications-title" tabindex="-1">
+      <header class="grok-modal-header"><h2 class="grok-modal-title" id="notifications-title" data-i18n-pair>通知 / Notifications</h2><div class="notifications-toolbar"><button type="button" class="grok-btn grok-btn-subtle" id="btn-notifications-read-all" data-i18n-pair>全部标为已读 / Mark all read</button><button type="button" class="grok-btn grok-btn-subtle" id="btn-notifications-refresh" data-i18n-pair>刷新 / Refresh</button></div><button type="button" class="grok-modal-close" id="btn-close-notifications" aria-label="关闭 / Close"><span data-icon="close"></span></button></header>
+      <div class="grok-modal-body notifications-body" id="notifications-body" aria-live="polite"></div>
+    </section>
+  </div>
+
   <div class="grok-modal-overlay" id="loops-modal">
     <section class="grok-modal-dialog loops-dialog" role="dialog" aria-modal="true" aria-labelledby="loops-title" tabindex="-1">
       <header class="grok-modal-header"><h2 class="grok-modal-title" id="loops-title">Loop 计划</h2><button type="button" class="grok-modal-close" id="btn-close-loops" aria-label="关闭 / Close"><span data-icon="close"></span></button></header>
@@ -238,6 +247,7 @@
           <button type="button" class="settings-tab-btn" id="tab-btn-remote-ssh" data-tab="remote-ssh" role="tab" aria-controls="pane-remote-ssh" aria-selected="false" title="SSH 主机与连接 / SSH hosts and connections"><span data-icon="monitor"></span><span>Remote SSH</span></button>
           <button type="button" class="settings-tab-btn" id="tab-btn-remote-access" data-tab="remote-access" role="tab" aria-controls="pane-remote-access" aria-selected="false" title="远程访问 / Remote access"><span data-icon="globe"></span><span data-i18n="settingsRemoteAccess">远程访问</span></button>
           <p class="settings-nav-group-label" role="presentation" data-i18n-pair>偏好 / Preferences</p>
+          <button type="button" class="settings-tab-btn" id="tab-btn-notifications" data-tab="notifications" role="tab" aria-controls="pane-notifications" aria-selected="false" title="通知 / Notifications"><span data-icon="bell"></span><span data-i18n-pair>通知 / Notifications</span></button>
           <button type="button" class="settings-tab-btn" id="tab-btn-appearance" data-tab="appearance" role="tab" aria-controls="pane-appearance" aria-selected="false" title="外观 / Appearance"><span data-icon="palette"></span><span data-i18n="settingsAppearance">外观</span></button>
           <p class="settings-app-version" id="settings-app-version" hidden></p>
         </nav>
@@ -462,6 +472,10 @@
             <div id="remote-access-settings"></div>
           </section>
 
+          <section class="settings-tab-pane" id="pane-notifications" aria-labelledby="tab-btn-notifications" style="display: none;">
+            <div id="notification-settings"></div>
+          </section>
+
           <section class="settings-tab-pane" id="pane-appearance" aria-labelledby="tab-btn-appearance" style="display: none;">
             <div class="settings-pane-heading"><h3 data-i18n="settingsAppearance">外观</h3><p data-i18n="appearanceDescription">让工作区适合你的习惯。</p></div>
             <div class="appearance-group">
@@ -580,6 +594,8 @@ console.log(greeting);</code></pre></div></article></div>
   <script src="bot-fast.js"></script>
   <script src="reply-fold.js"></script>
   <script src="download-status.js"></script>
+  <script src="notification-sync.js"></script>
+  <script src="notifications.js"></script>
   <script src="polling.js"></script>
   <script src="app.js"></script>
 </body>

@@ -87,12 +87,15 @@ func (m *Manager) open(ctx context.Context, cfg piruntime.Config, rewrite func(s
 	if cfg.ProviderID != ProviderID {
 		return nil, errors.New("Antigravity transport requires an Antigravity ACP model")
 	}
+	ssh := cfg.ACPRemoteSocket != ""
+	if ssh && m.host() != "darwin" {
+		return nil, errSSHACPHost
+	}
 	m, release, err := m.leaseAccountForRuntime(ctx, false)
 	if err != nil {
 		return nil, err
 	}
 	m.root().noteSessionAccount(sessionKey(cfg.SessionDir, cfg.SessionID), m.accountID)
-	ssh := cfg.ACPRemoteSocket != ""
 	// The Browser panel endpoint replaces the headless browser: no Chrome/npm
 	// preparation and no second browser process for this Run.
 	wantBrowser := !ssh && !cfg.ACPBrowserDisabled && !cfg.ACPResumeOnly && cfg.ACPBrowserSocket == "" && acpBrowserAllowed(cfg.Env)
@@ -136,12 +139,11 @@ func (m *Manager) open(ctx context.Context, cfg piruntime.Config, rewrite func(s
 		b.shutdown()
 		return nil, errors.Join(errors.New("ACP coordination requires systemPrompt.append support"), b.stopErr)
 	}
-	if ssh {
-		if !verifiedSSHAgentHost(m.host(), b.proc.version) || !b.proc.appendPrompt {
-			b.shutdown()
-			return nil, errors.Join(errors.New("SSH ACP policy version mismatch"), b.stopErr)
-		}
-	} else if wantBrowser {
+	if ssh && !b.proc.appendPrompt {
+		b.shutdown()
+		return nil, errors.Join(errors.New("SSH ACP requires systemPrompt.append support"), b.stopErr)
+	}
+	if wantBrowser {
 		b.browserErr = browserErr
 		if browserErr == nil && b.proc.appendPrompt {
 			browserRuntime.seatbelt = m.managed() && m.host() == "darwin"

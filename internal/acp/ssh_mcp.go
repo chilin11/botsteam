@@ -32,20 +32,24 @@ const sshHookName = "botsteam-ssh-policy"
 const sshSettingsPrefix = `{"permissions":{"deny":["read_file(*)","write_file(*)","command(*)","unsandboxed(*)","read_url(*)","execute_url(*)"],"allow":["mcp(botsteam-ssh/*)"`
 const sshSettings = sshSettingsPrefix + `]}}`
 
-// SSH policy is version-specific: each release must pass the real allow/deny probe.
-var verifiedSSHAgentVersions = []string{"1.5.18", "1.5.20"}
+var errSSHACPHost = errors.New("SSH ACP is only supported on macOS hosts")
 
-func verifiedSSHAgentVersion(version string) bool {
-	return slices.Contains(verifiedSSHAgentVersions, version)
-}
-
-func verifiedSSHAgentHost(host, version string) bool {
-	return host == "darwin" && verifiedSSHAgentVersion(version)
+// SSH uses the same managed installation as local ACP. The bridge checks the
+// required ACP capability at launch, independently of the installed version.
+func (m *Manager) sshExecutable() (string, error) {
+	if m.host() != "darwin" {
+		return "", errSSHACPHost
+	}
+	binary, _, err := m.Executable()
+	if err != nil {
+		return "", fmt.Errorf("SSH ACP requires a working Antigravity installation: %w", err)
+	}
+	return binary, nil
 }
 
 func (m *Manager) SSHMCPAvailable() bool {
-	_, v, err := m.Executable()
-	return err == nil && verifiedSSHAgentHost(runtime.GOOS, v)
+	_, err := m.sshExecutable()
+	return err == nil
 }
 
 func sshTool(name string) bool {
@@ -159,9 +163,9 @@ func (m *Manager) clearSSHGate() error {
 }
 
 func (m *Manager) sshCommandMode(cwd, tmp string, coordinator bool, delivery ...bool) (*exec.Cmd, error) {
-	binary, v, err := m.Executable()
-	if err != nil || !verifiedSSHAgentHost(runtime.GOOS, v) {
-		return nil, fmt.Errorf("SSH ACP requires a verified macOS agy version (%s)", strings.Join(verifiedSSHAgentVersions, " or "))
+	binary, err := m.sshExecutable()
+	if err != nil {
+		return nil, err
 	}
 	helper, err := os.Executable()
 	if err != nil {

@@ -134,18 +134,21 @@ final class MobileProjectionChecks {
         state.event(event(8, "active", "steer_delivered", obj("id", "s1"))); state.event(queued);
         state.event(event(11, "active", "steer_recipient_failed", obj("id", "s1", "recipient_task_id", "child", "employee_id", "frontend")));
         List<ChatState.Message> messages = state.messages("c", "", false, false);
-        int next = -1, steer = -1, before = -1, after = -1, firstThought = -1, secondThought = -1, copies = 0;
+        int next = -1, steer = -1, before = -1, after = -1, thoughtRows = 0, copies = 0;
         for (int i = 0; i < messages.size(); i++) {
             ChatState.Message message = messages.get(i);
             if (message.user && message.task.equals("new")) next = i;
             if (message.steer != null) { steer = i; copies++; check(message.steer.status.equals("delivered") && message.steer.failed(), "Steer receipt/recipient status lost or downgraded"); }
             if (!message.user && message.text.equals("Before")) before = i;
             if (!message.user && message.text.equals("After")) after = i;
-            if (message.thought != null && message.thought.text.toString().equals("First step")) firstThought = i;
-            if (message.thought != null && message.thought.text.toString().equals("Still working")) secondThought = i;
+            if (message.text.contains("First step") || message.text.contains("Still working")) thoughtRows++;
         }
         check(copies == 1 && before < next && next < steer && steer < after, "Steer was duplicated, inserted into an old round, or did not split the reply");
-        check(before < firstThought && firstThought < steer && after < secondThought, "Thinking crossed a steer or moved to the end of the run");
+        // Thinking stays in execution details, in event order around the steer, never as chat rows.
+        check(thoughtRows == 0, "Thinking became chat rows");
+        List<String> kinds = new java.util.ArrayList<>();
+        for (ChatState.Segment segment : state.runs.get("active:run_active").segments) kinds.add(segment.kind.name());
+        check(kinds.equals(java.util.Arrays.asList("SPEECH", "THOUGHT", "SPEECH", "THOUGHT")), "Detail timeline lost event order: " + kinds);
         check(ChatState.string(state.steerRoot("c", "", false), "id").equals("active"), "Steer chose a queued root over the active root");
         check(state.messages("other", "", false, false).isEmpty() && state.steerRoot("other", "", false) == null, "Steer crossed conversations");
         state.event(event(12, "active", "task_completed", obj("status", "completed", "reply", "BeforeAfter")));

@@ -6,7 +6,10 @@
   function localPath(value, root = "") { // Windows roots (C:\…, \\server\…): native "\" paths, case-insensitive root; POSIX rules unchanged.
     let path, win = windowsRoot(root);
     try { path = decodeURIComponent(value); } catch { return null; }
-    path = path.split("#")[0]; const base = (win ? root.replace(/\\/g, "/") : root || "").replace(win ? /\/+$/ : /\/$/, "");
+    path = path.split("#")[0];
+    // Bots often link host files as file:///abs/path (or file:///C:/…); only the local-host form, still root-confined below.
+    if (/^file:\/\/(?:localhost)?\//i.test(path)) { path = path.replace(/^file:\/\/(?:localhost)?/i, ""); if (win && /^\/[A-Za-z]:\//.test(path)) path = path.slice(1); }
+    const base = (win ? root.replace(/\\/g, "/") : root || "").replace(win ? /\/+$/ : /\/$/, "");
     if (win) path = path.replace(/\\/g, "/"); if (root && (win ? path.toLowerCase().startsWith(base.toLowerCase() + "/") : path.startsWith(base + "/"))) path = path.slice(base.length + 1);
     path = path.replace(/^(\.\/)+/, "");
     if (!path || path.startsWith("/") || /[\\?\x00-\x1f]/.test(path) || (win && path.includes(":")) || /^[a-z][a-z\d+.-]*:/i.test(path) || path.split("/").some(part => part === "..")) return null;
@@ -597,7 +600,7 @@
     statusText(status, english, phase = "") {
       if (phase === "cleanup_unknown") return english ? "Interrupted · cleanup unconfirmed" : "已中断 · 清理待核验";
       if (phase === "waiting_cleanup") return english ? "Waiting for remote cleanup" : "等待远端清理";
-      const zhMap = { running: "执行中", completed: "已完成", failed: "失败", cancelled: "已停止", interrupted: "已打断", pending: "排队中" };
+      const zhMap = { running: "执行中", completed: "已完成", failed: "失败", cancelled: "已停止", interrupted: "已中断", pending: "排队中" };
       const enMap = { running: "Working", completed: "Done", failed: "Failed", cancelled: "Stopped", interrupted: "Interrupted", pending: "Queued" };
       return (english ? enMap[status] : zhMap[status]) || status;
     }

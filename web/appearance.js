@@ -47,7 +47,8 @@
     copy: ["M9 9h11v11H9z", "M5 15H4V4h11v1"],
     layers: ["m12 3 9 5-9 5-9-5 9-5Z", "m3 12 9 5 9-5", "m3 16 9 5 9-5"],
     puzzle: ["M10 3h4v3h4a1 1 0 0 1 1 1v4h2v4h-2v5a1 1 0 0 1-1 1h-5v-2h-4v2H5a1 1 0 0 1-1-1v-5H2v-4h2V7a1 1 0 0 1 1-1h5V3Z"],
-    server: ["M4 4h16v6H4z", "M4 14h16v6H4z", "M8 7h.01", "M8 17h.01"]
+    server: ["M4 4h16v6H4z", "M4 14h16v6H4z", "M8 7h.01", "M8 17h.01"],
+    bell: ["M6 16v-5a6 6 0 0 1 12 0v5l2 2H4l2-2Z", "M10 20a2 2 0 0 0 4 0"]
   };
   const aliases = { send: "arrowUp", square: "stop", "arrow-up": "arrowUp", "arrow-right": "arrowRight", "chevron-down": "chevronDown", "eye-off": "eyeOff", x: "close", knowledge: "book", plugins: "plug", providers: "plug", appearance: "palette", team: "bot", files: "folder", menu: "sidebar", delete: "trash", attach: "plus" };
   function node(tag, attrs = {}) {

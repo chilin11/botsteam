@@ -180,6 +180,8 @@ final class MobileFeatures {
     // ------------------------------------------------------------ File links (web/workbench.js localPath)
 
     private static final Pattern ARTIFACT = Pattern.compile("(?i).*\\.(?:apk|aab|ipa|dmg|exe|msi|zip|7z|jar|deb|rpm|tgz|tar(?:\\.gz|\\.xz)?)$");
+    // Bots often link host files as file:///abs/path; only the local-host form, still root-confined below.
+    private static final Pattern FILE_URL = Pattern.compile("(?i)^file://(?:localhost)?(?=/)");
 
     /** Root-relative project path of a Markdown link target, or null for anything else. */
     static String localPath(String value, String root) {
@@ -187,6 +189,7 @@ final class MobileFeatures {
         String path;
         try { path = java.net.URLDecoder.decode(value.replace("+", "%2B"), "UTF-8"); } catch (Exception invalid) { return null; }
         int hash = path.indexOf('#'); if (hash >= 0) path = path.substring(0, hash);
+        Matcher file = FILE_URL.matcher(path); if (file.find()) path = path.substring(file.end());
         String base = root == null ? "" : root.replaceAll("/+$", "");
         if (!base.isEmpty() && path.startsWith(base + "/")) path = path.substring(base.length() + 1);
         while (path.startsWith("./")) path = path.substring(2);
@@ -203,18 +206,7 @@ final class MobileFeatures {
         return slash >= 0 ? clean.substring(slash + 1) : clean;
     }
 
-    // ------------------------------------------------------------ Notifications (web/task-notifications.js)
-
-    static final int NOTIFICATION_KEEP = 100;
-
-    static String notificationLabel(String status, boolean zh) {
-        switch (status == null ? "" : status) {
-            case "completed": return zh ? "已完成" : "Completed";
-            case "failed": return zh ? "执行失败" : "Failed";
-            case "interrupted": return zh ? "已中断" : "Interrupted";
-            default: return status == null ? "" : status;
-        }
-    }
+    // Notification wording and the inbox model live in NotificationModel (unified status vocabulary).
 
     static String enc(String value) {
         try { return java.net.URLEncoder.encode(value == null ? "" : value, "UTF-8"); }

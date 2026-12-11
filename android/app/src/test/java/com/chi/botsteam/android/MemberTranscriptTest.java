@@ -25,30 +25,63 @@ public class MemberTranscriptTest {
         assertEquals(List.of("c"), a.get(2).calls); assertEquals("开始修复", a.get(3).text); assertNull(a.get(3).conclusion);
         assertTrue(a.get(0).historical); assertFalse(a.get(3).historical);
     }
-    @Test public void thoughtSegmentsKeepFirstEventTimeAndStayOutOfSpeechAcrossSettle() {
+    @Test public void thoughtsStayInExecutionDetailsNotChatRows() {
         for (boolean member : List.of(true, false)) {
             ChatState.Run r = run();
             r.append(ChatState.Kind.THOUGHT, "First", 2, "t2"); r.append(ChatState.Kind.THOUGHT, " phase", 3, "t3");
             say(r, 4, "Checking."); r.tool("read", 5, "t5"); r.tools.put("read", null);
-            r.append(ChatState.Kind.THOUGHT, "Second", 6, "t6"); r.tool("read", 7, "t7");
+            r.append(ChatState.Kind.THOUGHT, "Second", 6, "t6"); r.tool("grep", 7, "t7");
             r.append(ChatState.Kind.THOUGHT, "Third", 8, "t8"); say(r, 9, "Done.");
             r.reply = "Checking.Done.";
             List<ChatState.Message> a = rows(source(r, "completed").member(member), "", "");
-            assertEquals(6, a.size()); assertEquals("t2", a.get(0).time); assertEquals(2, a.get(0).order);
-            assertEquals("First phase", a.get(0).thought.text.toString()); assertEquals("", a.get(0).text);
-            assertNull(a.get(0).conclusion); assertEquals("Checking.", a.get(1).text); assertEquals(List.of("read"), a.get(2).calls);
-            assertEquals("Second", a.get(3).thought.text.toString()); assertEquals("Third", a.get(4).thought.text.toString());
-            assertEquals("Done.", member ? a.get(5).conclusion : a.get(5).text); assertEquals("Checking.Done.", r.text.toString());
-            assertNull(a.get(5).thought); assertFalse(a.get(5).historical);
+            // Chat: speech and tool groups only. Thoughts keep their own segments (and first time) for details.
+            // Tools separated only by (hidden) thinking fold into one activity row.
+            assertEquals(3, a.size()); assertEquals("Checking.", a.get(0).text); assertEquals(4, a.get(0).order);
+            assertEquals(List.of("read", "grep"), a.get(1).calls); assertEquals(5, a.get(1).order);
+            assertEquals("Done.", member ? a.get(2).conclusion : a.get(2).text); assertEquals("Checking.Done.", r.text.toString());
+            assertFalse(a.get(2).historical);
+            List<String> timeline = new ArrayList<>();
+            for (ChatState.Segment s : r.segments) timeline.add(s.kind + "@" + s.time);
+            assertEquals(List.of("THOUGHT@t2", "SPEECH@time4", "TOOLS@t5", "THOUGHT@t6", "TOOLS@t7", "THOUGHT@t8", "SPEECH@time9"), timeline);
+            assertEquals("First phase", r.segments.get(0).text.toString()); assertEquals("t7", r.callTimes.get("grep"));
         }
+    }
+    @Test public void toolBurstFoldsAcrossThinkingButNotSpeechOrSteer() {
+        ChatState.Run r = run();
+        r.tool("r1", 2, "t2"); r.tool("r2", 3, "t3"); r.tool("r3", 4, "t4");
+        r.append(ChatState.Kind.THOUGHT, "Now write.", 5, "t5"); r.tool("w", 6, "t6");
+        say(r, 7, "Wrote it."); r.tool("b", 8, "t8");
+        r.speechBreak = true; r.append(ChatState.Kind.THOUGHT, "After steer.", 9, "t9"); r.tool("b2", 10, "t10");
+        List<ChatState.Message> a = rows(source(r, "running").member(false), "", "");
+        assertEquals(4, a.size());
+        assertEquals(List.of("r1", "r2", "r3", "w"), a.get(0).calls); assertEquals("Wrote it.", a.get(1).text);
+        assertEquals(List.of("b"), a.get(2).calls); assertEquals(List.of("b2"), a.get(3).calls); assertEquals(10, a.get(3).order);
+        assertEquals(List.of("r1", "r2", "r3"), r.segments.get(0).calls); // The details timeline keeps its own segments.
+    }
+    @Test public void mainBotRunIsOneMessageUntilAnotherSpeakerCutsIn() {
+        ChatState.Run r = run(); r.append(ChatState.Kind.THOUGHT, "Plan", 2, "t2");
+        say(r, 3, "I'll check."); r.tool("read", 4, "t4"); r.tools.put("read", null); say(r, 6, "Delegating.");
+        r.tool("later", 20, "t20"); r.tools.put("later", null); say(r, 21, "All done.");
+        List<ChatState.Message> rows = rows(source(r, "running").member(false), "", "");
+        ChatState.Message other = new ChatState.Message("m:r", "m", "r", false, "Member report.", "member", "completed", null).member(true);
+        other.order = 10; rows.add(other); rows.sort(java.util.Comparator.comparingLong(m -> m.order));
+        List<ChatState.Message> chat = ChatState.stretches(rows);
+        assertEquals(3, chat.size());
+        ChatState.Message head = chat.get(0), tail = chat.get(2);
+        assertEquals(3, head.parts.size()); assertEquals("I'll check.\n\nDelegating.", head.text); assertTrue(head.historical);
+        assertSame(other, chat.get(1));
+        assertEquals(2, tail.parts.size()); assertEquals("All done.", tail.text); assertFalse(tail.historical);
+        assertEquals(List.of("later"), tail.parts.get(0).calls);
+        assertEquals(head.key, ChatState.stretches(rows).get(0).key);
     }
     @Test public void terminalAfterThoughtDoesNotRepeatEarlierSpeechAndMissingTimeIsNotGuessed() {
         ChatState.Run r = run(); say(r, 2, "Checking."); r.append(ChatState.Kind.THOUGHT, "Later", 3, "");
         r.reply = "Checking."; r.settledOrder = 5; r.settledTime = "t5";
         List<ChatState.Message> a = rows(source(r, "completed").member(false).at("t1"), "", "");
-        assertEquals(2, a.size()); assertEquals("", a.get(1).time); assertEquals("", a.get(1).text);
+        assertEquals(1, a.size()); assertEquals("Checking.", a.get(0).text);
         r.reply += "Done."; a = rows(source(r, "completed").member(false), "", "");
-        assertEquals(3, a.size()); assertEquals("Done.", a.get(2).text); assertEquals("t5", a.get(2).time);
+        // A later thought does not split the reply: the authoritative text replaces the streamed tail once.
+        assertEquals(1, a.size()); assertEquals("Checking.Done.", a.get(0).text); assertEquals("time2", a.get(0).time);
     }
     @Test public void settleKeepsOpeningAndReusesFinalRowWithLosslessOriginal() {
         ChatState.Run r = run(); r.boundary(1, false); say(r, 2, "I’ll inspect the parser.");

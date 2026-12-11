@@ -52,7 +52,7 @@ func TestRealAgySSHMCPEditorTwoTurns(t *testing.T) {
 	prod := acp.NewManager(src)
 	status := prod.Status()
 	if !prod.SSHMCPAvailable() || status.Suspended != nil || status.SignedIn == nil || !*status.SignedIn {
-		t.Fatal("signed-in managed agy 1.5.18 without suspension required")
+		t.Fatal("a signed-in, unsuspended managed Antigravity installation on macOS is required")
 	}
 	bin, v, err := prod.Executable()
 	if err != nil {

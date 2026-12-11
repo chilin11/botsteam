@@ -410,9 +410,9 @@
       // Batch HUD: wall time, settled/total, output speed and tokens of the members.
       this.stats = el("span", "team-structure-stats"); this.stat = {};
       for (const kind of ["time", "progress", "speed", "tokens"]) {
-        const chip = el("span", "team-structure-stat"), label = el("span", "team-structure-stat-label"), value = el("span", "team-structure-stat-value");
-        chip.dataset.kind = kind; label.setAttribute("aria-hidden", "true"); chip.append(label, value); chip.hidden = true;
-        this.stat[kind] = {chip, label, value}; this.stats.append(chip);
+        const chip = el("span", "team-structure-stat"), value = el("span", "team-structure-stat-value");
+        chip.dataset.kind = kind; chip.append(value); chip.hidden = true;
+        this.stat[kind] = {chip, value}; this.stats.append(chip);
       }
       header.append(this.toggle, this.stats, this.signal, this.progressTrack);
       this.scroll = el("div", "team-structure-scroll"); this.scroll.id = `delegation-diagram-${++diagramID}`;
@@ -581,17 +581,16 @@
         keep.add(node.id); let item = this.items.get(node.id);
         if (!item) {
           const button = el("button", "team-structure-node"), ring = el("span", "team-structure-ring"), top = el("span", "team-structure-node-top"), avatar = el("span", "team-structure-avatar"), name = el("strong", "team-structure-name"), clock = el("span", "team-structure-clock"), kind = el("span", "team-structure-kind"), title = el("span", "team-structure-task"), bottom = el("span", "team-structure-node-bottom"), mark = el("span", "team-structure-mark"), status = el("span", "team-structure-status"), inspect = el("span", "team-structure-inspect", "↗"), meter = el("span", "team-structure-meter"), meterBar = el("span", "team-structure-meter-bar");
-          // Telemetry strip: labelled 进度 | 速度 | 用量 cells, "—" when unknown.
-          const strip = el("span", "team-structure-strip"), cell = kind => { const box = el("span", "team-structure-cell"), label = el("span", "team-structure-cell-label"), value = el("span", "team-structure-cell-value"); box.dataset.cell = kind; box.append(label, value); strip.append(box); return [box, label, value]; };
-          const [progressCell, progressLabel, steps] = cell("progress"), [speedCell, speedLabel, speedValue] = cell("speed"), [tokenCell, tokenLabel, tokens] = cell("tokens");
-          const speed = el("span", "team-structure-cell-number"), unit = el("span", "team-structure-cell-unit", "tok/s"); speedValue.append(speed, unit);
+          // Telemetry strip: untitled cells whose units say what they are (1/3 steps | 45 tok/s | 18.2K tok); unknown cells are not shown.
+          const strip = el("span", "team-structure-strip"), cell = (kind, unitText = "") => { const box = el("span", "team-structure-cell"), value = el("span", "team-structure-cell-value"), number = el("span", "team-structure-cell-number"), unit = el("span", "team-structure-cell-unit", unitText); box.dataset.cell = kind; value.append(number, unit); box.append(value); strip.append(box); return [box, number, unit]; };
+          const [progressCell, steps, stepsUnit] = cell("progress"), [speedCell, speed] = cell("speed", "tok/s"), [tokenCell, tokens] = cell("tokens", "tok");
           button.type = "button"; for (const part of [ring, avatar, mark, inspect, meter, strip, clock]) part.setAttribute("aria-hidden", "true");
           clock.hidden = true; meter.hidden = true; meter.append(meterBar);
           top.append(avatar, name, clock); bottom.append(mark, status, inspect); button.append(ring, top, kind, title, bottom, strip, meter);
           button.addEventListener("click", () => { if (item.button.dataset.reference === "true") this.o.locate?.(node.id); else this.o.focus?.(node.id); });
           button.addEventListener("mouseenter", () => { this.hovered = node.id; this.highlight(); }); button.addEventListener("mouseleave", () => { this.hovered = ""; this.highlight(); });
           button.addEventListener("focus", () => { this.focused = node.id; this.reveal(button); this.highlight(); }); button.addEventListener("blur", () => { this.focused = ""; this.highlight(); });
-          item = {button, avatar, name, clock, steps, kind, title, mark, status, meter, meterBar, strip, progressCell, progressLabel, speedCell, speedLabel, speed, tokenCell, tokenLabel, tokens}; this.items.set(node.id, item);
+          item = {button, avatar, name, clock, steps, stepsUnit, kind, title, mark, status, meter, meterBar, strip, progressCell, speedCell, speed, tokenCell, tokens}; this.items.set(node.id, item);
         }
         item.button.style.left = `${node.x}px`; item.button.style.top = `${node.y}px`; item.button.style.width = `${node.w}px`; item.button.style.height = `${node.h}px`;
         item.button.dataset.taskId = node.id; item.button.dataset.state = node.state; item.button.dataset.coordinator = String(!!node.coordinator); item.button.dataset.reference = String(!!node.reference);
@@ -627,13 +626,15 @@
         item.clock.hidden = !m || m.elapsed === null;
         if (m && m.elapsed !== null) { setText(item.clock, P.clock(m.elapsed)); item.clock.dataset.live = String(m.live); }
         // Progress: checklist first (a real ratio), else tool steps as plain activity.
-        item.strip.hidden = !m; item.button.dataset.telemetry = String(!!m?.runs);
+        item.button.dataset.telemetry = String(!!m?.runs);
         if (m) {
-          setText(item.progressLabel, pick(english, "进度", "Progress")); setText(item.speedLabel, pick(english, "速度", "Speed")); setText(item.tokenLabel, pick(english, "用量", "Tokens"));
-          setText(item.steps, progress.progress || "—"); item.progressCell.dataset.known = String(!!progress.progress);
-          setText(item.speed, m.speed ? P.rate(m.speed.tps) : "—"); item.speedCell.dataset.known = String(!!m.speed);
-          setText(item.tokens, m.tokens ? P.tokenCount(m.tokens.total) : "—"); item.tokenCell.dataset.known = String(!!m.tokens);
+          setText(item.steps, progress.progress || ""); item.progressCell.dataset.known = String(!!progress.progress); item.progressCell.hidden = !progress.progress;
+          setText(item.stepsUnit, pick(english, "步", "steps")); item.stepsUnit.hidden = !(progress.todoTotal > 0);
+          setText(item.speed, m.speed ? P.rate(m.speed.tps) : ""); item.speedCell.dataset.known = String(!!m.speed); item.speedCell.hidden = !m.speed;
+          setText(item.tokens, m.tokens ? P.tokenCount(m.tokens.total, true) : ""); item.tokenCell.dataset.known = String(!!m.tokens); item.tokenCell.hidden = !m.tokens;
         }
+        // Unknown figures (no Run yet, or an ACP Run without speed) are left out rather than shown as "—".
+        item.strip.hidden = !m || (!progress.progress && !m.speed && !m.tokens);
         if (node.coordinator || node.reference) {
           item.meter.hidden = true;
         } else if (progress.todoTotal > 0) {
@@ -655,15 +656,16 @@
     }
     // Batch HUD. Each chip is hidden until its figure is actually known.
     paintStats(sum, counts, english) {
-      const P = window.BotsTeamPipeline, labels = {time: ["耗时", "Time"], progress: ["完成", "Done"], speed: ["速度", "Speed"], tokens: ["用量", "Tokens"]}, chip = (kind, text, title) => {
-        const {chip: node, label, value} = this.stat[kind]; node.hidden = !text;
-        if (text) { setText(label, pick(english, ...labels[kind])); setText(value, text); if (node.title !== title) { node.title = title; node.setAttribute("aria-label", title); } }
+      // Untitled chips: the clock, "3/5 steps", "45 tok/s" and "18.2K tokens" read on their own; the tooltip keeps the definition.
+      const P = window.BotsTeamPipeline, chip = (kind, text, title) => {
+        const {chip: node, value} = this.stat[kind]; node.hidden = !text;
+        if (text) { setText(value, text); if (node.title !== title) { node.title = title; node.setAttribute("aria-label", title); } }
         return node;
       };
       chip("time", sum.elapsed === null ? "" : P.clock(sum.elapsed), pick(english, "本批耗时：首个成员开始到最后结束（并行重叠只计一次）", "Batch time: first member start to last finish (parallel work counted once)")).dataset.live = String(sum.live);
-      chip("progress", counts.total ? `${counts.settled}/${counts.total}` : "", pick(english, `${counts.settled}/${counts.total} 项完成`, `${counts.settled}/${counts.total} done`) + (counts.todoTotal ? pick(english, ` · 清单 ${counts.todoDone}/${counts.todoTotal}`, ` · checklist ${counts.todoDone}/${counts.todoTotal}`) : ""));
+      chip("progress", counts.total ? `${counts.settled}/${counts.total} ` + pick(english, "步", "steps") : "", pick(english, `${counts.settled}/${counts.total} 项完成`, `${counts.settled}/${counts.total} done`) + (counts.todoTotal ? pick(english, ` · 清单 ${counts.todoDone}/${counts.todoTotal}`, ` · checklist ${counts.todoDone}/${counts.todoTotal}`) : ""));
       chip("speed", sum.speed ? `${P.rate(sum.speed.tps)} tok/s` : "", pick(english, `成员输出速度：${sum.speed?.calls || 0} 次请求的输出 token ÷ 响应耗时，不含工具和等待`, `Member output speed: output tokens / response time over ${sum.speed?.calls || 0} requests; tools and waits excluded`) + (sum.speed?.partial ? pick(english, " · 部分采样", " · partial") : ""));
-      chip("tokens", sum.tokens ? P.tokenCount(sum.tokens.total) : "", sum.tokens ? pick(english, `成员 Tokens ${sum.tokens.total.toLocaleString()} · 输入 ${P.tokenCount(sum.tokens.input)} · 输出 ${P.tokenCount(sum.tokens.output)} · 缓存 ${P.tokenCount(sum.tokens.cacheRead + sum.tokens.cacheWrite)}`, `Member tokens ${sum.tokens.total.toLocaleString()} · in ${P.tokenCount(sum.tokens.input)} · out ${P.tokenCount(sum.tokens.output)} · cache ${P.tokenCount(sum.tokens.cacheRead + sum.tokens.cacheWrite)}`) + (sum.tokens.partial ? pick(english, " · 运行中/不完整", " · live or incomplete") : "") : "");
+      chip("tokens", sum.tokens ? `${P.tokenCount(sum.tokens.total)} tokens` : "", sum.tokens ? pick(english, `成员 Tokens ${sum.tokens.total.toLocaleString()} · 输入 ${P.tokenCount(sum.tokens.input)} · 输出 ${P.tokenCount(sum.tokens.output)} · 缓存 ${P.tokenCount(sum.tokens.cacheRead + sum.tokens.cacheWrite)}`, `Member tokens ${sum.tokens.total.toLocaleString()} · in ${P.tokenCount(sum.tokens.input)} · out ${P.tokenCount(sum.tokens.output)} · cache ${P.tokenCount(sum.tokens.cacheRead + sum.tokens.cacheWrite)}`) + (sum.tokens.partial ? pick(english, " · 运行中/不完整", " · live or incomplete") : "") : "");
       this.stats.hidden = Object.values(this.stat).every(item => item.chip.hidden);
       this.ticking(sum.live);
     }

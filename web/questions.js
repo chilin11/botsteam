@@ -60,7 +60,7 @@
         if(!res.ok)throw new Error("Answer not accepted");
         if(!valid(data)||data.id!==q.id||data.task_id!==q.task_id||data.run_id!==q.run_id||data.project_id!==projectID||data.status!=="answered")throw new Error("Invalid question identity");
         if(scope!==this.scope||projectID!==(this.options.project()||""))return;
-        this.version++;this.settle(q.id);this.render();
+        this.version++;this.settle(q.id);this.render();window.BotsTeamNotifications?.sync()?.poll(); // withdraw the answered L1 from the inbox now
         if(this.options.visible(q))this.options.notice?.(this.english()?"Answer sent. Continuing the same task.":"回答已送出，正在继续原任务。",false);
       }catch{
         const current=this.rows.get(q.id);

@@ -179,8 +179,9 @@ test('automatic account switching is an explicit, confirmed, default-off choice'
 });
 
 // Windows first release: the frozen GET /api/antigravity `capabilities` contract.
+const windowsSSHReason = 'SSH ACP is only supported on macOS hosts';
 const windowsCaps = (extra = {}) => ({ host_os: 'windows', local_acp: true, account_mode: 'local_default', local_account_consent: false,
-  ssh_acp: false, ssh_reason: 'not verified on Windows', browser_preferred: 'panel', headless_state: 'unavailable', headless_reason: 'Chrome or Edge not found', ...extra });
+  ssh_acp: false, ssh_reason: windowsSSHReason, browser_preferred: 'panel', headless_state: 'unavailable', headless_reason: 'Chrome or Edge not found', ...extra });
 const texts = box => box.flatten().map(n => n.textContent || '').filter(Boolean);
 const errors = box => box.flatten().filter(n => n.className === 'subscription-login-error').map(n => n.textContent);
 
@@ -193,9 +194,9 @@ test('Windows shows only the consented local default account and hides isolated-
   assert.match(all, /may share the same Google identity as the official Antigravity IDE or CLI/);
   for (const label of ['+ Add Google account', 'Switch', 'Delete', 'Sign out of this account', 'Sign in with Google', 'Check sign-in and models']) assert.ok(!f.byText(label), label);
   assert.doesNotMatch(all, /encrypted separately|never use the IDE sign-in|Move to the next account|Automatic account switching/);
-  assert.doesNotMatch(all, /\bMac\b|macOS|One Antigravity run at a time/);
+  assert.doesNotMatch(all.replace(windowsSSHReason, ''), /\bMac\b|macOS|One Antigravity run at a time/);
   assert.match(all, /as your Windows user/);
-  assert.match(all, /Antigravity is not available for SSH projects: not verified on Windows/);
+  assert.ok(all.includes(`Antigravity is not available for SSH projects: ${windowsSSHReason}`));
   assert.ok(f.byText('Needs your consent to use the local account'));
   // Panel preferred: the missing fallback is explained, never a red main failure.
   assert.deepEqual(errors(f.box), []);

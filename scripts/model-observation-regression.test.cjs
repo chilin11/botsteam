@@ -84,3 +84,15 @@ test('speed pairs exact output with Pi duration or the matching request stopwatc
   await request();now+=1000;await end({}, {input:2000});
   assert.deepEqual(f.posts.map(o=>o.response_duration_ms),[2500,4000,undefined,undefined,undefined]);
 });
+
+test('speed is generation time: from the first output delta, except hidden reasoning or a single buffered burst',async()=>{
+  let now=0;const f=fixture(null,{now:()=>now}),request=()=>f.emit('before_provider_request',{payload:{}});
+  const delta=type=>f.emit('message_update',{assistantMessageEvent:{type}});
+  const end=(usage={output:200},extra={})=>f.emit('message_end',{message:{...message(usage).message,provider:'fixture',model:'model',durationMs:now-base,...extra}});
+  let base=now;await request();now+=6000;await delta('text_start');await delta('text_delta');now+=2000;await delta('text_delta');await end();
+  base=now;await request();now+=3000;await delta('thinking_delta');now+=4000;await delta('toolcall_delta');now+=1000;await end({output:400,reasoning:300});
+  base=now;await request();now+=5000;await delta('text_delta');now+=1000;await end({output:900,reasoning:800});
+  base=now;await request();now+=4000;await delta('toolcall_delta');now+=20;await end({output:30});
+  // 6 s prefill excluded; visible thinking is generation; hidden reasoning keeps Pi's whole duration; a 20 ms burst is no sample.
+  assert.deepEqual(f.posts.map(o=>o.response_duration_ms),[2000,5000,6000,undefined]);
+});

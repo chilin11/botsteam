@@ -3,6 +3,8 @@
   "use strict";
   const terminal = status => ["completed", "failed", "cancelled", "interrupted"].includes(status);
   const parse = value => {try{return JSON.parse(value)||{};}catch{return {};}};
+  // Phases before a Run actually starts; the pipeline clock begins after them.
+  const QUEUE_PHASES = new Set(["waiting_dependency","conversation_queue","workspace_queue","run_slot_queue","dispatch_paused"]);
   const completionUnconfirmed = (event, data) => event.type === "task_interrupted" && !!event.run_id &&
     data.outcome === "completion_unconfirmed" && data.pi_failure?.source === "transport" &&
     data.pi_failure.code === "stdout_record_too_large" && !Object.hasOwn(data,"reply") &&
@@ -265,6 +267,8 @@
       if (!run) { run = {id:`reply:${event.task_id}:${key}`,kind:"reply",runID:image?.run_id || event.run_id || "",time:event.created_at,eventID:event.id,text:"",segments:[],status:"running",tools:new Map(),toolCalls:new Set(),completedTools:new Set(),approvals:new Set(),questions:new Set(),images:new Map(),pendingImages:new Map()}; state.runs.set(key,run); }
       if (image) { run.images.set(image.id, image); state.imageIDs.add(image.id); }
       run.lastAt=event.created_at;run.lastEventID=event.id;
+      // Pipeline time is the Bot's own run: waiting for earlier steps or a queue slot is not part of it.
+      if(run.startedAt===undefined||run.startedAt===null)run.startedAt=event.type==="task_phase"&&QUEUE_PHASES.has(data.phase)?null:event.created_at;
       if(event.type==="run_starting")run.phase="starting";
       if(event.type==="startup_phase"&&typeof data.phase==="string"&&data.phase){run.startupPhase=data.phase;if(!run.phase)run.phase="starting";}
       if(event.type==="run_ready"){run.phase="responding";run.startupPhase="";}

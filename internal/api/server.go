@@ -23,21 +23,23 @@ import (
 
 // Server handles HTTP API, SSE streaming, and embedded frontend delivery.
 type Server struct {
-	store         *store.Store
-	engine        *engine.Engine
-	webFS         fs.FS
-	workspaceRoot string
-	mux           *http.ServeMux
-	security      *securityState
-	services      Services
-	projectMu     sync.Mutex
-	publications  ProjectPublicationGate
-	employeeMu    sync.Mutex // serialize partial profile updates across both upsert routes
-	mcpProbeMu    sync.Mutex
-	imageMu       sync.Mutex
-	turnPatchMu   sync.Mutex // bounds and orders private file-operation receipts
-	webSearchMu   sync.Mutex
-	webSearchHTTP *http.Client // optional isolated transport for fixtures
+	store                 *store.Store
+	engine                *engine.Engine
+	webFS                 fs.FS
+	workspaceRoot         string
+	mux                   *http.ServeMux
+	security              *securityState
+	services              Services
+	projectMu             sync.Mutex
+	publications          ProjectPublicationGate
+	employeeMu            sync.Mutex // serialize partial profile updates across both upsert routes
+	mcpProbeMu            sync.Mutex
+	imageMu               sync.Mutex
+	turnPatchMu           sync.Mutex // bounds and orders private file-operation receipts
+	notificationActionsMu sync.Mutex // order complete L1 snapshots, GC and receipt writes
+	notificationPresence  notificationPresence
+	webSearchMu           sync.Mutex
+	webSearchHTTP         *http.Client // optional isolated transport for fixtures
 }
 
 // NewServer configures HTTP routing using standard library http.NewServeMux.
@@ -122,6 +124,7 @@ func (s *Server) routes() {
 	s.registerTeamTemplateRoutes()
 	s.registerAttachmentRoutes()
 	s.registerTaskNotificationRoutes()
+	s.registerNotificationRoutes()
 	s.mux.HandleFunc("GET /api/models", s.handleGetModels)
 	s.registerSubscriptionRoutes() // provider_subscriptions.go; Provider management like PI-Desktop
 	s.registerAntigravityRoutes()  // antigravity.go; official agy over ACP

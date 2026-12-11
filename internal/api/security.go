@@ -180,6 +180,13 @@ func (s *Server) serveSecure(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 403, "CSRF token required")
 			return
 		}
+		if r.URL.Path == notificationPresencePath {
+			principal := "local-session"
+			if bearerOK {
+				principal = "local-bearer"
+			}
+			r = r.WithContext(context.WithValue(r.Context(), notificationAuthKey{}, notificationAuth{principal: principal, desktop: true}))
+		}
 	}
 	// Local authenticated workbench requests may originate interactive ACP tasks.
 	r = r.WithContext(engine.InteractiveWorkbenchRequest(r.Context()))

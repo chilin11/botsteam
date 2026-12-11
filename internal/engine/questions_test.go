@@ -33,6 +33,9 @@ func TestQuestionAnswerKeepsRunAndIsExactlyOnce(t *testing.T) {
 	if j.phase != "waiting_input" || q.TaskID != task.ID || q.EmployeeID != task.AssignedEmployeeID || q.RunID != j.runID {
 		t.Fatal("question lost owner or waiting phase", q)
 	}
+	if refs, err := e.PendingQuestionReferences(); err != nil || len(refs) != 1 || refs[0] != (QuestionReference{ID: q.ID, TaskID: q.TaskID, RunID: q.RunID}) || len(e.PendingQuestions("")) != 0 {
+		t.Fatalf("global references mixed with exact project enumeration: %+v err=%v", refs, err)
+	}
 	q.Options[0].Label = "tampered"
 	same, err := e.CreateQuestion(ctx, task.ID, j.runID, "call-question", questionInput())
 	if err != nil || same.ID != q.ID || same.Options[0].Label != "暂不清理" {
@@ -58,6 +61,9 @@ func TestQuestionAnswerKeepsRunAndIsExactlyOnce(t *testing.T) {
 	}
 	if len(e.PendingQuestions(task.ProjectID)) != 0 {
 		t.Fatal("answered question stayed pending")
+	}
+	if refs, err := e.PendingQuestionReferences(); err != nil || len(refs) != 0 {
+		t.Fatalf("resolved question stayed in global snapshot: %+v err=%v", refs, err)
 	}
 	events, _ := e.store.ListEventsForProject(ctx, task.ProjectID, 0, 100)
 	answers := 0

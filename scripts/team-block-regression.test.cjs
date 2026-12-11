@@ -608,11 +608,15 @@ test('pipeline nodes display real deduplicated step counts, live activity and to
   // Progress is the published checklist; tool steps stay in the description as activity.
   assert.equal(be.strip.hidden, false);
   assert.equal(be.steps.textContent, '1/3');
-  assert.equal(be.progressLabel.textContent, 'Progress'); assert.equal(be.speedLabel.textContent, 'Speed'); assert.equal(be.tokenLabel.textContent, 'Tokens');
+  // Untitled cells: units say what each number is.
+  assert.equal(be.strip.textContent.includes('Progress') || be.strip.textContent.includes('Speed'), false);
+  assert.equal(be.stepsUnit.textContent, 'steps'); assert.equal(be.stepsUnit.hidden, false);
+  assert.equal(be.speedCell.hidden, true, 'unknown speed is hidden, never "—"'); assert.equal(be.tokenCell.hidden, true);
+  assert.doesNotMatch(be.strip.textContent, /—/);
   assert.equal(be.status.textContent, 'Working', 'the card states the task state, never the file or command in hand');
   assert.doesNotMatch(be.button.title, /dx12fg|Current:/);
   assert.match(be.button.title, /Checklist 1\/3 · 2 steps run/);
-  assert.equal(fe.steps.textContent, '—', 'queued node keeps its strip with unknown cells');
+  assert.equal(fe.strip.hidden, true, 'a queued node with nothing known shows no strip, not a row of dashes');
   assert.equal(fe.button.dataset.telemetry, 'false');
   assert.equal(hub.strip.hidden, true, 'coordinator hub never shows a telemetry strip');
   assert.equal(hub.clock.hidden, true);
@@ -628,7 +632,7 @@ test('pipeline nodes display real deduplicated step counts, live activity and to
   assert.equal(be.steps.textContent, '1/3');
   assert.match(be.button.title, /已执行 3 步/);
   assert.equal(be.status.textContent, '执行中');
-  assert.equal(be.progressLabel.textContent, '进度');
+  assert.equal(be.stepsUnit.textContent, '步');
 
   // Once settled, total step count remains visible while status returns to Done / 已完成.
   emit(7, 'c-be', 'tool_execution_end', {toolCallId:'tc3', toolName:'bash'});
@@ -680,7 +684,7 @@ test('pipeline command deck renders stage columns, header progress rail, in-card
 
   // Header HUD: settled/total is known; time, speed and tokens stay hidden without Run data.
   assert.equal(graph.stat.progress.chip.hidden, false);
-  assert.equal(graph.stat.progress.value.textContent, '1/3');
+  assert.equal(graph.stat.progress.value.textContent, '1/3 steps');
   assert.equal(graph.stat.speed.chip.hidden, true);
   assert.equal(graph.stat.tokens.chip.hidden, true);
 
@@ -717,15 +721,27 @@ test('pipeline cards show observed run time, output speed and run-scoped tokens;
   const graph = root._structure, fe = graph.items.get('c-fe'), be = graph.items.get('c-be'), rv = graph.items.get('c-rv');
   assert.equal(fe.clock.hidden, false); assert.equal(fe.clock.textContent, '2:05'); assert.equal(fe.clock.dataset.live, 'false');
   assert.equal(fe.speed.textContent, '45'); assert.equal(fe.speedCell.dataset.known, 'true');
-  assert.equal(fe.tokens.textContent, '18.2K');
+  assert.equal(fe.tokens.textContent, '18K', 'cards round tokens from 10K on; the header and tooltip keep 18.2K');
   assert.match(fe.button.title, /Run time 2m 5s · .*Output 45 tok\/s · Tokens 18\.2K \(in 2K · out 900 · cache 15\.3K\)/);
-  assert.equal(be.tokens.textContent, '—'); assert.equal(be.tokenCell.dataset.known, 'false'); assert.equal(be.speed.textContent, '—');
+  assert.equal(be.tokenCell.hidden, true); assert.equal(be.tokenCell.dataset.known, 'false'); assert.equal(be.speedCell.hidden, true);
+  assert.equal(fe.tokenCell.hidden, false); assert.match(fe.strip.textContent, /45tok\/s/); assert.match(fe.strip.textContent, /18Ktok/);
   assert.equal(rv.clock.hidden, true, 'no Run yet: no clock');
   // Batch wall time spans 00:00 to 03:00 (overlap counted once), not 2:05 + 2:00.
   assert.equal(graph.stat.time.value.textContent, '3:00');
   assert.equal(graph.stat.speed.value.textContent, '45 tok/s');
-  assert.equal(graph.stat.tokens.value.textContent, '18.2K');
+  assert.equal(graph.stat.tokens.value.textContent, '18.2K tokens');
   assert.match(graph.stat.tokens.chip.title, /live or incomplete/, 'a member without known usage marks the total incomplete');
+
+  // The reviewer's wait for earlier steps is not its run time: the clock starts when its own Run starts.
+  emit('c-rv','r1','task_phase',{phase:'waiting_dependency'},'2026-01-01T00:00:01Z');
+  render(block, root, tasks.map(t => t.id === 'c-rv' ? {...t, status:'running', phase:'waiting_dependency'} : t), {english: true});
+  assert.equal(rv.clock.hidden, true, 'waiting for dependencies shows no run clock');
+  assert.equal(graph.stat.time.value.textContent, '3:00', 'a waiting step does not stretch the batch time');
+  emit('c-rv','r1','task_phase',{phase:'running'},'2026-01-01T00:03:10Z');
+  emit('c-rv','r1','run_starting',{},'2026-01-01T00:03:10Z');
+  emit('c-rv','r1','task_completed',{reply:'APPROVE'},'2026-01-01T00:04:10Z');
+  render(block, root, tasks.map(t => t.id === 'c-rv' ? {...t, status:'completed'} : t), {english: true});
+  assert.equal(rv.clock.hidden, false); assert.equal(rv.clock.textContent, '1:00', 'only the reviewer’s own run counts');
 });
 
 test('pipeline metrics tick only for a live Run and flag a silent Run as a stall', () => {

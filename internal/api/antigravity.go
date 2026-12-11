@@ -50,8 +50,8 @@ func (s *Server) antigravity(w http.ResponseWriter) *acp.Manager {
 // Share only this readiness bit with paired clients, not local account details.
 func (s *Server) acpSSHReady(ctx context.Context) bool {
 	m := s.services.Antigravity
-	// The engine check covers the verified runtime; the account check reads only
-	// the last probe (this runs on every 3 s status poll).
+	// The engine check covers the host platform and managed installation; the
+	// account check reads only the last probe (this runs on every 3 s status poll).
 	return m != nil && s.services.Remote != nil && s.engine.ACPSSHMCPAvailable(ctx) && m.AccountReady()
 }
 

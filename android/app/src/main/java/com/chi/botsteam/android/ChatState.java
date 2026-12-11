@@ -144,6 +144,8 @@ final class ChatState {
         if (run == null) { run = new Run(key, task, runId, id); runs.put(key, run); }
         run.lastId = id; run.lastTime = string(event, "created_at");
         if (run.time.isEmpty()) run.time = run.lastTime;
+        // A step's own time starts after any wait for earlier steps, the chat or a run slot.
+        if (run.started.isEmpty() && !(type.equals("task_phase") && QUEUE_PHASES.contains(string(json(payload), "phase")))) run.started = run.lastTime;
         switch (type) {
             case "assistant_message_start": case "assistant_message_end":
                 run.boundary(json(payload).opt("index"), type.equals("assistant_message_end")); break;
@@ -296,7 +298,40 @@ final class ChatState {
                 project(out, placeholder, member);
             }
         }
-        return steering.messages(this, out, conversation, bot, direct);
+        return stretches(steering.messages(this, out, conversation, bot, direct));
+    }
+    /**
+     * The main/direct Bot keeps one chat message per uninterrupted stretch of its Run: speech and
+     * tool groups stay inside it in event order. A new message starts only where another speaker or
+     * an instruction comes in between. Thinking never becomes a chat row; it is in execution details.
+     */
+    static List<Message> stretches(List<Message> rows) {
+        List<Message> out = new ArrayList<>();
+        for (Message row : rows) {
+            Message last = out.isEmpty() ? null : out.get(out.size() - 1);
+            if (last != null && joinable(last, row)) out.set(out.size() - 1, join(last, row));
+            else out.add(row);
+        }
+        return out;
+    }
+    private static boolean joinable(Message a, Message b) {
+        return !a.user && !b.user && !a.member && !b.member && a.steer == null && b.steer == null
+                && a.run != null && a.run == b.run && a.task.equals(b.task) && a.runId.equals(b.runId);
+    }
+    private static Message join(Message a, Message b) {
+        List<Message> parts = new ArrayList<>(a.parts != null ? a.parts : java.util.Collections.singletonList(a));
+        parts.add(b);
+        StringBuilder text = new StringBuilder();
+        for (Message part : parts) {
+            String speech = part.text.trim();
+            if (speech.isEmpty()) continue;
+            if (text.length() > 0) text.append("\n\n");
+            text.append(speech);
+        }
+        Message joined = new Message(a.key, a.task, a.runId, false, text.toString(), b.employee, b.status, b.run).member(false).at(a.time);
+        joined.parts = parts; joined.order = a.order;
+        joined.historical = b.historical; joined.failure = b.failure; joined.startup = b.startup;
+        return joined;
     }
     private static void project(List<Message> out, Message message, JSONObject owner) {
         JSONObject handoff = owner == null ? null : owner.optJSONObject("handoff");
@@ -311,6 +346,8 @@ final class ChatState {
         String captured = "";
         int thinkingChars; // The actual thinking text is stored only in its chronological segments.
         final Map<String, JSONObject> tools = new LinkedHashMap<>();
+        /** First observed event time of each tool call, for the execution-details timeline. */
+        final Map<String, String> callTimes = new java.util.HashMap<>();
         /** First observed event order/time of each stretch; tool results update the original call. */
         final List<Segment> segments = new ArrayList<>();
         ProviderNotice retry, failure;
@@ -323,7 +360,7 @@ final class ChatState {
         long messageIndex, settledOrder;
         String settledTime = "";
         long lastId;
-        String time = "", lastTime = "";
+        String time = "", lastTime = "", started = "";
         Run(String key, String task, String id, long firstId) { this.key = key; this.task = task; this.id = id; this.firstId = firstId; }
         boolean thinkingNow(Segment segment) {
             return segment != null && segment.kind == Kind.THOUGHT && !segments.isEmpty() && segments.get(segments.size() - 1) == segment
@@ -342,20 +379,23 @@ final class ChatState {
             if (kind == Kind.THOUGHT) thinkingChars += delta.length(); else text.append(delta);
             Segment last = segments.isEmpty() ? null : segments.get(segments.size() - 1);
             if (speechBreak || textBreak || last == null || last.kind != kind) {
-                last = new Segment(kind, order, time); last.messageIndex = messageIndex; segments.add(last);
+                last = new Segment(kind, order, time); last.messageIndex = messageIndex; last.steered = speechBreak; segments.add(last);
             }
             speechBreak = textBreak = false;
             last.text.append(delta);
         }
         void tool(String call, long order, String time) {
             textBreak = true;
+            if (time != null && !time.isEmpty()) callTimes.putIfAbsent(call, time);
             if (tools.containsKey(call)) return;
             Segment last = segments.isEmpty() ? null : segments.get(segments.size() - 1);
-            if (speechBreak || last == null || last.calls == null) { last = new Segment(Kind.TOOLS, order, time); segments.add(last); }
+            if (speechBreak || last == null || last.calls == null) { last = new Segment(Kind.TOOLS, order, time); last.steered = speechBreak; segments.add(last); }
             speechBreak = false;
             last.calls.add(call);
         }
     }
+    static final java.util.Set<String> QUEUE_PHASES = new java.util.HashSet<>(java.util.Arrays.asList(
+            "waiting_dependency", "conversation_queue", "workspace_queue", "run_slot_queue", "dispatch_paused"));
     enum Kind { SPEECH, THOUGHT, TOOLS }
     static final class Segment {
         final Kind kind;
@@ -364,6 +404,8 @@ final class ChatState {
         final long order;
         final String time;
         long messageIndex;
+        /** Started right after a steer; chat rows never fold across it. */
+        boolean steered;
         Segment(Kind kind, long order, String time) { this.kind = kind; calls = kind == Kind.TOOLS ? new ArrayList<>() : null; this.order = order; this.time = time; }
     }
     static final class Message {
@@ -375,7 +417,8 @@ final class ChatState {
         boolean member;
         boolean historical;
         List<String> calls;
-        Segment thought; // Never included in the spoken reply, copy action or artifact detection.
+        /** Consecutive rows of one main/direct Run shown as a single message, in event order. */
+        List<Message> parts;
         String conclusion; // Non-null only for a member's settled delivery; text stays unabridged.
         long order;
         SteerState.Entry steer;

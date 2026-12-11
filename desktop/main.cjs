@@ -18,6 +18,7 @@ const { fileLinkMenu, fileAction, managerName } = require('./file-actions.cjs');
 const { attachTextMenu } = require('./text-menu.cjs');
 const { installUIPermissions } = require('./ui-permissions.cjs');
 const { conversationExport } = require('./conversation-export.cjs');
+const { DesktopNotifications } = require('./notifications.cjs');
 
 // Downloads are limited to explicit workspace files and persisted generated images.
 function downloadAllowed(url, baseURL) {
@@ -68,7 +69,7 @@ if (isolated && /^[1-9][0-9]{0,4}$/.test(process.env.BOTSTEAM_REMOTE_DEBUG_PORT 
 }
 // UI zoom must stay at one CSS pixel per content DIP for the native panel slot.
 app.commandLine.appendSwitch('force-color-profile', 'srgb');
-let win, host, bridge, credentialBridge, backend, quitting = false, choosingDirectory = false;
+let win, host, bridge, credentialBridge, backend, notifications, quitting = false, choosingDirectory = false;
 const prefsPath = path.join(desktopHome, 'window-state.json');
 let prefs = {};
 try { prefs = JSON.parse(fs.readFileSync(prefsPath, 'utf8')); } catch { /* First launch. */ }
@@ -209,20 +210,24 @@ async function createWindow() {
   installUIPermissions(win, baseURL);
   // Only explicit workspace/generated-image downloads are allowed. No save path is preset,
   // so the user picks the location in the native Save dialog.
+  // Structured system notifications (web/notifications.js). Web Notification
+  // permission stays denied by installUIPermissions; only this narrow API shows them.
+  notifications = new DesktopNotifications({ Notification, window: () => win, baseURL, language: () => prefs.language,
+    downloads: () => prefs.notifyDownloads !== false, saveDownloads: enabled => { if (prefs.notifyDownloads !== enabled) { prefs.notifyDownloads = enabled; savePreferences(); } } });
+  notifications.attach(win, require('electron').powerMonitor);
+  // Only explicit workspace/generated-image downloads are allowed. No save path is preset,
+  // so the user picks the location in the native Save dialog. The result is decided when the
+  // download finishes: a focused, visible window gets only the in-app result; otherwise a
+  // system notification without the file name or path (if enabled). Cancelled is silent.
   uiSession.on('will-download', (event, item, source) => {
     if (!downloadAllowed(item.getURL(), baseURL)) { event.preventDefault(); return; }
     const url = new URL(item.getURL()), id = url.pathname === '/api/files/download' && url.searchParams.getAll('bt_download_id').length === 1 ? url.searchParams.get('bt_download_id') : '';
     item.once('done', (_event, state) => {
-      if (source === win.webContents && /^[a-f0-9]{32}$/.test(id) && !win.isDestroyed()) {
-        try { if (new URL(win.webContents.getURL()).origin === new URL(baseURL).origin) win.webContents.mainFrame.send('botsteam:download-state', { id, state }); } catch { /* UI navigated or closed. */ }
+      const outcome = notifications.downloadDone({ state, savePath: item.getSavePath(), manager: managerName(process.platform, prefs.language === 'en'), shell });
+      const tracked = /^[a-f0-9]{32}$/.test(id);
+      if (source === win.webContents && !win.isDestroyed() && (tracked || outcome === 'in-app')) {
+        try { if (new URL(win.webContents.getURL()).origin === new URL(baseURL).origin) win.webContents.mainFrame.send('botsteam:download-state', { id: tracked ? id : '', state }); } catch { /* UI navigated or closed. */ }
       }
-      if (state === 'cancelled' || !Notification.isSupported()) return;
-      const en = prefs.language === 'en', name = path.basename(item.getSavePath() || item.getFilename());
-      const note = new Notification(state === 'completed'
-        ? { title: en ? 'Download complete' : '下载完成', body: en ? `${name} · click to show in ${managerName(process.platform, true)}` : `${name} · 点击在 ${managerName(process.platform, false)} 中显示` }
-        : { title: en ? 'Download failed' : '下载失败', body: en ? `${name} did not finish; the file may have changed or the connection dropped.` : `${name} 未完成：文件可能已变化或连接中断。` });
-      if (state === 'completed') note.on('click', () => shell.showItemInFolder(item.getSavePath()));
-      note.show();
     });
   });
   uiSession.webRequest.onBeforeRequest({ urls: ['<all_urls>'] }, (details, callback) => {
@@ -278,6 +283,10 @@ async function createWindow() {
   ipc('botsteam:open-web-external', value => openWebExternal(shell, value?.url));
   ipc('botsteam:file-link-menu', value => fileLinkMenu({ Menu, window: win, language: value?.language, remote: value?.remote === true }));
   ipc('botsteam:file-action', value => fileAction({ bridge, shell, value }));
+  ipc('botsteam:notification-show', value => notifications.show(value));
+  ipc('botsteam:notification-close', value => notifications.close(value));
+  ipc('botsteam:notification-window', () => notifications.state());
+  ipc('botsteam:notification-download-setting', value => notifications.setDownloads(value));
   menu(prefs.language);
   win.webContents.on('will-prevent-unload', event => { if (shutdown.ready || confirmDiscardChanges()) event.preventDefault(); });
   win.on('close', event => {

@@ -1,0 +1,51 @@
+/* Notification inbox, unread badge and Settings → Notifications. Reuses the
+   modal, button, switch and color tokens; no motion beyond existing tokens. */
+#btn-sidebar-inbox { position: relative; }
+.nav-badge { margin-left: auto; min-width: 18px; height: 18px; padding: 0 6px; border-radius: 9px; background: var(--bg-active); color: var(--text-main); font-size: 11px; font-weight: 600; line-height: 18px; text-align: center; font-variant-numeric: tabular-nums; }
+.nav-badge[hidden] { display: none; }
+.nav-badge.is-urgent { background: var(--accent-rose); color: var(--bg-surface); }
+#btn-sidebar-inbox.has-pending:not(:has(.nav-badge:not([hidden])))::after { content: ""; position: absolute; top: 7px; left: 23px; width: 7px; height: 7px; border-radius: 50%; background: var(--accent-amber); box-shadow: 0 0 0 2px var(--bg-surface); }
+
+.notifications-dialog { width: 720px; }
+.notifications-dialog .grok-modal-header { gap: 12px; }
+.notifications-dialog .grok-modal-title { flex: 1 1 auto; }
+.notifications-toolbar { display: flex; flex-wrap: wrap; gap: 8px; }
+.notifications-body { min-height: 200px; display: grid; align-content: start; gap: 16px; }
+.notification-state { margin: 0; padding: 10px 12px; border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); background: var(--bg-card-subtle); color: var(--text-muted); font-size: 13px; overflow-wrap: anywhere; }
+.notification-state.is-error { color: var(--accent-rose); border-color: color-mix(in srgb, var(--accent-rose) 40%, transparent); }
+.notification-state.is-gap { color: var(--accent-amber); }
+.notification-section { display: grid; gap: 8px; min-width: 0; }
+.notification-section-title { margin: 0; font-size: 13px; font-weight: 600; color: var(--text-muted); }
+.notification-card { display: grid; gap: 8px; padding: 12px 14px; border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); background: var(--bg-card-subtle); min-width: 0; }
+.notification-card.is-unread { border-color: color-mix(in srgb, var(--accent-rose) 55%, var(--border-subtle)); background: var(--bg-card); }
+.notification-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.notification-status { padding: 2px 8px; border: 1px solid var(--border-medium); border-radius: var(--radius-sm); font-size: 12px; color: var(--text-muted); white-space: nowrap; }
+.notification-status.is-action { color: var(--accent-rose); border-color: currentColor; }
+.notification-status.is-failed { color: var(--accent-rose); border-color: currentColor; }
+.notification-status.is-interrupted { color: var(--accent-amber); border-color: currentColor; }
+.notification-status.is-completed { color: var(--accent-emerald); border-color: currentColor; }
+.notification-read-tag { font-size: 12px; color: var(--text-dim); }
+.notification-where { margin: 0; min-width: 0; font-size: 13px; color: var(--text-main); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.notification-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.notification-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.notification-row { position: relative; display: flex; align-items: center; gap: 8px; min-width: 0; border-radius: var(--radius-sm); }
+.notification-row:hover { background: var(--bg-hover); }
+.notification-open { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 10px; padding: 8px 10px 8px 18px; text-align: left; color: var(--text-muted); border-radius: var(--radius-sm); }
+.notification-row.is-unread .notification-open { color: var(--text-main); font-weight: 500; }
+.notification-row.is-unread::before { content: ""; position: absolute; left: 6px; top: 50%; width: 6px; height: 6px; margin-top: -3px; border-radius: 50%; background: var(--accent-cyan); }
+.notification-open .notification-where { flex: 1 1 auto; }
+.notification-time { flex-shrink: 0; font-size: 12px; color: var(--text-dim); font-variant-numeric: tabular-nums; }
+.notification-row-actions { display: flex; gap: 4px; padding-right: 6px; flex-shrink: 0; }
+.notification-row-actions .text-btn { font-size: 12px; }
+.notification-empty { margin: 0; padding: 16px 0; color: var(--text-dim); font-size: 13px; }
+.notification-more { justify-self: start; }
+.notifications-dialog :is(button):focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
+.notifications-dialog button:disabled { opacity: .5; cursor: not-allowed; }
+.is-located.approval-card, #question-stack .is-located { outline: 2px solid var(--border-focus); outline-offset: 2px; }
+
+#pane-notifications .setting-row { gap: 16px; padding-block: 16px; align-items: center; }
+#pane-notifications .setting-row > :first-child { flex: 1 1 240px; min-width: 0; }
+#pane-notifications .setting-row .field-hint { max-width: 440px; margin-top: 5px; }
+.notification-platform { margin: 0 0 16px; padding: 10px 12px; border-radius: var(--radius-sm); background: var(--bg-card-subtle); color: var(--text-main); font-size: 13px; }
+.notification-platform.is-muted { color: var(--text-muted); }
+.notification-notes { margin: 16px 0 0; padding-left: 18px; display: grid; gap: 6px; }

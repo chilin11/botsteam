@@ -409,12 +409,18 @@ function attachModelObservation(pi: any, send: (body: any, signal: AbortSignal) 
         const value = message?.usage?.[key];
         if (Number.isSafeInteger(value) && value >= 0 && value <= 1000000000) tokens[key] = value;
       }
-      // Prefer Pi's own monotonic request duration. Older Pi builds use this
-      // request hook's monotonic stopwatch, never a tool/Run/turn interval.
+      // Generation speed: output tokens over the streaming window, from the first output
+      // delta to the end. Prefill/queue time before the first token is not generation.
+      // Hidden reasoning (reported tokens, no thinking deltas) was generated before the
+      // first visible delta, so it keeps the whole request time (Pi's own durationMs).
       if (settled && tokens.output > 0 && message.provider === pending.provider && message.model === pending.model && pending.provider && pending.model) {
-        const native = message.durationMs;
-        const ms = duration(Math.round(typeof native === "number" && Number.isFinite(native) && native > 0 ? native : performance.now() - pending.responseStart));
-        if (ms !== null && ms > 0) pending.observation.response_duration_ms = ms;
+        const native = message.durationMs, end = performance.now();
+        const whole = typeof native === "number" && Number.isFinite(native) && native > 0 ? native : end - pending.responseStart;
+        const reasoning = message?.usage?.reasoning, hidden = !pending.sawThinking && Number.isSafeInteger(reasoning) && reasoning > 0;
+        const window = pending.firstOutput === undefined || hidden ? whole : end - pending.firstOutput;
+        const ms = duration(Math.round(window));
+        // A sub-50 ms window is one buffered burst, not a measurable rate: leave it unmeasured.
+        if (ms !== null && ms >= 50) pending.observation.response_duration_ms = ms;
       }
       const body = { ...pending.observation, tokens, settled, stop_reason: stop };
       const signal = AbortSignal.timeout(1500);
@@ -470,6 +476,14 @@ function attachModelObservation(pi: any, send: (body: any, signal: AbortSignal) 
       const elapsed = duration(Date.now() - current.started);
       if (elapsed !== null) current.observation.first_stream_event_ms = elapsed;
     } catch { /* First provider event latency is not real TTFT. */ }
+  });
+  pi.on("message_update", (event: any) => {
+    try {
+      const type = event?.assistantMessageEvent?.type;
+      if (!current || !["text_delta", "thinking_delta", "toolcall_delta"].includes(type)) return;
+      if (current.firstOutput === undefined) current.firstOutput = performance.now();
+      if (type === "thinking_delta") current.sawThinking = true;
+    } catch { /* Speed stays on the whole request time. */ }
   });
   pi.on("message_end", async (event: any) => {
     if (event?.message?.role === "assistant") await finish(event.message);

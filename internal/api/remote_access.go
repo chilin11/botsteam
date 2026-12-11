@@ -246,6 +246,13 @@ func (s *Server) serveRemote(w http.ResponseWriter, r *http.Request) {
 		s.handlePreviewAsset(w, r)
 		return
 	}
+	if clean == notificationPresencePath {
+		var lanOff <-chan struct{}
+		if lan {
+			lanOff = m.LANChanged()
+		}
+		r = r.WithContext(context.WithValue(r.Context(), notificationAuthKey{}, remoteNotificationAuth(identity, lanOff)))
+	}
 	if clean == "/api/events" {
 		// Revoke already-open SSE connections on disable/reset, not just their
 		// next reconnect. Cookie sessions also stop at their signed expiry.

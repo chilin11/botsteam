@@ -176,7 +176,8 @@
   }
 
   // Observed execution telemetry of one task, from its Runs only (messages.js):
-  //  - elapsed: summed wall time of its Runs (queue time before a Run is excluded);
+  //  - elapsed: summed wall time of its Runs from their real start (`startedAt`):
+  //    waiting for earlier steps, the chat or a run slot is not the Bot's time;
   //    only the latest unfinished Run of a live task keeps ticking against `now`.
   //  - tokens: each Run's latest run-scoped snapshot, summed. Missing => null, never 0.
   //  - speed: request-paired output tokens / response time (tools and waits excluded).
@@ -187,7 +188,8 @@
     const tokens = {input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0}, speed = {output: 0, duration: 0, calls: 0, partial: false};
     for (const [index, run] of list.entries()) {
       steps += run.toolCalls?.size ?? run.tools?.size ?? 0;
-      const from = Date.parse(run.time);
+      // startedAt === null: the Run exists only as a queue/dependency wait so far.
+      const from = run.startedAt === null ? NaN : Date.parse(run.startedAt === undefined ? run.time : run.startedAt);
       if (Number.isFinite(from)) {
         let to = Date.parse(run.endedAt);
         if (!Number.isFinite(to)) {
@@ -233,13 +235,14 @@
     const s = Math.floor(ms / 1000), h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), sec = String(s % 60).padStart(2, "0");
     return h ? `${h}:${String(m).padStart(2, "0")}:${sec}` : `${m}:${sec}`;
   }
-  function tokenCount(value) {
+  // compact (cards): no decimal from 10K on, so "51K tok" fits a narrow card; headers keep one decimal.
+  function tokenCount(value, compact = false) {
     if (!Number.isSafeInteger(value) || value < 0) return "";
     if (value < 1000) return String(value);
     const units = [["B", 1e9], ["M", 1e6], ["K", 1e3]];
     for (const [index, [unit, size]] of units.entries()) {
       if (value < size) continue;
-      const scaled = value / size, digits = scaled >= 100 ? 0 : unit === "K" || scaled >= 10 ? 1 : 2, shown = Number(scaled.toFixed(digits));
+      const scaled = value / size, digits = scaled >= 100 || compact && unit === "K" && scaled >= 10 ? 0 : unit === "K" || scaled >= 10 ? 1 : 2, shown = Number(scaled.toFixed(digits));
       if (shown >= 1000 && index > 0) return `${Number((value / units[index - 1][1]).toFixed(2))}${units[index - 1][0]}`;
       return `${shown}${unit}`;
     }

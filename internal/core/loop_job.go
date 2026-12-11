@@ -22,6 +22,7 @@ type LoopJob struct {
 	LastTaskID      string        `json:"last_task_id"`
 	LastOutcome     string        `json:"last_outcome"`
 	LastError       string        `json:"last_error"`
+	AttentionTaskID string        `json:"-"` // explicitly BLOCKED iteration awaiting user review
 	NextRunAt       time.Time     `json:"next_run_at"`
 	CreatedAt       time.Time     `json:"created_at"`
 	UpdatedAt       time.Time     `json:"updated_at"`

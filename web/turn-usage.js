@@ -95,7 +95,7 @@
       return `${rounded || "<1"} tok/s${sample.partial ? this.text("（部分）", " (partial)") : ""}`;
     }
     speedDetail(sample) {
-      if (!this.speed(sample)) return this.text("输出速度未知：没有配对的输出 token 和响应耗时。", "Output speed unknown: no paired output tokens and response time.");
+      if (!this.speed(sample)) return "";
       return this.text(`已测 ${this.exact(sample.measured_calls)} 次请求：${this.exact(sample.output_tokens)} 输出 token ÷ ${this.exact(sample.duration_ms)} ms；并行请求分别计时，不含工具和任务等待。`, `Measured ${this.exact(sample.measured_calls)} requests: ${this.exact(sample.output_tokens)} output tokens / ${this.exact(sample.duration_ms)} ms. Parallel request times are added; tools and time between requests are excluded.`);
     }
     // Exact counts stay one hover away instead of filling the table.
@@ -118,33 +118,39 @@
       // Nothing ran in a round that was stopped or failed before its first Run: no usage line.
       const idle = data.status && data.status !== "completed" && data.bots.every(bot => !bot.runs);
       if (idle) { entry.el.hidden = true; return; }
-      const count = data.bots.length, total = data.tokens ? this.figure(data.tokens) : this.text("用量未知", "Usage unknown");
+      // Unknown figures (e.g. an ACP Run without speed or cache data) are left out, never labelled "unknown".
+      const count = data.bots.length, total = data.tokens ? this.figure(data.tokens) : "";
       // A stopped or failed round still spent these tokens; say how it ended instead of hiding it.
       const ended = { cancelled: ["已停止", "stopped"], failed: ["失败", "failed"], interrupted: ["已中断", "interrupted"] }[data.status];
       const speed = this.speed(data.speed);
-      entry.meta.textContent = `${total}${speed ? ` · ${speed}` : ""}${ended ? ` · ${this.text(...ended)}` : ""}${data.complete ? "" : this.text(" · 不完整", " · incomplete")}`;
+      // Nothing measured at all (e.g. only ACP Runs without usage records): no usage line.
+      if (!total && !speed) { entry.el.hidden = true; return; }
+      entry.meta.textContent = [total, speed, ended ? this.text(...ended) : "", data.complete || !total ? "" : this.text("不完整", "incomplete")].filter(Boolean).join(" · ");
       entry.meta.title = this.detail(data.tokens);
       entry.el.dataset.complete = String(data.complete);
       const table = node("table", "turn-usage-table"), head = node("thead", ""), headings = node("tr", ""), body = node("tbody", "");
-      for (const label of [this.text("Bot / 模型", "Bot / model"), "Tokens", this.text("缓存", "Cache"), ...(speed ? [this.text("输出速度", "Output speed")] : [])]) {
+      const known = bot => bot.known_runs > 0 || bot.runs === 0;
+      const cache = [data.tokens, ...data.bots.map(bot => known(bot) ? bot.tokens : null)].some(tokens => this.cache(tokens) !== "—");
+      for (const label of [this.text("Bot / 模型", "Bot / model"), "Tokens", ...(cache ? [this.text("缓存", "Cache")] : []), ...(speed ? [this.text("输出速度", "Output speed")] : [])]) {
         const cell = node("th", "", label); cell.scope = "col"; headings.appendChild(cell);
       }
       head.appendChild(headings); table.append(head, body);
       const appendCounts = (row, tokens, sample) => {
-        for (const value of [this.number(tokens?.total), this.cache(tokens)]) { const cell = node("td", "turn-usage-number", value); cell.title = this.detail(tokens); row.appendChild(cell); }
-        if (speed) { const cell = node("td", "turn-usage-number", this.speed(sample) || "—"); cell.title = this.speedDetail(sample); row.appendChild(cell); }
+        const blank = value => value === "—" ? "" : value;
+        for (const value of [blank(this.number(tokens?.total)), ...(cache ? [blank(this.cache(tokens))] : [])]) { const cell = node("td", "turn-usage-number", value); if (value) cell.title = this.detail(tokens); row.appendChild(cell); }
+        if (speed) { const value = this.speed(sample), cell = node("td", "turn-usage-number", value); if (value) cell.title = this.speedDetail(sample); row.appendChild(cell); }
       };
       for (const bot of data.bots) {
         const row = node("tr", "turn-usage-bot"), identity = node("th", "turn-usage-identity"); identity.scope = "row";
-        const known = bot.known_runs > 0 || bot.runs === 0, uncertain = bot.missing_runs || bot.partial_runs;
+        const uncertain = known(bot) && bot.partial_runs;
         identity.appendChild(node("strong", "", this.o.name(bot.employee_id) || bot.employee_id));
         identity.appendChild(node("span", "turn-usage-model", (bot.models || []).join(" · ") || this.text("无模型调用", "No model calls")));
         if (uncertain) {
-          const note = node("span", "turn-usage-uncertain", this.text(`${known ? "小计" : "未知"} · ${bot.missing_runs || 0} 未知 / ${bot.partial_runs || 0} 过程采样`, `${known ? "Subtotal" : "Unknown"} · ${bot.missing_runs || 0} unknown / ${bot.partial_runs || 0} partial`));
-          note.title = this.text("未知/旧版 Run 未计入；过程采样并非最终用量。", "Unknown/legacy runs excluded; partial samples are not final usage.");
+          const note = node("span", "turn-usage-uncertain", this.text(`${bot.partial_runs} 次过程采样`, `${bot.partial_runs} partial`));
+          note.title = this.text("被中断的 Run 只有过程采样，并非最终用量。", "Interrupted runs have only an in-progress sample, not final usage.");
           identity.appendChild(note);
         }
-        row.appendChild(identity); appendCounts(row, known ? bot.tokens : null, bot.speed); body.appendChild(row);
+        row.appendChild(identity); appendCounts(row, known(bot) ? bot.tokens : null, bot.speed); body.appendChild(row);
       }
       // A total row only when several Bots worked; a single Bot's row already is the turn.
       if (count > 1 && data.tokens) {

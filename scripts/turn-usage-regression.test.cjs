@@ -27,10 +27,9 @@ test('ready=false keeps the reserved line without numbers through cleanup and re
   const f=fixture();let settled=false;f.setAPI(async()=>({ok:true,json:async()=>settled?data():{task_id:'root',project_id:'A',ready:false}}));
   const card=f.ui.card(group());await tick();assert.equal(card.hidden,false);assert.doesNotMatch(card.textContent,/Tokens/);assert.equal(f.timers.length,1);settled=true;f.timers[0]();await tick();assert.equal(card.hidden,false);assert.match(card.textContent,/237 Tokens/);assert.equal(f.calls.length,2);
 });
-test('unknown and partial usage are explicit, never presented as exact zero totals',async()=>{
+test('unknown usage is not shown at all, never as a zero total or an "unknown" label',async()=>{
   const f=fixture();f.setAPI(async()=>({ok:true,json:async()=>data('root',{complete:false,tokens:null,bots:[{employee_id:'old',models:['legacy'],runs:1,known_runs:0,missing_runs:1,partial_runs:0,tokens:{input:0,output:0,cache_read:0,cache_write:0,total:0}}]})}));
-  const card=f.ui.card(group());await tick();assert.match(card.textContent,/Usage unknown/);assert.match(card.textContent,/incomplete/);assert.match(card.textContent,/1 unknown \/ 0 partial/);assert.doesNotMatch(card.textContent,/0 Tokens/);assert.match(card.textContent,/—/);
-  const table=card.children[1].children[0].children[0],row=table.children[1].children[0];assert.match(row.children[0].children[2].title,/Unknown\/legacy runs excluded/);
+  const card=f.ui.card(group());await tick();assert.equal(card.hidden,true);assert.doesNotMatch(card.textContent,/0 Tokens|unknown|Unknown|—/);
 });
 test('late responses cannot cross scope and wrong identities can be retried',async()=>{
   const f=fixture();let finish;f.setAPI(()=>new Promise(resolve=>{finish=resolve;}));const old=f.ui.card(group());f.setScope('B:project:new');finish({ok:true,json:async()=>data()});await tick();assert.doesNotMatch(old.textContent,/237/);
@@ -56,7 +55,7 @@ test('multi-Bot partial totals stay a known subtotal with per-row uncertainty',a
   const f=fixture();f.setAPI(async()=>({ok:true,json:async()=>data('root',{complete:false,bots:[...data().bots,{employee_id:'qa',models:['model-b'],runs:2,known_runs:1,missing_runs:0,partial_runs:1,tokens:totals}]})}));
   const card=f.ui.card(group());await tick();const table=card.children[1].children[0].children[0];
   assert.equal(table.children[1].children.length,2);assert.equal(table.children[2].tagName,'tfoot');
-  assert.match(table.textContent,/Known subtotal · incomplete/);assert.match(table.textContent,/Subtotal · 0 unknown \/ 1 partial/);
+  assert.match(table.textContent,/Known subtotal · incomplete/);assert.match(table.textContent,/1 partial/);assert.doesNotMatch(table.textContent,/unknown|—/);
 });
 
 test('token counts use K/M/B with at most two decimals, preserve zero/unknown and promote rounded units',()=>{
@@ -173,7 +172,7 @@ test('collapsed turn and per-Bot rows show only measured response speed, indepen
   const g=group(),card=f.ui.card(g);await tick();
   assert.match(card.children[0].textContent,/237 Tokens · Cache 86% · 25 tok\/s \(partial\)$/);
   const table=tableOf(card),rows=table.children[1].children;
-  assert.equal(rows[0].children.at(-1).textContent,'25 tok/s');assert.equal(rows[1].children.at(-1).textContent,'—');
+  assert.equal(rows[0].children.at(-1).textContent,'25 tok/s');assert.equal(rows[1].children.at(-1).textContent,'');assert.equal(rows[1].children.at(-1).title||'','');
   assert.doesNotMatch(card.textContent,/Measured .* requests/);
   assert.match(rows[0].children.at(-1).title,/Measured 2 requests: 100 output tokens \/ 4,000 ms/);
   for(const invalid of [null,{...sample,duration_ms:0},{...sample,output_tokens:-1},{...sample,measured_calls:null}])assert.equal(f.ui.speed(invalid),'');

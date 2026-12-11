@@ -191,6 +191,32 @@ func (e *Engine) PendingQuestions(projectID string) []UserQuestion {
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
 	return out
 }
+
+// QuestionReference exposes only live identities across projects, not prompt
+// or answer content. PendingQuestions remains an exact project query.
+type QuestionReference struct {
+	ID, TaskID, RunID string
+}
+
+func (e *Engine) PendingQuestionReferences() ([]QuestionReference, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.initErr != nil {
+		return nil, e.initErr
+	}
+	if e.closed {
+		return nil, ErrClosed
+	}
+	out := []QuestionReference{}
+	for _, pending := range e.questions {
+		q := pending.view
+		if q.Status == "pending" && e.questionRunLocked(q.TaskID, q.RunID) != nil {
+			out = append(out, QuestionReference{ID: q.ID, TaskID: q.TaskID, RunID: q.RunID})
+		}
+	}
+	return out, nil
+}
+
 func (e *Engine) ResolveQuestion(ctx context.Context, id, taskID, runID string, answer QuestionAnswer) (*UserQuestion, error) {
 	answer.Text = strings.TrimSpace(answer.Text)
 	if answer.Label != "" || utf8.RuneCountInString(answer.Text) > 2000 {

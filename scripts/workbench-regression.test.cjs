@@ -32,6 +32,13 @@ test('project file links reject traversal, protocols, query and foreign roots',(
   for(const raw of ['../x','%2e%2e/x','https://x/a','javascript:alert(1)','/work/AB/x','a?token=x','a\\b','a%00b']) assert.equal(local(raw,'/work/A'),null,raw);
   assert.equal(local('/work/A/assets/a.svg','/work/A'),'assets/a.svg');assert.equal(local('./index.html#top'),'index.html');
 });
+test('file:// links to files inside the project root resolve like absolute paths',()=>{
+  const f=fixture(),local=f.context.window.BotsTeamMessages.localPath;
+  assert.equal(local('file:///work/A/out/a%20b.apk','/work/A'),'out/a b.apk');
+  assert.equal(local('FILE://localhost/work/A/out/app.apk','/work/A'),'out/app.apk');
+  assert.equal(local('file:///C:/Users/me/proj/dist/app.apk','C:\\Users\\me\\proj'),'dist/app.apk');
+  for(const raw of ['file:///etc/passwd','file://host/work/A/a.apk','file:///work/AB/a.apk','file:///work/A/../x.apk']) assert.equal(local(raw,'/work/A'),null,raw);
+});
 test('chat links to indexed extensionless files with Windows and POSIX separators',()=>{
   const {context}=fixture(), {render}=context.window.BotsTeamMessages;
   const files=new Set(['src/Makefile','outside/Makefile']);

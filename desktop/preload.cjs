@@ -52,6 +52,27 @@ if (process.isMainFrame) {
       args: [state],
     });
   });
+  // Structured system notifications only: status enum + opaque references. Main
+  // builds all visible text and re-checks the sender on every call.
+  contextBridge.exposeInMainWorld('botsteamNotifications', Object.freeze({
+    show: value => ipcRenderer.invoke('botsteam:notification-show', value),
+    close: value => ipcRenderer.invoke('botsteam:notification-close', value),
+    windowState: () => ipcRenderer.invoke('botsteam:notification-window'),
+    setDownloadSetting: value => ipcRenderer.invoke('botsteam:notification-download-setting', value),
+  }));
+  ipcRenderer.on('botsteam:notification-open', (_event, value) => {
+    if (typeof value?.server_id !== 'string' || typeof value?.id !== 'string') return;
+    contextBridge.executeInMainWorld({
+      func: detail => window.dispatchEvent(new CustomEvent('botsteam-notification-open', { detail })),
+      args: [{ server_id: value.server_id, id: value.id }],
+    });
+  });
+  ipcRenderer.on('botsteam:notification-window-changed', (_event, value) => {
+    contextBridge.executeInMainWorld({
+      func: detail => window.dispatchEvent(new CustomEvent('botsteam-notification-window', { detail })),
+      args: [{ foreground: value?.foreground === true, recent_input: value?.recent_input === true, supported: value?.supported === true }],
+    });
+  });
   const commands = new Set(['new-conversation', 'open-project', 'settings', 'search', 'toggle-sidebar', 'toggle-workbench', 'stop']);
   ipcRenderer.on('botsteam:command', (_event, name) => {
     if (!commands.has(name)) return;

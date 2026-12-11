@@ -9,23 +9,13 @@ import (
 	"botsteam/internal/store"
 )
 
-// Call once from Server.routes; existing UI authentication middleware applies.
-// Initialization is synchronous so no accepted task can outrun the journal.
+// Journal installation is done explicitly at startup before Engine recovery.
 func (s *Server) registerTaskNotificationRoutes() {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	err := s.store.InitTaskNotifications(ctx)
-	cancel()
-	s.mux.HandleFunc("GET /api/task-notifications", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-store")
-		if err != nil {
-			writeError(w, http.StatusServiceUnavailable, "task notifications unavailable; restart to retry initialization")
-			return
-		}
-		s.handleTaskNotifications(w, r)
-	})
+	s.mux.HandleFunc("GET /api/task-notifications", s.handleTaskNotifications)
 }
 
 func (s *Server) handleTaskNotifications(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	query := r.URL.Query()
 	if len(query) > 1 || len(query["cursor"]) > 1 || len(query) == 1 && query["cursor"] == nil {
 		writeError(w, http.StatusBadRequest, "only a single global cursor is supported")

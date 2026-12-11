@@ -70,7 +70,7 @@
     status_failed: ["失败", "Failed"],
     status_aborted: ["已中止", "Aborted"],
     status_cancelled: ["已取消", "Cancelled"],
-    status_interrupted: ["已打断", "Interrupted"],
+    status_interrupted: ["已中断", "Interrupted"],
     status_pending: ["等待中", "Pending"],
     taskInputLabel: ["消息或任务目标", "Message or task goal"],
     settingsRemoteAccess: ["远程访问", "Remote access"],

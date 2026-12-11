@@ -20,12 +20,13 @@ import (
 	"botsteam/internal/core"
 	"botsteam/internal/engine"
 	"botsteam/internal/permissions"
+	"botsteam/internal/piruntime"
 	"botsteam/internal/remotessh"
 	"botsteam/internal/store"
 )
 
 const (
-	acpParallelVersion = "1.5.18"
+	acpParallelVersion = "1.5.27"
 	acpParallelModel   = "fixture-model"
 	acpParallelPrompt  = "ACP parallel fixture: "
 	acpParallelFile    = "input.txt"
@@ -272,6 +273,27 @@ func TestACPParallelSSHRunIsolation(t *testing.T) {
 	release()
 }
 
+func TestACPSSHBridgeRequiresAppendPrompt(t *testing.T) {
+	data := t.TempDir()
+	manager := newACPParallelFixtureManager(t, data)
+	t.Setenv("ACP_PARALLEL_FIXTURE_NO_APPEND", "1")
+	cwd := filepath.Join(data, "ssh-workspace")
+	if err := os.Mkdir(cwd, 0700); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	cfg := piruntime.Config{ProviderID: core.ACPProviderID, WorkDir: cwd, ACPRemoteSocket: filepath.Join(cwd, "unused.sock")}
+	transport, err := manager.Factory(nil)(ctx, cfg, io.Discard)
+	if err == nil {
+		_ = transport.Stop(ctx)
+		t.Fatal("started SSH ACP without systemPrompt.append")
+	}
+	if !strings.Contains(err.Error(), "SSH ACP requires systemPrompt.append support") {
+		t.Fatalf("did not reject missing append capability before opening the SSH session: %v", err)
+	}
+}
+
 func newACPParallelFixtureManager(t *testing.T, data string) *acp.Manager {
 	t.Helper()
 	exe, err := os.Executable()
@@ -350,7 +372,7 @@ func TestACPParallelFixtureAgent(t *testing.T) {
 		case "initialize":
 			reply(m.ID, map[string]any{"protocolVersion": 1, "agentInfo": map[string]string{"name": "fixture-agy", "version": acpParallelVersion}, "agentCapabilities": map[string]any{
 				"sessionCapabilities": map[string]any{"close": map[string]any{}},
-				"_meta":               map[string]any{"antigravity": map[string]any{"systemPrompt": map[string]bool{"append": true}}},
+				"_meta":               map[string]any{"antigravity": map[string]any{"systemPrompt": map[string]bool{"append": os.Getenv("ACP_PARALLEL_FIXTURE_NO_APPEND") != "1"}}},
 			}})
 		case "session/new":
 			servers = servers[:0]

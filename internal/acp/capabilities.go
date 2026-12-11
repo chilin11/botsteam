@@ -31,15 +31,23 @@ func (m *Manager) capabilities(panel bool) Capabilities {
 		c.AccountMode, c.AccountIsolation, c.LocalAccount = "isolated", "separate_profile", "consent"
 	}
 	c.IsolationStatus = r.isolationStatus()
-	_, v, installed := r.Executable()
-	active := installed == nil && r.suspension() == nil && !blocked
+	_, _, installErr := r.Executable()
+	suspended := installErr == nil && r.suspension() != nil
+	active := installErr == nil && !suspended && !blocked
 	c.LocalACP = active && c.AccountMode != "unavailable" && (host != "windows" || c.LocalAccountConsent || c.IsolationState == "ready")
-	c.SSHACP = active && verifiedSSHAgentHost(host, v)
-	if !c.SSHACP {
-		c.SSHReason = "SSH ACP requires a verified Antigravity version on this host; SSH Pi is unaffected"
+	c.SSHACP = active && host == "darwin"
+	switch {
+	case host != "darwin":
+		c.SSHReason = errSSHACPHost.Error()
+	case installErr != nil:
+		c.SSHReason = "SSH ACP requires a working Antigravity installation"
+	case suspended:
+		c.SSHReason = "Antigravity is suspended"
+	case blocked:
+		c.SSHReason = "Antigravity is unavailable due to an account storage or cleanup problem"
 	}
 	switch {
-	case installed != nil:
+	case installErr != nil:
 		c.HeadlessReason = "install Antigravity first"
 	default:
 		p, err := r.headlessRuntime()

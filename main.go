@@ -50,6 +50,22 @@ func main() {
 		os.Exit(1)
 	}
 }
+
+// Install the journal before constructing the Engine: NewEngine settles interrupted runs.
+func openWorkbenchStore(path string) (*store.Store, error) {
+	db, err := store.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := db.InitTaskNotifications(ctx); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("initialize task notifications: %w", err)
+	}
+	return db, nil
+}
+
 func run() error {
 	if helper, err := acp.HelperMain(os.Args, os.Stdin, os.Stdout); helper {
 		return err
@@ -116,7 +132,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	db, err := store.Open(dbPath)
+	db, err := openWorkbenchStore(dbPath)
 	if err != nil {
 		return err
 	}

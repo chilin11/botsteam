@@ -60,37 +60,88 @@ func TestSSHBindingCannotSubstituteLocalFile(t *testing.T) {
 	if _, err := sshServer(p); err == nil {
 		t.Fatal("regular file accepted")
 	}
-	if NewManager(t.TempDir()).SSHMCPAvailable() {
-		t.Fatal("missing runtime advertised SSH ACP")
+}
+
+func TestSSHRuntimeEligibility(t *testing.T) {
+	for _, tc := range []struct {
+		name, host, version string
+		installed           bool
+		wantErr             error
+	}{
+		{"current", "darwin", "1.5.27", true, nil},
+		{"future", "darwin", "2.0.0", true, nil},
+		{"missing", "darwin", "", false, ErrNotInstalled},
+		{"empty version", "darwin", "", true, ErrNotInstalled},
+		{"windows", "windows", "1.5.27", true, errSSHACPHost},
+		{"linux", "linux", "1.5.27", true, errSSHACPHost},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := NewManager(t.TempDir())
+			m.hostOS = tc.host
+			if tc.installed {
+				installSSHRuntimeFixture(t, m, tc.version)
+			}
+			want := tc.wantErr == nil
+			if m.SSHMCPAvailable() != want {
+				t.Fatalf("SSHMCPAvailable: want %v", want)
+			}
+			caps := m.capabilities(false)
+			if caps.SSHACP != want || (caps.SSHReason == "") != want {
+				t.Fatalf("SSH capability = %v (%s), want %v", caps.SSHACP, caps.SSHReason, want)
+			}
+			if !want {
+				if cmd, err := m.sshCommandMode("", "", false); cmd != nil || !errors.Is(err, tc.wantErr) {
+					t.Fatalf("SSH launch = %v, %v; want %v", cmd, err, tc.wantErr)
+				}
+			}
+		})
 	}
 }
 
-func TestSSHAgentVersionAllowlist(t *testing.T) {
-	for version, allowed := range map[string]bool{"1.5.18": true, "1.5.20": true, "1.5.19": false, "1.5.21": false, "1.6.0": false, "": false} {
-		if verifiedSSHAgentVersion(version) != allowed {
-			t.Errorf("unexpected SSH ACP version eligibility: %q", version)
-		}
-	}
-}
-
-// sshRuntime installs an empty 1.5.20 fixture: it only lets commands be built.
-func sshRuntime(t *testing.T) (*Manager, string) {
-	t.Helper()
-	if runtime.GOOS != "darwin" {
-		t.Skip("SSH command construction is macOS-only")
-	}
+func TestSSHCapabilityStillChecksSuspensionAndCleanup(t *testing.T) {
 	m := NewManager(t.TempDir())
-	bin := filepath.Join(m.dir, "versions", "1.5.20", "antigravity")
+	m.hostOS = "darwin"
+	installSSHRuntimeFixture(t, m, "1.5.27")
+	m.pool.cleanupPending = 1
+	if c := m.capabilities(false); c.SSHACP || !strings.Contains(c.SSHReason, "cleanup") {
+		t.Fatalf("cleanup pending: SSH capability = %v (%s)", c.SSHACP, c.SSHReason)
+	}
+	m.pool.cleanupPending = 0
+	if err := m.MarkSuspended("fixture"); err != nil {
+		t.Fatal(err)
+	}
+	if c := m.capabilities(false); c.SSHACP || !strings.Contains(c.SSHReason, "suspended") {
+		t.Fatalf("suspended: SSH capability = %v (%s)", c.SSHACP, c.SSHReason)
+	}
+}
+
+// This empty binary is never executed; it only lets SSH commands be built.
+func installSSHRuntimeFixture(t *testing.T, m *Manager, version string) string {
+	t.Helper()
+	bin := filepath.Join(m.dir, "versions", version, m.executableName)
 	if err := os.MkdirAll(filepath.Dir(bin), 0700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(bin, nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(m.dir, "active.json"), []byte(`{"version":"1.5.20","path":"antigravity","bytes":0}`), 0600); err != nil {
+	record, err := json.Marshal(installRecord{Version: version, Path: filepath.Base(bin)})
+	if err != nil {
 		t.Fatal(err)
 	}
-	return m, bin
+	if err := os.WriteFile(filepath.Join(m.dir, "active.json"), record, 0600); err != nil {
+		t.Fatal(err)
+	}
+	return bin
+}
+
+func sshRuntime(t *testing.T) (*Manager, string) {
+	t.Helper()
+	if runtime.GOOS != "darwin" {
+		t.Skip("SSH command construction is macOS-only")
+	}
+	m := NewManager(t.TempDir())
+	return m, installSSHRuntimeFixture(t, m, "1.5.27")
 }
 
 func privatePolicyFixture(t *testing.T) string {

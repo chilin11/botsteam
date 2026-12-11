@@ -115,7 +115,15 @@ public class DesktopParityTest {
         assertEquals("build/app.apk", MobileFeatures.localPath("./build/app.apk", "/work/p"));
         assertEquals("src/a b.go", MobileFeatures.localPath("/work/p/src/a%20b.go#L3", "/work/p/"));
         assertEquals("c++/x.h", MobileFeatures.localPath("c++/x.h", ""));
-        for (String bad : new String[]{"/etc/passwd", "../x", "a/../../x", "mailto:a@b", "javascript:x", "C:\\x", "a?b", ""})
+        assertEquals("out/a b.apk", MobileFeatures.localPath("file:///work/p/out/a%20b.apk", "/work/p"));
+        assertEquals("out/app.apk", MobileFeatures.localPath("FILE://localhost/work/p/out/app.apk", "/work/p"));
+        assertEquals(java.util.Collections.singletonList("sango/out/hd.apk"), ReplyArtifacts.paths("新包：[hd.apk](file:///work/p/sango/out/hd.apk)", "/work/p"));
+        // A real Mac-project reply (root /Users/chi/Documents): bold label, size note and a CJK file name.
+        assertEquals(java.util.Arrays.asList("sango2-port/out/Sango2_arm64_HD.apk", "三国群英传2威力加强版V2.11.4.apk"), ReplyArtifacts.paths(
+                "- **唯一成品 APK**：[Sango2_arm64_HD.apk](file:///Users/chi/Documents/sango2-port/out/Sango2_arm64_HD.apk)（705 MiB）\n"
+                + "- **校验文件**：[Sango2_arm64_HD.apk.sha256](file:///Users/chi/Documents/sango2-port/out/Sango2_arm64_HD.apk.sha256)\n"
+                + "原始 [三国群英传2威力加强版V2.11.4.apk](file:///Users/chi/Documents/三国群英传2威力加强版V2.11.4.apk) 未动。", "/Users/chi/Documents"));
+        for (String bad : new String[]{"/etc/passwd", "../x", "a/../../x", "mailto:a@b", "javascript:x", "C:\\x", "a?b", "", "file:///etc/passwd", "file://host/work/p/a.apk", "file:///work/pX/a.apk"})
             assertNull(bad, MobileFeatures.localPath(bad, "/work/p"));
         assertTrue(MobileFeatures.downloadableArtifact("dist/app-release.APK"));
         assertTrue(MobileFeatures.downloadableArtifact("out/site.tar.gz"));

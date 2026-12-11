@@ -180,7 +180,7 @@ public final class MainActivity extends Activity {
     private static final int SAVE_TEXT = 51, PICK_ATTACHMENTS = 52, SAVE_DOWNLOAD = 53;
     /** GET /api/models of this session; null = not read yet. */
     private JSONArray models;
-    private boolean modelsLoading, modelBusy, continueBusy, compactBusy, downloadBusy, historyOpening, notificationsLoading, notificationGap, searchLoading, searchProjectOnly;
+    private boolean modelsLoading, modelBusy, continueBusy, compactBusy, downloadBusy, historyOpening, notificationsLoading, searchLoading, searchProjectOnly;
     private Dialog modelSheet, contextSheetDialog;
     private LinearLayout modelBody, contextBody, attachmentStrip, searchList, notificationNav;
     private String modelQuery = "", contextScope = "", contextSignature = "", locateTask = "", locateScope = "", locateSource = "", searchQuery = "";
@@ -198,9 +198,22 @@ public final class MainActivity extends Activity {
     private long searchBefore;
     private final List<JSONObject> searchHits = new ArrayList<>();
     private final Runnable searchDebounce = () -> runSearch(false);
-    private final List<JSONObject> notificationItems = new ArrayList<>();
-    private final Set<String> notificationUnread = new HashSet<>();
+    /** This server's committed inbox (results, unread, cursor, L1 snapshot); null until read. */
+    private NotificationModel.State notificationState;
+    /** "", syncing, ok, offline, auth, unavailable, legacy. */
+    private String notificationSync = "", notificationSignature = "";
+    private boolean notificationLegacy, presenceBusy, presenceAgain;
+    private int notificationFailures, notificationShown = NotificationModel.SHOWN;
+    /** {server_id, id} to open once the next round has re-read it. */
+    private String[] notificationOpen;
+    /** A failed download whose confirmed retry waits for a connection. */
+    private String transferRetry;
+    /** Presence lease identity of this Activity instance (random, not a device fingerprint). */
+    private final String presenceClient = TransferRecords.newId() + TransferRecords.newId();
+    private String presenceSent = "";
+    private long lastInput = android.os.SystemClock.uptimeMillis();
     private final Runnable notificationPoll = this::pollNotifications;
+    private final Runnable presenceBeat = this::sendPresence;
     /** Slash suggestions: /compact plus skills this Bot can use here (desktop context.js). */
     private LinearLayout slashStrip;
     private String skillKey = ""; private JSONArray skillList; private boolean skillsLoading;
@@ -246,10 +259,13 @@ public final class MainActivity extends Activity {
             JSONObject chosen = ChatState.json(state.getString("explicit_targets", "{}"));
             for (java.util.Iterator<String> keys = chosen.keys(); keys.hasNext(); ) { String key = keys.next(); explicitTargets.put(key, chosen.optString(key)); }
         }
+        AppNotifications.ensureChannels(this);
         boolean shared = isConnectionShare(getIntent()), pairing = isPairingLink(getIntent());
         connectionScreen(null, !shared && !pairing && (state == null || state.getBoolean("connected")));
         if (shared) receiveConnectionShare(getIntent());
         if (pairing) receivePairingLink(getIntent());
+        // A tapped system notification: routed after the saved connection signs in again.
+        if (state == null) receiveNotificationIntent(getIntent());
     }
 
     private String t(String zh, String en) { return zh() ? zh : en; }
@@ -347,7 +363,9 @@ public final class MainActivity extends Activity {
         closeFolderPicker(); cancelRestoreRetry(); restoreAttempts = 0; savedForm = false;
         main.removeCallbacks(poll); connectionPolicy.reset();
         // Another server (or a new session) shares none of these: drafts' attachments, models, inbox.
-        main.removeCallbacks(notificationPoll); notificationItems.clear(); notificationUnread.clear(); notificationGap = false;
+        // The inbox is shown again only after this (or another) server authenticates and identifies itself.
+        main.removeCallbacks(notificationPoll); main.removeCallbacks(presenceBeat); notificationState = null; notificationSync = ""; notificationSignature = "";
+        notificationLegacy = presenceBusy = presenceAgain = false; presenceSent = ""; notificationFailures = 0; notificationShown = NotificationModel.SHOWN;
         skillKey = ""; skillList = null; queueNextScope = ""; attachmentDrafts.clear(); pendingPick = null; pendingDownload = null; models = null; searchHits.clear(); searchQuery = ""; locateTask = "";
         // Old session callbacks are discarded: they can no longer release their in-flight guards.
         continueBusy = compactBusy = modelBusy = modelsLoading = downloadBusy = skillsLoading = historyOpening = notificationsLoading = searchLoading = refreshQueued = false;
@@ -470,6 +488,7 @@ public final class MainActivity extends Activity {
         super.onNewIntent(intent);
         if (isConnectionShare(intent)) receiveConnectionShare(intent);
         else if (isPairingLink(intent)) receivePairingLink(intent);
+        else receiveNotificationIntent(intent);
     }
     private static boolean isPairingLink(Intent intent) {
         return intent != null && Intent.ACTION_VIEW.equals(intent.getAction()) && intent.getData() != null && "botsteam".equals(intent.getData().getScheme());
@@ -625,6 +644,11 @@ public final class MainActivity extends Activity {
         ApiClient old = api; api = null; if (old != null) old.close();
         connecting = false; clearing = true; restoreChat = false; restoreProject = restoreConversation = restoreBot = "";
         connectButton.setEnabled(false); drafts.clear(); uncertainSends.clear(); urlInput.setText(""); tokenInput.setText("");
+        // Signed out: no workbench's inbox, download records or task notifications stay on the phone.
+        main.removeCallbacks(notificationPoll); main.removeCallbacks(presenceBeat); notificationState = null; notificationOpen = null; transferRetry = null;
+        AppNotifications.cancelAllTasks(this); TransferService.clearResult(this);
+        android.content.Context app = getApplicationContext();
+        NotificationStore.EXECUTOR.execute(() -> { NotificationStore.get(app).clear(); TransferRecords.clear(app); });
         connectionStatus.setText(t("正在清除连接…", "Clearing connection…"));
         callOn(credentialWorker, () -> { credentials.clear(); return true; }, ignored -> {
             clearing = false; connectButton.setEnabled(true); connectionStatus.setText(t("已清除连接。", "Connection cleared."));
@@ -730,7 +754,8 @@ public final class MainActivity extends Activity {
             connecting = false; projectStamp = botStamp = null; bots = values[1]; projects = new JSONArray();
             for (int i = 0; i < values[0].length(); i++) { JSONObject value = values[0].optJSONObject(i); if (value != null && !s(value, "id").startsWith("direct_")) projects.put(value); }
             loadStatus();
-            scheduleNotifications(500);
+            loadCachedInbox(); scheduleNotifications(notificationOpen != null ? 0 : 500);
+            if (transferRetry != null) { TransferRecords.Record retry = TransferRecords.load(this, transferRetry); transferRetry = null; if (retry != null) main.post(() -> { if (api != null) retryTransfer(retry); }); }
             if (initializing) { startWorkspace(); return; }
             if (project != null && !s(project, "id").startsWith("direct_")) { JSONObject fresh = find(projects, s(project, "id")); if (fresh != null) project = fresh; }
             if (!inChat && panel.isEmpty()) showShell(); else refreshDrawer();
@@ -1487,7 +1512,7 @@ public final class MainActivity extends Activity {
     private void leaveChat() {
         saveDraft(); stopStream(); main.removeCallbacks(poll); closeDetail(); closeTasks(); closePolicy(); resetSsh(); chat = null; refreshing = false; inChat = false; conversation = null; navigation++;
         if (api != null) drafts.setLastView(api.origin(), null);
-        showShell();
+        showShell(); presenceChanged();
     }
     private void prompt(String title, String hint, String current, Consumer<String> done) {
         EditText field = input(hint, false, 2000); field.setText(current); field.setSelectAllOnFocus(true);
@@ -1524,12 +1549,17 @@ public final class MainActivity extends Activity {
             // resync and reconnect immediately (ConnectionPolicy owns the backoff).
             if (inChat && chat != null) { refreshScope(true); loadPolicy(); startStream(); schedulePoll(); }
             else if (!connecting && panel.isEmpty()) loadHome();
-            scheduleListSync(500); scheduleNotifications(300);
+            scheduleListSync(500); scheduleNotifications(300); presenceChanged();
             if (panel.equals("loops")) loadLoops(); else if (panel.equals("workflows")) loadWorkflows();
         }
+        // Permission, app switch and channels may have changed in system settings meanwhile.
+        if (panel.equals("settings-notifications")) renderPanel();
+        main.post(this::maybeAskNotifications);
     }
+    @Override protected void onStart() { super.onStart(); TransferService.visible(true); }
+    @Override protected void onStop() { TransferService.visible(false); super.onStop(); }
     @Override protected void onPause() {
-        saveDraft(); foreground = false; invalidateActions(); unwatchNetwork(); if (restoreRetry != null) { main.removeCallbacks(restoreRetry); restoreRetry = null; } main.removeCallbacks(poll); main.removeCallbacks(listSync); main.removeCallbacks(notificationPoll); main.removeCallbacks(searchDebounce); main.removeCallbacks(loopPoll); stopStream(); pauseSsh(); closeFolderPicker();
+        saveDraft(); foreground = false; presenceBackground(); invalidateActions(); unwatchNetwork(); if (restoreRetry != null) { main.removeCallbacks(restoreRetry); restoreRetry = null; } main.removeCallbacks(poll); main.removeCallbacks(listSync); main.removeCallbacks(notificationPoll); main.removeCallbacks(searchDebounce); main.removeCallbacks(loopPoll); stopStream(); pauseSsh(); closeFolderPicker();
         main.removeCallbacks(renderQueued); renderScheduled = false; super.onPause();
     }
     /**
@@ -1551,7 +1581,8 @@ public final class MainActivity extends Activity {
     @Override protected void onDestroy() {
         synchronized (credentialGate) { destroyed = true; sessionEpoch++; }
         if (connectionDialog != null) { connectionDialog.dismiss(); connectionDialog = null; }
-        closeDetail(); closeTasks(); closePolicy(); resetSsh(); closePendingLogin(); stopStream(); if (api != null) api.close();
+        closeDetail(); closeTasks(); closePolicy(); resetSsh(); closePendingLogin(); stopStream();
+        if (api != null && !TransferService.closeWhenDone(api)) api.close(); // a running download keeps its client until it ends
         if (availabilitySheet != null) availabilitySheet.dismiss(); if (modelSheet != null) modelSheet.dismiss();
         main.removeCallbacksAndMessages(null); worker.shutdownNow(); transcriptWorker.shutdownNow();
         if (Build.VERSION.SDK_INT >= 33 && backCallback != null) getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(backCallback);
@@ -1597,7 +1628,7 @@ public final class MainActivity extends Activity {
         restoreSubmission();
         drafts.setLastView(api.origin(), object("project", s(project, "id"), "conversation", direct ? "" : s(conversation, "id"), "bot", botId, "team", team));
         if (drawerOpen) closeDrawerNow();
-        syncTotals(); showShell();
+        syncTotals(); showShell(); presenceChanged();
         followConversationTarget(); // a cached thread already knows its rounds
         // Opening a row joins recent reads rather than invalidating them. Only the transcript is view-scoped.
         long now = android.os.SystemClock.elapsedRealtime();
@@ -2657,8 +2688,7 @@ public final class MainActivity extends Activity {
                     if (block instanceof String) {
                         LinearLayout text = MessageText.render(ui, (String) block, ui.reading.chat(16.5f), ui.ink, MainActivity.this::openLink);
                         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2); params.topMargin = ui.dp(2); body.addView(text, params);
-                    } else if (block instanceof ChatState.Segment) body.addView(thinkingRow(value.run, value.thought, live && value.run.thinkingNow(value.thought), false));
-                    else if (block instanceof StateLine) body.addView(stateRow((StateLine) block, value));
+                    } else if (block instanceof StateLine) body.addView(stateRow((StateLine) block, value));
                     else body.addView(activityRow(castCalls(block), value));
                 }
                 artifactActions.removeAllViews();
@@ -2701,7 +2731,7 @@ public final class MainActivity extends Activity {
                 return;
             }
             boolean member = message.member, settled = message.historical || ChatState.terminal(message.status);
-            if (message.thought != null || !ui.reading.foldLong || !settled) {
+            if (!ui.reading.foldLong || !settled) {
                 ViewGroup.LayoutParams params = clip.getLayoutParams();
                 if (params.height != -2) { params.height = -2; clip.setLayoutParams(params); }
                 fade.setVisibility(View.GONE); expand.setVisibility(View.GONE); return;
@@ -2738,15 +2768,26 @@ public final class MainActivity extends Activity {
         List<Object> blocks = new ArrayList<>();
         ChatState.Run run = value.run;
         boolean live = !value.historical && !ChatState.terminal(value.status);
-        String speech = value.conclusion != null && !expandedMembers.contains(value.key + ":full") ? value.conclusion : value.text;
-        if (!speech.trim().isEmpty()) blocks.add(speech);
-        if (value.calls != null) blocks.add(value.calls);
-        if (value.thought != null) blocks.add(value.thought);
+        // Thinking is never a chat row. A settled run without tool rows still gets one way into its
+        // execution details, where every thought and tool call is listed in event order.
+        boolean thoughtOnly = run != null && !value.historical && !live && run.thinkingChars > 0 && run.tools.isEmpty();
+        if (thoughtOnly && !value.member) blocks.add(new StateLine(t("查看思考过程", "View thinking"), ui.dim, true));
+        if (value.parts != null) for (ChatState.Message part : value.parts) {
+            if (!part.text.trim().isEmpty()) blocks.add(part.text);
+            if (part.calls != null) blocks.add(part.calls);
+        } else {
+            String speech = value.conclusion != null && !expandedMembers.contains(value.key + ":full") ? value.conclusion : value.text;
+            if (!speech.trim().isEmpty()) blocks.add(speech);
+            if (value.calls != null) blocks.add(value.calls);
+        }
+        if (thoughtOnly && value.member) blocks.add(new StateLine(t("查看思考过程", "View thinking"), ui.dim, true));
         if (hasNotice) return blocks; // Status is rendered below the reply, even after partial speech or tools.
         Object last = blocks.isEmpty() ? null : blocks.get(blocks.size() - 1);
-        if (live && !(last instanceof ChatState.Segment) && !(last instanceof String) && !(last instanceof List && runningTool(run, castCalls(last)))) {
+        boolean thinking = live && run != null && !run.segments.isEmpty() && run.thinkingNow(run.segments.get(run.segments.size() - 1));
+        if (live && (thinking || !(last instanceof String) && !(last instanceof List && runningTool(run, castCalls(last))))) {
             String label;
-            if (run != null && !run.phase.isEmpty() && !phaseLabel(run.phase, value.status).isEmpty()) label = phaseLabel(run.phase, value.status);
+            if (thinking) label = t("思考中…", "Thinking…");
+            else if (run != null && !run.phase.isEmpty() && !phaseLabel(run.phase, value.status).isEmpty()) label = phaseLabel(run.phase, value.status);
             else if (value.status.equals("pending")) label = t("等待执行", "Queued");
             else label = t("正在处理…", "Working…");
             // A queued member without a Run already shows its state in the identity line (team chats).
@@ -2763,11 +2804,6 @@ public final class MainActivity extends Activity {
         StringBuilder out = new StringBuilder(value.status).append('|').append(zh());
         for (Object block : blocks) {
             if (block instanceof String) out.append("|t").append(((String) block).length()).append(':').append(block.hashCode());
-            else if (block instanceof ChatState.Segment) {
-                ChatState.Segment thought = (ChatState.Segment) block;
-                boolean open = expandedMembers.contains(thoughtKey(value.run, thought));
-                out.append("|thought:").append(thought.order).append(':').append(open ? thought.text.length() : -1).append(':').append(!value.historical && value.run.thinkingNow(thought));
-            }
             else if (block instanceof StateLine) out.append("|s").append(((StateLine) block).label);
             else for (String call : castCalls(block)) {
                 JSONObject tool = value.run == null ? null : value.run.tools.get(call);
@@ -2884,6 +2920,27 @@ public final class MainActivity extends Activity {
         long start = epoch(s(task, "created_at")), end = untilNow ? System.currentTimeMillis() / 1000 : epoch(s(task, "updated_at"));
         return start < 0 || end < start ? "" : Formats.duration(end - start, zh());
     }
+    /**
+     * A step's time is its Bot's own Runs, from the real start (not the wait for earlier steps,
+     * the chat or a run slot) to settle; the live Run ticks. Without any Run events, the task span.
+     */
+    private String runTime(JSONObject task, boolean live) {
+        if (chat == null) return elapsed(task, live);
+        String id = s(task, "id"); long total = 0; boolean any = false, timed = false;
+        List<ChatState.Run> runs = new ArrayList<>();
+        for (ChatState.Run run : chat.runs.values()) if (run.task.equals(id)) runs.add(run);
+        runs.sort((x, y) -> Long.compare(x.firstId, y.firstId));
+        for (int i = 0; i < runs.size(); i++) {
+            ChatState.Run run = runs.get(i); any = true;
+            long from = epoch(run.started);
+            if (from < 0) continue;
+            String endTime = run.settledTime.isEmpty() ? run.lastTime : run.settledTime;
+            long to = live && i == runs.size() - 1 && run.settledOrder == 0 ? System.currentTimeMillis() / 1000 : epoch(endTime);
+            if (to >= from) { total += to - from; timed = true; }
+        }
+        if (!any) return elapsed(task, live);
+        return timed ? Formats.duration(total, zh()) : "";
+    }
     private void fillTasks() {
         LinearLayout body = tasksBody;
         List<JSONObject> roots = scopeRoots();
@@ -2933,8 +2990,8 @@ public final class MainActivity extends Activity {
             TextView older = ui.button(t("显示更早的 " + more + " 轮", "Show " + more + " earlier round" + (more == 1 ? "" : "s")), NativeUi.Kind.SUBTLE, () -> { tasksLimit += 12; refreshTasks(); });
             LinearLayout.LayoutParams olderParams = new LinearLayout.LayoutParams(-1, -2); olderParams.bottomMargin = ui.dp(12); body.addView(older, olderParams);
         }
-        TextView note = ui.text(t("Token 是整轮所有模型请求的合计，结算后显示。缓存率 = 缓存读 ÷（输入 + 缓存读 + 缓存写）。~ 表示不完整，— 表示未知。",
-                "Tokens are the total of every model request in a round, shown once it settles. Cache = cache read ÷ (input + cache read + cache write). ~ is incomplete, — is unknown."), 12, ui.dim);
+        TextView note = ui.text(t("Token 是整轮所有模型请求的合计，结算后显示。缓存率 = 缓存读 ÷（输入 + 缓存读 + 缓存写）。~ 表示不完整；没有记录的数值不显示。",
+                "Tokens are the total of every model request in a round, shown once it settles. Cache = cache read ÷ (input + cache read + cache write). ~ is incomplete; figures without records are not shown."), 12, ui.dim);
         note.setLineSpacing(0, 1.4f); note.setPadding(ui.dp(6), ui.dp(4), ui.dp(6), 0); body.addView(note);
         scheduleClock();
         if (target != null) {
@@ -3171,7 +3228,7 @@ public final class MainActivity extends Activity {
                 if (list != null) for (int m = 0; m < list.length(); m++) models.append(models.length() > 0 ? " · " : "").append(list.optString(m));
                 if (models.length() > 0) { TextView sub = ui.single(models.toString(), 12, ui.dim); sub.setPadding(0, ui.dp(2), 0, 0); labels.addView(sub); }
                 row.addView(labels, new LinearLayout.LayoutParams(0, -2, 1));
-                TextView figure = ui.strong(UsageModel.label(share, sure) + (share == null ? "" : " tokens"), 14); row.addView(figure);
+                if (share != null) { TextView figure = ui.strong(UsageModel.label(share, sure) + " tokens", 14); row.addView(figure); }
                 box.addView(row);
                 List<String> metrics = new ArrayList<>(); String rate = UsageModel.cache(share);
                 if (exact && used.optBoolean("complete") && sure && total != null && total.total > 0 && share != null && share.total <= total.total) {
@@ -3185,7 +3242,7 @@ public final class MainActivity extends Activity {
                 }
                 if (!rate.isEmpty()) metrics.add(t("缓存 ", "cache ") + rate);
                 String speed = speedText(responseSpeed(bot.optJSONObject("speed")));
-                metrics.add(speed.isEmpty() ? t("输出速度未知", "Output speed unknown") : speed);
+                if (!speed.isEmpty()) metrics.add(speed); // Unknown speed (e.g. ACP) is left out, not labelled.
                 if (!metrics.isEmpty()) { TextView info = ui.text(String.join(" · ", metrics), 12, ui.muted); info.setPadding(0, ui.dp(4), 0, 0); box.addView(info); }
             }
         }
@@ -3216,8 +3273,9 @@ public final class MainActivity extends Activity {
             ui.press(line, 0, 10); line.setOnClickListener(view -> backgroundTasks(root));
             usageLines.put(root, line);
         }
-        String text = t("本轮用量 ", "This round ") + (round.tokens == null ? t("未知", "unknown") : usageText(round.tokens, round.complete));
-        if (round.speed != null) text += " · " + speedText(round.speed);
+        if (round.tokens == null && round.speed == null) return null; // Nothing measured: no line rather than "unknown".
+        String text = t("本轮用量 ", "This round ") + (round.tokens == null ? "" : usageText(round.tokens, round.complete));
+        if (round.speed != null) text += (round.tokens == null ? "" : " · ") + speedText(round.speed);
         if (!text.contentEquals(line.getText())) line.setText(text);
         line.setContentDescription(text + t("，点按查看明细", ", tap for details"));
         return line;
@@ -3354,7 +3412,7 @@ public final class MainActivity extends Activity {
             String stateLabel = status.isEmpty() ? t("待确认", "Unconfirmed") : status.equals("interrupted") || status.equals("cancelled") ? t("已停止", "Stopped") : statusLabel(status);
             String who = name(employee) + " · " + stateLabel;
             TextView meta = ui.text(who, 12, status.equals("failed") ? ui.rose : ui.muted); meta.setPadding(0, ui.dp(3), 0, 0); labels.addView(meta);
-            Runnable update = () -> { String time = runningTask || ChatState.terminal(status) ? elapsed(task, runningTask) : ""; meta.setText(time.isEmpty() ? who : who + " · " + time); };
+            Runnable update = () -> { String time = runningTask || ChatState.terminal(status) ? runTime(task, runningTask) : ""; meta.setText(time.isEmpty() ? who : who + " · " + time); };
             update.run(); if (runningTask) liveClocks.add(update);
             row.addView(labels, new LinearLayout.LayoutParams(0, -2, 1));
             if (runningTask) {
@@ -3447,31 +3505,31 @@ public final class MainActivity extends Activity {
         if (run == null || (run.thinkingChars == 0 && run.tools.isEmpty())) {
             TextView none = ui.text(t("此任务暂无可用的执行记录。", "No execution records for this task yet."), 13.5f, ui.dim); none.setPadding(0, ui.dp(10), 0, 0); content.addView(none); return;
         }
+        // One timeline per Run: each thought and each tool call at its first recorded event, in event order.
         for (ChatState.Segment segment : run.segments) {
             if (segment.kind == ChatState.Kind.THOUGHT) content.addView(thinkingRow(run, segment,
-                    !ChatState.terminal(message.status) && run.thinkingNow(segment), true));
-            else if (segment.calls != null) for (String call : segment.calls) content.addView(toolRow(run.task, call, run.key + ":" + call, run.tools.get(call)));
+                    !ChatState.terminal(message.status) && run.thinkingNow(segment)));
+            else if (segment.calls != null) for (String call : segment.calls) {
+                String time = run.callTimes.get(call);
+                content.addView(toolRow(run.task, call, run.key + ":" + call, run.tools.get(call), time == null ? segment.time : time));
+            }
         }
         if (run.truncated) { TextView note = ui.text(t("预览超过手机端上限，已截断；完整记录请在电脑端查看。", "Preview exceeded the mobile limit; see the computer for the full record."), 12, ui.amber); note.setPadding(0, ui.dp(10), 0, 0); content.addView(note); }
     }
     private static String thoughtKey(ChatState.Run run, ChatState.Segment segment) { return run.key + ":thought:" + segment.order; }
-    private View thinkingRow(ChatState.Run run, ChatState.Segment segment, boolean live, boolean detail) {
+    private View thinkingRow(ChatState.Run run, ChatState.Segment segment, boolean live) {
         String key = thoughtKey(run, segment);
-        Set<String> expanded = detail ? expandedCalls : expandedMembers;
-        boolean open = expanded.contains(key);
+        boolean open = expandedCalls.contains(key);
         LinearLayout box = ui.column(0);
-        if (detail) { box.setBackground(detailCard()); LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2); p.bottomMargin = ui.dp(8); box.setLayoutParams(p); }
-        LinearLayout head = ui.row(); head.setMinimumHeight(ui.dp(40)); head.setPadding(ui.dp(detail ? 12 : 2), 0, ui.dp(8), 0);
+        box.setBackground(detailCard()); LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2); p.bottomMargin = ui.dp(8); box.setLayoutParams(p);
+        LinearLayout head = ui.row(); head.setMinimumHeight(ui.dp(40)); head.setPadding(ui.dp(12), 0, ui.dp(8), 0);
         head.addView(ui.glyph(open ? "chevron_down" : "chevron_right", ui.dim, 14));
         String title = live ? t("思考中…", "Thinking…") : t("思考", "Thought");
         TextView label = ui.single(title, 14, ui.muted); label.setPadding(ui.dp(8), 0, ui.dp(10), 0); head.addView(label);
         String stamp = clock(segment.time, true);
         if (!stamp.isEmpty()) head.addView(ui.single(stamp, 12, ui.dim));
         head.setContentDescription(title + (stamp.isEmpty() ? "" : " · " + stamp) + (open ? t("，收起", ", collapse") : t("，展开", ", expand")));
-        ui.press(head, 0, 8); head.setOnClickListener(view -> {
-            if (!expanded.remove(key)) expanded.add(key);
-            if (detail) refreshDetail(); else renderMessages(false);
-        });
+        ui.press(head, 0, 8); head.setOnClickListener(view -> { if (!expandedCalls.remove(key)) expandedCalls.add(key); refreshDetail(); });
         box.addView(head);
         if (open) {
             TextView body = ui.text(segment.text.toString().trim(), ui.reading.chat(14), ui.muted);
@@ -3479,7 +3537,7 @@ public final class MainActivity extends Activity {
         }
         return box;
     }
-    private View toolRow(String taskId, String callId, String key, JSONObject tool) {
+    private View toolRow(String taskId, String callId, String key, JSONObject tool, String time) {
         boolean open = expandedCalls.contains(key), running = s(tool, "type").equals("tool_execution_start"), failed = tool.optBoolean("isError");
         boolean unconfirmed = !running && !failed && tool.optBoolean("outcomeUnconfirmed");
         JSONObject args = tool.optJSONObject("args"); String name = s(tool, "toolName");
@@ -3496,6 +3554,8 @@ public final class MainActivity extends Activity {
         LinearLayout first = ui.row();
         String toolTitle = ActivitySummary.title(name, zh());
         TextView title = ui.single(toolTitle, 12.5f, ui.ink); title.setTypeface(NativeUi.medium()); first.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        String stamp = clock(time, true);
+        if (!stamp.isEmpty()) { TextView at = ui.single(stamp, 11.5f, ui.dim); at.setPadding(0, 0, ui.dp(8), 0); first.addView(at); }
         JSONObject changes = tool.optJSONObject("changes");
         String trailing = unconfirmed ? t("结果未确认", "Outcome unconfirmed") : changes != null ? "+" + changes.optLong("added") + " −" + changes.optLong("removed") : tool.has("exitCode") ? getString(R.string.tool_exit_code, tool.optInt("exitCode")) : "";
         if (!trailing.isEmpty()) { TextView meta = ui.single(trailing, 11.5f, failed ? ui.rose : ui.dim); meta.setTypeface(android.graphics.Typeface.MONOSPACE); first.addView(meta); }
@@ -4286,11 +4346,12 @@ public final class MainActivity extends Activity {
 
     // ---------------------------------------------------------------- Workbench panels (files, file viewer, settings)
 
-    private void showPanel(String which) { hideKeyboard(); panel = which; navigation++; if (drawerOpen) closeDrawerNow(); renderPanel(); }
+    private void showPanel(String which) { hideKeyboard(); panel = which; navigation++; if (drawerOpen) closeDrawerNow(); renderPanel(); presenceChanged(); }
     private void closePanel() {
-        panel = ""; filePath = ""; navigation++; forgetLoopPanels();
+        panel = ""; filePath = ""; navigation++; forgetLoopPanels(); notificationShown = NotificationModel.SHOWN;
         if (panelLayer != null) { panelLayer.removeAllViews(); panelLayer.setVisibility(View.GONE); }
         if (!inChat) showShell();
+        presenceChanged();
     }
     private LinearLayout panelFrame(String title, String subtitle, Runnable back, View... actions) {
         panelLayer.removeAllViews(); panelLayer.setVisibility(View.VISIBLE);
@@ -4326,6 +4387,7 @@ public final class MainActivity extends Activity {
         if (panelLayer == null) return;
         if (panel.equals("settings")) settingsPanel();
         else if (panel.equals("settings-appearance") || panel.equals("settings-chat")) phoneSettingsPanel();
+        else if (panel.equals("settings-notifications")) notificationSettingsPanel();
         else if (panel.equals("files")) filesPanel();
         else if (panel.equals("search")) searchPanel();
         else if (panel.equals("notifications")) notificationsPanel();
@@ -4340,6 +4402,8 @@ public final class MainActivity extends Activity {
         phone.addView(settingsLink("settings", t("外观", "Appearance"), t("主题、聊天字号和代码字号", "Theme, chat and code text sizes"), () -> showPanel("settings-appearance")));
         phone.addView(ui.rule());
         phone.addView(settingsLink("chat", t("聊天与交互", "Chat & interaction"), t("折叠回复、用量显示和触觉反馈", "Reply folding, usage and haptics"), () -> showPanel("settings-chat")));
+        phone.addView(ui.rule());
+        phone.addView(settingsLink("bell", t("通知", "Notifications"), NotificationSettings.summary(this, zh()), () -> showPanel("settings-notifications")));
         if (Build.VERSION.SDK_INT >= 33) {
             phone.addView(ui.rule());
             phone.addView(settingsLink("globe", t("应用语言", "App language"), t("跟随系统、中文或 English", "System default, English or Chinese"), this::appLanguageSettings));
@@ -4371,7 +4435,7 @@ public final class MainActivity extends Activity {
                 () -> confirm(t("更换连接？", "Change connection?"), t("不会停止电脑上的任务，草稿会保留。", "Server tasks keep running. Drafts are preserved."), () -> connectionScreen(null, false)));
         ((LinearLayout.LayoutParams) change.getLayoutParams()).setMargins(ui.dp(4), 0, ui.dp(4), ui.dp(4)); change.setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(10)); ((LinearLayout.LayoutParams) change.getChildAt(0).getLayoutParams()).rightMargin = ui.dp(12);
         card.addView(change);
-        TextView note = ui.text(t("任务在电脑上运行。手机仅在前台同步通知。", "Tasks run on the computer. This phone syncs notifications in the foreground only."), 12.5f, ui.dim);
+        TextView note = ui.text(t("任务在电脑上运行。手机仅在 App 打开并能连接电脑时同步任务提醒。", "Tasks run on the computer. The phone syncs task alerts only while the app is open and can reach the computer."), 12.5f, ui.dim);
         note.setPadding(ui.dp(12), ui.dp(8), ui.dp(12), 0); body.addView(note);
         TextView version = ui.single("BotsTeam " + BuildConfig.VERSION_NAME + " · Android " + Build.VERSION.RELEASE, 12.5f, ui.dim); version.setGravity(Gravity.CENTER);
         version.setPadding(0, ui.dp(18), 0, 0); body.addView(version, new LinearLayout.LayoutParams(-1, -2));
@@ -4618,7 +4682,7 @@ public final class MainActivity extends Activity {
         String heading = (direct ? name(botId) : s(conversation, "title")).replaceAll("[\\p{Cntrl}]+", " ").trim();
         StringBuilder out = new StringBuilder("# ").append(heading.isEmpty() ? "BotsTeam" : heading).append("\n\n");
         for (ChatState.Message message : chat.messages(s(conversation, "id"), botId, direct, zh())) {
-            if ((!message.user && (message.member || message.historical && message.run == null || message.thought != null || message.calls != null))
+            if ((!message.user && (message.member || message.historical && message.run == null || message.calls != null))
                     || message.text.trim().isEmpty()) continue;
             if (message.run != null && message.run.truncated) { showNotice(t("有回复超过手机预览上限，请从电脑导出。", "Some replies exceed the phone preview limit. Export from the computer."), true); return; }
             String author = message.user ? t("你", "You") : name(message.employee).replaceAll("[\\p{Cntrl}]+", " ").trim();
@@ -5265,7 +5329,13 @@ public final class MainActivity extends Activity {
             beginSave(new String[]{projectId, path, "file", name, String.valueOf(info.optLong("bytes", -1))});
         }, error -> { downloadBusy = false; String reason = serverError(error); haptic(false); showNotice(t("无法下载：", "Cannot download: ") + (reason == null ? t("连接中断或文件不可用。", "connection lost or file unavailable.") : reason), true); });
     }
+    /** Removes a leftover "Downloading …" bar for name without showing anything else (no toast). */
+    private void clearDownloadNotice(String name) {
+        if (notice == null || !notice.getText().toString().startsWith(t("正在下载 ", "Downloading ") + name)) return;
+        notice.setText(""); notice.setVisibility(View.GONE); notice.setOnClickListener(null);
+    }
     private void beginSave(String[] request) {
+        if (TransferService.active()) { showNotice(t("已有一个下载正在进行，完成后再试。", "Another download is in progress; try again when it finishes."), true); return; }
         pendingDownload = request;
         Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(request[2].equals("folder") ? "application/zip" : "application/octet-stream").putExtra(Intent.EXTRA_TITLE, SecurityRules.safeFilename(request[3]));
         try { startActivityForResult(intent, SAVE_DOWNLOAD); } catch (android.content.ActivityNotFoundException error) { pendingDownload = null; toast(t("没有可用的系统保存面板。", "No document picker available.")); }
@@ -5277,22 +5347,51 @@ public final class MainActivity extends Activity {
         String path = request[2].equals("attachment") ? MobileFeatures.readPath(request[1], request[0], true)
                 : "/api/files/download?project_id=" + q(request[0]) + "&path=" + q(request[1]) + (request[2].equals("folder") ? "&folder=1" : "");
         long[] shown = {0};
+        boolean[] reported = {false}; // the failure was already reported as a system notification
+        // Keep read access so the saved file can still be opened or shared from its result later.
+        try { getContentResolver().takePersistableUriPermission(destination, Intent.FLAG_GRANT_READ_URI_PERMISSION); }
+        catch (RuntimeException notOffered) { /* opening then works while this grant lasts */ }
+        TransferRecords.Record record = new TransferRecords.Record();
+        record.id = TransferRecords.newId(); record.uri = destination.toString(); record.name = name; record.origin = client.origin();
+        record.project = request[0]; record.source = request[1]; record.kind = request[2]; record.size = request[4];
         showNotice(t("正在下载 ", "Downloading ") + name + "…", false);
-        call(() -> {
-            long done;
-            try (OutputStream output = getContentResolver().openOutputStream(destination, "wt")) {
+        // Background-safe: a foreground service + wake/Wi-Fi locks keep the copy going with the app
+        // in the background or the screen off, under a low-importance progress notification. The
+        // result is reported once: in the app when it is on screen as the copy ends, else as a
+        // system result notification (if allowed). No notification permission is requested here.
+        android.content.Context app = getApplicationContext();
+        TransferService.begin(app);
+        callOn(TransferService.EXECUTOR, () -> {
+            try (OutputStream output = app.getContentResolver().openOutputStream(destination, "wt")) {
                 if (output == null) throw new java.io.IOException("unwritable");
-                done = client.download(path, output, 2L << 30, (bytes, total) -> {
+                record.bytes = client.download(path, output, 2L << 30, (bytes, total) -> {
                     long now = System.currentTimeMillis(); if (now - shown[0] < 400) return; shown[0] = now;
+                    TransferService.progress(app, bytes, total);
                     main.post(() -> showNotice(t("正在下载 ", "Downloading ") + name + " · " + MobileFeatures.size(bytes) + (total > 0 ? " / " + MobileFeatures.size(total) : ""), false));
                 });
             } catch (java.io.IOException | RuntimeException failure) {
-                try { android.provider.DocumentsContract.deleteDocument(getContentResolver(), destination); } catch (Exception ignored) { /* the picker may not allow deletion */ }
+                // Only a confirmed delete may say the incomplete file is gone.
+                boolean deleted;
+                try { deleted = android.provider.DocumentsContract.deleteDocument(app.getContentResolver(), destination); }
+                catch (Exception unconfirmed) { deleted = false; }
+                record.saved = false; record.deleted = deleted;
+                reported[0] = TransferService.end(app, record);
                 throw failure;
             }
-            return done;
-        }, bytes -> { haptic(true); showNotice(t("已保存到手机：", "Saved to phone: ") + name + " · " + MobileFeatures.size(bytes), false); },
-           error -> { String reason = serverError(error); haptic(false); showNotice(t("下载失败，未保留不完整文件：", "Download failed; no partial file kept: ") + name + (reason == null ? "" : " · " + reason), true); });
+            record.saved = true;
+            return TransferService.end(app, record);
+        }, system -> {
+            // One report only: a system result was posted in the background, so the app adds none.
+            if (system) { clearDownloadNotice(name); return; }
+            haptic(true);
+            showNotice(t("已保存到手机：", "Saved to phone: ") + name + " · " + MobileFeatures.size(record.bytes) + t(" · 点按打开或分享", " · Tap to open or share"), false);
+            if (notice != null) notice.setOnClickListener(view -> openTransfer(record.id));
+        }, error -> {
+            if (reported[0]) { clearDownloadNotice(name); return; }
+            String reason = serverError(error); haptic(false);
+            showNotice(NotificationModel.cleanupText(record.deleted, zh()) + t("：", ": ") + name + (reason == null ? "" : " · " + reason) + t(" · 点按重试", " · Tap to retry"), true);
+            if (notice != null) notice.setOnClickListener(view -> openTransfer(record.id));
+        });
     }
 
     // ---------------------------------------------------------------- Chat history search
@@ -5388,6 +5487,10 @@ public final class MainActivity extends Activity {
      * re-read first; an archived conversation is restored only after explicit confirmation.
      */
     private void openHistory(String taskId, String expectProject, String expectConversation, String source) {
+        openHistory(taskId, expectProject, expectConversation, source, null);
+    }
+    /** shown runs only once the owning chat was verified and opened (e.g. to mark a notification read). */
+    private void openHistory(String taskId, String expectProject, String expectConversation, String source, Runnable shown) {
         if (api == null || historyOpening) return;
         ApiClient client = api; int nav = navigation; historyOpening = true;
         call(() -> {
@@ -5408,9 +5511,10 @@ public final class MainActivity extends Activity {
                     }, restored -> {
                         if (restored.optBoolean("archived")) { showNotice(t("恢复未确认，请刷新核对后重试。", "Restore not confirmed. Refresh before retrying."), true); return; }
                         loadConversations(s(restored, "project_id")); enterHistory(task, owner, restored, source);
+                        if (shown != null) shown.run();
                     }, error -> displayError(error, true));
                 });
-            } else enterHistory(task, owner, conv, source);
+            } else { enterHistory(task, owner, conv, source); if (shown != null) shown.run(); }
         }, error -> {
             historyOpening = false;
             if (error instanceof IllegalStateException) showNotice(t("此对话已移动，请重新搜索。", "This conversation moved. Search again."), true);
@@ -5435,85 +5539,566 @@ public final class MainActivity extends Activity {
     }
 
     // ---------------------------------------------------------------- Notifications (all projects)
+    //
+    // Unified inbox (GET /api/notifications v1): L2 task results + the complete L1 snapshot, read
+    // receipts shared by every device of this workbench, presence leases. Network rounds, receipts
+    // and their single-commit persistence run on NotificationStore.EXECUTOR; system delivery is
+    // decided on the main thread only after the round was committed. Foreground only, no push.
 
-    private android.content.SharedPreferences notificationPrefs() { return getSharedPreferences("botsteam_notifications", MODE_PRIVATE); }
+    /** One committed sync round, handed to the main thread. */
+    private static final class InboxRound {
+        NotificationModel.State state;
+        final List<NotificationModel.Result> fresh = new ArrayList<>();
+        final List<NotificationModel.Action> freshActions = new ArrayList<>();
+        final List<NotificationModel.View> viewing = new ArrayList<>();
+        boolean more, desktopActive, legacy;
+    }
     private void scheduleNotifications(long delay) {
         main.removeCallbacks(notificationPoll);
         if (foreground && !destroyed && api != null && !connecting) main.postDelayed(notificationPoll, delay);
     }
-    /**
-     * Desktop journal contract: the first read (or a server reset) only sets the cursor, so old
-     * history is never replayed; later pages are deduplicated by id. Foreground only, no push.
-     */
+    /** Shows this address's cached inbox right after sign-in, before the first round confirms it. */
+    private void loadCachedInbox() {
+        ApiClient client = api; if (client == null || notificationState != null) return;
+        android.content.Context app = getApplicationContext(); String origin = client.origin();
+        callOn(NotificationStore.EXECUTOR, () -> {
+            NotificationStore store = NotificationStore.get(app);
+            String alias = store.alias(origin);
+            NotificationModel.State state = alias.isEmpty() ? null : store.load(NotificationStore.serverKey(alias));
+            return state == null ? new NotificationModel.State[0] : new NotificationModel.State[]{state};
+        }, cached -> {
+            if (api != client || notificationState != null || cached.length == 0) return;
+            notificationState = cached[0]; notificationSync = "syncing"; updateNotificationBadge();
+            if (panel.equals("notifications")) notificationsPanel();
+        }, ignored -> { /* the first round reads the server anyway */ });
+    }
     private void pollNotifications() {
         if (!foreground || destroyed || api == null || connecting || notificationsLoading) return;
-        ApiClient client = api; String origin = client.origin(); String saved = notificationPrefs().getString(origin, "");
-        String cursor = saved.matches("^[a-f0-9]{32}:(0|[1-9][0-9]{0,18})$") ? saved : "";
+        main.removeCallbacks(notificationPoll);
+        ApiClient client = api; boolean legacy = notificationLegacy; android.content.Context app = getApplicationContext();
         notificationsLoading = true;
-        call(() -> {
-            List<JSONObject> fresh = new ArrayList<>(); String next = cursor; boolean gap = false, more = false;
-            for (int page = 0; page < 5; page++) {
-                JSONObject value = client.getObject("/api/task-notifications" + (next.isEmpty() ? "" : "?cursor=" + q(next)));
-                String moved = s(value, "cursor"); if (!moved.matches("^[a-f0-9]{32}:(0|[1-9][0-9]{0,18})$")) throw new java.io.IOException("Invalid notification page");
-                boolean reset = value.optBoolean("reset"); gap |= value.optBoolean("gap");
-                JSONArray items = value.optJSONArray("items");
-                if (!reset && items != null) for (int i = 0; i < items.length(); i++) { JSONObject item = items.optJSONObject(i); if (item != null && !s(item, "id").isEmpty() && !s(item, "task_id").isEmpty()) fresh.add(item); }
-                next = moved; more = value.optBoolean("more") && !reset;
-                if (!more) break;
-            }
-            return new Object[]{next, fresh, gap, more};
-        }, result -> {
+        if (notificationState == null) notificationSync = "syncing";
+        callOn(NotificationStore.EXECUTOR, () -> syncInbox(app, client, legacy), round -> {
             notificationsLoading = false; if (api != client) return;
-            notificationPrefs().edit().putString(origin, (String) result[0]).apply();
-            @SuppressWarnings("unchecked") List<JSONObject> fresh = (List<JSONObject>) result[1];
-            Set<String> seen = new HashSet<>(); for (JSONObject item : notificationItems) seen.add(s(item, "id"));
-            for (JSONObject item : fresh) if (seen.add(s(item, "id"))) { notificationItems.add(0, item); notificationUnread.add(s(item, "id")); }
-            while (notificationItems.size() > MobileFeatures.NOTIFICATION_KEEP) notificationUnread.remove(s(notificationItems.remove(notificationItems.size() - 1), "id"));
-            if ((Boolean) result[2]) notificationGap = true;
-            updateNotificationBadge();
-            if (panel.equals("notifications") && !fresh.isEmpty()) notificationsPanel();
-            scheduleNotifications((Boolean) result[3] ? 200 : 8000);
+            notificationFailures = 0;
+            acceptInbox(round);
+            scheduleNotifications(round.more ? 200 : 5000);
+            processNotificationOpen();
+            if (!round.legacy) presenceChanged();
         }, error -> {
-            notificationsLoading = false;
-            if (error instanceof ApiClient.Failure && ((ApiClient.Failure) error).status == 400) notificationPrefs().edit().remove(origin).apply();
-            scheduleNotifications(16000);
+            notificationsLoading = false; if (api != client) return;
+            // A failed round keeps the current list and cursor; nothing is cleared or advanced.
+            int status = error instanceof ApiClient.Failure ? ((ApiClient.Failure) error).status : 0;
+            notificationSync = status == 401 || status == 403 ? "auth" : status == 503 ? "unavailable" : "offline";
+            notificationFailures = Math.min(notificationFailures + 1, 4);
+            if (notificationOpen != null) {
+                notificationOpen = null;
+                showNotice(t("暂时无法核实这条通知，请稍后在“通知”中重试。", "Couldn't verify this notification right now. Try again from Notifications."), true);
+            }
+            if (panel.equals("notifications")) notificationsPanel();
+            scheduleNotifications(Math.min(60_000L, 5000L << notificationFailures));
         });
     }
+    /**
+     * One round on the notification executor: pages are applied and each committed as one record
+     * before the next is read. A new address first learns the server identity; when this database
+     * is already cached (another address of the same computer), it re-reads with that cursor
+     * instead of overwriting the unread history with the probe's empty baseline.
+     */
+    private static InboxRound syncInbox(android.content.Context app, ApiClient client, boolean legacy) throws Exception {
+        NotificationStore store = NotificationStore.get(app);
+        String origin = client.origin();
+        InboxRound round = new InboxRound();
+        if (legacy) return syncLegacy(store, client, origin, round);
+        String alias = store.alias(origin);
+        NotificationModel.State state = alias.isEmpty() ? null : store.load(NotificationStore.serverKey(alias));
+        boolean adopted = false, rebased = false;
+        // Gap catch-up spans pages and 200 ms follow-up rounds (the persisted state carries it
+        // between rounds): only the first page says gap, yet none of its pages may alert.
+        boolean gapCatchUp = state != null && state.catchUp;
+        for (int page = 0; page < 8; page++) {
+            JSONObject value;
+            try { value = client.getObject("/api/notifications" + (state != null && !state.cursor.isEmpty() ? "?cursor=" + q(state.cursor) : "")); }
+            catch (ApiClient.Failure failure) {
+                // Only a missing route means an older computer; 401/403/503 are not downgrade signals.
+                if (page == 0 && failure.status == 404) return syncLegacy(store, client, origin, round);
+                if (failure.status == 400 && state != null && !state.cursor.isEmpty() && !rebased) { rebased = true; state.cursor = ""; continue; }
+                throw failure;
+            }
+            NotificationModel.Page parsed = parsePage(value);
+            if (state == null || !state.serverId.equals(parsed.serverId)) {
+                NotificationModel.State cached = store.load(NotificationStore.serverKey(parsed.serverId));
+                if (cached != null && cached.initialized && !adopted) { adopted = true; state = cached; gapCatchUp = cached.catchUp; continue; }
+                state = new NotificationModel.State(parsed.serverId);
+                gapCatchUp = false; // another server: its own baseline decides
+            }
+            if (parsed.reset) gapCatchUp = false;
+            NotificationModel.Outcome outcome = NotificationModel.apply(state, parsed);
+            store.commit(origin, outcome.state); // throws when not persisted: nothing is delivered
+            state = outcome.state;
+            // Quiet pages are committed (inbox, unread) but never become system notifications.
+            if (!gapCatchUp && !outcome.quiet) round.fresh.addAll(outcome.freshResults);
+            round.freshActions.addAll(outcome.freshActions);
+            gapCatchUp = outcome.state.catchUp;
+            round.desktopActive = parsed.desktopActive; round.viewing.clear(); round.viewing.addAll(parsed.viewing);
+            round.more = parsed.more;
+            if (!parsed.more) break;
+        }
+        if (state == null || !state.initialized) throw new ApiClient.Failure(0, "Notification identity unavailable");
+        round.state = state;
+        return round;
+    }
+    /** An older computer: the result journal only, reads kept on this phone, no system alerts. */
+    private static InboxRound syncLegacy(NotificationStore store, ApiClient client, String origin, InboxRound round) throws Exception {
+        round.legacy = true;
+        NotificationModel.State state = store.load(NotificationStore.legacyKey(origin));
+        if (state == null) { state = new NotificationModel.State(""); state.legacy = true; }
+        boolean rebased = false;
+        for (int page = 0; page < 8; page++) {
+            JSONObject value;
+            try { value = client.getObject("/api/task-notifications" + (state.cursor.isEmpty() ? "" : "?cursor=" + q(state.cursor))); }
+            catch (ApiClient.Failure failure) {
+                if (failure.status == 400 && !state.cursor.isEmpty() && !rebased) { rebased = true; state.cursor = ""; continue; }
+                throw failure;
+            }
+            NotificationModel.Page parsed = new NotificationModel.Page();
+            parsed.cursor = s(value, "cursor");
+            if (!NotificationModel.validCursor(parsed.cursor)) throw new ApiClient.Failure(0, "Invalid notification page");
+            parsed.more = value.optBoolean("more"); parsed.reset = value.optBoolean("reset"); parsed.gap = value.optBoolean("gap");
+            readResults(value.optJSONArray("items"), parsed);
+            NotificationModel.Outcome outcome = NotificationModel.apply(state, parsed);
+            outcome.state.legacy = true;
+            store.commit(origin, outcome.state);
+            state = outcome.state;
+            round.more = parsed.more && !parsed.reset;
+            if (!round.more) break;
+        }
+        round.state = state;
+        return round;
+    }
+    private static NotificationModel.Page parsePage(JSONObject value) throws ApiClient.Failure {
+        NotificationModel.Page page = new NotificationModel.Page();
+        page.serverId = s(value, "server_id"); page.cursor = s(value, "cursor"); page.retainedFrom = s(value, "retained_from");
+        JSONArray read = value.optJSONArray("read_ids"), ignored = value.optJSONArray("ignored_ids"), pending = value.optJSONArray("pending");
+        if (value.optInt("version") != 1 || !NotificationModel.validServer(page.serverId) || !NotificationModel.validCursor(page.cursor)
+                || value.optJSONArray("items") == null || read == null || ignored == null || pending == null)
+            throw new ApiClient.Failure(0, "Invalid notification page");
+        page.more = value.optBoolean("more"); page.reset = value.optBoolean("reset"); page.gap = value.optBoolean("gap");
+        readResults(value.optJSONArray("items"), page);
+        page.readIds = new ArrayList<>(); page.ignoredIds = new ArrayList<>(); page.pending = new ArrayList<>();
+        for (int i = 0; i < read.length(); i++) page.readIds.add(read.optString(i));
+        for (int i = 0; i < ignored.length(); i++) page.ignoredIds.add(ignored.optString(i));
+        for (int i = 0; i < pending.length(); i++) {
+            JSONObject item = pending.optJSONObject(i); if (item == null) continue;
+            page.pending.add(new NotificationModel.Action(s(item, "id"), s(item, "kind"), s(item, "source_id"), s(item, "task_id"), s(item, "run_id"),
+                    s(item, "project_id"), s(item, "conversation_id"), s(item, "employee_id"), s(item, "loop_id"), item.optBoolean("read")));
+        }
+        JSONObject presence = value.optJSONObject("presence");
+        JSONArray viewing = presence == null ? null : presence.optJSONArray("viewing");
+        page.desktopActive = presence != null && presence.optBoolean("desktop_active");
+        if (viewing != null) for (int i = 0; i < viewing.length(); i++) {
+            JSONObject view = viewing.optJSONObject(i);
+            if (view != null) page.viewing.add(new NotificationModel.View(s(view, "project_id"), s(view, "conversation_id"), s(view, "employee_id")));
+        }
+        return page;
+    }
+    private static void readResults(JSONArray items, NotificationModel.Page page) throws ApiClient.Failure {
+        if (items == null) throw new ApiClient.Failure(0, "Invalid notification page");
+        for (int i = 0; i < items.length(); i++) {
+            JSONObject item = items.optJSONObject(i); if (item == null) continue;
+            page.items.add(new NotificationModel.Result(s(item, "id"), s(item, "status"), s(item, "created_at"), s(item, "task_id"),
+                    s(item, "project_id"), s(item, "conversation_id"), s(item, "employee_id"), 0));
+        }
+    }
+    /** Applies a committed round: state, then system delivery, then withdrawal of what is no longer unread. */
+    private void acceptInbox(InboxRound round) {
+        notificationState = round.state; notificationLegacy = round.legacy;
+        notificationSync = round.legacy ? "legacy" : "ok";
+        if (round.legacy) AppNotifications.cancelAllTasks(this);
+        else { deliverNotifications(round); AppNotifications.reconcile(this, round.state.serverId, stillUnread(round.state)); }
+        updateNotificationBadge();
+        String signature = round.state.signature() + "|" + notificationSync;
+        if (panel.equals("notifications") && !signature.equals(notificationSignature)) notificationsPanel();
+    }
+    /** A receipt the server acknowledged (already committed on the executor). */
+    private void acceptLocal(NotificationModel.State next) {
+        notificationState = next;
+        if (!next.legacy) AppNotifications.reconcile(this, next.serverId, stillUnread(next));
+        updateNotificationBadge();
+        if (panel.equals("notifications")) notificationsPanel();
+    }
+    private static Set<String> stillUnread(NotificationModel.State state) {
+        Set<String> out = new HashSet<>();
+        for (NotificationModel.Result item : state.items) if (state.isUnread(item.id)) out.add(item.id);
+        for (NotificationModel.Action item : state.pending) if (!item.read) out.add(item.id);
+        return out;
+    }
+    /**
+     * New, unread items of a committed round become system notifications when the category is on,
+     * Android allows it and no device is showing that chat. A desktop in active use quiets task
+     * results on the phone (if chosen), never a new L1. Suppressed is not read, and is never replayed.
+     */
+    private void deliverNotifications(InboxRound round) {
+        NotificationModel.Prefs prefs = AppNotifications.settings(this);
+        if (!prefs.system || round.fresh.isEmpty() && round.freshActions.isEmpty()) return;
+        List<NotificationModel.View> views = new ArrayList<>(round.viewing);
+        NotificationModel.View local = currentView(); if (local != null) views.add(local);
+        NotificationModel.State state = round.state; int posted = 0;
+        for (NotificationModel.Action item : round.freshActions) {
+            if (posted >= NotificationModel.DELIVER_LIMIT || !state.isUnread(item.id)) continue;
+            boolean viewed = NotificationModel.viewed(item.projectId, item.conversationId, item.employeeId, views);
+            if (NotificationModel.deliverable(item.kind, prefs, round.desktopActive, viewed)
+                    && AppNotifications.postTask(this, state.serverId, item.id, item.kind, item.loopId, item.projectId, item.conversationId, item.employeeId, 0)) posted++;
+        }
+        for (NotificationModel.Result item : NotificationModel.newestForDelivery(round.fresh)) {
+            if (!state.isUnread(item.id)) continue;
+            boolean viewed = NotificationModel.viewed(item.projectId, item.conversationId, item.employeeId, views);
+            if (!NotificationModel.deliverable(item.status, prefs, round.desktopActive, viewed)) continue;
+            long when = 0;
+            try { when = OffsetDateTime.parse(item.createdAt).toInstant().toEpochMilli(); } catch (RuntimeException unparsed) { /* now */ }
+            AppNotifications.postTask(this, state.serverId, item.id, item.status, "", item.projectId, item.conversationId, item.employeeId, when);
+        }
+    }
+    /** The chat this phone shows in the foreground; inbox, settings and other panels are not "viewing". */
+    private NotificationModel.View currentView() {
+        if (!foreground || !inChat || !panel.isEmpty() || project == null) return null;
+        String projectId = s(project, "id");
+        if (projectId.isEmpty() || !NotificationModel.ref(projectId)) return null;
+        if (conversation != null && !direct) { String id = s(conversation, "id"); return NotificationModel.ref(id) ? new NotificationModel.View(projectId, id, "") : null; }
+        return NotificationModel.ref(botId) ? new NotificationModel.View(projectId, "", botId) : null;
+    }
+
+    // Presence lease: which chat this phone shows, renewed every 10 s while in the foreground and
+    // dropped on pause; the server forgets it after 30 s anyway. One request at a time per instance.
+    private static final ExecutorService PRESENCE = Executors.newSingleThreadExecutor();
+    private String presenceSignature() {
+        NotificationModel.View view = currentView();
+        return foreground + "|" + (view == null ? "" : view.projectId + "/" + view.conversationId + "/" + view.employeeId);
+    }
+    private void presenceChanged() { if (!presenceSignature().equals(presenceSent)) sendPresence(); }
+    private void sendPresence() {
+        main.removeCallbacks(presenceBeat);
+        NotificationModel.State state = notificationState; ApiClient client = api;
+        if (client == null || !foreground || state == null || state.legacy || !NotificationModel.validServer(state.serverId)) return;
+        if (presenceBusy) { presenceAgain = true; return; }
+        NotificationModel.View view = currentView();
+        JSONObject body = object("server_id", state.serverId, "client_id", presenceClient, "foreground", true,
+                "recent_input", android.os.SystemClock.uptimeMillis() - lastInput < 120_000,
+                "project_id", view == null ? "" : view.projectId, "conversation_id", view == null ? "" : view.conversationId,
+                "employee_id", view == null ? "" : view.employeeId);
+        presenceBusy = true; presenceSent = presenceSignature();
+        Runnable next = () -> {
+            presenceBusy = false;
+            if (presenceAgain) { presenceAgain = false; sendPresence(); }
+            else if (foreground && api == client) main.postDelayed(presenceBeat, 10_000);
+        };
+        callOn(PRESENCE, () -> client.send("POST", "/api/notifications/presence", body), ok -> next.run(), error -> {
+            presenceSent = "";
+            if (error instanceof ApiClient.Failure && ((ApiClient.Failure) error).status == 409) scheduleNotifications(0); // another database: re-identify
+            next.run();
+        });
+    }
+    /** Leaving the foreground deletes this instance's lease right away (best effort). */
+    private void presenceBackground() {
+        main.removeCallbacks(presenceBeat); presenceAgain = false; presenceSent = "";
+        NotificationModel.State state = notificationState; ApiClient client = api;
+        if (client == null || state == null || state.legacy || !NotificationModel.validServer(state.serverId)) return;
+        JSONObject body = object("server_id", state.serverId, "client_id", presenceClient, "foreground", false, "recent_input", false,
+                "project_id", "", "conversation_id", "", "employee_id", "");
+        PRESENCE.execute(() -> { try { client.send("POST", "/api/notifications/presence", body); } catch (Exception ignored) { /* expires in 30 s */ } });
+    }
+
+    // Receipts: written to the server first, then committed locally; a failure changes nothing.
+    private interface Receipt { NotificationModel.State apply(NotificationModel.State latest); }
+    private void receipt(JSONObject body, Receipt local, Runnable after) {
+        NotificationModel.State state = notificationState; ApiClient client = api;
+        if (state == null || client == null) { if (after != null) after.run(); return; }
+        android.content.Context app = getApplicationContext(); String origin = client.origin();
+        boolean legacy = state.legacy; String key = legacy ? NotificationStore.legacyKey(origin) : NotificationStore.serverKey(state.serverId);
+        callOn(NotificationStore.EXECUTOR, () -> {
+            if (!legacy) client.send("POST", "/api/notifications/receipt", body);
+            NotificationStore store = NotificationStore.get(app);
+            NotificationModel.State latest = store.load(key);
+            if (latest == null) return new NotificationModel.State[0];
+            NotificationModel.State next = local.apply(latest);
+            store.commit(origin, next);
+            return new NotificationModel.State[]{next};
+        }, next -> {
+            if (after != null) after.run();
+            if (api == client && next.length > 0) acceptLocal(next[0]);
+        }, error -> {
+            if (after != null) after.run();
+            if (api != client) return;
+            int status = error instanceof ApiClient.Failure ? ((ApiClient.Failure) error).status : 0;
+            // 409/410: refresh first; an old "mark all read" is never resent with a newer cut.
+            showNotice(status == 409 || status == 410 ? t("通知已在别处变化，已刷新，请核对后再操作。", "Notifications changed elsewhere and were refreshed. Check them, then try again.")
+                    : t("已读状态未能同步到电脑，请稍后重试。", "The read state did not reach the computer. Try again shortly."), true);
+            scheduleNotifications(0);
+        });
+    }
+    private void markNotificationRead(String id) {
+        NotificationModel.State state = notificationState;
+        if (state == null || !state.isUnread(id)) return;
+        receipt(object("server_id", state.serverId, "id", id, "state", "read"), latest -> NotificationModel.markRead(latest, id), null);
+    }
+    private void ignoreNotification(String id) {
+        NotificationModel.State state = notificationState;
+        if (state == null || state.result(id) == null) return;
+        receipt(object("server_id", state.serverId, "id", id, "state", "ignored"), latest -> NotificationModel.ignore(latest, id), null);
+    }
+    /** Results up to the cursor on screen and the L1 listed on screen — never newer ones. */
+    private void markAllNotificationsRead() {
+        NotificationModel.State state = notificationState;
+        if (state == null || state.unreadCount() == 0 || !pendingActions.add("notifications-read")) return;
+        String through = state.cursor; List<String> actions = NotificationModel.unreadActionIds(state);
+        JSONObject body = object("server_id", state.serverId, "through_cursor", through, "state", "read");
+        if (!actions.isEmpty()) try { body.put("action_ids", new JSONArray(actions)); } catch (org.json.JSONException impossible) { throw new IllegalStateException(impossible); }
+        receipt(body, latest -> NotificationModel.markAllRead(latest, through, actions), () -> pendingActions.remove("notifications-read"));
+    }
+
+    // Opening: re-read first (one round), then route; marked read only after the chat opened.
+    private void openNotification(String server, String id) {
+        notificationOpen = new String[]{server, id};
+        if (api == null || connecting) return; // continues after the first round of the next session
+        if (!notificationsLoading) pollNotifications();
+    }
+    private void processNotificationOpen() {
+        String[] open = notificationOpen; NotificationModel.State state = notificationState;
+        if (open == null || state == null) return;
+        notificationOpen = null;
+        if (!open[0].equals(state.serverId)) { showNotice(t("这条通知来自另一个工作台，当前连接无法打开。", "This notification belongs to another workbench connection."), true); return; }
+        NotificationModel.Action action = state.action(open[1]);
+        if (action != null) { openAction(action); return; }
+        if (NotificationModel.isActionId(open[1])) {
+            if (!state.legacy) AppNotifications.cancelTask(this, state.serverId, open[1]);
+            showNotice(t("此项已处理或已过期。", "This item was already handled or has expired."), false); return;
+        }
+        NotificationModel.Result result = state.result(open[1]);
+        if (result == null || state.ignored.contains(result.id)) { showNotice(t("这条通知已不在电脑的保留范围内。", "This notification is no longer kept on the computer."), true); return; }
+        openHistory(result.taskId, result.projectId, result.conversationId, "notification", () -> markNotificationRead(result.id));
+    }
+    private void openAction(NotificationModel.Action action) {
+        if (action.kind.equals("loop_waiting")) { showPanel("loops"); markNotificationRead(action.id); return; }
+        if (action.taskId.isEmpty() || action.projectId.isEmpty()) {
+            // A credential prompt that belongs to no conversation: never invent one.
+            showNotice(t("需要凭据：请在电脑上处理这次 SSH / sudo 凭据请求（局域网明文连接不能提交凭据）。",
+                    "Credentials needed: handle this SSH / sudo request on the computer (a cleartext LAN connection cannot submit credentials)."), true);
+            return;
+        }
+        openHistory(action.taskId, action.projectId, action.conversationId, "notification", () -> markNotificationRead(action.id));
+    }
+    private void receiveNotificationIntent(Intent intent) {
+        if (intent == null || intent.getAction() == null || (intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return;
+        if (AppNotifications.OPEN_TASK.equals(intent.getAction())) {
+            String server = intent.getStringExtra(AppNotifications.EXTRA_SERVER), id = intent.getStringExtra(AppNotifications.EXTRA_ID);
+            setIntent(new Intent(this, MainActivity.class));
+            if (NotificationModel.validServer(server) && id != null && (NotificationModel.validCursor(id) || NotificationModel.validActionId(id))) openNotification(server, id);
+        } else if (AppNotifications.OPEN_TRANSFER.equals(intent.getAction())) {
+            String id = intent.getStringExtra(AppNotifications.EXTRA_TRANSFER);
+            setIntent(new Intent(this, MainActivity.class));
+            if (id != null && id.matches("^[a-f0-9]{16}$")) openTransfer(id);
+        }
+    }
+
     private void updateNotificationBadge() {
         if (notificationBadge == null) return;
-        int unread = notificationUnread.size();
+        int unread = notificationState == null ? 0 : notificationState.unreadCount();
         notificationBadge.setText(unread > 99 ? "99+" : String.valueOf(unread)); notificationBadge.setVisibility(unread > 0 ? View.VISIBLE : View.GONE);
         if (notificationNav != null) notificationNav.setContentDescription(getString(R.string.nav_notifications) + (unread > 0 ? t("，" + unread + " 条未读", ", " + unread + " unread") : ""));
     }
+    private String notificationSubtitle() {
+        String base = t("全部项目 · 前台时同步", "All projects · while open");
+        switch (notificationSync) {
+            case "syncing": return base + t(" · 同步中…", " · Syncing…");
+            case "offline": return t("离线 · 稍后自动重试", "Offline · retrying shortly");
+            case "auth": return t("需要重新连接", "Reconnect required");
+            case "unavailable": return t("电脑暂时无法读取 · 稍后重试", "Computer busy · retrying shortly");
+            case "legacy": return t("旧版电脑端 · 仅本机已读", "Older computer · read on this phone only");
+            default: return notificationState != null && notificationState.gap ? base + t(" · 有缺口", " · Gap") : base;
+        }
+    }
+    /** Real names are fine inside the unlocked app (system text uses hashed codes only). */
+    private String notificationPlace(String projectId, String conversationId, String employeeId) {
+        if (projectId.isEmpty()) return employeeId.isEmpty() ? t("电脑", "Computer") : name(employeeId);
+        JSONObject owner = find(projects, projectId);
+        String place = projectId.startsWith("direct_") ? t("单聊", "Direct chat") + (employeeId.isEmpty() ? "" : " · " + name(employeeId)) : owner == null ? projectId : s(owner, "name");
+        JSONObject conv = find(projectConversations.getOrDefault(projectId, new JSONArray()), conversationId);
+        if (conv != null && !s(conv, "title").isEmpty()) place += " · " + s(conv, "title");
+        return place;
+    }
     private void notificationsPanel() {
-        ImageView clear = ui.circleButton("check", t("全部标为已读", "Mark all read"), () -> { notificationUnread.clear(); updateNotificationBadge(); notificationsPanel(); });
-        LinearLayout frame = panelFrame(getString(R.string.nav_notifications), t("全部项目 · 前台时同步", "All projects · while open"), this::closePanel, clear);
+        NotificationModel.State state = notificationState;
+        notificationSignature = (state == null ? "" : state.signature()) + "|" + notificationSync;
+        ImageView clear = ui.circleButton("check", t("全部标为已读", "Mark all read"), this::markAllNotificationsRead);
+        LinearLayout frame = panelFrame(getString(R.string.nav_notifications), notificationSubtitle(), this::closePanel, clear);
         ScrollView scroll = new ScrollView(this); LinearLayout body = ui.column(0); body.setPadding(ui.dp(12), ui.dp(4), ui.dp(12), ui.dp(24));
         scroll.addView(body); frame.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
-        if (notificationGap) { TextView gap = ui.text(t("部分较早的通知已超出电脑端保留范围。", "Some older notifications are beyond the computer's retention window."), 12.5f, ui.amber); gap.setPadding(ui.dp(12), ui.dp(4), ui.dp(12), ui.dp(8)); body.addView(gap); }
-        if (notificationItems.isEmpty()) {
-            TextView none = ui.text(t("暂无新通知。任务完成、失败或中断后会出现在这里；用户主动停止和子任务不提醒。手机端不提供 App 退出后的推送。",
-                    "No new notifications. Completed, failed or interrupted root tasks appear here; user stops and member tasks are skipped. No push while the app is closed."), 14, ui.muted);
-            none.setLineSpacing(0, 1.4f); none.setPadding(ui.dp(12), ui.dp(16), ui.dp(12), ui.dp(12)); body.addView(none); return;
+        if (!AppNotifications.systemAllowed(this)) {
+            LinearLayout off = ui.sheetRow(ui.glyph("warning", ui.amber, 18), t("系统通知已关闭 · 去开启", "System notifications off · Turn on"),
+                    t("收件箱和未读数照常同步", "The inbox and unread counts still sync"), false, () -> showPanel("settings-notifications"));
+            body.addView(off);
         }
-        for (JSONObject item : notificationItems) {
-            String status = s(item, "status"), projectId = s(item, "project_id");
-            JSONObject owner = find(projects, projectId); String place = projectId.startsWith("direct_") ? t("单聊", "Direct chat") : owner == null ? projectId : s(owner, "name");
-            JSONObject conv = find(projectConversations.getOrDefault(projectId, new JSONArray()), s(item, "conversation_id"));
-            if (conv != null && !s(conv, "title").isEmpty()) place += " · " + s(conv, "title");
-            boolean unread = notificationUnread.contains(s(item, "id"));
-            LinearLayout row = ui.row(); row.setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(10)); row.setMinimumHeight(ui.dp(56));
-            row.addView(ui.dot(status.equals("failed") ? ui.rose : status.equals("interrupted") ? ui.amber : ui.emerald, 8, false), new LinearLayout.LayoutParams(ui.dp(8), ui.dp(8)));
-            LinearLayout labels = ui.column(0); labels.setPadding(ui.dp(12), 0, ui.dp(8), 0);
-            TextView title = ui.single(MobileFeatures.notificationLabel(status, zh()) + " · " + place, 14.5f, ui.ink); if (unread) title.setTypeface(NativeUi.medium()); labels.addView(title);
-            TextView when = ui.single(clock(s(item, "created_at")), 12, ui.dim); when.setPadding(0, ui.dp(2), 0, 0); labels.addView(when);
-            row.addView(labels, new LinearLayout.LayoutParams(0, -2, 1));
-            if (unread) row.addView(ui.dot(ui.accent, 7, false), new LinearLayout.LayoutParams(ui.dp(7), ui.dp(7)));
-            row.setContentDescription(title.getText() + " · " + when.getText() + (unread ? t("，未读", ", unread") : ""));
-            ui.press(row, 0, 16);
-            row.setOnClickListener(view -> { NativeHaptics.tick(view); notificationUnread.remove(s(item, "id")); updateNotificationBadge(); openHistory(s(item, "task_id"), projectId, s(item, "conversation_id"), "notification"); });
-            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2); params.bottomMargin = ui.dp(2); body.addView(row, params);
+        if (state != null && state.gap) addNote(body, t("部分较早的通知已超出电脑端保留范围，缺口中的条目不会补发提醒。", "Some older notifications are beyond the computer's retention window; nothing in the gap is re-alerted."), ui.amber);
+        if (state != null && state.legacy) addNote(body, t("电脑端 BotsTeam 版本较旧：这里只显示任务结果，已读只保存在这台手机，也不会弹系统通知。", "The computer runs an older BotsTeam: task results only, read state stays on this phone and no system alerts."), ui.amber);
+        if (state == null) {
+            addNote(body, notificationSync.equals("syncing") || notificationSync.isEmpty() ? t("正在同步通知…", "Syncing notifications…")
+                    : t("暂时无法读取通知，会自动重试。", "Notifications are unavailable for now; retrying automatically."), ui.muted);
+            return;
         }
+        if (!state.pending.isEmpty()) {
+            int unread = state.unreadActions();
+            body.addView(ui.sectionTitle(t("需要你处理 · " + state.pending.size(), "Needs you · " + state.pending.size()) + (unread > 0 ? t("（" + unread + " 未读）", " (" + unread + " unread)") : "")));
+            for (NotificationModel.Action item : state.pending) body.addView(actionRow(state, item));
+        }
+        List<NotificationModel.Result> visible = state.visible();
+        if (!state.pending.isEmpty() || !visible.isEmpty()) body.addView(ui.sectionTitle(t("任务结果", "Task results")));
+        if (visible.isEmpty()) {
+            TextView none = ui.text(t("暂无任务结果。根任务完成、失败或中断后会出现在这里；用户主动停止和子任务不提醒。手机端不提供 App 退出后的推送。",
+                    "No task results yet. Completed, failed or interrupted root tasks appear here; user stops and member tasks are skipped. No push while the app is closed."), 14, ui.muted);
+            none.setLineSpacing(0, 1.4f); none.setPadding(ui.dp(12), ui.dp(8), ui.dp(12), ui.dp(12)); body.addView(none); return;
+        }
+        int shown = Math.min(visible.size(), notificationShown);
+        for (int i = 0; i < shown; i++) body.addView(resultRow(state, visible.get(i)));
+        if (visible.size() > shown) {
+            TextView more = ui.button(t("显示更早的通知（还有 " + (visible.size() - shown) + " 条）", "Show older (" + (visible.size() - shown) + " more)"), NativeUi.Kind.SUBTLE,
+                    () -> { notificationShown += NotificationModel.SHOWN; notificationsPanel(); });
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2); params.topMargin = ui.dp(8); body.addView(more, params);
+        }
+    }
+    private void addNote(LinearLayout body, String text, int color) {
+        TextView note = ui.text(text, 12.5f, color); note.setLineSpacing(0, 1.3f); note.setPadding(ui.dp(12), ui.dp(4), ui.dp(12), ui.dp(8)); body.addView(note);
+    }
+    private View actionRow(NotificationModel.State state, NotificationModel.Action item) {
+        String title = NotificationModel.label(item.kind, item.loopId, zh()) + " · " + notificationPlace(item.projectId, item.conversationId, item.employeeId);
+        String detail = (item.read ? t("已读 · 仍待处理", "Read · still pending") : t("待处理", "Pending")) + (item.loopId.isEmpty() ? "" : " · Loop");
+        View row = inboxRow(item.read ? ui.amber : ui.rose, title, detail, !item.read, () -> openNotification(state.serverId, item.id));
+        if (!item.read) row.setOnLongClickListener(view -> {
+            confirm(t("标为已读？", "Mark as read?"), t("已读不代表已处理：它仍会留在“需要你处理”，直到在电脑或这台手机上处理。", "Read is not handled: it stays under Needs you until it is handled on the computer or this phone."),
+                    () -> markNotificationRead(item.id));
+            return true;
+        });
+        return row;
+    }
+    private View resultRow(NotificationModel.State state, NotificationModel.Result item) {
+        boolean unread = state.isUnread(item.id);
+        String title = NotificationModel.label(item.status, "", zh()) + " · " + notificationPlace(item.projectId, item.conversationId, item.employeeId);
+        int color = item.status.equals("failed") ? ui.rose : item.status.equals("interrupted") ? ui.amber : ui.emerald;
+        View row = inboxRow(color, title, clock(item.createdAt), unread, () -> openNotification(state.serverId, item.id));
+        row.setOnLongClickListener(view -> {
+            List<String> labels = new ArrayList<>(); List<Runnable> actions = new ArrayList<>();
+            if (unread) { labels.add(t("标为已读", "Mark as read")); actions.add(() -> markNotificationRead(item.id)); }
+            labels.add(state.legacy ? t("从这台手机的列表移除", "Remove from this phone's list") : t("从收件箱移除（所有设备）", "Remove from inbox (all devices)"));
+            actions.add(() -> ignoreNotification(item.id));
+            new AlertDialog.Builder(this).setItems(labels.toArray(new String[0]), (dialog, which) -> actions.get(which).run()).show();
+            return true;
+        });
+        return row;
+    }
+    private View inboxRow(int color, String title, String detail, boolean unread, Runnable open) {
+        LinearLayout row = ui.row(); row.setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(10)); row.setMinimumHeight(ui.dp(56));
+        row.addView(ui.dot(color, 8, false), new LinearLayout.LayoutParams(ui.dp(8), ui.dp(8)));
+        LinearLayout labels = ui.column(0); labels.setPadding(ui.dp(12), 0, ui.dp(8), 0);
+        TextView heading = ui.single(title, 14.5f, ui.ink); if (unread) heading.setTypeface(NativeUi.medium()); labels.addView(heading);
+        TextView sub = ui.single(detail, 12, ui.dim); sub.setPadding(0, ui.dp(2), 0, 0); labels.addView(sub);
+        row.addView(labels, new LinearLayout.LayoutParams(0, -2, 1));
+        if (unread) row.addView(ui.dot(ui.accent, 7, false), new LinearLayout.LayoutParams(ui.dp(7), ui.dp(7)));
+        row.setContentDescription(title + " · " + detail + (unread ? t("，未读", ", unread") : ""));
+        ui.press(row, 0, 16);
+        row.setOnClickListener(view -> { NativeHaptics.tick(view); open.run(); });
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2); params.bottomMargin = ui.dp(2); row.setLayoutParams(params);
+        return row;
+    }
+
+    // ---------------------------------------------------------------- Notification permission + settings
+
+    private static final int ASK_NOTIFICATIONS = 54;
+    /**
+     * Android 13+: asked once, on the main screen once it is resumed and focused (even before
+     * pairing). The "asked" flag is committed first, so rotation, denial, restarts or a later
+     * revocation never bring the dialog back; Settings → Notifications offers the way back.
+     */
+    private void maybeAskNotifications() {
+        if (Build.VERSION.SDK_INT < 33 || destroyed || !foreground || !hasWindowFocus()) return;
+        if (AppNotifications.runtimeGranted(this) || AppNotifications.asked(this)) return;
+        requestNotificationPermission();
+    }
+    private void requestNotificationPermission() {
+        if (Build.VERSION.SDK_INT < 33 || !AppNotifications.markAsked(this)) return;
+        try { requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, ASK_NOTIFICATIONS); }
+        catch (RuntimeException unavailable) { /* Settings → Notifications still links to system settings */ }
+    }
+    @Override public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        if (focused) maybeAskNotifications();
+    }
+    @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(code, permissions, results);
+        if (code == ASK_NOTIFICATIONS && (panel.equals("settings-notifications") || panel.equals("notifications"))) renderPanel();
+    }
+    @Override public void onUserInteraction() { super.onUserInteraction(); lastInput = android.os.SystemClock.uptimeMillis(); }
+    private void notificationSettingsPanel() {
+        LinearLayout body = settingsBody(panelFrame(t("通知", "Notifications"), t("仅此手机", "This phone only"), () -> showPanel("settings")));
+        NotificationSettings.render(ui, body, zh(), () -> AppNotifications.openSystemSettings(this), this::requestNotificationPermission, () -> {
+            if (!panel.equals("settings-notifications")) return;
+            int scroll = settingsScroll == null ? 0 : settingsScroll.getScrollY();
+            renderPanel();
+            if (settingsScroll != null) { ScrollView current = settingsScroll; current.post(() -> current.scrollTo(0, scroll)); }
+        });
+    }
+
+    // ---------------------------------------------------------------- Downloaded files (this phone only)
+
+    /** From a result notification or the in-app notice: open/share a saved file, or offer a confirmed retry. */
+    private void openTransfer(String id) {
+        TransferService.clearResult(this);
+        TransferRecords.Record record = TransferRecords.load(this, id);
+        if (record == null) { toast(t("这条下载记录已不在本机，请到当时选择的保存位置查找文件。", "This download is no longer recorded here. Look in the location you chose.")); return; }
+        if (record.saved) { transferSheet(record); return; }
+        new AlertDialog.Builder(this).setTitle(NotificationModel.downloadFailedLabel(zh()) + " · " + record.name)
+                .setMessage(NotificationModel.cleanupText(record.deleted, zh()) + t("。\n\n重试会重新检查连接和文件，并请你重新选择保存位置。", ".\n\nRetrying checks the connection and the file again and asks for a save location."))
+                .setNegativeButton(t("取消", "Cancel"), null).setPositiveButton(t("重试", "Retry"), (dialog, which) -> retryTransfer(record)).show();
+    }
+    private void retryTransfer(TransferRecords.Record record) {
+        if (api == null || connecting) { transferRetry = record.id; toast(t("连接电脑后继续重试。", "Retrying once the computer is connected.")); return; }
+        transferRetry = null;
+        if (!api.origin().equals(record.origin)) { showNotice(t("这次下载来自另一个工作台连接，无法在当前连接重试。", "This download came from another workbench connection and cannot be retried here."), true); return; }
+        switch (record.kind) {
+            case "file": startDownload(record.project, record.source); break;
+            case "folder": startFolderDownload(record.project, record.source); break;
+            case "attachment": beginSave(record.request()); break;
+            default: showNotice(t("无法重试这次下载。", "This download cannot be retried."), true);
+        }
+    }
+    private void transferSheet(TransferRecords.Record record) {
+        Uri uri = Uri.parse(record.uri);
+        boolean readable;
+        try (android.os.ParcelFileDescriptor file = getContentResolver().openFileDescriptor(uri, "r")) { readable = file != null; }
+        catch (Exception gone) { readable = false; }
+        if (!readable) { toast(t("无法再访问这个文件（可能已移动、删除或权限已失效），请到当时选择的保存位置查找。", "The file can no longer be opened (moved, deleted or access expired). Look in the location you chose.")); return; }
+        String type = getContentResolver().getType(uri);
+        if (type == null || type.isEmpty()) {
+            int dot = record.name.lastIndexOf('.');
+            type = dot < 0 ? null : android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(record.name.substring(dot + 1).toLowerCase(Locale.ROOT));
+            if (type == null) type = "application/octet-stream";
+        }
+        String mime = type;
+        LinearLayout content = ui.column(0); Dialog[] holder = new Dialog[1];
+        content.addView(ui.sheetRow(ui.glyph("file", ui.muted, 20), t("打开", "Open"), null, false, () -> {
+            holder[0].dismiss();
+            Intent view = new Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            launchFileIntent(Intent.createChooser(view, t("打开方式", "Open with")));
+        }));
+        content.addView(ui.sheetRow(ui.glyph("arrow_up", ui.muted, 20), t("分享", "Share"), null, false, () -> {
+            holder[0].dismiss();
+            Intent share = new Intent(Intent.ACTION_SEND).setType(mime).putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            share.setClipData(ClipData.newRawUri("", uri));
+            launchFileIntent(Intent.createChooser(share, t("分享", "Share")));
+        }));
+        holder[0] = ui.sheet(record.name + " · " + MobileFeatures.size(record.bytes), content, false); holder[0].show();
+    }
+    private void launchFileIntent(Intent intent) {
+        try { startActivity(intent); }
+        catch (RuntimeException unavailable) { toast(t("没有可处理此文件的应用，请到当时选择的保存位置查找。", "No app can handle this file. Look in the location you chose.")); }
     }
     /** "/" at the start of the draft lists /compact and this Bot's skills; tapping inserts the command. */
     private void updateSlash() {

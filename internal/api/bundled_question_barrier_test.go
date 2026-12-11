@@ -25,6 +25,7 @@ import (
 type fixtureCall struct{ name, args string }
 
 type questionRun struct {
+	server   *api.Server
 	eng      *engine.Engine
 	db       *store.Store
 	project  *core.Project
@@ -109,6 +110,9 @@ func startQuestionRun(t *testing.T, calls []fixtureCall, wrap func(http.Handler)
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
+	if err := db.InitTaskNotifications(ctx); err != nil {
+		t.Fatal(err)
+	}
 	project, _ := db.GetProject(ctx, "proj_botsteam")
 	project.RootPath = root
 	if err := db.UpsertProject(ctx, project); err != nil {
@@ -139,7 +143,7 @@ func startQuestionRun(t *testing.T, calls []fixtureCall, wrap func(http.Handler)
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.eng, r.db, r.project, r.task = eng, db, project, task
+	r.server, r.eng, r.db, r.project, r.task = server, eng, db, project, task
 	return r
 }
 
@@ -183,6 +187,56 @@ func (r *questionRun) settle(t *testing.T) []string {
 
 const askArgs = `{"question":"Create the scratch file?","options":[{"label":"Yes"},{"label":"No"}]}`
 const writeArgs = `{"path":"barrier.txt","content":"written before answer"}`
+
+func TestNotificationsAPIQuestionAcrossReceipts(t *testing.T) {
+	r := startQuestionRun(t, []fixtureCall{{"ask_user", `{"question":"Private question /absolute/path","options":[{"label":"Private option A"},{"label":"Private option B"}]}`}}, nil)
+	q := r.nextQuestion(t, "")
+	call := func(method, path, body string) string {
+		t.Helper()
+		req := httptest.NewRequest(method, "http://localhost:8099"+path, strings.NewReader(body))
+		req.RemoteAddr = "127.0.0.1:1234"
+		req.Header.Set("Authorization", "Bearer "+r.server.LoginToken())
+		w := httptest.NewRecorder()
+		r.server.ServeHTTP(w, req)
+		if w.Code != 200 {
+			t.Fatalf("%s: %d %s", path, w.Code, w.Body.String())
+		}
+		return w.Body.String()
+	}
+	type questionAction struct {
+		ID, Kind  string
+		TaskID    string `json:"task_id"`
+		RunID     string `json:"run_id"`
+		ProjectID string `json:"project_id"`
+		Read      bool
+	}
+	get := func() (string, []questionAction) {
+		var inbox struct {
+			ServerID string `json:"server_id"`
+			Pending  []questionAction
+		}
+		raw := call("GET", "/api/notifications", "")
+		if strings.Contains(raw, "Private ") || strings.Contains(raw, "/absolute/path") || json.Unmarshal([]byte(raw), &inbox) != nil {
+			t.Fatalf("unsafe or invalid question projection: %s", raw)
+		}
+		return inbox.ServerID, inbox.Pending
+	}
+	id, actions := get()
+	if len(actions) != 1 || actions[0].ID != "q:"+q.ID || actions[0].Kind != "question_pending" || actions[0].TaskID != q.TaskID || actions[0].RunID != q.RunID || actions[0].ProjectID != q.ProjectID || actions[0].Read {
+		t.Fatalf("incorrect question projection: %+v", actions)
+	}
+	mark := fmt.Sprintf(`{"server_id":%q,"id":%q,"state":"read"}`, id, actions[0].ID)
+	call("POST", "/api/notifications/receipt", mark)
+	if _, actions = get(); len(actions) != 1 || !actions[0].Read {
+		t.Fatalf("read hid the pending question: %+v", actions)
+	}
+	call("POST", "/api/questions/"+q.ID+"/answer", fmt.Sprintf(`{"task_id":%q,"run_id":%q,"choice_index":0}`, q.TaskID, q.RunID))
+	call("POST", "/api/notifications/receipt", mark)
+	if _, actions = get(); len(actions) != 0 {
+		t.Fatalf("resolved question remained: %+v", actions)
+	}
+	r.settle(t)
+}
 
 // Side effects planned in the same response as a question must not run before
 // or after the answer; the model has to decide again with the answer in hand.
