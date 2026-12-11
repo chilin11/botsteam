@@ -78,7 +78,7 @@
 - `GET /api/antigravity` 在当前账号及各 `accounts[]` 项中返回可选 `quota`；只读各账号持久化的私有 `quota.json`，不为额度启动进程或挂载。撤销 Windows 本机默认账号同意后，响应不再包含该账号的额度。`POST /api/antigravity/refresh` 成功且版本满足门槛时尝试一次非强制额度检查；额度失败不改变模型检查的结果。
 - `POST /api/antigravity/quota` 仅本机可用，沿用认证与 CSRF；必须携带 `X-BotsTeam-ACP-Account: <当前账号 ID>`。请求体为空或为 `{ "force": true }`（默认），可传 `false` 遵循 5 分钟节流。HTTP 200 返回 `{ "account_id": "…", "quota": { … } }`；无效请求 400，鉴权/CSRF 或远端访问不放行，账号已切换、缺少同意、隔离/运行时未就绪或账号操作冲突返回 409，未配置服务返回 503。
 - 额度快照包含 `status`（`ok`、`unsupported`、`unavailable`、`error`）、`version`、`checked_at`、`last_attempt_at`，以及可选 `reason_code`、`message`、`groups`、`last_error`。探测结果通过 HTTP 200 返回，包括旧版本 `unsupported/runtime_too_old`（不启进程或挂载，也不覆写历史缓存）、`unavailable/not_signed_in`、`error/probe_failed` 与 `error/timeout`。如果此账号已有成功缓存，失败只更新 `last_attempt_at` 和 `last_error: {status, reason_code, message}`，保留 `ok`、`checked_at`、`version` 和旧 `groups`。每组是 `{name, buckets}`；桶有 `id`、`remaining_percent`（0–100）及可选的 `name`、`window`、`window_mins`、`disabled`、`resets_at`、`description`。
-- 额度最低版本不会放宽 SSH 的版本允许列表或 Windows 的 SHA-512 批准表。尚未用生产 Google 账号或官方新版本验证 macOS Seatbelt 与 Windows 两种凭据路径；不要据此推荐 SSH 用户升级到尚未验证的版本。
+- 额度最低版本与 SSH ACP 能力检查各自独立，不改变 Windows 的 SHA-512 批准表。尚未用生产 Google 账号验证新版本的 macOS SSH 工具策略和两平台凭据隔离；不要把版本识别或 ACP 能力握手当成实机隔离验证。
 
 ## 5. 架构
 

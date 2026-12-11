@@ -689,7 +689,6 @@
       meta.append(nameRow, title);window.BotsTeamMemberHistory?.identity(meta,{task,planWork,parentTask,english,main:!!mainScope});
       hero.append(avatarWrap, meta);
       root.appendChild(hero);
-
       // Section: Brief & Acceptance
       const briefCard = node("div", "member-inspector-card");
       briefCard.dataset.memberKey = "brief";
@@ -726,7 +725,6 @@
       const traceCard=node("section","member-inspector-card member-transcript-card"),trace=node("div","member-transcript");
       traceCard.append(node("h4","member-inspector-card-title",this.text("执行现场","Execution stream")),trace);
       if (!detail) root.appendChild(traceCard);
-
       // Section: Delivery & Result summary
       const deliveryCard = node("div", "member-inspector-card");
       deliveryCard.dataset.memberKey = "delivery";
@@ -773,7 +771,6 @@
         // A member's decisions sit right under its header; main chats keep them last.
         if (actions.children.length) root.insertBefore(actions, detail ? root.children[1] || null : null);
       }
-
       const refs = new Map();
       const liveRoot = previous ? window.BotsTeamChatScroll.updateReadingNode(previous.root, root, refs, new Set(["member-transcript", "member-handoff", "member-inspector-delivery"])) : root;
       if (!previous) container.replaceChildren(liveRoot);

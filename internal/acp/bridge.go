@@ -380,7 +380,6 @@ func (b *bridge) readSidecar() sessionSidecar {
 }
 
 // --- Pi side ---
-
 func (b *bridge) emit(v any) {
 	raw, err := json.Marshal(v)
 	if err != nil {
@@ -697,7 +696,6 @@ func (b *bridge) runPrompt(ctx context.Context, message string, images []pirunti
 }
 
 // --- ACP side ---
-
 func (b *bridge) handle(method string, params json.RawMessage, reply func(any, *RPCError)) {
 	switch method {
 	case "session/update":

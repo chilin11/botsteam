@@ -386,7 +386,6 @@
     if (m.tokens) parts.push(`Tokens ${P.tokenCount(m.tokens.total)}` + pick(english, `（输入 ${P.tokenCount(m.tokens.input)} · 输出 ${P.tokenCount(m.tokens.output)} · 缓存 ${P.tokenCount(m.tokens.cacheRead + m.tokens.cacheWrite)}）`, ` (in ${P.tokenCount(m.tokens.input)} · out ${P.tokenCount(m.tokens.output)} · cache ${P.tokenCount(m.tokens.cacheRead + m.tokens.cacheWrite)})`));
     return {steps, todoDone, todoTotal, progress, status, quiet, metrics: m, detail: parts.join(" · ")};
   }
-
   let diagramID = 0;
   // The diagram is a task navigator, not another member list or progress estimate.
   // It opens by default; who is working and which route is live carry the emphasis.
@@ -680,7 +679,6 @@
       else if (!live && this.timer) { clearInterval(this.timer); this.timer = null; }
     }
   }
-
   class UI {
     constructor(options) { this.o = options; }
     nameOf(id) { const emp = this.o.employee(id); return emp ? this.o.name(emp) : id; }
