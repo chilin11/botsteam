@@ -28,6 +28,8 @@ func (m *Manager) startPlatformAccountProcess(cmd *exec.Cmd, isolated bool) (*pr
 	return process.Start(cmd)
 }
 
+func (m *Manager) preflightRuntime(manifest) error { return nil }
+
 func (m *Manager) publishRuntime(staging string, rec installRecord) error {
 	versions := filepath.Join(m.dir, "versions")
 	final := filepath.Join(versions, rec.Version)

@@ -35,7 +35,8 @@ func (s *Server) serveCodeQuery(ctx context.Context, w http.ResponseWriter, run 
 		writeError(w, 400, "unknown code query operation")
 		return
 	}
-	p, err := s.store.GetProject(ctx, run.ProjectID)
+	ctx = s.withRuntimeProject(ctx, run.ProjectID)
+	p, err := s.runtimeProject(ctx, run.ProjectID)
 	if err != nil || p == nil || core.IsDirectorylessProject(p) {
 		writeError(w, 409, "code query requires a live project folder")
 		return

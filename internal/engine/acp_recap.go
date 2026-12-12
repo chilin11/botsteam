@@ -37,6 +37,9 @@ func (e *Engine) acpChatRecap(ctx context.Context, t *core.Task) (string, error)
 }
 
 func (e *Engine) portableChatHandoff(ctx context.Context, t *core.Task, budgetTokens int) (string, error) {
+	if e.privateMemoryEpoch(ctx, t.ProjectID) != 0 {
+		return "", nil
+	}
 	if budgetTokens < minHandoffBudgetTokens {
 		budgetTokens = minHandoffBudgetTokens
 	}
@@ -179,10 +182,9 @@ func (e *Engine) prepareAttemptPrompt(ctx context.Context, missingRoot string, t
 		team, reviewGate = prompt.team, prompt.reviewGate
 	} else if leaderTurn {
 		routes := e.routesFor(ctx, t, p)
-		if team, err = e.routedTeamMembers(ctx, routes); err != nil {
+		if team, reviewGate, err = e.routedTeamAndGate(ctx, routes); err != nil {
 			return attemptPromptPlan{}, err
 		}
-		reviewGate = e.reviewGateID(ctx, routes)
 	}
 	teamSHA, rulesSHA := contextHashes(prompt, team)
 	return attemptPromptPlan{

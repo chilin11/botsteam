@@ -99,11 +99,11 @@ func TestACPLeaderAgentProcess(t *testing.T) {
 				}
 				message = "Assignment submitted."
 			case "member":
-				if review && strings.Contains(text, "Automatic review gate.") {
+				if review && strings.Contains(text, "Inspect the delivered manifest and report its contents") {
 					role = "reviewer"
 					_, exited := os.Stat(filepath.Join(dir, "member-exited"))
 					raw, readErr := os.ReadFile(filepath.Join(cwd, "manifest.txt"))
-					if exited != nil || readErr != nil || len(raw) == 0 || !strings.Contains(text, "Read-only review: inspect and report only") || !strings.Contains(text, "manifest.txt") || socket != "" {
+					if exited != nil || readErr != nil || len(raw) == 0 || !strings.Contains(text, "Read-only task: inspect and report findings only") || !strings.Contains(text, "manifest.txt") || socket != "" {
 						err = fmt.Errorf("review did not receive settled file metadata and read-only instructions: exit=%v read=%v", exited, readErr)
 					} else {
 						err = fixtureReadReviewDelivery(deliverySocket, text, string(raw))
@@ -302,21 +302,29 @@ func fixtureDelegate(socket string) error {
 }
 
 func fixtureDelegateReview(socket, text string) error {
-	if !strings.Contains(text, `"review_gate_member_id":"bot_reviewer"`) {
-		return fmt.Errorf("coordinator prompt did not advertise its ACP reviewer")
+	if strings.Contains(text, `"review_gate_member_id":"bot_reviewer"`) {
+		return fmt.Errorf("coordinator advertised an unsupported local ACP gate")
 	}
 	type obj = map[string]any
 	work := obj{"key": "implementation", "assigned_employee_id": "bot_researcher", "title": "Update file manifest", "description": workerBrief, "acceptance": "Save the manifest and report your receipt", "assessment": obj{"work_class": "standard", "selection_reason": "fixture implementation"}}
-	args := obj{"plan_id": "review-plan", "summary": "Update and review the manifest", "review": true, "tasks": []obj{work}}
-	var req, resp bytes.Buffer
-	if err := json.NewEncoder(&req).Encode(obj{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": obj{"name": "delegate_tasks", "arguments": args}}); err != nil {
-		return err
+	submit := func(args obj) (string, error) {
+		var req, resp bytes.Buffer
+		if err := json.NewEncoder(&req).Encode(obj{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": obj{"name": "delegate_tasks", "arguments": args}}); err != nil {
+			return "", err
+		}
+		err := sshmcp.Relay(socket, &req, &resp)
+		return resp.String(), err
 	}
-	if err := sshmcp.Relay(socket, &req, &resp); err != nil {
-		return err
+	rejected, err := submit(obj{"plan_id": "review-plan", "summary": "Update and review the manifest", "review": true, "reviewer_id": "bot_reviewer", "tasks": []obj{work}})
+	if err != nil || !strings.Contains(rejected, `"isError":true`) || !strings.Contains(rejected, "Local ACP automatic review unsupported") {
+		return fmt.Errorf("expected explicit gate rejection: %v %s", err, rejected)
 	}
-	if !strings.Contains(resp.String(), `"isError":false`) || !strings.Contains(resp.String(), `bot_reviewer`) {
-		return fmt.Errorf("reviewed plan not accepted: %s", resp.String())
+	// Separate ordinary assignment: preserve full-delivery and member MCP coverage.
+	// It must not be reported as an automatic gate or a native enforcement proof.
+	inspect := obj{"key": "inspect", "assigned_employee_id": "bot_reviewer", "title": "Inspect the delivered manifest", "description": "Inspect the delivered manifest and report its contents", "acceptance": "Report the receipt", "read_only": true, "depends_on": []string{"implementation"}, "assessment": obj{"work_class": "routine", "selection_reason": "fixture delivery inspection"}}
+	accepted, err := submit(obj{"plan_id": "inspection-plan", "summary": "Exercise dependency delivery", "tasks": []obj{work, inspect}})
+	if err != nil || !strings.Contains(accepted, `"isError":false`) || !strings.Contains(accepted, "bot_reviewer") {
+		return fmt.Errorf("ordinary member plan not accepted: %v %s", err, accepted)
 	}
 	return nil
 }

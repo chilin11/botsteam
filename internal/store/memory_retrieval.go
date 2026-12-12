@@ -153,10 +153,35 @@ func memoryStem(word string) string {
 	return word
 }
 
+type compiledMemoryQuery struct {
+	tokens   map[string]bool
+	concepts [][]string
+	phrase   string
+	terms    []string
+}
+
+func compileMemoryQuery(query string) compiledMemoryQuery {
+	tokens := memoryQueryTokens(query)
+	q := compiledMemoryQuery{tokens: tokens, phrase: strings.ToLower(strings.TrimSpace(query))}
+	if len(tokens) > 0 {
+		q.concepts = memoryQueryConcepts(query, tokens)
+	}
+	if len(tokens) <= 256 {
+		for token := range tokens {
+			q.terms = append(q.terms, memoryStem(token))
+		}
+	}
+	return q
+}
+
 // ExplainMemoryMatch gates on meaningful coverage before any project/session
 // preference. Neither kind=rule nor previous deliveries provide relevance.
 func ExplainMemoryMatch(m core.MemoryEntry, query string) (*core.MemoryMatch, int) {
-	tokens := memoryQueryTokens(query)
+	return compileMemoryQuery(query).match(m)
+}
+
+func (q compiledMemoryQuery) match(m core.MemoryEntry) (*core.MemoryMatch, int) {
+	tokens := q.tokens
 	if len(tokens) == 0 {
 		return nil, 0
 	}
@@ -193,7 +218,7 @@ func ExplainMemoryMatch(m core.MemoryEntry, query string) (*core.MemoryMatch, in
 	// A query naming several things needs evidence for more than one of them:
 	// "浏览器 登录 保存" must not match on 浏览器 alone. Long task text may rely on
 	// one strongly matched clause (three or more tokens of the same run).
-	if concepts := memoryQueryConcepts(query, tokens); len(concepts) >= 2 {
+	if concepts := q.concepts; len(concepts) >= 2 {
 		matched := make(map[string]bool, len(matches))
 		for _, token := range matches {
 			matched[token] = true
@@ -203,7 +228,7 @@ func ExplainMemoryMatch(m core.MemoryEntry, query string) (*core.MemoryMatch, in
 			return nil, 0
 		}
 	}
-	phrase := strings.ToLower(strings.TrimSpace(query))
+	phrase := q.phrase
 	if len(phrase) >= 3 {
 		if strings.Contains(title, phrase) {
 			score += 12

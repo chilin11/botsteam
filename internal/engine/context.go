@@ -201,8 +201,14 @@ func (e *Engine) compactIdleTask(ctx context.Context, taskID, instructions, trig
 		e.applyACP(&config, emp, false)
 		config.ACPResumeOnly = true
 	}
+	checkPrivacy := func() error {
+		return e.checkCompactionPrivacy(compactCtx, t.ProjectID, plan.marker.PrivateEpoch)
+	}
 	client, err = piruntime.NewClient(config)
 	if err != nil {
+		return nil, err
+	}
+	if err = checkPrivacy(); err != nil {
 		return nil, err
 	}
 	if err = client.Start(compactCtx); err != nil {
@@ -232,6 +238,7 @@ func (e *Engine) compactIdleTask(ctx context.Context, taskID, instructions, trig
 		}
 	}
 	a := newCompactionAttempt(taskID, "", trigger, emp)
+	a.beforeSend = checkPrivacy
 	res, err, persistErr := e.runCompactionRPC(compactCtx, client, a, instructions, instructions, before)
 	if errors.Is(err, piruntime.ErrNothingToCompact) {
 		err = fmt.Errorf("%w: %w", ErrContextUnavailable, err)
@@ -365,6 +372,9 @@ func (e *Engine) idleContextLocked(ctx context.Context, id string) (*core.Task, 
 		if found {
 			plan = legacy
 		}
+	}
+	if err := e.checkCompactionPrivacy(ctx, t.ProjectID, plan.marker.PrivateEpoch); err != nil {
+		return fail(err)
 	}
 	if plan.taskScope || plan.file == "" || plan.marker.TaskID != t.ID {
 		return fail(fmt.Errorf("%w: no current session for this Bot", ErrContextUnavailable))

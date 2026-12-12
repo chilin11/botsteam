@@ -36,7 +36,7 @@ func (s *Server) executeBrowserPreview(ctx context.Context, run permissions.Run,
 	if decoder.Decode(&input) != nil || s.allowedFile(run.Root, input.Path) != nil || permissions.ClassifyPath(input.Path) != permissions.PathNormal {
 		return nil, browserFail(400, "BrowserPreview requires one allowed relative project path")
 	}
-	project, err := s.store.GetProject(ctx, run.ProjectID)
+	project, err := s.runtimeProject(ctx, run.ProjectID)
 	if err != nil || project == nil {
 		return nil, browserFail(403, "run project is unavailable")
 	}

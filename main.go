@@ -268,7 +268,8 @@ func run() error {
 			var limits struct {
 				Tools map[string][]string `json:"botsteamAllowedTools"`
 			}
-			if missing == "" && !directoryless && !task.ReadOnly {
+			reviewOnly := task.Kind == core.TaskKindReview
+			if missing == "" && !directoryless && !task.ReadOnly && !reviewOnly {
 				if snapshot, servers, err = mcpManager.Snapshot(project.ID, root, "", 0); err != nil {
 					return engine.RunSetup{}, err
 				}
@@ -282,7 +283,7 @@ func run() error {
 			if eng := eventEngine.Load(); eng != nil {
 				ownedPaths = eng.TaskOwnedPaths(ctx, task)
 			}
-			token, cleanup := broker.Register(ctx, permissions.Run{RunID: runID, TaskID: task.ID, TaskTitle: task.Title, ProjectID: project.ID, EmployeeID: employee.ID, Root: root, MCPServers: servers, MCPAllowedTools: limits.Tools, ToolCapabilities: employee.ToolCapabilities, OwnedPaths: ownedPaths, ReadOnly: task.ReadOnly, WorkspaceMissing: missing})
+			token, cleanup := broker.Register(ctx, permissions.Run{RunID: runID, TaskID: task.ID, TaskTitle: task.Title, ProjectID: project.ID, EmployeeID: employee.ID, Root: root, MCPServers: servers, MCPAllowedTools: limits.Tools, ToolCapabilities: employee.ToolCapabilities, OwnedPaths: ownedPaths, ReadOnly: task.ReadOnly || reviewOnly, ReviewOnly: reviewOnly, WorkspaceMissing: missing})
 			if len(servers) > 0 {
 				run, lookupErr := broker.Lookup(token)
 				if lookupErr == nil {

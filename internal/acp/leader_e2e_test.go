@@ -30,7 +30,7 @@ func TestACPLeaderYieldsAndResumesWithMemberDelivery(t *testing.T) {
 	}
 }
 
-func TestACPLeaderRunsACPReviewGateAfterImplementation(t *testing.T) {
+func TestACPLeaderRejectsLocalGateAndSupportsExplicitReadOnlyMember(t *testing.T) {
 	testACPLeaderMemberOutcome(t, core.TaskCompleted, true)
 }
 
@@ -196,12 +196,12 @@ func testACPLeaderMemberOutcome(t *testing.T, outcome core.TaskStatus, review bo
 	child := children[0]
 	if review {
 		gate := children[1]
-		if gate.Kind != core.TaskKindReview {
+		if gate.AssignedEmployeeID != "bot_reviewer" {
 			child, gate = gate, child
 		}
 		reply, err := db.GetTaskFinalReply(ctx, gate.ID)
-		if err != nil || gate.Kind != core.TaskKindReview || gate.AssignedEmployeeID != "bot_reviewer" || !gate.ReadOnly || gate.Status != core.TaskCompleted || len(gate.DependencyTaskIDs) != 1 || gate.DependencyTaskIDs[0] != child.ID || reply == nil || reply.Text != reviewFixtureReply {
-			t.Fatalf("review gate did not run after implementation: %+v, reply=%+v, err=%v", gate, reply, err)
+		if err != nil || gate.Kind != "" || gate.AssignedEmployeeID != "bot_reviewer" || !gate.ReadOnly || gate.Status != core.TaskCompleted || len(gate.DependencyTaskIDs) != 1 || gate.DependencyTaskIDs[0] != child.ID || reply == nil || reply.Text != reviewFixtureReply {
+			t.Fatalf("explicit read-only member did not run after implementation: %+v, reply=%+v, err=%v", gate, reply, err)
 		}
 		events, err := db.ListEvents(ctx, gate.ID, 0, 1000)
 		if err != nil {

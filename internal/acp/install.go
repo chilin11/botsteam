@@ -98,6 +98,8 @@ type manifest struct {
 	SHA512  string `json:"sha512"`
 }
 
+var errIsolationDowngrade = errors.New("The update is not verified for separate accounts. The current Antigravity runtime was kept.")
+
 func (m *Manager) setInstall(state, phase, errText string) {
 	m.mu.Lock()
 	m.install = &TaskState{State: state, Phase: phase, Error: errText}
@@ -126,7 +128,11 @@ func (m *Manager) StartInstall() error {
 		ctx, cancel := context.WithTimeout(context.Background(), m.httpTimeout)
 		defer cancel()
 		if err := m.install1(ctx); err != nil {
-			m.setInstall("failed", "", err.Error())
+			phase := ""
+			if errors.Is(err, errIsolationDowngrade) {
+				phase = "isolation_protected"
+			}
+			m.setInstall("failed", phase, err.Error())
 			return
 		}
 		m.setInstall("done", "", "")
@@ -158,6 +164,9 @@ func (m *Manager) install1(ctx context.Context) error {
 		return err
 	}
 	defer closePaths()
+	if err = m.preflightRuntime(mf); err != nil {
+		return err
+	}
 	versions := filepath.Join(m.dir, "versions")
 	m.setInstall("running", "downloading", "")
 	archive, err := os.CreateTemp(m.dir, ".download-*")
@@ -180,7 +189,7 @@ func (m *Manager) install1(ctx context.Context) error {
 	}
 	hash, want := sha512.New(), mf.SHA512
 	if compatible {
-		hash, want = sha256.New(), windowsCompatibleArchiveSHA256
+		hash, want = sha256.New(), windowsCompatibleBuild.ArchiveSHA256
 	}
 	n, err := io.Copy(io.MultiWriter(archive, hash), io.LimitReader(resp.Body, maxArchiveBytes+1))
 	if err != nil {
@@ -232,19 +241,6 @@ func (m *Manager) install1(ctx context.Context) error {
 	defer unlock()
 	return m.publishRuntime(staging, installRecord{Version: mf.Version, Path: m.executableName, SHA512: strings.ToLower(mf.SHA512), Bytes: size})
 }
-
-// The Windows x64 preview installs the executable already on the explicit
-// isolation allowlist, not today's rolling manifest. The unmodified binary
-// is available directly from Google's official release and checked twice.
-// Bumping it means updating Version, URL, SHA512 and the archive SHA-256
-// together, after the new build passes the isolation gate.
-var windowsCompatibleRelease = manifest{
-	Version: "1.5.25",
-	URL:     "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.25/agy_cli_windows_x64.zip",
-	SHA512:  "e1fed5a7e87a1235822a3714f898481bffa0597be98fa72bc6b1fce7e31930daf1b0d47c1d6ba949202d8853862551b3c9ab382d7c935a7af0e1d0bbc646f2e5",
-}
-
-const windowsCompatibleArchiveSHA256 = "de7196fff446bd7cc853f14b31f7cb6976fd67efec94a8fc9ee16d92f7581093"
 
 func (m *Manager) fetchManifest(ctx context.Context, client *http.Client) (manifest, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, m.manifestURL+"/"+platformTarget()+".json", nil)

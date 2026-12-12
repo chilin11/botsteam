@@ -137,7 +137,10 @@ function attachGatewayCooldownGuard(pi: any) {
 
 export default async function (pi: any) {
   const probe = process.env.BOTSTEAM_MCP_PROBE === "1";
-  const readOnly = process.env.BOTSTEAM_READ_ONLY === "1";
+  const reviewOnly = process.env.BOTSTEAM_REVIEW_ONLY === "1";
+  const readOnly = reviewOnly || process.env.BOTSTEAM_READ_ONLY === "1";
+  // Mirror permissions.ReviewTool; restored and newly registered tools fail closed.
+  const reviewTools = new Set(["read", "ls", "find", "grep", "task_result", "task_history", "memory_search", "skill_list", "skill_read"]);
   const configPath = process.env.BOTSTEAM_MCP_CONFIG;
   const mcpDefersTools = configPath && !readOnly ? await attachMCP(pi, configPath, probe) : false;
   if (probe) return;
@@ -207,7 +210,7 @@ export default async function (pi: any) {
   // Pi's built-in codemode (registered inactive) batches/chains tool calls in a
   // QuickJS sandbox; every nested call still passes the tool_call/tool_result
   // hooks below, so Go authorization, file claims and events stay per call.
-  const codemode = process.env.BOTSTEAM_CODEMODE === "1";
+  const codemode = !reviewOnly && process.env.BOTSTEAM_CODEMODE === "1";
   if (codemode) ownTools.add("codemode");
   // User questions, delegation/turn ending, checklists, Loops and compaction
   // belong to the model's own turn; a script must not trigger them.
@@ -226,6 +229,10 @@ export default async function (pi: any) {
     return { exposure: "deferred" };
   };
   pi.on("session_start", () => {
+    if (reviewOnly) {
+      pi.setActiveTools((sshTools ?? [...ownTools]).filter(name => reviewTools.has(name) && (!toolGroup(name) || enabled(toolGroup(name)))));
+      return;
+    }
 		if (sshTools) { const active = readOnly ? sshTools.filter(name => !readOnlyBlocked.has(name)) : sshTools; pi.setActiveTools(codemode ? [...active, "codemode"] : active); return; }
     // Tools restored from the transcript (including earlier tool_search loads) stay declared.
     const names = new Set<string>([...pi.getActiveTools(), ...[...ownTools].filter(name => !deferredTools.has(name))]);
@@ -258,7 +265,7 @@ export default async function (pi: any) {
 			grep: tools.grep, find: tools.find,
 			bash: { description: "Run a command on the SSH host in this project. Uses the remote account and toolchain, never local App keys. For root operations set sudo:true and put ONLY the root command in command (do not prefix sudo). Go asks for separate sudo approval and obtains passwords securely; NEVER ask for or embed passwords in chat/commands. Ordinary Shell permission alone does not authorize sudo:true. Noninteractive Bash, not a sandbox; no automatic retry or detachment. Long output retains head and tail within 128 KiB (omitted_bytes); older helpers keep a prefix only. Read images as files, not shell base64.", parameters: object({command:text, timeout:{type:"integer",minimum:1,maximum:21600}, sudo:{type:"boolean",description:"Default false. True runs the entire command as root through the managed sudo flow; requires separate approval."}},["command"]) },
 		};
-		for (const [name, definition] of Object.entries(definitions)) if (sshTools.includes(name) && (!readOnly || !readOnlyBlocked.has(name))) {
+		for (const [name, definition] of Object.entries(definitions)) if (sshTools.includes(name) && (!reviewOnly || reviewTools.has(name)) && (!readOnly || !readOnlyBlocked.has(name))) {
       const bridge = name === "read" ? argumentBridge(name, definition.parameters, call) : undefined;
       pi.registerTool({name,label:name,...definition,...bridge?.schema,
 			async execute(callID: string,args: any,signal?: AbortSignal,_onUpdate?: unknown,ctx?: any) {
@@ -318,6 +325,7 @@ export default async function (pi: any) {
     });
   }
   pi.on("tool_call", async (event: any, ctx: any) => {
+    if (reviewOnly && !reviewTools.has(event.toolName)) return { block: true, reason: "Tool disabled for read-only review gate" };
     if (readOnly && (readOnlyBlocked.has(event.toolName) || event.toolName.startsWith("mcp__"))) return { block: true, reason: `${event.toolName} is disabled for this read-only task` };
     if (event.parentToolCallId && scriptBlocked.has(event.toolName)) return { block: true, reason: `${event.toolName} cannot run inside codemode; call it directly in a response` };
     // Scripts may reach registered-but-inactive built-ins; keep the role filter.
@@ -343,6 +351,7 @@ export default async function (pi: any) {
     await call("release", { call_id: event.toolCallId, failed: event.isError === true });
   });
   for (const [name, definition] of Object.entries(tools)) {
+    if (reviewOnly && !reviewTools.has(name)) continue;
     if (readOnly && readOnlyBlocked.has(name)) continue;
     if (leaderOnly.has(name) && !isLeader) continue;
     if (loopTools.has(name) && !loopEnabled) continue;
@@ -409,17 +418,14 @@ function attachModelObservation(pi: any, send: (body: any, signal: AbortSignal) 
         const value = message?.usage?.[key];
         if (Number.isSafeInteger(value) && value >= 0 && value <= 1000000000) tokens[key] = value;
       }
-      // Generation speed: output tokens over the streaming window, from the first output
-      // delta to the end. Prefill/queue time before the first token is not generation.
-      // Hidden reasoning (reported tokens, no thinking deltas) was generated before the
-      // first visible delta, so it keeps the whole request time (Pi's own durationMs).
+      // Pi's output covers the whole response, including reasoning that may be
+      // summarized or buffered before the first delta. Pair it with the same
+      // request's full duration, never just the visible tail of the stream.
       if (settled && tokens.output > 0 && message.provider === pending.provider && message.model === pending.model && pending.provider && pending.model) {
-        const native = message.durationMs, end = performance.now();
-        const whole = typeof native === "number" && Number.isFinite(native) && native > 0 ? native : end - pending.responseStart;
-        const reasoning = message?.usage?.reasoning, hidden = !pending.sawThinking && Number.isSafeInteger(reasoning) && reasoning > 0;
-        const window = pending.firstOutput === undefined || hidden ? whole : end - pending.firstOutput;
-        const ms = duration(Math.round(window));
-        // A sub-50 ms window is one buffered burst, not a measurable rate: leave it unmeasured.
+        const native = message.durationMs;
+        const elapsed = Number.isFinite(native) && native > 0 ? native : performance.now() - pending.responseStart;
+        const ms = duration(Math.round(elapsed));
+        // Apply the short-sample cutoff to the entire request, not the last burst.
         if (ms !== null && ms >= 50) pending.observation.response_duration_ms = ms;
       }
       const body = { ...pending.observation, tokens, settled, stop_reason: stop };
@@ -476,14 +482,6 @@ function attachModelObservation(pi: any, send: (body: any, signal: AbortSignal) 
       const elapsed = duration(Date.now() - current.started);
       if (elapsed !== null) current.observation.first_stream_event_ms = elapsed;
     } catch { /* First provider event latency is not real TTFT. */ }
-  });
-  pi.on("message_update", (event: any) => {
-    try {
-      const type = event?.assistantMessageEvent?.type;
-      if (!current || !["text_delta", "thinking_delta", "toolcall_delta"].includes(type)) return;
-      if (current.firstOutput === undefined) current.firstOutput = performance.now();
-      if (type === "thinking_delta") current.sawThinking = true;
-    } catch { /* Speed stays on the whole request time. */ }
   });
   pi.on("message_end", async (event: any) => {
     if (event?.message?.role === "assistant") await finish(event.message);

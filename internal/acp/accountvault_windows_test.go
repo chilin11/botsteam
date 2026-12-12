@@ -406,3 +406,53 @@ func TestWindowsAccountVaultDeletionIsTransactional(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 }
+
+func TestWindowsSSHIsolatedBinding(t *testing.T) {
+	m, a, _ := windowsVaultFixture(t)
+	installSSHRuntimeFixture(t, m, "1.5.27")
+	if err := m.SelectAccount(a.ID); err != nil {
+		t.Fatal(err)
+	}
+	h, release, err := m.leaseAccount(t.Context(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	tmp, err := safefile.CreatePrivateDir(h.tempRoot(), "run-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cwd := privatePolicyFixture(t)
+	cmd, err := h.sshCommandMode(cwd, tmp, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := agentProc{sshBinding: filepath.Join(tmp, sshBindingFile)}
+	t.Setenv(sshBindingEnv, "stale")
+	if err = h.prepareAgentEnvironment(cmd, tmp, p.sshBinding); err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	for _, kv := range cmd.Env {
+		if strings.HasPrefix(strings.ToUpper(kv), "BOTSTEAM_") {
+			count++
+			if kv != sshBindingEnv+"="+p.sshBinding {
+				t.Fatal("unexpected inherited binding")
+			}
+		}
+	}
+	if count != 1 {
+		t.Fatal("isolated launch stripped its own binding")
+	}
+	if err = p.bindSSHSession("active-session", false); err != nil {
+		t.Fatal(err)
+	}
+	defer p.revokeSSHSession()
+	if readSSHRunBinding(p.sshBinding).SessionID != "active-session" {
+		t.Fatal("binding not readable")
+	}
+	makeWindowsFixtureNonPrivate(t, p.sshBinding)
+	if readSSHRunBinding(p.sshBinding).SessionID != "" {
+		t.Fatal("non-private binding accepted")
+	}
+}

@@ -57,6 +57,10 @@ func Open(dsn string) (*Store, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("seed defaults: %w", err)
 	}
+	if err := s.snapshotLegacyMemories(); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("snapshot legacy memories: %w", err)
+	}
 	if err := s.syncDerived(); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("sync conversations and search index: %w", err)
@@ -355,10 +359,7 @@ func (s *Store) seedDefaults() error {
 			return err
 		}
 	}
-	if err := s.retireMacHostSeed(); err != nil {
-		return err
-	}
-	return s.snapshotLegacyMemories()
+	return s.retireMacHostSeed()
 }
 
 // --- Employee Operations ---
@@ -551,12 +552,26 @@ func (s *Store) GetProject(ctx context.Context, id string) (*core.Project, error
 }
 
 func (s *Store) ListProjects(ctx context.Context) ([]core.Project, error) {
+	return s.listProjects(ctx, nil)
+}
+
+func (s *Store) ListProjectsWithBindings(ctx context.Context) ([]core.Project, map[string]int64, error) {
+	revisions := map[string]int64{}
+	projects, err := s.listProjects(ctx, revisions)
+	return projects, revisions, err
+}
+
+func (s *Store) listProjects(ctx context.Context, revisions map[string]int64) ([]core.Project, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-
+	projection, join := "0", ""
+	if revisions != nil {
+		projection = "COALESCE(pp.binding_revision,0)"
+		join = " LEFT JOIN project_permissions pp ON pp.project_id=p.id"
+	}
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, name, root_path, mode, default_employee_id, leader_employee_id, settings_json, created_at, updated_at, workspace_json
-		FROM projects p
+		SELECT p.id, p.name, p.root_path, p.mode, p.default_employee_id, p.leader_employee_id, p.settings_json, p.created_at, p.updated_at, p.workspace_json, `+projection+`
+		FROM projects p`+join+`
 		ORDER BY max(p.created_at,
 			coalesce((SELECT max(c.created_at) FROM conversations c WHERE c.project_id=p.id), ''),
 			coalesce((SELECT max(`+taskActivity+`) FROM tasks t WHERE t.project_id=p.id), '')) DESC, p.created_at DESC, p.id
@@ -570,8 +585,12 @@ func (s *Store) ListProjects(ctx context.Context) ([]core.Project, error) {
 	for rows.Next() {
 		var p core.Project
 		var workspace string
-		if err := rows.Scan(&p.ID, &p.Name, &p.RootPath, &p.Mode, &p.DefaultEmployeeID, &p.LeaderEmployeeID, &p.SettingsJSON, &p.CreatedAt, &p.UpdatedAt, &workspace); err != nil {
+		var rev int64
+		if err := rows.Scan(&p.ID, &p.Name, &p.RootPath, &p.Mode, &p.DefaultEmployeeID, &p.LeaderEmployeeID, &p.SettingsJSON, &p.CreatedAt, &p.UpdatedAt, &workspace, &rev); err != nil {
 			return nil, err
+		}
+		if revisions != nil {
+			revisions[p.ID] = rev
 		}
 		var err error
 		if p.Workspace, err = decodeWorkspace(workspace); err != nil {

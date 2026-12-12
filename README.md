@@ -7,13 +7,13 @@
 **你自己的本地 AI 开发团队 — 桌面并行写代码，手机随时接着聊。**
 
 协调员与架构、设计、前后端、测试、代码审查等专职 Bot 在你的电脑上拆任务、并行开发、带着真实交付接力；<br/>
-数据和密钥 100% 留在本机，在 Mac 上实时掌控全局，离座也能拿起 Android 手机无缝接管。
+聊天与记忆优先存储在本机，模型请求按配置发送，在 Mac 上实时掌控全局，离座也能拿起 Android 手机无缝接管。
 
 <p>
   <a href="https://github.com/chilin11/botsteam/releases/tag/v1.0.0"><img src="https://img.shields.io/badge/Release-v1.0.0-c8a464?style=flat-square" alt="Release v1.0.0" /></a>
   <img src="https://img.shields.io/badge/macOS-Apple%20Silicon-4b6b8a?style=flat-square&logo=apple&logoColor=white" alt="macOS Apple Silicon" />
   <img src="https://img.shields.io/badge/Android-3.12%20Native-4f7d63?style=flat-square&logo=android&logoColor=white" alt="Android 3.12 Native" />
-  <img src="https://img.shields.io/badge/Engine-Pi%20v1.6.0%20%C2%B7%20Codemode-6d5b8c?style=flat-square" alt="Pi v1.6.0 Codemode" />
+  <img src="https://img.shields.io/badge/Engine-Pi%20v1.8.0%20%C2%B7%20Codemode-6d5b8c?style=flat-square" alt="Pi v1.8.0 Codemode" />
   <img src="https://img.shields.io/badge/Local--First-Go%20%2B%20SQLite-525c6b?style=flat-square" alt="Local-First Go + SQLite" />
 </p>
 
@@ -47,7 +47,7 @@
 
 | 平台 | 推荐安装包 | 说明 |
 | --- | --- | --- |
-| **macOS · Apple Silicon** | `BotsTeam-1.0.0-macOS-arm64.dmg`<br/>或 `BotsTeam-1.0.0-macOS-arm64.app.zip` | 两种格式包含同一应用；内置官方 Pi v1.6.0、Electron/Chromium 与 Go/SQLite 后端。 |
+| **macOS · Apple Silicon** | `BotsTeam-1.0.0-macOS-arm64.dmg`<br/>或 `BotsTeam-1.0.0-macOS-arm64.app.zip` | 两种格式包含同一应用；内置官方 Pi、Electron/Chromium 与 Go/SQLite 后端。 |
 | **Android 8.0+** | `BotsTeam-Android-3.12-native-release.apk` | `3.12-native`（code 15）纯 Java 原生正式签名版；连接电脑服务使用，手机端不跑模型。 |
 | **完整性校验** | `SHA256SUMS.txt` | 所有成品均从 `v1.0.0` 提交本机编译并附带 SHA-256 校验值。 |
 
@@ -64,7 +64,7 @@
   <tr>
     <td width="50%" valign="top">
       <h3>🧩 真团队并行协作，而非单框套壳</h3>
-      协调员阅读真实项目后按需拆出 <strong>1–8 个子任务</strong>（可加 1 个独立只读审查门），无依赖工作默认最多 <strong>4 并发</strong>同步推进；下游自动拿到上游真实交付，而不是口头复述。支持自定义角色与 <code>botsteam.team</code> 便携团队模板。
+      协调员阅读真实项目后按需拆出 <strong>1–8 个子任务</strong>（可加 1 个独立只读审查门），入口默认共 <strong>8 个模型运行槽</strong>，其中 2 个为交互请求预留，后台成员和 Loop 最多占用 6 个；下游自动拿到上游真实交付，而不是口头复述。支持自定义角色与 <code>botsteam.team</code> 便携团队模板。
     </td>
     <td width="50%" valign="top">
       <h3>🎛️ 每个 Bot 独立选模型、推理与 Fast</h3>
@@ -73,8 +73,8 @@
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <h3>📦 开箱即用 · 数据 100% 留在本机</h3>
-      随包内置官方 <strong>Pi v1.6.0（Codemode 常开）</strong>、Chromium 与 Go/SQLite 控制面，免装 Node/npm/Chrome/Pi。支持 API Key 与 <strong>ChatGPT / Claude / Copilot / Kimi / Grok</strong> 订阅登录，所有聊天、记忆与密钥绝不离开你的电脑。
+      <h3>📦 开箱即用 · 本地存储，按需调用模型</h3>
+      随包内置官方 <strong>Pi（普通任务支持 Codemode）</strong>、Chromium 与 Go/SQLite 控制面，免装 Node/npm/Chrome/Pi。支持 API Key 与 <strong>ChatGPT / Claude / Copilot / Kimi / Grok</strong> 订阅登录，也可选用 Antigravity ACP（需单独配置 agy）。外部模型会收到发送给它的提示词、相关代码、工具结果和记忆参考。
     </td>
     <td width="50%" valign="top">
       <h3>👀 看得见、插得进、停得住</h3>
@@ -100,7 +100,7 @@
 | **复杂大任务** | 单个上下文从头硬扛，容易顾此失彼 | 协调员按职责拆成 DAG（1–8 步 + 可选审查门），前后端并行写码，工作区写租约防互踩 |
 | **模型与成本** | 通常全局只能切一个模型 | **逐 Bot 独立选服务商、模型、推理强度与 GPT Fast**；简单活省钱、硬骨头用强模型 |
 | **做到一半想改** | 往往只能整轮中止重来 | 运行中直接 **Steer 补充**；**单停某个 Bot** 不伤队友；**继续 / 改派**保留已写进度 |
-| **经验是否沉淀** | 下次开新对话又从零教起 | Bot 自主记录与检索经验（CAS 纠错、跨项目随 Bot 走），项目知识与私有经验严格隔离 |
+| **经验是否沉淀** | 下次开新对话又从零教起 | Bot 自主记录与检索经验（CAS 纠错、跨项目默认只自动提示引用），项目知识与私有经验严格隔离 |
 | **Prompt 缓存** | 依赖会话碰运气，统计不透明 | 固定前缀 + 实测热缓存窗口续用 + 可选保活；每轮显示真实总 Token 与缓存命中率 |
 | **使用场景** | 必须守在电脑前 | **macOS 桌面 + Android 纯原生客户端**（扫码/HTTPS）+ **Linux SSH 远程工程** |
 
@@ -142,7 +142,7 @@
 再打开 **设置 → 模型与角色**，为要上场的成员选择服务商与模型、勾选启用并保存。
 
 ### 3. 打开本地文件夹，直接开干
-1. 点击侧栏 `+` 或按 <kbd>⌘</kbd> + <kbd>O</kbd> 选择本地文件夹——**文件夹就是项目**，代码留在原地，不上传也不复制。
+1. 点击侧栏 `+` 或按 <kbd>⌘</kbd> + <kbd>O</kbd> 选择本地文件夹——**文件夹就是项目**，直接使用原目录，无需预先上传整个仓库。
 2. 在输入框底栏选择发给 **团队（由协调员统筹）** 或 **某个 Bot**，旁边可即时切换模型、推理强度和权限模式。
 3. 描述你想交付的结果，回车发送。
 
@@ -173,7 +173,7 @@
 
 ### 记忆、技能、工作流与 Loop
 
-- **自主经验记忆**：Bot 在干活时自主记录、召回与纠错（CAS 并发保护、保留来源与工作区依据，不打扰你审批）。经验跟 Bot 跨项目走，本项目优先；可在「设置 → 技能与记忆」随时检索、修正或归档。详见 [记忆机制](docs/MEMORY.md)。
+- **自主经验记忆**：Bot 在干活时自主记录、召回与纠错（CAS 并发保护、保留来源与工作区依据，不打扰你审批）。用户确认的核心事实进入 `project_core`。跨项目经验按接收项目设置：默认 `ref_only` 只自动提示引用，同一 Bot 仍可主动取原文；`summary` 允许强匹配摘要，`off` 禁止跨项目召回。可在「设置 → 技能与记忆」随时检索、修正或归档。详见 [记忆机制](docs/MEMORY.md)。
 - **Skills**：在设置中编写或导入技能，可限定项目或特定 Bot；对话里输入 `/技能名` 即刻调用。
 - **工作流（Workflows）**：将常用的「谁做什么、谁等谁」保存为全局 DAG 流程模板，协调员遇到匹配任务时自动选用或由你点名触发。
 - **Loop 自治循环**：让单个 Bot 或整套工作流按固定间隔或次数重复运行，支持完成条件与结束时间（仅在 App 运行期间执行）。
@@ -220,7 +220,7 @@
 
 代码躺在远端 Linux 服务器或开发机上？直接在 BotsTeam 打开远程工程，体验和本地项目几乎一致：
 
-- **极简远端架构**：文件、Git、Shell 和构建全在远端执行；**Pi 引擎、模型请求、API Key、调度与聊天历史全部留在本机**。远端只自动安装一个与 App 版本锁定的小型 Go Helper，**无需安装 Node 或 Pi**。
+- **极简远端架构**：文件、Git、Shell 和构建全在远端执行；**Pi 或支持 SSH 的 ACP 在本机运行，由本机向配置的模型服务发起请求**，不用把模型密钥交给 SSH 主机。远端只自动安装一个与 App 版本锁定的小型 Go Helper，**无需安装 Node 或 Pi**。
 - **平台与安全**：支持 Linux `amd64` / `arm64`；首次连接分别确认主机指纹与 Helper 安装；SSH 密码/口令仅加密保存在本机，永不导出。
 - **一键免密 & 智能重连**：已连接的密码主机支持一键配置 App 专用 `ed25519` 免密登录；网络断开时清晰提示 `SSH not connected` 并提供 **重新连接 SSH · 继续**，仅在遇到新指纹或缺少密码时才停下询问你。
 - **远端 Web 穿透预览**：远端启动的 `127.0.0.1:PORT` 开发服务经授权后自动通过 SSH `direct-tcpip` 转发到本机内置 Chromium 浏览器，**无需把端口暴露到公网或局域网**。
@@ -267,13 +267,16 @@
 
 ### 三条硬核工程原则
 
-1. **Go 是唯一调度者**：任务队列、依赖拓扑、工作区写租约、权限审批、持久化事件与恢复全部由 Go + SQLite 负责；Pi 只专注模型与工具执行循环，绝不存在两套代理框架互相打架。
+1. **Go 是唯一调度者**：任务队列、依赖拓扑、工作区写租约、权限审批、持久化事件与恢复全部由 Go + SQLite 负责；Pi RPC 或 Antigravity ACP 负责各自的模型与工具循环。
 2. **只报告真实发生的事**：改动文件清单来自引擎实际观测到的写入，不是模型自报；Token、缓存率与模型容量无法确认时明确标为未知，绝不猜 `0`。
 3. **失败绝不盲目重放**：文件写入、Shell 与桌面输入从不自动重放；模型瞬时网络错误由 Pi 原生有界重试，成员彻底失败时由协调员接手体面收尾。
+
+自动审查门只检查已有交付、文件和证据，不执行命令、写文件、控制浏览器或桌面。Pi 本地与 SSH、ACP SSH 支持该模式。当前本地 ACP 无法保证原生工具强制只读，因此拒绝自动审查，不自动改派；普通 reviewer 的实施任务不受这项限制。
 
 ### 数据位置、网络与安全说明
 
 - **本地数据存储**：macOS 默认存放在 `~/Library/Application Support/BotsTeam/`（若 App 旁已有历史 `botsteam.db` 则原地继续使用）。
+- **历史边界**：本地存储不等于离线推理。归档或收紧跨项目策略不能撤回已发送的请求、已有聊天记录或模型上下文。
 - **权限分级与撤销**：输入框底栏提供 **每次询问 / 允许项目编辑 / 信任项目** 三档预设及 **11 项能力细粒度自定义**；所有授权绑定「项目 + 实际目录 + 能力」，随时一键撤销。
 - **网络访问隔离**：后端默认监听 `0.0.0.0:8099`。**仅真实本机 loopback 请求免登录**；局域网与公网访问必须显式开启远程访问并认证，且局域网明文仅接受已扫码配对的设备。若只想纯本机使用，设置环境变量 `BOTSTEAM_ADDR=127.0.0.1:8099` 即可。
 - **凭据加密**：Android 端使用 Keystore AES-256-GCM 加密连接凭据；本机 SSH 密码与密钥口令加密存储且不外传；服务商 OAuth/Key 仅存 `0600` 私有文件。
@@ -285,7 +288,7 @@
 
 ## 源码构建与开发
 
-**技术栈**：`Go + SQLite (WAL)` 控制面 · 官方 `Pi Coding Agent v1.6.0 (RPC)` 编码引擎 · `Electron 43 / Chromium` 桌面宿主 + 原生 JS 前端 · `Java` 原生 Android 客户端。
+**技术栈**：`Go + SQLite (WAL)` 控制面 · 官方 `Pi Coding Agent v1.8.0 (RPC)` 或可选 `Antigravity (ACP)` · `Electron 43 / Chromium` 桌面宿主 + 原生 JS 前端 · `Java` 原生 Android 客户端。
 
 ### macOS 本地构建与打包
 

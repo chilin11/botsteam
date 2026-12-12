@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"botsteam/internal/safefile"
 	"botsteam/internal/sshmcp"
 )
 
@@ -25,11 +26,14 @@ func sshGuard(input io.Reader, output io.Writer, coordinator bool) error {
 }
 
 func TestSSHGuardGrantsOnlyExactRemoteTools(t *testing.T) {
-	allowed := []string{"mcp_botsteam-ssh_ssh_list", "mcp_botsteam-ssh_ssh_read", "mcp_botsteam-ssh_ssh_write", "mcp_botsteam-ssh_ssh_edit", "mcp_botsteam-ssh_ssh_command", "mcp_botsteam-ssh_ssh_grep", "mcp_botsteam-ssh_ssh_find"}
+	var allowed []string
+	for _, tool := range sshmcp.WorkspaceToolNames() {
+		allowed = append(allowed, "mcp_"+sshServerName+"_"+tool)
+	}
 	for _, set := range []struct {
 		names []string
 		allow bool
-	}{{allowed, true}, {[]string{"read_file", "write_file", "run_command", "grep_search", "list_dir", "invoke_subagent", "browser", "mcp_other_ssh_read", "mcp_botsteam-ssh_ssh_read_all", ""}, false}} {
+	}{{allowed, true}, {[]string{"call_mcp_tool", "read_file", "write_file", "run_command", "grep_search", "list_dir", "invoke_subagent", "browser", "mcp_other_ssh_read", "mcp_botsteam-ssh_ssh_read_all", ""}, false}} {
 		for _, name := range set.names {
 			raw, _ := json.Marshal(map[string]any{"toolCall": map[string]string{"name": name}})
 			var out bytes.Buffer
@@ -72,12 +76,15 @@ func TestSSHRuntimeEligibility(t *testing.T) {
 		{"future", "darwin", "2.0.0", true, nil},
 		{"missing", "darwin", "", false, ErrNotInstalled},
 		{"empty version", "darwin", "", true, ErrNotInstalled},
-		{"windows", "windows", "1.5.27", true, errSSHACPHost},
+		{"windows", "windows", "1.5.27", true, nil},
 		{"linux", "linux", "1.5.27", true, errSSHACPHost},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := NewManager(t.TempDir())
 			m.hostOS = tc.host
+			if tc.host == "windows" {
+				m.testIsolation = func() IsolationStatus { return isolationReady }
+			}
 			if tc.installed {
 				installSSHRuntimeFixture(t, m, tc.version)
 			}
@@ -137,8 +144,8 @@ func installSSHRuntimeFixture(t *testing.T, m *Manager, version string) string {
 
 func sshRuntime(t *testing.T) (*Manager, string) {
 	t.Helper()
-	if runtime.GOOS != "darwin" {
-		t.Skip("SSH command construction is macOS-only")
+	if !supportsSSHHost(runtime.GOOS) {
+		t.Skip("SSH command construction needs a supported host")
 	}
 	m := NewManager(t.TempDir())
 	return m, installSSHRuntimeFixture(t, m, "1.5.27")
@@ -146,7 +153,7 @@ func sshRuntime(t *testing.T) (*Manager, string) {
 
 func privatePolicyFixture(t *testing.T) string {
 	t.Helper()
-	d, err := os.MkdirTemp(t.TempDir(), "policy-")
+	d, err := safefile.CreatePrivateDir(t.TempDir(), "policy-")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -273,8 +280,20 @@ func TestSSHAuthenticationIsTheAccountSignIn(t *testing.T) {
 func checkFixtureSSHTools(params json.RawMessage) error {
 	var p struct {
 		Servers []stdioMCPServer `json:"mcpServers"`
+		Meta    struct {
+			Antigravity struct {
+				EagerServers []string `json:"eagerMcpServers"`
+			} `json:"antigravity"`
+		} `json:"_meta"`
 	}
 	if json.Unmarshal(params, &p) == nil {
+		var names []string
+		for _, server := range p.Servers {
+			names = append(names, server.Name)
+		}
+		if !slices.Equal(p.Meta.Antigravity.EagerServers, names) {
+			return errors.New("SSH session must eagerly load exactly its bound MCP servers")
+		}
 		p.Servers = slices.DeleteFunc(p.Servers, func(s stdioMCPServer) bool { // BotsTeam's own member tools
 			return s.Name == sshmcp.MemberServerName && len(s.Args) == 2 && s.Args[0] == coordinatorRelayCommand
 		})
@@ -308,4 +327,78 @@ func checkFixtureSSHTools(params json.RawMessage) error {
 		return fmt.Errorf("unexpected tools available to agy: %v", names)
 	}
 	return nil
+}
+
+func TestSSHWorkspaceRelayBoundToReadOnlyRun(t *testing.T) {
+	path, stop, err := sshmcp.Host(t.Context(), sshmcp.Allow{Files: true, Shell: true, ReadOnly: true}, func(_ context.Context, name string, _ json.RawMessage) (any, error) {
+		if name != "ssh_list" {
+			t.Errorf("unauthorized callback %s", name)
+			return nil, errors.New("unexpected call")
+		}
+		return []string{"remote-fixture"}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	server, err := sshServer(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS == "windows" {
+		if _, err := coordinatorServer(path); err == nil {
+			t.Fatal("accepted workspace endpoint as coordinator")
+		}
+	}
+	call := func(name string) (string, error) {
+		var out bytes.Buffer
+		input := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":%q}}`+"\n", name)
+		handled, err := HelperMain(append([]string{server.Command}, server.Args...), strings.NewReader(input), &out)
+		if !handled {
+			t.Fatal("not a helper")
+		}
+		return out.String(), err
+	}
+	if raw, err := call("ssh_list"); err != nil || !strings.Contains(raw, "remote-fixture") {
+		t.Fatalf("list: %v %s", err, raw)
+	}
+	if raw, err := call("ssh_command"); err != nil || !strings.Contains(raw, "Unknown workspace tool") {
+		t.Fatalf("read-only: %v %s", err, raw)
+	}
+	stop()
+	if _, err = call("ssh_list"); err == nil {
+		t.Fatal("revoked endpoint still usable")
+	}
+}
+
+func TestWindowsSSHAccountAdmission(t *testing.T) {
+	m := NewManager(t.TempDir())
+	m.hostOS = "windows"
+	installSSHRuntimeFixture(t, m, "2.0.0")
+	m.testIsolation = func() IsolationStatus { return isolationUnapproved }
+	if caps := m.capabilities(false); caps.SSHACP || caps.SSHReason == "" {
+		t.Fatal("unverified image without consent advertised SSH")
+	}
+	if err := m.SetLocalAccountConsent(true); err != nil {
+		t.Fatal(err)
+	}
+	if caps := m.capabilities(false); !caps.SSHACP || caps.SSHReason != "" {
+		t.Fatal(caps)
+	}
+	if m.AccountReady() {
+		t.Fatal("consent alone is not sign-in")
+	}
+}
+
+func TestWindowsSSHHookQuoting(t *testing.T) {
+	path := `C:\Program Files (x86)\A & B\BotsTeam.exe`
+	cmd, err := sshHookCommand("windows", path)
+	if err != nil || !strings.Contains(cmd, `"`+path+`" `+runGuardCommand) || !strings.Contains(cmd, `{"decision":"deny"}`) {
+		t.Fatal(cmd, err)
+	}
+	for _, bad := range []string{`x%PATH%`, `x!temp!`, `x"`, "a\nb"} {
+		if _, err := sshHookCommand("windows", bad); err == nil {
+			t.Fatal(bad)
+		}
+	}
 }

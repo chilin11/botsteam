@@ -784,14 +784,7 @@ func (e *Engine) emit(ctx context.Context, taskID, runID, kind, payload string) 
 	if err != nil {
 		return err
 	}
-	e.subMu.RLock()
-	defer e.subMu.RUnlock()
-	for ch := range e.subscribers {
-		select {
-		case ch <- *ev:
-		default:
-		}
-	}
+	e.publishCommittedEvent(ev)
 	return nil
 }
 

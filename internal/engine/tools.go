@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"botsteam/internal/core"
+	"botsteam/internal/permissions"
+	"botsteam/internal/store"
 )
 
 // ListSkills returns all skills for the specified project and employee.
@@ -27,7 +29,12 @@ func (e *Engine) RuntimeTool(ctx context.Context, taskID, name string, args json
 	if taskID == "" {
 		return nil, errors.New("task_id required")
 	}
-	t, err := e.store.GetTask(ctx, taskID)
+	load := e.store.GetTask
+	switch name {
+	case "memory_search", "memory_save", "memory_forget", "task_history", "skill_list", "skill_read", "skill_save":
+		load = e.store.GetTaskIdentity
+	}
+	t, err := load(ctx, taskID)
 	if err != nil {
 		return nil, err
 	}
@@ -35,6 +42,9 @@ func (e *Engine) RuntimeTool(ctx context.Context, taskID, name string, args json
 		return nil, fmt.Errorf("task %s not found", taskID)
 	}
 
+	if t.Kind == core.TaskKindReview && !permissions.ReviewTool(name) {
+		return nil, errors.New("tool disabled for read-only review gate")
+	}
 	if name == "team_list" || name == "delegate_task" || name == "delegate_tasks" {
 		ctx = e.acpToolContext(ctx, t)
 	}
@@ -65,12 +75,12 @@ func (e *Engine) RuntimeTool(ctx context.Context, taskID, name string, args json
 		return result, err
 	case "memory_save":
 		if t.ReadOnly {
-			return nil, errors.New("memory_save is disabled for read-only tasks")
+			return nil, errors.Join(store.ErrMemoryDenied, errors.New("memory_save is disabled for read-only tasks"))
 		}
 		return e.proposeMemory(ctx, t, args)
 	case "memory_forget":
 		if t.ReadOnly {
-			return nil, errors.New("memory_forget is disabled for read-only tasks")
+			return nil, errors.Join(store.ErrMemoryDenied, errors.New("memory_forget is disabled for read-only tasks"))
 		}
 		return e.forgetMemory(ctx, t, args)
 	case "task_history":

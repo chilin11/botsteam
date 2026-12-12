@@ -153,7 +153,7 @@ func (s *Server) serveRuntimeFile(ctx context.Context, w http.ResponseWriter, r 
 	if !normalizeToolRequest(w, req.Name, &req.Args) {
 		return
 	}
-	cap, resource, reason, err := s.builtinPermission(run, req.Name, req.Args)
+	cap, resource, reason, err := s.builtinPermissionContext(ctx, run, req.Name, req.Args)
 	if err != nil {
 		writeError(w, 403, err.Error())
 		return

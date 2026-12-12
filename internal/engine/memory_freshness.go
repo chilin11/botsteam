@@ -73,21 +73,45 @@ func memoryPathRefs(text, root string) []string {
 // checked only for this project's own local memories; age applies to every
 // unverified Bot record.
 func (e *Engine) memoryFreshnessCheck(ctx context.Context, projectID string) func(core.MemoryEntry) *memoryFreshness {
-	root := ""
-	if p, _ := e.store.GetProject(ctx, projectID); p != nil && !core.IsDirectorylessProject(p) && !p.Workspace.IsRemote() && filepath.IsAbs(p.RootPath) {
-		root = filepath.Clean(p.RootPath) // the declared path is the one records quote
+	p, _ := e.store.GetProject(ctx, projectID)
+	root := memoryLocalRoot(p, projectID)
+	return func(m core.MemoryEntry) *memoryFreshness { return memoryFreshnessOf(m, projectID, root, time.Now()) }
+}
+
+func memoryLocalRoot(p *core.Project, projectID string) string {
+	if p != nil && p.ID == projectID && !core.IsDirectorylessProject(p) && !p.Workspace.IsRemote() && filepath.IsAbs(p.RootPath) {
+		return filepath.Clean(p.RootPath) // the declared path is the one records quote
 	}
+	return ""
+}
+
+// One checker per prompt or result set, never retained between requests.
+func newMemoryFreshnessCheck(p *core.Project, projectID string) func(core.MemoryEntry) *memoryFreshness {
+	root := memoryLocalRoot(p, projectID)
+	now := time.Now()
+	missing := map[string]bool{}
 	return func(m core.MemoryEntry) *memoryFreshness {
-		return memoryFreshnessOf(m, projectID, root, time.Now())
+		return checkMemoryFreshness(m, projectID, root, now, missing)
 	}
 }
 
 func memoryFreshnessOf(m core.MemoryEntry, projectID, root string, now time.Time) *memoryFreshness {
+	return checkMemoryFreshness(m, projectID, root, now, map[string]bool{})
+}
+func checkMemoryFreshness(m core.MemoryEntry, projectID, root string, now time.Time, missing map[string]bool) *memoryFreshness {
 	f := &memoryFreshness{}
 	if root != "" && m.ProjectID == projectID {
 		for _, rel := range memoryPathRefs(m.Title+"\n"+m.Content, root) {
-			if _, err := os.Lstat(filepath.Join(root, filepath.FromSlash(rel))); os.IsNotExist(err) && len(f.MissingPaths) < 3 {
+			path := filepath.Join(root, filepath.FromSlash(rel))
+			if _, seen := missing[path]; !seen {
+				_, err := os.Lstat(path)
+				missing[path] = os.IsNotExist(err)
+			}
+			if missing[path] {
 				f.MissingPaths = append(f.MissingPaths, store.BoundText(rel, 256))
+				if len(f.MissingPaths) == 3 {
+					break
+				}
 			}
 		}
 	}

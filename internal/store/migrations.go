@@ -60,8 +60,13 @@ func (s *Store) migrateV2() error {
 			}
 		}
 	}
-	_, err = tx.Exec(`
+	_, err = tx.Exec(memoryPolicySchema + memoryFeedbackSchema + `
+ CREATE INDEX IF NOT EXISTS ix_memory_boundary ON events(id DESC,task_id) WHERE type='memory_boundary';
  CREATE TABLE IF NOT EXISTS memory_revisions (memory_id TEXT NOT NULL, revision INTEGER NOT NULL, snapshot_json TEXT NOT NULL, PRIMARY KEY(memory_id,revision), FOREIGN KEY(memory_id) REFERENCES memories(id));
+ CREATE TABLE IF NOT EXISTS memory_editors (
+   memory_id TEXT NOT NULL, revision INTEGER NOT NULL, editor_type TEXT NOT NULL CHECK(editor_type IN ('user','bot')), employee_id TEXT NOT NULL,
+   PRIMARY KEY(memory_id,revision), FOREIGN KEY(memory_id,revision) REFERENCES memory_revisions(memory_id,revision) ON DELETE CASCADE
+ );
  CREATE TABLE IF NOT EXISTS handoff_revisions (task_id TEXT NOT NULL, revision INTEGER NOT NULL, snapshot_json TEXT NOT NULL, PRIMARY KEY(task_id,revision), FOREIGN KEY(task_id) REFERENCES tasks(id));
  CREATE TABLE IF NOT EXISTS skills (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), employee_id TEXT NOT NULL REFERENCES employees(id), name TEXT NOT NULL, description TEXT NOT NULL, body TEXT NOT NULL, revision INTEGER NOT NULL, active INTEGER NOT NULL, created_at DATETIME NOT NULL, updated_at DATETIME NOT NULL, UNIQUE(project_id,employee_id,name));
  CREATE TABLE IF NOT EXISTS skill_revisions (skill_id TEXT NOT NULL REFERENCES skills(id), revision INTEGER NOT NULL, snapshot_json TEXT NOT NULL, PRIMARY KEY(skill_id,revision));
@@ -96,7 +101,7 @@ func (s *Store) migrateV2() error {
 }
 
 func (s *Store) snapshotLegacyMemories() error {
-	rows, err := s.db.Query(`SELECT ` + memoryColumns + ` FROM memories`)
+	rows, err := s.db.Query(`SELECT ` + memoryColumns + ` FROM memories WHERE NOT EXISTS (SELECT 1 FROM memory_revisions r WHERE r.memory_id=memories.id AND r.revision=memories.revision)`)
 	if err != nil {
 		return err
 	}

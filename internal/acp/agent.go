@@ -53,14 +53,15 @@ func (r *ringBuffer) String() string {
 }
 
 type agentProc struct {
-	sup        *process.Supervisor
-	stdin      io.WriteCloser
-	conn       *conn
-	stderr     *ringBuffer
-	tmp        string
-	account    *Manager
-	sshBinding string // absent for local tools; revoked before this process is stopped
-	version    string
+	sup           *process.Supervisor
+	stdin         io.WriteCloser
+	conn          *conn
+	stderr        *ringBuffer
+	tmp           string
+	account       *Manager
+	releasePolicy func()
+	sshBinding    string // absent for local tools; revoked before this process is stopped
+	version       string
 	// capabilities from initialize
 	appendPrompt bool
 	resume       bool
@@ -117,6 +118,27 @@ func (m *Manager) environment(base []string, tmp string) []string {
 	return append(env, "AGY_CLI_DISABLE_AUTO_UPDATE=true", "TMPDIR="+tmp, "TMP="+tmp, "TEMP="+tmp, "NO_COLOR=1")
 }
 
+func (m *Manager) prepareAgentEnvironment(cmd *exec.Cmd, tmp, sshBinding string) error {
+	cmd.Env = m.environment(cmd.Env, tmp)
+	if sshBinding != "" {
+		if sshBinding != filepath.Join(tmp, sshBindingFile) || !filepath.IsAbs(tmp) || !privateDir(tmp) {
+			return errors.New("invalid SSH Run binding path")
+		}
+		if err := m.scopeSSHEnvironment(cmd, tmp); err != nil {
+			return err
+		}
+	}
+	if err := m.protect(cmd); err != nil {
+		return err
+	}
+	// Windows account isolation strips every inherited BOTSTEAM_* variable.
+	// Only reintroduce this Run's host-created binding after that sanitation.
+	if sshBinding != "" {
+		cmd.Env = append(cmd.Env, sshBindingEnv+"="+sshBinding)
+	}
+	return nil
+}
+
 // start launches `antigravity acp` in cwd and completes the ACP handshake.
 func (m *Manager) start(ctx context.Context, cwd string, handler Handler) (*agentProc, error) {
 	return m.startMode(ctx, cwd, handler, startOptions{})
@@ -150,11 +172,7 @@ func (m *Manager) startMode(ctx context.Context, cwd string, handler Handler, op
 		return nil, err
 	}
 	cmd.Dir = cwd
-	cmd.Env = m.environment(cmd.Env, tmp)
-	if sshBinding != "" {
-		cmd.Env = append(cmd.Env, sshBindingEnv+"="+sshBinding)
-	}
-	if err = m.protect(cmd); err != nil {
+	if err = m.prepareAgentEnvironment(cmd, tmp, sshBinding); err != nil {
 		os.RemoveAll(tmp)
 		return nil, err
 	}
@@ -171,15 +189,28 @@ func (m *Manager) startMode(ctx context.Context, cwd string, handler Handler, op
 	}
 	stderr := &ringBuffer{}
 	cmd.Stderr = stderr
+	var releasePolicy func()
+	if opts.ssh {
+		releasePolicy, err = pinSSHPolicy(cwd, tmp, opts.coordinator, opts.delivery)
+		if err != nil {
+			_ = stdin.Close()
+			_ = stdout.Close()
+			_ = os.RemoveAll(tmp)
+			return nil, err
+		}
+	}
 	sup, err := m.startAccountProcess(cmd)
 	if err != nil {
+		if releasePolicy != nil {
+			releasePolicy()
+		}
 		os.RemoveAll(tmp)
 		if errors.Is(err, ErrIsolationUnverified) {
 			return nil, err
 		}
 		return nil, errors.New("could not start the Antigravity runtime")
 	}
-	p := &agentProc{sup: sup, stdin: stdin, stderr: stderr, tmp: tmp, account: m, sshBinding: sshBinding}
+	p := &agentProc{sup: sup, stdin: stdin, stderr: stderr, tmp: tmp, account: m, sshBinding: sshBinding, releasePolicy: releasePolicy}
 	p.conn = m.newConn(stdout, stdin, handler)
 	if opts.onPhase != nil {
 		opts.onPhase("initializing_protocol")
@@ -248,7 +279,27 @@ func (p *agentProc) stop() error {
 	case <-time.After(1500 * time.Millisecond):
 	}
 	err := p.sup.Stop(ctx)
-	p.account.cleanupAfterProcess(p.tmp, p.sup.Done(), p.sup.CleanupError, err)
+	result := p.sup.CleanupError
+	if release := p.releasePolicy; release != nil {
+		if err == nil {
+			release()
+		} else {
+			// Do not unlock the policy until the whole Job is confirmed stopped.
+			result = func() error {
+				final := p.sup.CleanupError()
+				if final == nil {
+					release()
+				} else {
+					r := p.account.root()
+					r.mu.Lock()
+					r.runtimeQuarantine = append(r.runtimeQuarantine, release)
+					r.mu.Unlock()
+				}
+				return final
+			}
+		}
+	}
+	p.account.cleanupAfterProcess(p.tmp, p.sup.Done(), result, err)
 	return err
 }
 
@@ -426,6 +477,18 @@ func (m *Manager) refreshLeased(ctx context.Context) (state Status, retErr error
 		err = nil
 	default:
 		cache.Error = bound(err.Error(), 300)
+	}
+	// A model probe can discover an out-of-band sign-out or identity change.
+	// Never reuse the previous identity's successful quota after that point.
+	old := m.readProbe()
+	if cache.SignedIn != nil && (!*cache.SignedIn || (old.Account != "" && !strings.EqualFold(old.Account, cache.Account))) {
+		r := m.root()
+		r.pool.mu.Lock()
+		clearErr := m.clearQuotaLocked()
+		r.pool.mu.Unlock()
+		if clearErr != nil {
+			err = errors.Join(err, clearErr)
+		}
 	}
 	m.writeProbe(cache)
 	return m.Status(), err

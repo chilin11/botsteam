@@ -82,11 +82,19 @@ func TestCoordinatorMCPNewResumeCoexistsAndRebinds(t *testing.T) {
 			Meta    struct {
 				Antigravity struct {
 					SystemPrompt struct{ Append string } `json:"systemPrompt"`
+					EagerServers []string                `json:"eagerMcpServers"`
 				} `json:"antigravity"`
 			} `json:"_meta"`
 		}
 		if !ok || json.Unmarshal(body, &req) != nil || mustJSON(want) != mustJSON(req.Servers) || strings.Contains(string(body), "BOTSTEAM_RUN_TOKEN") {
 			t.Fatalf("%s: %s", method, body)
+		}
+		var eager []string
+		if i == 1 {
+			eager = []string{sshServerName, sshmcp.CoordinatorServerName}
+		}
+		if got := req.Meta.Antigravity.EagerServers; !slices.Equal(got, eager) {
+			t.Fatalf("%s: eager servers %v, want %v", method, got, eager)
 		}
 		appendPrompt := req.Meta.Antigravity.SystemPrompt.Append
 		for _, hint := range []string{

@@ -7,11 +7,37 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
+	"strings"
+
+	"botsteam/internal/safefile"
 )
 
 const sshBindingEnv = "BOTSTEAM_ACP_SSH_BINDING"
 const sshBindingFile = "ssh-session.json"
+
+// SSH and quota checks need no native developer tools. Do not pass through the host's agent
+// sockets, cloud credentials, shell startup scripts, or arbitrary search paths.
+// System paths and account-specific values are added by the Windows launcher.
+func windowsServiceBase(env []string, shared bool) []string {
+	out := make([]string, 0, 20)
+	for _, kv := range env {
+		key, _, ok := strings.Cut(kv, "=")
+		if !ok {
+			continue
+		}
+		switch strings.ToUpper(key) {
+		case "TMP", "TEMP", "TMPDIR", "NO_COLOR", "AGY_CLI_DISABLE_AUTO_UPDATE", "LANG", "LC_ALL", "TZ", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR":
+			out = append(out, kv)
+		case "USERPROFILE", "HOME", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA":
+			if shared {
+				out = append(out, kv)
+			}
+		}
+	}
+	return out
+}
 
 type sshRunBinding struct {
 	SessionID   string `json:"session_id"`
@@ -38,10 +64,21 @@ func readSSHRunBinding(path string) sshRunBinding {
 		return sshRunBinding{}
 	}
 	st, err := os.Lstat(path)
-	if err != nil || !st.Mode().IsRegular() || st.Mode().Perm() != 0600 || st.Size() > 512 {
+	if err != nil || !safefile.PrivateRegular(path, st) || (runtime.GOOS != "windows" && st.Mode().Perm() != 0600) || st.Size() > 512 {
 		return sshRunBinding{}
 	}
-	raw, err := os.ReadFile(path)
+	f, err := os.Open(path)
+	if err != nil {
+		return sshRunBinding{}
+	}
+	defer f.Close()
+	if current, err := f.Stat(); err != nil || !os.SameFile(st, current) {
+		return sshRunBinding{}
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, 513))
+	if len(raw) > 512 {
+		return sshRunBinding{}
+	}
 	var binding sshRunBinding
 	if err != nil || json.Unmarshal(raw, &binding) != nil || !safeSessionID.MatchString(binding.SessionID) {
 		return sshRunBinding{}

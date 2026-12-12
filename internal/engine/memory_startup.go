@@ -9,55 +9,18 @@ import (
 	"slices"
 
 	"botsteam/internal/core"
+	"botsteam/internal/store"
 )
 
 const (
 	// memoryCoreBudget bounds the always-provided project_core block (JSON bytes).
-	memoryCoreBudget = 2048
+	memoryCoreBudget = core.MemoryCoreBudget
 	// Automatic recall: a few full references, then short cards the model can open.
 	memoryStartupFull        = 2
 	memoryStartupCards       = 2
 	memoryCardRepresentation = "card"
 	memoryCardSummaryRunes   = 120
-	// A cross-project or cross-environment hit is offered only on strong,
-	// anchored evidence (title or aliases with several matched terms).
-	memoryCrossMinTerms = 3
 )
-
-// attachCoreMemories adds the project's user-confirmed core facts (cf. Letta
-// memory blocks). They are re-sent only when new to this session context: a
-// fresh or rebuilt context, a recheck (e.g. after compaction), or a change.
-func (e *Engine) attachCoreMemories(ctx context.Context, t *core.Task, cp memoryCheckpoint, packet *memoryBoundary) error {
-	mems, err := e.store.CoreProjectMemories(ctx, t.ProjectID)
-	if err != nil {
-		return err
-	}
-	fingerprint := coreFingerprint(mems)
-	packet.next.Core = fingerprint
-	if fingerprint == "" || fingerprint == cp.Core && cp.Initialized && !cp.Refresh && !packet.Recheck {
-		return nil
-	}
-	freshness := e.memoryFreshnessCheck(ctx, t.ProjectID)
-	used := 2
-	for _, m := range mems {
-		row, ok := memoryForRecall(m, t, nil)
-		if !ok {
-			continue
-		}
-		row.Freshness = freshness(m)
-		if b, _ := json.Marshal(row); used+len(b)+1 > memoryCoreBudget {
-			row = memoryCardRow(row) // keep every core fact visible, at least as a card
-		}
-		b, _ := json.Marshal(row)
-		if used+len(b)+1 > memoryCoreBudget {
-			break
-		}
-		used += len(b) + 1
-		packet.Core = append(packet.Core, row)
-		addMemoryPin(&packet.next, row.ID, row.Revision)
-	}
-	return nil
-}
 
 func coreFingerprint(mems []core.MemoryEntry) string {
 	if len(mems) == 0 {
@@ -73,7 +36,7 @@ func coreFingerprint(mems []core.MemoryEntry) string {
 // attachStartupMemories offers this turn's relevant memories: up to two full
 // references, then summary cards, including strong hits from the Bot's other
 // projects or environments (marked by applicability, never as full text).
-func (e *Engine) attachStartupMemories(ctx context.Context, t *core.Task, p *core.Project, cp memoryCheckpoint, packet *memoryBoundary) error {
+func (e *Engine) attachStartupMemories(ctx context.Context, t *core.Task, p *core.Project, cp memoryCheckpoint, packet *memoryBoundary, coreMems []core.MemoryEntry, freshness func(core.MemoryEntry) *memoryFreshness) error {
 	env, query := memoryEnvironment(p), specificMemoryGoal(t)
 	if env == "" || env == "no-workspace" || query == "" {
 		return nil
@@ -87,14 +50,10 @@ func (e *Engine) attachStartupMemories(ctx context.Context, t *core.Task, p *cor
 		return err
 	}
 	skip := map[string]bool{}
-	for _, row := range packet.Core {
-		skip[row.ID] = true
+	for _, m := range coreMems {
+		skip[m.ID] = true
 	}
-	if coreMems, err := e.store.CoreProjectMemories(ctx, t.ProjectID); err == nil {
-		for _, m := range coreMems { // core facts are provided by project_core, never twice
-			skip[m.ID] = true
-		}
-	}
+	mems = slices.DeleteFunc(mems, func(m core.MemoryEntry) bool { return skip[m.ID] })
 	budget := memoryStartupBudget
 	if len(packet.Core) > 0 {
 		b, _ := json.Marshal(packet.Core)
@@ -102,6 +61,9 @@ func (e *Engine) attachStartupMemories(ctx context.Context, t *core.Task, p *cor
 	}
 	full, cards := 0, 0
 	offer := func(row recalledMemory, allowFull bool) {
+		if allowFull {
+			row.Representation = "full"
+		}
 		if allowFull && full < memoryStartupFull && packet.fits(row, budget) {
 			packet.References = append(packet.References, row)
 			addMemoryPin(&packet.next, row.ID, row.Revision)
@@ -114,11 +76,7 @@ func (e *Engine) attachStartupMemories(ctx context.Context, t *core.Task, p *cor
 			cards++
 		}
 	}
-	freshness := e.memoryFreshnessCheck(ctx, t.ProjectID)
 	for _, item := range freshFirst(mems, freshness) {
-		if skip[item.memory.ID] {
-			continue
-		}
 		row, ok := memoryForRecall(item.memory, t, nil)
 		if !ok {
 			continue
@@ -143,14 +101,32 @@ func (e *Engine) attachStartupMemories(ctx context.Context, t *core.Task, p *cor
 // offerCrossMemories finds the Bot's strongly matching memories that the
 // same-project, same-environment startup search excludes by design.
 func (e *Engine) offerCrossMemories(ctx context.Context, t *core.Task, env, query string, pins map[string]int, skip map[string]bool, offer func(recalledMemory) bool) error {
+	evidence := store.CrossMemoryEvidence(query)
+	if evidence == nil {
+		return nil
+	}
 	mems, err := e.store.SearchTaskMemories(ctx, t.ProjectID, t.AssignedEmployeeID, t.ID, query, 20)
 	if err != nil {
 		return err
 	}
+	policy, _ := e.store.ProjectMemoryPolicy(ctx, t.ProjectID) // errors fail closed to off
 	names := map[string]string{}
 	for _, m := range mems {
-		if skip[m.ID] || pins[m.ID] == m.Revision || m.ProjectID == t.ProjectID && m.SourceEnvironment == env || !strongAnchoredMatch(m.Retrieval) {
+		if skip[m.ID] || pins[m.ID] == m.Revision || m.ProjectID == t.ProjectID && m.SourceEnvironment == env || !evidence(m) {
 			continue
+		}
+		if m.ProjectID != "" && m.ProjectID != t.ProjectID {
+			switch policy.CrossProject {
+			case store.MemorySummary: // explicit opt-in
+			case store.MemoryRefOnly:
+				skip[m.ID] = true
+				if !offer(compactReference(m)) {
+					return nil
+				}
+				continue
+			default:
+				continue
+			}
 		}
 		if _, seen := names[m.ProjectID]; !seen && m.ProjectID != "" && m.ProjectID != t.ProjectID {
 			names[m.ProjectID] = e.memoryProjectName(ctx, m.ProjectID)
@@ -168,18 +144,14 @@ func (e *Engine) offerCrossMemories(ctx context.Context, t *core.Task, env, quer
 	return nil
 }
 
-func strongAnchoredMatch(match *core.MemoryMatch) bool {
-	if match == nil || match.Method != "keyword" || len(match.MatchedTerms) < memoryCrossMinTerms {
-		return false
-	}
-	return slices.Contains(match.Fields, "title") || slices.Contains(match.Fields, "aliases")
-}
-
 // memoryCardRow is a short summary: enough to judge relevance, not to rely on.
 func memoryCardRow(row recalledMemory) recalledMemory {
+	if row.Representation == refOnly {
+		return row
+	}
 	summary := []rune(row.Content)
 	if len(summary) > memoryCardSummaryRunes {
-		summary = append(summary[:memoryCardSummaryRunes], '…')
+		summary = append(summary[:memoryCardSummaryRunes-1], '…')
 	}
 	return recalledMemory{ID: row.ID, Revision: row.Revision, Scope: row.Scope, ProjectID: row.ProjectID, LearnedIn: row.LearnedIn,
 		Trust: row.Trust, Kind: row.Kind, Title: row.Title, Content: string(summary), Verification: row.Verification,

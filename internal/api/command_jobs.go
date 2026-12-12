@@ -145,7 +145,8 @@ func (s *Server) ServeRuntimeCommandJob(ctx context.Context, w http.ResponseWrit
 		writeCommandJobResult(w, engine.CommandJobResult{}, engine.ErrCommandJobUnsupported)
 		return
 	}
-	project, err := s.store.GetProject(ctx, run.ProjectID)
+	ctx = s.withRuntimeProject(ctx, run.ProjectID)
+	project, err := s.runtimeProject(ctx, run.ProjectID)
 	if err != nil || project == nil || remoteProject(project) || core.IsDirectorylessProject(project) {
 		writeCommandJobResult(w, engine.CommandJobResult{}, engine.ErrCommandJobUnsupported)
 		return
@@ -186,7 +187,7 @@ func (s *Server) ServeRuntimeCommandJob(ctx context.Context, w http.ResponseWrit
 			writeError(w, 403, "project directory changed or is unavailable")
 			return
 		}
-		capability, resource, reason, authErr := s.builtinPermission(run, "bash", req.Args)
+		capability, resource, reason, authErr := s.builtinPermissionContext(ctx, run, "bash", req.Args)
 		if authErr != nil {
 			writeError(w, 403, "Bash permission unavailable")
 			return

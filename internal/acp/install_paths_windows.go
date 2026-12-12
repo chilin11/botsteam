@@ -1,11 +1,13 @@
 package acp
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"botsteam/internal/process"
@@ -147,14 +149,48 @@ func (m *Manager) windowsPreviousInstall() (installRecord, error) {
 	return prev.record, err
 }
 
+func (m *Manager) preflightRuntime(mf manifest) error {
+	current, err := m.readWindowsGeneration()
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, windows.ERROR_PATH_NOT_FOUND) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	_, err = m.windowsUpdatePolicy(current.record, installRecord{Version: mf.Version, SHA512: mf.SHA512})
+	return err
+}
+
+func (m *Manager) windowsUpdatePolicy(prev, rec installRecord) (bool, error) {
+	machine := windowsMachine(runtime.GOARCH)
+	approved := func(r installRecord) bool {
+		return m.isApprovedWindowsPin(windowsIsolationPin{"windows", windowsIsolationPolicy, r.Version, machine, strings.ToLower(r.SHA512)})
+	}
+	protect := approved(prev) || m.CompatibleWindowsRuntimeVersion() != ""
+	if protect && !approved(rec) {
+		return false, errIsolationDowngrade
+	}
+	return protect, nil
+}
+
 func (m *Manager) publishRuntime(staging string, rec installRecord) error {
 	prev, err := m.windowsPreviousInstall()
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
+	// Reject an isolation downgrade before moving any files, including a
+	// different image published under the same version. Recheck under the
+	// maintenance lock even if the installation changed during download.
+	protect, err := m.windowsUpdatePolicy(prev, rec)
+	if err != nil {
+		return err
+	}
+	if !versionPattern.MatchString(rec.Version) || rec.Path != m.executableName {
+		return errUnownedWindowsVersion
+	}
 	final := filepath.Join(m.dir, "versions", rec.Version)
 	var old, retired string
-	if prev.Version != "" {
+	if prev.Version == rec.Version {
 		old, retired, err = m.windowsRetireVersion(prev)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
@@ -172,9 +208,27 @@ func (m *Manager) publishRuntime(staging string, rec installRecord) error {
 	if err = os.Rename(staging, final); err != nil {
 		return errors.Join(err, restore())
 	}
-	if err = m.writeActiveInstall(rec); err != nil {
+	// Check the published path before switching active.json. A failed PE,
+	// digest, identity or metadata check follows the same rollback path.
+	ctx, cancel := context.WithTimeout(context.Background(), windowsIsolationDeadline)
+	defer cancel()
+	_, proof, status := m.pinWindowsImage(ctx, rec, func() {}, protect)
+	if proof == nil {
+		err = errors.New(status.IsolationReason)
+	} else {
+		err = m.writeActiveInstall(rec)
+		proof.close()
+	}
+	if err != nil {
 		moveErr := os.Rename(final, staging)
 		return errors.Join(err, moveErr, restore())
+	}
+	// Different versions coexist until the atomic active-record swap succeeds.
+	if prev.Version != "" && prev.Version != rec.Version {
+		_, retired, err = m.windowsRetireVersion(prev)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("Antigravity updated, but the previous version could not be retired: %w", err)
+		}
 	}
 	return m.removeWindowsRetired(retired)
 }

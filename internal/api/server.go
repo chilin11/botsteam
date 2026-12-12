@@ -164,12 +164,8 @@ func (s *Server) routes() {
 	// Team Interruption & Pivot Workflows
 	s.mux.HandleFunc("POST /api/team/stop", s.handleTeamStopAll)
 	s.mux.HandleFunc("POST /api/team/pivot", s.handleTeamPivot)
-	s.mux.HandleFunc("GET /api/memories", s.handleListMemories)
-	s.mux.HandleFunc("GET /api/memories/{id}", s.handleGetMemory)
-	s.mux.HandleFunc("POST /api/memories", s.handleCreateMemory)
-	s.mux.HandleFunc("POST /api/memories/{id}/review", s.handleReviewMemory)
-	s.mux.HandleFunc("POST /api/memories/{id}/helpful", s.handleMemoryHelpful)
-	s.mux.HandleFunc("GET /api/memories/{id}/revisions/{revision}", s.handleMemoryRevision)
+	s.memoryProjectRoutes()
+	s.memoryManagementRoutes()
 	s.mux.HandleFunc("GET /api/events", s.handleSSEEvents)
 
 	// Workspace File Operations
@@ -188,16 +184,12 @@ func (s *Server) routes() {
 }
 
 func (s *Server) handleListProjects(w http.ResponseWriter, r *http.Request) {
-	projects, err := s.store.ListProjects(r.Context())
+	projects, revisions, err := s.store.ListProjectsWithBindings(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	visible, err := s.listProjectBindings(r.Context(), projects)
-	if err != nil {
-		writeError(w, 500, "project bindings unavailable")
-		return
-	}
+	visible := listProjectBindings(projects, revisions)
 	writeJSON(w, http.StatusOK, visible)
 }
 

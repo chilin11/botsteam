@@ -42,7 +42,12 @@ func CoordinatorHost(ctx context.Context, call func(context.Context, string, jso
 
 // MemberHost serves the fixed member catalog over the same private transport.
 func MemberHost(ctx context.Context, call func(context.Context, string, json.RawMessage) (any, error)) (string, func(), error) {
-	return startHost(ctx, coordinatorCatalog{member: true}, call)
+	return MemberHostWithMode(ctx, false, call)
+}
+
+// MemberHostWithMode freezes discovery and dispatch to the same per-Run catalog.
+func MemberHostWithMode(ctx context.Context, readOnly bool, call func(context.Context, string, json.RawMessage) (any, error)) (string, func(), error) {
+	return startHost(ctx, coordinatorCatalog{member: true, readOnly: readOnly}, call)
 }
 
 func startHost(ctx context.Context, catalog toolCatalog, call toolCall) (socketPath string, close func(), err error) {

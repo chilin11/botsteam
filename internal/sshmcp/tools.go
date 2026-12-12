@@ -28,20 +28,28 @@ type Request struct {
 	Literal         bool   `json:"literal,omitempty"`
 }
 
+type workspaceAccess uint8
+
+const (
+	fileRead workspaceAccess = iota + 1
+	fileWrite
+	shellAccess
+)
+
 type toolSpec struct {
 	name, description  string
-	readonly           bool
+	access             workspaceAccess
 	required, optional []string
 }
 
 var toolSpecs = []toolSpec{
-	{"ssh_list", "List an authorized workspace directory.", true, nil, []string{"path"}},
-	{"ssh_read", "Read a workspace text file, including its version for subsequent edits.", true, []string{"path"}, nil},
-	{"ssh_grep", "Search text in authorized workspace files.", true, []string{"pattern"}, []string{"path", "literal"}},
-	{"ssh_find", "Find authorized workspace paths matching a glob.", true, []string{"pattern"}, []string{"path"}},
-	{"ssh_write", "Write the complete file with a version precondition; use 'missing' to create.", false, []string{"path", "content", "expected_version"}, nil},
-	{"ssh_edit", "Replace the complete file with a version precondition.", false, []string{"path", "content", "expected_version"}, nil},
-	{"ssh_command", "Request a remote command under this Run's existing shell and sudo permissions. Long output keeps the beginning and end within 128 KiB, with omitted_bytes counting the gap. Older helpers may return only a truncated prefix without a count. Never put credentials in commands; use the managed sudo prompt.", false, []string{"command"}, []string{"timeout", "sudo"}},
+	{"ssh_list", "List an authorized workspace directory.", fileRead, nil, []string{"path"}},
+	{"ssh_read", "Read a workspace text file, including its version for subsequent edits.", fileRead, []string{"path"}, nil},
+	{"ssh_grep", "Search text in authorized workspace files.", fileRead, []string{"pattern"}, []string{"path", "literal"}},
+	{"ssh_find", "Find authorized workspace paths matching a glob.", fileRead, []string{"pattern"}, []string{"path"}},
+	{"ssh_write", "Write the complete file with a version precondition; use 'missing' to create.", fileWrite, []string{"path", "content", "expected_version"}, nil},
+	{"ssh_edit", "Replace the complete file with a version precondition.", fileWrite, []string{"path", "content", "expected_version"}, nil},
+	{"ssh_command", "Request a remote command under this Run's existing shell and sudo permissions. Long output keeps the beginning and end within 128 KiB, with omitted_bytes counting the gap. Older helpers may return only a truncated prefix without a count. Never put credentials in commands; use the managed sudo prompt.", shellAccess, []string{"command"}, []string{"timeout", "sudo"}},
 }
 
 // Allow mirrors the Run's role tool groups: files covers list/read/search/
@@ -50,23 +58,41 @@ var toolSpecs = []toolSpec{
 // so the model never sees a tool its role or task cannot use.
 type Allow struct{ Files, Shell, ReadOnly bool }
 
-func (a Allow) permits(name string) bool {
-	if a.ReadOnly && !readonlyTool(name) {
-		return false
+// WorkspaceToolNames is the workspace catalog, not a grant for a Run.
+func WorkspaceToolNames() []string {
+	names := make([]string, len(toolSpecs))
+	for i, spec := range toolSpecs {
+		names[i] = spec.name
 	}
-	if name == "ssh_command" {
-		return a.Shell
-	}
-	return a.Files
+	return names
 }
 
-func readonlyTool(name string) bool {
-	for _, s := range toolSpecs {
-		if s.name == name {
-			return s.readonly
+func workspaceSpec(name string) (toolSpec, bool) {
+	for _, spec := range toolSpecs {
+		if spec.name == name {
+			return spec, true
 		}
 	}
-	return false
+	return toolSpec{}, false
+}
+
+func WorkspaceTool(name string) bool {
+	_, ok := workspaceSpec(name)
+	return ok
+}
+
+func (a Allow) permits(name string) bool {
+	spec, _ := workspaceSpec(name)
+	switch spec.access {
+	case fileRead:
+		return a.Files
+	case fileWrite:
+		return a.Files && !a.ReadOnly
+	case shellAccess:
+		return a.Shell && !a.ReadOnly
+	default:
+		return false
+	}
 }
 
 func advertisedTools(allow Allow) []object {
@@ -99,7 +125,7 @@ func advertisedTools(allow Allow) []object {
 		if len(s.required) > 0 {
 			schema["required"] = s.required
 		}
-		tools = append(tools, object{"name": s.name, "description": s.description, "inputSchema": schema, "annotations": object{"readOnlyHint": s.readonly}})
+		tools = append(tools, object{"name": s.name, "_meta": object{"antigravity/alwaysLoad": true}, "description": s.description, "inputSchema": schema, "annotations": object{"readOnlyHint": s.access == fileRead}})
 	}
 	return tools
 }
@@ -109,10 +135,8 @@ func validVersion(s string) bool {
 }
 
 func arguments(name string, raw json.RawMessage) (json.RawMessage, string) {
-	for _, s := range toolSpecs {
-		if s.name == name {
-			return s.validate(raw)
-		}
+	if s, ok := workspaceSpec(name); ok {
+		return s.validate(raw)
 	}
 	return nil, "Unknown workspace tool"
 }

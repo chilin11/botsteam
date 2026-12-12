@@ -124,6 +124,17 @@ func runBundledTeam(t *testing.T, batch, gate, longReply bool) {
 				final(workerReply)
 			}
 		} else if strings.Contains(system.String(), "Selected role: Reviewer Fixture") {
+			if gate {
+				var catalog []struct{ Function struct{ Name string } }
+				if json.Unmarshal(body.Tools, &catalog) != nil || len(catalog) == 0 {
+					t.Error("missing gate catalog")
+				}
+				for _, tool := range catalog {
+					if !permissions.ReviewTool(tool.Function.Name) {
+						t.Errorf("review advertised %q", tool.Function.Name)
+					}
+				}
+			}
 			_, raw, found := strings.Cut(user.String(), "Upstream deliveries (member reports, not independent verification):\n")
 			var packet struct {
 				Deliveries []struct {
@@ -233,7 +244,7 @@ func runBundledTeam(t *testing.T, batch, gate, longReply bool) {
 	}
 	bridgeURL := ""
 	eng := engine.NewEngine(db, engine.Options{PiPath: piPath, AgentDir: agent, MaxConcurrentRuns: 1, PrepareRun: func(ctx context.Context, task *core.Task, project *core.Project, emp *core.Employee, runID string) (engine.RunSetup, error) {
-		token, cleanup := broker.Register(ctx, permissions.Run{RunID: runID, TaskID: task.ID, ProjectID: project.ID, EmployeeID: emp.ID, Root: root})
+		token, cleanup := broker.Register(ctx, permissions.Run{RunID: runID, TaskID: task.ID, ProjectID: project.ID, EmployeeID: emp.ID, Root: root, ReadOnly: task.ReadOnly, ReviewOnly: task.Kind == core.TaskKindReview})
 		return engine.RunSetup{ExtensionPath: extension, Env: map[string]string{"BOTSTEAM_BRIDGE_URL": bridgeURL + "/api/runtime", "BOTSTEAM_RUN_TOKEN": token, "PI_OFFLINE": "1", "PI_TELEMETRY": "0"}, Cleanup: cleanup}, nil
 	}})
 	defer eng.Close(context.Background())

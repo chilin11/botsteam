@@ -130,11 +130,10 @@ func (e *Engine) assemble(ctx context.Context, task *core.Task, project *core.Pr
 	reviewGate := ""
 	if leading {
 		routes := e.routesFor(ctx, task, project)
-		team, err = e.routedTeamMembers(ctx, routes)
+		team, reviewGate, err = e.routedTeamAndGate(ctx, routes)
 		if err != nil {
 			return promptPayload{}, nil, nil, err
 		}
-		reviewGate = e.reviewGateID(ctx, routes)
 	}
 	var workflows *workflowCatalog
 	if leading && task.ParentID == "" {

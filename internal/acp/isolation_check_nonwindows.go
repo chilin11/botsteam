@@ -13,6 +13,12 @@ import (
 
 type isolationControl struct{}
 
+func pinSSHPolicy(string, string, bool, bool) (func(), error) { return nil, nil }
+
+func (*Manager) scopeServiceEnvironment(*exec.Cmd) error { return nil }
+
+func (*Manager) scopeSSHEnvironment(*exec.Cmd, string) error { return nil }
+
 func (m *Manager) windowsIsolationStatus(bool) IsolationStatus { return isolationNotInstalled }
 func (m *Manager) beginIsolationChange() func()                { return func() {} }
 func (m *Manager) recoverDeletedAccounts()                     {}

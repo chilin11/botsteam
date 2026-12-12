@@ -22,7 +22,7 @@ function fixture() {
   const elements=new Map(), requests=[], notices=[];let project={id:'A',root_path:'/work/A'}, language='en',confirm=true,api=async()=>response({capabilities:[],url:'/preview/A/token/index.html'});
   const document={createElement:tag=>new Element(tag),getElementById:id=>{if(!elements.has(id)) elements.set(id,new Element());return elements.get(id);}};
   const context={window:{},document,confirm:()=>confirm,setTimeout,clearTimeout};vm.createContext(context);
-  for(const file of ['dom.js','i18n.js','vendor/marked.umd.js','remote.js','activity.js','markdown-dom.js','chat-scroll.js','member-history.js','file-actions.js','workbench.js','messages.js','permissions.js']) vm.runInContext(fs.readFileSync(path.join(__dirname,'../web',file),'utf8'),context);
+  for(const file of ['dom.js','i18n.js','vendor/marked.umd.js','remote.js','memory-labels.js','memory-bar.js','activity.js','markdown-dom.js','chat-scroll.js','member-history.js','file-actions.js','workbench.js','messages.js','permissions.js']) vm.runInContext(fs.readFileSync(path.join(__dirname,'../web',file),'utf8'),context);
   const options={project:()=>project,language:()=>language,api:(url,options)=>{requests.push({url,options});return api(url,options);},notice:(...args)=>notices.push(args),openFile:async p=>notices.push(['source',p]),refreshFiles:()=>{}};
   return {document,context,options,requests,notices,el:id=>document.getElementById(id),setProject:p=>{project=p;},setLanguage:l=>{language=l;},setAPI:fn=>{api=fn;},setConfirm:v=>{confirm=v;},workbench:()=>new context.window.BotsTeamWorkbench(options),permissions:()=>{const p=new context.window.BotsTeamPermissions(options);p.init();return p;}};
 }
@@ -816,15 +816,26 @@ for (const fallback of [false,true]) test(`explicit SSH scp artifact commands of
   }
 });
 
-test('memory reference activity is collapsed, bounded, replay-stable and opens user management without copying bodies',()=>{
-  const f=fixture(),events=[];f.context.CustomEvent=class {constructor(type,options){this.type=type;this.detail=options.detail;}};f.context.window.dispatchEvent=event=>events.push(event);
+test('memory activity is one collapsed bar with resolved titles, no raw IDs or bodies, and opens user management',async()=>{
+  const f=fixture(),events=[],requests=[];f.context.CustomEvent=class {constructor(type,options){this.type=type;this.detail=options.detail;}};f.context.window.dispatchEvent=event=>events.push(event);
+  f.context.window.BotsTeamMemoryBar.reset();
+  f.context.window.BotsTeamMemoryBar.configure({project:()=>'project-A',api:async(url,options)=>{requests.push({url,body:JSON.parse(JSON.stringify(options.body))});return {ok:true,status:200,json:async()=>({items:[{id:'memory-id',revision:2,state:'current',title:'Build steps',scope:'project',kind:'lesson',verification:'recorded',current_revision:2}]})};}});
   const projection=new f.context.window.BotsTeamActivity.Projection(),box=new Element();
   const event={id:1,task_id:'task',run_id:'run',type:'memory_recalled',payload:JSON.stringify([{id:'memory-id',revision:2,content:'PRIVATE_BODY'}])};
-  projection.ingest(event);projection.ingest(event);projection.render(box,'task','run',{english:true,status:'completed'});
-  assert.match(box.textContent,/Memory references provided \(not adoption\) · 1/);assert.equal(box.textContent.includes('memory-id'),false);assert.equal(box.textContent.includes('PRIVATE_BODY'),false);
+  projection.ingest(event);projection.ingest(event);projection.ingest({id:2,task_id:'task',run_id:'run',type:'memory_recalled',payload:JSON.stringify([{id:'memory-id',revision:2}])});
+  projection.render(box,'task','run',{english:true,status:'completed'});
+  assert.match(box.textContent,/Memory this turn · Provided references 1/);assert.equal(box.textContent.includes('memory-id'),false);assert.equal(box.textContent.includes('PRIVATE_BODY'),false);
+  assert.equal(/adopted/i.test(box.textContent.replace('Provided is not adopted','')),false);
+  assert.equal(requests.length,0,'collapsed bars do not resolve titles');
   descendants(box).find(node=>node.tagName==='button').listeners.click();
-  const ref=descendants(box).find(node=>node.tagName==='button'&&node.textContent==='memory-id · r2');assert.ok(ref);ref.listeners.click();
+  assert.match(box.textContent,/Loading title/);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(requests.length,1);assert.deepEqual(requests[0].body,{project_id:'project-A',task_id:'task',refs:[{id:'memory-id',revision:2}]});
+  assert.match(box.textContent,/Build steps/);assert.match(box.textContent,/Team knowledge/);assert.match(box.textContent,/● Bot record \(unverified\)/);assert.match(box.textContent,/Full text provided/);
+  assert.equal(box.textContent.includes('memory-id'),false);assert.equal(box.textContent.includes('lesson'),false);
+  descendants(box).find(node=>node.tagName==='button'&&node.textContent==='View').listeners.click();
   assert.equal(events.length,1);assert.equal(events[0].detail.id,'memory-id');assert.equal(events[0].detail.revision,2);
+  assert.equal(projection.memory('task'),projection.memory('task'),'turn-level view is memoized');
 });
 
 test('local artifact links bypass truncated file lists and never open APKs as text', async()=>{

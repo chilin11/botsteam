@@ -19,12 +19,14 @@ func TestAntigravityRefreshQuotaIsBestEffortAndNotForced(t *testing.T) {
 		modelErr      error
 		quota         acp.QuotaSnapshot
 		quotaErr      error
+		signedOut     bool
 		wantQuota     bool
 		wantStatus    int
 	}{
 		{name: "supported", version: "1.5.22", quota: acp.QuotaSnapshot{Status: "ok"}, wantQuota: true, wantStatus: 200},
 		{name: "quota probe failed", version: "1.5.22", quota: acp.QuotaSnapshot{Status: "error", ReasonCode: "probe_failed"}, wantQuota: true, wantStatus: 200},
 		{name: "quota cleanup unconfirmed", version: "1.5.22", quotaErr: process.ErrCleanupUnknown, wantQuota: true, wantStatus: 200},
+		{name: "signed out", version: "1.5.27", signedOut: true, wantStatus: 200},
 		{name: "runtime too old", version: "1.5.21", wantStatus: 200},
 		{name: "model check failed", version: "1.5.22", modelErr: acp.ErrBusy, wantStatus: 409},
 	} {
@@ -44,7 +46,8 @@ func TestAntigravityRefreshQuotaIsBestEffortAndNotForced(t *testing.T) {
 				if h != target {
 					t.Fatal("model refresh targeted the wrong account")
 				}
-				return acp.Status{Version: tc.version}, tc.modelErr
+				signed := !tc.signedOut
+				return acp.Status{Version: tc.version, SignedIn: &signed}, tc.modelErr
 			}, func(h *acp.Manager, _ context.Context, force bool) (acp.QuotaSnapshot, error) {
 				quotaCalls++
 				if h != target || modelCalls != 1 || force {

@@ -10,6 +10,7 @@ package acp
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -272,19 +273,42 @@ func (m *Manager) ClearSuspension() error {
 	return err
 }
 
+// Model and quota snapshots must be bounded private files, not links to a
+// sibling account or a replacement between inspection and open.
+func (h *Manager) readAccountCache(name string, maxSize int64) []byte {
+	if h.managed() && !privateDir(h.dir) {
+		return nil
+	}
+	path := filepath.Join(h.dir, name)
+	st, err := os.Lstat(path)
+	if err != nil || st.Size() > maxSize || !safefile.PrivateRegular(path, st) {
+		return nil
+	}
+	root, err := os.OpenRoot(h.dir)
+	if err != nil {
+		return nil
+	}
+	defer root.Close()
+	f, err := safefile.OpenRegular(root, name)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil || !os.SameFile(st, opened) {
+		return nil
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, maxSize+1))
+	if err != nil || int64(len(raw)) > maxSize {
+		return nil
+	}
+	return raw
+}
+
 func (m *Manager) readProbe() probeCache {
 	var c probeCache
-	path := filepath.Join(m.dir, "probe.json")
-	if m.host() == "windows" {
-		if m.managed() && !privateDir(m.dir) {
-			return c
-		}
-		if st, err := os.Lstat(path); err != nil || !safefile.PrivateRegular(path, st) {
-			return c
-		}
-	}
-	if raw, err := os.ReadFile(path); err == nil {
-		_ = json.Unmarshal(raw, &c)
+	if json.Unmarshal(m.readAccountCache("probe.json", 4<<20), &c) != nil {
+		return probeCache{}
 	}
 	return c
 }

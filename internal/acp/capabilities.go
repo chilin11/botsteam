@@ -3,6 +3,7 @@ package acp
 // Capabilities describes host readiness, not permission for a particular Run.
 type Capabilities struct {
 	IsolationStatus
+	IsolationMinVersion string `json:"isolation_min_version,omitempty"`
 	AccountIsolation    string `json:"account_isolation"`
 	LocalAccount        string `json:"local_account"`
 	HostOS              string `json:"host_os"`
@@ -28,6 +29,7 @@ func (m *Manager) capabilities(panel bool) Capabilities {
 	case "darwin":
 		c.AccountMode, c.AccountIsolation, c.LocalAccount = "isolated", "encrypted_sandbox", "hidden"
 	case "windows":
+		c.IsolationMinVersion = MinWindowsIsolationVersion
 		c.AccountMode, c.AccountIsolation, c.LocalAccount = "isolated", "separate_profile", "consent"
 	}
 	c.IsolationStatus = r.isolationStatus()
@@ -35,9 +37,9 @@ func (m *Manager) capabilities(panel bool) Capabilities {
 	suspended := installErr == nil && r.suspension() != nil
 	active := installErr == nil && !suspended && !blocked
 	c.LocalACP = active && c.AccountMode != "unavailable" && (host != "windows" || c.LocalAccountConsent || c.IsolationState == "ready")
-	c.SSHACP = active && host == "darwin"
+	c.SSHACP = c.LocalACP && supportsSSHHost(host)
 	switch {
-	case host != "darwin":
+	case !supportsSSHHost(host):
 		c.SSHReason = errSSHACPHost.Error()
 	case installErr != nil:
 		c.SSHReason = "SSH ACP requires a working Antigravity installation"
@@ -45,6 +47,8 @@ func (m *Manager) capabilities(panel bool) Capabilities {
 		c.SSHReason = "Antigravity is suspended"
 	case blocked:
 		c.SSHReason = "Antigravity is unavailable due to an account storage or cleanup problem"
+	case !c.LocalACP:
+		c.SSHReason = "SSH ACP requires a verified separate account runtime or consent to the local account"
 	}
 	switch {
 	case installErr != nil:

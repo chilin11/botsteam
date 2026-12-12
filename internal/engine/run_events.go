@@ -111,7 +111,7 @@ func (e *Engine) streamEvents(client *piruntime.Client, taskID, runID string, em
 					}
 					continue
 				}
-				e.observeMemoryReceipt(taskID, runID, rec.Type, rec.Raw)
+				header := e.observeMemoryReceipt(taskID, runID, rec.Type, rec.Raw)
 				if rec.Type == "message_update" {
 					e.prefixStagger.observeRun(runID)
 					// Partial-message updates repeat the whole message; decode only
@@ -202,7 +202,7 @@ func (e *Engine) streamEvents(client *piruntime.Client, taskID, runID string, em
 						}
 						payload := toolEventPayload(rec.Raw)
 						if rec.Type == "tool_execution_end" {
-							payload = e.projectCommandEnd(taskID, runID, rec.Raw, payload)
+							payload = e.projectCommandEnd(taskID, runID, header, payload)
 						}
 						observed.record(rec.Type, []byte(payload))
 						emit(rec.Type, payload)
@@ -282,9 +282,19 @@ func (e *Engine) compactBeforePrompt(ctx context.Context, client *piruntime.Clie
 	return e.projectCompactionBeforePrompt(ctx, client, taskID, runID, emp, acpSessionID, marker, onStart)
 }
 
-func (e *Engine) projectCommandEnd(taskID, runID string, raw []byte, payload string) string {
-	var meta struct{ ToolCallID, ToolName string }
-	if json.Unmarshal(raw, &meta) != nil || meta.ToolCallID == "" {
+type toolEventHeader struct {
+	ToolCallID, ToolName string
+	invalid              bool
+}
+
+func readToolEventHeader(raw []byte) toolEventHeader {
+	var h toolEventHeader
+	h.invalid = json.Unmarshal(raw, &h) != nil
+	return h
+}
+
+func (e *Engine) projectCommandEnd(taskID, runID string, meta toolEventHeader, payload string) string {
+	if meta.invalid || meta.ToolCallID == "" {
 		return payload
 	}
 	background := false

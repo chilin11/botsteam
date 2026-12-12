@@ -75,11 +75,11 @@ func TestDelegatePlanAppendsReviewGateOnlyWhenLeaderAsks(t *testing.T) {
 		t.Fatalf("review gate not appended: %+v", receipt.Tasks)
 	}
 	gate := receipt.Tasks[2]
-	if gate.Kind != core.TaskKindReview || gate.EmployeeID != "bot_reviewer" || strings.Join(gate.DependsOn, ",") != "api,page" {
+	if !gate.ReadOnly || gate.Kind != core.TaskKindReview || gate.EmployeeID != "bot_reviewer" || strings.Join(gate.DependsOn, ",") != "api,page" {
 		t.Fatalf("bad gate node: %+v", gate)
 	}
 	stored, _ := s.GetTask(ctx, gate.TaskID)
-	if stored == nil || stored.Kind != core.TaskKindReview || len(stored.DependencyTaskIDs) != 2 || !strings.Contains(stored.Description, "Do not modify project files") {
+	if stored == nil || !stored.ReadOnly || stored.Kind != core.TaskKindReview || len(stored.DependencyTaskIDs) != 2 || !strings.Contains(stored.Description, "Do not modify project files") {
 		t.Fatalf("gate task not persisted with kind/dependencies: %+v", stored)
 	}
 	again, err := e.DelegatePlan(ctx, parent.ID, reviewed)

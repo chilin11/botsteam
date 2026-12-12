@@ -293,21 +293,10 @@
     container.appendChild(node("div","activity-preview-note activity-output-label",label));
     if(entry.answer)container.appendChild(node("pre","activity-output",entry.answer));
   }
+  // The bar module resolves titles and offers feedback; without it, only honest counts.
   function renderMemory(container, entry, options = {}) {
-    container.replaceChildren();
-    const en = options.english, header = node("button", "activity-heading");
-    header.type = "button"; header.setAttribute("aria-expanded", String(!!container._open));
-    const label = entry.id === "memory_recalled" ? (en ? "Memory references provided (not adoption)" : "经验参考已提供（不代表采用）") : entry.id === "memory_recorded" ? (en ? "Memory recorded (unverified)" : "经验已记录（未独立验证）") : (en ? "Memory archived" : "经验已归档");
-    header.append(node("strong", "", `${label} · ${entry.refs.length}`));
-    header.addEventListener("click", () => { container._open = !container._open; options.onToggle?.(container._open); renderMemory(container, entry, options); });
-    container.appendChild(header);
-    if (!container._open) return;
-    for (const ref of entry.refs) {
-      const button = node("button", "message-file-link", `${ref.id} · r${ref.revision}`); button.type = "button";
-      button.title = en ? "View current source and optionally correct" : "查看当前来源，可选纠正";
-      button.addEventListener("click", () => window.dispatchEvent(new CustomEvent("botsteam-open-memory", { detail: { id: ref.id, revision: ref.revision } })));
-      container.appendChild(button);
-    }
+    if (window.BotsTeamMemoryBar) return window.BotsTeamMemoryBar.render(container, entry, options);
+    container.replaceChildren(node("strong", "", `${options.english ? "Memory provided this turn (not adoption)" : "本轮已提供记忆（不代表采用）"} · ${entry.items.length}`));
   }
   // Reasoning stays collapsed, with a short preview below the status heading.
   // Animate while the model is thinking; open it to read the full text.
@@ -414,11 +403,21 @@
     if(run?.lastStream==="thinking")return null; // the thinking row is live
     return options.english?"Waiting for the model":"等待模型响应";
   }
+  // Every path that drops rows wholesale unregisters their memory bars (no later render needed).
+  const releaseRows=rows=>{for(const row of rows?.values()||[])window.BotsTeamMemoryBar?.unmount?.(row);},releaseTask=container=>{for(const body of container?._runViews?.values()||[])releaseRows(body._activityRows);};
   class Projection {
     constructor(){this.clear();}
     // Event replay clears data, not the user's tool disclosure choices. Task/Run
     // identity scopes these booleans; fresh projections still start collapsed.
-    clear(){this.tasks=new Map();this.expanded ||= new Map();}
+    clear(){this.tasks=new Map();this.expanded ||= new Map();this.memoryViews=new Map();this.epoch=(this.epoch||0)+1;}
+    // Turn-level memory for a reply card: every Run of the task, memoized by versions.
+    memory(taskID){
+      const entries=[...(this.tasks.get(taskID)?.runs.values()||[])].flatMap(run=>run.entries.filter(entry=>entry.kind==="memory"));
+      if(!entries.length||!window.BotsTeamMemoryBar)return null;
+      const key=entries.map(entry=>entry.version).join("."),cached=this.memoryViews.get(taskID);
+      if(cached?.key===key)return cached.entry;
+      const entry=window.BotsTeamMemoryBar.merge(entries);this.memoryViews.set(taskID,{key,entry});return entry;
+    }
     ingest(event){
       let task=this.tasks.get(event.task_id);if(!task){task={lastID:0,runs:new Map()};this.tasks.set(event.task_id,task);}
       if(event.id && event.id<=task.lastID)return false;task.lastID=event.id||task.lastID;
@@ -448,14 +447,13 @@
         else {if(entry.session)return true;entry.session=data;}
         entry.version++;run.version++;return true;
       }
-      if (["memory_recalled", "memory_recorded", "memory_forgotten"].includes(event.type)) {
-        let value; try { value = JSON.parse(event.payload); } catch { return false; }
-        const refs = (Array.isArray(value) ? value : [value]).slice(0, 128).filter(ref => ref && typeof ref.id === "string" && ref.id.length <= 128 && integer(ref.revision) && ref.revision > 0);
-        if (!refs.length) return false;
-        let entry = run.entries.find(item => item.kind === "memory" && item.id === event.type);
-        if (!entry) { entry = { kind: "memory", id: event.type, refs: [], version: 0 }; run.entries.push(entry); }
-        for (const ref of refs) if (entry.refs.length < 128 && !entry.refs.some(old => old.id === ref.id && old.revision === ref.revision)) entry.refs.push({ id: ref.id, revision: ref.revision });
-        entry.version++; run.version++; return true;
+      if (["memory_recalled", "memory_recorded", "memory_forgotten", "memory_boundary"].includes(event.type)) {
+        // One bar per Run: handbook, references, new and archived records (IDs and revisions only).
+        const bar = window.BotsTeamMemoryBar, existing = run.entries.find(item => item.kind === "memory");
+        const entry = existing || bar?.create();
+        if (!entry || !bar.collect(entry, event.type, event.payload)) return false;
+        if (!existing) run.entries.push(entry);
+        run.version++; return true;
       }
       if(event.type==="text_delta"||event.type==="thinking_delta"){
         if(!event.payload)return true; // an empty delta is not a spoken message
@@ -485,18 +483,18 @@
     }
     render(container,taskID,runID,options={}){
       const runs=this.tasks.get(taskID)?.runs,run=runs?.get(runID||"legacy"),status=run?.status||options.status||"running";
-      const live=liveState(run,options,status);
-      const stamp=`${taskID}:${runID}:${run?.version||0}:${status}:${options.phase}:${options.english}:${options.version}:${options.continued}:${!!options.showDiagnostics}:${live}`;
+      const live=liveState(run,options,status),memoryEpoch=window.BotsTeamMemoryBar?.epoch?.()||0,empty=!run?.entries.some(entry=>entry.kind!=="diagnostic"||options.showDiagnostics); // clear/empty/memory reset invalidates render cache
+      const stamp=`${this.epoch}:${taskID}:${runID}:${run?.version||0}:${empty}:${status}:${options.phase}:${options.english}:${options.version}:${options.continued}:${!!options.showDiagnostics}:${live}:${memoryEpoch}`;
       if(container._activityStamp===stamp)return;container._activityStamp=stamp;
       const rows=container._activityRows ||= new Map(), desired=[];
       const indicator=()=>{let row=rows.get("live");if(!row){row=node("div","activity-live");row.setAttribute("role","status");const dots=node("span","response-dots");dots.setAttribute("aria-hidden","true");for(let i=0;i<3;i++)dots.appendChild(node("i",""));row._label=node("span","activity-live-label");row.append(dots,row._label);rows.set("live",row);}row._label.textContent=`${live}…`;return row;};
-      if(!run?.entries.some(entry=>entry.kind!=="diagnostic"||options.showDiagnostics)){rows.clear();container.replaceChildren(live?indicator():node("p","activity-empty",options.english?"No execution activity observed yet.":"尚未观察到执行活动。"));return;}
+      if(empty){releaseRows(rows);rows.clear();container.replaceChildren(live?indicator():node("p","activity-empty",options.english?"No execution activity observed yet.":"尚未观察到执行活动。"));return;}
       for(const [index,entry] of run.entries.entries()){
         if(entry.kind==="diagnostic"&&!options.showDiagnostics)continue;
         const key=JSON.stringify([taskID,runID||"legacy",entry.kind,["tool","question","diagnostic"].includes(entry.kind)?entry.id:index]);
         let row=rows.get(key);
         if(!row){row=node("div",entry.kind==="text"?"activity-assistant":entry.kind==="thinking"?"activity-row activity-thinking":entry.kind==="question"?"activity-row activity-question":"activity-row");rows.set(key,row);}
-        const rowVersion=`${entry.version}:${entry.kind==="tool"&&!entry.ended?status:""}:${options.english}`;
+        const rowVersion=`${entry.version}:${entry.kind==="tool"&&!entry.ended?status:""}:${options.english}:${entry.kind==="memory"?memoryEpoch:""}`;
         if(entry.kind==="thinking"){const streaming=!!options.live&&status==="running"&&!run.status&&options.phase!=="waiting_children"&&run.lastStream==="thinking"&&entry===run.entries.filter(item=>item.kind==="thinking").at(-1);const version=`${entry.version}:${streaming}:${options.english}`;if(row._version!==version){scheduleThinking(row,entry,{...options,streaming});row._version=version;}}
         else if(entry.kind==="text"){
           const text=redact(entry.text),version=`${entry.version}:${options.english}:${options.version}:${options.continued}`;
@@ -510,7 +508,7 @@
         else if(entry.kind==="notice")row.textContent=options.english?"Session checkpoint could not be saved. History reuse is not reliable for this turn.":"会话 checkpoint 未能保存，本轮历史续用不保证可靠。";
         else if(row._version!==rowVersion){
           const stateKey=entry.kind==="question"?JSON.stringify([taskID,runID||"legacy","question",entry.id]):JSON.stringify([taskID,runID||"legacy",entry.id]);row._open=this.expanded.get(stateKey)||false;
-          const render=entry.kind==="memory"?renderMemory:entry.kind==="diagnostic"?renderDiagnostic:entry.kind==="question"?renderQuestion:renderTool;render(row,entry,{...options,status,onToggle:open=>this.expanded.set(stateKey,open)});row._version=rowVersion;
+          const render=entry.kind==="memory"?renderMemory:entry.kind==="diagnostic"?renderDiagnostic:entry.kind==="question"?renderQuestion:renderTool;render(row,entry,{...options,status,taskID,onToggle:open=>this.expanded.set(stateKey,open)});row._version=rowVersion;
         }
         desired.push(row);
       }
@@ -522,20 +520,20 @@
         for(let i=0;i<desired.length;i++)if(container.children[i]!==desired[i])container.insertBefore(desired[i],container.children[i]||null);
         for(const child of Array.from(container.children))if(!desired.includes(child))child.remove();
       }
-      for(const [key,row]of rows)if(!desired.includes(row))rows.delete(key);
+      for(const [key,row]of rows)if(!desired.includes(row)){rows.delete(key);window.BotsTeamMemoryBar?.unmount?.(row);}
     }
     renderTask(container,taskID,options={}){
       const runs=this.tasks.get(taskID)?.runs;
       const populated=runs?[...runs].filter(([,run])=>run.entries.length).map(([id])=>id):[];
       const ids=populated.length?populated:[runs?.size?[...runs.keys()].at(-1):"legacy"];
-      if(container._taskID!==taskID){container.replaceChildren();container._runViews=new Map();container._taskID=taskID;}
+      if(container._taskID!==taskID){releaseTask(container);container.replaceChildren();container._runViews=new Map();container._taskID=taskID;}
       const views=container._runViews;
       for(const id of ids){
         let body=views.get(id);
         if(!body){body=node("section","member-run-trace");body.dataset.runId=id;views.set(id,body);container.appendChild(body);}
         this.render(body,taskID,id,{...options,continued:ids.indexOf(id)>0,live:id===ids.at(-1)});
       }
-      for(const [id,body]of views)if(!ids.includes(id)){body.remove();views.delete(id);}
+      for(const [id,body]of views)if(!ids.includes(id)){releaseRows(body._activityRows);body.remove();views.delete(id);}
     }
     renderConversation(container,tasks,options={}){
       const views=container._turnViews ||= new Map(),desired=[];
@@ -548,7 +546,7 @@
         desired.push(view.el);
       }
       for(let i=0;i<desired.length;i++)if(container.children[i]!==desired[i])container.insertBefore(desired[i],container.children[i]||null);
-      for(const [id,view]of views)if(!tasks.some(task=>task.id===id)){view.el.remove();views.delete(id);}
+      for(const [id,view]of views)if(!tasks.some(task=>task.id===id)){releaseTask(view.body);view.el.remove();views.delete(id);}
     }
   }
   window.BotsTeamActivity=Object.freeze({Projection,merge,describe,renderTool,renderThinking,redact,handoff,diagnosticLines,thinkingVisible,thinkingPreview,completedBlocks,scheduleThinking,THINKING_CHUNK,THINKING_THROTTLE_MS});

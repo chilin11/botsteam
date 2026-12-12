@@ -63,18 +63,14 @@ type projectBindingView struct {
 	BindingRevision int64 `json:"binding_revision"`
 }
 
-func (s *Server) listProjectBindings(ctx context.Context, projects []core.Project) ([]projectBindingView, error) {
+func listProjectBindings(projects []core.Project, revisions map[string]int64) []projectBindingView {
 	visible := make([]projectBindingView, 0, len(projects))
 	for _, p := range projects {
 		if core.IsDirectorylessProject(&p) {
 			continue
 		}
-		rev, err := s.store.ProjectBindingRevision(ctx, p.ID)
-		if err != nil {
-			return nil, err
-		}
 		p.RootMissing = core.LocalRootUnavailable(&p) != nil
-		visible = append(visible, projectBindingView{p, rev})
+		visible = append(visible, projectBindingView{p, revisions[p.ID]})
 	}
-	return visible, nil
+	return visible
 }

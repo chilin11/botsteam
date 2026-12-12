@@ -222,6 +222,11 @@ func (e *Engine) delegatePlan(ctx context.Context, parentID string, build func(*
 		if receipt.Hash != hash {
 			return nil, errors.New("plan_id already exists with different work; choose a new ID for a revised plan")
 		}
+		for i := range receipt.Tasks {
+			if receipt.Tasks[i].Kind == core.TaskKindReview {
+				receipt.Tasks[i].ReadOnly = true
+			}
+		}
 		return &receipt, nil
 	}
 	children, err := e.store.ListSubtasks(ctx, parentID)
@@ -298,10 +303,12 @@ func (e *Engine) delegatePlan(ctx context.Context, parentID string, build func(*
 		if reviewer == nil || reviewer.ID == leader.ID {
 			return nil, errors.New("requested review needs an eligible reviewer: use team_list for an enabled reviewer with review capability; never silently replace an explicit choice")
 		}
+		if reviewer.IsACPEmployee() && !routes.remote {
+			return nil, ErrLocalACPReviewUnsupported
+		}
 		members[reviewer.ID] = reviewer
 		task, node := reviewGateTask(parent, reviewer.ID, plan, tasks, receipt.Tasks)
 		if reviewer.IsACPEmployee() {
-			task.ReadOnly, node.ReadOnly = true, true
 			acpGrants[task.ID] = true
 		}
 		tasks = append(tasks, task)
@@ -351,8 +358,8 @@ func reviewGateTask(parent *core.Task, reviewerID string, plan DelegationPlan, t
 	acceptance := "First line is APPROVE or CHANGES_REQUESTED; every finding cites path:line with a concrete fix."
 	title := "Review · " + store.BoundText(plan.Summary, 200)
 	id := core.NewID("task")
-	task := &core.Task{ID: id, ProjectID: parent.ProjectID, ParentID: parent.ID, AssignedEmployeeID: reviewerID, Title: title, Description: reviewGateBrief + "\n\nPlan summary: " + store.BoundText(plan.Summary, 2048) + "\n\nAcceptance criteria:\n" + acceptance, DependencyTaskIDs: deps, Mode: core.ModeDirect, Status: core.TaskPending, Kind: core.TaskKindReview}
-	return task, PlanNode{Key: key, TaskID: id, EmployeeID: reviewerID, Title: title, Acceptance: acceptance, DependsOn: keys, Kind: core.TaskKindReview}
+	task := &core.Task{ID: id, ProjectID: parent.ProjectID, ParentID: parent.ID, AssignedEmployeeID: reviewerID, Title: title, Description: reviewGateBrief + "\n\nPlan summary: " + store.BoundText(plan.Summary, 2048) + "\n\nAcceptance criteria:\n" + acceptance, DependencyTaskIDs: deps, Mode: core.ModeDirect, Status: core.TaskPending, Kind: core.TaskKindReview, ReadOnly: true}
+	return task, PlanNode{Key: key, TaskID: id, EmployeeID: reviewerID, Title: title, Acceptance: acceptance, DependsOn: keys, Kind: core.TaskKindReview, ReadOnly: true}
 }
 
 // reviewHasWork reports whether any completed dependency produced observable changes.

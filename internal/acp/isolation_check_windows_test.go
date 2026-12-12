@@ -82,6 +82,7 @@ func TestWindowsIsolationProofRejectsSubstitution(t *testing.T) {
 			want := isolationFailed
 			switch tc {
 			case "same-size":
+				want = isolationIntegrity
 				b, err := os.ReadFile(path)
 				if err != nil {
 					t.Fatal(err)
@@ -91,10 +92,13 @@ func TestWindowsIsolationProofRejectsSubstitution(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "manifest-sha":
+				want = isolationIntegrity
 				rec.SHA512 = hex.EncodeToString(make([]byte, 64))
 			case "unknown-version":
+				want = isolationUnapproved
 				rec, _ = windowsImageFixture(t, m, "1.5.26", m.isolation.testPin.Machine)
 			case "unknown-architecture":
+				want = isolationArchitecture
 				rec, _ = windowsImageFixture(t, m, rec.Version, pe.IMAGE_FILE_MACHINE_UNKNOWN)
 				m.isolation.testPin.Machine = pe.IMAGE_FILE_MACHINE_UNKNOWN
 				m.isolation.testPin.SHA512 = rec.SHA512
@@ -206,7 +210,7 @@ func TestWindowsIsolationDiscardsInFlightOldGeneration(t *testing.T) {
 	next, _ := windowsImageFixture(t, m, "1.5.26", m.isolation.testPin.Machine)
 	saveWindowsInstallFixture(t, m, next)
 	close(resume)
-	waitWindowsIsolation(t, m, isolationFailed)
+	waitWindowsIsolation(t, m, isolationUnapproved)
 	if calls.Load() != 2 {
 		t.Fatal("new installation was not checked")
 	}

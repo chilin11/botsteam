@@ -1,0 +1,29 @@
+name: Windows ACP candidate check
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  candidate:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      CGO_ENABLED: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Isolation, recovery, and MCP regressions (fixtures only)
+        run: go test -count=1 -v ./internal/acp ./internal/sshmcp -run '^Test(WindowsInstall|WindowsIsolation|WindowsAccount|PinnedWindowsPreviewZIP|BoundCatalog|WindowsSSH|SSHWindowsBase|SSHGuard|SSHRuntimeEligibility|SSHRunGuard|SSHWorkspaceRelay|SSHGateNever|ManagedSSH|CoordinatorSSH)'
+      - name: Verify the official rolling candidate and negotiate ACP without an account
+        env:
+          BOTSTEAM_WINDOWS_CANDIDATE: '1'
+          BOTSTEAM_RUNNER_KIND: ${{ runner.environment }}
+        run: go test -count=1 -v -timeout=12m ./internal/acp -run '^TestWindowsCandidateHandshake$'

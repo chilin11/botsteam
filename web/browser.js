@@ -16,7 +16,11 @@
       const slot = this.o.slot();
       if (window.ResizeObserver && slot) { this.resize = new ResizeObserver(() => this.schedule()); this.resize.observe(slot); }
       if (window.MutationObserver) {
-        this.mutations = new MutationObserver(() => this.schedule());
+        // Transcript updates (every streaming frame) never move the slot or open an overlay; the
+        // timeline's own attributes and everything outside it still reschedule.
+        const timeline = document.getElementById?.("chat-timeline");
+        const transcript = record => !!timeline && record.target !== document.body && (record.target === timeline ? record.type === "childList" : !!timeline.contains?.(record.target));
+        this.mutations = new MutationObserver(records => { if (!Array.isArray(records) || !records.every(transcript)) this.schedule(); });
         this.mutations.observe(document.body, { attributes: true, subtree: true, childList: true, attributeFilter: ["class", "hidden", "style", "open"] });
       }
       const byId = id => (this.o.element ? this.o.element(id) : document.getElementById?.(id)) || null;

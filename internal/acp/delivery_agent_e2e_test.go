@@ -49,8 +49,8 @@ func fixtureReadReviewDelivery(socket, prompt, receipt string) error {
 	}
 	list, err := call("tools/list", "", nil)
 	var catalog struct{ Tools []struct{ Name string } }
-	if err != nil || json.Unmarshal(list, &catalog) != nil || len(catalog.Tools) != len(sshmcp.MemberToolNames()) || catalog.Tools[0].Name != sshmcp.DeliveryTool {
-		return fmt.Errorf("member endpoint must advertise exactly the member tools: %v", err)
+	if err != nil || json.Unmarshal(list, &catalog) != nil || len(catalog.Tools) != 5 || catalog.Tools[0].Name != sshmcp.DeliveryTool {
+		return fmt.Errorf("read-only endpoint must advertise only inspection tools: %v", err)
 	}
 	for _, denied := range []struct {
 		name string

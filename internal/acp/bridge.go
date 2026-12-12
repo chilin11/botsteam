@@ -17,15 +17,6 @@ import (
 	"botsteam/internal/safefile"
 )
 
-// Factory returns a piruntime.TransportFactory that executes a Run with the
-// official Antigravity ACP agent. The Pi client above it is unchanged: the
-// bridge answers the Pi RPC subset BotsTeam uses and emits Pi-shaped events.
-func (m *Manager) Factory(rewrite func(string) string) piruntime.TransportFactory {
-	return func(ctx context.Context, cfg piruntime.Config, _ io.Writer) (piruntime.ProcessTransport, error) {
-		return m.open(ctx, cfg, rewrite)
-	}
-}
-
 type bridge struct {
 	m          *Manager
 	cfg        piruntime.Config
@@ -84,11 +75,11 @@ type sessionSidecar struct {
 }
 
 func (m *Manager) open(ctx context.Context, cfg piruntime.Config, rewrite func(string) string) (*bridge, error) {
-	if cfg.ProviderID != ProviderID {
-		return nil, errors.New("Antigravity transport requires an Antigravity ACP model")
+	if err := validateTransportMode(cfg); err != nil {
+		return nil, err
 	}
 	ssh := cfg.ACPRemoteSocket != ""
-	if ssh && m.host() != "darwin" {
+	if ssh && !supportsSSHHost(m.host()) {
 		return nil, errSSHACPHost
 	}
 	m, release, err := m.leaseAccountForRuntime(ctx, false)
@@ -160,12 +151,6 @@ func (m *Manager) open(ctx context.Context, cfg piruntime.Config, rewrite func(s
 	}
 	go b.serve()
 	return b, nil
-}
-
-func (b *bridge) reportStartupPhase(phase string) {
-	if b.cfg.OnStartupPhase != nil && phase != "" {
-		b.cfg.OnStartupPhase(phase)
-	}
 }
 
 // --- ProcessTransport ---
@@ -257,7 +242,7 @@ func (b *bridge) openSession(ctx context.Context) error {
 	b.sidecar = sidecar
 	callCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	meta := map[string]any{}
+	agyMeta := map[string]any{}
 	appendPrompt := b.cfg.SystemPrompt
 	servers := []stdioMCPServer{}
 	if b.cfg.ACPRemoteSocket != "" {
@@ -297,15 +282,25 @@ func (b *bridge) openSession(ctx context.Context) error {
 			return err
 		}
 		servers = append(servers, server)
-		appendPrompt += "\n\n" + memberToolsHint
+		appendPrompt += "\n\n" + b.memberHint()
 	}
 	if b.proc.appendPrompt && strings.TrimSpace(appendPrompt) != "" {
-		meta = map[string]any{"antigravity": map[string]any{"systemPrompt": map[string]string{"append": appendPrompt}}}
+		agyMeta["systemPrompt"] = map[string]string{"append": appendPrompt}
+	}
+	// Since agy 1.5.26 lazy MCP requires local schema reads and call_mcp_tool,
+	// neither permitted by the SSH guard. SSH sessions attach only our bound
+	// servers; request their direct tools on both new and resumed sessions.
+	if b.cfg.ACPRemoteSocket != "" {
+		names := make([]string, len(servers))
+		for i, server := range servers {
+			names[i] = server.Name
+		}
+		agyMeta["eagerMcpServers"] = names
 	}
 	params := func(extra map[string]any) map[string]any {
 		p := map[string]any{"cwd": b.cfg.WorkDir, "mcpServers": servers}
-		if len(meta) > 0 {
-			p["_meta"] = meta
+		if len(agyMeta) > 0 {
+			p["_meta"] = map[string]any{"antigravity": agyMeta}
 		}
 		for k, v := range extra {
 			p[k] = v

@@ -111,16 +111,68 @@ final class MobileProjectionChecks {
         java.util.ArrayList<String> visible = new java.util.ArrayList<>();
         for (ChatState.Message row : state.messages("c", "", false, false)) {
             if (row.user && row.steer == null) continue;
-            visible.add(row.calls == null ? (row.conclusion == null ? row.text : row.conclusion) : row.calls.toString());
+            visible.add(row.conclusion == null ? row.text : row.conclusion);
             if (row.conclusion != null) check(full.equals(row.text), "Member lost the saved full reply");
         }
-        check(visible.equals(java.util.Arrays.asList("Checking the parser.", "Reading docs.", "Prioritize this.", "Found the issue.", "[check]", "CHANGES_REQUESTED Saved conclusion.", full)), "Bad member/leader chronology: " + visible);
+        check(visible.equals(java.util.Arrays.asList("Checking the parser.", "Reading docs.", "Prioritize this.", "Found the issue.", "CHANGES_REQUESTED Saved conclusion.", full)), "Bad member/leader chronology: " + visible);
         List<ChatState.Message> direct = state.messages("", "member", true, false);
         check(direct.size() == 2 && direct.get(1).conclusion == null && full.equals(direct.get(1).text), "Shortened direct answer");
     }
+    private static void silentTools() {
+        ChatState state = new ChatState("p");
+        JSONObject member = obj("id", "m", "parent_id", "root", "project_id", "p", "status", "running");
+        state.tasks(new JSONArray().put(task("root", "running", 0)).put(member));
+        state.event(event(1, "root", "text_delta", "Starting."));
+        for (int i = 0; i < 10; i++) {
+            String owner = i % 2 == 0 ? "m" : "root";
+            state.event(event(2 + i * 2, owner, "tool_execution_start", obj("toolCallId", "call" + i)));
+            state.event(event(3 + i * 2, owner, "tool_execution_end", obj("toolCallId", "call" + i)));
+            List<ChatState.Message> chat = state.messages("c", "", false, false);
+            check(chat.size() == 2 && chat.get(1).text.equals("Starting."), "Live tools split the main chat");
+        }
+        state.event(event(22, "root", "text_delta", "Finished."));
+        state.event(event(23, "root", "task_completed", obj("reply", "Finished.")));
+        List<ChatState.Message> chat = state.messages("c", "", false, false);
+        check(chat.size() == 2 && chat.get(1).text.equals("Starting.\n\nFinished."), "Tool-only member split the reply");
+        check(state.inspectionRun(member).tools.size() == 5 && chat.get(1).run.tools.size() == 5, "Missing execution records");
+        ChatState steered = new ChatState("p");
+        steered.tasks(new JSONArray().put(task("root", "running", 0)));
+        steered.event(event(1, "root", "tool_execution_start", obj("toolCallId", "silent")));
+        steered.event(event(2, "root", "steer_queued", obj("id", "s", "message", "Adjust.")));
+        List<ChatState.Message> pending = steered.messages("c", "", false, false);
+        check(pending.size() == 3 && pending.get(1).steer != null && !pending.get(2).historical
+                && pending.get(2).run.tools.size() == 1, "Steer left an empty tool row or lost the active run");
+    }
+    private static void runProgress() {
+        ChatState state = new ChatState("p");
+        JSONObject owner = task("a", "running", 0);
+        state.tasks(new JSONArray().put(owner));
+        state.event(event(1, "a", "todo_update", obj("todos", new JSONArray()
+                .put(obj("status", "completed", "content", "First"))
+                .put(obj("status", "cancelled", "content", "Dropped"))
+                .put(obj("status", "in_progress", "content", "Second")))));
+        RunProgress p = state.inspectionRun(owner).progress;
+        check(p.fraction().equals("1/2"), "Cancelled work changed checklist progress");
+        state.event(event(2, "a", "todo_update", obj("todos", new JSONArray())));
+        state.event(event(1, "a", "todo_update", obj("todos", new JSONArray().put(obj("status", "pending", "content", "Replay")))));
+        check(p.steps.isEmpty(), "Cleared checklist reappeared");
+        state.event(event(3, "a", "model_observation", obj("run_speed", obj("output_tokens", 400, "duration_ms", 4000, "measured_calls", 2, "partial", true))));
+        state.event(event(4, "a", "model_observation", obj("run_speed", obj("output_tokens", 400, "duration_ms", 1000, "measured_calls", 1))));
+        check(p.speed.partial && p.speed.perSecond == 100, "Late cumulative snapshot changed speed");
+        JSONObject counts = obj("input", 100, "output", 400, "cacheRead", 500, "cacheWrite", 0);
+        state.event(event(5, "a", "context_usage", obj("tokens", counts)));
+        check(p.tokens.isEmpty(), "Session tokens leaked into a Run");
+        state.event(event(6, "a", "context_usage", obj("usage_scope", "run", "tokens", counts)));
+        check(p.tokens.equals("~1K"), "Live usage not marked partial");
+        state.event(event(7, "a", "context_usage", obj("usage_scope", "unknown", "tokens", counts)));
+        check(p.tokens.isEmpty(), "Reset baseline retained a number");
+        check(state.inspectionRun(obj("id", "a", "status", "running", "run_id", "new")) == null, "Fresh run inherited old speed");
+    }
     static void run(Activity activity) {
+        runProgress();
         providerEvents();
         memberTimeline();
+        silentTools();
         ChatState state = new ChatState("p");
         state.tasks(new JSONArray().put(task("old", "completed", 0)).put(task("active", "running", 2)).put(task("new", "pending", 4)));
         state.event(event(1, "old", "task_completed", obj("status", "completed", "reply", "OLD")));

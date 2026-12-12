@@ -27,7 +27,7 @@ func (s *Server) serveSearchTool(ctx context.Context, w http.ResponseWriter, run
 		writeError(w, 403, "SSH projects search through the remote executor; no local fallback")
 		return
 	}
-	project, err := s.store.GetProject(ctx, run.ProjectID)
+	project, err := s.runtimeProject(ctx, run.ProjectID)
 	if err != nil || project == nil || core.IsDirectorylessProject(project) || run.Root == "" {
 		writeError(w, 400, "add a project folder before searching files")
 		return

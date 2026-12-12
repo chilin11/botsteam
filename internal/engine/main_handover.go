@@ -20,6 +20,9 @@ import (
 // Provider/model switch keeps the same Bot history; a legacy model-scoped
 // history is copied into the Bot location once and left untouched.
 func (e *Engine) prepareMainHandover(ctx context.Context, t *core.Task, p *core.Project, emp *core.Employee, plan sessionPlan, namespace string) (sessionPlan, error) {
+	if epoch := e.privateMemoryEpoch(ctx, t.ProjectID); epoch != 0 {
+		return isolateMemoryHistory(plan, epoch), nil
+	}
 	if e.opts.SessionDir == "" || t.ParentID != "" || t.Kind != "" || t.ReadOnly || plan.taskScope {
 		return plan, nil
 	}

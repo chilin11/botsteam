@@ -152,7 +152,7 @@ func (s *Store) SaveMemory(ctx context.Context, m *core.MemoryEntry) error {
 		return err
 	}
 	defer tx.Rollback()
-	if err = saveMemoryTx(ctx, tx, &next, false); err != nil {
+	if err = saveMemoryTx(ctx, tx, &next, false, &memoryWrite{}); err != nil {
 		return err
 	}
 	if err = tx.Commit(); err != nil {
@@ -162,14 +162,14 @@ func (s *Store) SaveMemory(ctx context.Context, m *core.MemoryEntry) error {
 	return nil
 }
 
-func saveMemoryTx(ctx context.Context, tx *sql.Tx, m *core.MemoryEntry, reviewing bool) error {
+func saveMemoryTx(ctx context.Context, tx *sql.Tx, m *core.MemoryEntry, reviewing bool, write *memoryWrite) error {
 	exists := func(table, id string) error {
 		var n int
 		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM `+table+` WHERE id=?`, id).Scan(&n); err != nil {
 			return err
 		}
 		if n != 1 {
-			return fmt.Errorf("%s owner not found", table)
+			return ErrMemoryNotFound
 		}
 		return nil
 	}
@@ -221,7 +221,7 @@ func saveMemoryTx(ctx context.Context, tx *sql.Tx, m *core.MemoryEntry, reviewin
 			if m.Revision != old.Revision {
 				return ErrMemoryConflict
 			}
-			if m.Source == "bot" {
+			if m.Source == "bot" && !reviewing {
 				return errors.New("bot cannot overwrite existing memory; save a replacement")
 			}
 		}
@@ -229,7 +229,7 @@ func saveMemoryTx(ctx context.Context, tx *sql.Tx, m *core.MemoryEntry, reviewin
 	var replaced *core.MemoryEntry
 	if m.ReplacesID != "" {
 		var err error
-		replaced, err = scanMemory(tx.QueryRowContext(ctx, `SELECT `+memoryColumns+` FROM memories WHERE id=?`, m.ReplacesID))
+		replaced, err = scanMemory(tx.QueryRowContext(ctx, `SELECT `+memoryColumns+` FROM memories WHERE id=? AND (? OR scope<>'employee' OR (`+experienceSQL+`))`, m.ReplacesID, !(m.Source == "bot" && !reviewing), m.EmployeeID, m.ProjectID, m.ProjectID))
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrMemoryNotFound
 		}
@@ -238,13 +238,22 @@ func saveMemoryTx(ctx context.Context, tx *sql.Tx, m *core.MemoryEntry, reviewin
 		}
 		ownExperience := m.Scope == core.ScopeEmployee && replaced.Scope == core.ScopeEmployee && m.EmployeeID != "" && m.EmployeeID == replaced.EmployeeID && m.TaskID == replaced.TaskID
 		if !(sameMemoryOwner(replaced, m) || ownExperience) || replaced.ID == m.ID {
-			return errors.New("replacement must have same ownership and different id")
+			return ErrMemoryNotFound
+		}
+		if m.Source == "bot" && !reviewing {
+			caller := &core.Task{ID: m.SourceTaskID, ProjectID: m.ProjectID}
+			if err := tx.QueryRowContext(ctx, `SELECT assigned_employee_id FROM tasks WHERE id=?`, caller.ID).Scan(&caller.AssignedEmployeeID); err != nil {
+				return err
+			}
+			if err := canMutateBotMemoryTx(ctx, tx, caller, replaced); err != nil {
+				return err
+			}
 		}
 		if old == nil && (m.ExpectedRevision < 1 || m.ExpectedRevision != replaced.Revision) {
-			return ErrMemoryConflict
+			return conflictTx(ctx, tx, replaced, "revision_mismatch")
 		}
-		if m.Source == "bot" && !botMutableMemory(replaced) {
-			return errors.New("bot cannot replace user-managed, confirmed or revoked memory")
+		if old == nil && inactiveMemory(replaced) {
+			return conflictTx(ctx, tx, replaced, "inactive")
 		}
 	}
 	// Compute keys from stored text as well: legacy databases used case-folded keys.
@@ -273,9 +282,10 @@ func saveMemoryTx(ctx context.Context, tx *sql.Tx, m *core.MemoryEntry, reviewin
 		if old != nil {
 			return errors.New("content duplicates another memory")
 		}
-		if replaced != nil && duplicate.ID != replaced.ID {
-			return errors.New("replacement content already exists; original memory was not changed")
+		if replaced != nil && duplicate.ID != replaced.ID && !inactiveMemory(duplicate) {
+			return conflictTx(ctx, tx, replaced, "duplicate_target")
 		}
+		write.duplicate = true
 		*m = *duplicate
 		return nil
 	}
@@ -288,8 +298,9 @@ func saveMemoryTx(ctx context.Context, tx *sql.Tx, m *core.MemoryEntry, reviewin
 	if m.ID == "" {
 		m.ID = core.NewID("mem")
 	}
+	previousSlot := old
 	if replaced != nil {
-		botReplacement := m.Source == "bot" && m.Verification == core.VerificationRecorded
+		botReplacement := !reviewing && m.Source == "bot" && m.Verification == core.VerificationRecorded
 		// A Bot-recorded replacement already archived its target at creation.
 		// Optional later user confirmation must not try to archive it again.
 		alreadyReplaced := old != nil && old.Source == "bot" && old.Verification == core.VerificationRecorded && old.ReplacesID == replaced.ID
@@ -302,6 +313,10 @@ func saveMemoryTx(ctx context.Context, tx *sql.Tx, m *core.MemoryEntry, reviewin
 			if replaced.Verification == core.VerificationStale || replaced.Verification == core.VerificationRejected {
 				return ErrMemoryConflict
 			}
+			if activeCore(replaced) && replaced.ProjectID == m.ProjectID {
+				beforeArchive := *replaced
+				previousSlot = &beforeArchive
+			}
 			replaced.Verification, replaced.Revision, replaced.UpdatedAt = core.VerificationStale, replaced.Revision+1, now
 			result, err := tx.ExecContext(ctx, `UPDATE memories SET verification='stale',revision=?,updated_at=? WHERE id=? AND revision=?`, replaced.Revision, now, replaced.ID, replaced.Revision-1)
 			if err != nil {
@@ -310,10 +325,20 @@ func saveMemoryTx(ctx context.Context, tx *sql.Tx, m *core.MemoryEntry, reviewin
 			if n, err := result.RowsAffected(); err != nil || n != 1 {
 				return ErrMemoryConflict
 			}
-			if err = snapshotMemoryTx(ctx, tx, replaced); err != nil {
+			if err = snapshotEditedMemoryTx(ctx, tx, replaced, write.editor); err != nil {
 				return err
 			}
 		}
+	}
+	if err := checkCoreCapacity(ctx, tx, m, previousSlot); err != nil {
+		if errors.Is(err, ErrCoreLimit) {
+			target := old
+			if target == nil && replaced != nil {
+				target = &core.MemoryEntry{ID: replaced.ID, Revision: m.ExpectedRevision}
+			}
+			return conflictTx(ctx, tx, target, "core_limit")
+		}
+		return err
 	}
 	aliasesJSON, err := json.Marshal(m.Aliases)
 	if err != nil {
@@ -326,7 +351,7 @@ func saveMemoryTx(ctx context.Context, tx *sql.Tx, m *core.MemoryEntry, reviewin
 	if err != nil {
 		return err
 	}
-	return snapshotMemoryTx(ctx, tx, m)
+	return snapshotEditedMemoryTx(ctx, tx, m, write.editor)
 }
 
 func (s *Store) GetMemory(ctx context.Context, id string) (*core.MemoryEntry, error) {
@@ -339,66 +364,6 @@ func (s *Store) GetMemory(ctx context.Context, id string) (*core.MemoryEntry, er
 	return m, err
 }
 
-// Bot operations cannot change user-managed/confirmed facts, even when visible.
-func botMutableMemory(m *core.MemoryEntry) bool {
-	return m.Source == "bot" && (m.Verification == core.VerificationRecorded || m.Verification == core.VerificationCandidate)
-}
-
-// ForgetBotMemory archives one exact revision. Scope and caller identity are
-// checked in the same transaction as the CAS update and immutable snapshot.
-func (s *Store) ForgetBotMemory(ctx context.Context, projectID, employeeID, taskID, id string, revision int) (*core.MemoryEntry, error) {
-	if projectID == "" || employeeID == "" || taskID == "" || id == "" {
-		return nil, errors.New("memory id and task owners required")
-	}
-	if revision < 1 {
-		return nil, ErrMemoryConflict
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-	var project, employee string
-	if err = tx.QueryRowContext(ctx, `SELECT project_id,assigned_employee_id FROM tasks WHERE id=?`, taskID).Scan(&project, &employee); err != nil {
-		return nil, err
-	}
-	if project != projectID || employee != employeeID {
-		return nil, errors.New("memory caller owner mismatch")
-	}
-	// Project facts are corrected in their project; a Bot's own experience can be
-	// corrected from any project it later works in.
-	m, err := scanMemory(tx.QueryRowContext(ctx, `SELECT `+memoryColumns+` FROM memories WHERE id=? AND ((project_id=? AND scope='project') OR (scope='employee' AND employee_id=?))`, id, projectID, employeeID))
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrMemoryNotFound
-	}
-	if err != nil {
-		return nil, err
-	}
-	if m.Revision != revision {
-		return nil, ErrMemoryConflict
-	}
-	if !botMutableMemory(m) {
-		return nil, errors.New("bot cannot forget user-managed, confirmed or revoked memory")
-	}
-	m.Verification, m.Revision, m.UpdatedAt = core.VerificationStale, revision+1, time.Now().UTC()
-	result, err := tx.ExecContext(ctx, `UPDATE memories SET verification='stale',revision=?,updated_at=? WHERE id=? AND revision=? AND source='bot' AND verification IN ('recorded','candidate')`, m.Revision, m.UpdatedAt, m.ID, revision)
-	if err != nil {
-		return nil, err
-	}
-	if n, err := result.RowsAffected(); err != nil || n != 1 {
-		return nil, ErrMemoryConflict
-	}
-	if err = snapshotMemoryTx(ctx, tx, m); err != nil {
-		return nil, err
-	}
-	if err = tx.Commit(); err != nil {
-		return nil, err
-	}
-	return m, nil
-}
-
 // ReviewMemory never trusts model-supplied verification/evidence as confirmation.
 // projectID is an exact visibility boundary; empty means explicitly generic memory.
 func (s *Store) ReviewMemory(ctx context.Context, id, projectID string, revision int, status core.VerificationStatus, evidence string) (*core.MemoryEntry, error) {
@@ -406,7 +371,7 @@ func (s *Store) ReviewMemory(ctx context.Context, id, projectID string, revision
 		return nil, ErrMemoryConflict
 	}
 	if status != core.VerificationValidated && status != core.VerificationRejected && status != core.VerificationStale {
-		return nil, errors.New("review must validate, reject or archive")
+		return nil, ErrMemoryInput
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -423,17 +388,17 @@ func (s *Store) ReviewMemory(ctx context.Context, id, projectID string, revision
 		return nil, err
 	}
 	if m.Revision != revision {
-		return nil, ErrMemoryConflict
+		return nil, conflictTx(ctx, tx, m, "revision_mismatch")
 	}
 	if m.Verification == status {
 		return m, nil
 	}
 	// Revoked facts cannot be silently resurrected; submit a new replacement fact.
 	if m.Verification == core.VerificationStale || m.Verification == core.VerificationRejected {
-		return nil, errors.New("revoked memory cannot be reactivated; propose a new fact")
+		return nil, conflictTx(ctx, tx, m, "inactive")
 	}
 	if status == core.VerificationRejected && m.Verification != core.VerificationCandidate {
-		return nil, errors.New("only candidates can be rejected; archive active facts")
+		return nil, ErrMemoryInput
 	}
 	m.Verification = status
 	// Provenance is retained in the old immutable revision; the new one records the reviewer.
@@ -446,12 +411,12 @@ func (s *Store) ReviewMemory(ctx context.Context, id, projectID string, revision
 	// Revocation must remain possible even for a legacy fact containing a secret.
 	if status == core.VerificationValidated {
 		if err = validateMemory(m); err != nil {
-			return nil, err
+			return nil, errors.Join(ErrMemoryInput, err)
 		}
 	} else if len(m.Evidence) > 2048 || memorySecret.MatchString(evidence) {
-		return nil, errors.New("invalid review evidence")
+		return nil, ErrMemoryInput
 	}
-	if err = saveMemoryTx(ctx, tx, m, true); err != nil {
+	if err = saveMemoryTx(ctx, tx, m, true, &memoryWrite{editor: &MemoryEditor{Type: "user"}}); err != nil {
 		return nil, err
 	}
 	if err = tx.Commit(); err != nil {
@@ -655,18 +620,18 @@ func (s *Store) searchMemoriesInContext(ctx context.Context, where, query, curre
 	if len(query) > MaxMemoryQueryBytes {
 		return nil, errors.New("memory query exceeds limit")
 	}
-	tokens := memoryQueryTokens(query)
-	if len(tokens) == 0 {
+	q := compileMemoryQuery(query)
+	if len(q.tokens) == 0 {
 		return []core.MemoryEntry{}, nil
 	}
 	// Bound the optional SQL prefilter below SQLite's expression/parameter limits.
 	// Scoped access and exact matching still gate every result without it.
 	prefilter := ""
-	if searchPrefilter && len(tokens) <= 256 {
+	if searchPrefilter && len(q.terms) > 0 {
 		terms := []string{"search_text=''"}
-		for token := range tokens {
+		for _, stem := range q.terms {
 			terms = append(terms, "instr(search_text,?)>0")
-			args = append(args, memoryStem(token)) // a stem prefix also admits inflected forms
+			args = append(args, stem) // a stem prefix also admits inflected forms
 		}
 		prefilter = " AND (" + strings.Join(terms, " OR ") + ")"
 	}
@@ -692,7 +657,7 @@ func (s *Store) searchMemoriesInContext(ctx context.Context, where, query, curre
 		if !runtimeMemoryTextSafe(m) {
 			continue
 		}
-		match, score := ExplainMemoryMatch(*m, query)
+		match, score := q.match(*m)
 		if score == 0 {
 			continue
 		}

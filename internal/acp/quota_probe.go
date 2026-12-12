@@ -4,11 +4,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 
@@ -16,93 +14,11 @@ import (
 )
 
 const (
-	quotaTokenFile    = "antigravity-oauth-token"
 	quotaFileTokenEnv = "AGY_CLI_FORCE_FILE_TOKEN_STORAGE"
 	quotaStderrMax    = 16 << 10
-	quotaTokenMax     = 1 << 20
 )
 
 var errQuotaIsolation = errors.New("Antigravity quota requires a private, leased account home and temporary directory")
-
-// Open one real child directory at a time. os.Root confines file resolution;
-// the identity check also rejects a link or replacement within the vault.
-func openQuotaChild(parent *os.Root, name string, requirePrivate bool) (*os.Root, error) {
-	before, err := parent.Lstat(name)
-	if err != nil {
-		return nil, err
-	}
-	if !before.IsDir() {
-		return nil, errQuotaIsolation
-	}
-	if requirePrivate || runtime.GOOS == "windows" {
-		if !privateDir(filepath.Join(parent.Name(), name)) {
-			return nil, errQuotaIsolation
-		}
-	} else if before.Mode().Perm()&0022 != 0 {
-		return nil, errQuotaIsolation
-	}
-	child, err := parent.OpenRoot(name)
-	if err != nil {
-		return nil, err
-	}
-	after, err := child.Stat(".")
-	current, pathErr := parent.Lstat(name)
-	if err != nil || pathErr != nil || !current.IsDir() || !os.SameFile(before, after) || !os.SameFile(current, after) {
-		child.Close()
-		return nil, errQuotaIsolation
-	}
-	return child, nil
-}
-
-func copyQuotaCredential(home, usageHome string) error {
-	root, err := os.OpenRoot(home)
-	if err != nil {
-		return err
-	}
-	defer root.Close()
-	profile, err := openQuotaChild(root, "profile", true)
-	if err != nil {
-		return err
-	}
-	defer profile.Close()
-	// agy creates this directory on macOS; the enclosing private profile
-	// already controls traversal, so it need not also have mode 0700.
-	app, err := openQuotaChild(profile, acpAppDataDir, false)
-	if err != nil {
-		return err
-	}
-	defer app.Close()
-	st, err := app.Lstat(quotaTokenFile)
-	if err != nil {
-		return err
-	}
-	if !safefile.PrivateRegular(filepath.Join(app.Name(), quotaTokenFile), st) || st.Size() > quotaTokenMax {
-		return errQuotaIsolation
-	}
-	f, err := safefile.OpenRegular(app, quotaTokenFile)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	opened, err := f.Stat()
-	if err != nil || !os.SameFile(st, opened) {
-		return errQuotaIsolation
-	}
-	// Treat the credential as opaque bytes; never decode it or write back.
-	raw, err := io.ReadAll(io.LimitReader(f, quotaTokenMax+1))
-	defer clear(raw)
-	if err != nil || len(raw) > quotaTokenMax {
-		return errQuotaIsolation
-	}
-	gemini := filepath.Join(usageHome, ".gemini")
-	appDir := filepath.Join(gemini, "antigravity-cli")
-	for _, dir := range []string{gemini, appDir} {
-		if err := safefile.CreatePrivateNamedDir(dir); err != nil {
-			return err
-		}
-	}
-	return safefile.CreatePrivateFile(filepath.Join(appDir, quotaTokenFile), raw)
-}
 
 func quotaInvocation(cmd *exec.Cmd) bool {
 	return cmd != nil && filepath.IsAbs(cmd.Path) && len(cmd.Args) == 3 && cmd.Args[1] == "usage" && cmd.Args[2] == "--json"
@@ -198,6 +114,9 @@ func (h *Manager) probeQuota(ctx context.Context, path string) (groups []QuotaGr
 	}
 	cmd.Dir = usageHome
 	cmd.Env = quotaEnv(h.environment(cmd.Env, tmp), tmp, h.managed())
+	if err := h.scopeServiceEnvironment(cmd); err != nil {
+		return nil, &quotaFailed, nil
+	}
 	if h.darwinNativeProfile() {
 		if err := configureDarwinNativeUsage(cmd, home, usageHome); err != nil {
 			return nil, &quotaFailed, nil
@@ -207,23 +126,11 @@ func (h *Manager) probeQuota(ctx context.Context, path string) (groups []QuotaGr
 			return nil, &quotaFailed, nil
 		}
 	} else if h.managed() {
-		isolate := isolateUsageCommand
-		if test := h.root().pool.isolateUsage; test != nil {
-			isolate = test
-		}
-		if err = isolate(cmd, home, usageHome); err != nil {
-			return nil, &quotaFailed, nil
-		}
-		// The platform gate has verified the live lease and both directories;
-		// don't copy sensitive bytes before that check succeeds.
-		if err := ctx.Err(); err != nil {
-			return nil, nil, err
-		}
-		if err = copyQuotaCredential(home, usageHome); err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				return nil, &quotaSignedOut, nil
-			}
-			return nil, &quotaFailed, nil
+		// Only fixture processes can emulate a native profile on another OS.
+		// Never stage a legacy login or fall back to the user's default profile.
+		fixture := h.root().pool.isolateUsage
+		if fixture == nil || (h.root().testCommand == nil && h.root().testQuotaProcess == nil) || fixture(cmd, home, usageHome) != nil {
+			return nil, &quotaNativeProfileRequired, nil
 		}
 	}
 	suspend := h.suspendSignal()

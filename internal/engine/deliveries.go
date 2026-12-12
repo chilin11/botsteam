@@ -183,6 +183,9 @@ func (e *Engine) conversationRecap(ctx context.Context, task *core.Task, retryOf
 	if e.store == nil || task.ParentID != "" {
 		return nil, nil
 	}
+	if e.privateMemoryEpoch(ctx, task.ProjectID) != 0 {
+		return nil, nil
+	}
 	rows, err := e.store.PriorTurns(ctx, task, recapTurns+1)
 	if err != nil {
 		return nil, err

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -66,5 +67,25 @@ func TestPinnedWindowsPreviewOfficialFixture(t *testing.T) {
 	}
 	if _, err := extractPinnedWindowsZIP(f, st.Size(), filepath.Join(t.TempDir(), "agy.exe"), windowsCompatibleRelease.SHA512); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestWindowsInstallCatalog(t *testing.T) {
+	for i, b := range windowsBuilds {
+		digest, err := hex.DecodeString(b.ArchiveSHA256)
+		if err != nil || len(digest) != 32 || !versionPattern.MatchString(b.Version) || !sha512Pattern.MatchString(b.SHA512) || b.SHA512 != strings.ToLower(b.SHA512) || b.OS != "windows" || b.Machine != windowsMachine("amd64") || b.Policy != windowsIsolationPolicy {
+			t.Fatalf("invalid catalog entry %d", i)
+		}
+		if i > 0 && versionAtLeast(windowsBuilds[i-1].Version, b.Version) {
+			t.Fatal("catalog not strictly ordered")
+		}
+		changed := b.windowsIsolationPin
+		changed.SHA512 = ""
+		if !approvedWindowsBuild(b.windowsIsolationPin) || approvedWindowsBuild(changed) {
+			t.Fatal("approval must match the exact artifact")
+		}
+	}
+	if !strings.Contains(windowsCompatibleRelease.URL, "/"+windowsCompatibleRelease.Version+"/") || windowsCompatibleRelease.SHA512 != windowsCompatibleBuild.SHA512 {
+		t.Fatal("preview release and approval diverged")
 	}
 }

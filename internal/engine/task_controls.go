@@ -160,6 +160,12 @@ func (e *Engine) RetryTask(ctx context.Context, id string, req RetryRequest) (*c
 	if err != nil {
 		return nil, err
 	}
+	if source.Kind == core.TaskKindReview {
+		if leader == nil {
+			return nil, errors.New("cannot continue a review gate without its waiting coordinator")
+		}
+		source.ReadOnly = true // legacy gates may not have persisted this flag
+	}
 	description, err := e.continuationBrief(ctx, source, req.Instructions)
 	if err != nil {
 		return nil, err

@@ -27,6 +27,15 @@ final class ChatState {
     boolean replayed, replayComplete;
     final LinkedHashMap<String, JSONObject> tasks = new LinkedHashMap<>();
     final LinkedHashMap<String, Run> runs = new LinkedHashMap<>();
+    private final Map<String, Run> latestByTask = new LinkedHashMap<>();
+    long progressVersion;
+
+    Run inspectionRun(JSONObject task) {
+        String id = string(task, "id"), active = string(task, "run_id");
+        // A replacement run may be in the snapshot before its first SSE event.
+        if (!terminal(string(task, "status")) && !active.isEmpty()) return runs.get(id + ":" + active);
+        return latestByTask.get(id);
+    }
     private final Map<String, StartupNotice> startupFailures = new LinkedHashMap<>();
     boolean startupSnapshotPending;
     final InboxSnapshot<JSONObject> permissions, questions;
@@ -141,12 +150,18 @@ final class ChatState {
         if (task.isEmpty() || runId.isEmpty() || type.equals("mobile_event_omitted")) return;
         String key = task + ":" + runId;
         Run run = runs.get(key);
-        if (run == null) { run = new Run(key, task, runId, id); runs.put(key, run); }
+        if (run == null) {
+            run = new Run(key, task, runId, id); runs.put(key, run);
+            latestByTask.put(task, run); progressVersion++;
+        }
         run.lastId = id; run.lastTime = string(event, "created_at");
         if (run.time.isEmpty()) run.time = run.lastTime;
         // A step's own time starts after any wait for earlier steps, the chat or a run slot.
         if (run.started.isEmpty() && !(type.equals("task_phase") && QUEUE_PHASES.contains(string(json(payload), "phase")))) run.started = run.lastTime;
         switch (type) {
+            case "todo_update": run.progress.checklist(json(payload).optJSONArray("todos")); progressVersion++; break;
+            case "model_observation": run.progress.observation(json(payload).optJSONObject("run_speed")); progressVersion++; break;
+            case "context_usage": run.progress.usage(json(payload)); progressVersion++; break;
             case "assistant_message_start": case "assistant_message_end":
                 run.boundary(json(payload).opt("index"), type.equals("assistant_message_end")); break;
             case "text_delta": run.append(Kind.SPEECH, payload, id, run.lastTime); break;
@@ -301,13 +316,14 @@ final class ChatState {
         return stretches(steering.messages(this, out, conversation, bot, direct));
     }
     /**
-     * The main/direct Bot keeps one chat message per uninterrupted stretch of its Run: speech and
-     * tool groups stay inside it in event order. A new message starts only where another speaker or
-     * an instruction comes in between. Thinking never becomes a chat row; it is in execution details.
+     * The main/direct Bot keeps one chat message per uninterrupted stretch of speech. A new
+     * message starts only where another speaker or an instruction comes in between.
      */
     static List<Message> stretches(List<Message> rows) {
         List<Message> out = new ArrayList<>();
         for (Message row : rows) {
+            // A steer can retire a tool-only live placeholder before any speech arrives.
+            if (row.historical && !row.user && row.text.trim().isEmpty()) continue;
             Message last = out.isEmpty() ? null : out.get(out.size() - 1);
             if (last != null && joinable(last, row)) out.set(out.size() - 1, join(last, row));
             else out.add(row);
@@ -340,6 +356,7 @@ final class ChatState {
     static final class Run {
         final String key, task, id;
         final long firstId;
+        final RunProgress progress = new RunProgress();
         String employee = "", phase = "", status = "", reply = "", summary = "";
         final StringBuilder text = new StringBuilder();
         boolean unconfirmed;
@@ -379,7 +396,7 @@ final class ChatState {
             if (kind == Kind.THOUGHT) thinkingChars += delta.length(); else text.append(delta);
             Segment last = segments.isEmpty() ? null : segments.get(segments.size() - 1);
             if (speechBreak || textBreak || last == null || last.kind != kind) {
-                last = new Segment(kind, order, time); last.messageIndex = messageIndex; last.steered = speechBreak; segments.add(last);
+                last = new Segment(kind, order, time); last.messageIndex = messageIndex; segments.add(last);
             }
             speechBreak = textBreak = false;
             last.text.append(delta);
@@ -389,7 +406,7 @@ final class ChatState {
             if (time != null && !time.isEmpty()) callTimes.putIfAbsent(call, time);
             if (tools.containsKey(call)) return;
             Segment last = segments.isEmpty() ? null : segments.get(segments.size() - 1);
-            if (speechBreak || last == null || last.calls == null) { last = new Segment(Kind.TOOLS, order, time); last.steered = speechBreak; segments.add(last); }
+            if (speechBreak || last == null || last.calls == null) { last = new Segment(Kind.TOOLS, order, time); segments.add(last); }
             speechBreak = false;
             last.calls.add(call);
         }
@@ -404,8 +421,6 @@ final class ChatState {
         final long order;
         final String time;
         long messageIndex;
-        /** Started right after a steer; chat rows never fold across it. */
-        boolean steered;
         Segment(Kind kind, long order, String time) { this.kind = kind; calls = kind == Kind.TOOLS ? new ArrayList<>() : null; this.order = order; this.time = time; }
     }
     static final class Message {
@@ -416,7 +431,6 @@ final class ChatState {
         StartupNotice startup;
         boolean member;
         boolean historical;
-        List<String> calls;
         /** Consecutive rows of one main/direct Run shown as a single message, in event order. */
         List<Message> parts;
         String conclusion; // Non-null only for a member's settled delivery; text stays unabridged.

@@ -58,6 +58,9 @@ func TestStartupOffersCrossProjectCards(t *testing.T) {
 	e, s, task := memoryFixture(t)
 	ctx := context.Background()
 	p := &core.Project{ID: task.ProjectID, RootPath: t.TempDir()}
+	if _, err := s.SetProjectMemoryPolicy(ctx, p.ID, "summary", 0); err != nil {
+		t.Fatal(err)
+	}
 	task.Title = "Electron clipboard permission prompt"
 	other := &core.Project{ID: "proj_other_cards", Name: "Other app", RootPath: t.TempDir(), Mode: core.ModeDirect, DefaultEmployeeID: task.AssignedEmployeeID, LeaderEmployeeID: "bot_leader"}
 	if err := s.UpsertProject(ctx, other); err != nil {

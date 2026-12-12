@@ -205,6 +205,7 @@ test('actual SSE wiring suppresses replay, refreshes on stream_ready and ignores
   for(const name of ['startSSE','handleStreamEvent']){
     const fn=app.match(new RegExp(`  function ${name}\\([^]*?\\n  \\}`))?.[0];assert.ok(fn);vm.runInContext(fn,f.context);
   }
+  const lookup=app.match(/^  function loadedTask\(.*$/m)?.[0];assert.ok(lookup);vm.runInContext(`var loadedTaskIndex={tasks:null,length:0,ids:new Map()};\n${lookup}`,f.context);
   vm.runInContext(app.slice(app.indexOf('  const streams = new window.BotsTeamProjectHistory.Streams('),app.indexOf('  function startSSE(')),f.context);
   f.setAPI(async()=>response([q]));f.context.startSSE();const first=sources[0];assert.match(first.url,/project_id=p/);
   first.onmessage({data:JSON.stringify(event('question_pending',q,{id:1}))});assert.equal(f.container.hidden,true);assert.equal(f.calls.length,0);
@@ -278,4 +279,13 @@ test('settlement-only history recovers audit; tool result JSON and malformed ans
     const malformed=event('question_answered',question({id:'bad-'+index,status:'answered',answer}),{id:3+index});assert.equal(f.projection.ingest(malformed),false);
   }
   f.render();assert.equal(questionRows(f.trace).length,1);assert.equal(f.calls.length,0,'rendering audit performs no fetch or mutation');
+});
+
+test('an empty, hidden inbox skips the scroll read/write but still reports the change',async()=>{
+  const f=fixture();let changes=0,reads=0,writes=0,top=0;const changed=f.inbox.options.changed;f.inbox.options.changed=()=>{changes++;changed?.();};
+  Object.defineProperty(f.container,'scrollTop',{configurable:true,get:()=>{reads++;return top;},set:value=>{writes++;top=value;}});
+  f.inbox.syncScope();changes=0;f.inbox.render();assert.equal(reads+writes,0);assert.equal(changes,1);assert.equal(f.container.hidden,true);
+  await f.snapshot([question()]);assert.equal(f.container.children.length,1);assert.equal(f.container.hidden,false);assert.ok(reads>0&&writes>0,'a shown inbox keeps its scroll position');
+  await f.snapshot([]);assert.equal(f.container.children.length,0);assert.equal(f.container.hidden,true,'answered/withdrawn questions still collapse the inbox');
+  reads=writes=0;const before=changes;f.inbox.render();assert.equal(reads+writes,0);assert.equal(changes,before+1);
 });

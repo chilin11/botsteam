@@ -53,6 +53,14 @@ func (routes delegationRoutes) selectGateMember(rows []core.Employee, requestedI
 		if !rows[i].IsEnabled() || rows[i].ID == routes.leaderID || !hasReviewCapability(&rows[i]) || (rows[i].IsACPEmployee() && !routes.acpReviewEligible(&rows[i])) {
 			continue
 		}
+		// Local ACP cannot enforce a read-only gate. Keep it as a fallback
+		// for the explicit unsupported-mode error, never ahead of eligible Pi.
+		if requestedID == "" && !routes.remote && best != nil && best.IsACPEmployee() != rows[i].IsACPEmployee() {
+			if best.IsACPEmployee() {
+				best = &rows[i]
+			}
+			continue
+		}
 		r, ok := rank[rows[i].TaskLevel]
 		if !ok {
 			r = 2
@@ -69,6 +77,18 @@ func (e *Engine) routedTeamMembers(ctx context.Context, routes delegationRoutes)
 	if err != nil {
 		return nil, err
 	}
+	return e.teamMembersFromRows(routes, rows), nil
+}
+
+func (e *Engine) routedTeamAndGate(ctx context.Context, routes delegationRoutes) ([]teamMember, string, error) {
+	rows, err := e.store.ListEmployees(ctx)
+	if err != nil {
+		return nil, "", err
+	}
+	return e.teamMembersFromRows(routes, rows), reviewGateFromRows(routes, rows), nil
+}
+
+func (e *Engine) teamMembersFromRows(routes delegationRoutes, rows []core.Employee) []teamMember {
 	members := make([]teamMember, 0, len(rows))
 	// Browser availability reads the install and PATH; resolve it once per roster.
 	acpBrowser, acpBrowserKnown := "", false
@@ -104,7 +124,7 @@ func (e *Engine) routedTeamMembers(ctx context.Context, routes delegationRoutes)
 				}
 			}
 		}
-		if actual.IsACPEmployee() && routes.acpReviewEligible(actual) {
+		if actual.IsACPEmployee() && routes.remote && routes.acpReviewEligible(actual) {
 			tools = append(tools, "review")
 		}
 		if self {
@@ -116,7 +136,7 @@ func (e *Engine) routedTeamMembers(ctx context.Context, routes delegationRoutes)
 		}
 		members = append(members, teamMember{ID: row.ID, Name: row.Name, Role: row.Role, Level: actual.TaskLevel, Focus: focus, Tools: tools, ToolRuntime: runtime, BrowserRuntime: browser})
 	}
-	return members, nil
+	return members
 }
 func (e *Engine) teamDirectory(ctx context.Context, t *core.Task) (any, error) {
 	p, err := e.store.GetProject(ctx, t.ProjectID)
@@ -124,7 +144,7 @@ func (e *Engine) teamDirectory(ctx context.Context, t *core.Task) (any, error) {
 		return nil, err
 	}
 	routes := e.routesFor(ctx, t, p)
-	members, err := e.routedTeamMembers(ctx, routes)
+	members, gate, err := e.routedTeamAndGate(ctx, routes)
 	if err != nil {
 		return nil, err
 	}
@@ -144,8 +164,8 @@ func (e *Engine) teamDirectory(ctx context.Context, t *core.Task) (any, error) {
 		instruction += " For Antigravity, browser_runtime=panel means the member drives this chat's Browser panel page with the user's Browser grants; browser_runtime=headless means ACP prepares isolated browser MCP tools automatically. Describe the interaction, not how to attach to Chrome. Static source research need not require interactive browser control."
 	}
 	out := map[string]any{"members": members, "leader_id": leader, "self_id": t.AssignedEmployeeID, "can_delegate": t.Mode == core.ModeLeader && t.AssignedEmployeeID == leader, "instruction": instruction}
-	if id := e.reviewGateID(ctx, routes); id != "" {
-		out["review_gate_member_id"] = id
+	if gate != "" {
+		out["review_gate_member_id"] = gate
 	}
 	return out, nil
 }
@@ -253,7 +273,10 @@ func (e *Engine) reviewGateID(ctx context.Context, routes delegationRoutes) stri
 	if err != nil {
 		return ""
 	}
-	if reviewer := routes.selectGateMember(rows, ""); reviewer != nil {
+	return reviewGateFromRows(routes, rows)
+}
+func reviewGateFromRows(routes delegationRoutes, rows []core.Employee) string {
+	if reviewer := routes.selectGateMember(rows, ""); reviewer != nil && (routes.remote || !reviewer.IsACPEmployee()) {
 		return reviewer.ID
 	}
 	return ""

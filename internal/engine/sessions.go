@@ -31,6 +31,7 @@ const (
 )
 
 type sessionPlan struct {
+	privateEpoch  int64
 	dir, id, file string
 	kind          sessionKind
 	taskScope     bool // removed when the task ends
@@ -43,6 +44,7 @@ type sessionPlan struct {
 
 // Delivery cursors are committed only after a settled turn, not prompt acceptance.
 type sessionMarker struct {
+	PrivateEpoch        int64             `json:"private_memory_epoch,omitempty"`
 	TaskID              string            `json:"task_id"`
 	WorkItem            string            `json:"work_item,omitempty"` // member work item (Leader turn or retry chain) of TaskID
 	SessionID           string            `json:"session_id,omitempty"`
@@ -66,7 +68,7 @@ const markerFile = "botsteam-turn.json"
 // prompt carries deliveries only, so it keeps the team/rules/workflow state the
 // session already saw and the next new turn resends any change.
 func nextSessionMarker(t *core.Task, plan sessionPlan, teamSHA, rulesSHA, configKey string, workflows bool) sessionMarker {
-	next := sessionMarker{TaskID: t.ID, WorkItem: plan.workItemID, TeamSHA: teamSHA, RulesSHA: rulesSHA, ConfigKey: configKey, Workflows: workflows}
+	next := sessionMarker{PrivateEpoch: plan.privateEpoch, TaskID: t.ID, WorkItem: plan.workItemID, TeamSHA: teamSHA, RulesSHA: rulesSHA, ConfigKey: configKey, Workflows: workflows}
 	if plan.kind != sessionFresh && plan.marker.Memory != nil {
 		cp := cloneMemoryCheckpoint(*plan.marker.Memory)
 		next.Memory = &cp

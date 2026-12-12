@@ -150,6 +150,9 @@ func (s *Server) patchJournal(create bool) (*sql.DB, error) {
 // PrepareLocalACPRun attaches an observation-only callback to an admitted
 // native run. It introduces no runtime token, file read/write or extra permission.
 func (s *Server) PrepareLocalACPRun(ctx context.Context, task *core.Task, project *core.Project, emp *core.Employee, runID string) (engine.RunSetup, error) {
+	if task != nil && task.Kind == core.TaskKindReview {
+		return engine.RunSetup{}, engine.ErrLocalACPReviewUnsupported
+	}
 	setup, err := s.prepareACPTeamTools(ctx, task, project, emp, runID, nil)
 	if err != nil || s == nil || task == nil || project == nil || !emp.IsACPEmployee() || runID == "" || task.ProjectID != project.ID || task.AssignedEmployeeID != emp.ID || project.Workspace.IsRemote() || core.IsDirectorylessProject(project) || engine.MissingWorkspace(ctx) != "" || !filepath.IsAbs(project.RootPath) {
 		setup.ACPBrowserDisabled = true

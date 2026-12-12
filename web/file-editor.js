@@ -473,8 +473,12 @@
         }
         sourceBar._searchCount.textContent = q ? (hits.length ? `${idx + 1}/${hits.length}` : "0/0") : "";
       };
-      sourceBar._searchInput.addEventListener("input", runSearch);
+      // Typing is debounced (each pass touches every diff row); Enter first applies any pending query.
+      let searchTimer = null;
+      const flushSearch = () => { if (searchTimer === null) return; clearTimeout(searchTimer); searchTimer = null; runSearch(); };
+      sourceBar._searchInput.addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => { searchTimer = null; runSearch(); }, 120); });
       sourceBar._searchInput.addEventListener("keydown", e => {
+        if (e.key === "Enter") flushSearch();
         if (e.key === "Enter" && hits.length) {
           e.preventDefault();
           hits[idx]?.classList.remove("is-search-current");

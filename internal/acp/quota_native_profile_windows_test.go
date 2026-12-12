@@ -22,6 +22,8 @@ func enableWindowsNativeQuotaPreview(t *testing.T) {
 
 func TestWindowsNativeQuotaProfilesKeepAccountsAndLegacySeparate(t *testing.T) {
 	enableWindowsNativeQuotaPreview(t)
+	t.Setenv("SSH_AUTH_SOCK", "unexpected-agent")
+	t.Setenv("GIT_ASKPASS", "unexpected-helper")
 	m, legacy, _ := windowsVaultFixture(t)
 	quotaRuntime(t, m, "1.5.27")
 	m.pool.legacyLayoutFixture = false
@@ -38,7 +40,7 @@ func TestWindowsNativeQuotaProfilesKeepAccountsAndLegacySeparate(t *testing.T) {
 		t.Fatal(err)
 	}
 	cmds := 0
-	m.pool.isolateUsage = func(*exec.Cmd, string, string) error { panic("native launched legacy quota staging") }
+
 	m.testQuotaProcess = func(cmd *exec.Cmd) (quotaProcess, error) {
 		if !slices.Equal(cmd.Args, []string{path, "usage", "--json"}) {
 			return nil, errors.New("wrong official quota command")
@@ -46,6 +48,9 @@ func TestWindowsNativeQuotaProfilesKeepAccountsAndLegacySeparate(t *testing.T) {
 		home := filepath.Dir(filepath.Dir(cmd.Dir))
 		profile, app := accountProfilePaths(home, true)
 		env := cmd.Environ()
+		if slices.Contains(env, "SSH_AUTH_SOCK=unexpected-agent") || slices.Contains(env, "GIT_ASKPASS=unexpected-helper") {
+			return nil, errors.New("quota inherited developer environment")
+		}
 		for _, want := range []string{"HOME=" + home, "USERPROFILE=" + home, "GEMINI_HOME=" + profile,
 			"APPDATA=" + filepath.Join(home, "AppData", "Roaming"), forceFileTokenEnv + "=1"} {
 			if !slices.Contains(env, want) {

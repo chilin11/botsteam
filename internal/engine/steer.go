@@ -127,7 +127,7 @@ func (e *Engine) SteerTask(ctx context.Context, taskID string, req SteerRequest)
 		return nil, err
 	}
 	for i := range events {
-		e.publishSteer(&events[i])
+		e.publishCommittedEvent(&events[i])
 	}
 	startWorker := func(target *job) {
 		if !target.steerWorker {
@@ -142,7 +142,7 @@ func (e *Engine) SteerTask(ctx context.Context, taskID string, req SteerRequest)
 	return &SteerReceipt{ID: id, Status: "queued"}, nil
 }
 
-func (e *Engine) publishSteer(ev *core.Event) {
+func (e *Engine) publishCommittedEvent(ev *core.Event) {
 	if ev == nil {
 		return
 	}
@@ -238,14 +238,14 @@ func (e *Engine) unblockConfirmedSteer(taskID, runID, id string) {
 func (e *Engine) finishAttemptSteers(ctx context.Context, taskID, runID string, requeue bool) error {
 	events, err := e.store.FinishSteers(ctx, taskID, runID, requeue, false)
 	for i := range events {
-		e.publishSteer(&events[i])
+		e.publishCommittedEvent(&events[i])
 	}
 	return err
 }
 func (e *Engine) failOutstandingSteers(ctx context.Context, taskID string) error {
 	events, err := e.store.FinishSteers(ctx, taskID, "", false, true)
 	for i := range events {
-		e.publishSteer(&events[i])
+		e.publishCommittedEvent(&events[i])
 	}
 	return err
 }
@@ -287,7 +287,7 @@ func (e *Engine) observeSteer(taskID, runID string, raw []byte) error {
 		if recorded != nil {
 			e.unblockConfirmedSteer(taskID, runID, input.ID)
 		}
-		e.publishSteer(recorded)
+		e.publishCommittedEvent(recorded)
 	}
 	return nil
 }

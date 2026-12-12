@@ -5,10 +5,14 @@ const src = readFileSync(new URL('../../resources/extensions/control.ts', import
 const start = src.indexOf('const object ='), end = src.indexOf('\n};', src.indexOf('const tools:'));
 if (start < 0 || end < start) throw Error('Pi tool catalog missing');
 const tools = new Function(stripTypeScriptTypes(src.slice(start,end+3))+';return tools;')();
-// Positive list, NOT all Pi tools. New extension tools never become accessible by default.
-const allow = ['team_list','delegate_task','delegate_tasks','task_result','workflow_list','workflow_run','memory_search','memory_save','memory_forget','skill_list','skill_read','skill_save','task_history'];
+// Define each role once. Never expose new Pi tools to either role by default.
+const roles = {
+  team_list:'leader', delegate_task:'leader', delegate_tasks:'leader', task_result:'shared',
+  workflow_list:'leader', workflow_run:'leader', memory_search:'shared', memory_save:'shared',
+  memory_forget:'shared', skill_list:'shared', skill_read:'shared', skill_save:'shared', task_history:'shared',
+};
 // Deep copies: control.ts shares field schemas (e.g. `text`); editing one below must not rename every string field.
-const catalog = allow.map(name => JSON.parse(JSON.stringify({name, description:tools[name].description, inputSchema:tools[name].parameters})));
+const catalog = Object.keys(roles).map(name => JSON.parse(JSON.stringify({name, description:tools[name].description, inputSchema:tools[name].parameters})));
 // ACP-only guidance; keep native Pi descriptions and parameters unchanged.
 const single = catalog.find(t => t.name === 'delegate_task');
 const batch = catalog.find(t => t.name === 'delegate_tasks');
@@ -35,7 +39,10 @@ function checkSchema(schema) {
 }
 catalog.forEach(tool=>checkSchema(tool.inputSchema));
 const dest = new URL('./coordinator_tools.json', import.meta.url);
-const data = '[\n'+catalog.map(tool=>'  '+JSON.stringify(tool)).join(',\n')+'\n]\n';
+const data = '[\n'+catalog.map(tool => {
+  tool._meta = {'antigravity/alwaysLoad': true};
+  return '  '+JSON.stringify({role:roles[tool.name], tool});
+}).join(',\n')+'\n]\n';
 if (process.argv.includes('--check')) {
   if (readFileSync(dest,'utf8') !== data) throw Error('Run go generate ./internal/sshmcp');
 } else writeFileSync(dest,data);

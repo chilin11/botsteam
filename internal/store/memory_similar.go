@@ -34,7 +34,10 @@ func (s *Store) SimilarTaskMemories(ctx context.Context, projectID, employeeID, 
 	if len(titleTokens) == 0 {
 		return nil, nil
 	}
-	args := []any{employeeID, projectID, taskID}
+	if _, err := s.memoryTask(ctx, projectID, employeeID, taskID); err != nil {
+		return nil, err
+	}
+	args := scopeArgs(projectID, employeeID, taskID)
 	terms := []string{}
 	for token := range titleTokens {
 		if len(terms) >= 64 {

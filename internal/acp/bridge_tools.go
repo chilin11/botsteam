@@ -66,13 +66,15 @@ func toolName(t acpToolCall) string {
 		if tool, ok := strings.CutPrefix(name, sshmcp.BrowserServerName+"_"); ok && sshmcp.BrowserTool(tool) {
 			return tool
 		}
-		switch strings.TrimPrefix(name, "botsteam-ssh_ssh_") {
-		case "list":
-			return "ls"
-		case "read", "find", "grep", "write", "edit":
-			return strings.TrimPrefix(name, "botsteam-ssh_ssh_")
-		case "command":
-			return "bash"
+		if tool := workspaceToolName("mcp_" + name); tool != "" {
+			switch tool {
+			case "ssh_list":
+				return "ls"
+			case "ssh_command":
+				return "bash"
+			default:
+				return strings.TrimPrefix(tool, "ssh_")
+			}
 		}
 	}
 	switch t.Kind {

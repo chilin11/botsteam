@@ -80,12 +80,12 @@ func TestBundledLeaderResumesSameSessionWithStableCacheKey(t *testing.T) {
 			raw, _ := json.Marshal(chunk)
 			fmt.Fprintf(w, "data: %s\n\n", raw)
 		}
-		// A single buffered burst is deliberately not a generation-speed sample.
-		// Flush the first real output and leave a measurable window for this
-		// end-to-end assertion; the observer's unit tests cover fast bursts.
+		// Most of the model time precedes the first delta. The speed sample
+		// must include that time as well as the shorter visible stream.
+		time.Sleep(120 * time.Millisecond)
 		finishStream := func(reason string) {
 			w.(http.Flusher).Flush()
-			time.Sleep(180 * time.Millisecond)
+			time.Sleep(60 * time.Millisecond)
 			emit(map[string]any{}, reason)
 		}
 		call := func(id, name string, args any) {
@@ -194,7 +194,7 @@ func TestBundledLeaderResumesSameSessionWithStableCacheKey(t *testing.T) {
 	if !firstUsage.Complete || firstUsage.KnownRuns != 5 || len(firstUsage.Bots) != 2 || firstUsage.Tokens == nil || *firstUsage.Tokens != (core.TokenUsage{Input: 240, Output: 60, CacheRead: 360, Total: 660}) {
 		t.Fatalf("delegated turn with rework usage (6 requests, 5 runs): %+v", firstUsage)
 	}
-	if s := firstUsage.Speed; s == nil || s.OutputTokens != 60 || s.MeasuredCalls != 6 || s.DurationMS <= 0 {
+	if s := firstUsage.Speed; s == nil || s.OutputTokens != 60 || s.MeasuredCalls != 6 || s.DurationMS < 6*170 {
 		t.Fatalf("missing request-matched output speed for delegated turn: %+v", s)
 	}
 	// Second user turn in the same conversation continues the same Pi session.
@@ -217,7 +217,7 @@ func TestBundledLeaderResumesSameSessionWithStableCacheKey(t *testing.T) {
 	if !nextUsage.Complete || nextUsage.Tokens == nil || *nextUsage.Tokens != (core.TokenUsage{Input: 40, Output: 10, CacheRead: 60, Total: 110}) {
 		t.Fatalf("follow-up must exclude every earlier request: %+v", nextUsage)
 	}
-	if s := nextUsage.Speed; s == nil || s.OutputTokens != 10 || s.MeasuredCalls != 1 || s.DurationMS <= 0 {
+	if s := nextUsage.Speed; s == nil || s.OutputTokens != 10 || s.MeasuredCalls != 1 || s.DurationMS < 170 {
 		t.Fatalf("follow-up speed includes missing or historical observations: %+v", s)
 	}
 	third, err := eng.SubmitTask(ctx, engine.SubmitTaskRequest{ProjectID: p.ID, Mode: core.ModeLeader, Title: "Third user request", ConversationID: task.ConversationID})

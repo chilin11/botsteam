@@ -49,3 +49,13 @@ func TestSSHRunGuardChecksNativeConversationAndRevocation(t *testing.T) {
 	check(id, ssh, false)
 	check(id, "mcp_botsteam-tools_task_result", false)
 }
+
+func TestSSHWindowsBaseLimitsInheritance(t *testing.T) {
+	for _, shared := range []bool{false, true} {
+		env := windowsServiceBase([]string{"HOME=profile", "userprofile=profile", "AppData=profile", "PaTh=untrusted", "CoMsPeC=untrusted", "ssh_auth_sock=untrusted", "Git_AskPass=untrusted", "node_options=untrusted", "PYTHONPATH=untrusted", "AGY_CONFIG=untrusted", "BOTSTEAM_ACP_SSH_BINDING=untrusted", "custom_secret=untrusted", "=C:=untrusted", "HTTPS_PROXY=proxy", "TEMP=temp"}, shared)
+		got := strings.Join(env, ";")
+		if strings.Contains(got, "untrusted") || strings.Contains(got, "profile") != shared || !strings.Contains(got, "HTTPS_PROXY=proxy") || !strings.Contains(got, "TEMP=temp") {
+			t.Fatalf("unexpected inheritance for shared=%v", shared)
+		}
+	}
+}

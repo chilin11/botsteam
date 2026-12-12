@@ -7,7 +7,7 @@ import java.util.Locale;
 import java.util.Set;
 
 /**
- * One folded activity row for consecutive tool calls ("Ran 3 commands, edited 2 files, used 4 tools").
+ * One run summary in execution details ("Ran 3 commands, edited 2 files, used 4 tools").
  * Counts come only from the recorded tool calls; line chips only from real {@code changes} data.
  */
 final class ActivitySummary {

@@ -58,6 +58,7 @@ type compactionTerminal struct {
 type compactionAttempt struct {
 	compactionIdentity
 	taskID, runID string
+	beforeSend    func() error // manual and idle history only
 	terminal      bool
 }
 
@@ -183,7 +184,7 @@ func compactionRPCError(err error) compactionTerminal {
 // reliable channel is drained on unsubscribe, including frames preceding the
 // response. If an emitter delivers a manual receipt later, the Run stream skips
 // it: the Run stream owns only in-turn automatic attempts.
-func exchangeCompactionRPC(ctx context.Context, client *piruntime.Client, instructions string) (compactionTerminal, error) {
+func (a *compactionAttempt) exchangeCompactionRPC(ctx context.Context, client *piruntime.Client, instructions string) (compactionTerminal, error) {
 	records := make(chan piruntime.EventRecord, 16)
 	done := make(chan struct{})
 	var native *compactionTerminal
@@ -210,7 +211,16 @@ func exchangeCompactionRPC(ctx context.Context, client *piruntime.Client, instru
 	}
 	// Read the RPC response directly: CompactResult's integer fields lose the
 	// distinction between an absent metric and a genuine zero at this boundary.
-	reply, err := client.Call(ctx, "compact", extra, compactionRPCTimeout)
+	var reply *piruntime.EventRecord
+	var err error
+	// The final policy read orders dispatch against committed policy changes.
+	// A later change cannot recall an already authorized call.
+	if a.beforeSend != nil {
+		err = a.beforeSend()
+	}
+	if err == nil {
+		reply, err = client.Call(ctx, "compact", extra, compactionRPCTimeout)
+	}
 	client.UnsubscribeEvents(records)
 	close(records)
 	<-done
@@ -240,7 +250,7 @@ func (e *Engine) runCompactionRPC(ctx context.Context, client *piruntime.Client,
 	if err := a.start(ctx, e); err != nil {
 		return nil, nil, err
 	}
-	end, opErr := exchangeCompactionRPC(ctx, client, instructions)
+	end, opErr := a.exchangeCompactionRPC(ctx, client, instructions)
 	if end.result != nil {
 		if a.Engine == "antigravity" {
 			// The bridge's compatibility response carries zeroes, not metrics.

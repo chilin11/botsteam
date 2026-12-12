@@ -48,7 +48,7 @@
   const approvalCards = new Map(), resolvingPermissions = new Set();
   // task_id -> label of its pending permission, shown in that member's team-block row.
   let pendingCapabilities = new Map();
-  let permissionPollSequence = 0, taskRefreshTimer = null, timelineRenderPending = false, fileRenderVersion = 0;
+  let permissionPollSequence = 0, taskRefreshTimer = null, timelineRenderPending = false, fileRenderVersion = 0, fileListSignature = "", timelineRendering = false, startupProviderLoad = 0, loadedTaskIndex = {tasks:null, length:0, ids:new Map()};
   const messageNodes = new Map(), messageRefs = new Map(), interruptingTasks = new Set(), interruptingBots = new Set();
   let retryTask = null, retryBusy = false, lastTimelineIDs = new Set();
   let permissionsManager = null;
@@ -377,7 +377,7 @@
     try {
       setupEventListeners();
       applyI18n();
-      await Promise.allSettled([loadEmployees(), loadAvailableModels(), loadProviders()]);
+      const roster = [loadEmployees(), loadAvailableModels()]; Promise.allSettled([loadProviders()]); startupProviderLoad = settingsManager?.sequence; await Promise.allSettled(roster); // provider data no longer gates projects; its first onProviders skips re-reading these two
       await loadProjects();
       projectManager.watchOrder(() => projects, ordered => { projects = ordered; renderSidebarProjects(); },
         () => currentView.type === "project" && conversationsUI?.refreshOrder());
@@ -777,7 +777,7 @@
     turnUsageUI?.reset();
     messageProjection?.clear(); messageNodes.clear(); messageRefs.clear(); lastTimelineIDs.clear();
     if (settingsManager?.tab === "permissions") { permissionsManager?.load(); settingsManager.computerPermissions?.contextChanged(); }
-    if(mcpManager?.projectID)mcpManager.load();
+    if(mcpManager?.projectID){if(mcpManager.dirty||settingsManager?.tab==="mcp"&&document.getElementById("bot-config-modal")?.classList.contains("active"))mcpManager.load();else mcpManager.loaded=false;} // hidden MCP settings reload when shown
     if(settingsManager?.tab==="skills")settingsManager.loadSkills();
     loadEmployees();
 
@@ -983,11 +983,10 @@
         },
         onRemoteReady: status => { if (window.BotsTeamWorkspace?.isRemote(currentProject)) { loadFiles(); refreshRemoteTimeline(status); } },
         onProviders: providers => {
-          configuredProviders = providers;
-          roleEditor().renderProviders();
-          roleEditor().refreshModels();
-          loadAvailableModels();
-          renderSidebarBots(); composerControls?.refresh(); loadEmployees();
+          const reload = settingsManager.sequence !== startupProviderLoad;
+          configuredProviders = providers; roleEditor().renderProviders(); roleEditor().refreshModels();
+          if (reload) loadAvailableModels();
+          renderSidebarBots(); composerControls?.refresh(); if (reload) loadEmployees(); updateSendStopButton();
         },
         onLanguage: setLanguage,
         onPermissions: () => permissionsManager?.load(),
@@ -1034,7 +1033,7 @@
   function updateSendStopButton() {
     mainContextUI()?.refresh(); chatAttachments?.refresh(); reviewComments?.refresh();
     const el = id => document.getElementById(id), btn = el("btn-send-stop"), icon = el("action-btn-icon"), label = el("action-btn-label");
-    if (!btn || !icon || !label) return;
+    if (!btn || !icon || !label) return; const setIcon = (name, size) => { if (icon._mounted === `${name}:${size}` && icon.firstChild) return; mountIcon(icon, name, size); icon._mounted = `${name}:${size}`; };
     const T = (zh,en) => currentLang === "en" ? en : zh, loop = isLoopConversation(), running = activeTaskIDs.size > 0 && !loop;
     const single = isSingleBotChat(), root = running && currentSteerRoot(), teamBusy = running && !single;
     const handover = teamBusy && !!pendingTeamHandover(), acp = !!root?.steer_after_turn && !handover;
@@ -1061,7 +1060,7 @@
     if (showStop) {
       btn.className = "grok-action-btn btn-stop";
       btn.disabled = !currentProject || dispatchBusy || workspaceAttachBusy;
-      mountIcon(icon, "square", 14);
+      setIcon("square", 14);
       btn.dataset.action = "stop";
       label.textContent = teamBusy ? T("停止整轮", "Stop turn") : t("stop");
       btn.title = teamBusy ? T("停止此对话的整轮任务，包括全部子 Bot；保留草稿", "Stop this conversation, including all child Bots; keep the draft") : T("停止此会话（含排队中的追问）", "Stop this chat, including queued follow-ups");
@@ -1069,7 +1068,7 @@
     }
     btn.className = "grok-action-btn btn-send";
     btn.disabled = loop || keepDraft || !currentProject || !hasInput || dispatchBusy || workspaceAttachBusy || historyMutationBusy() || !!mainContext?.isBusy() || (running && (!root || cleanup)) || ((!running || next) && !dispatchAvailable());
-    mountIcon(icon, next ? "queueNext" : running ? "steer" : "arrow-up", 19);
+    setIcon(next ? "queueNext" : running ? "steer" : "arrow-up", 19);
     btn.dataset.action = next ? "next" : running ? "steer" : "send";
     label.textContent = loop ? T("Loop 专属会话","Loop conversation") : next ? T("排队到下一轮","Queue for next turn") : handover ? T("交给团队","Hand over to Team") : guiding ? steerLabel : t("send");
     if (keepDraft && !cleanup) {
@@ -1555,7 +1554,7 @@
     if (["pending", "running"].includes(status) && taskInCurrentView(ref.currentTask || {channel:ref.channel, assigned_employee_id:ref.empId})) activeTaskIDs.add(ref.taskId);
     else activeTaskIDs.delete(ref.taskId);
     if (ref.copyBtn) { ref.copyBtn.hidden = !terminal || !ref.lastSummary; ref.copyBtn.title = currentLang === "en" ? "Copy reply" : "复制回复"; ref.copyBtn.setAttribute("aria-label", ref.copyBtn.title); }
-    updateSendStopButton();
+    if (!timelineRendering) updateSendStopButton(); // renderTimeline refreshes it once after all replies
     updateTaskActions(ref);
   }
 
@@ -1571,6 +1570,8 @@
     });
     return teamBlockUI;
   }
+  // Same result as lastLoadedTasks.find(id): every hit is re-validated; a replaced or grown array rebuilds the index.
+  function loadedTask(id) { let index = loadedTaskIndex.ids.get(id); if (loadedTaskIndex.tasks !== lastLoadedTasks || (index === undefined ? loadedTaskIndex.length !== lastLoadedTasks.length : lastLoadedTasks[index]?.id !== id)) { const ids = new Map(); lastLoadedTasks.forEach((task, i) => { if (!ids.has(task?.id)) ids.set(task?.id, i); }); loadedTaskIndex = {tasks:lastLoadedTasks, length:lastLoadedTasks.length, ids}; index = ids.get(id); } return index === undefined ? undefined : lastLoadedTasks[index]; }
   function taskRef(id) { const task = lastLoadedTasks.find(item => item.id === id); return task ? {taskId:task.id, control:task.control, empId:task.assigned_employee_id} : null; }
   // The Run's authoritative final reply (the task's result_summary is a bounded copy).
   function finalReply(taskID) {
@@ -1616,7 +1617,7 @@
     // a batch merely because it ended or another dispatch arrived.
     const parents=new Set(single?[]:tasks.map(task=>task.parent_id).filter(Boolean)),planless=entry=>entry.kind==="reply"&&entry.latest&&!entry.task.parent_id&&parents.has(entry.task.id)&&!plansFor(entry.task.id).length;
     const teamView={tasks,tasksByID,latest:[...entries].reverse().find(entry=>!entry.task.parent_id)?.task.id};
-    const nodes=entries.map(entry=>{
+    timelineRendering=true;let nodes;try{nodes=entries.map(entry=>{
       const task=entry.task;let node=messageNodes.get(entry.id);
       if(entry.kind==="user" || entry.kind==="steer") {
         if(!node)node=createUserMessage(entry.kind==="steer"?{...task,description:entry.text,attachments:[]}:task,!entering&&["pending","running"].includes(task.status)); if(entry.kind==="user")window.BotsTeamAttachments?.renderMessage(node,task,currentLang==="en");
@@ -1669,7 +1670,7 @@
         if(!entry.text&&["pending","running"].includes(entry.status))renderMessageBody(ref, "");
         // Keep the main Bot visible from receipt through real work and speech.
         // Full tool/thinking content still belongs in the explicit inspector.
-        conversationUI?.update(ref,entry,currentLang==="en",true);
+        conversationUI?.update(ref,entry,currentLang==="en",true);window.BotsTeamMemoryBar?.attach(ref,entry.latest?activityProjection?.memory(task.id):null,{taskID:task.id,english:currentLang==="en"});
         ref.card.classList.add("speech-only");
         ref.actions.hidden = ref.details.hidden = true;
         // The Leader's plan is part of the message that created it: its team block
@@ -1697,7 +1698,7 @@
         ref.card.hidden = !hasContent && !boardCount && !mainPresence && ref.recoveryActions.hidden;
       }
       messageNodes.set(entry.id,node);return node;
-    });
+    });}finally{timelineRendering=false;}
     const grouped = !single && currentView.type === "project" && conversationUI && timeline.insertBefore;
     // A single-Bot view never delegates, so any member reply here belongs to an
     // earlier team turn of this conversation, already shown as a team-block row.
@@ -1921,6 +1922,8 @@
       details.hidden=!details.hidden;summaryHeader.setAttribute("aria-expanded",String(!details.hidden));
       summaryHeader.textContent=t(details.hidden?"expandDetails":"collapseDetails");
       const ref=messageRefs.get(messageID)||taskCards[task.id];if(!details.hidden&&ref)renderActivity(ref);
+      // Member context stats only show inside these details; read them when first opened.
+      if(!details.hidden&&task.parent_id&&!ref?.lastStats)apiFetch(`/api/tasks/${encodeURIComponent(task.id)}/stats`).then(res=>res.ok?res.json():null).then(stats=>{if(stats)updateContextUI(task.id,stats);}).catch(()=>{});
     });
     interruptBtn.addEventListener("click",()=>interruptTask(taskCards[task.id]));continueBtn.addEventListener("click",()=>continueTask(taskCards[task.id]));adjustBtn.addEventListener("click",()=>openRetry(taskCards[task.id]));
     const sshRow=sshRecover()?.row(()=>continueTask(taskCards[task.id])),acpRow=acpSwitch()?.row(note=>continueTask(taskCards[task.id],false,note));card.append(header,summaryBox,...(sshRow?[sshRow.el]:[]),...(acpRow?[acpRow.el]:[]),recoveryActions,actions,details);
@@ -1949,11 +1952,6 @@
       ctxFeed: feedbackSpan,
       compactBtn: compactBtn
     };
-
-    if (task.parent_id) apiFetch(`/api/tasks/${encodeURIComponent(task.id)}/stats`)
-      .then(res => res.ok ? res.json() : null)
-      .then(stats => { if (stats) updateContextUI(task.id, stats); })
-      .catch(() => {});
 
     return card;
   }
@@ -2001,7 +1999,7 @@
     const taskRefs = taskCards[ev.task_id];
     if(taskRefs && ev.run_id && ev.type!=="image_generated" && !ev.type.startsWith("steer_"))taskRefs.runID=ev.run_id;
     if(ev.type==="task_phase"&&taskRefs){try{taskRefs.phase=JSON.parse(ev.payload).phase;updateTaskActions(taskRefs);}catch{}}
-    const record=lastLoadedTasks.find(task=>task.id===ev.task_id);
+    const record=loadedTask(ev.task_id);
     if(record && ev.type==="task_phase"){try{record.phase=JSON.parse(ev.payload).phase;}catch{}}
     if (record && ev.type === "remote_execution" && (!record.run_id || !ev.run_id || record.run_id === ev.run_id)) {
       try { if (JSON.parse(ev.payload).state === "unknown") { record.phase="cleanup_unknown"; if(taskRefs) {taskRefs.phase=record.phase;taskRefs.currentTask=record;applyTaskState(taskRefs,record.status,"");} } } catch {}
@@ -2034,7 +2032,7 @@
     let mutatesFiles=false;
     if(ev.type==="tool_execution_end"){try{mutatesFiles=["write","edit","bash"].includes(JSON.parse(ev.payload).toolName);}catch{}}
     if(terminal||mutatesFiles)scheduleWorkspaceRefresh();
-    if(steerEvent || ["auto_retry_start","auto_retry_end","image_generated","run_starting","startup_phase","run_ready","text_delta","thinking_delta","assistant_message_start","assistant_message_end","team_plan","todo_update","tool_execution_start","tool_execution_end","task_phase","loop_round","remote_execution","remote_cleanup_confirmed","remote_cleanup_external","compaction_summary"].includes(ev.type)||ev.run_id&&["context_usage","model_observation"].includes(ev.type)||ev.type.startsWith("permission_")||ev.type.startsWith("question_")||terminal)scheduleTimelineRender();
+    if(steerEvent || ["auto_retry_start","auto_retry_end","image_generated","run_starting","startup_phase","run_ready","text_delta","thinking_delta","assistant_message_start","assistant_message_end","team_plan","todo_update","tool_execution_start","tool_execution_end","task_phase","loop_round","remote_execution","remote_cleanup_confirmed","remote_cleanup_external","compaction_summary"].includes(ev.type)||ev.run_id&&["context_usage","model_observation"].includes(ev.type)||ev.type.startsWith("permission_")||ev.type.startsWith("question_")||ev.type.startsWith("memory_")||terminal)scheduleTimelineRender();
     return replay && changesTasks; // One catch-up at the boundary, not one per historical event.
   }
 
@@ -2063,10 +2061,12 @@
   }
 
   function renderFileList(files) {
-    fileRenderVersion++;
     const list = document.getElementById("file-list"), remote = !!window.BotsTeamWorkspace?.isRemote(currentProject);
     const projectDownload = document.getElementById("btn-download-project");
     if (projectDownload) projectDownload.hidden = !remote;
+    // An unchanged list skips the link version bump, reply re-render and list rebuild; empty/error lists always render.
+    const signature = files?.length ? JSON.stringify([currentProject?.id, remote, currentLang, window.BotsTeamWorkspace?.root(currentProject) || "", getFileEditor().path, files]) : "";
+    if (signature && signature === fileListSignature && list.firstElementChild && workbench?.filesLoaded !== false) return; fileListSignature = signature; fileRenderVersion++;
     workbench?.setFiles(files || []);
     Object.values(taskCards).forEach(ref => { if (ref.lastSummary) renderMessageBody(ref, stoppedText(ref,ref.lastSummary)); });
     list.replaceChildren();
@@ -2291,12 +2291,12 @@
   // --- Event Listeners Attachment ---
 
   function setupEventListeners() {
-    window.addEventListener("botsteam-open-memory", event => {
+    window.BotsTeamMemoryBar?.configure({api:apiFetch,project:()=>currentProject?.id||"",employeeName:id=>{const member=employees.find(e=>e.id===id);return member?employeeDisplayName(member):"";}}); window.addEventListener("botsteam-open-memory", event => {
       const ref = event.detail;
       if (!ref || typeof ref.id !== "string" || !Number.isInteger(ref.revision)) return;
       openBotSettings("skills");
       if (settingsManager?.tab !== "skills" || !document.getElementById("bot-config-modal").classList.contains("active")) return;
-      showSkillsView("memory"); knowledgeManager?.showReference(ref.id, ref.revision);
+      showSkillsView("memory"); knowledgeManager?.showReference(ref.id, ref.revision, ref.intent);
     });
     workspaceLayout = new window.BotsTeamLayout(); workspaceLayout.init();
     const openTurn = (...args) => getFileEditor().openTurn(...args);

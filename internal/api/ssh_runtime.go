@@ -17,7 +17,7 @@ import (
 )
 
 func (s *Server) sshRuntimeTarget(ctx context.Context, run permissions.Run) (*core.Project, remotessh.WorkspaceIO, error) {
-	p, err := s.store.GetProject(ctx, run.ProjectID)
+	p, err := s.runtimeProject(ctx, run.ProjectID)
 	if err != nil || !remoteProject(p) || s.services.Remote == nil {
 		return nil, nil, errors.New("SSH project required; no local fallback")
 	}
@@ -354,7 +354,7 @@ func (s *Server) serveSSHTool(ctx context.Context, w http.ResponseWriter, r *htt
 }
 
 func (s *Server) runtimeIsSSH(ctx context.Context, run permissions.Run) bool {
-	p, err := s.store.GetProject(ctx, run.ProjectID)
+	p, err := s.runtimeProject(ctx, run.ProjectID)
 	// A remote root-key remains remote even if the project was removed.
 	return err == nil && remoteProject(p) || permissions.IsRemoteRootKey(run.Root)
 }

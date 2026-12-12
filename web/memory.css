@@ -1,0 +1,46 @@
+/* Memory: chat bar, labels, handbook, privacy. Narrow windows (390px) wrap, never clip. */
+.memory-bar { min-width: 0; }
+.chat-memory-bar { margin: 6px 0 2px; padding: 4px 8px; border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); background: var(--bg-card-subtle); }
+.chat-memory-bar[hidden] { display: none; }
+.memory-bar-heading { display: flex; align-items: baseline; gap: 6px; min-height: 28px; }
+.memory-bar-heading strong { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; font-weight: 500; color: var(--text-muted); }
+.memory-bar-mark { flex: 0 0 auto; }
+.memory-bar-list { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.memory-bar-item { padding: 6px 0; border-top: 1px solid var(--border-subtle); min-width: 0; font-size: 12px; line-height: 1.6; }
+.memory-bar-item:first-child { border-top: 0; }
+.memory-bar-title { color: var(--text-main); overflow-wrap: anywhere; display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; }
+.memory-bar-item.is-archived .memory-bar-name { text-decoration: line-through; color: var(--text-dim); }
+.memory-bar-item.is-restricted .memory-bar-title, .memory-bar-item.is-unavailable .memory-bar-title { color: var(--text-dim); font-style: italic; }
+.memory-bar-meta, .memory-bar-status { color: var(--text-muted); overflow-wrap: anywhere; margin: 0; }
+.memory-bar-badges { display: flex; flex-wrap: wrap; gap: 4px; margin: 3px 0; }
+.memory-badge { display: inline-flex; align-items: center; padding: 0 6px; border: 1px solid var(--border-subtle); border-radius: 999px; font-size: 11px; line-height: 18px; color: var(--text-muted); white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.memory-bar-actions { display: flex; flex-wrap: wrap; gap: 2px 10px; margin-top: 2px; }
+.memory-bar-actions .text-btn, .memory-bar-status .text-btn, .memory-bar-more { min-height: 32px; padding: 0 2px; }
+.memory-bar-actions .text-btn:disabled { opacity: .5; cursor: default; }
+.memory-bar-status { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.memory-skeleton { display: inline-block; min-width: 8em; color: transparent; border-radius: 4px; background: var(--bg-hover); animation: memory-skeleton 1.2s ease-in-out infinite; }
+p.memory-skeleton, .memory-handbook-body > .memory-skeleton { color: var(--text-dim); background: none; animation: none; }
+@keyframes memory-skeleton { 50% { opacity: .45; } }
+@media (prefers-reduced-motion: reduce) { .memory-skeleton { animation: none; } }
+
+.memory-handbook, .memory-privacy { margin: 12px 0 16px; padding: 12px 14px; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--bg-card-subtle); min-width: 0; }
+.memory-handbook h4, .memory-privacy legend { margin: 0 0 4px; font-size: 13px; color: var(--text-main); }
+.memory-usage { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 6px 0; }
+.memory-meter { flex: 1 1 160px; height: 6px; border-radius: 999px; background: var(--bg-hover); overflow: hidden; }
+.memory-meter > span { display: block; height: 100%; width: 0; background: var(--accent-cyan); }
+.memory-warning { margin: 6px 0; font-size: 12px; color: var(--accent-amber); }
+.memory-slots { list-style: none; margin: 8px 0 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr)); gap: 6px; }
+.memory-slot { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); font-size: 12px; min-width: 0; }
+.memory-slot strong { overflow-wrap: anywhere; color: var(--text-main); font-weight: 500; }
+.memory-slot.is-empty { border-style: dashed; color: var(--text-dim); }
+.memory-slot.is-overflow { border-color: var(--accent-amber); }
+.memory-delivery { color: var(--text-muted); }
+.memory-delivery.is-overflow { color: var(--accent-amber); }
+.memory-slot .text-btn { align-self: flex-start; min-height: 28px; }
+.memory-privacy-option { display: flex; align-items: flex-start; gap: 8px; padding: 6px 0; cursor: pointer; }
+.memory-privacy-option input { margin-top: 3px; flex: 0 0 auto; }
+.memory-privacy-option > span { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.memory-privacy-option strong { font-size: 13px; font-weight: 500; color: var(--text-main); }
+.memory-conflict { padding: 10px 12px; border: 1px solid var(--accent-amber); border-radius: var(--radius-sm); font-size: 12px; color: var(--text-main); }
+.memory-conflict[hidden] { display: none; }
+.memory-conflict .knowledge-toolbar { margin: 8px 0 0; }

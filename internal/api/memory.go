@@ -10,6 +10,10 @@ import (
 )
 
 func memoryError(w http.ResponseWriter, err error) {
+	if errors.Is(err, store.ErrCoreLimit) {
+		writeJSON(w, 409, map[string]string{"error": err.Error(), "code": "conflict", "reason": "core_limit"})
+		return
+	}
 	status := http.StatusBadRequest
 	if errors.Is(err, store.ErrMemoryConflict) {
 		status = http.StatusConflict
@@ -74,18 +78,26 @@ func (s *Server) handleListMemories(w http.ResponseWriter, r *http.Request) {
 	for _, m := range mems {
 		name, seen := names[m.ProjectID]
 		if !seen && m.ProjectID != "" {
-			if p, _ := s.store.GetProject(r.Context(), m.ProjectID); p != nil {
-				if core.IsDirectorylessProject(p) {
-					name = "no-workspace"
-				} else {
-					name = p.Name
-				}
-			}
+			name = s.memoryProjectName(r, m.ProjectID)
 			names[m.ProjectID] = name
 		}
 		rows = append(rows, managedMemory{MemoryEntry: m, SourceProjectName: name, Freshness: fresh(m)})
 	}
 	writeJSON(w, 200, rows)
+}
+
+func (s *Server) memoryProjectName(r *http.Request, id string) string {
+	if id == "" {
+		return ""
+	}
+	p, _ := s.store.GetProject(r.Context(), id)
+	if p == nil {
+		return ""
+	}
+	if core.IsDirectorylessProject(p) {
+		return "no-workspace"
+	}
+	return p.Name
 }
 
 type managedMemory struct {
@@ -122,35 +134,6 @@ func (s *Server) handleMemoryHelpful(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, managedMemory{MemoryEntry: *m, Freshness: s.memoryFreshness(r, req.ProjectID)(*m)})
 }
 
-func (s *Server) handleCreateMemory(w http.ResponseWriter, r *http.Request) {
-	// No caller-selected ID/source/revision/status: this is an explicit user-authored fact.
-	var req struct {
-		ProjectID        string           `json:"project_id"`
-		EmployeeID       string           `json:"employee_id"`
-		Scope            core.MemoryScope `json:"scope"`
-		Kind             string           `json:"kind"`
-		Title            string           `json:"title"`
-		Content          string           `json:"content"`
-		Evidence         string           `json:"evidence"`
-		ReplacesID       string           `json:"replaces_id"`
-		ExpectedRevision int              `json:"expected_revision"`
-		Aliases          []string         `json:"aliases"`
-	}
-	if err := decode(r, &req); err != nil {
-		writeError(w, 400, "invalid memory request")
-		return
-	}
-	if req.Scope == "" {
-		req.Scope = core.ScopeProject
-	}
-	m := &core.MemoryEntry{ProjectID: req.ProjectID, EmployeeID: req.EmployeeID, Scope: req.Scope, Kind: req.Kind, Title: req.Title, Content: req.Content, Evidence: req.Evidence, ReplacesID: req.ReplacesID, ExpectedRevision: req.ExpectedRevision, Aliases: req.Aliases, Source: "user", Verification: core.VerificationValidated}
-	if err := s.store.SaveMemory(r.Context(), m); err != nil {
-		memoryError(w, err)
-		return
-	}
-	writeJSON(w, 201, m)
-}
-
 func (s *Server) handleReviewMemory(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		ProjectID    string                  `json:"project_id"`
@@ -164,10 +147,15 @@ func (s *Server) handleReviewMemory(w http.ResponseWriter, r *http.Request) {
 	}
 	m, err := s.store.ReviewMemory(r.Context(), r.PathValue("id"), req.ProjectID, req.Revision, req.Verification, req.Evidence)
 	if err != nil {
-		memoryError(w, err)
+		memoryWriteError(w, err)
 		return
 	}
-	writeJSON(w, 200, m)
+	result := store.MemoryWriteResult{MemoryEntry: *m, Code: "unchanged"}
+	if m.Revision != req.Revision {
+		result.Code, result.Changed, result.ChangeType = "replaced", true, "verification"
+		result.Previous = &store.MemoryRef{ID: m.ID, Revision: req.Revision}
+	}
+	writeJSON(w, 200, result)
 }
 
 func (s *Server) handleMemoryRevision(w http.ResponseWriter, r *http.Request) {
@@ -199,5 +187,5 @@ func (s *Server) handleGetMemory(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 404, "memory not found")
 		return
 	}
-	writeJSON(w, 200, managedMemory{MemoryEntry: *m, Freshness: s.memoryFreshness(r, r.URL.Query().Get("project_id"))(*m)})
+	writeJSON(w, 200, managedMemory{MemoryEntry: *m, SourceProjectName: s.memoryProjectName(r, m.ProjectID), Freshness: s.memoryFreshness(r, r.URL.Query().Get("project_id"))(*m)})
 }

@@ -7,8 +7,6 @@ import (
 	"botsteam/internal/process"
 )
 
-const MinWindowsIsolationVersion = "1.5.25"
-
 var ErrIsolationUnverified = errors.New("isolated Antigravity accounts are paused: this agy version has not passed the Windows isolation check")
 
 // IsolationStatus is the offline compatibility proof reported to the UI. It
@@ -23,6 +21,9 @@ var isolationNotInstalled = IsolationStatus{IsolationState: "not_installed"}
 var isolationReady = IsolationStatus{IsolationState: "ready"}
 var isolationChecking = IsolationStatus{IsolationState: "checking"}
 var isolationTooOld = IsolationStatus{"unverified", "runtime_too_old", "Update to Antigravity " + MinWindowsIsolationVersion + " or newer"}
+var isolationIntegrity = IsolationStatus{"unverified", "image_mismatch", "The runtime differs from the installed image; reinstall Antigravity"}
+var isolationArchitecture = IsolationStatus{"unverified", "architecture_mismatch", "The runtime is not a compatible Windows executable"}
+var isolationUnapproved = IsolationStatus{"unverified", "build_unverified", "This build is not verified for separate accounts"}
 var isolationFailed = IsolationStatus{"unverified", "check_failed", "This Antigravity build could not be verified for separate login storage"}
 var isolationTimeout = IsolationStatus{"unverified", "check_timeout", "The Antigravity isolation check timed out"}
 

@@ -30,8 +30,9 @@ func (s *Server) prepareACPTeamTools(ctx context.Context, task *core.Task, proje
 		return engine.RunSetup{}, errors.New("upstream delivery reader unavailable")
 	}
 	taskID := task.ID
-	run := permissions.Run{TaskID: taskID, RunID: runID, ProjectID: project.ID, EmployeeID: emp.ID, ToolCapabilities: slices.Clone(emp.ToolCapabilities), ReadOnly: task.ReadOnly}
-	socket, close, err := sshmcp.MemberHost(ctx, func(callCtx context.Context, name string, raw json.RawMessage) (any, error) {
+	reviewOnly := task.Kind == core.TaskKindReview
+	run := permissions.Run{ReviewOnly: reviewOnly, TaskID: taskID, RunID: runID, ProjectID: project.ID, EmployeeID: emp.ID, ToolCapabilities: slices.Clone(emp.ToolCapabilities), ReadOnly: task.ReadOnly || reviewOnly}
+	socket, close, err := sshmcp.MemberHostWithMode(ctx, run.ReadOnly, func(callCtx context.Context, name string, raw json.RawMessage) (any, error) {
 		if !sshmcp.MemberTool(name) || !run.AllowsTool(name) || (ready != nil && !ready()) || !s.engine.ACPMemberRunActive(taskID, runID) {
 			return nil, errors.New("inactive or unauthorized BotsTeam tool call")
 		}

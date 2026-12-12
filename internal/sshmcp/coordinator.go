@@ -5,6 +5,7 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"maps"
 	"slices"
 	"strings"
@@ -13,7 +14,7 @@ import (
 
 //go:generate node generate_coordinator.mjs
 //go:embed coordinator_tools.json
-var coordinatorTools json.RawMessage
+var catalogJSON []byte
 
 const CoordinatorServerName = "botsteam-coordinator"
 
@@ -24,31 +25,52 @@ const CoordinatorServerName = "botsteam-coordinator"
 const MemberServerName = "botsteam-tools"
 const DeliveryTool = "task_result"
 
-var memberToolNames = []string{DeliveryTool, "memory_search", "memory_save", "memory_forget", "skill_list", "skill_read", "skill_save", "task_history"}
+type coordinatorCatalog struct{ member, readOnly bool }
 
-type coordinatorCatalog struct{ member bool }
+func memberReadTool(name string) bool {
+	switch name {
+	case DeliveryTool, "task_history", "memory_search", "skill_list", "skill_read":
+		return true
+	}
+	return false
+}
 
-var memberTools = func() []json.RawMessage {
-	var tools []json.RawMessage
-	if err := json.Unmarshal(coordinatorTools, &tools); err != nil {
+// One generated declaration drives discovery, validation, settings and hooks.
+// Role metadata is private to the host; only the MCP tool goes on the wire.
+var coordinatorTools, memberTools, memberToolNames, coordinatorSchemas = loadCatalog()
+
+func loadCatalog() ([]json.RawMessage, []json.RawMessage, []string, map[string]*argumentSchema) {
+	var entries []struct {
+		Role string
+		Tool json.RawMessage
+	}
+	if err := json.Unmarshal(catalogJSON, &entries); err != nil {
 		panic(err)
 	}
-	byName := map[string]json.RawMessage{}
-	for _, raw := range tools {
-		var tool struct{ Name string }
-		if json.Unmarshal(raw, &tool) == nil {
-			byName[tool.Name] = raw
+	var all, members []json.RawMessage
+	var names []string
+	schemas := make(map[string]*argumentSchema, len(entries))
+	for _, entry := range entries {
+		var tool struct {
+			Name        string
+			InputSchema *argumentSchema
 		}
-	}
-	out := make([]json.RawMessage, 0, len(memberToolNames))
-	for _, name := range memberToolNames {
-		if byName[name] == nil {
-			panic(name + " missing from tool catalog")
+		if json.Unmarshal(entry.Tool, &tool) != nil || tool.Name == "" || tool.InputSchema == nil || schemas[tool.Name] != nil {
+			panic("invalid or duplicate MCP tool: " + tool.Name)
 		}
-		out = append(out, byName[name])
+		switch entry.Role {
+		case "shared":
+			members = append(members, entry.Tool)
+			names = append(names, tool.Name)
+		case "leader":
+		default:
+			panic("unknown MCP role for " + tool.Name)
+		}
+		all = append(all, entry.Tool)
+		schemas[tool.Name] = tool.InputSchema
 	}
-	return out
-}()
+	return all, members, names, schemas
+}
 
 // MemberToolNames lists the member catalog in its advertised order.
 func MemberToolNames() []string { return slices.Clone(memberToolNames) }
@@ -62,27 +84,20 @@ func (c coordinatorCatalog) serverName() string {
 	return CoordinatorServerName
 }
 func (c coordinatorCatalog) tools() any {
+	if c.member && c.readOnly {
+		var tools []json.RawMessage
+		for i, name := range memberToolNames {
+			if memberReadTool(name) {
+				tools = append(tools, memberTools[i])
+			}
+		}
+		return tools
+	}
 	if c.member {
 		return memberTools
 	}
 	return coordinatorTools
 }
-
-// The generated Pi declaration is also the exact call/SSH hook allowlist.
-var coordinatorSchemas = func() map[string]*argumentSchema {
-	var tools []struct {
-		Name        string
-		InputSchema *argumentSchema
-	}
-	if err := json.Unmarshal(coordinatorTools, &tools); err != nil {
-		panic(err)
-	}
-	schemas := make(map[string]*argumentSchema, len(tools))
-	for _, tool := range tools {
-		schemas[tool.Name] = tool.InputSchema
-	}
-	return schemas
-}()
 
 func CoordinatorToolNames() []string { return slices.Sorted(maps.Keys(coordinatorSchemas)) }
 
@@ -152,7 +167,7 @@ func (s *argumentSchema) accepts(raw json.RawMessage) bool {
 }
 
 func (c coordinatorCatalog) invoke(ctx context.Context, id json.RawMessage, name string, raw json.RawMessage, call toolCall) []byte {
-	if c.member && !MemberTool(name) {
+	if c.member && (!MemberTool(name) || c.readOnly && !memberReadTool(name)) {
 		return toolResult(id, true, "Unknown BotsTeam tool")
 	}
 	schema := coordinatorSchemas[name]
@@ -169,6 +184,15 @@ func (c coordinatorCatalog) invoke(ctx context.Context, id json.RawMessage, name
 		return toolResult(id, true, "Coordinator call cancelled")
 	}
 	value, err := call(ctx, name, raw)
+	if err != nil && (name == "memory_save" || name == "memory_forget") {
+		var conflict interface{ MemoryConflictReason() string }
+		if errors.As(err, &conflict) {
+			switch reason := conflict.MemoryConflictReason(); reason {
+			case "revision_mismatch", "core_limit", "duplicate_target", "inactive":
+				return toolResult(id, true, `{"ok":false,"code":"conflict","reason":"`+reason+`"}`)
+			}
+		}
+	}
 	if err != nil && c.member {
 		return toolResult(id, true, memberProblem(err))
 	}
@@ -201,6 +225,8 @@ func coordinatorProblem(tool string, err error) string {
 		return "This plan_id already identifies different work. Do not repeat it; use a new ID only for a revised plan."
 	case strings.Contains(s, "dependency"), strings.Contains(s, "dependencies"), strings.Contains(s, "duplicate task key"):
 		return "Invalid dependency graph. Use unique batch keys, no cycles, and only completed sibling task IDs for earlier deliveries."
+	case strings.Contains(s, "local acp automatic review unsupported"):
+		return "Local ACP automatic review unsupported: native tools cannot enforce read-only mode. Use Pi or SSH MCP for automatic review."
 	case strings.Contains(s, "reviewer"):
 		return "Invalid review assignment. Check team_list for an eligible reviewer and use reviewer_id with review=true."
 	case strings.Contains(s, "read_only"):

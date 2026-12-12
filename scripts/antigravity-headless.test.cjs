@@ -325,7 +325,7 @@ test('Windows: confirmed first add opens sign-in; later adds and consent use the
 test('Windows isolation unverified: banner, re-check, separate accounts paused, default account unaffected', async () => {
   const posts = [];
   const f = windowsPanel({ signed_in: true, active_account: 'local', account: 'me@example.com', accounts: [{ id: 'a1', isolated: true, signed_in: true, email: 'a@example.com' }, { id: 'local', isolated: false, signed_in: true, email: 'me@example.com' }],
-    capabilities: winCaps({ local_account_consent: true, isolation_state: 'unverified', isolation_reason_code: 'runtime_too_old', isolation_reason: 'agy too old' }) },
+    capabilities: winCaps({ local_account_consent: true, isolation_state: 'unverified', isolation_reason_code: 'runtime_too_old', isolation_min_version: '1.5.25', isolation_reason: 'agy too old' }) },
   (url, opts, c) => { if (opts) { posts.push(url); c.antigravityInfo = { ...c.antigravityInfo, capabilities: { ...c.antigravityInfo.capabilities, isolation_state: 'checking' } }; } return c.antigravityInfo; });
   assert.ok(f.byText('Separate accounts are unavailable: Antigravity 1.5.25 or newer is required; click Update. The default account is unaffected.'));
   assert.ok(f.byText('This agy version has not passed the isolation check; paused'));
@@ -346,6 +346,12 @@ test('Windows: a paused active separate account; checking polls until the result
   assert.ok(f.byText('Separate accounts paused'));
   for (const label of ['Sign in again to this account', 'Check sign-in and models', 'Sign out of this account']) assert.equal(f.byText(label).disabled, true, label);
   assert.match(f.all(), /Separate accounts are unavailable: the check timed out\./);
+  for (const [code, expected] of [['build_unverified', /not been verified/], ['image_mismatch', /installation record/], ['architecture_mismatch', /compatible Windows executable/]]) {
+    const panel = windowsPanel({ capabilities: winCaps({ isolation_state: 'unverified', isolation_reason_code: code }) });
+    assert.match(panel.all(), expected);
+  }
+  const retained = windowsPanel({ install: { state: 'failed', phase: 'isolation_protected' }, capabilities: winCaps() });
+  assert.match(retained.all(), /current version was kept/);
   const failed = windowsPanel({ capabilities: winCaps({ isolation_state: 'unverified', isolation_reason_code: 'check_failed' }) });
   assert.match(failed.all(), /did not confirm that it stores sign-ins separately/);
   const other = windowsPanel({ capabilities: winCaps({ isolation_state: 'unverified', isolation_reason_code: 'new_code', isolation_reason: 'backend text' }) });

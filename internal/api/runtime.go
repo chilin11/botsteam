@@ -137,6 +137,32 @@ func (s *Server) extraRoutes() {
 		writeJSON(w, 200, skills)
 	})
 }
+
+// Only routing metadata is shared, never the broker's authorization decision.
+// Install a new snapshot for each HTTP request, including lookup failures.
+type runtimeProjectKey struct {
+	server *Server
+	id     string
+}
+type runtimeProjectSnapshot struct {
+	project *core.Project
+	err     error
+}
+
+func (s *Server) withRuntimeProject(ctx context.Context, id string) context.Context {
+	p, err := s.store.GetProject(ctx, id)
+	return context.WithValue(ctx, runtimeProjectKey{s, id}, runtimeProjectSnapshot{p, err})
+}
+func (s *Server) runtimeProject(ctx context.Context, id string) (*core.Project, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if snap, ok := ctx.Value(runtimeProjectKey{s, id}).(runtimeProjectSnapshot); ok {
+		return snap.project, snap.err
+	}
+	return s.store.GetProject(ctx, id)
+}
+
 func (s *Server) serveRuntime(w http.ResponseWriter, r *http.Request, run permissions.Run) {
 	if r.Method != "POST" {
 		writeError(w, 405, "POST required")
@@ -160,6 +186,7 @@ func (s *Server) serveRuntime(w http.ResponseWriter, r *http.Request, run permis
 	case "/api/runtime/ssh-tool":
 		s.serveSSHTool(ctx, w, r, run)
 	case "/api/runtime/file":
+		ctx = s.withRuntimeProject(ctx, run.ProjectID)
 		if s.runtimeIsSSH(ctx, run) {
 			s.serveSSHFile(ctx, w, r, run)
 			return
@@ -215,6 +242,7 @@ func (s *Server) serveRuntime(w http.ResponseWriter, r *http.Request, run permis
 		}
 		writeJSON(w, 200, map[string]bool{"ok": true})
 	case "/api/runtime/authorize":
+		ctx = s.withRuntimeProject(ctx, run.ProjectID)
 		if s.runtimeIsSSH(ctx, run) {
 			writeError(w, 403, "SSH tools must use the remote executor; no local fallback")
 			return
@@ -244,7 +272,7 @@ func (s *Server) serveRuntime(w http.ResponseWriter, r *http.Request, run permis
 				return
 			}
 		}
-		cap, resource, reason, err := s.builtinPermission(run, req.Tool, req.Input)
+		cap, resource, reason, err := s.builtinPermissionContext(ctx, run, req.Tool, req.Input)
 		if err != nil {
 			writeError(w, 403, err.Error())
 			return
@@ -336,6 +364,7 @@ func (s *Server) serveRuntime(w http.ResponseWriter, r *http.Request, run permis
 			return
 		}
 		var result any
+		ctx = s.withRuntimeProject(ctx, run.ProjectID)
 		if s.runtimeIsSSH(ctx, run) {
 			switch req.Name {
 			case "plugin_call", "computer_screenshot", "computer_action", "BrowserPreview", "context_compact":
@@ -361,7 +390,7 @@ func (s *Server) serveRuntime(w http.ResponseWriter, r *http.Request, run permis
 			return
 		}
 		if req.Name == "preview_file" {
-			if _, rootErr := s.projectRoot(r, run.ProjectID); rootErr != nil {
+			if _, rootErr := s.projectRoot(r.WithContext(ctx), run.ProjectID); rootErr != nil {
 				writeError(w, 400, rootErr.Error())
 				return
 			}
@@ -422,6 +451,10 @@ func (s *Server) serveRuntime(w http.ResponseWriter, r *http.Request, run permis
 			result, err = s.engine.RuntimeTool(engine.WithRuntimeRun(ctx, run.RunID), run.TaskID, req.Name, req.Args)
 		}
 		if err != nil {
+			if req.Name == "memory_save" || req.Name == "memory_forget" {
+				memoryWriteError(w, err)
+				return
+			}
 			writeError(w, 400, err.Error())
 			return
 		}
@@ -431,8 +464,11 @@ func (s *Server) serveRuntime(w http.ResponseWriter, r *http.Request, run permis
 	}
 }
 func (s *Server) builtinPermission(run permissions.Run, tool string, input json.RawMessage) (string, string, string, error) {
+	return s.builtinPermissionContext(context.Background(), run, tool, input)
+}
+func (s *Server) builtinPermissionContext(ctx context.Context, run permissions.Run, tool string, input json.RawMessage) (string, string, string, error) {
 	if s.store != nil {
-		project, err := s.store.GetProject(context.Background(), run.ProjectID)
+		project, err := s.runtimeProject(ctx, run.ProjectID)
 		if err != nil {
 			return "", "", "", err
 		}
@@ -689,7 +725,7 @@ func (s *Server) serveComputerUse(ctx context.Context, w http.ResponseWriter, ru
 		return
 	}
 	if s.store != nil {
-		project, err := s.store.GetProject(ctx, run.ProjectID)
+		project, err := s.runtimeProject(ctx, run.ProjectID)
 		if err != nil || project == nil {
 			writeError(w, 403, "run project is unavailable")
 			return

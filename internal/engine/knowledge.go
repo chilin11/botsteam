@@ -78,7 +78,7 @@ func memoryForRecall(m core.MemoryEntry, run *core.Task, projectNames map[string
 }
 
 type memoryPacking struct {
-	names         map[string]string
+	projectName   func(string) string
 	currentEnv    *string
 	allowDeferred bool
 	freshness     func(core.MemoryEntry) *memoryFreshness
@@ -88,9 +88,12 @@ func packMemories(mems []core.MemoryEntry, budget int, run *core.Task, opts memo
 	out, refs := []recalledMemory{}, []core.InputReference{}
 	used := 2 // JSON array brackets
 	for _, m := range mems {
-		row, ok := memoryForRecall(m, run, opts.names)
+		row, ok := memoryForRecall(m, run, nil)
 		if !ok {
 			continue
+		}
+		if opts.projectName != nil && row.ProjectID != "" {
+			row.LearnedIn = opts.projectName(row.ProjectID)
 		}
 		if opts.currentEnv != nil {
 			row.Applicability = memoryApplicability(row.SourceEnvironment, *opts.currentEnv)
@@ -170,19 +173,18 @@ func (e *Engine) recallMemory(ctx context.Context, t *core.Task, args json.RawMe
 	// Name the project where the Bot learned cross-project experience, so it can
 	// judge whether that situation matches the current one.
 	names := map[string]string{}
-	for _, m := range mems {
-		if m.ProjectID == "" || m.ProjectID == t.ProjectID {
-			continue
+	projectName := func(id string) string {
+		if _, ok := names[id]; !ok {
+			names[id] = e.memoryProjectName(ctx, id)
 		}
-		if _, seen := names[m.ProjectID]; !seen {
-			names[m.ProjectID] = e.memoryProjectName(ctx, m.ProjectID)
-		}
+		return names[id]
 	}
-	current, envErr := e.taskMemoryEnvironment(ctx, t)
-	if envErr != nil {
-		return nil, envErr
+	p, err := e.store.GetProject(ctx, t.ProjectID)
+	if err != nil {
+		return nil, err
 	}
-	out, _ := packMemories(mems, knowledgeBudget, t, memoryPacking{names: names, currentEnv: &current, allowDeferred: req.AllowDeferred, freshness: e.memoryFreshnessCheck(ctx, t.ProjectID)})
+	current := memoryEnvironment(p)
+	out, _ := packMemories(mems, knowledgeBudget, t, memoryPacking{projectName: projectName, currentEnv: &current, allowDeferred: req.AllowDeferred, freshness: newMemoryFreshnessCheck(p, t.ProjectID)})
 	return out, nil
 }
 
@@ -198,20 +200,20 @@ func (e *Engine) proposeMemory(ctx context.Context, t *core.Task, args json.RawM
 		Aliases          []string         `json:"aliases"`
 	}
 	if err := decodeArgs(args, &req); err != nil {
-		return nil, err
+		return nil, store.ErrMemoryInput
 	}
 	if req.Scope == "" {
 		req.Scope = core.ScopeEmployee
 	}
 	if req.Scope != core.ScopeEmployee && req.Scope != core.ScopeProject {
-		return nil, errors.New("bots may record only employee or project memory")
+		return nil, store.ErrMemoryInput
 	}
 	p, err := e.store.GetProject(ctx, t.ProjectID)
 	if err != nil {
 		return nil, err
 	}
 	if req.Scope == core.ScopeProject && core.IsDirectorylessProject(p) {
-		return nil, errors.New("select a project directory before sharing project memory; employee memory remains available")
+		return nil, errors.Join(store.ErrMemoryInput, errors.New("select a project directory before sharing project memory; employee memory remains available"))
 	}
 	m := &core.MemoryEntry{
 		ProjectID: t.ProjectID, SourceTaskID: t.ID, Source: "bot", Scope: req.Scope,
@@ -236,15 +238,16 @@ func (e *Engine) proposeMemory(ctx context.Context, t *core.Task, args json.RawM
 		}
 	}
 	// Reject oversize facts instead of silently truncating their meaning, especially CJK.
-	if err := e.store.SaveMemory(ctx, m); err != nil {
+	runID, _ := ctx.Value(runtimeRunKey{}).(string)
+	result, err := e.store.SaveBotMemoryForRun(ctx, t, runID, *m)
+	if err != nil {
 		return nil, err
 	}
-	payload, _ := json.Marshal(core.InputReference{Kind: "memory", ID: m.ID, Revision: m.Revision})
-	if err := e.emit(ctx, t.ID, "", "memory_recorded", string(payload)); err != nil {
-		return nil, err
+	out := e.memoryToolResult(result)
+	if !result.Changed {
+		return out, nil
 	}
-	out := map[string]any{"ok": true, "id": m.ID, "revision": m.Revision, "verification": m.Verification}
-	if related := relatedMemoryCards(similar, m.ID); len(related) > 0 {
+	if related := relatedMemoryCards(similar, result.ID); len(related) > 0 {
 		out["related"] = related
 		out["hint"] = "Saved. These existing memories cover the same subject. If the new fact supersedes or contradicts one, do not keep both: memory_forget it if it is your own Bot record, otherwise tell the user which record to correct."
 	}
@@ -267,17 +270,27 @@ func (e *Engine) forgetMemory(ctx context.Context, t *core.Task, args json.RawMe
 		Revision int    `json:"revision"`
 	}
 	if err := decodeArgs(args, &req); err != nil {
-		return nil, err
+		return nil, store.ErrMemoryInput
 	}
-	m, err := e.store.ForgetBotMemory(ctx, t.ProjectID, t.AssignedEmployeeID, t.ID, req.ID, req.Revision)
+	runID, _ := ctx.Value(runtimeRunKey{}).(string)
+	result, err := e.store.ForgetBotMemoryForRun(ctx, t, runID, req.ID, req.Revision)
 	if err != nil {
 		return nil, err
 	}
-	payload, _ := json.Marshal(core.InputReference{Kind: "memory", ID: m.ID, Revision: m.Revision})
-	if err = e.emit(ctx, t.ID, "", "memory_forgotten", string(payload)); err != nil {
-		return nil, err
+	return e.memoryToolResult(result), nil
+}
+
+// Do not return the managed record or re-insert the already committed event.
+func (e *Engine) memoryToolResult(result store.MemoryWriteResult) map[string]any {
+	e.publishCommittedEvent(result.Event)
+	out := map[string]any{"ok": result.Code != "duplicate_archived", "code": result.Code, "changed": result.Changed, "id": result.ID, "revision": result.Revision, "verification": result.Verification}
+	if result.ChangeType != "" {
+		out["change_type"] = result.ChangeType
 	}
-	return map[string]any{"ok": true, "id": m.ID, "revision": m.Revision, "verification": m.Verification}, nil
+	if result.Previous != nil {
+		out["previous"] = result.Previous
+	}
+	return out
 }
 
 func (e *Engine) recallHistory(ctx context.Context, t *core.Task, args json.RawMessage) (any, error) {

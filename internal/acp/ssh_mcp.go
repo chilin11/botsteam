@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 
+	"botsteam/internal/safefile"
 	"botsteam/internal/sshmcp"
 )
 
@@ -29,15 +30,17 @@ const sshHookName = "botsteam-ssh-policy"
 // Official permission rules: deny native local tools, allow only this Run's
 // SSH server. Remote write/shell/sudo consent is BotsTeam's native SSH prompt,
 // so agy does not ask a second time for the same action.
-const sshSettingsPrefix = `{"permissions":{"deny":["read_file(*)","write_file(*)","command(*)","unsandboxed(*)","read_url(*)","execute_url(*)"],"allow":["mcp(botsteam-ssh/*)"`
+const sshSettingsPrefix = `{"permissions":{"deny":["read_file(*)","write_file(*)","command(*)","unsandboxed(*)","read_url(*)","execute_url(*)"],"allow":["mcp(` + sshServerName + `/*)"`
 const sshSettings = sshSettingsPrefix + `]}}`
 
-var errSSHACPHost = errors.New("SSH ACP is only supported on macOS hosts")
+var errSSHACPHost = errors.New("SSH ACP requires a macOS or Windows host")
+
+func supportsSSHHost(host string) bool { return host == "darwin" || host == "windows" }
 
 // SSH uses the same managed installation as local ACP. The bridge checks the
 // required ACP capability at launch, independently of the installed version.
 func (m *Manager) sshExecutable() (string, error) {
-	if m.host() != "darwin" {
+	if !supportsSSHHost(m.host()) {
 		return "", errSSHACPHost
 	}
 	binary, _, err := m.Executable()
@@ -52,12 +55,12 @@ func (m *Manager) SSHMCPAvailable() bool {
 	return err == nil
 }
 
-func sshTool(name string) bool {
-	switch name {
-	case "mcp_botsteam-ssh_ssh_list", "mcp_botsteam-ssh_ssh_read", "mcp_botsteam-ssh_ssh_find", "mcp_botsteam-ssh_ssh_grep", "mcp_botsteam-ssh_ssh_write", "mcp_botsteam-ssh_ssh_edit", "mcp_botsteam-ssh_ssh_command":
-		return true
+func workspaceToolName(name string) string {
+	tool, ok := strings.CutPrefix(name, "mcp_"+sshServerName+"_")
+	if ok && sshmcp.WorkspaceTool(tool) {
+		return tool
 	}
-	return false
+	return ""
 }
 
 func coordinatorToolName(name string) string {
@@ -79,7 +82,7 @@ func memberToolName(name string) string {
 
 // The delivery flag now means this Run has the member tool server.
 func sshAllowedTool(name string, coordinator bool, delivery ...bool) bool {
-	return sshTool(name) || (coordinator && coordinatorToolName(name) != "") || (slices.Contains(delivery, true) && memberToolName(name) != "")
+	return workspaceToolName(name) != "" || (coordinator && coordinatorToolName(name) != "") || (slices.Contains(delivery, true) && memberToolName(name) != "")
 }
 
 func runSSHGuard(input io.Reader, output io.Writer, permits func([]byte, string) bool) error {
@@ -162,14 +165,23 @@ func (m *Manager) clearSSHGate() error {
 	return nil
 }
 
-func (m *Manager) sshCommandMode(cwd, tmp string, coordinator bool, delivery ...bool) (*exec.Cmd, error) {
-	binary, err := m.sshExecutable()
-	if err != nil {
-		return nil, err
+// Only the application executable and fixed subcommand enter the shell.
+// cmd expands percent variables even in quoted paths; reject ambiguous paths.
+func sshHookCommand(host, helper string) (string, error) {
+	if host == "windows" {
+		if helper == "" || strings.ContainsAny(helper, "\x00\r\n\"%!") {
+			return "", errors.New("unsafe Windows SSH hook executable path")
+		}
+		// Group the invocation so cmd /c cannot strip the executable's quotes.
+		return `("` + helper + `" ` + runGuardCommand + `) || echo {"decision":"deny"}`, nil
 	}
+	return "'" + strings.ReplaceAll(helper, "'", "'\\''") + "' " + runGuardCommand + " || printf '%s\\n' '{\"decision\":\"deny\"}'", nil
+}
+
+func sshPolicyContents(coordinator bool, delivery ...bool) ([]byte, []byte, error) {
 	helper, err := os.Executable()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	// A mode-neutral hook stays at the stable private SSH CWD across resumes.
 	// The actual tool scope is bound to the native session in this Run's temp.
@@ -189,19 +201,32 @@ func (m *Manager) sshCommandMode(cwd, tmp string, coordinator bool, delivery ...
 		}
 		policy = rules.String() + `]}}`
 	}
-	command := "'" + strings.ReplaceAll(helper, "'", "'\\''") + "' " + runGuardCommand + " || printf '%s\\n' '{\"decision\":\"deny\"}'"
+	command, err := sshHookCommand(runtime.GOOS, helper)
+	if err != nil {
+		return nil, nil, err
+	}
 	hook, err := json.Marshal(map[string]any{sshHookName: map[string]any{"enabled": true, "PreToolUse": []any{map[string]any{"matcher": ".*", "hooks": []any{map[string]string{"type": "command", "command": command}}}}}})
+	if err != nil {
+		return nil, nil, err
+	}
+	return hook, []byte(policy), nil
+}
+
+func (m *Manager) sshCommandMode(cwd, tmp string, coordinator bool, delivery ...bool) (*exec.Cmd, error) {
+	binary, err := m.sshExecutable()
+	if err != nil {
+		return nil, err
+	}
+	hook, policy, err := sshPolicyContents(coordinator, delivery...)
 	if err != nil {
 		return nil, err
 	}
 	projectHooks := filepath.Join(cwd, ".agents")
-	if err = os.MkdirAll(projectHooks, 0700); err != nil {
-		return nil, err
+	if !privateDir(cwd) || !privateDir(tmp) {
+		return nil, errors.New("SSH ACP requires private Run and workspace policy directories")
 	}
-	for _, dir := range []string{cwd, projectHooks, tmp} {
-		if !privateDir(dir) {
-			return nil, errors.New("SSH ACP requires private Run and workspace policy directories")
-		}
+	if err = safefile.EnsurePrivateDir(projectHooks); err != nil {
+		return nil, err
 	}
 	// Hooks that BotsTeam did not write would also run in SSH; never replace them.
 	if _, err = os.Lstat(m.globalHooks()); err == nil {
@@ -213,7 +238,7 @@ func (m *Manager) sshCommandMode(cwd, tmp string, coordinator bool, delivery ...
 		return nil, err
 	}
 	settings := filepath.Join(tmp, "ssh-settings.json")
-	if err = writeFileAtomic(settings, []byte(policy)); err != nil {
+	if err = writeFileAtomic(settings, policy); err != nil {
 		return nil, err
 	}
 	return exec.Command(binary, m.agyArgs([]string{"--settings", settings}, "--cli_dir_name", sshCLIDir)...), nil

@@ -56,14 +56,8 @@ func TestQuotaChildProcess(t *testing.T) {
 		return
 	}
 	switch os.Args[len(os.Args)-1] {
-	case "credential":
-		path := filepath.Join(os.Getenv("HOME"), ".gemini", "antigravity-cli", quotaTokenFile)
-		st, err := os.Lstat(path)
-		if err != nil || !safefile.PrivateRegular(path, st) {
-			os.Exit(1)
-		}
-		raw, err := os.ReadFile(path)
-		if err != nil || string(raw) != "opaque fixture" {
+	case "unstaged":
+		if _, err := os.Lstat(filepath.Join(os.Getenv("HOME"), ".gemini")); !errors.Is(err, os.ErrNotExist) {
 			os.Exit(1)
 		}
 		fallthrough
@@ -73,6 +67,9 @@ func TestQuotaChildProcess(t *testing.T) {
 	case "failure":
 		fmt.Fprintln(os.Stderr, "private CLI diagnostic that must not be returned")
 		fmt.Fprintln(os.Stdout, "private CLI output that must not be returned")
+		os.Exit(1)
+	case "signed-out":
+		fmt.Fprintln(os.Stderr, "please sign in")
 		os.Exit(1)
 	case "oversize":
 		fmt.Fprint(os.Stdout, quotaFixture, strings.Repeat(" ", quotaStdoutMax))
@@ -140,7 +137,7 @@ func quotaAccount(t *testing.T, version string) (*Manager, *Manager, string) {
 			t.Fatal(err)
 		}
 	}
-	if err := safefile.CreatePrivateFile(filepath.Join(home, "profile", acpAppDataDir, quotaTokenFile), []byte("opaque fixture")); err != nil {
+	if err := safefile.CreatePrivateFile(filepath.Join(home, "profile", acpAppDataDir, "login-fixture"), []byte("opaque fixture")); err != nil {
 		t.Fatal(err)
 	}
 	return m, h, home
@@ -166,7 +163,7 @@ func TestQuotaSharedLeaseSingleFlightAndFailureKeepsSuccess(t *testing.T) {
 	var usageHome string
 	m.pool.isolateUsage = func(cmd *exec.Cmd, leased, staged string) error {
 		usageHome = staged
-		path := filepath.Join(staged, ".gemini", "antigravity-cli", quotaTokenFile)
+		path := filepath.Join(staged, ".gemini", "antigravity-cli", "login-fixture")
 		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) || leased != home || filepath.Dir(staged) != filepath.Join(home, "tmp") {
 			return errors.New("credential staged before platform guard or in wrong directory")
 		}
@@ -185,7 +182,7 @@ func TestQuotaSharedLeaseSingleFlightAndFailureKeepsSuccess(t *testing.T) {
 		}
 		close(start)
 		<-unblock
-		return quotaCommand("credential")
+		return quotaCommand("unstaged")
 	}
 	results := make(chan QuotaSnapshot, 2)
 	errs := make(chan error, 2)
@@ -337,17 +334,16 @@ func TestQuotaConsentRevocationCancelsAndClears(t *testing.T) {
 
 func TestQuotaRejectsLinkedCredential(t *testing.T) {
 	m, h, home := quotaAccount(t, "1.5.22")
-	token := filepath.Join(home, "profile", acpAppDataDir, quotaTokenFile)
+	token := filepath.Join(home, "profile", acpAppDataDir, "login-fixture")
 	if err := os.Rename(token, token+".real"); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(token+".real", token); err != nil {
 		t.Skipf("host cannot create a test symlink: %v", err)
 	}
-	m.pool.isolateUsage = func(*exec.Cmd, string, string) error { return nil }
-	m.testCommand = func(...string) *exec.Cmd { return quotaCommand("ok") }
+	m.testCommand = func(...string) *exec.Cmd { panic("linked login must never be staged") }
 	q, err := h.RefreshQuota(t.Context(), true)
-	if err != nil || q.ReasonCode != "probe_failed" {
+	if err != nil || q.ReasonCode != "native_profile_required" {
 		t.Fatalf("linked credential accepted or leaked: %+v %v", q, err)
 	}
 }
@@ -362,5 +358,77 @@ func TestNativeQuotaNeverLaunchesWithLegacyManagedCredentials(t *testing.T) {
 		if err != nil || s.ReasonCode != "native_profile_required" || len(s.Groups) != 0 {
 			t.Fatalf("native quota: %+v %v", s, err)
 		}
+	}
+}
+
+func TestQuotaLateResultRejectedAfterAccountSwitch(t *testing.T) {
+	m, h, _ := quotaAccount(t, "1.5.27")
+	b, err := m.CreateAccount("B")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.pool.isolateUsage = func(*exec.Cmd, string, string) error { return nil }
+	started, finish := make(chan struct{}), make(chan struct{})
+	m.testCommand = func(...string) *exec.Cmd { close(started); <-finish; return quotaCommand("ok") }
+	result := make(chan error, 1)
+	go func() { _, err := h.RefreshNativeQuota(t.Context(), true); result <- err }()
+	select {
+	case <-started:
+	case err := <-result:
+		t.Fatalf("probe not started: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("probe startup timed out")
+	}
+	err = m.SelectAccount(b.ID)
+	close(finish)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-result; !errors.Is(err, errAccountChanged) {
+		t.Fatalf("late quota returned: %v", err)
+	}
+	if h.Status().Quota != nil || m.Status().Quota != nil {
+		t.Fatal("late quota was persisted")
+	}
+	if _, _, err = h.leaseAccountForRuntime(t.Context(), false); !errors.Is(err, errAccountChanged) {
+		t.Fatal("stale model launch retargeted")
+	}
+}
+
+func TestQuotaSignOutDropsPreviousSuccess(t *testing.T) {
+	m, h, _ := quotaAccount(t, "1.5.27")
+	seedQuotaCache(t, h)
+	m.pool.isolateUsage = func(*exec.Cmd, string, string) error { return nil }
+	m.testCommand = func(...string) *exec.Cmd { return quotaCommand("signed-out") }
+	q, err := h.RefreshNativeQuota(t.Context(), true)
+	if err != nil || q.ReasonCode != "not_signed_in" || len(q.Groups) != 0 {
+		t.Fatalf("previous identity quota returned: %+v %v", q, err)
+	}
+	if cached := h.Status().Quota; cached == nil || len(cached.Groups) != 0 || cached.ReasonCode != "not_signed_in" {
+		t.Fatal("old cache still visible")
+	}
+}
+
+func TestAccountProbeCacheRejectsMalformedAndLinkedIdentity(t *testing.T) {
+	m, h, _ := quotaAccount(t, "1.5.27")
+	path := filepath.Join(h.dir, "probe.json")
+	if err := writeFileAtomic(path, []byte(`{"signed_in":true,"models":"bad"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if m.AccountReady() || h.readProbe().SignedIn != nil {
+		t.Fatal("partial probe accepted")
+	}
+	other := filepath.Join(t.TempDir(), "other.json")
+	if err := writeFileAtomic(other, []byte(`{"signed_in":true,"account":"other"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other, path); err != nil {
+		t.Skip("symlinks unavailable")
+	}
+	if m.AccountReady() || h.readProbe().Account != "" {
+		t.Fatal("sibling identity accepted")
 	}
 }

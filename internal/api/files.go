@@ -26,7 +26,7 @@ func (s *Server) projectRoot(r *http.Request, id string) (string, error) {
 	if id == "" {
 		return "", errors.New("project_id required")
 	}
-	p, err := s.store.GetProject(r.Context(), id)
+	p, err := s.runtimeProject(r.Context(), id)
 	if err != nil {
 		return "", err
 	}

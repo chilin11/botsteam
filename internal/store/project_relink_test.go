@@ -176,6 +176,7 @@ func TestProjectRelinkRejectsOccupiedTarget(t *testing.T) {
 	}{
 		{"legacy unmarked", false, ""},
 		{"draft attachment", true, `INSERT INTO attachments(id,project_id,conversation_id,channel,employee_id,name,mime_type,size,kind,extracted_text,digest,created_at) VALUES('draft',?,'','project','','draft','text/plain',0,'text','','',CURRENT_TIMESTAMP)`},
+		{"explicit memory policy", true, `INSERT INTO project_memory_policy VALUES(?,'off',1,CURRENT_TIMESTAMP)`},
 		{"independent permission", true, `INSERT INTO project_permissions(project_id,root,capabilities,explicit) VALUES(?,'/fixture','[]',1)`},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {

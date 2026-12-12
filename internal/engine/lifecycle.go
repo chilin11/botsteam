@@ -28,6 +28,10 @@ func (e *Engine) execute(j *job) (result error) {
 	if t == nil {
 		return fmt.Errorf("task %s not found", j.taskID)
 	}
+	// Legacy gates may predate the persisted read_only flag.
+	if t.Kind == core.TaskKindReview {
+		t.ReadOnly = true
+	}
 	cause := store.PreRunUnknown
 	defer func() { result = e.finishExecution(j, t, cause, result) }()
 	for {
@@ -68,8 +72,10 @@ func (e *Engine) execute(j *job) (result error) {
 			cause = store.PreRunMemberMissing
 			return fmt.Errorf("employee %s not found", t.AssignedEmployeeID)
 		}
-		// Keep the admitted model (including a frozen chat override) for this
-		// same task's queued work and final reply. Other profile settings stay live.
+		if err = checkReviewMember(t, emp); err != nil {
+			return err
+		}
+		// Freeze the admitted model, not the member profile.
 		model, getErr := e.attemptModel(j, p, t) // the admitted model, or once switched, this Bot's fallback model
 		if getErr != nil {
 			if errors.Is(getErr, ErrEmployeeDisabled) {
@@ -82,13 +88,8 @@ func (e *Engine) execute(j *job) (result error) {
 		emp.ProviderID, emp.ModelID, emp.ThinkingLevel, emp.FastMode = model.ProviderID, model.ModelID, model.ThinkingLevel, attemptFastMode(j, emp)
 		root := ""
 		remote := remoteProject(p)
-		if remote && emp.IsACPEmployee() && len(t.Attachments) != 0 {
-			return core.ErrSSHACPAttachments
-		}
-		if emp.IsACPEmployee() { // role/capabilities can change while queued
-			if err = e.acpRunAllowed(j.ctx, t, emp, remote); err != nil {
-				return err
-			}
+		if err = e.checkAttemptRuntime(j.ctx, t, emp, remote); err != nil {
+			return err
 		}
 		if err = e.checkRemoteTaskTarget(j.ctx, t, p); err != nil {
 			cause = store.PreRunWorkspaceTarget
@@ -147,6 +148,10 @@ func (e *Engine) execute(j *job) (result error) {
 				cause = store.PreRunWorkspaceTarget
 				return getErr
 			}
+		}
+		if emp, err = e.refreshReviewMember(j.ctx, t, emp, remote); err != nil {
+			release()
+			return err
 		}
 		attemptErr := e.attempt(j, t, p, emp, root)
 		if errors.Is(attemptErr, errRemoteQuarantined) {
@@ -388,6 +393,10 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 		if prompted && usageSettled && cleanupErr == nil && !remoteUnknown && j.ctx.Err() == nil && (result == nil || yielded) {
 			nextMarker.Deliveries = prompt.deliveryCursor
 			if markerErr := plan.writeMarker(nextMarker); markerErr != nil {
+				e.markMemoryRefresh(t.ID, runID)
+				if nextMarker.Memory != nil {
+					nextMarker.Memory.Refresh = true
+				}
 				_ = e.emit(cleanup, t.ID, runID, "session_warning", `{"code":"session_checkpoint_unavailable"}`)
 			}
 		}
@@ -463,12 +472,15 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 			runtimeProject.RootPath = root
 		}
 		setup, err = e.opts.PrepareRun(WithMissingWorkspace(j.ctx, missing.root), t, &runtimeProject, emp, runID)
-		if core.IsDirectorylessProject(p) || missing.root != "" {
-			setup.MCPSnapshot = nil // no project MCP configuration without a usable folder
+		if t.ReadOnly || core.IsDirectorylessProject(p) || missing.root != "" {
+			setup.MCPSnapshot = nil
 		}
 		if err != nil {
 			return fmt.Errorf("prepare run: %w", err)
 		}
+	}
+	if t.Kind == core.TaskKindReview && !nativeACP && (setup.ExtensionPath == "" || setup.Env["BOTSTEAM_BRIDGE_URL"] == "" || setup.Env["BOTSTEAM_RUN_TOKEN"] == "") {
+		return errors.New("automatic review requires the read-only Pi control extension")
 	}
 	thinking := emp.ThinkingLevel
 	if thinking == "" {
@@ -515,8 +527,8 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 	// Native Pi retries transient model failures within this Run; it never replays tools.
 	config.TransientRetry = true
 	config.RotateWorkBuddy = true
-	// Pi's codemode is always on; each nested call keeps per-call hooks and role filters.
-	config.Codemode = true
+	// Automatic reviews use only the fixed inspection catalog.
+	config.Codemode = t.Kind != core.TaskKindReview
 	if setup.WorkDir != "" {
 		config.WorkDir = setup.WorkDir
 	}
@@ -707,9 +719,13 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 		promptAccepted = true
 		memoryCheckpoint := e.acceptMemoryBoundary(j, packet)
 		nextMarker.Memory = &memoryCheckpoint
-		e.recordMemoryDelivery(t.ID, runID, packet.inputReferences())
+		e.recordAcceptedBoundary(t.ID, runID, priorRounds+round, packet)
 		if round == 1 {
 			if markerErr := plan.writeMarker(nextMarker); markerErr != nil {
+				e.markMemoryRefresh(t.ID, runID)
+				if nextMarker.Memory != nil {
+					nextMarker.Memory.Refresh = true
+				}
 				if err := e.emit(j.ctx, t.ID, runID, "session_warning", `{"code":"session_checkpoint_unavailable"}`); err != nil {
 					return fmt.Errorf("persist session checkpoint warning: %w", errors.Join(markerErr, err))
 				}

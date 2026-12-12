@@ -3,8 +3,8 @@ package com.chi.botsteam.android;
 import java.util.List;
 
 /**
- * Chronological chat rows for one Bot run: speech and tool groups only. Thinking stays out of the
- * chat and is shown, in the same event order, in execution details. Only member speech is shortened
+ * Chat projects speech only. Tools and thoughts keep their original timeline in execution
+ * details; a tool is still a boundary when reconciling the final reply. Only member speech is shortened
  * in team chat; consecutive main/direct rows are joined again by {@link ChatState#stretches}.
  */
 final class RunTranscript {
@@ -16,9 +16,9 @@ final class RunTranscript {
             return;
         }
         ChatState.Segment tail = null;
-        int visible = 0;
-        if (run != null) for (ChatState.Segment segment : run.segments) if (segment.kind != ChatState.Kind.THOUGHT) { tail = segment; visible++; }
-        if (!source.member && (run == null || visible == 0) && (run == null || !run.unconfirmed)) {
+        int boundaries = 0;
+        if (run != null) for (ChatState.Segment segment : run.segments) if (segment.kind != ChatState.Kind.THOUGHT) { tail = segment; boundaries++; }
+        if (!source.member && (run == null || boundaries == 0) && (run == null || !run.unconfirmed)) {
             if (run != null && run.settledOrder > 0) { source.order = run.settledOrder; source.time = run.settledTime; }
             out.add(source); return;
         }
@@ -47,29 +47,22 @@ final class RunTranscript {
                     && last.trim().startsWith(delivery.substring(0, delivery.length() - "\n[bounded]".length()))) {
                 finalSpeech = delivery = last; replaceTail = true;
             } else replaceTail = !last.trim().isEmpty() && delivery.trim().startsWith(last.trim())
-                    || !source.member && visible == 1; // An authoritative root reply can replace a partial preview.
+                    || !source.member && boundaries == 1; // An authoritative root reply can replace a partial preview.
         } else if (run != null && !delivery.isEmpty() && run.text.length() > 0 && delivery.startsWith(run.text.toString())) {
             // The terminal payload may repeat speech from before a tool or a steer.
             delivery = delivery.substring(run.text.length());
         }
-        // Tool calls separated only by thinking (hidden in chat) fold into one activity row, e.g.
-        // "Read 3 files, edited 1 file". Speech or a steer always starts a new row.
-        ChatState.Message tools = null;
         if (run != null) for (ChatState.Segment segment : run.segments) {
-            if (segment.steered) tools = null;
-            if (segment.kind == ChatState.Kind.THOUGHT) continue; // Execution details only.
-            String text = segment.kind == ChatState.Kind.SPEECH ? segment.text.toString() : "";
-            if (segment.kind == ChatState.Kind.SPEECH && text.trim().isEmpty()) continue;
-            if (segment.kind == ChatState.Kind.TOOLS && tools != null) { tools.calls.addAll(segment.calls); continue; }
+            if (segment.kind != ChatState.Kind.SPEECH) continue;
+            String text = segment.text.toString();
+            if (text.trim().isEmpty()) continue;
             boolean finalRow = segment == tail && replaceTail;
             String speech = finalRow ? (source.member ? delivery : finalSpeech) : text;
             ChatState.Message row = row(source, ":part:" + segment.order, segment.order, segment.time, speech);
-            row.calls = segment.calls == null ? null : new java.util.ArrayList<>(segment.calls);
-            tools = segment.kind == ChatState.Kind.TOOLS ? row : null;
             if (finalRow && source.member) row.conclusion = MemberTranscript.conclusion(headline, finalSpeech);
             // Like desktop: the shared chat shows only each speech's main-chat
             // sentence, live too, so a report never streams into it in full.
-            else if (source.member && segment.kind == ChatState.Kind.SPEECH && MemberTranscript.longSpeech(text)) row.conclusion = MemberTranscript.conclusion("", text);
+            else if (source.member && MemberTranscript.longSpeech(text)) row.conclusion = MemberTranscript.conclusion("", text);
             out.add(row);
         }
         boolean hasParts = out.size() > first;
@@ -83,7 +76,12 @@ final class RunTranscript {
             if (source.member && !delivery.isEmpty()) result.conclusion = MemberTranscript.conclusion(headline, delivery);
             out.add(result);
         }
-        if (out.size() == first) out.add(source);
+        if (out.size() == first) {
+            // Silent members belong in the task sheet. Keep failures, stops and retry/fallback notices.
+            if (source.member && source.text.trim().isEmpty() && !stopped && !source.status.equals("failed")
+                    && (run == null || run.retry == null && run.fallback == null && !run.unconfirmed)) return;
+            out.add(source);
+        }
         // Only the last row owns live/retry/failed state and the execution notice.
         for (int i = first; i < out.size() - 1; i++) out.get(i).historical = true;
     }

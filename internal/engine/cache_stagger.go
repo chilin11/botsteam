@@ -14,6 +14,10 @@ const defaultPrefixStaggerCap = 8 * time.Second
 
 func runToolMode(t *core.Task, remote bool) string {
 	switch {
+	case t != nil && t.Kind == core.TaskKindReview && remote:
+		return "ssh-review"
+	case t != nil && t.Kind == core.TaskKindReview:
+		return "review"
 	case t != nil && t.ReadOnly && remote:
 		return "ssh-ro"
 	case t != nil && t.ReadOnly:
@@ -72,7 +76,10 @@ func sessionAffinity(t *core.Task, emp *core.Employee, system string, plan sessi
 func applyRunCacheEnv(env map[string]string, t *core.Task, emp *core.Employee, system string, plan sessionPlan, remote bool, runID string) {
 	env["BOTSTEAM_CACHE_KEY"] = runCacheKey(emp, system, t, remote)
 	env["BOTSTEAM_SESSION_AFFINITY"] = sessionAffinity(t, emp, system, plan, remote, runID)
-	if t != nil && t.ReadOnly {
+	if t != nil && t.Kind == core.TaskKindReview {
+		env["BOTSTEAM_REVIEW_ONLY"] = "1"
+	}
+	if t != nil && (t.ReadOnly || t.Kind == core.TaskKindReview) {
 		env["BOTSTEAM_READ_ONLY"] = "1"
 	}
 }

@@ -209,8 +209,18 @@
       button.setAttribute("aria-label",button.title);button.disabled=live||item.active_count>0||this.busy;this.o.icon(button,"trash",13);
       button.addEventListener("click",()=>this.remove(item.id));return button;
     }
+    // Everything render() reads. Task snapshots arrive often; an identical rail is not rebuilt
+    // (keeps keyboard focus and avoids rebuilding every row and its icons).
+    railSignature(live, cleanup) {
+      const flags = id => [live.has(id), cleanup.has(id)], row = item => [item.id, this.title(item), item.title ?? "", item.archived, item.active_count, ...flags(item.id)];
+      const loops = (this.loops?.current(this.scope) || []).map(job => [job.id, job.conversation_id, job.title, job.goal, job.status, job.current_task_id, this.loops.waiting(job), this.loops.status(job), ...flags(job.conversation_id)]);
+      return JSON.stringify([this.o.language(), this.scope, this.selected, this.editing, this.busy, !!this.showOlder, !!this.showArchived, !!this.archiveError, this.list.map(row), this.archived.map(row), loops]);
+    }
     // Unsettled cleanup keeps action guards, but is not a running animation.
     render(container, live = new Set(), cleanup = new Set()) {
+      const signature = this.railSignature(live, cleanup);
+      if (!this.editing && container._railSignature === signature && container.children?.length) return; // renaming keeps the original rebuild/refocus
+      container._railSignature = signature;
       container.replaceChildren();
       container.className = "sidebar-conversations";
       const head = node("div", "conversation-head"), label = node("span", "conversation-head-title", this.text("对话", "Conversations"));
@@ -232,7 +242,7 @@
         const more = node("button", "conversation-more"); more.type = "button"; more.setAttribute("aria-controls", list.id);
         const label = () => { more.setAttribute("aria-expanded", String(!!this.showOlder)); more.textContent = this.showOlder ? this.text("收起较早对话", "Show fewer chats") : this.text(`再显示 ${hiddenCount} 个对话`, `Show ${hiddenCount} more`); };
         more.addEventListener("click", event => {
-          this.showOlder = !this.showOlder; paintRows(); label();
+          this.showOlder = !this.showOlder; container._railSignature = ""; paintRows(); label(); // painted locally: the next render rebuilds
           if (this.showOlder && event.detail === 0) list.children[this.list.findIndex(item => !recent.includes(item))]?.querySelector(".conversation-main")?.focus();
         });
         label(); container.appendChild(more);

@@ -505,10 +505,12 @@
       // Main team conversation is speech-only. Full replies stay inline; tools and
       // context live in the right-side IDE view, never inside a disclosure here.
       const last=entry.lastActivity,view=last&&window.BotsTeamActivity?.describe({name:last.tool,args:{},ended:last.ended,error:last.error},english,entry.status);
-      const observed=last&&view?`${english?"Last observed":"最近活动"}：${view.title} · ${view.outcome} · ${new Date(last.at).toLocaleTimeString(english?"en-GB":"zh-CN",{hour12:false})}`:"";
+      // Cached formatter: same options and text as toLocaleTimeString(locale,{hour12:false}).
+      const clock=last&&view?timeFormat(english?"en-GB":"zh-CN").format(last.at):"";
+      const observed=last&&view?`${english?"Last observed":"最近活动"}：${view.title} · ${view.outcome} · ${clock}`:"";
       ref.lastActivityLabel.textContent=observed;
       ref.presenceTime.hidden=!observed||!["responding","tool"].includes(state?.kind);
-      if(observed){ref.presenceTime.textContent=`· ${new Date(last.at).toLocaleTimeString(english?"en-GB":"zh-CN",{hour12:false})}`;ref.presenceTime.dateTime=new Date(last.at).toISOString();ref.presenceTime.title=observed;}
+      if(observed){ref.presenceTime.textContent=`· ${clock}`;ref.presenceTime.dateTime=new Date(last.at).toISOString();ref.presenceTime.title=observed;}
       if(!state && entry.loopRound) { ref.presence.hidden=false; ref.presenceTime.hidden=true; const loop=entry.loopRound, summary=entry.summary||entry.task?.result_summary||""; let outcome=english?"stopped or incomplete; not verified":"已停止或未完成，未验证"; if(entry.status==="completed")outcome=english?"model-reported, not independently verified":"模型报告结果，未独立验证"; else if(summary.includes("round limit"))outcome=english?"round limit reached; not verified":"达到轮次上限，未验证"; else if(summary.includes("Loop blocked"))outcome=english?"blocked; not verified":"遇到阻碍，未验证"; ref.presenceLabel.textContent=`Loop ${loop.round}${loop.max ? `/${loop.max}` : ""} · ${outcome}`; ref.presence.dataset.state="settled"; return; }
       if(!state && entry.outcome==="completion_unconfirmed" && !["cleanup_unknown","waiting_cleanup"].includes(entry.task.phase)) {
         ref.presence.hidden=false; ref.presenceTime.hidden=true;

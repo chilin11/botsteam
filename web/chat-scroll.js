@@ -62,6 +62,17 @@
       });
       if (this.jump) this.listen(this.jump, "click", () => this.resume());
     }
+    // Any explicit anchor (hold, reveal, selection, restore, input) supersedes a capture
+    // still queued from an earlier scroll event, exactly as when capture ran inline.
+    get anchor() { return this._anchor; }
+    set anchor(value) { this._anchor = value; this.captureDue = false; }
+    // Scroll events can outpace frames; measure the reading anchor at most once per frame.
+    queueCapture() {
+      if (typeof this.win.requestAnimationFrame !== "function") { this.capture(); return; }
+      this.captureDue = true;
+      if (!this.captureFrame) this.captureFrame = this.win.requestAnimationFrame(() => { this.captureFrame = 0; this.flushCapture(); });
+    }
+    flushCapture() { if (this.captureDue) { this.captureDue = false; this.capture(); } }
     listen(target, name, fn, options) {
       target?.addEventListener?.(name, fn, options);
       this.listeners.push(() => target?.removeEventListener?.(name, fn, options));
@@ -88,6 +99,7 @@
     save() {
       if (!this.saved || !this.active || this.scope === null || !this.state.hasContent) return;
       if (this.restoring) return; // never overwrite a position that was not applied yet
+      this.flushCapture();
       let spot = {bottom:true};
       if (!this.state.bottom) {
         if (!this.anchor || this.anchor.node.isConnected === false || !this.el.contains?.(this.anchor.node)) this.capture();
@@ -114,7 +126,7 @@
         this.restoring = spot && !spot.bottom ? spot : null;
         Object.assign(this.state, {bottom:!this.pendingRelease && !this.restoring, initial:true, hasContent:false});
         this.pendingRelease = false; this.pointer = false; this.gestureUntil = 0; this.expected = this.el.scrollTop;
-      } else { this.scrolled(); if (!this.state.bottom && !this.anchor) this.capture(); }
+      } else { this.scrolled(); this.flushCapture(); if (!this.state.bottom && !this.anchor) this.capture(); }
       this.rendering = true;
       return this.state.initial;
     }
@@ -161,7 +173,7 @@
         if (delta < 0 && gap > 0) this.state.bottom = false;
         else if (delta > 0 && gap < REPIN) { this.state.bottom = true; this.anchor = null; }
         this.updateJump();
-        if (!this.state.bottom) this.capture();
+        if (!this.state.bottom) this.queueCapture();
       } else this.correct();
     }
     hold(title) {
@@ -180,8 +192,9 @@
     }
     correct() {
       if (!this.active || this.rendering || this.pointer) return;
-      let anchor = this.anchor;
       if (!this.state.bottom && this.now() < this.gestureUntil) return;
+      this.flushCapture();
+      let anchor = this.anchor;
       // After the disclosure settles, retain a visible reading node, not an
       // expired timer or an offscreen title. New input always clears this anchor.
       if (anchor?.until && this.now() > anchor.until) {
@@ -226,7 +239,7 @@
       this.correct(); this.updateJump();
     }
     updateJump() { if (this.jump) this.jump.hidden = !this.state.hasContent || this.state.bottom; }
-    destroy() { this.leave(); this.observer?.disconnect(); this.targets.clear(); for (const remove of this.listeners) remove(); this.listeners = []; }
+    destroy() { this.leave(); if (this.captureFrame) this.win.cancelAnimationFrame?.(this.captureFrame); this.captureFrame = 0; this.observer?.disconnect(); this.targets.clear(); for (const remove of this.listeners) remove(); this.listeners = []; }
   }
   // Reconcile a readable view without detaching stable blocks/focus/selection.
   // Caller-owned projections and async delivery roots remain opaque; no cache.

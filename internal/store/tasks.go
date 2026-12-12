@@ -66,6 +66,45 @@ func (s *Store) TaskAssignerName(ctx context.Context, taskID string) (string, er
 	return name, err
 }
 
+// GetTaskIdentity reads only the owner and access fields for memory, history and skill tools.
+func (s *Store) GetTaskIdentity(ctx context.Context, id string) (*core.Task, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var t core.Task
+	var ro int
+	err := s.db.QueryRowContext(ctx, `SELECT id,project_id,assigned_employee_id,conversation_id,read_only,kind FROM tasks WHERE id=?`, id).Scan(&t.ID, &t.ProjectID, &t.AssignedEmployeeID, &t.ConversationID, &ro, &t.Kind)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	t.ReadOnly = ro != 0
+	return &t, nil
+}
+
+// ListActiveSiblingScopes preserves ListSubtasks ordering; the caller excludes dependencies before limiting.
+func (s *Store) ListActiveSiblingScopes(ctx context.Context, parentID string) ([]core.Task, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rows, err := s.db.QueryContext(ctx, `SELECT id,title,assigned_employee_id,status,read_only FROM tasks WHERE parent_id=? AND status IN ('pending','running') ORDER BY created_at,id`, parentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []core.Task
+	for rows.Next() {
+		var t core.Task
+		var ro int
+		if err := rows.Scan(&t.ID, &t.Title, &t.AssignedEmployeeID, &t.Status, &ro); err != nil {
+			return nil, err
+		}
+		t.ReadOnly = ro != 0
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) GetTask(ctx context.Context, id string) (*core.Task, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

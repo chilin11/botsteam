@@ -60,6 +60,9 @@ func (e *Engine) ForkConversation(ctx context.Context, taskID string, eventID in
 	if err != nil || previous != nil {
 		return previous, err
 	}
+	if e.privateMemoryEpoch(ctx, c.Task.ProjectID) != 0 {
+		return nil, store.ErrForkContext
+	}
 	if e.fencedLocked(c.Task.ProjectID, c.Task.ConversationID) || e.chatCompactingLocked(&c.Task) {
 		return nil, store.ErrForkBusy
 	}

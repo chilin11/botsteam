@@ -99,7 +99,10 @@
       card.append(header,title,choices,actions,custom,ref.error);this.error(ref);this.busy(ref);return ref;
     }
     render(){
-      this.syncScope();const desired=[],active=document.activeElement,scrollTop=this.container.scrollTop;let focus=null,selection=null;
+      this.syncScope();
+      // Nothing pending and nothing shown: skip the scrollTop read/write (a forced layout every timeline frame).
+      if(!this.items.size&&!this.rows.size&&!this.container.children.length&&this.container.hidden){this.options.changed?.();return;}
+      const desired=[],active=document.activeElement,scrollTop=this.container.scrollTop;let focus=null,selection=null;
       for(const q of this.items.values()){
         if(!this.options.visible(q))continue;
         const previous=this.rows.get(q.id);let ref=previous;

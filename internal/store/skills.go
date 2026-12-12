@@ -47,6 +47,7 @@ func ValidateSkill(k *core.Skill) error {
 	return nil
 }
 
+const skillMetadataColumns = `id,ifnull(project_id,''),ifnull(employee_id,''),name,description,'',revision,active,created_at,updated_at`
 const skillColumns = `id,ifnull(project_id,''),ifnull(employee_id,''),name,description,body,revision,active,created_at,updated_at`
 
 func scanSkill(row scanner) (*core.Skill, error) {
@@ -194,12 +195,16 @@ func (s *Store) DeleteSkill(ctx context.Context, id string, revision int) error 
 // visibleSkills returns the skills a Bot may use in a project, one per name
 // (most specific scope wins), most specific first. Built-ins are not included.
 func (s *Store) visibleSkills(ctx context.Context, projectID, employeeID string, activeOnly bool) ([]core.Skill, error) {
+	return s.visibleSkillRows(ctx, projectID, employeeID, activeOnly, skillColumns)
+}
+
+func (s *Store) visibleSkillRows(ctx context.Context, projectID, employeeID string, activeOnly bool, columns string) ([]core.Skill, error) {
 	if projectID == "" || employeeID == "" {
 		return nil, errors.New("project and employee owners required")
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	rows, err := s.db.QueryContext(ctx, `SELECT `+skillColumns+` FROM skills
+	rows, err := s.db.QueryContext(ctx, `SELECT `+columns+` FROM skills
 		WHERE (project_id=? OR project_id IS NULL) AND (employee_id=? OR employee_id IS NULL) AND (?=0 OR active=1)
 		ORDER BY (project_id IS NOT NULL)*2 + (employee_id IS NOT NULL) DESC, name, updated_at DESC`, projectID, employeeID, activeOnly)
 	if err != nil {
@@ -284,7 +289,7 @@ func (s *Store) GetSkillRevision(ctx context.Context, id string, revision int) (
 func (s *Store) ListProjectSkills(ctx context.Context, projectID string) ([]core.Skill, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	rows, err := s.db.QueryContext(ctx, `SELECT id,ifnull(project_id,''),ifnull(employee_id,''),name,description,'',revision,active,created_at,updated_at FROM skills
+	rows, err := s.db.QueryContext(ctx, `SELECT `+skillMetadataColumns+` FROM skills
 		WHERE project_id IS NULL OR (?<>'' AND project_id=?) ORDER BY project_id IS NULL, employee_id IS NOT NULL, name`, projectID, projectID)
 	if err != nil {
 		return nil, err
@@ -348,7 +353,7 @@ func boundedMetadata(items []SkillMetadata, limit, maxBytes int) ([]SkillMetadat
 // SkillCatalog is the bounded startup catalog of a Bot's custom skills (names
 // and descriptions only). Built-ins are omitted: their tools already name them.
 func (s *Store) SkillCatalog(ctx context.Context, projectID, employeeID string, limit, maxBytes int) ([]SkillMetadata, bool, error) {
-	visible, err := s.visibleSkills(ctx, projectID, employeeID, true)
+	visible, err := s.visibleSkillRows(ctx, projectID, employeeID, true, skillMetadataColumns)
 	if err != nil {
 		return nil, false, err
 	}
@@ -367,7 +372,7 @@ func (s *Store) SearchSkills(ctx context.Context, projectID, employeeID, query s
 	if query == "" || len(query) > 1024 {
 		return nil, errors.New("specific skill query of 1-1024 bytes required")
 	}
-	visible, err := s.visibleSkills(ctx, projectID, employeeID, true)
+	visible, err := s.visibleSkillRows(ctx, projectID, employeeID, true, skillMetadataColumns)
 	if err != nil {
 		return nil, err
 	}

@@ -80,7 +80,9 @@
 - 环境变量：
   - 去掉：`GOOGLE_*`、`GEMINI_*`、`BOTSTEAM_*`、`removedEnv` 中的项、`AGY_CLI_FORCE_FILE_TOKEN_STORAGE`（之后重新设置）、`SSH_CONNECTION/SSH_CLIENT/SSH_TTY`（Windows 上**不再伪造 SSH**，以免改变 agy 打开浏览器登录的行为）。
   - 设置：`AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`、`GEMINI_HOME=<home>\profile`、`AGY_CLI_DISABLE_AUTO_UPDATE=true`，以及 `environment()` 已有的 `TMP/TEMP/TMPDIR/NO_COLOR`。
-  - **保留** `USERPROFILE/APPDATA/LOCALAPPDATA/HOME`：agy 的原生工具（git、npm、python、PowerShell 模块）要以用户本人的配置运行，这与现有“agy 以你的 Windows 用户身份运行原生工具”的说明一致。令牌位置由 `--gemini-dir` 加该开关决定，与 USERPROFILE 无关。
+  - **旧布局本地 ACP 保留** `USERPROFILE/APPDATA/LOCALAPPDATA/HOME`：agy 的原生工具（git、npm、python、PowerShell 模块）要以用户本人的配置运行，这与现有“agy 以你的 Windows 用户身份运行原生工具”的说明一致。令牌位置由 `--gemini-dir` 加该开关决定，与 USERPROFILE 无关。
+- **SSH 限定环境**：保留必要的临时目录、区域、代理与证书配置，由 Windows 系统 API 重建系统路径和命令解释器，不继承 SSH agent、开发工具启动配置和任意宿主变量。旧布局独立账号的 HOME/AppData 使用 Run 私有临时目录，原登录仍由账号 profile 提供；原生布局保持账号专属目录，已授权默认账号保留原用户目录。环境清理后只注入本轮绑定路径。
+- Windows 启动 SSH 进程前对项目 hooks 和本轮 settings 重新生成并逐字节比对，校验 ACL、拒绝父目录重解析点；持有禁止写入和删除的文件句柄，直到 Job 清理得到确认。此措施保护这两个文件，不阻止同用户代码任意读取其他路径或访问系统凭据库。
 - 不包裹任何沙箱进程；进程仍由现有 `process` 包放进 Job（`KILL_ON_JOB_CLOSE`）。
 - **本机默认账号**的启动必须把 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE` 加进 `removedEnv`。否则用户全局设置了这个变量时，“本机默认账号”就不是 IDE/CLI 那份登录了。
 
@@ -141,7 +143,8 @@
 | `account_mode` | darwin、windows：`"isolated"`；其他：`"unavailable"` | Windows 不再返回 `local_default` |
 | `account_isolation` | `"encrypted_sandbox"`（darwin）/ `"separate_profile"`（windows）/ `""` | 新增，决定说明文案 |
 | `isolation_state` | `"ready"` / `"checking"` / `"unverified"` / `"not_installed"` | 新增。darwin 安装后恒为 `ready` |
-| `isolation_reason_code` | `""` / `"runtime_too_old"` / `"check_failed"` / `"check_timeout"` | 新增，前端据此本地化 |
+| `isolation_min_version` | Windows 上目录中最早的兼容版本 | 仅供提示，不能单靠版本授权 |
+| `isolation_reason_code` | `""` / `"runtime_too_old"` / `"build_unverified"` / `"architecture_mismatch"` / `"image_mismatch"` / `"check_failed"` / `"check_timeout"` | 新增，前端据此本地化 |
 | `isolation_reason` | 英文说明 | 新增，兜底显示 |
 | `local_account` | `"hidden"`（darwin）/ `"consent"`（windows） | 新增，是否显示本机默认账号行 |
 | `local_account_consent` | 不变 | |
@@ -173,6 +176,10 @@
 - 同一账号的多个 Run 共用一个 profile（macOS 已在 agy 上验证过并发 profile 行为；Windows 在 §8 复验）。
 
 ### 5.5 失败、恢复与卸载边界
+
+- `internal/acp/windows_catalog.go` 集中维护已验证的 x64 文件及归档摘要。普通版仍使用官方滚动清单；额度预览版使用目录中最新的兼容包。已验证安装更新前及切换锁内均检查候选资格，未验证的更新返回 `install.state=failed, phase=isolation_protected`，不替换现有版本。
+- 激活前固定目标文件和父目录，复核 PE 架构、长度、SHA-512 和文件身份。跨版本切换在写入 `active.json` 成功后才清理旧目录；同版本修复失败时尝试恢复原目录。不是首次启动后或断电后的回滚。
+- 手动运行 `.github/workflows/check-windows-acp.yml` 在临时 Windows 主机验证最新官方发行物与 ACP 握手，摘要仅供评审，不自动批准独立账号。真实账号仍需按第 8 节验收。
 
 | 场景 | 行为 |
 |---|---|

@@ -8,8 +8,14 @@ import (
 	"strings"
 )
 
-// memberToolsHint is fixed text: the member server is attached to every
-// non-coordinator Run, so agy's system prompt stays identical across Runs.
+func (b *bridge) memberHint() string {
+	if b.cfg.Env["BOTSTEAM_REVIEW_ONLY"] == "1" {
+		return "Read-only review: botsteam-tools provides task_result, task_history, memory_search, skill_list and skill_read. Use only supplied read tools, never commands or writes."
+	}
+	return memberToolsHint
+}
+
+// memberToolsHint is fixed for non-review runs.
 // The usage rules are the shared "Memory, history and skills" policy in the
 // system prompt (identical for Pi); this only names where the tools live.
 const memberToolsHint = `The BotsTeam knowledge tools named in the memory, history and skills policy (memory_search, memory_save, memory_forget, skill_list, skill_read, skill_save, task_history) are this Run's botsteam-tools MCP tools: the same memory store and rules as a Pi Bot's. "Memory reference data" appended to a message comes from that same store. task_result is an optional lookup of a saved result: declared upstream deliveries already arrive in full in the assignment; no lookup or acknowledgement is required.`

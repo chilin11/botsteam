@@ -44,6 +44,7 @@ type Run struct {
 	MCPAllowedTools  map[string][]string `json:"-"` // restricted servers only; also excludes their shared resource access
 	ToolCapabilities []string            `json:"-"` // frozen role-native tool groups; nil is legacy all
 	OwnedPaths       []string            `json:"-"` // optional declared relative write scopes from delegate_tasks
+	ReviewOnly       bool                `json:"-"` // engine-generated review, not ordinary read_only work
 	ReadOnly         bool                `json:"-"` // task-level read-only downgrade: forbids writes, shell, plugins/MCP, memory/skill saves
 	WorkspaceMissing string              `json:"-"` // deleted/moved project folder: every workspace tool is refused
 }
@@ -130,6 +131,12 @@ func randomID() string {
 	return hex.EncodeToString(b[:])
 }
 func (b *Broker) Register(ctx context.Context, run Run) (string, func()) {
+	if run.ReviewOnly {
+		run.ReadOnly = true
+		run.MCPServers = nil
+		run.MCPAllowedTools = nil
+		run.OwnedPaths = nil
+	}
 	run.MCPServers = append([]string(nil), run.MCPServers...)
 	if run.MCPAllowedTools != nil {
 		frozen := make(map[string][]string, len(run.MCPAllowedTools))

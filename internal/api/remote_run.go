@@ -25,6 +25,16 @@ import (
 // compaction and BrowserPreview are never offered remotely.
 func remoteToolNames(t *core.Task, emp *core.Employee, remoteOS string) []string {
 	caps := emp.ToolCapabilities
+	if t.Kind == core.TaskKindReview {
+		run := permissions.Run{ReviewOnly: true, ToolCapabilities: caps}
+		var allowed []string
+		for _, name := range []string{"read", "ls", "find", "grep", "task_result", "task_history", "memory_search", "skill_list", "skill_read"} {
+			if run.AllowsTool(name) {
+				allowed = append(allowed, name)
+			}
+		}
+		return allowed
+	}
 	tools := []string{"todo_write", "ask_user", "memory_search", "task_history", "task_result", "skill_list", "skill_read", "GenerateImages", "web_search"}
 	if !t.ReadOnly {
 		tools = append(tools, "memory_save", "memory_forget", "skill_save")
@@ -66,7 +76,9 @@ func (s *Server) PrepareRemoteRun(ctx context.Context, task *core.Task, project 
 	if acp && !core.AllowsToolCapability(emp.ToolCapabilities, "files") && !core.AllowsToolCapability(emp.ToolCapabilities, "shell") {
 		return engine.RunSetup{}, errors.New("SSH ACP requires the files or shell tool group")
 	}
-	if acp && task.ReadOnly && !core.AllowsToolCapability(emp.ToolCapabilities, "files") {
+	reviewOnly := task.Kind == core.TaskKindReview
+	readOnly := task.ReadOnly || reviewOnly
+	if acp && readOnly && !core.AllowsToolCapability(emp.ToolCapabilities, "files") {
 		return engine.RunSetup{}, errors.New("read-only SSH ACP requires the files tool group")
 	}
 	target := project.Workspace
@@ -97,7 +109,7 @@ func (s *Server) PrepareRemoteRun(ctx context.Context, task *core.Task, project 
 	if s.engine != nil {
 		ownedPaths = s.engine.TaskOwnedPaths(ctx, task)
 	}
-	run := permissions.Run{RunID: runID, TaskID: task.ID, TaskTitle: task.Title, ProjectID: project.ID, EmployeeID: emp.ID, Root: permissions.RemoteRootKey(target.AuthorityID, target.RootIdentity), ToolCapabilities: emp.ToolCapabilities, OwnedPaths: ownedPaths, ReadOnly: task.ReadOnly}
+	run := permissions.Run{RunID: runID, TaskID: task.ID, TaskTitle: task.Title, ProjectID: project.ID, EmployeeID: emp.ID, Root: permissions.RemoteRootKey(target.AuthorityID, target.RootIdentity), ToolCapabilities: emp.ToolCapabilities, OwnedPaths: ownedPaths, ReadOnly: readOnly, ReviewOnly: reviewOnly}
 	cwdDir := "ssh-agent-cwd"
 	if acp {
 		cwdDir = "ssh-acp-cwd"
@@ -141,7 +153,7 @@ func (s *Server) PrepareRemoteRun(ctx context.Context, task *core.Task, project 
 	var activate func()
 	if acp {
 		activate = func() { ready.Store(true) }
-		allow := sshmcp.Allow{Files: core.AllowsToolCapability(emp.ToolCapabilities, "files"), Shell: core.AllowsToolCapability(emp.ToolCapabilities, "shell"), ReadOnly: task.ReadOnly}
+		allow := sshmcp.Allow{Files: core.AllowsToolCapability(emp.ToolCapabilities, "files"), Shell: core.AllowsToolCapability(emp.ToolCapabilities, "shell"), ReadOnly: readOnly}
 		socket, closeSocket, err = sshmcp.Host(life, allow, func(callCtx context.Context, name string, args json.RawMessage) (any, error) {
 			if !ready.Load() {
 				return nil, errors.New("SSH ACP Run not ready")
@@ -186,6 +198,9 @@ func (s *Server) PrepareRemoteRun(ctx context.Context, task *core.Task, project 
 				}
 				cfg.ACPRemoteSocket = socket
 				cfg.Env = nil // no Pi bridge, Run token, or extension capabilities
+				if reviewOnly {
+					cfg.Env = map[string]string{"BOTSTEAM_REVIEW_ONLY": "1", "BOTSTEAM_READ_ONLY": "1"}
+				}
 			}
 			return piruntime.NewClient(cfg)
 		},
@@ -263,7 +278,7 @@ func (s *Server) remotePreviewRequest(ctx context.Context, run permissions.Run, 
 	if permissions.ClassifyPath(clean) != permissions.PathNormal {
 		return nil, errors.New("credential files require explicit read")
 	}
-	project, err := s.store.GetProject(ctx, run.ProjectID)
+	project, err := s.runtimeProject(ctx, run.ProjectID)
 	if err != nil || !remoteProject(project) {
 		return nil, errors.New("run project is unavailable")
 	}

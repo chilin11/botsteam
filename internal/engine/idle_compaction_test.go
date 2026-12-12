@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -37,6 +38,98 @@ func TestIdleCompactionDisabledByDefaultAndPersistsConfig(t *testing.T) {
 	}
 }
 
+func TestCompactPrivacyChangesDuringPrepare(t *testing.T) {
+	entered, resume, cleaned := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	e, s, trace := contextFixture(t, func(ctx context.Context, _ *core.Task, _ *core.Project, _ *core.Employee, run string) (RunSetup, error) {
+		if run != "" {
+			return RunSetup{}, nil
+		}
+		close(entered)
+		select {
+		case <-resume:
+		case <-ctx.Done():
+			return RunSetup{}, ctx.Err()
+		}
+		return RunSetup{Cleanup: func() { close(cleaned) }}, nil
+	})
+	defer s.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	policy, err := s.SetProjectMemoryPolicy(ctx, "proj_botsteam", store.MemorySummary, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := contextTurn(t, e, s, SubmitTaskRequest{ProjectID: policy.ProjectID, AssignedEmployeeID: "bot_frontend", Mode: core.ModeDirect, Title: "root"})
+	before := len(contextTrace(t, trace))
+	done := make(chan error, 1)
+	go func() { _, err := e.CompactTask(ctx, task.ID, ""); done <- err }()
+	select {
+	case <-entered:
+	case err := <-done:
+		t.Fatal("did not reach PrepareRun", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	_, err = s.SetProjectMemoryPolicy(ctx, task.ProjectID, store.MemoryOff, policy.Revision)
+	close(resume)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; !errors.Is(err, ErrContextUnavailable) {
+		t.Fatal(err)
+	}
+	select {
+	case <-cleaned:
+	default:
+		t.Fatal("prepared resources not released")
+	}
+	if rows := contextTrace(t, trace); len(rows) != before {
+		t.Fatal("unexpected launch or RPC", rows[before:])
+	}
+}
+
+func TestCompactPrivacyChangesDuringStartup(t *testing.T) {
+	e, s, trace := contextFixture(t, nil)
+	defer s.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	policy, err := s.SetProjectMemoryPolicy(ctx, "proj_botsteam", store.MemorySummary, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := contextTurn(t, e, s, SubmitTaskRequest{ProjectID: policy.ProjectID, AssignedEmployeeID: "bot_frontend", Mode: core.ModeDirect, Title: "root"})
+	barrier := filepath.Join(t.TempDir(), "state")
+	t.Setenv("BOTSTEAM_CONTEXT_STATE_BARRIER", barrier)
+	done := make(chan error, 1)
+	go func() { _, err := e.compactIdleTask(ctx, task.ID, "", "idle"); done <- err }()
+	for {
+		if _, err := os.Stat(barrier + ".entered"); err == nil {
+			break
+		}
+		select {
+		case err := <-done:
+			t.Fatal("did not reach startup", err)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+	if _, err := s.SetProjectMemoryPolicy(ctx, task.ProjectID, store.MemoryOff, policy.Revision); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(barrier+".release", nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; !errors.Is(err, ErrContextUnavailable) {
+		t.Fatal(err)
+	}
+	for _, row := range contextTrace(t, trace) {
+		if row["type"] == "compact" {
+			t.Fatal("compact sent after off")
+		}
+	}
+}
+
 func TestIdleCompactionGuardsCacheWindowThresholdAndQuestions(t *testing.T) {
 	dir := t.TempDir()
 	workDir := filepath.Join(dir, "work")
@@ -64,6 +157,10 @@ func TestIdleCompactionGuardsCacheWindowThresholdAndQuestions(t *testing.T) {
 	}
 	p := &core.Project{ID: "proj_idle", Name: "Idle", RootPath: workDir, Mode: core.ModeDirect, DefaultEmployeeID: emp.ID}
 	if err := s.UpsertProject(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	policy, err := s.SetProjectMemoryPolicy(ctx, p.ID, store.MemorySummary, 0)
+	if err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC()
@@ -135,6 +232,30 @@ func TestIdleCompactionGuardsCacheWindowThresholdAndQuestions(t *testing.T) {
 	if due, reason := e.IdleCompactionDue(ctx, task.ID, lastUsed.Add(6*time.Minute)); due || reason != "cache_expired" {
 		t.Fatalf("expected cache_expired at 6m idle, got due=%v reason=%q", due, reason)
 	}
+	// Tightening privacy must invalidate this still-due session without a new turn.
+	t.Run("off blocks manual and idle before client setup", func(t *testing.T) {
+		off, err := s.SetProjectMemoryPolicy(ctx, p.ID, store.MemoryOff, policy.Revision)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.opts.PrepareRun = func(context.Context, *core.Task, *core.Project, *core.Employee, string) (RunSetup, error) {
+			t.Fatal("attempted client setup for pre-off history")
+			return RunSetup{}, nil
+		}
+		defer func() { e.opts.PrepareRun = nil }()
+		if _, err := e.CompactTask(ctx, task.ID, ""); !errors.Is(err, ErrContextUnavailable) {
+			t.Fatal(err)
+		}
+		if due, reason := e.IdleCompactionDue(ctx, task.ID, now); due || reason != ErrContextUnavailable.Error() {
+			t.Fatal(due, reason)
+		}
+		if n := e.SweepIdleCompactions(ctx, now); n != 0 {
+			t.Fatal(n)
+		}
+		if _, err := s.SetProjectMemoryPolicy(ctx, p.ID, store.MemorySummary, off.Revision); err != nil {
+			t.Fatal(err)
+		}
+	})
 	// Pending question blocks idle compaction.
 	e.mu.Lock()
 	e.questions = map[string]*pendingQuestion{"q1": {}}

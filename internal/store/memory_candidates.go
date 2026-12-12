@@ -22,7 +22,7 @@ func (s *Store) SemanticMemoryCandidates(ctx context.Context, t *core.Task) ([]c
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	rows, err := s.db.QueryContext(ctx, `SELECT `+memoryColumns+` FROM memories WHERE verification IN ('validated','recorded') AND (`+taskMemoryScopeSQL+`) ORDER BY id LIMIT ?`, t.AssignedEmployeeID, t.ProjectID, t.ID, MaxSemanticMemoryCandidates+1)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+memoryColumns+` FROM memories WHERE verification IN ('validated','recorded') AND (`+taskMemoryScopeSQL+`) ORDER BY id LIMIT ?`, append(scopeArgs(t.ProjectID, t.AssignedEmployeeID, t.ID), MaxSemanticMemoryCandidates+1)...)
 	if err != nil {
 		return nil, err
 	}
@@ -106,8 +106,6 @@ func containsMemoryLiteral(field, q string) bool {
 	return false
 }
 
-const taskMemoryScopeSQL = `scope='global' OR (scope='employee' AND employee_id=?) OR (project_id=? AND (scope='project' OR (scope='task' AND task_id=?)))`
-
 func runtimeMemoryTextSafe(m *core.MemoryEntry) bool {
 	if !utf8.ValidString(m.Title) || !utf8.ValidString(m.Content) || !utf8.ValidString(m.Evidence) || utf8.RuneCountInString(m.Content) > MaxMemoryChars || memorySecret.MatchString(m.Title+"\n"+m.Content+"\n"+m.Evidence) {
 		return false
@@ -120,7 +118,7 @@ func (s *Store) memoryTask(ctx context.Context, projectID, employeeID, taskID st
 	if projectID == "" || employeeID == "" || taskID == "" {
 		return nil, errors.New("project, employee and task owners required")
 	}
-	task, err := s.GetTask(ctx, taskID)
+	task, err := s.GetTaskIdentity(ctx, taskID)
 	if err != nil {
 		return nil, err
 	}
@@ -138,7 +136,7 @@ func (s *Store) SearchTaskMemories(ctx context.Context, projectID, employeeID, t
 	if err != nil {
 		return nil, err
 	}
-	return s.searchMemoriesInContext(ctx, taskMemoryScopeSQL, query, task.ConversationID, projectID, limit, employeeID, projectID, taskID)
+	return s.searchMemoriesInContext(ctx, taskMemoryScopeSQL, query, task.ConversationID, projectID, limit, scopeArgs(projectID, employeeID, taskID)...)
 }
 
 // SearchStartupMemories applies narrower automatic eligibility before ranking or

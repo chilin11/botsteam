@@ -160,13 +160,19 @@ func IsGitWorkTree(ctx context.Context, dir string) bool {
 
 // IsLinkedWorktree reports whether dir is a linked Git worktree rather than the primary checkout.
 func IsLinkedWorktree(ctx context.Context, dir string) bool {
+	_, linked := WorktreeStatus(ctx, dir)
+	return linked
+}
+
+// WorktreeStatus probes membership only once and fails closed on Git errors.
+func WorktreeStatus(ctx context.Context, dir string) (isGit, linked bool) {
 	if !IsGitWorkTree(ctx, dir) {
-		return false
+		return false, false
 	}
 	gitDir, err1 := runGit(ctx, dir, nil, 4096, "rev-parse", "--git-dir")
 	commonDir, err2 := runGit(ctx, dir, nil, 4096, "rev-parse", "--git-common-dir")
 	if err1 != nil || err2 != nil {
-		return false
+		return true, false
 	}
 	g := filepath.Clean(strings.TrimSpace(string(gitDir)))
 	c := filepath.Clean(strings.TrimSpace(string(commonDir)))
@@ -176,7 +182,7 @@ func IsLinkedWorktree(ctx context.Context, dir string) bool {
 	if !filepath.IsAbs(c) {
 		c = filepath.Clean(filepath.Join(dir, c))
 	}
-	return g != c
+	return true, g != c
 }
 
 // CaptureTurnRef writes a read-only hidden tree ref at refs/botsteam/turns/<taskID>/<stage>

@@ -257,10 +257,11 @@ func relinkShellEmpty(ctx context.Context, tx *sql.Tx, id string) (bool, error) 
  AND NOT EXISTS(SELECT 1 FROM conversations WHERE project_id=?)
  AND NOT EXISTS(SELECT 1 FROM attachments WHERE project_id=?)
  AND NOT EXISTS(SELECT 1 FROM memories WHERE project_id=?)
+ AND NOT EXISTS(SELECT 1 FROM project_memory_policy WHERE project_id=?)
  AND NOT EXISTS(SELECT 1 FROM skills WHERE project_id=?)
  AND NOT EXISTS(SELECT 1 FROM loop_jobs WHERE project_id=?)
  AND NOT EXISTS(SELECT 1 FROM project_permissions WHERE project_id=?)
- AND NOT EXISTS(SELECT 1 FROM remote_executions WHERE project_id=?)`, id, id, id, id, id, id, id, id, id).Scan(&empty)
+ AND NOT EXISTS(SELECT 1 FROM remote_executions WHERE project_id=?)`, id, id, id, id, id, id, id, id, id, id).Scan(&empty)
 	if err != nil || !empty {
 		return false, err
 	}

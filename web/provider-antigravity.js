@@ -194,7 +194,7 @@
         const info = this.antigravityInfo, quota = res?.quota;
         // A response for an account that is no longer selected is dropped, never shown on another row.
         if (this.antigravityPanel !== panel || !info || (info.active_account || "local") !== expected || res?.account_id !== expected || !quota || typeof quota !== "object") return;
-        if (quota.status !== "ok" && quotaGroups(info.quota).length) {
+        if (quota.status !== "ok" && quota.reason_code !== "not_signed_in" && quotaGroups(info.quota).length) {
           // e.g. runtime_too_old does not overwrite the cache: keep the old data, marked stale.
           panel.quotaFailure = { account: expected, status: quota.status, reason_code: quota.reason_code, message: quota.message };
         } else {
@@ -301,7 +301,14 @@
     // Reason codes from the isolation check (§5.1), localized; English backend text as a fallback.
     antigravityIsolationReason(caps) {
       const code = caps.isolation_reason_code;
-      if (code === "runtime_too_old") return this.text("需要 Antigravity 1.5.25 或更新版本，请点“更新”", "Antigravity 1.5.25 or newer is required; click Update");
+      if (code === "runtime_too_old") {
+        const min = caps.isolation_min_version;
+        return min ? this.text(`需要 Antigravity ${min} 或更新版本，请点“更新”`, `Antigravity ${min} or newer is required; click Update`)
+          : this.text("Antigravity 版本过旧，请更新", "Antigravity is too old; click Update");
+      }
+      if (code === "build_unverified") return this.text("此版本尚未通过独立账号验证，请使用已验证的兼容版", "this build has not been verified for separate accounts; use a verified build");
+      if (code === "image_mismatch") return this.text("运行时文件与安装记录不一致，请重新安装", "the runtime differs from its installation record; reinstall Antigravity");
+      if (code === "architecture_mismatch") return this.text("运行时不是适用于本机架构的 Windows 程序，请重新安装", "the runtime is not a compatible Windows executable; reinstall Antigravity");
       if (code === "check_failed") return this.text("这个 agy 版本没有确认会把登录单独保存", "this agy version did not confirm that it stores sign-ins separately");
       if (code === "check_timeout") return this.text("检查超时", "the check timed out");
       return caps.isolation_reason || this.text("隔离检查未通过", "the isolation check did not pass");
@@ -625,7 +632,8 @@
       }
       box.appendChild(actions);
       if (info?.install?.state === "running") box.appendChild(node("p", "field-hint", { manifest: this.text("读取官方发行清单…", "Reading the official release manifest…"), downloading: this.text("下载并校验官方发行文件…", "Downloading and verifying the official release…"), extracting: this.text("解压中…", "Extracting…") }[info.install.phase] || ""));
-      if (info?.install?.state === "failed") box.appendChild(node("p", "subscription-login-error", info.install.error));
+      if (info?.install?.state === "failed") box.appendChild(node("p", "subscription-login-error", info.install.phase === "isolation_protected"
+        ? this.text("新版本尚未通过独立账号验证，已保留当前版本。", "The update is not verified for separate accounts. The current version was kept.") : info.install.error));
       if (signing) {
         const login = node("div", "subscription-login"); login.dataset.status = "running";
         const manual = info.login.phase === "code";

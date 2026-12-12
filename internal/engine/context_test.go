@@ -66,6 +66,17 @@ func TestContextPiHelper(t *testing.T) {
 	// Like real Pi, compact() first aborts an in-flight agent turn.
 	var turnMu sync.Mutex
 	var inflight chan struct{}
+	waitBarrier := func(key string) {
+		if barrier := os.Getenv(key); barrier != "" {
+			_ = os.WriteFile(barrier+".entered", []byte("entered"), 0600)
+			for {
+				if _, err := os.Stat(barrier + ".release"); err == nil {
+					break
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+		}
+	}
 	toolTurn := os.Getenv("BOTSTEAM_CONTEXT_TOOL_TURN") == "1"
 	fullTokens := 8000
 	if raw := os.Getenv("BOTSTEAM_CONTEXT_TOKENS"); raw != "" {
@@ -92,6 +103,7 @@ func TestContextPiHelper(t *testing.T) {
 		case "get_available_thinking_levels":
 			data = map[string]any{"levels": []string{"off", "high"}}
 		case "get_state":
+			waitBarrier("BOTSTEAM_CONTEXT_STATE_BARRIER")
 			data = map[string]any{"sessionId": id, "model": model, "thinkingLevel": thinking, "autoCompactionEnabled": auto}
 		case "prompt":
 			appendEntry("message")
@@ -104,15 +116,7 @@ func TestContextPiHelper(t *testing.T) {
 				trace(map[string]any{"compact_during_turn": true})
 			}
 			turnMu.Unlock()
-			if barrier := os.Getenv("BOTSTEAM_CONTEXT_BARRIER"); barrier != "" {
-				_ = os.WriteFile(barrier+".entered", []byte("entered"), 0600)
-				for {
-					if _, err := os.Stat(barrier + ".release"); err == nil {
-						break
-					}
-					time.Sleep(5 * time.Millisecond)
-				}
-			}
+			waitBarrier("BOTSTEAM_CONTEXT_BARRIER")
 			mode := os.Getenv("BOTSTEAM_CONTEXT_COMPACT_FRAMES")
 			if mode == "failed" || mode == "aborted" {
 				send(map[string]any{"type": "compaction_end", "reason": "manual", "aborted": mode == "aborted", "errorMessage": "private-native-error-marker"})

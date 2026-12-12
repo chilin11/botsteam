@@ -205,7 +205,7 @@ func (allow Allow) invoke(ctx context.Context, id json.RawMessage, name string, 
 	// Reads are bounded so a hung reconnect cannot stall the turn. Mutations
 	// and commands may wait on a native approval, exactly like native Pi: only
 	// the Run (or peer disconnect) ends them; the command handler owns its timeout.
-	if readonlyTool(name) {
+	if spec, ok := workspaceSpec(name); ok && spec.access == fileRead {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, callTimeout)
 		defer cancel()

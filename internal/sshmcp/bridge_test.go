@@ -17,6 +17,36 @@ import (
 	"time"
 )
 
+func TestBoundCatalogLoadingAndFutureNegotiation(t *testing.T) {
+	for _, catalog := range []toolCatalog{Allow{Files: true, Shell: true}, coordinatorCatalog{}, coordinatorCatalog{member: true}} {
+		t.Run(catalog.serverName(), func(t *testing.T) {
+			seen := requestIDs{}
+			init := seen.dispatch(t.Context(), []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2099-01-01"}}`), catalog, nil)
+			var reply struct {
+				Result struct {
+					ProtocolVersion string
+					Tools           []struct {
+						Name string
+						Meta map[string]any `json:"_meta"`
+					}
+				}
+			}
+			if json.Unmarshal(init, &reply) != nil || reply.Result.ProtocolVersion != "2025-11-25" {
+				t.Fatalf("unsupported protocol not negotiated: %s", init)
+			}
+			list := seen.dispatch(t.Context(), []byte(`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`), catalog, nil)
+			if json.Unmarshal(list, &reply) != nil || len(reply.Result.Tools) == 0 {
+				t.Fatal("missing tools")
+			}
+			for _, tool := range reply.Result.Tools {
+				if tool.Name == "" || tool.Meta["antigravity/alwaysLoad"] != true {
+					t.Fatalf("missing direct loading hint for %q", tool.Name)
+				}
+			}
+		})
+	}
+}
+
 func host(t *testing.T, ctx context.Context, call toolCall) (string, func()) {
 	t.Helper()
 	if runtime.GOOS == "windows" {

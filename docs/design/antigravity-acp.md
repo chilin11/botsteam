@@ -13,7 +13,7 @@
 - 只运行官方、未修改的 `agy` 二进制，版本 ≥ 1.5.1。
 - 安装来源：官方 manifest `antigravity-cli-auto-updater-…run.app/manifests/<os_arch>.json`。下载 URL 必须以 `https://storage.googleapis.com/antigravity-public/antigravity-cli/` 开头，并校验 SHA-512 和大小上限。
 - `initialize` 时用 `clientInfo: botsteam` 表明身份。不冒充 zed、T3 或 Antigravity，不伪造 UA。
-- BotsTeam 不解析、不刷新、不转发 Google token；登录全部由 agy 完成（`antigravity acp --login`）。额度检查只为同账号的官方 CLI 在其私有存储内暂存一份不透明的凭据文件副本，不回写原文件。
+- BotsTeam 不解析、不刷新、不转发 Google token；登录全部由 agy 完成（`antigravity acp --login`）。额度检查仅由同账号的官方 CLI 直接使用原生登录，不读取、暂存或复制旧版登录文件。
 - BotsTeam 不调用 `cloudcode-pa`、`retrieveUserQuotaSummary`、`fetchAvailableModels` 等 Google 接口。模型列表来自 agy 的 `session/new`，订阅额度来自官方 `agy usage --json`（≥ 1.5.22）。
 - 子进程环境会去掉 `GOOGLE_*`、`GEMINI_*` 和 `BOTSTEAM_*`。同时设置 `AGY_CLI_DISABLE_AUTO_UPDATE`，并给它独立的 `TMPDIR`。
 - 准入按 provider `antigravity-acp` 判断，与模型名是否叫 Gemini 无关。
@@ -24,10 +24,11 @@
 - 远程入口只接受通过现有登录 Cookie、CSRF 与 HTTPS/局域网校验的交互提交；单独使用远程 API Bearer 不获得 ACP 资格。安装、登录和 runtime 管理端点仍不开放到远程。
 - 在协调角色的主模型中选择 ACP，并启用「统筹与派发」，即可在交互式团队根任务中使用按 Run 绑定的 `botsteam-coordinator`。真实派工返回受理回执，引擎释放父 Run 的运行槽，成员交付后自动恢复同一根任务；本机和支持的 SSH 使用同一套调度器。直聊、成员、自动审查、定时任务均不授予协调 MCP；不能用会话覆盖或协调备用模型切换到 ACP。协调可调用已保存工作流，但 ACP 仍不能充当其自动执行步骤。
 - 交互式团队的自动审查可用启用「代码审查」的 ACP 审查 Bot，支持默认和 `reviewer_id` 指定。它和其他成员一样能接普通派工；只读审查任务等待上游交付，不获得协调 MCP。SSH 审查须有「代码与文件」，只允许列目录、读取与搜索；本机的原生权限仍由 Antigravity 管理。
-- SSH ACP 仅支持 macOS 宿主机，使用有效的受管理 agy 安装，不另设 SSH 版本白名单；启动时仍要求 ACP 声明 `systemPrompt.append` 能力。每个 Run 使用独立私有 Unix socket，`ssh_list/read/find/grep/write/edit/command` 复用现有 SSH helper、项目根身份、断线围栏与清理回执，不给 agy 通用工具令牌或 SSH 凭据。SSH 策略通过 `PreToolUse` 精确放行这七个 MCP 名称继续正常权限检查，拒绝本机原生工具、浏览器和其他 MCP。不加永久授权，不把模型确认当作项目审批；写入按版本匹配，命令与 sudo 沿用 SSH 审批。普通 Pi/CPA 继续使用原 SSH 扩展。这是工具边界，不是 OS 沙箱。
-  - 交互式 SSH 协调 Run 另精确放行其 `botsteam-coordinator` 工具；不放行本机文件、命令、浏览器或任意第三方 MCP。SSH 成员与单聊另精确放行 `botsteam-tools`（交付、记忆、技能、历史），其余仍只用原 SSH 白名单。
+- SSH ACP 支持 macOS 和 Windows 宿主机，使用有效的受管理 agy 安装，不另设 SSH 版本白名单；启动时仍要求 ACP 声明 `systemPrompt.append` 能力。每个 Run 使用独立私有端点（macOS：Unix socket；Windows：本机回环 TLS 1.3 双向证书固定，私有 DACL 保护端点文件），`ssh_list/read/find/grep/write/edit/command` 复用现有 SSH helper、项目根身份、断线围栏与清理回执，不给 agy 通用工具令牌或 SSH 凭据。SSH 策略通过 `PreToolUse` 精确放行这七个 MCP 名称继续正常权限检查，拒绝本机原生工具、浏览器和其他 MCP。不加永久授权，不把模型确认当作项目审批；写入按版本匹配，命令与 sudo 沿用 SSH 审批。普通 Pi/CPA 继续使用原 SSH 扩展。这是工具边界，不是 OS 沙箱。
+  - 交互式 SSH 协调 Run 另精确放行其 `botsteam-coordinator` 工具；不放行本机文件、命令、浏览器或任意第三方 MCP。SSH 成员与单聊另精确放行 `botsteam-tools`（交付、记忆、技能、历史），其余只使用该 Run 的 SSH 工作区工具。
+  - **工具兼容**：SSH 在 `session/new` 和 `session/resume` 按本轮实际绑定的服务器发送 `_meta.antigravity.eagerMcpServers`。内置工作区、协调和成员工具在 `tools/list` 中同时声明 `_meta["antigravity/alwaysLoad"]`，避免依赖 agy 1.5.26 起默认的本地 schema 读取和通用 `call_mcp_tool`。不要求第三方 MCP 全量加载。工作区权限取自 `internal/sshmcp/tools.go` 的工具定义；协调和成员的角色由 `generate_coordinator.mjs` 统一声明，更新后运行 `go generate ./internal/sshmcp`。Hook 与权限请求按同一目录核对，不接纳未知工具。
   - **与本地同一登录**：SSH Run 与设置、本地 Run 使用同一 `--gemini-dir <账号>/profile --app-data-dir antigravity-acp`，agy 读同一份凭据，不复制、不链接令牌；设置里登录一次即可。SSH 专用设置每次启动写入该 Run 私有临时目录的 `ssh-settings.json` 并以 `--settings` 传入，另加 `--cli_dir_name botsteam-ssh`；不改本地默认设置，并发 Run 互不覆盖。
-  - **闸门按 Run 和原生会话绑定**：不再写全局 `profile/config/hooks.json`。旧版 BotsTeam 写入的全局闸门在首次账号租约时迁移删除；若该文件含 BotsTeam 以外的 hooks，SSH 拒绝启动、也不改动它。私有工作目录 `<数据目录>/ssh-acp-cwd/<项目>/.agents/hooks.json`（目录须为 0700）常驻同一份字节，并发 Run 内容相同、不重写。该 hook 调用 `botsteam ssh-run-mcp-guard`，它只信任启动环境 `BOTSTEAM_ACP_SSH_BINDING` 指向的 Run 私有 `ssh-session.json`（0700 目录、0600 文件）：仅当 hook 载荷的 `conversationId` 等于绑定的原生会话 ID，且工具名在 SSH 白名单（协调 Run 另加协调工具）内才放行，否则拒绝。绑定在 `session/new`/`session/resume` 后写入，在关闭进程前撤销。
+  - **闸门按 Run 和原生会话绑定**：不再写全局 `profile/config/hooks.json`。旧版 BotsTeam 写入的全局闸门在首次账号租约时迁移删除；若该文件含 BotsTeam 以外的 hooks，SSH 拒绝启动、也不改动它。私有工作目录 `<数据目录>/ssh-acp-cwd/<项目>/.agents/hooks.json`（Unix 目录须为 0700，Windows 要求私有 DACL）常驻同一份字节，并发 Run 内容相同、不重写。该 hook 调用 `botsteam ssh-run-mcp-guard`，它只信任启动环境 `BOTSTEAM_ACP_SSH_BINDING` 指向的 Run 私有 `ssh-session.json`（Unix：0700 目录、0600 文件；Windows：私有 DACL，拒绝重解析点）：仅当 hook 载荷的 `conversationId` 等于绑定的原生会话 ID，且工具名在 SSH 白名单（协调 Run 另加协调工具）内才放行，否则拒绝。绑定在 `session/new`/`session/resume` 后写入，在关闭进程前撤销。
   - agy 启动时会为上次未关闭的会话注入「服务重启，请继续」并在后台续跑一轮，使用该会话工作区的 hooks（实测）。因会话库共用，所有 ACP 会话结束时都 `session/close`（关闭后仍可 `session/resume`）；若崩溃导致 SSH 会话在本地进程续跑，私有工作目录的闸门因无绑定拒绝所有工具，且没有 SSH MCP；本地会话在 SSH 进程续跑时被该进程的 SSH `--settings` 拒绝本机文件、命令与网页工具。
   - 旧版独立的 `ssh-mcp-profile` 目录不再使用，也不自动删除（删除账号时随映像一并删除）；其中旧 SSH 会话无法续接，会改为新建会话（agy 对未知会话返回 `-32603`，不按未登录处理）。
   - 工具按 Bot 工具组列出与放行：`files` 对应列表/读/搜索/写/编辑，`shell` 对应 `ssh_command`。只读工具单次最长 2 分钟（含 SSH 重连）；写入、编辑和命令不设 MCP 侧截止，可一直等原生审批，只随 Run 或断开结束。
@@ -77,7 +78,7 @@
 - 额度是订阅窗口的剩余百分比，不代表订阅等级、AI Credits 或即时 429 限流。`disabled` 桶显示为 0 且不含重置时间；无效或 epoch ≤ 0 的时间省略。支持企业版 `All Models` 和无窗口的桶。
 - `GET /api/antigravity` 在当前账号及各 `accounts[]` 项中返回可选 `quota`；只读各账号持久化的私有 `quota.json`，不为额度启动进程或挂载。撤销 Windows 本机默认账号同意后，响应不再包含该账号的额度。`POST /api/antigravity/refresh` 成功且版本满足门槛时尝试一次非强制额度检查；额度失败不改变模型检查的结果。
 - `POST /api/antigravity/quota` 仅本机可用，沿用认证与 CSRF；必须携带 `X-BotsTeam-ACP-Account: <当前账号 ID>`。请求体为空或为 `{ "force": true }`（默认），可传 `false` 遵循 5 分钟节流。HTTP 200 返回 `{ "account_id": "…", "quota": { … } }`；无效请求 400，鉴权/CSRF 或远端访问不放行，账号已切换、缺少同意、隔离/运行时未就绪或账号操作冲突返回 409，未配置服务返回 503。
-- 额度快照包含 `status`（`ok`、`unsupported`、`unavailable`、`error`）、`version`、`checked_at`、`last_attempt_at`，以及可选 `reason_code`、`message`、`groups`、`last_error`。探测结果通过 HTTP 200 返回，包括旧版本 `unsupported/runtime_too_old`（不启进程或挂载，也不覆写历史缓存）、`unavailable/not_signed_in`、`error/probe_failed` 与 `error/timeout`。如果此账号已有成功缓存，失败只更新 `last_attempt_at` 和 `last_error: {status, reason_code, message}`，保留 `ok`、`checked_at`、`version` 和旧 `groups`。每组是 `{name, buckets}`；桶有 `id`、`remaining_percent`（0–100）及可选的 `name`、`window`、`window_mins`、`disabled`、`resets_at`、`description`。
+- 额度快照包含 `status`（`ok`、`unsupported`、`unavailable`、`error`）、`version`、`checked_at`、`last_attempt_at`，以及可选 `reason_code`、`message`、`groups`、`last_error`。探测结果通过 HTTP 200 返回，包括旧版本 `unsupported/runtime_too_old`（不启进程或挂载，也不覆写历史缓存）、`unavailable/not_signed_in`、`error/probe_failed` 与 `error/timeout`。查询期间切换到其他账号时，迟到的额度结果不再发布。确认退出登录或模型检查发现身份改变时清除旧额度。如果此账号已有成功缓存，临时失败只更新 `last_attempt_at` 和 `last_error: {status, reason_code, message}`，保留 `ok`、`checked_at`、`version` 和旧 `groups`。每组是 `{name, buckets}`；桶有 `id`、`remaining_percent`（0–100）及可选的 `name`、`window`、`window_mins`、`disabled`、`resets_at`、`description`。
 - 额度最低版本与 SSH ACP 能力检查各自独立，不改变 Windows 的 SHA-512 批准表。尚未用生产 Google 账号验证新版本的 macOS SSH 工具策略和两平台凭据隔离；不要把版本识别或 ACP 能力握手当成实机隔离验证。
 
 ## 5. 架构

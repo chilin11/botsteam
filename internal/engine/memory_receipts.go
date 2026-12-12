@@ -119,7 +119,7 @@ func (r *runCompactionReceipts) settle() error {
 }
 
 // A successful Pi tool-result receipt, not an HTTP search or model adoption.
-func (e *Engine) observeMemoryReceipt(taskID, runID, kind string, raw json.RawMessage) {
+func (e *Engine) observeMemoryReceipt(taskID, runID, kind string, raw json.RawMessage) (header toolEventHeader) {
 	if start, handled := compactionEvent(kind); handled {
 		// Transitional fallback until the shared Run pump routes compaction
 		// frames to its runCompactionReceipts instance before this hook.
@@ -129,7 +129,16 @@ func (e *Engine) observeMemoryReceipt(taskID, runID, kind string, raw json.RawMe
 		}
 		return
 	}
-	if kind != "tool_execution_end" || e.acpRun(taskID, runID) {
+	if kind != "tool_execution_end" {
+		return
+	}
+	header = readToolEventHeader(raw)
+	// A malformed call ID invalidates command tracking, not an otherwise valid
+	// memory receipt. Keep the legacy decoder as fallback for malformed headers.
+	if !header.invalid && header.ToolName != "memory_search" {
+		return
+	}
+	if e.acpRun(taskID, runID) {
 		return // ACP receipts come from the Go-side tool result (observeACPMemoryResult)
 	}
 	var receipt struct {
@@ -153,6 +162,7 @@ func (e *Engine) observeMemoryReceipt(taskID, runID, kind string, raw json.RawMe
 		}
 	}
 	e.pinMemoryReceipt(taskID, runID, texts)
+	return
 }
 
 // observeACPMemoryResult records an ACP Run's successful memory_search from
@@ -216,7 +226,7 @@ func (e *Engine) pinMemoryReceipt(taskID, runID string, texts []string) {
 			j.memory.receiptsOverflow = true
 		}
 		switch ref.Representation {
-		case "deferred": // pin exposure, but do not count a card as a delivered body
+		case "deferred", "card", refOnly: // pin exposure, but do not count a card as a delivered body
 			continue
 		case "parts":
 			if !ref.Done || j.memory.completedPages[ref.InputReference] || len(j.memory.completedPages) >= memoryCheckpointLimit {
@@ -254,6 +264,8 @@ func (e *Engine) checkpointMemory(ctx context.Context, j *job, plan sessionPlan,
 	cp, _ := e.memorySnapshot(j)
 	marker.Memory = &cp
 	if err := plan.writeMarker(*marker); err != nil {
+		e.markMemoryRefresh(j.taskID, j.runID)
+		marker.Memory.Refresh = true
 		_ = e.emit(ctx, j.taskID, j.runID, "session_warning", `{"code":"session_checkpoint_unavailable"}`)
 	}
 }
@@ -282,8 +294,8 @@ func (e *Engine) stageMemoryPrompt(ctx context.Context, j *job, plan sessionPlan
 	marker.Memory = &cp
 	if err := plan.writeMarker(marker); err != nil {
 		// Optional recall never makes ordinary work depend on writable markers.
-		packet.Recheck, packet.References = true, nil
-		packet.next.Pins = map[string]int{}
+		packet = memoryBoundary{Note: memoryBoundaryNote, Recheck: true, checkpointFailed: true, compactions: packet.compactions,
+			next: memoryCheckpoint{Initialized: true, Refresh: true, Overflow: true, Pins: map[string]int{}}}
 		_ = e.emit(ctx, j.taskID, j.runID, "session_warning", `{"code":"session_checkpoint_unavailable"}`)
 	}
 	return packet

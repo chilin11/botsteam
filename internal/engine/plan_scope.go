@@ -170,11 +170,11 @@ func (e *Engine) siblingScopes(ctx context.Context, task *core.Task, ownedByTask
 	if e == nil || e.store == nil || task == nil || task.ParentID == "" {
 		return nil, nil
 	}
-	rows, err := e.store.ListSubtasks(ctx, task.ParentID)
+	rows, err := e.store.ListActiveSiblingScopes(ctx, task.ParentID)
 	if err != nil {
 		return nil, err
 	}
-	if len(rows) <= 1 {
+	if len(rows) == 0 {
 		return nil, nil
 	}
 	depSet := make(map[string]bool, len(task.DependencyTaskIDs))

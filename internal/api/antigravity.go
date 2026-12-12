@@ -96,6 +96,8 @@ func (s *Server) writeAntigravityStatusSnapshot(w http.ResponseWriter, m *acp.Ma
 		status.Capabilities.IsolationStatus = *isolation
 		if isolation.IsolationState != "ready" && !status.Capabilities.LocalAccountConsent {
 			status.Capabilities.LocalACP = false
+			status.Capabilities.SSHACP = false
+			status.Capabilities.SSHReason = "Antigravity account isolation is being checked"
 			status.Capabilities.BrowserPreferred = "none"
 		}
 	}
@@ -263,7 +265,7 @@ func (s *Server) serveAntigravityRefresh(w http.ResponseWriter, r *http.Request,
 		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
 		defer cancel()
 		state, err := refresh(m, ctx)
-		if err == nil && acp.SupportsQuota(state.Version) {
+		if err == nil && state.SignedIn != nil && *state.SignedIn && acp.SupportsQuota(state.Version) {
 			// The exclusive model check has released its lease. Use a shared
 			// quota lease now; quota failures must not fail the model check.
 			_, _ = refreshQuota(m, ctx, false)
@@ -305,6 +307,13 @@ func (s *Server) serveAntigravityQuota(w http.ResponseWriter, r *http.Request, r
 	quota, err := refresh(target, r.Context(), body.Force == nil || *body.Force)
 	if err != nil {
 		writeError(w, http.StatusConflict, err.Error())
+		return
+	}
+	// A switch can race the CLI or a joined/cached result. Do not return
+	// any account data if this request no longer names the selected handle.
+	current, err := m.AccountForAction(expected)
+	if err != nil || current != target {
+		writeError(w, http.StatusConflict, "Antigravity account changed; refresh and try again")
 		return
 	}
 	if expected == "local" && !target.Status().Capabilities.LocalAccountConsent {

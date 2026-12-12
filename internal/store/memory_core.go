@@ -25,7 +25,7 @@ func (s *Store) CoreProjectMemories(ctx context.Context, projectID string) ([]co
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	rows, err := s.db.QueryContext(ctx, `SELECT `+memoryColumns+` FROM memories WHERE scope='project' AND project_id=? AND kind=? AND verification='validated' ORDER BY created_at, id LIMIT ?`, projectID, CoreMemoryKind, MaxCoreMemories)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+memoryColumns+` FROM memories WHERE scope='project' AND project_id=? AND kind=? AND verification='validated' ORDER BY created_at, id`, projectID, CoreMemoryKind)
 	if err != nil {
 		return nil, err
 	}
@@ -60,4 +60,26 @@ func (s *Store) MarkMemoryHelpful(ctx context.Context, id, projectID string) (*c
 		return nil, ErrMemoryNotFound
 	}
 	return m, err
+}
+
+var ErrCoreLimit = errors.New("project core memory limit reached")
+
+func activeCore(row *core.MemoryEntry) bool {
+	return row != nil && row.Scope == core.ScopeProject && row.Kind == CoreMemoryKind && row.Verification == core.VerificationValidated
+}
+
+// Called after archiving a replacement in the same transaction, so a swap
+// requires no extra slot. Never evict legacy rows above the limit.
+func checkCoreCapacity(ctx context.Context, tx *sql.Tx, m, old *core.MemoryEntry) error {
+	if !activeCore(m) || activeCore(old) && old.ProjectID == m.ProjectID {
+		return nil
+	}
+	var count int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM memories WHERE project_id=? AND scope='project' AND kind=? AND verification='validated'`, m.ProjectID, CoreMemoryKind).Scan(&count); err != nil {
+		return err
+	}
+	if count >= MaxCoreMemories {
+		return ErrCoreLimit
+	}
+	return nil
 }

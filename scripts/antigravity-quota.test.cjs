@@ -262,3 +262,11 @@ test('Windows exposes the verified compatible installer version without changing
   assert.ok(f.byText('Install compatible build 1.5.25'));
   assert.deepEqual(f.calls, []);
 });
+
+test('explicit sign-out clears both quota views instead of keeping an earlier identity', async () => {
+  const f = panel({ quota: okQuota() }, () => ({ account_id: 'work', quota: { status: 'unavailable', reason_code: 'not_signed_in' } }));
+  await f.refresh().click();
+  assert.equal(f.c.antigravityInfo.quota.reason_code, 'not_signed_in');
+  assert.equal(f.c.antigravityInfo.accounts[0].quota.reason_code, 'not_signed_in');
+  assert.ok(!f.byText('82% left'));
+});

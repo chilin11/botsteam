@@ -60,9 +60,8 @@ func (e *Engine) CheckWorkspaceSafety(ctx context.Context, projectID, conversati
 		out.Reason = "unsupported_workspace"
 		return out, nil
 	}
-	out.IsGit = gitref.IsGitWorkTree(ctx, p.RootPath)
-	out.IsWorktree = gitref.IsLinkedWorktree(ctx, p.RootPath)
-	tasks, err := e.store.ListTasksByProject(ctx, projectID)
+	out.IsGit, out.IsWorktree = gitref.WorktreeStatus(ctx, p.RootPath)
+	tasks, err := e.store.WorkspaceActivity(ctx, projectID)
 	if err != nil {
 		return nil, err
 	}
@@ -80,12 +79,12 @@ func (e *Engine) CheckWorkspaceSafety(ctx context.Context, projectID, conversati
 			continue
 		}
 		if t.Status == core.TaskRunning || t.Status == core.TaskPending {
-			active[t.ID] = true
+			active[t.TaskID] = true
 		}
-		if t.Handoff != nil && len(t.Handoff.ChangedFiles) > 0 {
+		if t.HasChangedFiles {
 			scope := t.ConversationID
 			if scope == "" {
-				scope = t.ID
+				scope = t.TaskID
 			}
 			otherWriters[scope] = true
 		}

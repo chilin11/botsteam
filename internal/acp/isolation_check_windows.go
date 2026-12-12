@@ -21,22 +21,7 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-const windowsIsolationPolicy = 1
 const windowsIsolationDeadline = 30 * time.Second
-
-type windowsIsolationPin struct {
-	OS      string `json:"os"`
-	Policy  int    `json:"policy"`
-	Version string `json:"version"`
-	Machine uint16 `json:"pe_machine"`
-	SHA512  string `json:"sha512"`
-}
-
-// Initial explicit approval for the exact local amd64 build, pending §8
-// real-account acceptance. A newer manifest cannot add approval entries.
-var windowsIsolationPins = [...]windowsIsolationPin{
-	{"windows", windowsIsolationPolicy, "1.5.25", pe.IMAGE_FILE_MACHINE_AMD64, "e1fed5a7e87a1235822a3714f898481bffa0597be98fa72bc6b1fce7e31930daf1b0d47c1d6ba949202d8853862551b3c9ab382d7c935a7af0e1d0bbc646f2e5"},
-}
 
 type windowsInstallation struct {
 	record installRecord
@@ -218,9 +203,6 @@ func (m *Manager) finishWindowsCheck(ctx context.Context, job *windowsCheck, gen
 func (m *Manager) verifyWindowsImage(ctx context.Context, generation windowsInstallation) (windowsIsolationPin, *windowsImageProof, IsolationStatus) {
 	rec := generation.record
 	pin := windowsIsolationPin{OS: "windows", Policy: windowsIsolationPolicy, Version: rec.Version}
-	if rec.Path != "agy.exe" || !sha512Pattern.MatchString(rec.SHA512) || rec.Bytes <= 0 || rec.Bytes > maxExecutableBytes {
-		return pin, nil, isolationFailed
-	}
 	unlock, err := m.windowsRuntimeLock(false)
 	if errors.Is(err, ErrBusy) {
 		return pin, nil, isolationChecking
@@ -228,12 +210,22 @@ func (m *Manager) verifyWindowsImage(ctx context.Context, generation windowsInst
 	if err != nil {
 		return pin, nil, isolationFailed
 	}
+	return m.pinWindowsImage(ctx, rec, unlock, true)
+}
+
+// Caller owns a shared runtime lease (launch proof) or exclusive maintenance
+// lock (install). Keep the exact file and parents pinned until commit.
+func (m *Manager) pinWindowsImage(ctx context.Context, rec installRecord, unlock func(), requireApproval bool) (windowsIsolationPin, *windowsImageProof, IsolationStatus) {
+	pin := windowsIsolationPin{OS: "windows", Policy: windowsIsolationPolicy, Version: rec.Version}
 	ready := false
 	defer func() {
 		if !ready {
 			unlock()
 		}
 	}()
+	if !versionPattern.MatchString(rec.Version) || rec.Path != "agy.exe" || !sha512Pattern.MatchString(rec.SHA512) || rec.Bytes <= 0 || rec.Bytes > maxExecutableBytes {
+		return pin, nil, isolationFailed
+	}
 	parent := filepath.Join(m.dir, "versions", rec.Version)
 	path := filepath.Join(parent, "agy.exe")
 	dirs, err := windowsPinDirs(parent, windows.FILE_SHARE_READ)
@@ -257,12 +249,12 @@ func (m *Manager) verifyWindowsImage(ctx context.Context, generation windowsInst
 	}
 	st, err := img.Stat()
 	if err != nil || st.Size() != rec.Bytes {
-		return pin, nil, isolationFailed
+		return pin, nil, isolationIntegrity
 	}
 	pin.Machine = readWindowsMachine(img, st.Size())
-	machine := map[string]uint16{"amd64": pe.IMAGE_FILE_MACHINE_AMD64, "arm64": pe.IMAGE_FILE_MACHINE_ARM64}[runtime.GOARCH]
+	machine := windowsMachine(runtime.GOARCH)
 	if machine == 0 || pin.Machine != machine {
-		return pin, nil, isolationFailed
+		return pin, nil, isolationArchitecture
 	}
 	h := sha512.New()
 	n, err := io.CopyBuffer(h, isolationReader{ctx, img}, make([]byte, 256<<10))
@@ -270,8 +262,11 @@ func (m *Manager) verifyWindowsImage(ctx context.Context, generation windowsInst
 		return pin, nil, isolationFailed
 	}
 	pin.SHA512 = hex.EncodeToString(h.Sum(nil))
-	if !strings.EqualFold(rec.SHA512, pin.SHA512) || !m.isApprovedWindowsPin(pin) || !proof.matchesPath() {
-		return pin, nil, isolationFailed
+	if !strings.EqualFold(rec.SHA512, pin.SHA512) || !proof.matchesPath() {
+		return pin, nil, isolationIntegrity
+	}
+	if requireApproval && !m.isApprovedWindowsPin(pin) {
+		return pin, nil, isolationUnapproved
 	}
 	ready = true
 	return pin, proof, isolationReady
@@ -281,12 +276,7 @@ func (m *Manager) isApprovedWindowsPin(pin windowsIsolationPin) bool {
 	if fixture := m.isolation.testPin; fixture != nil && *fixture == pin {
 		return true
 	}
-	for _, approved := range windowsIsolationPins {
-		if approved == pin {
-			return true
-		}
-	}
-	return false
+	return approvedWindowsBuild(pin)
 }
 
 // Only the fixed-size DOS/PE headers are needed. Do not allocate or map

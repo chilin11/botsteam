@@ -116,6 +116,9 @@ func bundledMemoryRoundTrip(t *testing.T, mode string) {
 	defer bridge.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
+	if err := s.CreateRun(ctx, &core.Run{ID: "standalone-run", TaskID: task.ID, EmployeeID: task.AssignedEmployeeID, Status: core.RunRunning}); err != nil {
+		t.Fatal(err)
+	}
 	token, cleanup := broker.Register(ctx, permissions.Run{RunID: "standalone-run", TaskID: task.ID, ProjectID: task.ProjectID, EmployeeID: task.AssignedEmployeeID, Root: dir})
 	defer cleanup()
 	env := map[string]string{"BOTSTEAM_BRIDGE_URL": bridge.URL + "/api/runtime", "BOTSTEAM_RUN_TOKEN": token, "PI_OFFLINE": "1", "PI_TELEMETRY": "0"}

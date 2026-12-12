@@ -4,21 +4,65 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 
 	"botsteam/internal/core"
 )
 
+type MemoryPinState struct {
+	ID           string
+	Revision     int
+	Verification core.VerificationStatus
+}
+
+// AuditTaskMemoryPins checks the owner and scope in the same SQLite snapshot.
+// Unknown and inaccessible IDs are both absent; no bodies are read.
+func (s *Store) AuditTaskMemoryPins(ctx context.Context, projectID, employeeID, taskID string, ids []string) (map[string]MemoryPinState, error) {
+	if len(ids) > 128 {
+		return nil, errors.New("too many memory pins")
+	}
+	out := make(map[string]MemoryPinState, len(ids))
+	if len(ids) == 0 || projectID == "" || employeeID == "" || taskID == "" {
+		return out, nil
+	}
+	seen := make(map[string]bool, len(ids))
+	args := append([]any{taskID, projectID, employeeID}, scopeArgs(projectID, employeeID, taskID)...)
+	for _, id := range ids {
+		if !seen[id] {
+			seen[id] = true
+			args = append(args, id)
+		}
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rows, err := s.db.QueryContext(ctx, `SELECT id,revision,verification FROM memories WHERE
+ EXISTS (SELECT 1 FROM tasks WHERE id=? AND project_id=? AND assigned_employee_id=?)
+ AND (`+taskMemoryScopeSQL+`) AND id IN (?`+strings.Repeat(",?", len(seen)-1)+`)`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var pin MemoryPinState
+		if err := rows.Scan(&pin.ID, &pin.Revision, &pin.Verification); err != nil {
+			return nil, err
+		}
+		out[pin.ID] = pin
+	}
+	return out, rows.Err()
+}
+
 // GetTaskMemory audits an exact reference, including revoked rows. A missing or
 // unauthorized ID is indistinguishable; callers must not emit revoked bodies.
 func (s *Store) GetTaskMemory(ctx context.Context, projectID, employeeID, taskID, id string) (*core.MemoryEntry, error) {
-	t, err := s.GetTask(ctx, taskID)
+	t, err := s.GetTaskIdentity(ctx, taskID)
 	if err != nil {
 		return nil, err
 	}
 	if t == nil || projectID == "" || employeeID == "" || t.ProjectID != projectID || t.AssignedEmployeeID != employeeID {
 		return nil, ErrMemoryNotFound
 	}
-	m, err := scanMemory(s.db.QueryRowContext(ctx, `SELECT `+memoryColumns+` FROM memories WHERE id=? AND (`+taskMemoryScopeSQL+`)`, id, employeeID, projectID, taskID))
+	m, err := scanMemory(s.db.QueryRowContext(ctx, `SELECT `+memoryColumns+` FROM memories WHERE id=? AND (`+taskMemoryScopeSQL+`)`, append([]any{id}, scopeArgs(projectID, employeeID, taskID)...)...))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrMemoryNotFound
 	}

@@ -1,34 +1,46 @@
 // Authenticated knowledge management. All model/user text uses safe DOM text APIs.
+// Labels come from memory-labels.js; write results from memory-writes.js (server codes only).
 (function () {
   "use strict";
   const labels = {
-    zh: { project: "当前项目（含角色经验）", global: "通用事实（所有 Bot 可见）", personal: "跨项目岗位经验", all: "所有状态", recorded: "Bot 已记录（未独立验证）", candidate: "旧候选（不召回）", validated: "用户或独立确认（见依据）", rejected: "已拒绝", stale: "已归档", search: "搜索标题/内容/别名", refresh: "检索 / 刷新", hint: "Bot 按需自主记录与检索，无需你确认或管理。已记录不代表独立验证；任务完成和模型自报的测试也不是验证。下方管理为可选功能。通用事实跨项目共享，请勿包含项目隐私或密钥。召回送达仅统计工具返回，不代表采用或成功。", add: "用户管理（可选）：新增 / 修正已确认事实", title: "标题", content: "事实内容（最多 2000 字符）", evidence: "确认依据（可选，不要包含密钥）", aliases: "别名（可选，每行一项，最多 8 项）", aliasLabel: "检索别名", match: "关键词命中", kind: "类型，例如 lesson / rule", save: "保存用户确认的事实", reset: "取消修正", archive: "归档停用", correct: "用户修正（可选）", revisions: "查看修订", empty: "此范围暂无匹配记忆。", loading: "加载中…", failure: "操作失败：", prev: "上一页", next: "下一页", source: "来源", role: "角色", saved: "已保存。Bot 按需检索已记录或已确认事实，无需审核。", replacing: "正在修正", history: "修订", conv: "来源对话", access: "召回送达" },
-    en: { project: "Current project (all roles)", global: "Generic facts (all bots)", personal: "Cross-project role facts", all: "All statuses", recorded: "Bot-recorded (not independently verified)", candidate: "Legacy candidate (not recalled)", validated: "User or independently confirmed (see evidence)", rejected: "Rejected", stale: "Archived", search: "Search title / content / aliases", refresh: "Search / Refresh", hint: "Bots autonomously record and retrieve relevant facts on demand; you never need to approve or manage memory. Recorded does not mean independently verified, and task completion or model-reported tests are not verification. Management below is optional. Generic facts are shared across projects: exclude private facts and credentials. Recall deliveries count tool results, not adoption or success.", add: "Optional user management: add / correct a confirmed fact", title: "Title", content: "Fact (up to 2000 characters)", evidence: "Confirmation evidence (optional, no secrets)", aliases: "Aliases (optional, one per line, up to 8)", aliasLabel: "Search aliases", match: "Keyword match", kind: "Kind, e.g. lesson / rule", save: "Save user-confirmed fact", reset: "Cancel correction", archive: "Archive", correct: "Optional user correction", revisions: "View revision", empty: "No matching memories in this scope.", loading: "Loading…", failure: "Operation failed: ", prev: "Previous", next: "Next", source: "Source", role: "Role", saved: "Saved. Bots retrieve recorded or confirmed facts on demand; no review is needed.", replacing: "Correcting", history: "Revision", conv: "Thread", access: "Recall deliveries" }
+    zh: { project: "本项目：项目手册、团队知识、成员在本项目的经验", global: "我的全局偏好（所有 Bot 可见）", personal: "成员经验（跨项目）", all: "所有状态", recorded: "● Bot 记录（未验证）", candidate: "旧候选（不再提供）", validated: "✓ 你已确认", rejected: "已拒绝", stale: "▢ 已归档", search: "搜索标题/内容/别名", refresh: "检索 / 刷新",
+      hint: "Bot 会自动记录和检索经验；你可以在这里查看来源、纠正或归档。手册每次都带上；团队知识按需查；成员经验跟着 Bot 走；全局偏好对所有 Bot 生效。“Bot 记录”未经验证，任务完成或模型自报的测试也不算验证；“已提供”只表示提供给了 Bot，不代表采用或成功。全局偏好跨项目共享，请勿写入项目隐私或密钥。",
+      add: "新增或修正一条记录（保存即标记为 ✓ 你已确认）", title: "标题", content: "内容（最多 2000 字符）", evidence: "确认依据（可选，不要包含密钥）", aliases: "别名（可选，每行一项，最多 8 项）", aliasLabel: "检索别名", match: "关键词命中", kind: "类别", save: "保存（✓ 你已确认）", reset: "取消修正", archive: "归档停用", correct: "修正", revisions: "查看修订", empty: "此范围暂无匹配记忆。", loading: "加载中…", failure: "操作失败：", prev: "上一页", next: "下一页", replacing: "正在修正", history: "修订", access: "已提供", accessTimes: "次（不代表采用）",
+      coreToggle: "放入项目手册：每次对话都提供给本项目所有 Bot（只放构建命令、代码目录等硬约定；最多 8 条）", helpful: "有用", helpfulCount: "有用反馈", outdated: "可能过时", missing: "引用的项目路径已不存在", unverified: "Bot 记录已超过 {n} 天未更新、未经确认", byBot: "由 Bot 记录", byUser: "由你添加或确认", legacy: "旧记录", pin: "放入项目手册", confirmPin: "确认并放入项目手册", unpin: "移出项目手册", viewLatest: "查看最新", rebase: "基于最新再改", discard: "放弃", openHandbook: "查看项目手册", replaced: "替换了较早的一条记录", learnedIn: "来源项目", deletedProject: "已删除或不可用的项目", environment: "执行来源（不代表验证）", unknownEnvironment: "未知（旧记录或用户填写），需核对适用条件" },
+    en: { project: "This project: handbook, team knowledge, member experience here", global: "My global preferences (all Bots)", personal: "Member experience (all projects)", all: "All statuses", recorded: "● Bot record (unverified)", candidate: "Legacy candidate (no longer provided)", validated: "✓ Confirmed by you", rejected: "Rejected", stale: "▢ Archived", search: "Search title / content / aliases", refresh: "Search / Refresh",
+      hint: "Bots record and retrieve experience on their own; here you can see where it came from, correct it or archive it. The handbook is always provided; team knowledge is looked up when relevant; member experience follows its Bot; global preferences apply to every Bot. Bot records are unverified, and task completion or model-reported tests are not verification. “Provided” only means a Bot received it, not that it was adopted or succeeded. Global preferences are shared across projects: keep project secrets and credentials out.",
+      add: "Add or correct a record (saving marks it ✓ Confirmed by you)", title: "Title", content: "Content (up to 2000 characters)", evidence: "Confirmation evidence (optional, no secrets)", aliases: "Aliases (optional, one per line, up to 8)", aliasLabel: "Search aliases", match: "Keyword match", kind: "Category", save: "Save (✓ Confirmed by you)", reset: "Cancel correction", archive: "Archive", correct: "Correct", revisions: "View revision", empty: "No matching memories in this scope.", loading: "Loading…", failure: "Operation failed: ", prev: "Previous", next: "Next", replacing: "Correcting", history: "Revision", access: "Provided", accessTimes: "times (not adoption)",
+      coreToggle: "Add to the project handbook: provided to every Bot of this project in every conversation (only conventions such as build commands or source folders; up to 8)", helpful: "Useful", helpfulCount: "Marked useful", outdated: "Possibly outdated", missing: "Referenced project paths no longer exist", unverified: "Unconfirmed Bot record not updated for {n} days", byBot: "Recorded by a Bot", byUser: "Added or confirmed by you", legacy: "Legacy record", pin: "Add to handbook", confirmPin: "Confirm and add to handbook", unpin: "Remove from handbook", viewLatest: "View latest", rebase: "Edit on top of latest", discard: "Discard", openHandbook: "View handbook", replaced: "Replaces an earlier record", learnedIn: "Learned in project", deletedProject: "a deleted or unavailable project", environment: "Execution source (not verification)", unknownEnvironment: "Unknown (legacy or user-authored); check applicability" }
   };
-  // Core facts, freshness and "useful" feedback (shared memory contract for Pi and ACP Bots).
-  Object.assign(labels.zh, { coreToggle: "核心事实：每次对话固定提供给本项目所有 Bot（只放源码位置、构建命令等关键约定）", coreBadge: "核心事实", helpful: "有用", helpfulCount: "有用反馈", outdated: "可能过时", missing: "引用的项目路径已不存在", unverified: "Bot 记录已超过 {n} 天未更新、未经确认" });
-  Object.assign(labels.en, { coreToggle: "Core fact: always provided to every Bot of this project (only key conventions such as source location or build commands)", coreBadge: "Core fact", helpful: "Useful", helpfulCount: "Marked useful", outdated: "Possibly outdated", missing: "Referenced project paths no longer exist", unverified: "Unconfirmed Bot record not updated for {n} days" });
+  const KINDS = ["lesson", "rule", "decision", "preference", "convention"];
   const el = (tag, className, text) => { const node = document.createElement(tag); if (className) node.className = className; if (text !== undefined) node.textContent = text; return node; };
+  const L = () => window.BotsTeamMemoryLabels, W = () => window.BotsTeamMemoryWrites;
   window.BotsTeamKnowledge = class {
     constructor(api, project, employees, language, employeeName) {
       this.api = api; this.project = project; this.employees = employees; this.language = language;
       this.employeeName = employee => (employeeName && employeeName(employee)) || employee.name;
-      this.offset = 0; this.generation = 0; this.replacement = null; this.bucketValue = "project";
+      // editToken names one edit instance; beginCorrection/clearForm/reset retire it so late async replies are dropped.
+      this.offset = 0; this.generation = 0; this.editToken = 0; this.replacement = null; this.bucketValue = "project"; this.saving = false;
     }
-    text(key) { if (key === "project") return this.language() === "en" ? "Project records (user management)" : "项目全部记录（用户管理）"; return (labels[this.language()] || labels.zh)[key] || key; }
+    english() { return this.language() === "en"; }
+    text(key) { return (labels[this.language()] || labels.zh)[key] || key; }
+    nameOf(id) { const member = this.employees().find(e => e.id === id); return member ? this.employeeName(member) : ""; }
     async json(url, options) {
       const response = await this.api(url, options);
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
       return data;
     }
-    reset() { this.generation++; this.offset = 0; this.replacement = null; this.bucketValue = "project"; this.rootProject = null; }
+    reset() { this.generation++; this.editToken++; this.offset = 0; this.replacement = null; this.bucketValue = "project"; this.rootProject = null; }
     build() {
       const root = document.getElementById("memories-list-view");
       if (!root) return;
       root.replaceChildren();
       root.classList.add("knowledge-manager");
       root.appendChild(el("p", "knowledge-hint", this.text("hint")));
+      const project = window.BotsTeamMemoryProject, shared = { api: this.api, project: () => this.project()?.id || "", english: () => this.english(), employeeName: id => this.nameOf(id), onChange: () => { this.offset = 0; this.load(); } };
+      this.handbook = project ? new project.Handbook(shared) : null; this.handbook?.mount(root);
+      this.privacy = project ? new project.Privacy(shared) : null; this.privacy?.mount(root);
       const toolbar = el("div", "knowledge-toolbar");
       this.bucket = el("select", "grok-select"); this.bucket.setAttribute("aria-label", this.text("project"));
       for (const [value, title] of [["project", this.text("project")], ["global", this.text("global")], ...this.employees().map(e => [e.id, `${this.employeeName(e)} · ${this.text("personal")}`])]) {
@@ -54,22 +66,32 @@
       this.title = el("input", "grok-input"); this.title.placeholder = this.text("title"); this.title.maxLength = 256; this.title.required = true;
       this.content = el("textarea", "grok-input"); this.content.placeholder = this.text("content"); this.content.rows = 4; this.content.required = true;
       this.evidence = el("textarea", "grok-input"); this.evidence.placeholder = this.text("evidence"); this.evidence.rows = 2;
-      this.kind = el("input", "grok-input"); this.kind.placeholder = this.text("kind"); this.kind.maxLength = 64; this.kind.value = "lesson";
+      this.kind = el("select", "grok-select"); this.kind.placeholder = this.text("kind");
+      for (const value of [...KINDS, "core"]) { const option = el("option", "", value === "core" ? L()?.text("handbook", this.english()) || value : L()?.kind(value, this.english()) || value); option.value = value; if (value === "core") option.hidden = true; this.kind.appendChild(option); }
+      this.kind.value = "lesson";
       this.aliases = el("textarea", "grok-input"); this.aliases.placeholder = this.text("aliases"); this.aliases.rows = 2; this.aliases.maxLength = 512;
       for (const input of [this.title, this.content, this.evidence, this.aliases, this.kind]) { input.setAttribute("aria-label", input.placeholder); form.appendChild(input); }
-      // Only user-confirmed project facts can be core; the checkbox just sets kind=core.
+      // Only user-confirmed project facts can be in the handbook; the checkbox just sets kind=core.
       const coreLabel = el("label", "knowledge-meta knowledge-core-toggle"); this.core = el("input"); this.core.type = "checkbox";
       coreLabel.append(this.core, el("span", "", " " + this.text("coreToggle"))); form.appendChild(coreLabel);
-      this.core.addEventListener("change", () => { this.kind.value = this.core.checked ? "core" : (this.kind.value === "core" ? "lesson" : this.kind.value); });
-      this.kind.addEventListener("input", () => { this.core.checked = this.kind.value.trim() === "core"; });
-      this.syncCore = () => { const project = this.replacement ? this.replacement.scope === "project" : this.bucket.value === "project"; coreLabel.hidden = !project; if (!project && this.core.checked) { this.core.checked = false; if (this.kind.value === "core") this.kind.value = "lesson"; } };
+      this.core.addEventListener("change", () => { this.setKind(this.core.checked ? "core" : (this.kind.value === "core" ? "lesson" : this.kind.value)); });
+      const kindChanged = () => { this.core.checked = this.kind.value.trim() === "core"; };
+      this.kind.addEventListener("input", kindChanged); this.kind.addEventListener("change", kindChanged);
+      this.syncCore = () => { const project = this.replacement ? this.replacement.scope === "project" : this.bucket.value === "project"; coreLabel.hidden = !project; if (!project && this.core.checked) { this.core.checked = false; if (this.kind.value === "core") this.setKind("lesson"); } };
       this.bucket.addEventListener("change", () => this.syncCore()); this.syncCore();
       this.replaceLabel = el("span", "knowledge-meta"); form.appendChild(this.replaceLabel);
       this.save = el("button", "grok-btn grok-btn-primary", this.text("save")); this.save.type = "submit";
       form.append(this.save, this.button("reset", () => this.clearForm()));
+      this.conflict = el("div", "memory-conflict"); this.conflict.setAttribute("role", "alert"); this.conflict.hidden = true; form.appendChild(this.conflict);
       form.addEventListener("submit", event => { event.preventDefault(); this.create(); });
       this.editor.appendChild(form); root.appendChild(this.editor);
       this.rootProject = this.project().id;
+    }
+    // Custom categories typed elsewhere stay selectable instead of being dropped.
+    setKind(value) {
+      const kind = String(value || "lesson").trim() || "lesson";
+      if (this.kind.options && !Array.from(this.kind.options).some(option => option.value === kind)) { const option = el("option", "", L()?.kind(kind, this.english()) || kind); option.value = kind; this.kind.appendChild(option); }
+      this.kind.value = kind;
     }
     button(key, action) { const button = el("button", "grok-btn grok-btn-subtle", this.text(key)); button.type = "button"; button.addEventListener("click", action); return button; }
     owner() {
@@ -77,10 +99,12 @@
       if (this.bucket.value === "global") return { project_id: "", scope: "global" };
       return { project_id: "", scope: "employee", employee_id: this.bucket.value };
     }
-    clearForm() { this.replacement = null; for (const node of [this.title, this.content, this.evidence, this.aliases]) node.value = ""; this.kind.value = "lesson"; if (this.core) this.core.checked = false; this.syncCore?.(); this.replaceLabel.textContent = ""; }
+    clearForm() { this.editToken++; this.replacement = null; for (const node of [this.title, this.content, this.evidence, this.aliases]) node.value = ""; this.setKind("lesson"); if (this.core) this.core.checked = false; this.syncCore?.(); this.replaceLabel.textContent = ""; this.hideConflict(); }
+    hideConflict() { if (this.conflict) { this.conflict.replaceChildren(); this.conflict.hidden = true; } }
     async refresh() {
       if (!this.project()) return;
       if (this.rootProject !== this.project().id || this.builtLanguage !== this.language()) { this.build(); this.builtLanguage = this.language(); }
+      this.handbook?.load(); this.privacy?.load();
       await this.load();
     }
     async load() {
@@ -96,12 +120,12 @@
         if (generation !== this.generation || projectID !== this.project()?.id) return;
         this.items.replaceChildren();
         if (!memories.length) this.items.appendChild(el("p", "", this.text("empty")));
-        memories.forEach(memory => this.items.appendChild(this.card(memory, generation)));
+        memories.forEach(memory => this.items.appendChild(this.card(memory, generation, true)));
         this.prev.disabled = this.offset === 0; this.next.disabled = memories.length < 50;
         this.feedback.textContent = "";
       } catch (error) { if (generation === this.generation) this.feedback.textContent = this.text("failure") + error.message; }
     }
-    async showReference(id, revision) {
+    async showReference(id, revision, intent = "") {
       const projectID = this.project()?.id;
       if (!projectID) return;
       if (this.rootProject !== projectID) this.build();
@@ -111,12 +135,27 @@
         const memory = await this.json(`/api/memories/${encodeURIComponent(id)}?project_id=${encodeURIComponent(projectID)}`);
         if (generation !== this.generation || projectID !== this.project()?.id) return;
         this.items.replaceChildren(this.card(memory, generation));
-        this.feedback.textContent = this.language() === "en" ? `Provided reference r${revision}; current r${memory.revision}. Archiving stops future recall, not existing history or in-flight work.` : `当时提供 r${revision}；当前 r${memory.revision}。归档只停止后续召回，不撤回已有历史或正在执行的步骤。`;
+        const en = this.english(), active = ["recorded", "validated"].includes(memory.verification);
+        let note = en ? `Provided reference r${revision}; current r${memory.revision}. Archiving stops future recall, not existing history or in-flight work.` : `当时提供 r${revision}；当前 r${memory.revision}。归档只停止后续召回，不撤回已有历史或正在执行的步骤。`;
+        if (intent === "correct" && active) { this.beginCorrection(memory); note += en ? " Correct it below; saving checks the current revision." : " 请在下方修正；保存时会核对当前版本。"; }
+        if (intent === "archive" && active) note += en ? " If it is indeed outdated, choose Archive." : " 如确认已过时，可点【归档停用】。";
+        this.feedback.textContent = note;
       } catch (error) { if (generation === this.generation) this.feedback.textContent = this.text("failure") + error.message; }
     }
-    card(memory, generation) {
-      const card = el("article", `knowledge-card memory-${memory.verification}`);
-      card.appendChild(el("strong", "", `${memory.kind === "core" && memory.scope === "project" ? this.text("coreBadge") + " · " : ""}${this.text(memory.verification)} · ${memory.title}`));
+    beginCorrection(memory) {
+      this.hideConflict(); this.editToken++;
+      this.replacement = memory; this.title.value = memory.title; this.content.value = memory.content; this.setKind(memory.kind); this.core.checked = memory.kind === "core"; this.syncCore(); this.evidence.value = ""; this.aliases.value = (memory.aliases || []).join("\n");
+      this.replaceLabel.textContent = `${this.text("replacing")}: ${memory.title} (r${memory.revision})`; this.editor.open = true; this.content.focus?.();
+    }
+    // listed: the list endpoint always resolves source names, so a missing one there means the project is gone.
+    // Detail replies may not carry the name; absence there is unknown, never asserted as deleted.
+    card(memory, generation, listed = false) {
+      const en = this.english(), card = el("article", `knowledge-card memory-${memory.verification}`);
+      const role = memory.scope === "employee" ? this.nameOf(memory.employee_id) : "";
+      card.appendChild(el("strong", "", memory.title));
+      const badges = el("div", "memory-bar-badges");
+      for (const text of [L()?.scope(memory, en, role), ...(L()?.trust(memory, en) || []).map(badge => badge.text), L()?.kind(memory.kind, en)]) if (text) badges.appendChild(el("span", "memory-badge", text));
+      card.appendChild(badges);
       const freshness = memory.freshness;
       if (freshness) {
         const reasons = [];
@@ -124,30 +163,33 @@
         if (freshness.unverified_days) reasons.push(this.text("unverified").replace("{n}", String(freshness.unverified_days)));
         card.appendChild(el("p", "knowledge-meta knowledge-stale", `⚠ ${this.text("outdated")}: ${reasons.join("；")}`));
       }
-      const role = this.employees().find(e => e.id === memory.employee_id);
-      const convMeta = memory.conversation_id ? ` · ${this.text("conv")}: ${memory.conversation_id}` : "";
-      const accessMeta = (memory.access_count || 0) > 0 ? ` · ${this.text("access")}: ${memory.access_count}` : "";
-      card.appendChild(el("p", "knowledge-meta", `${memory.scope}${role ? " / " + this.employeeName(role) : ""} · ${memory.kind} · r${memory.revision} · ${this.text("source")}: ${memory.source || "legacy"}${memory.source_task_id ? " / " + memory.source_task_id : ""}${convMeta}${accessMeta}`));
-	      if (memory.project_id) {
-	        const sourceName = memory.source_project_name === "no-workspace" ? (this.language() === "en" ? "No workspace chat" : "无目录私聊") : memory.source_project_name;
-	        card.appendChild(el("p", "knowledge-meta", `${this.language() === "en" ? "Learned in project" : "来源项目"}: ${sourceName ? sourceName + " · " : ""}${memory.project_id}`));
-	      }
-	      const environment = memory.source_environment || (this.language() === "en" ? "Unknown (legacy or user-authored); check applicability" : "未知（旧记录或用户填写），需核对适用条件");
-	      card.appendChild(el("p", "knowledge-meta", `${this.language() === "en" ? "Execution source (not verification)" : "执行来源（不代表验证）"}: ${environment}`));
+      const source = memory.source === "bot" ? this.text("byBot") : ["user", "user_review"].includes(memory.source) ? this.text("byUser") : this.text("legacy");
+      const access = (memory.access_count || 0) > 0 ? ` · ${this.text("access")} ${memory.access_count} ${this.text("accessTimes")}` : "";
+      card.appendChild(el("p", "knowledge-meta", `r${memory.revision} · ${source}${access}`));
+      if (memory.project_id && memory.scope === "employee") {
+        const named = memory.source_project_name, known = listed || (named !== undefined && named !== "");
+        const sourceName = named === "no-workspace" ? (en ? "No workspace chat" : "无目录私聊") : named || (known ? this.text("deletedProject") : "");
+        if (sourceName) card.appendChild(el("p", "knowledge-meta", `${this.text("learnedIn")}: ${sourceName}`));
+      }
+      card.appendChild(el("p", "knowledge-meta", `${this.text("environment")}: ${memory.source_environment || this.text("unknownEnvironment")}`));
       card.appendChild(el("p", "knowledge-content", memory.content));
       if (memory.evidence) card.appendChild(el("p", "knowledge-meta", memory.evidence));
       if (memory.aliases?.length) card.appendChild(el("p", "knowledge-meta", `${this.text("aliasLabel")}: ${memory.aliases.join(" · ")}`));
       if (memory.retrieval?.method === "keyword") card.appendChild(el("p", "knowledge-meta", `${this.text("match")}: ${memory.retrieval.fields.join(" / ")} · ${memory.retrieval.matched_terms.join(" · ")}`));
-      if (memory.replaces_id) card.appendChild(el("p", "knowledge-meta", `↳ ${memory.replaces_id}`));
-      const actions = el("div", "knowledge-toolbar");
+      if (memory.replaces_id) card.appendChild(el("p", "knowledge-meta", `↳ ${this.text("replaced")}`));
+      const actions = el("div", "knowledge-toolbar"), lock = on => actions.querySelectorAll("button").forEach(b => { b.disabled = on; });
       const review = async verification => {
-        actions.querySelectorAll("button").forEach(b => { b.disabled = true; });
+        lock(true);
         try {
-          await this.json(`/api/memories/${encodeURIComponent(memory.id)}/review`, { method: "POST", body: { project_id: memory.project_id || "", revision: memory.revision, verification } });
-          if (generation === this.generation) await this.load();
-        } catch (error) { if (generation === this.generation) { this.feedback.textContent = this.text("failure") + error.message; actions.querySelectorAll("button").forEach(b => { b.disabled = false; }); } }
+          const result = await W().request(this.api, `/api/memories/${encodeURIComponent(memory.id)}/review`, { method: "POST", body: { project_id: memory.project_id || "", revision: memory.revision, verification } });
+          if (generation !== this.generation) return;
+          const message = result.ok && verification === "stale" && result.data.code !== "unchanged" ? (en ? "Archived: no longer provided to Bots. Existing history is not withdrawn." : "已归档：之后不再提供给 Bot；已有历史不会撤回。") : W().outcome(result, en, id => this.nameOf(id)).message;
+          if (result.ok) { window.BotsTeamMemoryBar?.reset(); await this.load(); this.handbook?.load(); } else lock(false);
+          this.feedback.textContent = message;
+        } catch (error) { if (generation === this.generation) { this.feedback.textContent = this.text("failure") + error.message; lock(false); } }
       };
-      if (["recorded", "validated"].includes(memory.verification)) {
+      const active = ["recorded", "validated"].includes(memory.verification);
+      if (active) {
         const helpful = this.button("helpful", async () => {
           helpful.disabled = true;
           try {
@@ -160,37 +202,82 @@
         actions.append(helpful);
       }
       if (["recorded", "validated", "candidate"].includes(memory.verification)) actions.append(this.button("archive", () => review("stale")));
-      if (["recorded", "validated"].includes(memory.verification)) {
-        actions.append(this.button("correct", () => {
-          this.replacement = memory; this.title.value = memory.title; this.content.value = memory.content; this.kind.value = memory.kind; this.core.checked = memory.kind === "core"; this.syncCore(); this.evidence.value = ""; this.aliases.value = (memory.aliases || []).join("\n");
-          this.replaceLabel.textContent = `${this.text("replacing")}: ${memory.id} (r${memory.revision})`; this.editor.open = true; this.content.focus();
+      if (active) actions.append(this.button("correct", () => this.beginCorrection(memory)));
+      if (active && memory.scope === "project" && W()) {
+        const inHandbook = memory.kind === "core" && memory.verification === "validated";
+        actions.append(this.button(inHandbook ? "unpin" : memory.verification === "validated" ? "pin" : "confirmPin", async () => {
+          lock(true);
+          try {
+            const result = await W().pin(this.api, memory, !inHandbook);
+            if (generation !== this.generation) return;
+            const message = W().outcome(result, en, id => this.nameOf(id)).message;
+            if (result.ok) { window.BotsTeamMemoryBar?.reset(); await this.load(); this.handbook?.load(); } else lock(false);
+            this.feedback.textContent = message;
+          } catch (error) { if (generation === this.generation) { this.feedback.textContent = this.text("failure") + error.message; lock(false); } }
         }));
       }
       const revision = el("input", "grok-input knowledge-revision"); revision.type = "number"; revision.min = "1"; revision.max = String(memory.revision); revision.value = String(memory.revision); revision.setAttribute("aria-label", this.text("history"));
       const history = el("pre", "knowledge-history"); history.hidden = true;
       actions.append(revision, this.button("revisions", async () => {
-	        try {
-	          const data = await this.json(`/api/memories/${encodeURIComponent(memory.id)}/revisions/${encodeURIComponent(revision.value)}?project_id=${encodeURIComponent(memory.project_id || "")}`);
-	          if (generation !== this.generation) return;
-	          history.textContent = `r${data.revision} · ${this.text(data.verification)}\n${data.title}\n\n${data.content}\n\n${this.text("source")}: ${data.source || "legacy"}${data.source_task_id ? " / " + data.source_task_id : ""}${data.evidence ? "\n" + data.evidence : ""}${data.aliases?.length ? "\n" + this.text("aliasLabel") + ": " + data.aliases.join(" · ") : ""}`;
-	          history.hidden = false;
-	        }
+        try {
+          const data = await this.json(`/api/memories/${encodeURIComponent(memory.id)}/revisions/${encodeURIComponent(revision.value)}?project_id=${encodeURIComponent(memory.project_id || "")}`);
+          if (generation !== this.generation) return;
+          const trust = (L()?.trust(data, en) || []).map(badge => badge.text).join(" ");
+          history.textContent = `r${data.revision} · ${trust}\n${data.title}\n\n${data.content}${data.evidence ? "\n\n" + data.evidence : ""}${data.aliases?.length ? "\n" + this.text("aliasLabel") + ": " + data.aliases.join(" · ") : ""}`;
+          history.hidden = false;
+        }
         catch (error) { if (generation === this.generation) this.feedback.textContent = this.text("failure") + error.message; }
       }));
       card.append(actions, history); return card;
     }
+    form() { return { title: this.title.value, content: this.content.value, evidence: this.evidence.value, aliases: this.aliases.value, kind: this.kind.value, confirm: true }; }
+    // Single flight. The server's result code decides the message; 409 keeps the input.
     async create() {
-      if (this.save.disabled) return;
-      const projectID = this.project().id, generation = this.generation;
-      const replacement = this.replacement;
+      if (this.saving || this.save.disabled) return;
+      const projectID = this.project().id, generation = this.generation, editToken = this.editToken, replacement = this.replacement, en = this.english(), form = this.form();
+      const plan = W().plan(replacement, form);
       const owner = replacement ? { project_id: replacement.project_id || "", employee_id: replacement.employee_id || "", scope: replacement.scope } : this.owner();
-      this.save.disabled = true;
+      this.saving = true; this.save.disabled = true; this.hideConflict();
       try {
-        await this.json("/api/memories", { method: "POST", body: { ...owner, title: this.title.value, content: this.content.value, evidence: this.evidence.value, aliases: this.aliases.value.split(/\r?\n/).map(value => value.trim()).filter(Boolean), kind: this.kind.value, replaces_id: replacement?.id || "", ...(replacement ? { expected_revision: replacement.revision } : {}) } });
+        const result = plan.kind === "metadata" ? await W().request(this.api, plan.url, { method: "PATCH", body: plan.body })
+          : await W().request(this.api, "/api/memories", { method: "POST", body: { ...owner, title: form.title, content: form.content, evidence: form.evidence, aliases: W().aliasList(form.aliases), kind: form.kind, confirm: true, replaces_id: replacement?.id || "", ...(replacement ? { expected_revision: replacement.revision } : {}) } });
         if (projectID !== this.project()?.id || generation !== this.generation) return;
-        this.clearForm(); this.offset = 0; await this.load(); this.feedback.textContent = this.text("saved");
-      } catch (error) { if (generation === this.generation) this.feedback.textContent = this.text("failure") + error.message; }
-      finally { this.save.disabled = false; }
+        const outcome = W().outcome(result, en, id => this.nameOf(id)), current = editToken === this.editToken; // the user may have started another edit meanwhile
+        if (outcome.code === "conflict") { if (current) this.showConflict(outcome, replacement); this.feedback.textContent = outcome.message; return; }
+        if (["created", "replaced", "unchanged"].includes(outcome.code)) { if (outcome.code !== "unchanged") window.BotsTeamMemoryBar?.reset(); if (current) this.clearForm(); this.offset = 0; await this.load(); this.handbook?.load(); }
+        this.feedback.textContent = outcome.message;
+      } catch (error) { if (generation === this.generation) this.feedback.textContent = `${this.text("failure")}${error.message}${en ? " (outcome unconfirmed; refresh to check — nothing is retried)" : "（结果未确认，请刷新核对；不会自动重试）"}`; }
+      finally { this.saving = false; this.save.disabled = false; }
+    }
+    // 409: show the server's version and let the user decide. Nothing is overwritten.
+    showConflict(outcome, replacement) {
+      const en = this.english(), box = this.conflict, preview = el("pre", "knowledge-history"); preview.hidden = true;
+      box.replaceChildren(el("p", "", outcome.message)); box.hidden = false;
+      const actions = el("div", "knowledge-toolbar");
+      const latest = async () => this.json(`/api/memories/${encodeURIComponent(replacement.id)}?project_id=${encodeURIComponent(replacement.project_id || this.project()?.id || "")}`);
+      if (replacement && outcome.conflict.reason !== "core_limit") {
+        actions.append(this.button("viewLatest", async () => {
+          try { const memory = await latest(); preview.textContent = `r${memory.revision} · ${(L()?.trust(memory, en) || []).map(badge => badge.text).join(" ")}\n${memory.title}\n\n${memory.content}`; preview.hidden = false; }
+          catch (error) { preview.textContent = this.text("failure") + error.message; preview.hidden = false; }
+        }));
+        if (outcome.conflict.reason !== "inactive") actions.append(this.button("rebase", async () => {
+          // Only the edit that hit the conflict may be rebased: same project, view generation, target and edit instance.
+          const scope = { project: this.project()?.id, generation: this.generation, targetID: replacement.id, editToken: this.editToken };
+          const owns = () => scope.project === this.project()?.id && scope.generation === this.generation && scope.targetID === this.replacement?.id && scope.editToken === this.editToken;
+          if (!owns()) return;
+          try {
+            const memory = await latest();
+            if (!owns() || memory?.id !== scope.targetID) return; // a late reply never retargets the current form
+            if (!["recorded", "validated"].includes(memory.verification)) { preview.textContent = en ? "The latest version is archived; it cannot be edited." : "最新版本已归档，不能再修改。"; preview.hidden = false; return; }
+            this.replacement = memory; this.syncCore();
+            this.replaceLabel.textContent = en ? `Editing on top of latest r${memory.revision} (your input is kept)` : `基于最新 r${memory.revision} 修改（你的输入已保留）`;
+            this.hideConflict(); this.feedback.textContent = en ? `Switched to latest r${memory.revision}. Check your edit, then save again.` : `已切换到最新 r${memory.revision}，请核对后再保存。`;
+          } catch (error) { if (owns()) { preview.textContent = this.text("failure") + error.message; preview.hidden = false; } }
+        }));
+      }
+      if (outcome.conflict.reason === "core_limit" && this.handbook) actions.append(this.button("openHandbook", () => { this.handbook.root?.scrollIntoView?.({ block: "start" }); this.handbook.load(); }));
+      actions.append(this.button("discard", () => { this.clearForm(); this.feedback.textContent = ""; this.load(); }));
+      box.append(actions, preview);
     }
   };
 })();

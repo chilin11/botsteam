@@ -525,22 +525,89 @@ public final class SmokeTestRunner extends Instrumentation {
         botsTab(); onMain(() -> invokeWith("openBot", new Class<?>[]{JSONObject.class}, obj("id", "bot_frontend")));
         await(() -> findText(reply) != null);
         String chat = allText();
-        // The chat keeps one Bot message (speech + tool group); thinking lives only in execution details.
+        // Speech only, with one footer action for the whole run.
         check(!chat.contains(first) && !chat.contains(second) && !chat.contains("10:24:05") && !chat.contains("10:24:23")
                 && chat.indexOf(opening) >= 0 && chat.indexOf(opening) < chat.indexOf(reply), "Thinking leaked into chat or speech reordered");
-        // Calls separated only by thinking fold into one activity row, like before.
-        check(chat.contains("Read 1 file, edited 1 file") && chat.indexOf("Read 1 file") == chat.lastIndexOf("Read 1 file"), "Tool burst was not folded: " + chat);
+        check(!chat.contains("Read 1 file") && !chat.contains("Edited 1 file") && !chat.contains("notes.md")
+                && chat.contains("Details") && chat.indexOf("Details") == chat.lastIndexOf("Details"), "Inline tool row or duplicate footer: " + chat);
         onMain(() -> check(field("messageRows", java.util.Map.class).size() == 2, "Run was split into several chat messages"));
         capture("thought-timeline");
-        onMain(() -> invokeWith("activityDetails", new Class<?>[]{String.class}, id + ":" + run));
+        onMain(() -> tap(findText("Details")));
         await(() -> inDialog("detailSheet", "10:24:23") != null);
         onMain(() -> {
             StringBuilder details = new StringBuilder(); collect(field("detailBody", LinearLayout.class), details); String text = details.toString();
+            check(text.contains("Read 1 file, edited 1 file"), "Missing tool summary in details");
             check(text.indexOf("10:24:05") < text.indexOf("README.md") && text.indexOf("README.md") < text.indexOf("10:24:23")
                     && text.indexOf("10:24:23") < text.indexOf("notes.md"), "Detail reordered tool/thoughts");
             tap(inDialog("detailSheet", "10:24:05"));
             check(inDialog("detailSheet", first) != null && inDialog("detailSheet", second) == null, "Detail thoughts did not expand independently");
+            invokeNow("closeDetail");
         });
+        backgroundProgress();
+    }
+
+    private void backgroundProgress() throws Exception {
+        String title = "Check the layout", member = "task_design", run = "run_current";
+        synchronized (LOCK) {
+            tasks.add(task("task_live", "proj_native", "conv_a", "project", "running", "Review changes").put("created_at", java.time.Instant.now().minusSeconds(90).toString()));
+            tasks.add(task("task_later", "proj_native", "conv_a", "project", "pending", "Next turn").put("phase", "conversation_queue"));
+            JSONObject work = task(member, "proj_native", "conv_a", "project", "running", title);
+            work.put("parent_id", "task_live").put("assigned_employee_id", "bot_frontend").put("mode", "direct"); tasks.add(work);
+            work.put("created_at", java.time.Instant.now().minusSeconds(45).toString());
+            event("task_live", "", "team_plan", obj("tasks", new JSONArray().put(obj("key", "review", "task_id", member, "title", title))).toString());
+            event(member, run, "run_starting", "bot_frontend");
+            event(member, run, "todo_update", obj("todos", new JSONArray().put(obj("content", "Inspect files", "status", "completed"))
+                    .put(obj("content", "Check narrow screens", "status", "in_progress"))).toString());
+            event(member, run, "context_usage", obj("usage_scope", "run", "tokens", obj("input", 100, "output", 400, "cacheRead", 500, "cacheWrite", 0)).toString());
+        }
+        openDrawer(); projectsTab(); clickInDrawer("Native workspace");
+        await(() -> allText().contains("A native response") && field("stopButton", View.class).isEnabled());
+        onMain(() -> invokeNow("backgroundTasks"));
+        await(() -> inDialog("tasksSheet", "1/2 steps") != null);
+        AtomicReference<View> kept = new AtomicReference<>();
+        onMain(() -> kept.set(inDialog("tasksSheet", title)));
+        event(member, run, "model_observation", obj("run_speed", obj("output_tokens", 400, "duration_ms", 4000, "measured_calls", 1)).toString());
+        await(() -> inDialog("tasksSheet", "1/2 steps · 100 tok/s") != null);
+        onMain(() -> {
+            check(inDialog("tasksSheet", title) == kept.get(), "Speed update replaced a member row");
+            check(inDialog("tasksSheet", "Queued") != null, "Queued turn presented as running");
+            check(!allText().contains("100 tok/s") && !allText().contains("Check narrow screens"), "Run telemetry leaked into chat");
+            check(!sheetText().contains("Stop this round") && !sheetText().contains("Check narrow screens"), "Unexpected round control or checklist");
+        });
+        capture("background-progress");
+        onMain(() -> tap(kept.get()));
+        await(() -> inDialog("detailSheet", "Checklist 1/2") != null);
+        onMain(() -> {
+            check(inDialog("detailSheet", "This run · ~1K tokens · 100 tok/s") != null, "Missing run data");
+            check(inDialog("detailSheet", "●  Check narrow screens") != null && inDialog("detailSheet", "✓  Inspect files") == null, "Checklist should start compact");
+            tap(inDialog("detailSheet", "Checklist 1/2"));
+            check(inDialog("detailSheet", "✓  Inspect files") != null, "Could not expand checklist");
+        });
+        capture("background-detail");
+        onMain(() -> {
+            invokeNow("closeDetail");
+            tap(inDialog("tasksSheet", "Stop all work in this chat"));
+            field("stopConfirmation", AlertDialog.class).getButton(AlertDialog.BUTTON_NEGATIVE).performClick();
+        });
+        waitForIdleSync();
+        onMain(() -> {
+            check(count("/api/team/stop", "POST") == 0, "Cancelled confirmation stopped queued work");
+            View old = find(field("tasksBody", LinearLayout.class), "Stop Frontend", true);
+            check(old != null && old.isEnabled(), "Missing member stop");
+            invokeNow("invalidateActions");
+            check(!find(field("tasksBody", LinearLayout.class), "Stop Frontend", true).isEnabled(), "Stale task snapshot allows stop");
+            old.performClick();
+            check(!field("pendingActions", java.util.Set.class).contains("cancel:" + member), "Old listener sent a stop");
+            invokeNow("closeTasks");
+            invokeWith("refreshScope", new Class<?>[]{boolean.class}, true);
+        });
+        await(() -> field("stopButton", View.class).isEnabled());
+        onMain(() -> {
+            field("stopButton", View.class).performClick();
+            field("stopConfirmation", AlertDialog.class).getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+        });
+        await(() -> field("chat", ChatState.class).active("conv_a", "", false).isEmpty());
+        check(count("/api/team/stop", "POST") == 1 && count("/api/tasks/" + member + "/cancel", "POST") == 0, "Stop repeated or widened");
     }
 
     /** Direct chat has no identity line: assert the actual multiline transcript view, not just parsed data. */
@@ -1421,6 +1488,11 @@ public final class SmokeTestRunner extends Instrumentation {
         int before = count("/api/direct/stop", "POST"); directStopConflict = true;
         onMain(() -> {
             TextView stop = field("stopButton", TextView.class); stop.performClick();
+            check(count("/api/direct/stop", "POST") == before, "Stop sent before queue confirmation");
+            field("stopConfirmation", AlertDialog.class).getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+        });
+        onMain(() -> {
+            TextView stop = field("stopButton", TextView.class);
             check(!stop.isEnabled(), "Stop button did not become busy"); stop.performClick();
         });
         await(() -> allText().contains("was not resent") && "cancelled".equals(ChatState.string(field("chat", ChatState.class).tasks.get("direct_queued"), "status")));
@@ -1457,7 +1529,10 @@ public final class SmokeTestRunner extends Instrumentation {
             } catch (Exception error) { throw new RuntimeException(error); }
         });
         int teamStops = count("/api/team/stop", "POST"), directStops = count("/api/direct/stop", "POST");
-        onMain(() -> field("stopButton", TextView.class).performClick());
+        onMain(() -> {
+            field("stopButton", TextView.class).performClick();
+            field("stopConfirmation", AlertDialog.class).getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+        });
         await(() -> count("/api/direct/stop", "POST") == directStops + 1 && field("chat", ChatState.class).active("conv_b", "bot_frontend", false).isEmpty());
         JSONObject body = lastPost("/api/direct/stop").getJSONObject("body");
         check(body.getString("project_id").equals("proj_native") && body.getString("conversation_id").equals("conv_b")

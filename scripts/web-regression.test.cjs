@@ -74,10 +74,10 @@ function fixture(initialStorage = {}, markdown = false, scroll = false) {
     renderTargetPicker, renderSidebarBots, selectConversation, employeeDisplayName, projectDisplayName, updateModelContextTip: (...args) => roleEditor().updateModelContextTip(...args), updateContextUI, changeBotWorkspace, openBotSettings, renderBotSwitcher: (...args) => roleEditor().renderList(...args), loadBotConfigIntoForm: id => roleEditor().load(id), saveBotConfiguration: () => roleEditor().save(), loadEmployees, employees: () => employees, renderHeroTeam, contextMeter: mainContextUI,
     setLanguageForTest: value => { currentLang = value; }, setProviders: value => { configuredProviders = value; },
     project: () => currentProject, view: () => currentView, setCurrentProject: p => { currentProject = p; },
-    setProjects: p => { projects = p; }, setEmployees: e => { employees = e; }, refs: () => taskCards, activeTasks: () => activeTaskIDs, setupTimelineScroll };`);
+    setProjects: p => { projects = p; }, setEmployees: e => { employees = e; }, setMCP: m => { mcpManager = m; }, setSettingsManager: m => { settingsManager = m; }, refs: () => taskCards, activeTasks: () => activeTaskIDs, setupTimelineScroll };`);
   context.window={addEventListener(){}};
   if (scroll) { context.window.requestAnimationFrame = fn => frames.push(fn); context.ResizeObserver = class { constructor(fn) {this.fn=fn;observers.push(this);} observe() {} disconnect() {} }; }
-  vm.createContext(context);for(const file of ['dom.js','project-rail.js','project-history.js',...(markdown?['vendor/marked.umd.js','markdown-dom.js','file-actions.js','workbench.js']:[]),'employee-targets.js','file-editor.js','remote.js','chat-state.js','chat-scroll.js','conversations.js','messages.js','activity.js','pipeline.js','team-block.js','context.js','localize.js','ssh-recovery.js','i18n.js','roles.js','plugins.js','download-status.js'])vm.runInContext(fs.readFileSync(path.join(root,'web',file),'utf8'),context);vm.runInContext(source, context);
+  vm.createContext(context);for(const file of ['dom.js','project-rail.js','project-history.js',...(markdown?['vendor/marked.umd.js','markdown-dom.js','file-actions.js','workbench.js']:[]),'employee-targets.js','file-editor.js','remote.js','chat-state.js','chat-scroll.js','conversations.js','messages.js','memory-labels.js','memory-bar.js','activity.js','pipeline.js','team-block.js','context.js','localize.js','ssh-recovery.js','i18n.js','roles.js','plugins.js','download-status.js'])vm.runInContext(fs.readFileSync(path.join(root,'web',file),'utf8'),context);vm.runInContext(source, context);
   if (scroll) context.harness.setupTimelineScroll();
   context.harness.setEmployees(['bot_leader','bot','frontend','bot_frontend'].map((id,i)=>({id,name:id,role:i?'frontend':'leader',provider_id:'p',model_id:'m',enabled:true})));
   context.harness.setProjects([{ id: 'A' }, { id: 'B' }]); context.harness.switchProject('A');
@@ -233,7 +233,7 @@ function knowledgeFixture(language = 'en') {
   };
   const document = { createElement: create, getElementById(id) { if (!elements.has(id)) elements.set(id, create('div')); return elements.get(id); } };
   const context = { window: {}, document, URLSearchParams };
-  vm.createContext(context); vm.runInContext(fs.readFileSync(path.join(root, 'web/knowledge.js'), 'utf8'), context);
+  vm.createContext(context); for (const file of ['memory-labels.js', 'memory-writes.js', 'memory-project.js', 'knowledge.js']) vm.runInContext(fs.readFileSync(path.join(root, 'web', file), 'utf8'), context);
   let memories = [], responder;
   const manager = new context.window.BotsTeamKnowledge(async (url, options) => {
     requests.push({ url, options }); return responder ? responder(url, options) : { ok: true, json: async () => url.startsWith('/api/skills') ? [] : memories };
@@ -243,58 +243,75 @@ function knowledgeFixture(language = 'en') {
 
 function descendants(node) { return node.children.flatMap(child => [child, ...descendants(child)]); }
 
-test('memory UI makes autonomous recording explicit and user management optional in both languages', async () => {
+test('memory UI explains the four layers honestly, uses human labels and never demands review, in both languages', async () => {
   for (const language of ['en', 'zh']) {
     const f = knowledgeFixture(language);
     f.setMemories([{ id: 'recorded-1', project_id: 'project', scope: 'project', kind: 'lesson', verification: 'recorded', revision: 1, source: 'bot', source_task_id: 'source-task', conversation_id: 'conv-thread-1', access_count: 3, title: '<img src=x onerror=alert(1)>', content: 'unverified reference only', evidence: 'model report only' }]);
     await f.manager.refresh();
     const view = f.document.getElementById('memories-list-view');
-    assert.match(view.textContent, language === 'en' ? /never need to approve or manage memory/ : /无需你确认或管理/);
-    assert.match(view.textContent, language === 'en' ? /not independently verified/ : /未独立验证/);
-    assert.match(view.textContent, language === 'en' ? /Optional user management/ : /用户管理（可选）/);
+    assert.doesNotMatch(view.textContent, /never need to approve or manage memory|无需你确认或管理|management below is optional|下方管理为可选功能/, 'no discouraging copy');
+    assert.match(view.textContent, language === 'en' ? /handbook is always provided; team knowledge is looked up/ : /手册每次都带上；团队知识按需查；成员经验跟着 Bot 走；全局偏好对所有 Bot 生效/);
+    assert.match(view.textContent, language === 'en' ? /not that it was adopted or succeeded/ : /不代表采用或成功/);
     assert.ok(f.manager.status.children.some(option => option.value === 'recorded'));
-    assert.equal(f.requests.filter(request => request.options?.method === 'POST').length, 0, 'opening memory must never require review');
+    assert.equal(f.requests.filter(request => request.options?.method && request.options.method !== 'GET').length, 0, 'opening memory must never require review');
     const card = f.manager.items.children[0];
-    assert.match(card.textContent, /source-task/); assert.match(card.textContent, /model report only/);
-    assert.match(card.textContent, language === 'en' ? /Thread: conv-thread-1/ : /来源对话: conv-thread-1/);
-    assert.match(card.textContent, language === 'en' ? /Recall deliveries: 3/ : /召回送达: 3/);
+    assert.match(card.textContent, language === 'en' ? /● Bot record \(unverified\)/ : /● Bot 记录（未验证）/);
+    assert.match(card.textContent, language === 'en' ? /Team knowledge/ : /团队知识/);
+    assert.match(card.textContent, language === 'en' ? /Lesson/ : /经验/);
+    assert.match(card.textContent, /model report only/);
+    assert.match(card.textContent, language === 'en' ? /Provided 3 times \(not adoption\)/ : /已提供 3 次（不代表采用）/);
+    for (const raw of ['source-task', 'conv-thread-1', 'recorded-1', 'lesson', 'project ·']) assert.equal(card.textContent.includes(raw), false, `raw field ${raw} is not shown`);
     assert.match(card.textContent, /<img src=x/); assert.equal(descendants(card).some(node => node.tagName === 'img'), false, 'reference text must not become DOM markup');
     const buttons = descendants(card).filter(node => node.tagName === 'button').map(node => node.textContent);
     assert.ok(buttons.includes(language === 'en' ? 'Archive' : '归档停用'));
-    assert.equal(buttons.some(text => /Confirm|Reject|确认属实|拒绝/.test(text)), false, 'no mandatory review actions');
+    assert.ok(buttons.includes(language === 'en' ? 'Confirm and add to handbook' : '确认并放入项目手册'));
+    assert.equal(buttons.some(text => /^(Confirm|Reject|确认属实|拒绝)$/.test(text)), false, 'no mandatory review actions');
   }
 });
 
 test('legacy candidate UI is not recalled or promoted and offers only optional revocation/history', () => {
   const f = knowledgeFixture(); f.manager.build();
   const card = f.manager.card({ id: 'legacy', project_id: 'project', scope: 'project', kind: 'lesson', verification: 'candidate', revision: 1, source: 'bot', title: 'Legacy', content: 'old data' }, f.manager.generation);
-  assert.match(card.textContent, /Legacy candidate \(not recalled\)/);
+  assert.match(card.textContent, /Legacy candidate \(no longer provided\)/);
   const buttons = descendants(card).filter(node => node.tagName === 'button').map(node => node.textContent);
   assert.deepEqual(buttons, ['Archive', 'View revision']);
   assert.equal(f.requests.length, 0);
 });
 
-test('memory correction submits observed revision and aliases; conflict retains draft and never retries', async () => {
+test('memory correction submits observed revision and aliases; conflict retains draft, shows the editor and never retries', async () => {
   const f = knowledgeFixture();
   const memory = { id: 'memory-cas', project_id: 'project', scope: 'project', kind: 'lesson', verification: 'recorded', revision: 3, source: 'bot', title: 'Clipboard', content: 'original', aliases: ['复制失败', '<img src=x>'], retrieval: {method:'keyword',fields:['aliases'],matched_terms:['复制','失败']} };
   f.setMemories([memory]); await f.manager.refresh();
   const card = f.manager.items.children[0];
   assert.match(card.textContent, /Keyword match: aliases/); assert.match(card.textContent, /复制/);
   assert.equal(descendants(card).some(node => node.tagName === 'img'), false);
-  descendants(card).find(node => node.tagName === 'button' && node.textContent === 'Optional user correction').listeners.click();
+  descendants(card).find(node => node.tagName === 'button' && node.textContent === 'Correct').listeners.click();
   assert.equal(f.manager.aliases.value, '复制失败\n<img src=x>');
   f.manager.content.value = 'my unsaved correction'; f.manager.aliases.value = '  复制按钮失败 \n clipboard \n';
   let resolve;
   f.setResponse(() => new Promise(done => {resolve=done;}));
   const pending = f.manager.create(); await f.manager.create();
-  assert.equal(f.requests.filter(request => request.options?.method === 'POST').length, 1, 'pending submission is single-flight');
-  const body = f.requests.at(-1).options.body;
+  const posts = () => f.requests.filter(request => request.options?.method === 'POST');
+  assert.equal(posts().length, 1, 'pending submission is single-flight');
+  const body = posts()[0].options.body;
   assert.equal(body.expected_revision, 3); assert.equal(body.replaces_id, memory.id);
   assert.deepEqual(Array.from(body.aliases), ['复制按钮失败','clipboard']);
-  resolve({ok:false,status:409,json:async()=>({error:'memory revision conflict; reload before changing it'})}); await pending;
+  resolve({ok:false,status:409,json:async()=>({error:'memory conflict: revision_mismatch',code:'conflict',reason:'revision_mismatch',current_revision:4,editor:{type:'bot',employee_id:'bot-x'}})}); await pending;
   assert.equal(f.manager.content.value, 'my unsaved correction'); assert.equal(f.manager.replacement.revision, 3);
-  assert.equal(f.manager.save.disabled, false); assert.match(f.manager.feedback.textContent, /revision conflict/);
-  assert.equal(f.requests.filter(request => request.options?.method === 'POST').length, 1, 'conflict must not blindly retry');
+  assert.equal(f.manager.save.disabled, false); assert.match(f.manager.feedback.textContent, /Not saved: this record was changed \(now r4\) by a Bot\. Your input is kept\./);
+  assert.equal(f.manager.conflict.hidden, false);
+  const conflictButtons = descendants(f.manager.conflict).filter(node => node.tagName === 'button');
+  assert.deepEqual(conflictButtons.map(node => node.textContent), ['View latest', 'Edit on top of latest', 'Discard']);
+  assert.equal(posts().length, 1, 'conflict must not blindly retry');
+  const latest = { ...memory, revision: 4, content: 'changed by bot' };
+  f.setResponse(async url => ({ ok: true, json: async () => url.startsWith('/api/memories/memory-cas?') ? latest : { code: 'replaced', change_type: 'content', id: 'memory-new', revision: 1 } }));
+  await conflictButtons[0].listeners.click();
+  assert.match(f.manager.conflict.textContent, /r4[\s\S]*changed by bot/); assert.equal(f.manager.content.value, 'my unsaved correction', 'viewing latest keeps the draft');
+  await conflictButtons[1].listeners.click();
+  assert.equal(f.manager.replacement.revision, 4); assert.equal(f.manager.content.value, 'my unsaved correction'); assert.equal(f.manager.conflict.hidden, true);
+  await f.manager.create();
+  assert.equal(posts().at(-1).options.body.expected_revision, 4, 'the retry is explicit and based on the latest revision');
+  assert.match(f.manager.feedback.textContent, /Replaced with a new version \(r1\); the old record is archived/);
 });
 
 test('active team: empty shows single stop button; typing switches to steer icon and mode dropdown', async () => {
@@ -982,7 +999,7 @@ test('full authoritative terminal reply remains inline and copyable after snapsh
 
 test('App workspace refresh updates file metadata without reloading native Browser on live or replay events',async()=>{
   const f=fixture(),navigations=[];let lists=0,updates=0;
-  f.setListResponse(async()=>{lists++;return {ok:true,json:async()=>['index.html']};});
+  f.setListResponse(async()=>{lists++;return {ok:true,json:async()=>['index.html',`generated-${lists}.txt`]};}); // each refresh changes the list; identical lists are covered below
   const w={nativeBrowser:{},previewPath:'http://localhost:3000/current-B',event(){},setFiles(){updates++;},reload:()=>navigations.push('reload'),previewFile:path=>navigations.push(path),navigate:url=>navigations.push(url)};
   f.setWorkbench(w);f.filterAndRenderTimeline([{...task('running'),id:'current-B'},{...task('running'),id:'background-A',conversation_id:'other-chat'}]);
   let id=0;
@@ -993,6 +1010,75 @@ test('App workspace refresh updates file metadata without reloading native Brows
   }
   w.previewPath='index.html';f.handleStreamEvent({id:++id,task_id:'current-B',type:'tool_execution_end',payload:JSON.stringify({toolName:'edit'})});await f.flushTimers(150);
   assert.equal(lists,3);assert.equal(updates,3);assert.deepEqual(navigations,[]);
+});
+
+test('identical file refreshes skip the link version bump, reply re-render and list rebuild; changes, resets and empty lists still render',async()=>{
+  const f=fixture();let files=['a.txt','b.txt'],updates=0;
+  f.setListResponse(async()=>({ok:true,json:async()=>files}));
+  f.setWorkbench({filesLoaded:true,files:new Set(),event(){},setFiles(){updates++;}});
+  const list=f.document.getElementById('file-list');
+  await f.loadFiles();const version=f.markdownOptions().version,first=list.children[0];
+  assert.equal(updates,1);assert.equal(list.children.length,2);
+  await f.loadFiles();await f.loadFiles();
+  assert.equal(updates,1,'unchanged list does not reach workbench.setFiles');assert.equal(f.markdownOptions().version,version,'message links keep their render version');assert.equal(list.children[0],first,'list nodes are kept');
+  files=['a.txt','b.txt','c.txt'];await f.loadFiles();
+  assert.equal(updates,2);assert.notEqual(f.markdownOptions().version,version);assert.equal(list.children.length,3);
+  list.replaceChildren();await f.loadFiles();assert.equal(updates,3,'a cleared list (project switch) renders the same files again');assert.equal(list.children.length,3);
+  files=[];await f.loadFiles();await f.loadFiles();assert.equal(updates,5,'empty and error lists always render');assert.equal(list.children[0].className,'empty-state');
+  files=['a.txt','b.txt','c.txt'];await f.loadFiles();assert.equal(updates,6,'leaving the empty state re-renders');
+});
+
+test('stream events resolve the current task object through replaced arrays, in-place replacement and appends',()=>{
+  const f=fixture(),phase=(id,value,n)=>f.handleStreamEvent({id:n,task_id:id,type:'task_phase',payload:JSON.stringify({phase:value})});
+  const a={...task('running'),id:'a'},tasks=[a];f.filterAndRenderTimeline(tasks);
+  phase('a','one',1);assert.equal(a.phase,'one');
+  const a2={...task('running'),id:'a'};tasks[0]=a2;phase('a','two',2);assert.equal(a2.phase,'two');assert.equal(a.phase,'one');
+  const b={...task('running'),id:'b'};tasks.push(b);phase('b','three',3);assert.equal(b.phase,'three');
+  const fresh=[{...task('running'),id:'b'},{...task('running'),id:'a'}];f.filterAndRenderTimeline(fresh);
+  phase('a','four',4);phase('b','five',5);assert.equal(fresh[1].phase,'four');assert.equal(fresh[0].phase,'five');assert.equal(a2.phase,'two');assert.equal(b.phase,'three');
+  phase('missing','six',6);assert.equal(fresh.some(t=>t.phase==='six'),false);
+});
+
+test('one timeline render refreshes the send button once, not once per reply',()=>{
+  const f=fixture(),btn=f.document.getElementById('btn-send-stop');let writes=0,value='';
+  Object.defineProperty(btn,'className',{get:()=>value,set:v=>{writes++;value=v;}});
+  const tasks=Array.from({length:6},(_,i)=>({...task('completed'),id:`t${i}`,created_at:`2026-01-01T00:00:0${i}Z`}));
+  writes=0;f.filterAndRenderTimeline(tasks);assert.equal(writes,1);
+  writes=0;f.filterAndRenderTimeline(tasks);assert.equal(writes,1);
+  writes=0;f.handleStreamEvent({id:1,task_id:'t0',type:'task_completed',payload:JSON.stringify({summary:'Done again'})});assert.ok(writes>=1,'SSE terminal state still refreshes the button directly');
+});
+
+test('member cards read /stats only when their details are opened',async()=>{
+  const f=fixture(),urls=[];
+  f.setFetch(async url=>{urls.push(url);return url.endsWith('/stats')?{ok:true,json:async()=>({contextUsage:{tokens:10,contextWindow:100}})}:new Promise(()=>{});});
+  const root={...task('running'),id:'root',mode:'leader',assigned_employee_id:'bot_leader'},child={...task('running'),id:'child',parent_id:'root',assigned_employee_id:'frontend'};
+  f.filterAndRenderTimeline([root,child]);
+  const stats=()=>urls.filter(url=>url.endsWith('/stats'));
+  assert.deepEqual(stats(),[]);
+  const ref=f.refs().child;assert.ok(ref,'child card exists');
+  ref.detailsHeader.listeners.click();await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(stats(),['/api/tasks/child/stats']);assert.ok(ref.lastStats);
+  ref.detailsHeader.listeners.click();ref.detailsHeader.listeners.click();await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(stats().length,1,'known stats are not read again');
+  f.refs().root.detailsHeader.listeners.click();await new Promise(resolve=>setImmediate(resolve));assert.equal(stats().length,1,'root context comes from the main meter, not this card');
+});
+
+test('project switches reload MCP settings only when shown or holding a discarded draft',()=>{
+  const f=fixture();let loads=0;const mcp={projectID:'A',dirty:false,loaded:true,busy:false,canLeave:()=>true,load(){loads++;this.dirty=false;this.loaded=true;}};
+  const modal=f.document.getElementById('bot-config-modal');
+  f.setMCP(mcp);f.setSettingsManager({tab:'mcp'});
+  f.switchProject('B');assert.equal(loads,0,'closed settings do not read /api/mcp');assert.equal(mcp.loaded,false,'next open reloads');
+  modal.classList.add('active');f.switchProject('A');assert.equal(loads,1,'visible MCP tab reloads');
+  modal.classList.remove('active');mcp.dirty=true;f.switchProject('B');assert.equal(loads,2,'a discarded draft is still reset');assert.equal(mcp.dirty,false);
+  f.setSettingsManager({tab:'providers'});modal.classList.add('active');f.switchProject('A');assert.equal(loads,2,'another settings tab does not read /api/mcp');
+});
+
+test('startup does not wait for provider settings and the first provider callback does not re-read models or members',()=>{
+  const app=fs.readFileSync(path.join(root,'web/app.js'),'utf8');
+  const at=app.indexOf('async function startApp'),start=app.slice(at,app.indexOf('await loadProjects();',at));
+  assert.match(start,/const roster = \[loadEmployees\(\), loadAvailableModels\(\)\]; Promise\.allSettled\(\[loadProviders\(\)\]\); startupProviderLoad = settingsManager\?\.sequence; await Promise\.allSettled\(roster\);/);
+  assert.doesNotMatch(start,/await[^;]*loadProviders/);
+  assert.match(app,/onProviders: providers => \{\s*const reload = settingsManager\.sequence !== startupProviderLoad;[\s\S]{0,200}if \(reload\) loadAvailableModels\(\);[\s\S]{0,120}if \(reload\) loadEmployees\(\);/);
 });
 
 test('failed or invalid task snapshot stays visible and reports a safe recoverable error',async()=>{
@@ -1217,6 +1303,24 @@ test('download preserves a credential-storage failure and never continues in a d
   const pending=f.downloadRemote('app.apk');await new Promise(done=>setImmediate(done));
   f.selectConversation('other');resolve({ok:true,status:200,json:async()=>({status:'ready'})});await pending;
   assert.equal(calls.length,4,'a late reconnect never starts another check or a download in the new chat');
+});
+
+test('live memory_* events re-render the reply card, and only the latest reply of a task keeps the memory bar',()=>{
+  const f=fixture(),root={...task('running'),mode:'direct',channel:'project',created_at:'2026-01-01T00:00:00Z'};
+  const bars=()=>descendants(f.document.getElementById('chat-timeline')).filter(el=>String(el.className).includes('chat-memory-bar'));
+  const send=(id,type,payload,run='r1')=>f.handleStreamEvent({id,type,task_id:'task',run_id:run,payload:typeof payload==='object'?JSON.stringify(payload):payload,created_at:`2026-01-01T00:00:${String(id).padStart(2,'0')}Z`});
+  f.filterAndRenderTimeline([root]);
+  send(1,'run_starting','');send(2,'text_delta','First answer');
+  assert.equal(bars().length,0,'no bar before any memory event');
+  send(3,'memory_boundary',{round:1,packed_bytes:40,core:[{id:'h',revision:1,representation:'full'}],references:[],overflow:[]});
+  assert.equal(bars().length,1,'a live memory event renders without waiting for an unrelated event');
+  assert.match(bars()[0].textContent,/Memory this turn · Provided Project handbook 1/);
+  send(4,'memory_recorded',{kind:'memory',id:'n',revision:1},'');
+  assert.match(bars()[0].textContent,/newly recorded 1/);
+  send(5,'run_starting','','r2');send(6,'text_delta','Continued answer','r2');
+  const visible=bars().filter(el=>!el.hidden);
+  assert.equal(visible.length,1,'an older reply card hides its bar once it is no longer the latest');
+  assert.equal(visible[0].parentElement,f.refs().task.card,'the visible bar belongs to the latest reply');
 });
 
 test('segmented Leader transcript preserves same-message streaming, real continuation times, final and copy through replay',async()=>{
@@ -1770,10 +1874,16 @@ test('memory management reaches all projects for one Bot and reference opening i
   f.setResponse(async()=>({ok:true,json:async()=>memory})); await f.manager.showReference('ref',1);
   assert.match(f.manager.feedback.textContent,/Provided reference r1; current r4/);
   assert.match(f.manager.items.textContent,/Unknown.*check applicability/);
-  assert.match(f.manager.items.textContent,/deleted-project/);
+  assert.doesNotMatch(f.manager.items.textContent,/deleted or unavailable/,'a detail reply without source_project_name is unknown, not a confirmed deletion');
+  assert.match(f.manager.items.textContent,/Member experience/);
+  assert.equal(f.manager.items.textContent.includes('deleted-project'),false,'raw project IDs are not labels');
   assert.equal(descendants(f.manager.items).some(node=>node.tagName==='img'),false);
-  descendants(f.manager.items).find(node=>node.tagName==='button'&&node.textContent==='Optional user correction').listeners.click();
+  descendants(f.manager.items).find(node=>node.tagName==='button'&&node.textContent==='Correct').listeners.click();
   assert.equal(f.manager.replacement.revision,4,'correction uses current revision, not historical delivery revision');
+  f.manager.clearForm(); await f.manager.showReference('ref',1,'correct');
+  assert.equal(f.manager.replacement?.revision,4,'a "this is wrong" report opens the correction form');assert.match(f.manager.feedback.textContent,/Correct it below/);
+  f.manager.clearForm(); await f.manager.showReference('ref',1,'archive');
+  assert.equal(f.manager.replacement,null);assert.match(f.manager.feedback.textContent,/If it is indeed outdated, choose Archive/);
 });
 
 test('local workspace downloads preflight, confirm, save and reject late or failed checks without SSH recovery',async()=>{
@@ -1978,12 +2088,12 @@ test('explicit next turn creates exactly one correctly scoped root; mode selecti
   }
 });
 
-test('memory UI marks core facts, shows freshness warnings and records useful feedback', async () => {
+test('memory UI marks handbook facts, shows freshness warnings and records useful feedback', async () => {
   const f = knowledgeFixture('zh');
   f.setMemories([{ id: 'core-1', project_id: 'project', scope: 'project', kind: 'core', verification: 'validated', revision: 2, source: 'user', title: '源码位置', content: '源码在 BotsTeamAPP 下', helpful_count: 1, freshness: { missing_paths: ['BotsTeamAPP'], note: 'x' } }]);
   await f.manager.refresh();
   const card = f.manager.items.children[0];
-  assert.match(card.textContent, /核心事实 · /);
+  assert.match(card.textContent, /项目手册/); assert.match(card.textContent, /✓ 你已确认/); assert.match(card.textContent, /⚠ 可能过时/);
   assert.match(card.textContent, /可能过时: 引用的项目路径已不存在: BotsTeamAPP/);
   const helpful = descendants(card).find(node => node.tagName === 'button' && /^有用/.test(node.textContent));
   assert.equal(helpful.textContent, '有用 · 1');

@@ -2,10 +2,13 @@ package acp
 
 import (
 	"bytes"
+	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestWindowsInstallRejectsJunctionBeforeStaging(t *testing.T) {
@@ -77,5 +80,95 @@ func TestWindowsInstallDoesNotPruneUnownedVersionDirectories(t *testing.T) {
 	}
 	if _, err := os.Stat(keep); err != nil {
 		t.Fatalf("unowned version directory was pruned: %v", err)
+	}
+}
+
+func TestWindowsInstallPreservesVerifiedRuntime(t *testing.T) {
+	for _, mode := range []string{"unapproved", "same-version-repack", "corrupt", "repair"} {
+		t.Run(mode, func(t *testing.T) {
+			m, prev, path := windowsIsolationFixture(t)
+			before, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			staging, err := os.MkdirTemp(filepath.Dir(filepath.Dir(path)), ".staging-*")
+			if err != nil {
+				t.Fatal(err)
+			}
+			next := prev
+			data := bytes.Clone(before)
+			switch mode {
+			case "unapproved":
+				next.Version = "99.1.2"
+			case "same-version-repack":
+				next.SHA512 = "different"
+			case "corrupt":
+				data[len(data)-1] ^= 1
+			}
+			if err = os.WriteFile(filepath.Join(staging, prev.Path), data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			preflight := m.preflightRuntime(manifest{Version: next.Version, SHA512: next.SHA512})
+			if (mode == "unapproved" || mode == "same-version-repack") != errors.Is(preflight, errIsolationDowngrade) {
+				t.Fatalf("unexpected preflight: %v", preflight)
+			}
+			err = m.publishRuntime(staging, next)
+			if mode == "repair" && err != nil {
+				t.Fatal(err)
+			}
+			if mode == "corrupt" && (err == nil || errors.Is(err, errIsolationDowngrade)) {
+				t.Fatalf("corruption not caught during publish: %v", err)
+			}
+			if (mode == "unapproved" || mode == "same-version-repack") && !errors.Is(err, errIsolationDowngrade) {
+				t.Fatalf("not protected: %v", err)
+			}
+			if active, err := m.windowsPreviousInstall(); err != nil || active != prev {
+				t.Fatalf("active record changed: %+v %v", active, err)
+			}
+			if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, before) {
+				t.Fatalf("previous image lost: %v", err)
+			}
+			waitWindowsIsolation(t, m, isolationReady)
+		})
+	}
+}
+
+// This opt-in check runs only on a disposable hosted Windows runner. It never
+// opens a conversation, submits a prompt, or writes to the approval catalog.
+func TestWindowsCandidateHandshake(t *testing.T) {
+	if os.Getenv("BOTSTEAM_WINDOWS_CANDIDATE") != "1" {
+		t.Skip("hosted Windows candidate check only")
+	}
+	if os.Getenv("BOTSTEAM_RUNNER_KIND") != "github-hosted" || os.Getenv("GITHUB_ACTIONS") != "true" {
+		t.Fatal("requires an ephemeral GitHub-hosted runner")
+	}
+	for _, key := range []string{"HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA"} {
+		t.Setenv(key, t.TempDir())
+	}
+	m := NewManager(t.TempDir())
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Minute)
+	defer cancel()
+	if err := m.install1(ctx); err != nil {
+		t.Fatal(err)
+	}
+	rec, err := m.windowsPreviousInstall()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("official candidate %s, exe SHA512 %s", rec.Version, rec.SHA512)
+	p, err := m.start(ctx, t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.stop(); err != nil {
+		t.Fatal(err)
+	}
+	if !p.appendPrompt || !p.resume {
+		t.Fatalf("ACP capabilities missing: append=%t resume=%t", p.appendPrompt, p.resume)
+	}
+	approved, _ := m.windowsUpdatePolicy(rec, rec)
+	summary := fmt.Sprintf("### Windows ACP %s\n\n- SHA-512: `%s`\n- ACP initialize, systemPrompt.append, resume: advertised\n- Listed for separate accounts: %t\n- Not tested: signed-in sessions and account separation. No automatic approval.\n", rec.Version, rec.SHA512, approved)
+	if err := os.WriteFile(os.Getenv("GITHUB_STEP_SUMMARY"), []byte(summary), 0600); err != nil {
+		t.Fatal(err)
 	}
 }

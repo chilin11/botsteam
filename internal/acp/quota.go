@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -12,7 +11,6 @@ import (
 	"time"
 
 	"botsteam/internal/process"
-	"botsteam/internal/safefile"
 )
 
 const (
@@ -159,31 +157,12 @@ type quotaFlight struct {
 func (h *Manager) quotaPath() string { return filepath.Join(h.dir, "quota.json") }
 
 func (h *Manager) readQuotaLocked() *QuotaSnapshot {
-	if h.quotaHidden || (h.managed() && !privateDir(h.dir)) {
+	if h.quotaHidden {
 		return nil
 	}
-	path := h.quotaPath()
-	st, err := os.Lstat(path)
-	if err != nil || st.Size() > quotaCacheMax || !safefile.PrivateRegular(path, st) {
-		return nil
-	}
-	root, err := os.OpenRoot(h.dir)
-	if err != nil {
-		return nil
-	}
-	defer root.Close()
-	f, err := safefile.OpenRegular(root, "quota.json")
-	if err != nil {
-		return nil
-	}
-	defer f.Close()
-	opened, err := f.Stat()
-	if err != nil || !os.SameFile(st, opened) {
-		return nil
-	}
-	raw, err := io.ReadAll(io.LimitReader(f, quotaCacheMax+1))
+	raw := h.readAccountCache("quota.json", quotaCacheMax)
 	var cached QuotaSnapshot
-	if err != nil || len(raw) > quotaCacheMax || json.Unmarshal(raw, &cached) != nil || cached.LastAttemptAt.IsZero() || cached.Status == "" {
+	if json.Unmarshal(raw, &cached) != nil || cached.LastAttemptAt.IsZero() || cached.Status == "" {
 		return nil
 	}
 	return &cached
@@ -228,22 +207,18 @@ func quotaSnapshot(version string, groups []QuotaGroup, failure *QuotaError) Quo
 // RefreshQuota probes only the selected account, or joins that account's flight.
 // A client disconnect stops the probe only if no other caller is waiting.
 func (m *Manager) RefreshQuota(ctx context.Context, force bool) (QuotaSnapshot, error) {
-	return m.refreshQuota(ctx, force, false)
+	return m.RefreshNativeQuota(ctx, force)
 }
 
 // RefreshNativeQuota is the app boundary. Never read or copy an isolated OAuth
 // file. The consented Windows default profile uses the official CLI directly.
 func (m *Manager) RefreshNativeQuota(ctx context.Context, force bool) (QuotaSnapshot, error) {
-	return m.refreshQuota(ctx, force, true)
-}
-
-func (m *Manager) refreshQuota(ctx context.Context, force, nativeOnly bool) (QuotaSnapshot, error) {
 	if err := ctx.Err(); err != nil {
 		return QuotaSnapshot{}, err
 	}
 	r := m.root()
 	r.pool.mu.Lock()
-	h, f, snapshot, err := m.startQuotaLocked(force, nativeOnly)
+	h, f, snapshot, err := m.startQuotaLocked(force)
 	r.pool.mu.Unlock()
 	if f == nil {
 		return snapshot, err
@@ -262,7 +237,7 @@ func (m *Manager) refreshQuota(ctx context.Context, force, nativeOnly bool) (Quo
 	}
 }
 
-func (m *Manager) startQuotaLocked(force, nativeOnly bool) (*Manager, *quotaFlight, QuotaSnapshot, error) {
+func (m *Manager) startQuotaLocked(force bool) (*Manager, *quotaFlight, QuotaSnapshot, error) {
 	r := m.root()
 	var empty QuotaSnapshot
 	list, err := r.listLocked()
@@ -300,7 +275,7 @@ func (m *Manager) startQuotaLocked(force, nativeOnly bool) (*Manager, *quotaFlig
 	if h.darwinNativeProfile() && !versionAtLeast(version, minDarwinNativeQuotaVersion) {
 		return nil, nil, quotaSnapshot(version, nil, &quotaNativeRuntimeOld), nil
 	}
-	if nativeOnly && h.managed() && !h.ManagedNativeQuota() {
+	if h.managed() && !h.ManagedNativeQuota() && r.pool.isolateUsage == nil {
 		// Select and pin the policy under the same lock as quota admission.
 		// Never let a concurrent account switch choose a legacy token path.
 		return nil, nil, quotaSnapshot(version, nil, &quotaNativeProfileRequired), nil
@@ -370,12 +345,23 @@ func (h *Manager) finishQuota(ctx context.Context, f *quotaFlight, path, version
 		// success without copying native diagnostics into the quota cache.
 		failure = &quotaFailed
 	}
-	if !h.managed() && !r.consentLocked() {
-		f.err = ErrLocalAccountConsent
+	// Selection can change during usage. Do not publish a late response,
+	// even to the previous account's cache, after its scope has changed.
+	list, readErr := r.listLocked()
+	if readErr != nil {
+		f.err = readErr
+		return
+	}
+	if list.Active != h.accountID {
+		f.err = errAccountChanged
+		return
+	}
+	if err := r.accountAdmissionLocked(h.accountID); err != nil {
+		f.err = err
 		return
 	}
 	snapshot := quotaSnapshot(version, groups, failure)
-	if failure != nil {
+	if failure != nil && failure != &quotaSignedOut {
 		if cached := h.readQuotaLocked(); cached != nil && cached.Status == "ok" {
 			cached.LastAttemptAt, cached.LastError = snapshot.LastAttemptAt, failure
 			snapshot = *cached
